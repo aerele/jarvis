@@ -51,10 +51,12 @@ from jarvis.chat import (
 from jarvis.chat.agent_client import FAILED_FINAL_ERROR, TURN_TIMEOUT_SECONDS, YIELD_CONTINUATION_WAIT_S
 from jarvis.chat.error_taxonomy import classify_error_text
 from jarvis.chat.filebox_source import SourceLost
+from jarvis.chat.gateway_ids import model_ref_for_gateway
 from jarvis.chat.runtime_profile import get_profile
 from jarvis.chat.session_repair import Repair, ensure_session_usable
 from jarvis.exceptions import AgentUnreachableError
 from jarvis.jarvis.pool_serialize import compute_pool_mode, has_native_claude_subscription, pool_primary_model
+from jarvis.native_runtime import is_native_pool
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
@@ -601,6 +603,16 @@ def _is_proxy_subscription_pick(settings, model_id: str) -> bool:
 	)
 
 
+def _pick_upstream(settings, model_id: str) -> str | None:
+	"""The upstream (``openai``, ``xai``) of the enabled non-Claude sign-in row serving ``model_id``."""
+	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _subscription_upstream
+
+	for m in _enabled_models(settings):
+		if (getattr(m, "model", None) or "").strip() == model_id and _credential_type(m) == "subscription":
+			return _subscription_upstream(m) or None
+	return None
+
+
 def _is_native_claude_pick(settings, model_id: str) -> bool:
 	"""True when ``model_id`` is an Anthropic subscription-tier id and this pool has a
 	native Claude-plan leg to serve it. Reads the same catalog-backed allowlist the
@@ -688,6 +700,9 @@ def _resolve_model_and_provider(conv) -> tuple[str, str | None]:
 			return override, NATIVE_CLAUDE_PROVIDER
 		if override and override in enabled_names:
 			if has_native_claude_subscription(settings) and _is_proxy_subscription_pick(settings, override):
+				if is_native_pool(settings):
+					# No Bifrost door on a native tenant: name the sign-in's own provider.
+					return override, _pick_upstream(settings, override)
 				return override, PROXY_DOOR_PROVIDER  # a bare id would land on the Claude CLI
 			return override, None  # Validated override accepted
 		return "", None  # Let the pool route
@@ -767,7 +782,13 @@ def _session_model_for(conv) -> tuple[str | None, str | None]:
 	if model:
 		return model, provider
 	settings = frappe.get_single("Jarvis Settings")
-	if getattr(settings, "proxy_active", 0) and not has_native_claude_subscription(settings):
+	# A native tenant has no Bifrost, so it has no "jarvis-pool" to name: it takes the
+	# agent-direct reset below and chats report the real model.
+	if (
+		getattr(settings, "proxy_active", 0)
+		and not is_native_pool(settings)
+		and not has_native_claude_subscription(settings)
+	):
 		return POOL_VIRTUAL_MODEL, None  # Bifrost expands it into the chain
 	# A pool with a native Claude-plan leg is NOT a Bifrost chain: fleet renders
 	# Claude as the claude-cli runtime and the ChatGPT leg as the proxy route, and
@@ -799,7 +820,27 @@ def _session_model_patch(conv) -> tuple[bool, str | None]:
 	model, provider = _session_model_for(conv)
 	if model == "":
 		return False, None
-	return True, f"{provider}/{model}" if provider and model else model
+	return True, model_ref_for_gateway(provider, model)
+
+
+def set_session_model_refreshing(sess, session_key: str, conv, model_ref) -> None:
+	"""``sess.set_session_model`` with ONE self-heal. A pin the gateway definitively refuses
+	(not a session-changed race) may have been built from stale facts: after a flip of the
+	native pool the site learns it only on the next heartbeat, and a pick can name a provider
+	that no longer exists. Re-read the facts from admin once, rebuild the pin, and retry once
+	if it changed. If the refresh fails or changes nothing, the original error is raised."""
+	from jarvis.chat.agent_client import is_definitive_refusal, is_session_changed
+	from jarvis.native_runtime import refresh_from_admin
+
+	try:
+		sess.set_session_model(session_key, model_ref)
+	except AgentUnreachableError as err:
+		if not is_definitive_refusal(err) or is_session_changed(err) or not refresh_from_admin():
+			raise
+		_, fresh = _session_model_patch(conv)
+		if fresh == model_ref:
+			raise
+		sess.set_session_model(session_key, fresh)
 
 
 # Effort levels the chat pickers offer. Mirrors ``Jarvis Conversation.thinking_override``,
@@ -2044,7 +2085,7 @@ def handle_chat_send(payload: dict) -> None:
 				# See _session_model_patch.
 				if patch_session_model:
 					try:
-						sess.set_session_model(conv.session_key, session_model_ref)
+						set_session_model_refreshing(sess, conv.session_key, conv, session_model_ref)
 					except AgentUnreachableError:
 						raise
 					except Exception:
