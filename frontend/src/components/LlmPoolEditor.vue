@@ -3205,7 +3205,8 @@ const saveBlocked = computed(() => !!selectedPreset.value && missingVendors.valu
 // still fires from the add/connect panel before any OAuth account exists.
 const backstopWarning = computed(() =>
 	poolBackstopWarning(
-		rows.value.filter((r) => r.credentialType === "subscription" || !isRowEmpty(r))
+		rows.value.filter((r) => r.credentialType === "subscription" || !isRowEmpty(r)),
+		!!(cfg.value && cfg.value.native_subscription_pool)
 	)
 );
 
@@ -5310,7 +5311,11 @@ function buildSavePayload({ exclude = null } = {}) {
 			return { error: "Connect your account to continue." };
 		}
 	}
-	const v = validatePool(saveModels, savePreset);
+	const v = validatePool(
+		saveModels,
+		savePreset,
+		!!(cfg.value && cfg.value.native_subscription_pool)
+	);
 	if (!v.ok) return { error: v.error };
 	return { models: saveModels, preset: savePreset };
 }
