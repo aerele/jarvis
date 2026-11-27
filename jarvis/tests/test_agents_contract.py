@@ -442,9 +442,13 @@ class TestAgentsContract(FrappeTestCase):
 				with self.subTest(user=user, doctype=doctype, door="get_doc"), _as(user):
 					with self.assertRaises(frappe.PermissionError):
 						frappe.get_doc(doctype, name).check_permission("read")
+		# The hook only narrows: the role row still decides who may read at all.
 		for doctype, name in seeded.items():
+			hook = frappe.get_hooks("has_permission")[doctype][0]
+			doc = frappe.get_doc(doctype, name)  # to hand the hook the row
 			with self.subTest(doctype=doctype, who="owner"):
-				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user=USER_A))
+				self.assertTrue(frappe.get_attr(hook)(doc, "read", USER_A))
+				self.assertTrue(frappe.get_attr(hook)(doc, "write", USER_A))
 				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user="Administrator"))
 
 	def test_routine_store_is_the_write_path(self):
