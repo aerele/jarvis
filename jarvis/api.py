@@ -2320,6 +2320,9 @@ _WRITE_TOOLS = frozenset(
 		"update_wiki",
 		# A one-time macro: work the user asked to run later, as them.
 		"schedule_run",
+		# The root agent's builder saves (an agent card, a routine): always gated, always asks.
+		"save_agent",
+		"save_routine",
 		# Rewrites the user's durable memory, which every later chat reads. Audited, not
 		# gated; a File Box, agent or scheduled run is refused it (remember.py).
 		"remember",
@@ -2434,6 +2437,9 @@ _GATED_WRITES = frozenset(
 		"unassign_from",
 		# Sets work to run later, unattended, as the user (a one-time macro).
 		"schedule_run",
+		# Build or change the person's own agent or routine (jarvis.agents.builder).
+		"save_agent",
+		"save_routine",
 	}
 )
 # #493: the agent-facing wiki surface, refused wholesale when the operator has
@@ -2518,6 +2524,9 @@ _BRAKE = frozenset(
 		# Scheduling work to run later is the user's call every time: an armed macro
 		# or an approved skill never sets up more unattended runs on its own.
 		"schedule_run",
+		# An agent or a routine is what later runs unattended as the person: every save asks.
+		"save_agent",
+		"save_routine",
 	}
 )
 # The unified COVERED set (design §3 A4): every gated write that is NOT a brake
@@ -3081,6 +3090,10 @@ def _describe_call(tool: str, args: dict) -> str:
 		if shown:
 			parts.append(f"targets=[{shown}]")
 		return " ".join(str(p) for p in parts)
+	if tool in ("save_agent", "save_routine"):
+		from jarvis.agents import builder
+
+		return builder.describe_save(tool, a)
 	parts = [tool]
 	for key in (
 		"doctype",

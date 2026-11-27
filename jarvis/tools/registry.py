@@ -214,6 +214,12 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# frappe.session.user (no user arg), so the model cannot reach another user's memory.
 	"recall",
 	"remember",
+	# The root agent's guided builder for user agents and their routines. propose_*
+	# only check and describe; save_* always ask (jarvis.api _BRAKE). See jarvis.agents.builder.
+	"propose_agent",
+	"save_agent",
+	"propose_routine",
+	"save_routine",
 )
 
 

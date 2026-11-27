@@ -1,0 +1,396 @@
+"""The root agent's guided builder: propose_agent, save_agent, propose_routine, save_routine.
+
+The propose tools never write. The save tools are always gated (a confirm card), write as
+the session user through the Agents page code, and are refused in a user agent's session
+or a routine run. Starter templates are checked against the real step registry."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import frappe
+
+from jarvis import api
+from jarvis.agents import routine_store, step_registry, templates
+from jarvis.chat import user_agents
+from jarvis.exceptions import PermissionDeniedError
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests.test_confirm_gate import _spy_mint
+from jarvis.tests.test_part3_security import _ensure_user
+from jarvis.tools import _agent_run_ctx
+from jarvis.tools.registry import dispatch
+
+ROUTINE = "Jarvis Routine"
+SALES_USER = "ab-sales@example.com"
+BUILDER_TOOLS = user_agents.BUILDER_TOOLS
+MAIL_TOOLS = '["get_list", "send_email"]'
+SALES_ARGS = {"title": "Quotation follow-up", "template": "sales_quotation_followup"}
+
+
+class BuilderCase(UserAgentCase):
+	def setUp(self):
+		super().setUp()
+		_ensure_user(SALES_USER, ["Jarvis User", "Sales User"])
+		frappe.db.delete(ROUTINE)
+		self.addCleanup(frappe.set_user, "Administrator")
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		self.addCleanup(lambda: setattr(frappe.flags, "in_agent_routine", False))
+
+	def tool(self, name, user=OWNER, **args):
+		with _as(user):
+			return dispatch(name, args)
+
+	def agents(self):
+		return frappe.db.count(DOCTYPE)
+
+	def routines(self):
+		return frappe.db.count(ROUTINE)
+
+
+class TestProposeAgent(BuilderCase):
+	def test_offers_templates_for_a_sales_user(self):
+		out = self.tool("propose_agent", user=SALES_USER)
+		by_key = {t["key"]: t for t in out["routine_templates"]}
+		self.assertEqual(
+			set(by_key), {"sales_quotation_followup", "overdue_invoice_reminder", "low_stock_alert"}
+		)
+		self.assertTrue(by_key["sales_quotation_followup"]["suggested"])
+		self.assertFalse(by_key["overdue_invoice_reminder"]["suggested"])
+		self.assertEqual(out["routine_templates"][0]["key"], "sales_quotation_followup")
+		self.assertIn("Sales User", out["roles"])
+		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
+		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
+		self.assertIn("get_list", sum(out["tool_choices"].values(), []))
+
+	def test_a_draft_is_checked_and_never_written(self):
+		out = self.tool(
+			"propose_agent",
+			agent_name="Quote helper",
+			instructions="You follow up on open quotations. Never promise a price.",
+			tools=["get_list", "send_email"],
+		)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["problems"], [])
+		self.assertIn("Agent: Quote helper", out["preview"])
+		self.assertIn("Tools (2): get_list, send_email", out["preview"])
+		self.assertEqual(self.agents(), 0)
+		self.sync.assert_not_called()
+
+	def test_a_bad_draft_comes_back_as_problems(self):
+		out = self.tool("propose_agent", agent_name="Builder", tools=["save_agent"])
+		self.assertFalse(out["valid"])
+		self.assertIn("save_agent", out["problems"][0])
+		self.assertEqual(self.agents(), 0)
+
+	def test_a_draft_for_an_update_never_changes_the_stored_agent(self):
+		agent = self.make_agent()
+		out = self.tool("propose_agent", agent=agent.name, instructions="New brief.", tools=["get_list"])
+		self.assertTrue(out["valid"], out)
+		stored = frappe.db.get_value(DOCTYPE, agent.name, ["instructions", "tools_json"], as_dict=True)
+		self.assertNotEqual(stored.instructions, "New brief.")
+
+	def test_the_builder_tools_cannot_be_picked(self):
+		self.assertFalse(set(BUILDER_TOOLS) & set(user_agents.pickable_tools()))
+		for group in user_agents.pickable_groups():
+			self.assertFalse({t["id"] for t in group["tools"]} & set(BUILDER_TOOLS))
+
+
+class TestSaveAgent(BuilderCase):
+	ARGS = {
+		"agent_name": "Quote helper",
+		"instructions": "You follow up on open quotations. Never promise a price.",
+		"tools": ["get_list", "send_email"],
+	}
+
+	def test_the_call_parks_a_confirm_card_and_writes_nothing(self):
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool("save_agent", dict(self.ARGS))
+		self.assertFalse(disp.called, "the agent was saved before the person confirmed")
+		self.assertEqual(r["data"]["status"], "pending_confirmation")
+		self.assertTrue(captured.get("token"))
+		self.assertEqual(self.agents(), 0)
+		self.assertIn("save_agent", api._BRAKE)
+		self.assertNotIn("save_agent", api._COVERED)
+		self.assertIn("Create agent Quote helper with 2 tools", api._describe_call("save_agent", self.ARGS))
+
+	def test_confirming_the_card_creates_the_callers_agent(self):
+		with _as(OWNER):
+			r = api.dispatch_confirmed("save_agent", dict(self.ARGS), allow_risky=True)
+		self.assertTrue(r["ok"], r)
+		row = frappe.db.get_value(DOCTYPE, r["data"]["name"], "*", as_dict=True)
+		self.assertEqual(row.owner, OWNER)
+		self.assertEqual(row.agent_name, "Quote helper")
+		self.assertEqual(row.visibility, "Private")
+		self.assertEqual(json.loads(row.tools_json), ["get_list", "send_email"])
+		self.assertEqual(row.enabled, 1)
+
+	def test_the_save_is_refused_when_the_call_was_not_carded(self):
+		from jarvis.tools import _write_risk
+
+		with _as(OWNER), _write_risk.guard_scope(brake=True):
+			with self.assertRaises(PermissionDeniedError):
+				dispatch("save_agent", dict(self.ARGS))
+		self.assertEqual(self.agents(), 0)
+
+	def test_five_agents_per_owner(self):
+		for i in range(5):
+			self.make_agent(agent_name=f"Agent {i}")
+		with self.assertRaisesRegex(frappe.ValidationError, "at most 5 agents"):
+			self.tool("save_agent", **self.ARGS)
+		self.assertEqual(self.agents(), 5)
+
+	def test_another_persons_agent_cannot_be_changed(self):
+		agent = self.make_agent()
+		with self.assertRaises(PermissionDeniedError):
+			self.tool("save_agent", user=OTHER, agent=agent.name, instructions="Hijacked.")
+		self.assertNotEqual(frappe.db.get_value(DOCTYPE, agent.name, "instructions"), "Hijacked.")
+
+	def test_the_owner_updates_their_agent(self):
+		agent = self.make_agent()
+		out = self.tool("save_agent", agent=agent.name, instructions="Short brief.", tools=["get_list"])
+		self.assertEqual((out["name"], out["created"]), (agent.name, False))
+		stored = frappe.db.get_value(DOCTYPE, agent.name, ["instructions", "tools_json"], as_dict=True)
+		self.assertEqual(stored.instructions, "Short brief.")
+		self.assertEqual(json.loads(stored.tools_json), ["get_list"])
+
+	def test_a_builder_tool_cannot_be_given_to_an_agent(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "save_routine"):
+			self.tool("save_agent", agent_name="Loop", tools=["save_routine"])
+		self.assertEqual(self.agents(), 0)
+
+	def test_the_feature_flag_applies(self):
+		self.flag(False)
+		with self.assertRaises(frappe.PermissionError):
+			self.tool("save_agent", **self.ARGS)
+
+
+class TestRoutineTools(BuilderCase):
+	def setUp(self):
+		super().setUp()
+		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
+
+	def test_propose_never_writes_and_reads_in_plain_words(self):
+		out = self.tool("propose_routine", agent=self.agent.name, **SALES_ARGS)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(self.routines(), 0)
+		self.assertEqual(len(out["plain_steps"]), 4)
+		self.assertTrue(out["plain_steps"][0].startswith("1. Find open quotations (Quotation)."))
+		self.assertIn("Waits for the person to approve.", out["plain_steps"][2])
+		self.assertEqual(out["when"], "On a schedule: 0 9 * * 1-5")
+
+	def test_propose_refuses_an_unregistered_step(self):
+		out = self.tool(
+			"propose_routine", agent=self.agent.name, title="X", steps=[{"step": "erp.nuke", "params": {}}]
+		)
+		self.assertFalse(out["valid"])
+		self.assertIn("unknown step type", out["problems"][0])
+
+	def test_the_agent_must_be_on_for_a_routine(self):
+		off = self.make_agent(tools_json=MAIL_TOOLS, enabled=0, agent_name="Off agent")
+		out = self.tool("propose_routine", agent=off.name, **SALES_ARGS)
+		self.assertFalse(out["valid"])
+		self.assertIn("Switch this agent on first", out["problems"][0])
+
+	def test_save_creates_the_routine_off_and_owned_by_the_caller(self):
+		with patch("jarvis.agents.routine_store.save_routine", wraps=routine_store.save_routine) as store:
+			out = self.tool("save_routine", agent=self.agent.name, **SALES_ARGS)
+		store.assert_called_once()
+		self.assertEqual(store.call_args.kwargs, {"owner": OWNER})
+		row = frappe.db.get_value(ROUTINE, out["routine"], "*", as_dict=True)
+		self.assertEqual((row.enabled, row.routine_owner, row.owner), (0, OWNER, OWNER))
+		self.assertEqual((row.agent, row.version, row.trigger_type, row.cron), (self.agent.name, 1, "schedule", "0 9 * * 1-5"))
+		self.assertIsNone(row.next_run_at, "a routine that is off has no next run")
+		steps = frappe.get_all(
+			"Jarvis Routine Step", filters={"parent": row.name}, fields=["step"], order_by="idx asc"
+		)
+		self.assertEqual(
+			[s.step for s in steps], ["erp.list", "think.json", "gate.approval", "erp.send_email"]
+		)
+		self.assertEqual((out["doctype"], out["enabled"]), (ROUTINE, 0))
+
+	def test_the_save_call_parks_a_confirm_card(self):
+		patcher, captured = _spy_mint()
+		args = {"agent": self.agent.name, **SALES_ARGS}
+		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool("save_routine", args)
+		self.assertFalse(disp.called)
+		self.assertEqual(r["data"]["status"], "pending_confirmation")
+		self.assertEqual(self.routines(), 0)
+		self.assertIn("save_routine", api._BRAKE)
+		self.assertIn(
+			"Save routine Quotation follow-up from the sales_quotation_followup template, switched off",
+			api._describe_call("save_routine", args),
+		)
+
+	def test_a_routine_is_saved_through_the_confirmed_path_too(self):
+		with _as(OWNER):
+			r = api.dispatch_confirmed(
+				"save_routine", {"agent": self.agent.name, **SALES_ARGS}, allow_risky=True
+			)
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(frappe.db.get_value(ROUTINE, r["data"]["name"], "enabled"), 0)
+
+	def test_save_refuses_an_unknown_step(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "unknown step type"):
+			self.tool(
+				"save_routine", agent=self.agent.name, title="X", steps=[{"step": "erp.nuke", "params": {}}]
+			)
+		self.assertEqual(self.routines(), 0)
+
+	def test_save_refuses_a_tool_not_on_the_agents_list(self):
+		reader = self.make_agent(tools_json='["get_list"]', enabled=1, agent_name="Reader")
+		with self.assertRaisesRegex(frappe.ValidationError, "send_email"):
+			self.tool("save_routine", agent=reader.name, **SALES_ARGS)
+		self.assertEqual(self.routines(), 0)
+
+	def test_save_refuses_a_write_with_no_approval_step(self):
+		steps = [
+			{"step": "erp.list", "out": "q", "params": {"doctype": "Quotation", "fields": ["name"]}},
+			{
+				"step": "erp.send_email",
+				"params": {
+					"input_from": "q",
+					"to_from": "name",
+					"subject_from": "name",
+					"body_from": "name",
+					"doctype": "Quotation",
+					"name_from": "name",
+				},
+			},
+		]
+		with self.assertRaisesRegex(frappe.ValidationError, "approval step must come before"):
+			self.tool("save_routine", agent=self.agent.name, title="No gate", steps=steps)
+
+	def test_save_refuses_a_condition_on_a_field_the_user_cannot_read(self):
+		frappe.make_property_setter(
+			{"doctype": "Note", "fieldname": "content", "property": "permlevel", "value": 1, "property_type": "Int"}
+		)
+		frappe.clear_cache(doctype="Note")
+
+		def undo():
+			frappe.db.delete("Property Setter", {"doc_type": "Note", "field_name": "content", "property": "permlevel"})
+			frappe.clear_cache(doctype="Note")
+
+		self.addCleanup(undo)
+		trigger = {"type": "document_event", "event_doctype": "Note", "event": "after_insert"}
+		steps = [{"step": "erp.list", "params": {"doctype": "Note", "fields": ["name"]}}]
+		kwargs = {"agent": self.agent.name, "steps": steps}
+		with self.assertRaisesRegex(frappe.ValidationError, "cannot be used.*content"):
+			self.tool(
+				"save_routine", title="Peek", trigger={**trigger, "event_condition": {"content": "secret"}}, **kwargs
+			)
+		self.assertEqual(self.routines(), 0)
+		# Control: a field the person can read passes the same check.
+		out = self.tool(
+			"save_routine", title="Fine", trigger={**trigger, "event_condition": {"title": "Open"}}, **kwargs
+		)
+		self.assertEqual(frappe.db.get_value(ROUTINE, out["routine"], "enabled"), 0)
+
+	def test_another_person_cannot_save_a_routine_on_a_private_agent(self):
+		with self.assertRaises(frappe.PermissionError):
+			self.tool("save_routine", user=OTHER, agent=self.agent.name, **SALES_ARGS)
+		self.assertEqual(self.routines(), 0)
+
+	def test_the_same_title_is_not_saved_twice(self):
+		self.tool("save_routine", agent=self.agent.name, **SALES_ARGS)
+		with self.assertRaisesRegex(frappe.ValidationError, "already have a routine with this title"):
+			self.tool("save_routine", agent=self.agent.name, **SALES_ARGS)
+		self.assertEqual(self.routines(), 1)
+
+	def test_template_answers_fill_the_steps(self):
+		stocker = self.make_agent(tools_json='["get_list"]', enabled=1, agent_name="Stocker")
+		out = self.tool(
+			"propose_routine",
+			agent=stocker.name,
+			template="low_stock_alert",
+			answers={"threshold": 12},
+		)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["steps"][0]["params"]["filters"], {"actual_qty": ["<", 12]})
+		self.assertEqual(out["steps"][2]["params"]["template"], "{count} items are low on stock.")
+
+	def test_an_unknown_template_is_refused(self):
+		out = self.tool("propose_routine", agent=self.agent.name, template="nope")
+		self.assertFalse(out["valid"])
+		self.assertIn("nope", out["problems"][0])
+
+
+class TestStarterTemplates(BuilderCase):
+	def test_each_template_passes_the_step_checks_for_an_agent_with_its_tools(self):
+		found = templates.list_templates()
+		self.assertEqual(len(found), 3)
+		for template in found:
+			with self.subTest(template=template["key"]):
+				agent = self.make_agent(
+					tools_json=json.dumps(template["tools"]), enabled=1, agent_name=template["key"][:40]
+				)
+				plan = templates.render(template)
+				rows = [
+					{"step_no": n, "step": s["step"], "params_json": json.dumps(s["params"]), "out": s.get("out")}
+					for n, s in enumerate(plan["steps"], start=1)
+				]
+				step_registry.check_steps(rows, agent=agent.name)
+				self.assertTrue(all(step_registry.spec(s["step"]) for s in plan["steps"]))
+				self.assertNotIn("@", json.dumps(plan["steps"]))
+
+	def test_a_template_needs_the_tools_it_names(self):
+		agent = self.make_agent(tools_json='["get_doc"]', enabled=1)
+		plan = templates.render(templates.get_template("overdue_invoice_reminder"))
+		rows = [
+			{"step_no": n, "step": s["step"], "params_json": json.dumps(s["params"]), "out": s.get("out")}
+			for n, s in enumerate(plan["steps"], start=1)
+		]
+		with self.assertRaisesRegex(frappe.ValidationError, "get_list"):
+			step_registry.check_steps(rows, agent=agent.name)
+
+	def test_a_wrong_answer_is_refused(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "must be a number"):
+			templates.render(templates.get_template("low_stock_alert"), {"threshold": "many"})
+
+
+class TestAgentCannotBuild(BuilderCase):
+	CALLS = {
+		"propose_agent": {"agent_name": "Child"},
+		"save_agent": {"agent_name": "Child", "tools": ["get_list"]},
+		"propose_routine": {"template": "sales_quotation_followup"},
+		"save_routine": {"template": "sales_quotation_followup"},
+	}
+
+	def setUp(self):
+		super().setUp()
+		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
+
+	def test_the_four_tools_are_refused_in_a_user_agent_session(self):
+		_agent_run_ctx.set_session_key(f"agent:{self.agent.agent_id}:dashboard:jarvis-chat-x-1")
+		for name, args in self.CALLS.items():
+			with self.subTest(tool=name):
+				if name.endswith("routine"):
+					args = {**args, "agent": self.agent.name}
+				with self.assertRaisesRegex(PermissionDeniedError, "cannot build or change agents"):
+					self.tool(name, **args)
+		self.assertEqual(self.agents(), 1)
+		self.assertEqual(self.routines(), 0)
+
+	def test_the_four_tools_are_refused_in_a_telegram_session(self):
+		_agent_run_ctx.set_session_key(f"agent:{self.agent.agent_id}:telegram:direct:42")
+		for name, args in self.CALLS.items():
+			with self.subTest(tool=name), self.assertRaises(PermissionDeniedError):
+				self.tool(name, **({**args, "agent": self.agent.name} if name.endswith("routine") else args))
+
+	def test_the_four_tools_are_refused_in_a_routine_run(self):
+		frappe.flags.in_agent_routine = True
+		frappe.flags.agent_routine_agent = self.agent.name
+		for name, args in self.CALLS.items():
+			with self.subTest(tool=name), self.assertRaises(PermissionDeniedError):
+				self.tool(name, **({**args, "agent": self.agent.name} if name.endswith("routine") else args))
+
+	def test_the_call_limiter_never_lets_an_agent_call_them(self):
+		"""The tool limiter answers a refusal for every builder tool, even when the owner
+		put the name in the agent's tool list by hand."""
+		frappe.db.set_value(DOCTYPE, self.agent.name, "tools_json", json.dumps(list(BUILDER_TOOLS)))
+		key = f"agent:{self.agent.agent_id}:dashboard:jarvis-chat-x-1"
+		for name in BUILDER_TOOLS:
+			with self.subTest(tool=name):
+				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name))

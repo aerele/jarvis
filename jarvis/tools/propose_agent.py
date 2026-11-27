@@ -1,0 +1,31 @@
+"""Check an agent draft for the person and describe it. Never writes.
+
+With no card field it answers what the interview needs (roles, tool choices, starter
+routines, questions). With card fields it validates the draft the way the Agents page
+would on save. Main chat only: a user agent's session is refused."""
+
+from jarvis.agents import builder
+
+
+def propose_agent(
+	agent: str | None = None,
+	agent_name: str | None = None,
+	instructions: str | None = None,
+	tools: list | None = None,
+	connector_actions: list | None = None,
+	skills: list | None = None,
+	model_ref: str | None = None,
+	enabled: bool | None = None,
+	role_hint: str | None = None,
+) -> dict:
+	return builder.propose_agent(
+		agent=agent,
+		agent_name=agent_name,
+		instructions=instructions,
+		tools=tools,
+		connector_actions=connector_actions,
+		skills=skills,
+		model_ref=model_ref,
+		enabled=enabled,
+		role_hint=role_hint,
+	)

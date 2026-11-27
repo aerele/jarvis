@@ -72,21 +72,7 @@ def create_agent(agent_name: str, avatar_shape: str | None = None, avatar_color:
 	"""``data``: AgentDTO of the new agent. It starts switched off, private, with no tools."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	name = (agent_name or "").strip()
-	doc = frappe.get_doc(
-		{
-			"doctype": DOCTYPE,
-			"agent_name": name,
-			"instructions": DEFAULT_BRIEF.format(name=name),
-			"tools_json": "[]",
-			"enabled": 0,
-			"visibility": "Private",
-			"avatar_shape": avatar_shape or "",
-			"avatar_color": avatar_color or "",
-		}
-	)
-	doc.insert()
-	return _ok(_dto(doc.name))
+	return _ok(_dto(create_card(agent_name, avatar_shape, avatar_color).name))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -95,14 +81,7 @@ def update_agent(name: str, **fields) -> dict:
 	"""Owner only. ``data``: AgentDTO after the change. Accepts only ``UPDATE_KEYS``."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	fields = {k: v for k, v in fields.items() if k not in _TRANSPORT_KEYS}
-	unknown = sorted(set(fields) - UPDATE_KEYS)
-	if unknown:
-		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
-	doc = _owned_doc(name)
-	for key, value in fields.items():
-		_apply(doc, key, value)
-	doc.save()
+	update_card(name, fields)
 	return _ok(_dto(name))
 
 
@@ -192,6 +171,49 @@ def search_share_targets(txt: str = "", limit: int | str = 10) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# the card write path (shared with the root agent's builder tools)
+# --------------------------------------------------------------------------- #
+def create_card(
+	agent_name: str,
+	avatar_shape: str | None = None,
+	avatar_color: str | None = None,
+	fields: dict | None = None,
+):
+	"""Insert the caller's new agent and return the document. It starts switched off,
+	private, with no tools, unless ``fields`` (only ``UPDATE_KEYS``) say otherwise. The
+	card controller enforces the caps. Callers check the feature flag."""
+	name = (agent_name or "").strip()
+	fields = _checked_fields(fields or {})
+	doc = frappe.get_doc(
+		{
+			"doctype": DOCTYPE,
+			"agent_name": name,
+			"instructions": DEFAULT_BRIEF.format(name=name),
+			"tools_json": "[]",
+			"enabled": 0,
+			"visibility": "Private",
+			"avatar_shape": avatar_shape or "",
+			"avatar_color": avatar_color or "",
+		}
+	)
+	for key, value in fields.items():
+		_apply(doc, key, value)
+	doc.insert()
+	return doc
+
+
+def update_card(name: str, fields: dict):
+	"""Owner only: apply ``fields`` (only ``UPDATE_KEYS``) to agent ``name`` and save.
+	Returns the document."""
+	fields = _checked_fields(fields)
+	doc = _owned_doc(name)
+	for key, value in fields.items():
+		_apply(doc, key, value)
+	doc.save()
+	return doc
+
+
+# --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
 def _dto(name: str) -> dict:
@@ -237,6 +259,14 @@ def _shared_candidates(user: str) -> list:
 		.orderby(agent.creation)
 		.run(as_dict=True)
 	)
+
+
+def _checked_fields(fields: dict) -> dict:
+	fields = {k: v for k, v in fields.items() if k not in _TRANSPORT_KEYS}
+	unknown = sorted(set(fields) - UPDATE_KEYS)
+	if unknown:
+		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
+	return fields
 
 
 def _apply(doc, key: str, value) -> None:

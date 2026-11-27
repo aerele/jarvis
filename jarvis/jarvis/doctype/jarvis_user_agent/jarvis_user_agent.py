@@ -103,7 +103,9 @@ class JarvisUserAgent(NotRenamable, Document):
 	def _refuse_tool_write(self):
 		from jarvis.tools.registry import in_tool_dispatch
 
-		if in_tool_dispatch():
+		# The one exception: the root agent's save tools, after the person confirmed
+		# the card (``jarvis.agents.builder.write_scope``).
+		if in_tool_dispatch() and not frappe.flags.get("agent_builder_save"):
 			frappe.throw(
 				_("Agents can only be changed on the Agents page, not from a chat."), frappe.PermissionError
 			)
