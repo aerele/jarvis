@@ -415,6 +415,20 @@ describe("ApprovalsBoard one inbox", () => {
 		expect(text).toContain("2 of 2 questions");
 	});
 
+	it("lists a routine request under Needs your decision with a Routine chip, not under Questions", async () => {
+		state.ar = [ar("AR-1"), ar("AR-R", { source: "Routine" })];
+		const w = await board();
+		const g = group(w);
+		expect(g.text()).toContain("Needs your decision (5)");
+		const routine = g.findAll("button").find((b) => b.text().includes("Question AR-R"));
+		expect(routine.text()).toContain("Routine");
+		expect(routine.text()).not.toContain("File Box");
+		const text = rail(w).text();
+		expect(text.indexOf("Question AR-R")).toBeLessThan(text.indexOf("Questions"));
+		expect(text.indexOf("Questions")).toBeLessThan(text.indexOf("Question AR-1"));
+		expect(text).toContain("1 of 1 questions");
+	});
+
 	it("collapses the group", async () => {
 		const w = await board();
 		const header = group(w).find("[aria-expanded]");

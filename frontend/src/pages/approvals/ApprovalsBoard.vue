@@ -279,6 +279,38 @@
 									>Opens for review once the run pauses.</span
 								>
 							</component>
+							<!-- a routine run waiting for its approval: a decision, not a question -->
+							<button
+								v-for="row in routineRows"
+								:key="row.name"
+								class="flex w-full items-start gap-3 px-4 py-3 text-left"
+								:class="
+									row.name === selectedId
+										? 'bg-surface-selected shadow-sm'
+										: 'hover:bg-surface-gray-2'
+								"
+								@click="onRowClick(row)"
+							>
+								<div class="min-w-0 flex-1">
+									<div class="truncate text-base text-ink-gray-9">
+										{{ row.title || row.name }}
+									</div>
+									<div class="mt-1 flex items-center gap-2">
+										<Badge variant="subtle" theme="gray" label="Routine" />
+										<Tooltip :text="exactDate(row.creation)">
+											<span class="whitespace-nowrap text-sm text-ink-gray-7">{{
+												timeAgo(row.creation)
+											}}</span>
+										</Tooltip>
+									</div>
+								</div>
+								<Badge
+									class="mt-0.5 shrink-0"
+									variant="subtle"
+									:theme="STATUS_THEME[row.status] || 'gray'"
+									:label="row.status"
+								/>
+							</button>
 						</div>
 						<div
 							v-if="wikiTotal > wikiShown"
@@ -288,7 +320,7 @@
 						</div>
 					</div>
 				</section>
-				<template v-if="railRows.length">
+				<template v-if="questionRows.length">
 					<div
 						v-if="showActions"
 						class="px-4 pb-1 pt-3 text-2xs font-medium uppercase tracking-wide text-ink-gray-7"
@@ -297,7 +329,7 @@
 					</div>
 					<div class="flex flex-col divide-y">
 						<button
-							v-for="row in railRows"
+							v-for="row in questionRows"
 							:key="row.name"
 							class="flex w-full items-start gap-3 px-4 py-3 text-left"
 							:class="
@@ -365,7 +397,7 @@
 						/>
 						<div v-else />
 						<div class="text-sm text-ink-gray-7">
-							{{ railRows.length }} of {{ railTotal }} questions
+							{{ questionRows.length }} of {{ railTotal - routineRows.length }} questions
 						</div>
 					</div>
 				</template>
@@ -1084,10 +1116,14 @@ const visibleActions = computed(() =>
 	filterActionRows(searchedActions.value, { document_type: filters.document_type || "" })
 );
 const showActions = computed(
-	() => isPending.value && (visibleActions.value.length > 0 || !!actionsError.value)
+	() =>
+		isPending.value &&
+		(visibleActions.value.length > 0 || routineRows.value.length > 0 || !!actionsError.value)
 );
 // counted like the badge: a sheet still listing waits on no one yet
-const decisionCount = computed(() => visibleActions.value.filter((a) => !a.collecting).length);
+const decisionCount = computed(
+	() => visibleActions.value.filter((a) => !a.collecting).length + routineRows.value.length
+);
 
 // composable debounces search → resetLoad; the input just writes the ref
 function onSearch(v) {
@@ -1198,6 +1234,13 @@ const railRows = computed(() => {
 	return [seed, ...rows.value];
 });
 // the seed sits outside the server's filtered total - count it explicitly
+// A routine's approval is a decision to make, so it joins "Needs your decision".
+const routineRows = computed(() =>
+	isPending.value ? railRows.value.filter((r) => r.source === "Routine") : []
+);
+const questionRows = computed(() =>
+	railRows.value.filter((r) => !routineRows.value.includes(r))
+);
 const railTotal = computed(() => total.value + (railRows.value.length - rows.value.length));
 
 // A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "wiki:<ar>".
