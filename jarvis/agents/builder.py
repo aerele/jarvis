@@ -220,6 +220,9 @@ def _agent_call(user: str, spec: dict):
 def _clean_agent_spec(spec: dict) -> dict:
 	spec = dict(spec)
 	spec["agent"] = _text(spec.get("agent"), _("The agent"))
+	for key, what in (("instructions", _("The instructions")), ("model_ref", _("The model"))):
+		if spec.get(key) is not None:
+			spec[key] = _text(spec[key], what)
 	if spec.get("agent_name") is not None:
 		spec["agent_name"] = clean_label(spec["agent_name"], MAX_NAME, _("The agent name")) or None
 	return spec
@@ -629,9 +632,11 @@ def _agent_card(user: str, call: dict) -> dict:
 	update shows what changes, the counts of what stays, the agent's current name and
 	how many people or roles it is shared with."""
 	name = call.get("agent") or ""
-	doc = _agent_call(user, call)[1]  # first: it refuses an agent the caller does not own
-	before = _stored_card(name) if name else None
-	after = {k: _stored_value(doc, k) for k in (*CARD_KEYS, "enabled")}
+	doc = _agent_call(user, call)[1]  # refuses an agent the caller does not own
+	stored = doc.get_doc_before_save() if name else None  # the update target as stored now
+	keys = (*CARD_KEYS, "enabled")
+	after = {k: _stored_value(doc, k) for k in keys}
+	before = {k: _stored_value(stored, k) for k in keys} if stored else None
 
 	def changed(key):
 		return before is None or (key in call and after[key] != before[key])
@@ -644,8 +649,8 @@ def _agent_card(user: str, call: dict) -> dict:
 		"action": "update" if name else "create",
 		"agent": name,
 		"name": doc.agent_name,
-		"current_name": before["agent_name"] if before else "",
-		"shared_with": before["shared_with"] if before else 0,
+		"current_name": stored.agent_name if stored else "",
+		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
 		"model_changed": changed("model_ref"),
@@ -670,39 +675,6 @@ def _section(is_changed: bool, count: int, **lists) -> dict:
 		"changed": is_changed,
 		"count": count,
 		**{k: (v if is_changed else []) for k, v in lists.items()},
-	}
-
-
-def _stored_card(name: str) -> dict:
-	"""The update target as stored now (the caller owns it: checked by ``_agent_call``)."""
-	row = frappe.db.get_value(
-		api_agents.DOCTYPE,
-		name,
-		["agent_name", "instructions", "tools_json", "skills_json", "model_ref", "enabled", "visibility"],
-		as_dict=True,
-	)
-	if not row:
-		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
-	actions = frappe.get_all(  # system context: rows of the caller's own agent
-		"Jarvis User Agent Connector Action",
-		filters={"parent": name, "parenttype": api_agents.DOCTYPE},
-		fields=["connector", "action"],
-		order_by="idx asc",
-	)
-	shared = (
-		frappe.db.count(access.ACCESS, {"parent": name, "parenttype": api_agents.DOCTYPE})
-		if row.visibility == "Shared"
-		else 0
-	)
-	return {
-		"agent_name": row.agent_name,
-		"instructions": row.instructions or "",
-		"tools": user_agents.picked_tools(row.tools_json),
-		"skills": list(frappe.parse_json(row.skills_json or "[]")),
-		"connector_actions": [{"connector": a.connector, "action": a.action} for a in actions],
-		"model_ref": row.model_ref or "",
-		"enabled": cint(row.enabled),
-		"shared_with": shared,
 	}
 
 
@@ -764,12 +736,24 @@ def _routine_card(user: str, call: dict) -> dict:
 		"agent_name": agent.agent_name,
 		"agent_owner": owner,
 		"trigger": _trigger_card(values),
-		"steps": [line.split(". ", 1)[1] for line in _plain_steps(draft["steps"])],
+		"steps": [_card_step(row) for row in draft["steps"]],
 		"will": wills,
 		"max_items": MAX_ITEMS,
 		"max_model_calls": MAX_MODEL_CALLS,
 		"enabled": False,
 	}
+
+
+def _card_step(row: dict) -> str:
+	"""One step in plain words. A label the model wrote never hides what the step is:
+	the registry's own name for it is shown beside a label that differs."""
+	spec = step_registry.spec(row["step"])
+	parts = [spec.label] if row["label"] and row["label"] != spec.label else []
+	doctype = json.loads(row["params_json"]).get("doctype")
+	if doctype:
+		parts.append(str(doctype))
+	line = (row["label"] or spec.label) + (f" ({', '.join(parts)})" if parts else "")
+	return line + (" Waits for you to approve." if spec.kind == "gate" else "")
 
 
 def _trigger_card(values: dict) -> dict:
@@ -823,9 +807,10 @@ def describe_save(tool: str, args: dict) -> str:
 		new_name = _shown(a.get("agent_name"), MAX_NAME)
 		target = a.get("agent") if isinstance(a.get("agent"), str) else ""
 		if target:
-			current = _shown(
-				frappe.db.get_value(api_agents.DOCTYPE, target, "agent_name") or target, MAX_NAME
-			)
+			# Only the owner learns an agent's name from its id.
+			mine = access.may_edit(target, frappe.session.user)
+			stored = frappe.db.get_value(api_agents.DOCTYPE, target, "agent_name") if mine else None
+			current = _shown(stored or target, MAX_NAME)
 			line = f"Update agent {current}"
 			if new_name and new_name != current:
 				line += f", renamed to {new_name}"

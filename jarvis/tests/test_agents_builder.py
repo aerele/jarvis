@@ -895,7 +895,11 @@ class TestAgentSaveCard(CardCase):
 		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": []})
 		self.assertEqual(sealed["agent"], target.name)
 		self.assertNotIn("instructions", sealed)
-		line = builder.describe_save("save_agent", sealed)
+		with _as(OWNER):
+			line = builder.describe_save("save_agent", sealed)
+		self.assertNotIn(
+			"Payroll bot", builder.describe_save("save_agent", sealed), "a stranger learns no name"
+		)
 		self.assertIn("Payroll bot", line)
 		self.assertIn("Foo", line)
 
@@ -930,6 +934,7 @@ class TestAgentSaveCard(CardCase):
 		self.assertEqual(json.loads(row.tools_json), sorted(card["tools"]["read"] + card["tools"]["write"]))
 		self.assertEqual(row.enabled, 1 if card["enabled"] else 0)
 		self.assertEqual(row.model_ref or "", "")
+		self.assertEqual(bool(row.memory_enabled), card["memory"])
 		# A card edited after the seal never runs.
 		stored = frappe._dict(
 			name="PA-1", kind="chat", tool="save_agent", card=card, preview={"card": card}, summary=""
@@ -992,7 +997,8 @@ class TestRoutineSaveCard(CardCase):
 		self.assertTrue(trigger["next_run"])
 		self.assertIn("0 9 * * 1-5", trigger["text"])
 		self.assertEqual(len(card["steps"]), 4)
-		self.assertTrue(card["steps"][0].startswith("Find open quotations"))
+		self.assertTrue(card["steps"][0].startswith("Find open quotations ("))
+		self.assertIn("Quotation", card["steps"][0])
 		self.assertEqual(card["will"], ["Will send emails about Quotation records."])
 		self.assertEqual((card["max_items"], card["max_model_calls"]), (50, 60))
 		self.assertIs(card["enabled"], False)
@@ -1065,8 +1071,10 @@ class TestRoutineSaveCard(CardCase):
 				out = self.tool("propose_routine", **{"agent": self.agent.name, **args})
 				self.assertFalse(out["valid"], out)
 				self.assertTrue(out["problems"][0])
-		message = self.refused("save_agent", {"agent_name": 5, "tools": ["get_list"]})
-		self.assertTrue(message)
+		for bad in ({"agent_name": 5}, {"instructions": 5}, {"model_ref": ["openai/x"]}):
+			with self.subTest(bad=bad):
+				message = self.refused("save_agent", {"agent_name": "Typed", "tools": ["get_list"], **bad})
+				self.assertIn("must be text", message)
 
 	def test_missing_and_unshared_agent_read_the_same(self):
 		private = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Private one")
