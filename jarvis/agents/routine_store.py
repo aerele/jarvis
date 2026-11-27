@@ -65,7 +65,7 @@ def delete_routine(name: str, *, owner: str) -> None:
 	_owned(name, owner)
 	if run_in_progress([name]):
 		frappe.throw(_(IN_PROGRESS))
-	_delete_runs(name, owner)
+	delete_runs(name, owner)
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
 	frappe.delete_doc("Jarvis Routine", name, ignore_permissions=True)
 
@@ -85,7 +85,7 @@ def run_in_progress(routines: list[str]) -> bool:
 	)
 
 
-def _delete_runs(routine: str, owner: str) -> None:
+def delete_runs(routine: str, owner: str) -> None:
 	"""Remove the owner's runs of the routine, their steps and gate requests, in the
 	caller's transaction."""
 	# system context: the routine is the caller's own (checked by _owned) and a run of it

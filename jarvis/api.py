@@ -3900,6 +3900,7 @@ def dispatch_confirmed(
 	provenance_name: str = "",
 	allow_risky: bool = False,
 	uncarded: bool = False,
+	conversation: str | None = None,
 ) -> dict:
 	"""Execute a confirmed gated write. Public seam used by ``confirm_tool``
 	AFTER ``pending_confirm.consume`` has validated owner + single-use. Runs
@@ -3933,6 +3934,8 @@ def dispatch_confirmed(
 	enveloped in plain words, and its failure is never fixable (E3)."""
 	from jarvis.tools import _guarded_structure, _write_risk
 
+	if tool == "call_connector" and (refusal := _agent_connector_refusal(args, conversation)):
+		return {"ok": True, "data": refusal}
 	try:
 		risk = _write_risk.check(tool, args, guarded=allow_risky)
 	except WriteRefusedError as e:
@@ -3997,6 +4000,25 @@ def dispatch_confirmed(
 			provenance=provenance,
 		)
 	return result
+
+
+def _agent_connector_refusal(args, conversation: str | None) -> dict | None:
+	"""A confirmed ``call_connector`` card of a chat bound to a user agent runs from the
+	browser, with no plugin session key, so the broker's per-agent gate does not see it.
+	Ask it again here, as the confirming person: they must still be allowed to use the
+	agent, and the action must still be on its list. Other chats: None."""
+	if not conversation or not isinstance(args, dict):
+		return None
+	agent_id = frappe.db.get_value("Jarvis Conversation", conversation, "user_agent")
+	if not agent_id:
+		return None
+	agent = frappe.db.get_value("Jarvis User Agent", {"agent_id": agent_id}, "name")
+	from jarvis.connectors import broker
+
+	connector, action = args.get("connector"), args.get("action")
+	if not agent or not isinstance(connector, str) or not isinstance(action, str):
+		return broker.confirm_denial("", frappe.session.user, str(connector), str(action))
+	return broker.confirm_denial(agent, frappe.session.user, connector, action)
 
 
 def _never_fixable(result: dict) -> None:

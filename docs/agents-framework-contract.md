@@ -756,3 +756,91 @@ a plain reason, and the run goes on.
   aside." ("Nothing to approve." with none set aside, "1 item was" for one) and the owner gets
   a notice "Routine <title> finished" with the same line. `RunDTO.exceptions` already carries
   every set-aside item, so the run view shows them.
+
+## Amendments 11 (card, memory and trigger review fixes)
+
+Nothing above is renamed or removed. These change behaviour only where they say so.
+
+Triggers (`jarvis.agents.triggers`, `runner.start`, the Routine controller):
+
+- A routine that is off does not start from a trigger. `runner.start` reads `enabled` fresh
+  and refuses (`PermissionError`, "This routine is switched off.") for every trigger except
+  `manual`; "Run now" on an off routine stays open to its owner. The document-event path also
+  reads the row (enabled, type, doctype, event, condition, owner) with one `get_value` before
+  it starts anything, so a stale cache cannot start a routine.
+- The cached trigger map is `{doctype: [(routine name, owner, event)]}`: no condition text.
+  The condition is read from the routine's row only when doctype and event match.
+- Limits, checked on save (Routine controller, `triggers.parse_condition`) and again at fire
+  time: `event_condition` at most 4096 bytes, `in` / `not in` lists at most 100 values, at most
+  3 container levels (field, tests, list), plain JSON (a `RecursionError` on parse is a plain
+  refusal). At most 20 ENABLED document-event routines per owner; switching on the 21st is
+  refused. The count starts when a routine starts to count (new, switched on, or retyped), so a
+  routine already on stays saveable.
+- Operand types are checked per field type, on save and at fire time: number fields take a
+  number (or numeric text), Check fields take true / false / 0 / 1, date fields take parseable
+  date text, other fields take text or a number. A list, dict or bool in the wrong place is a
+  `ConditionError` (no fire). `null` is allowed only for `=` and `!=`. `changed` needs a bool.
+- The dedupe key of a document event is `<routine>:<sha256 hex>` of doctype, name, method and
+  `modified` joined by NUL, so a long record name cannot overflow the 140 character column. The
+  schedule key keeps its readable form.
+- A refused or skipped start never reaches the person saving the document. `on_doc_event` and
+  `run_due_routines` cut `frappe.message_log` back to its length on entry. The Error Log gets
+  at most one row per routine and title per hour (Redis TTL key). The routine OWNER gets one
+  Notification Log per routine per day: "Your routine <title> did not start: <reason>."
+- The deny list adds Prepared Report, Integration Request, Webhook Request Log, Energy Point
+  Log, View Log, Deleted Document, Submission Queue, Email Flag Queue, Unhandled Email, RQ Job,
+  Error Snapshot, Data Import Log, Notification Settings, Session Default, and every DocType
+  with `istable` or `issingle`.
+
+Card, sync and sharing:
+
+- Capabilities: the site cannot ask a host what it supports before a push, so the sync reads
+  the typed 409. `user_agents_unsupported_fleet` (keys `model`, `skills`) and
+  `user_agent_telegram_unsupported` (key `telegram`) do not fail the push any more: every
+  agent that carries the refused key is sent again without it, the rest go through in the same
+  push. Each such agent is marked Failed with the sentence for the code (it runs with the
+  workspace defaults, or with no bot), and its row is Synced again on the next push that the
+  host accepts. At most 6 attempts per run.
+- `model_ref` is checked against the pool at payload time. A model the pool no longer offers
+  is left out of the entry and the row is Synced with `sync_error = model_not_offered` and a
+  plain message. An unreadable pool drops nothing.
+- Deleting an agent also deletes the routines of people who can no longer use it (unshared,
+  disabled, deleted), through `routine_store.delete_routine` in system context. Routines of
+  people who still have access block with the existing sentence; a run in progress blocks.
+- Unsharing switches the enabled routines of the person who lost the agent off at once and
+  sends one notice per routine (`jarvis.agents.lifecycle.on_agent_update`, a `Jarvis User
+  Agent` `on_update` hook).
+- `list_agents` judges the person once and takes the shared candidates from one query.
+- `list_models` needs the caller to own an agent or be allowed to create one (under the owner
+  cap). `search_share_targets` answers `[]` for fewer than 2 characters and allows 30 searches
+  per person per minute (`TooManyRequestsError`).
+- `list_routines` answers "Agent not found." for a missing agent and for one not shared with
+  the caller. A person who lost the agent but still has routines on it sees their own.
+
+Row access:
+
+- `Jarvis User Agent` has `permission_query_conditions` and `has_permission` hooks: the owner
+  (every ptype), people the agent is shared with while it is on (read and select only), and
+  Administrator. System Manager gets no pass. Why: v1 is owner only
+  (`user_agents.get_owned`), and nothing legitimate reads these rows as System Manager. The sync
+  job, the card API, the scheduler and the channel code read in system context, and admin never
+  reads the rows over Frappe (it receives the pushed payload).
+- A confirmed `call_connector` card of a chat bound to a user agent is checked at confirm
+  time (`api.dispatch_confirmed(..., conversation=)`, `broker.confirm_denial`): the person must
+  still be allowed to use the agent (`agent_not_usable`) and the action must still be on its
+  list (`action_not_on_agent`). A confirm has no plugin session key, so the broker gate alone
+  never saw it.
+
+Memory and users:
+
+- The `Jarvis Agent Memory` controller refuses text over 8192 bytes, so a Desk write cannot
+  pass the API cap. `set_my_memory` retries a deadlock or lock timeout once, then says so in a
+  plain sentence. A duplicate first insert is retried inside `memory.write`.
+- Unsharing keeps the person's memory row (they may be shared again). `clear_my_memory` still
+  works for a person who lost access and has a row.
+- Deleting a User deletes their memory rows, channel links, link codes, routines (through
+  `routine_store`, with their runs and gate requests) and any leftover runs and run steps
+  (`jarvis.agents.lifecycle.on_user_trash`, a `User` `on_trash` hook, which runs before
+  Frappe's link check). A routine with a run in progress stops the delete with a plain sentence.
+  These doctypes are NOT added to `ignore_links_on_delete`: that hook is keyed on the holding
+  doctype, so it would also let an agent be deleted from Desk with routines still pointing at it.

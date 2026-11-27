@@ -39,6 +39,33 @@ UPDATE_KEYS = frozenset(
 _TRANSPORT_KEYS = frozenset({"cmd"})
 _NEVER_TARGETS = ("Guest", "All", "Administrator")
 _MAX_TARGETS = 50
+_MIN_SEARCH = 2
+_SEARCHES_PER_MINUTE = 30
+_SEARCH_KEY = "jarvis:agent_share_search:{user}:{minute}"
+
+
+def _may_build_agents(user: str) -> bool:
+	"""A person who owns an agent, or may still create one (the same people the card
+	pick lists are for)."""
+	if frappe.db.exists(DOCTYPE, {"owner": user}):
+		return True
+	return bool(frappe.has_permission(DOCTYPE, "create", user=user)) and (
+		frappe.db.count(DOCTYPE, {"owner": user}) < user_agents.MAX_PER_OWNER
+	)
+
+
+def _rate_limit(user: str) -> None:
+	"""At most ``_SEARCHES_PER_MINUTE`` share searches per person per minute."""
+	import time
+
+	key = _SEARCH_KEY.format(user=user, minute=int(time.time() // 60))
+	try:
+		count = cint(frappe.cache.get_value(key, expires=True)) + 1
+		frappe.cache.set_value(key, count, expires_in_sec=120)
+	except Exception:
+		return  # Redis trouble must not lock people out of sharing
+	if count > _SEARCHES_PER_MINUTE:
+		frappe.throw(_("Too many searches. Wait a minute and try again."), frappe.TooManyRequestsError)
 
 
 def _ok(data) -> dict:
@@ -54,7 +81,10 @@ def list_agents() -> dict:
 		return _ok([])
 	user = frappe.session.user
 	rows = frappe.get_list(DOCTYPE, filters={"owner": user}, fields=["*"], order_by="creation asc")
-	rows += [r for r in _shared_candidates(user) if access.row_allows(r, user)]
+	# Each candidate already names the caller or one of their roles and is enabled and
+	# Shared (the query), so the person is judged once, not once per candidate.
+	if access.person_ok(user):
+		rows += _shared_candidates(user)
 	return _ok(card.agent_dtos(rows, user))
 
 
@@ -98,17 +128,31 @@ def delete_agent(name: str) -> dict:
 
 
 def _clear_own_routines(agent: str, user: str) -> None:
-	"""Delete the caller's routines of the agent (with their runs) before the agent goes.
-	Refuse, changing nothing, while another person has a routine on it or a run is in
-	progress."""
-	# system context: a yes/no about other people's routines on the caller's own agent
-	if frappe.db.exists("Jarvis Routine", {"agent": agent, "routine_owner": ["!=", user]}):
+	"""Delete the routines of the agent (with their runs) before the agent goes: the
+	caller's own, and those of people who can no longer use the agent (unshared, disabled
+	or deleted). Refuse, changing nothing, while a person who still has access has a
+	routine on it or a run is in progress."""
+	# system context: other people's routines on the caller's own agent. Those of people
+	# who lost access go with the agent; they could never delete it themselves.
+	others = frappe.get_all(
+		"Jarvis Routine",
+		filters={"agent": agent, "routine_owner": ["!=", user]},
+		fields=["name", "routine_owner"],
+	)
+	agent_row = frappe.db.get_value(DOCTYPE, agent, ["name", "owner", "enabled", "visibility"], as_dict=True)
+	reach: dict[str, bool] = {}
+	for row in others:
+		if row.routine_owner not in reach:
+			reach[row.routine_owner] = access.reaches(agent_row, row.routine_owner)
+	if any(reach.values()):
 		frappe.throw(_("Other people still have routines on this agent. Unshare it first."))
 	mine = frappe.get_list("Jarvis Routine", filters={"agent": agent, "routine_owner": user}, pluck="name")
-	if routine_store.run_in_progress(mine):
+	if routine_store.run_in_progress(mine + [r.name for r in others]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	for routine in mine:
 		routine_store.delete_routine(routine, owner=user)
+	for row in others:
+		routine_store.delete_routine(row.name, owner=row.routine_owner)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -133,6 +177,8 @@ def list_models() -> dict:
 	"""``data``: [{ref: "provider/model", label, is_default}], the models this workspace's
 	pool offers, the default first. Empty when the pool cannot be read."""
 	user_agents.require_enabled()
+	if not _may_build_agents(frappe.session.user):
+		frappe.throw(_("Create an agent first, then choose its model."), frappe.PermissionError)
 	return _ok(card.models_offered())
 
 
@@ -177,8 +223,11 @@ def search_share_targets(txt: str = "", limit: int | str = 10) -> dict:
 	user_agents.require_enabled()
 	if not frappe.db.exists(DOCTYPE, {"owner": frappe.session.user}):
 		frappe.throw(_("Create an agent first, then choose who to share it with."), frappe.PermissionError)
-	limit = max(1, min(cint(limit) or 10, _MAX_TARGETS))
 	txt = (txt or "").strip()[:100]
+	if len(txt) < _MIN_SEARCH:
+		return _ok([])  # no browsing the whole directory
+	_rate_limit(frappe.session.user)
+	limit = max(1, min(cint(limit) or 10, _MAX_TARGETS))
 	users, roles = _user_targets(txt, limit), _role_targets(txt, limit)
 	# Half the room for each kind first, so a long list of people never hides every role.
 	first = users[: (limit + 1) // 2]

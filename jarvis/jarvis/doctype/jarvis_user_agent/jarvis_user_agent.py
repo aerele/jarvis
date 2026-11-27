@@ -398,3 +398,48 @@ class JarvisUserAgent(NotRenamable, Document):
 			weekday=self.schedule_weekday,
 			day_of_month=self.schedule_day_of_month,
 		)
+
+
+# Row access (agents framework contract, Amendments 11): the card holds a private brief,
+# tools and an access list, so System Manager gets no pass, as for routines and memory.
+# The owner reads and writes; a person the agent is shared with reads; Administrator is
+# exempt. Nothing that is not the owner's session needs more: the sync job, the card API
+# and the scheduler read in system context, and admin never reads these rows over Frappe.
+_ACCESS_TABLE = "Jarvis User Agent Access"
+_READ_PTYPES = ("read", "select")
+
+
+def get_permission_query_conditions(user=None, doctype=None) -> str:
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return ""
+	me = frappe.db.escape(user)
+	roles = [r for r in frappe.get_roles(user) if r not in _NEVER_SHARE]
+	named = f"(`tab{_ACCESS_TABLE}`.`principal_type` = 'User' and `tab{_ACCESS_TABLE}`.`principal` = {me})"
+	if roles:
+		listed = ", ".join(frappe.db.escape(r) for r in roles)
+		named = f"({named} or (`tab{_ACCESS_TABLE}`.`principal_type` = 'Role' and `tab{_ACCESS_TABLE}`.`principal` in ({listed})))"
+	shared = (
+		f"(`tabJarvis User Agent`.`visibility` = 'Shared' and `tabJarvis User Agent`.`enabled` = 1 "
+		f"and `tabJarvis User Agent`.`name` in (select `parent` from `tab{_ACCESS_TABLE}` "
+		f"where `parenttype` = 'Jarvis User Agent' and `parentfield` = 'access' and {named}))"
+	)
+	return f"(`tabJarvis User Agent`.`owner` = {me} or {shared})"
+
+
+def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""The owner, for every ptype; a person the agent is shared with, to read; Administrator."""
+	from jarvis.agents import access
+
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+	owner = doc.get("owner")
+	if ptype == "create":
+		return not owner or owner == user
+	if owner == user:
+		return True
+	if ptype not in _READ_PTYPES or not doc.get("name"):
+		return False
+	row = frappe.db.get_value("Jarvis User Agent", doc.get("name"), ["name", "owner", "enabled", "visibility"], as_dict=True)
+	return access.row_allows(row, user)

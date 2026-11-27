@@ -1589,7 +1589,9 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 			# the gate so the stored call actually executes instead of parking again.
 			# allow_risky: the human confirmed this card, so the write-risk guard
 			# admits the sensitive records its arguments name (and nothing else).
-			result = api.dispatch_confirmed(record["tool"], record["args"], allow_risky=True)
+			result = api.dispatch_confirmed(
+				record["tool"], record["args"], allow_risky=True, conversation=record.get("conversation")
+			)
 			# run_method returns its target verbatim; strip permlevel>0 fields the agent
 			# can't read before they reach the receipt / continuation (still as exec_user).
 			api._apply_run_method_read_filter(record["tool"], result)

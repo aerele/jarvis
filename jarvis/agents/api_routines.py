@@ -99,16 +99,19 @@ def list_routines(agent: str) -> dict:
 	templates when the agent is shared with the caller."""
 	user = frappe.session.user
 	owner = frappe.db.get_value(AGENT, agent, "owner")
-	if owner is None:
-		raise frappe.DoesNotExistError(_("Agent not found."))
 	own = frappe.get_list(
 		ROUTINE,
 		filters={"agent": agent, "routine_owner": user},
 		fields=list(_ROUTINE_FIELDS),
 		order_by="creation asc",
 	)
+	shared = owner is not None and (owner == user or access.may_use(agent, user))
+	# the same answer for a missing agent and one not shared with the caller; a person who
+	# lost access still sees (and can delete) the routines they already have there
+	if owner is None or not (shared or own):
+		raise frappe.DoesNotExistError(_("Agent not found."))
 	templates = []
-	if owner != user and access.may_use(agent, user):
+	if owner != user and shared:
 		# system context: the agent owner's routines, shown read only to a person the
 		# owner shared the agent with (may_use checked just above)
 		templates = frappe.get_all(

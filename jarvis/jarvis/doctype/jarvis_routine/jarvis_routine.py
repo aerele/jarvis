@@ -119,14 +119,20 @@ class JarvisRoutine(NotRenamable, Document):
 		if self.trigger_type == "document_event":
 			self._validate_event()
 		if self.event_condition and str(self.event_condition).strip():
-			try:
-				condition = json.loads(self.event_condition)
-			except (TypeError, ValueError):
-				condition = None
-			if not isinstance(condition, dict):
-				frappe.throw(
-					_('The condition must be a JSON object of field filters, like {"status": "Open"}.')
+			self._validate_condition_shape()
+
+	def _validate_condition_shape(self):
+		"""A JSON object within the size, list and nesting limits (``triggers.parse_condition``)."""
+		from jarvis.agents import triggers
+
+		try:
+			triggers.parse_condition(self.event_condition)
+		except triggers.ConditionError as e:
+			frappe.throw(
+				_('The condition must be a JSON object of field filters, like {"status": "Open"}. {0}').format(
+					str(e)
 				)
+			)
 
 	def _validate_schedule(self):
 		from croniter import croniter
@@ -150,6 +156,31 @@ class JarvisRoutine(NotRenamable, Document):
 			from jarvis.agents import triggers
 
 			triggers.validate_condition(self.event_doctype, self.event_condition, self.routine_owner)
+			self._check_event_routine_cap()
+
+	def _check_event_routine_cap(self):
+		"""At most ``MAX_ENABLED_EVENT_ROUTINES`` enabled document-event routines per owner:
+		every save on the site weighs each one. Counted when this routine starts to count."""
+		from jarvis.agents import triggers
+
+		before = self.get_doc_before_save()
+		if before and cint(before.enabled) and before.trigger_type == "document_event":
+			return
+		others = frappe.db.count(
+			DOCTYPE,
+			{
+				"routine_owner": self.routine_owner,
+				"enabled": 1,
+				"trigger_type": "document_event",
+				"name": ["!=", self.name or ""],
+			},
+		)
+		if others >= triggers.MAX_ENABLED_EVENT_ROUTINES:
+			frappe.throw(
+				_("You can have {0} routines on that start from a document event. Switch one off first.").format(
+					triggers.MAX_ENABLED_EVENT_ROUTINES
+				)
+			)
 
 	def _validate_steps(self):
 		"""Each step names a registry step with good params, reads only outputs made

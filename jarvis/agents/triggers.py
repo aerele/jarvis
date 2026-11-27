@@ -11,7 +11,9 @@ user's save, and each sweep does a bounded amount of work.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -43,8 +45,33 @@ DENIED_EVENT_DOCTYPES = frozenset(
 		"Scheduled Job Log",
 		"Route History",
 		"DocShare",
+		# High-volume system rows: a routine on one of these would run on every tick of the site.
+		"Prepared Report",
+		"Integration Request",
+		"Webhook Request Log",
+		"Energy Point Log",
+		"View Log",
+		"Deleted Document",
+		"Submission Queue",
+		"Email Flag Queue",
+		"Unhandled Email",
+		"RQ Job",
+		"Error Snapshot",
+		"Data Import Log",
+		"Notification Settings",
+		"Session Default",
 	)
 )
+# Limits on what every save on the site has to read and weigh.
+MAX_CONDITION_BYTES = 4096
+MAX_LIST_ITEMS = 100
+MAX_DEPTH = 3  # {field: {operator: [values]}}: two dict levels and the list
+MAX_ENABLED_EVENT_ROUTINES = 20
+# Error Log and owner notices are throttled so a broken routine cannot flood either.
+LOG_KEY = "jarvis:agent_trigger_log:{key}"
+LOG_TTL_SEC = 3600
+NOTE_KEY = "jarvis:agent_trigger_note:{routine}:{day}"
+NOTE_TTL_SEC = 86400
 
 
 class ConditionError(ValueError):
@@ -110,8 +137,23 @@ def run_due_routines() -> None:
 		order_by="next_run_at asc",
 		limit_page_length=MAX_PER_TICK,
 	)
-	for row in rows:
-		_start_slot(row)
+	with _keep_messages():
+		for row in rows:
+			_start_slot(row)
+
+
+@contextmanager
+def _keep_messages():
+	"""``frappe.throw`` queues its text in ``frappe.message_log`` before it raises. A start
+	that was refused and swallowed here must not show that text to whoever is saving a
+	document (or to the next request), so the log is cut back to its length on entry."""
+	before = len(frappe.local.get("message_log") or [])
+	try:
+		yield
+	finally:
+		log = frappe.local.get("message_log")
+		if log is not None and len(log) > before:
+			del log[before:]
 
 
 def _start_slot(row) -> None:
@@ -136,12 +178,46 @@ def _start(routine: str, trigger: str, run_user: str, context: dict) -> bool:
 	try:
 		runner.start(routine, trigger=trigger, run_user=run_user, context=context)
 		return True
-	except (frappe.ValidationError, frappe.PermissionError):
+	except (frappe.ValidationError, frappe.PermissionError) as e:
 		frappe.db.rollback(save_point="agent_trigger_start")
+		note_skipped(routine, run_user, _plain(e))
 	except Exception:
 		frappe.db.rollback(save_point="agent_trigger_start")
-		frappe.log_error(title=f"Routine start failed: {routine}")
+		_log_quietly(f"Routine start failed: {routine}", frappe.get_traceback())
 	return False
+
+
+def _plain(exc: BaseException) -> str:
+	"""One short sentence of a refusal, tags and line breaks removed."""
+	text = " ".join(frappe.utils.strip_html_tags(str(exc)).split())
+	return text[:200] or "it was refused"
+
+
+def note_skipped(routine: str, owner: str, reason: str) -> None:
+	"""Tell the OWNER, once per routine per day, that a start did not happen. The person
+	saving the document never sees it. Never raises."""
+	try:
+		day = now_datetime().strftime("%Y%m%d")
+		key = NOTE_KEY.format(routine=routine, day=day)
+		if frappe.cache.get_value(key, expires=True):
+			return
+		frappe.cache.set_value(key, 1, expires_in_sec=NOTE_TTL_SEC)
+		title = frappe.db.get_value(DOCTYPE, routine, "title") or routine
+		reason = str(reason).strip().rstrip(".")
+		from frappe import _
+
+		frappe.get_doc(
+			{
+				"doctype": "Notification Log",
+				"for_user": owner,
+				"type": "Alert",
+				"subject": frappe.utils.escape_html(
+					_("Your routine {0} did not start: {1}.").format(title, reason)[:140]
+				),
+			}
+		).insert(ignore_permissions=True)
+	except Exception:
+		pass
 
 
 def refresh_schedule(doc) -> None:
@@ -182,9 +258,10 @@ def on_doc_event(doc, method=None) -> None:
 			return
 		flags.in_agent_trigger = True
 		try:
-			for routine in routines:
-				if routine["event"] == method:
-					_fire_for_doc(routine, doc, method)
+			with _keep_messages():
+				for name, owner, event in routines:
+					if event == method:
+						_fire_for_doc(name, owner, doc, method)
 		finally:
 			flags.in_agent_trigger = False
 	except Exception:
@@ -197,9 +274,11 @@ def event_doctype_denied(doctype: str) -> bool:
 	if doctype in DENIED_EVENT_DOCTYPES:
 		return True
 	try:
-		return frappe.get_meta(doctype).module == "Jarvis"
+		meta = frappe.get_meta(doctype)
 	except frappe.DoesNotExistError:
 		return True
+	# Child rows and single documents are not records a person saves one by one.
+	return meta.module == "Jarvis" or bool(meta.istable) or bool(meta.issingle)
 
 
 def mark_touched(doctype: str, name: str) -> None:
@@ -219,42 +298,113 @@ def touched(doctype: str, name) -> bool:
 		return False
 
 
-def _fire_for_doc(routine: dict, doc, method: str) -> None:
+def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:
+	"""One routine from the cached map. The row is read fresh (one query): a routine
+	switched off, retyped or changed since the map was built does not start, and the
+	condition is read here, never held in the cache."""
 	try:
-		if not _condition_ok(routine, doc):
+		row = frappe.db.get_value(
+			DOCTYPE,
+			name,
+			["enabled", "trigger_type", "event_doctype", "event", "event_condition", "routine_owner"],
+			as_dict=True,
+		)
+		if (
+			not row
+			or not cint(row.enabled)
+			or row.trigger_type != "document_event"
+			or row.event_doctype != doc.doctype
+			or row.event != method
+			or row.routine_owner != owner
+		):
 			return
-		if not frappe.has_permission(doc.doctype, "read", doc=doc, user=routine["routine_owner"]):
+		if not _condition_ok(name, owner, row.event_condition, doc):
 			return
-		key = f"{routine['name']}:{doc.doctype}:{doc.name}:{method}:{doc.modified}"
+		if not frappe.has_permission(doc.doctype, "read", doc=doc, user=owner):
+			note_skipped(name, owner, "you can no longer read these records")
+			return
 		context = {
-			"dedupe_key": key,
+			"dedupe_key": event_key(name, doc.doctype, doc.name, method, doc.modified),
 			"doctype": doc.doctype,
 			"docname": doc.name,
 			"event": method,
 		}
-		_start(routine["name"], "document_event", routine["routine_owner"], context)
+		_start(name, "document_event", owner, context)
 	except Exception:
-		_log_quietly(f"Routine document event failed: {routine['name']}")
+		_log_quietly(f"Routine document event failed: {name}")
 
 
-def _condition_ok(routine: dict, doc) -> bool:
+def event_key(routine: str, doctype: str, name: str, method: str, modified) -> str:
+	"""The run's dedupe key for one document event. A record name can be long, and the
+	column holds 140 characters, so the parts are hashed."""
+	digest = hashlib.sha256("\x00".join((doctype, str(name), method, str(modified))).encode()).hexdigest()
+	return f"{routine}:{digest}"
+
+
+def _condition_ok(routine: str, owner: str, raw, doc) -> bool:
 	"""True when there is no condition or it matches. A condition that does not parse
-	fails closed: the routine does not fire and the reason goes to the Error Log."""
-	raw = routine.get("event_condition")
+	fails closed: the routine does not fire, the owner is told once a day and the
+	reason goes to the Error Log (once an hour)."""
 	if not raw or not str(raw).strip():
 		return True
 	try:
-		return condition_matches(json.loads(raw), doc, routine["routine_owner"])
-	except (ConditionError, TypeError, ValueError) as e:
-		_log_quietly(f"Routine condition not understood: {routine['name']}", str(e))
+		return condition_matches(parse_condition(raw), doc, owner)
+	except (ConditionError, TypeError, ValueError, RecursionError) as e:
+		_log_quietly(f"Routine condition not understood: {routine}", str(e))
+		note_skipped(routine, owner, "its condition cannot be used any more")
 		return False
 
 
 def _log_quietly(title: str, message: str | None = None) -> None:
+	"""Error Log row, at most one per title per hour: a broken routine would otherwise
+	write a row inside every saver's transaction. Never raises."""
 	try:
+		key = LOG_KEY.format(key=hashlib.sha256(title.encode()).hexdigest()[:32])
+		if frappe.cache.get_value(key, expires=True):
+			return
+		frappe.cache.set_value(key, 1, expires_in_sec=LOG_TTL_SEC)
 		frappe.log_error(title=title[:140], message=message)
 	except Exception:
 		pass
+
+
+def parse_condition(raw):
+	"""The condition as a dict, or ``ConditionError``: at most ``MAX_CONDITION_BYTES``,
+	``MAX_LIST_ITEMS`` per list, ``MAX_DEPTH`` levels of nesting, and plain JSON."""
+	if isinstance(raw, str):
+		if len(raw.encode("utf-8")) > MAX_CONDITION_BYTES:
+			raise ConditionError("The condition is too long (4 KB at most).")
+		try:
+			value = json.loads(raw)
+		except RecursionError:
+			raise ConditionError("The condition is nested too deeply.") from None
+		except (TypeError, ValueError):
+			raise ConditionError("The condition must be JSON.") from None
+	else:
+		value = raw
+		try:
+			if len(json.dumps(value).encode("utf-8")) > MAX_CONDITION_BYTES:
+				raise ConditionError("The condition is too long (4 KB at most).")
+		except (TypeError, ValueError, RecursionError):
+			raise ConditionError("The condition must be JSON.") from None
+	_check_shape(value)
+	if not isinstance(value, dict):
+		raise ConditionError("The condition must be a JSON object.")
+	return value
+
+
+def _check_shape(value) -> None:
+	stack = [(value, 1)]
+	while stack:
+		item, depth = stack.pop()
+		if isinstance(item, (dict, list)) and depth > MAX_DEPTH:
+			raise ConditionError("The condition is nested too deeply.")
+		if isinstance(item, list):
+			if len(item) > MAX_LIST_ITEMS:
+				raise ConditionError("A list in the condition can hold 100 values at most.")
+			stack.extend((v, depth + 1) for v in item)
+		elif isinstance(item, dict):
+			stack.extend((v, depth + 1) for v in item.values())
 
 
 def condition_matches(condition, doc, owner: str | None = None) -> bool:
@@ -262,10 +412,11 @@ def condition_matches(condition, doc, owner: str | None = None) -> bool:
 	Raises ``ConditionError`` when ``condition`` is outside the grammar, or, when
 	``owner`` is given, names a field that person may not read."""
 	clauses = _clauses(condition)
-	if owner:
-		meta = frappe.get_meta(doc.doctype)
-		for field, _tests in clauses:
+	meta = frappe.get_meta(doc.doctype) if doc.get("doctype") else None
+	for field, tests in clauses if meta else []:
+		if owner:
 			_check_field(meta, field, owner)
+		_check_operands(meta, field, tests)
 	return all(_test(f, op, operand, doc.get(f), doc) for f, tests in clauses for op, operand in tests)
 
 
@@ -307,6 +458,74 @@ def _check_field(meta, field: str, owner: str) -> None:
 		raise ConditionError(f"Field not readable by the routine owner: {field}")
 
 
+NUMBER_TYPES = frozenset(
+	("Int", "Long Int", "Float", "Currency", "Percent", "Rating", "Duration", "Check")
+)
+DATE_TYPES = frozenset(("Date", "Datetime", "Time"))
+_SYSTEM_KINDS = {
+	"creation": "date",
+	"modified": "date",
+	"docstatus": "number",
+}
+
+
+def _field_kind(meta, field: str) -> str:
+	if field in _SYSTEM_KINDS:
+		return _SYSTEM_KINDS[field]
+	df = meta.get_field(field)
+	if df is None:
+		return "text"
+	if df.fieldtype in NUMBER_TYPES:
+		return "check" if df.fieldtype == "Check" else "number"
+	if df.fieldtype in DATE_TYPES:
+		return "date"
+	return "text"
+
+
+def _check_operands(meta, field: str, tests: list) -> None:
+	"""Every operand has the type its field holds: a number for a number field, a date
+	text for a date field, text or a number for the rest. A list, a dict or a bool in
+	the wrong place is a ``ConditionError`` (no fire), never a silent compare."""
+	kind = _field_kind(meta, field)
+	for op, operand in tests:
+		if op == "changed":
+			if not isinstance(operand, bool):
+				raise ConditionError(f"changed needs true or false for {field}.")
+			continue
+		for item in operand if op in ("in", "not in") else [operand]:
+			if not _operand_ok(kind, item, nullable=op in ("=", "!=")):
+				raise ConditionError(f"The value for {field} does not fit the field type.")
+
+
+def _operand_ok(kind: str, value, *, nullable: bool = False) -> bool:
+	if value is None:
+		return nullable
+	if isinstance(value, (list, dict)):
+		return False
+	if kind == "check":
+		return isinstance(value, bool) or (isinstance(value, int) and value in (0, 1))
+	if isinstance(value, bool):
+		return False
+	if kind == "number":
+		if isinstance(value, (int, float)):
+			return True
+		try:
+			float(value)
+		except (TypeError, ValueError):
+			return False
+		return True
+	if kind == "date":
+		if not isinstance(value, str):
+			return False
+		try:
+			with _keep_messages():
+				get_datetime(value)
+		except Exception:
+			return False
+		return True
+	return isinstance(value, (str, int, float))
+
+
 def validate_condition(doctype: str, condition, owner: str) -> None:
 	"""Refuse a routine whose owner cannot read ``doctype``, or whose condition is not
 	in the grammar or names a field the owner may not read. Raises ``frappe.ValidationError``."""
@@ -319,13 +538,14 @@ def validate_condition(doctype: str, condition, owner: str) -> None:
 	if not condition or not str(condition).strip():
 		return
 	try:
-		parsed = json.loads(condition) if isinstance(condition, str) else condition
+		parsed = parse_condition(condition)
 		meta = frappe.get_meta(doctype)
-		for field, _tests in _clauses(parsed):
+		for field, tests in _clauses(parsed):
 			_check_field(meta, field, owner)
+			_check_operands(meta, field, tests)
 	except ConditionError as e:
 		frappe.throw(_("The condition cannot be used: {0}").format(str(e)))
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		frappe.throw(_("The condition must be a JSON object of field filters."))
 
 
@@ -372,17 +592,19 @@ def _comparable(value, operand):
 
 
 def _build_map() -> dict:
-	"""{doctype: [routine dicts]} over enabled document-event routines."""
+	"""{doctype: [(routine name, owner, event)]} over enabled document-event routines.
+	No condition text: the map is read on every save on the site, so it stays small, and
+	a condition is read from the routine's own row when its doctype and event match."""
 	# system context: every person's enabled routines; each fires as its own owner
 	rows = frappe.get_all(
 		DOCTYPE,
 		filters={"enabled": 1, "trigger_type": "document_event", "event_doctype": ["is", "set"]},
-		fields=["name", "routine_owner", "event_doctype", "event", "event_condition"],
+		fields=["name", "routine_owner", "event_doctype", "event"],
 		limit_page_length=0,
 	)
 	out: dict = {}
 	for row in rows:
-		out.setdefault(row.event_doctype, []).append(dict(row))
+		out.setdefault(row.event_doctype, []).append((row.name, row.routine_owner, row.event))
 	return out
 
 
