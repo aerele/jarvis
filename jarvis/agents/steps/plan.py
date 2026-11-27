@@ -240,6 +240,78 @@ def _caps(writes: list[dict]) -> dict:
 	return caps
 
 
+# Set aside before the model
+
+
+def needed_fields(ctx: StepContext) -> list[str]:
+	"""The fields of the FETCHED record that the write steps after this step's gate need to
+	be filled: the recipient source of an ``erp.send_email`` (``to_from``) and the target
+	name of an ``erp.update`` (``name_from``). Empty when this step's output does not reach
+	a gate and a write step."""
+	state = ctx.state
+	rows = sorted(state.get(STEPS_KEY) or [], key=lambda r: int(r.get("step_no") or 0))
+	me = next((r for r in rows if int(r.get("step_no") or 0) == ctx.step_no), None)
+	out = ((me or {}).get("out") or "").strip()
+	gate = next(
+		(r for r in rows if int(r.get("step_no") or 0) > ctx.step_no and r.get("step") == "gate.approval"),
+		None,
+	)
+	if not out or not gate or not _feeds(rows, _params(gate).get("input_from"), out, ctx.step_no):
+		return []
+	fields: list[str] = []
+	for row in write_steps(state, int(gate.get("step_no") or 0)):
+		params = _params(row)
+		key = params.get("to_from") if row["step"] == "erp.send_email" else None
+		key = key or (params.get("name_from") if row["step"] == "erp.update" else None)
+		if isinstance(key, str) and key and key not in fields:
+			fields.append(key)
+	return fields
+
+
+def _feeds(rows: list, ref, out: str, before: int) -> bool:
+	"""True when ``ref`` is ``out`` or comes from it through ``check.rule`` steps."""
+	for _hop in range(len(rows) + 1):
+		head = (ref or "").partition(".")[0]
+		if head == out:
+			return True
+		producer = next(
+			(
+				r
+				for r in rows
+				if (r.get("out") or "").strip() == head and int(r.get("step_no") or 0) < before
+			),
+			None,
+		)
+		if not producer or producer.get("step") != "check.rule":
+			return False
+		ref = _params(producer).get("input_from")
+	return False
+
+
+def missing_field(ctx: StepContext, ref: str, item, index: int, fields: list[str]) -> str | None:
+	"""A plain sentence when a field of the fetched record ``item`` that a later write
+	needs is empty, else None. Only a key the record has counts."""
+	if not isinstance(item, dict):
+		return None
+	key = next((f for f in fields if f in item and _empty(item[f])), None)
+	if key is None:
+		return None
+	doctype = _fetch_doctype(ctx.state, ref)
+	meta = frappe.get_meta(doctype) if doctype and frappe.db.exists("DocType", doctype) else None
+	df = meta.get_field(key) if meta else None
+	label = ((df.label if df else None) or key.replace("_", " ")).lower()
+	name = item.get("name")
+	who = f"{doctype or _('Item')} {name}" if isinstance(name, str) and name else _("Item {0}").format(index + 1)
+	noun = (doctype or _("record")).lower()
+	return _("{0} has no {1}. Add one to the {2}, then run again.").format(who, label, noun)
+
+
+def _empty(value) -> bool:
+	if isinstance(value, str):
+		return not value.strip()
+	return value is None or value == [] or value == {}
+
+
 def _args(row: dict, shown: dict, names: set, addresses: set, errors: list) -> dict | None:
 	params = _params(row)
 	step = row["step"]

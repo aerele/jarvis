@@ -293,6 +293,7 @@ def _drive(run: str, token: str | None = None) -> None:
 	limits = state.get(S.LIMITS_KEY) or {}
 	model_calls = cint(row.model_calls)
 	exceptions = _loads(row.exceptions_json) or []
+	summary_line = None
 	# The broker, the memory tools and the document triggers read both flags
 	# (``user_agents.agent_context``): this call is a routine step of this agent.
 	previous = (frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent)
@@ -322,11 +323,14 @@ def _drive(run: str, token: str | None = None) -> None:
 			)
 			outcome = _run_step(ctx, step_row)
 			model_calls = ctx.model_calls
+			summary_line = ctx.summary_line or summary_line
 			if outcome != "ok":
 				return
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
-			_finish(run, "completed")
+			_finish(run, "completed", summary_line)
+			if summary_line:
+				_notify_done(run, summary_line)
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
@@ -615,6 +619,13 @@ def _finish(run: str, status: str, error: str | None = None, *, ctx=None, label=
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
+
+
+def _notify_done(run: str, line: str) -> None:
+	"""Tell the owner a run that finished with nothing to approve, in the same words as the run."""
+	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
+	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
+	_notify(row.run_user, routine.agent, _("Routine {0} finished").format(routine.title or row.routine), line)
 
 
 def _notify_failure(run: str, error: str | None, label: str | None) -> None:

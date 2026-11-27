@@ -98,6 +98,8 @@ class StepContext:
 	job_token: str | None = None
 	# Lineage of this step's output, ``{"" or key: [sources per item]}`` (``steps.plan``).
 	out_sources: dict = field(default_factory=dict)
+	# A plain line the run ends with when the gate had nothing to offer.
+	summary_line: str | None = None
 
 	# reading earlier outputs
 

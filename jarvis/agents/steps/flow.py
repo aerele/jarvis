@@ -40,6 +40,7 @@ def gate(ctx: StepContext, params: dict) -> list:
 	snapshot = {"run": ctx.run, "request": None, "items": entries, "digest": None, "will": []}
 	ctx.state.setdefault(GATE_KEY, {})[str(ctx.step_no)] = snapshot
 	if not entries:
+		ctx.summary_line = _nothing_to_approve(len(ctx.exceptions))
 		return []
 	lines = plan.will(ctx, entries)
 	card = plan.render(ctx, entries, lines, len(ctx.exceptions) - before)
@@ -64,6 +65,14 @@ def gate(ctx: StepContext, params: dict) -> list:
 		{"request": request.name, "will": lines, "digest": plan.digest(request.name, ctx.run, entries, card)}
 	)
 	raise GateParked(request.name)
+
+
+def _nothing_to_approve(set_aside: int) -> str:
+	if not set_aside:
+		return _("Nothing to approve.")
+	if set_aside == 1:
+		return _("Nothing to approve. 1 item was set aside.")
+	return _("Nothing to approve. {0} items were set aside.").format(set_aside)
 
 
 def notify_owner(ctx: StepContext, params: dict) -> dict:

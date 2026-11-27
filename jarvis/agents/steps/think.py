@@ -17,6 +17,7 @@ import copy
 import json
 
 import frappe
+from frappe import _
 
 from jarvis.agents import checks
 from jarvis.agents.steps import MAX_OUTPUT_BYTES, TOO_MUCH, StepContext, StepError, as_items, dumps, plan
@@ -44,31 +45,83 @@ def think_json(ctx: StepContext, params: dict):
 		raise StepError("too_much_data", TOO_MUCH)
 	src = plan.sources(ctx, params["input_from"])
 	out, kept = [], []
-	for i, unit in enumerate(units):
+	numbered = list(enumerate(units))
+	if for_each:
+		numbered = _set_aside_empty(ctx, params["input_from"], numbered)
+	route_failed, last = 0, None
+	for i, unit in numbered:
 		inputs = [unit] if for_each else as_items(data)
 		answer, errors = None, []
-		for _attempt in range(2):
-			ctx.charge_model_call()
-			try:
-				answer = _ask(ctx, prompt, unit, schema, model)
-			except _BadAnswer as e:
-				answer, errors = None, [str(e)]
-				continue
-			errors = checks.validate(answer, schema, validators, inputs)
-			if not errors:
-				out.append(answer)
-				kept.append(i)
-				break
-		else:
+		try:
+			for _attempt in range(2):
+				ctx.charge_model_call()
+				try:
+					answer = _ask(ctx, prompt, unit, schema, model)
+				except _BadAnswer as e:
+					answer, errors = None, [str(e)]
+					continue
+				errors = checks.validate(answer, schema, validators, inputs)
+				if not errors:
+					out.append(answer)
+					kept.append(i)
+					break
+			else:
+				ctx.exceptions.append(
+					{"step_no": ctx.step_no, "item": i, "input": unit, "answer": answer, "errors": errors[:5]}
+				)
+		except StepError as e:
+			if not for_each or e.code != "model_failed":
+				raise
+			route_failed += 1
+			last = e
 			ctx.exceptions.append(
-				{"step_no": ctx.step_no, "item": i, "input": unit, "answer": answer, "errors": errors[:5]}
+				{
+					"step_no": ctx.step_no,
+					"item": i,
+					"input": plan._trimmed(unit),
+					"errors": [_("The model did not answer for {0}. Try the run again later.").format(_who(ctx, params, i, unit))],
+				}
 			)
+	if for_each and numbered and route_failed == len(numbered):
+		if last.message == NO_ANSWER:
+			raise StepError(
+				"model_failed",
+				_("The model did not answer for any of the {0} items. Try the run again later.").format(route_failed),
+			)
+		raise last
 	if for_each:
 		ctx.out_sources[""] = plan.pick(src, kept)
 		return out
 	if out:
 		ctx.out_sources.update(_whole_sources(out[0], as_items(data)[: ctx.max_items], src))
 	return out[0] if out else None
+
+
+def _set_aside_empty(ctx: StepContext, ref: str, numbered: list) -> list:
+	"""Drop, before any model call, each item whose fetched record lacks a field a later
+	write needs (a recipient, a target name); each goes to the exceptions with a plain
+	sentence."""
+	fields = plan.needed_fields(ctx)
+	if not fields:
+		return numbered
+	keep = []
+	for i, unit in numbered:
+		sentence = plan.missing_field(ctx, ref, unit, i, fields)
+		if sentence is None:
+			keep.append((i, unit))
+			continue
+		ctx.exceptions.append(
+			{"step_no": ctx.step_no, "item": i, "input": plan._trimmed(unit), "errors": [sentence]}
+		)
+	return keep
+
+
+def _who(ctx: StepContext, params: dict, index: int, unit) -> str:
+	name = unit.get("name") if isinstance(unit, dict) else None
+	doctype = plan._fetch_doctype(ctx.state, params["input_from"])
+	if isinstance(name, str) and name:
+		return f"{doctype} {name}" if doctype else name
+	return _("item {0}").format(index + 1)
 
 
 def _whole_sources(answer: dict, inputs: list, src: list | None) -> dict:
@@ -144,13 +197,22 @@ def _model_override(agent: str) -> dict | None:
 	raise StepError("model_not_allowed", MODEL_NOT_ALLOWED)
 
 
+def _without_nulls(value):
+	"""The input as the model sees it: a null field is left out, never sent as null."""
+	if isinstance(value, dict):
+		return {k: _without_nulls(v) for k, v in value.items() if v is not None}
+	if isinstance(value, list):
+		return [_without_nulls(v) for v in value]
+	return value
+
+
 def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
 	from jarvis.chat import plugin_routes
 	from jarvis.triggers import llm_task_client
 
 	args = {
 		"prompt": prompt,
-		"input": json.dumps(unit, default=str),
+		"input": json.dumps(_without_nulls(unit), default=str),
 		"schema": schema,
 		"maxTokens": MAX_TOKENS,
 		"timeoutMs": TIMEOUT_S * 1000,
