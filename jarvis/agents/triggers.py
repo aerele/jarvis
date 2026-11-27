@@ -279,6 +279,26 @@ def validate_condition(doctype: str, condition, owner: str) -> None:
 		frappe.throw(_("The condition must be a JSON object of field filters."))
 
 
+def _test(field, op, operand, value, doc) -> bool:
+	if op not in OPERATORS:
+		raise ConditionError(f"Operator not allowed: {op!r}")
+	if op == "changed":
+		return bool(doc.has_value_changed(field)) == bool(operand)
+	if op in ("in", "not in"):
+		if not isinstance(operand, list):
+			raise ConditionError(f"{op} needs a list.")
+		found = any(_same(value, item) for item in operand)
+		return found if op == "in" else not found
+	if op == "=":
+		return _same(value, operand)
+	if op == "!=":
+		return not _same(value, operand)
+	if value is None:
+		return False
+	left, right = _comparable(value, operand)
+	return {">": left > right, ">=": left >= right, "<": left < right, "<=": left <= right}[op]
+
+
 def _same(value, operand) -> bool:
 	if value is None or operand is None:
 		return value in (None, "") and operand in (None, "")

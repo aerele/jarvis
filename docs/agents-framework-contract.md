@@ -375,3 +375,11 @@ with `context["dedupe_key"]` set; the runner uses it as the run's `dedupe_key`.
   (true on insert). An empty condition always matches. Anything else (unknown operator,
   `in` without a list, an empty test object, a dotted name, bad JSON) does not fire the
   routine and goes to the Error Log (fail closed).
+- Readable fields only: a condition may name only a field the `routine_owner` can read on
+  `event_doctype`, or the routine firing would leak its value. The field must exist in the
+  DocType meta (or be one of `name`, `owner`, `modified_by`, `creation`, `modified`,
+  `docstatus`), must not be Password, hidden, a layout or table field, or start with `_`,
+  and its permlevel must be in `meta.get_permlevel_access("read", user=owner)`. Checked at
+  fire time (a bad field is a `ConditionError`: no fire, recorded) and on save of an enabled
+  routine by `triggers.validate_condition(doctype, condition, owner)`, which also requires
+  that the owner has read permission on `event_doctype` and raises `frappe.ValidationError`.
