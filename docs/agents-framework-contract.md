@@ -314,3 +314,35 @@ Shapes the plan gave are copied as written (the DTOs, `start_channel_link`). The
 `list_skills_for_pick`, the memory endpoints, `list_steps`, the delete and unlink
 endpoints, and `list_agent_runs` / `retry_run` were picked in Task 0 so the UI lane can
 mock them; they are frozen the same way.
+
+## Amendments 1 (2026-11-27, after the UI lane; frozen)
+
+These close the gaps the UI lane found. Backend lanes build to them; the UI adapts.
+
+- `update_agent(name, **fields)` accepts exactly: `agent_name`, `instructions`,
+  `enabled`, `avatar_shape`, `avatar_color`, `model_ref`, `tools` (list of tool names),
+  `connector_actions` (`[{connector, action}]`), `skills` (list of skill names; the
+  DocType field is `skills_json`, the API key is `skills`), `memory_enabled`,
+  `telegram_enabled`, `telegram_bot_token` (write only, never returned). Any other key
+  is refused. Owner only.
+- `AgentDTO` also carries `instructions` and `tools` for anyone who may use the agent
+  (read only for non-owners: the accepted-risk rule), and `enabled`.
+- New endpoint `jarvis.agents.api_agents.get_agent_limits()` ->
+  `{feature_enabled, can_create, owned, max_per_owner}`. The UI disables "+" when
+  `can_create` is false.
+- New endpoint `jarvis.agents.api_agents.search_share_targets(txt, limit=10)` ->
+  `[{type: "User" | "Role", principal, label}]`: enabled users with Jarvis access and
+  roles, never Guest, All or Administrator. Any agent owner may call it. The UI uses
+  it for the share dialog instead of `search_users` / `search_link`.
+- `RoutineDTO` also carries `routine_owner`, `is_owner` (the caller owns this routine)
+  and `is_template` (the agent owner's routine shown to a shared user: no Switch, only
+  "Copy to my routines", which calls `copy_routine`).
+- `RunDTO` also carries `routine_title`; each step also carries `label`, `error`
+  (plain one-line copy or null) and `input_summary`.
+- `list_agent_runs` and `list_runs` return ONLY the caller's own runs, for every role.
+  A System Manager does not see another person's runs (privacy rule from "Row
+  access"); administrators troubleshoot through the Error Log entry linked from a
+  failed step.
+- Retry shows on `failed` runs only in the UI; the endpoint also accepts `stopped`.
+- The budget sentence is "You have used your runs of this agent for today. Try again
+  tomorrow." (per person per agent per day).
