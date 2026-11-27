@@ -356,3 +356,40 @@ These close the gaps the UI lane found. Backend lanes build to them; the UI adap
 - Retry shows on `failed` runs only in the UI; the endpoint also accepts `stopped`.
 - The budget sentence is "You have used your runs of this agent for today. Try again
   tomorrow." (per person per agent per day).
+
+## Amendments 5 (Task 3, triggers)
+
+`jarvis.agents.triggers`. Routines fire only when `enabled = 1`, as `routine_owner`.
+Both triggers call `jarvis.agents.runner.start(routine, *, trigger, run_user, context)`
+with `context["dedupe_key"]` set; the runner uses it as the run's `dedupe_key`.
+
+- Schedule: `next_run(cron, tz, after, holiday_list=None, skip_holidays=False)`; naive
+  datetimes in the site time zone, cron on the wall clock of `tz` (empty = site time
+  zone). `run_due_routines` (every 5 minutes, at most 25 routines per tick) moves
+  `next_run_at` first, then starts. Dedupe key `<routine>:<yyyymmddHHMM of the slot>`;
+  context also has `slot`. A missed slot runs once, then the schedule continues from now.
+  `next_run_at` is set server side when a routine is saved enabled or its schedule changes
+  (cleared when off). An unknown `timezone` is refused on save.
+- Document event: hook `on_doc_event` on `after_insert`, `on_update`, `on_submit`; the
+  routine's `event` must equal the method. Skipped during install, patch, migrate and
+  import, and while `frappe.flags.in_agent_routine` is set. Dedupe key
+  `<routine>:<doctype>:<name>:<method>:<doc.modified>`; context also has `doctype`,
+  `docname`, `event`. The owner must pass `frappe.has_permission(doctype, "read", doc)`.
+- `event_condition` grammar: a JSON object, one entry per field name (a plain identifier,
+  no dots, no child tables). All entries must match (AND). An entry is either a bare
+  value (same as `=`) or an object of tests, all of which must hold:
+  `{"=": v}`, `{"!=": v}`, `{"in": [..]}`, `{"not in": [..]}`, `{">": v}`, `{">=": v}`,
+  `{"<": v}`, `{"<=": v}`, `{"changed": true|false}`. Values compare as numbers for
+  number fields, as dates for date fields, else as text; `>`, `<` on an empty field is
+  false; an empty field equals null or "". `changed` uses `doc.has_value_changed`
+  (true on insert). An empty condition always matches. Anything else (unknown operator,
+  `in` without a list, an empty test object, a dotted name, bad JSON) does not fire the
+  routine and goes to the Error Log (fail closed).
+- Readable fields only: a condition may name only a field the `routine_owner` can read on
+  `event_doctype`, or the routine firing would leak its value. The field must exist in the
+  DocType meta (or be one of `name`, `owner`, `modified_by`, `creation`, `modified`,
+  `docstatus`), must not be Password, hidden, a layout or table field, or start with `_`,
+  and its permlevel must be in `meta.get_permlevel_access("read", user=owner)`. Checked at
+  fire time (a bad field is a `ConditionError`: no fire, recorded) and on save of an enabled
+  routine by `triggers.validate_condition(doctype, condition, owner)`, which also requires
+  that the owner has read permission on `event_doctype` and raises `frappe.ValidationError`.

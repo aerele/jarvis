@@ -300,6 +300,8 @@ scheduler_events = {
 			"jarvis.payment_calendar.cache.tick",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
+			# Agent routines: start the schedule routines that are due (bounded per tick).
+			"jarvis.agents.triggers.run_due_routines",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
 			# Phase-0 admission backstop (chat concurrency, WP-0): reclaim lost
 			# reservations, reconcile dispatching Turn rows against Message truth,
@@ -840,6 +842,11 @@ for _trigger_event in (
 	"on_update_after_submit",
 ):
 	_merge_doc_event(_star_doc_events, _trigger_event, _TRIGGER_DISPATCH)
+
+# Agent routines: start document-event routines. One cached map read per save when the
+# doctype has no routine; never raises into the save (jarvis.agents.triggers.on_doc_event).
+for _routine_event in ("after_insert", "on_update", "on_submit"):
+	_merge_doc_event(_star_doc_events, _routine_event, "jarvis.agents.triggers.on_doc_event")
 
 # Document Intake: watch File uploads (folder rules on insert, record rules when a
 # file gets attached to a saved record). No-op unless an Intake rule exists.
