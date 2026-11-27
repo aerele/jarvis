@@ -332,6 +332,8 @@ def _check_written_fields(n: int, params: dict) -> None:
 			frappe.throw(
 				_("Step {0} has a fixed value for {1} that is not plain text or a number.").format(n, key)
 			)
+		if isinstance(value, str) and ("<" in value or ">" in value):
+			frappe.throw(_("Step {0} has a fixed value for {1} with < or >. Remove them.").format(n, key))
 		if isinstance(value, str) and len(value) > plan.FIELD_MAX:
 			frappe.throw(
 				_("Step {0} has a fixed value for {1} over {2} characters.").format(n, key, plan.FIELD_MAX)

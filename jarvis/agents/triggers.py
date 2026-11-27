@@ -213,7 +213,8 @@ def mark_touched(doctype: str, name: str) -> None:
 
 def touched(doctype: str, name) -> bool:
 	try:
-		return bool(frappe.cache.get_value(TOUCH_KEY.format(doctype=doctype, name=name)))
+		# expires=True: read Redis every time, never this request's local copy
+		return bool(frappe.cache.get_value(TOUCH_KEY.format(doctype=doctype, name=name), expires=True))
 	except Exception:
 		return False
 

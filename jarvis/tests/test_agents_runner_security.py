@@ -78,7 +78,7 @@ class TestRunnerSecurity(_Base):
 	# B1: what the approver saw is what is written
 
 	def test_gate_shows_exactly_what_is_written(self):
-		text = f"{self.marker} long\nline two | a pipe ``` a fence **bold** <b>tag</b>\n" + "x" * 900
+		text = f"{self.marker} long\nline two | a pipe ``` a fence **bold** [a](link) & co\n" + "x" * 900
 		name = self.long_todo(text)
 		stored = frappe.db.get_value("ToDo", name, "description")
 		routine = self.routine(
@@ -116,6 +116,63 @@ class TestRunnerSecurity(_Base):
 		self.assertIn("too long", json.dumps(exceptions))
 		self.assertEqual(self.approve_and_resume(run).status, "completed")
 		self.assertEqual(self.todos(), 5)  # 3 sources + 2 drafts: the long one was not offered
+
+	def test_value_the_card_cannot_show_exactly_goes_to_exceptions(self):
+		rows = [
+			{"description": f"{self.marker} plain & fine"},
+			{"description": "Hello <!-- hidden from the card --> there"},
+			{"description": "<script>alert(1)</script>"},
+			{"description": "Hi <Name> & co"},
+			{"description": "line one\n```\nnot in the block"},
+		]
+		routine = self.routine(
+			("gate.approval", {"show": ["description"], "input_from": "context.rows"}),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "context.rows", "fields": ["description"]},
+			),
+		)
+		run = self.run_now(routine, context={"rows": rows})
+		row = self.run_row(run)
+		card = frappe.db.get_value(APPROVAL, row.approval_request, "context_md")
+		self.assertIn(f"{self.marker} plain & fine", card)
+		self.assertNotIn("<", card)
+		self.assertEqual(len(json.loads(row.exceptions_json)), 4)
+		spy, seen = self.written()
+		with spy:
+			self.assertEqual(self.approve_and_resume(run).status, "completed")
+		self.assertEqual([a["values"]["description"] for _t, a in seen], [f"{self.marker} plain & fine"])
+
+	def test_link_value_from_model_output_is_refused(self):
+		run = self.a_run()
+		rows = self.rows(
+			("erp.list", {"doctype": "ToDo", "fields": ["name", "allocated_to"]}, "todos"),
+			(
+				"think.json",
+				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}},
+				"drafts",
+			),
+			("gate.approval", {"show": ["allocated_to", "description"], "input_from": "drafts"}),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "drafts", "fields": ["allocated_to", "description"]},
+			),
+		)
+		drafts = [{"allocated_to": OTHER, "description": "x"}, {"allocated_to": OWNER, "description": "y"}]
+		state = {
+			S.STEPS_KEY: rows,
+			"todos": [{"name": "T-1", "allocated_to": OWNER}],
+			"drafts": drafts,
+			S.SOURCES_KEY: {"drafts": [[["todos", 0]], [["todos", 0]]]},
+			S.COMMITTED_KEY: [],
+		}
+		ctx = self.ctx_for(run, state, 3)
+		with self.assertRaises(S.GateParked):
+			flow.gate(ctx, {"show": ["allocated_to", "description"], "input_from": "drafts"})
+		self.assertEqual(len(ctx.exceptions), 1)
+		self.assertIn(OTHER, json.dumps(ctx.exceptions))
+		(entry,) = state[S.GATE_KEY]["3"]["items"]
+		self.assertEqual(entry["writes"]["4"]["args"]["values"], {"allocated_to": OWNER, "description": "y"})
 
 	def test_write_reads_the_approved_snapshot_not_the_state(self):
 		run = self.run_now(self.gated())

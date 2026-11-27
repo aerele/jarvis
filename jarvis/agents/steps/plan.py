@@ -66,6 +66,8 @@ _ADDRESS_RE = re.compile(
 	r"^[^@\s,;<>\"'()\[\]\\]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)+$"
 )
 _PLAIN = (str, int, float, bool, type(None))
+# A line the approvals card's Markdown would read as a fence (it opens or closes a block).
+_FENCE_LINE = re.compile(r"^\s*```", re.MULTILINE)
 
 
 def is_system_field(key: str) -> bool:
@@ -121,8 +123,9 @@ def _fetch_doctype(state: dict, ref: str) -> str | None:
 	return None
 
 
-def _origin(ctx: StepContext, pointers: list) -> tuple[set, set]:
-	"""(record names, addresses) of the fetched records ``pointers`` point at."""
+def _origin(ctx: StepContext, pointers: list, metas: dict) -> tuple[set, set]:
+	"""(record names, addresses) of the fetched records ``pointers`` point at. ``metas``
+	caches the DocType meta per ref across items."""
 	names, addresses = set(), set()
 	for pointer in pointers or []:
 		if not isinstance(pointer, list) or len(pointer) != 2:
@@ -132,8 +135,12 @@ def _origin(ctx: StepContext, pointers: list) -> tuple[set, set]:
 		if not isinstance(index, int) or index >= len(records) or not isinstance(records[index], dict):
 			continue
 		record = records[index]
-		doctype = _fetch_doctype(ctx.state, ref)
-		meta = frappe.get_meta(doctype) if doctype and frappe.db.exists("DocType", doctype) else None
+		if ref not in metas:
+			doctype = _fetch_doctype(ctx.state, ref)
+			metas[ref] = (
+				frappe.get_meta(doctype) if doctype and frappe.db.exists("DocType", doctype) else None
+			)
+		meta = metas[ref]
 		for key, value in record.items():
 			if not isinstance(value, str) or not value:
 				continue
@@ -177,6 +184,7 @@ def build(ctx: StepContext, gate_params: dict, items: list) -> list[dict]:
 	writes = write_steps(ctx.state, ctx.step_no)
 	src = sources(ctx, gate_params["input_from"])
 	caps = _caps(writes)
+	metas: dict = {}
 	entries = []
 	for i, item in enumerate(items):
 		errors: list[str] = []
@@ -189,9 +197,15 @@ def build(ctx: StepContext, gate_params: dict, items: list) -> list[dict]:
 			limit = caps.get(field, FIELD_MAX)
 			if _length(value) > limit:
 				errors.append(_("{0} is too long: at most {1} characters.").format(field, limit))
+			elif not _showable(value):
+				errors.append(
+					_(
+						"{0} has < or > or a line starting with ```, which the approval card cannot show exactly."
+					).format(field)
+				)
 		planned = {}
 		if not errors:
-			names, addresses = _origin(ctx, src[i] if src and i < len(src) else [])
+			names, addresses = _origin(ctx, src[i] if src and i < len(src) else [], metas)
 			for row in writes:
 				args = _args(row, shown, names, addresses, errors)
 				if args is not None:
@@ -231,7 +245,8 @@ def _args(row: dict, shown: dict, names: set, addresses: set, errors: list) -> d
 	step = row["step"]
 	if step == "erp.send_email":
 		return _email_args(params, shown, names, addresses, errors)
-	fields = [f for f in params.get("fields") or [] if f in shown]
+	# System fields are refused at save; dropped here too for a run started before that rule.
+	fields = [f for f in params.get("fields") or [] if f in shown and not is_system_field(f)]
 	values = {f: shown[f] for f in fields}
 	bad = [f for f, v in values.items() if not isinstance(v, _PLAIN)]
 	if bad:
@@ -239,7 +254,8 @@ def _args(row: dict, shown: dict, names: set, addresses: set, errors: list) -> d
 		return None
 	_check_links(params["doctype"], values, names, errors)
 	if step == "erp.create_draft":
-		return {"doctype": params["doctype"], "values": {**(params.get("defaults") or {}), **values}}
+		defaults = {k: v for k, v in (params.get("defaults") or {}).items() if not is_system_field(k)}
+		return {"doctype": params["doctype"], "values": {**defaults, **values}}
 	key = params["name_from"]
 	target = shown.get(key)
 	if not isinstance(target, str) or not target:
@@ -283,6 +299,14 @@ def _check_links(doctype: str, values: dict, names: set, errors: list) -> None:
 		df = meta.get_field(field)
 		if df and df.fieldtype in LINK_TYPES and value not in (None, "") and value not in names:
 			errors.append(_("{0} names {1}, which is not a record this routine read.").format(field, value))
+
+
+def _showable(value) -> bool:
+	"""True when the card shows ``value`` byte for byte: the stored card has no ``<`` or
+	``>`` (Frappe's HTML filter would rewrite them on insert) and no value line closes
+	the card's code fence."""
+	text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+	return "<" not in text and ">" not in text and not _FENCE_LINE.search(text)
 
 
 def _length(value) -> int:
@@ -355,20 +379,22 @@ def render(ctx: StepContext, entries: list[dict], lines: list[str], skipped: int
 
 
 def _fenced(value) -> str:
+	"""A code block the approvals card shows as literal text (its renderer escapes the
+	block's HTML). ``_showable`` keeps fence lines out of the value."""
 	if value is None:
 		text = "(empty)"
 	elif isinstance(value, str):
 		text = value
 	else:
 		text = json.dumps(value, default=str, ensure_ascii=False)
-	longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-	fence = "`" * max(3, longest + 1)
-	return f"{fence}text\n{text}\n{fence}"
+	return f"```text\n{text}\n```"
 
 
 def _md(text) -> str:
-	"""One line of plain text with Markdown punctuation escaped."""
-	value = " ".join(str(text or "").split())
+	"""One line of label text (title, field name, doctype) with Markdown punctuation
+	escaped and ``<`` ``>`` shown as single angle quotes, so the HTML filter leaves the
+	card as built. Labels are never written."""
+	value = " ".join(str(text or "").split()).replace("<", "\u2039").replace(">", "\u203a")
 	return re.sub(r"([\\`*_\[\]()!|~#])", r"\\\1", value)
 
 

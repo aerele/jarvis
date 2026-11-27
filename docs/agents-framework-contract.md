@@ -581,6 +581,10 @@ The gate's write plan (`jarvis.agents.steps.plan`):
   `BODY_MAX = 5000`; every other shown value at most `FIELD_MAX = 500` (a non-text shown value
   is measured as JSON). A written value is text, a number, a yes/no or empty; a recipient may
   also be a list. A field capped by two write steps gets the smaller cap.
+- Shown exactly: a shown value with `<`, `>` or a line starting with three backticks goes to
+  the exceptions ("... which the approval card cannot show exactly."). Frappe's HTML filter
+  rewrites `<` and `>` in `context_md` on insert, and the SPA Markdown reads a backtick line
+  as the end of a code block, so either would make the card differ from what is written.
 - Recipients: one address or a list of at most `MAX_RECIPIENTS = 10`; each is a plain address
   (no comma, semicolon, line break, space, quote or display name) and must equal
   `frappe.utils.validate_email_address(value)`.
@@ -604,9 +608,11 @@ The gate's write plan (`jarvis.agents.steps.plan`):
 - The card (`context_md`) states what approving does, one line per write step (`will`):
   "Will send N emails about <DocType> records.", "Will create N <DocType> drafts with these
   fixed values: k = v, ...." (or "Will create N <DocType> drafts."), "Will update N
-  <DocType> records: <fields>." Then every item's shown values in full, each in a fenced block
-  whose fence is longer than any backtick run in the value, so Markdown in a value is shown as
-  text. A copier's own gate shows the copied defaults the same way.
+  <DocType> records: <fields>." Then every item's shown values in full, each in a
+  three-backtick `text` block (the SPA renders a block's content as escaped literal text), so
+  Markdown in a value is shown as text. Labels (the title, field names, the DocType) show `<`
+  and `>` as single angle quotes; labels are never written. A copier's own gate shows the
+  copied defaults the same way.
 - Write steps (`erp.create_draft`, `erp.update`, `erp.send_email`) never read items: they
   replay the snapshot of the gate before them after checking that the request is Approved,
   names this snapshot's run, was decided by the run's approver, and the digest still holds
@@ -627,8 +633,9 @@ tools with `refused_tool` and the run person with `may_use`):
   the `names_and_numbers_from_input` validator.
 - `erp.create_draft` / `erp.update` `fields` and `defaults` keys may not be system fields
   (`name`, `owner`, `docstatus`, `creation`, `modified`, `modified_by`, `idx`, `doctype`,
-  anything starting `parent` or `_`; `naming_series` is allowed). A default is text, a number,
-  a yes/no or empty, text at most 500 characters.
+  anything starting `parent` or `_`; `naming_series` is allowed; the write steps also drop
+  them at run time for a run started before this rule). A default is text, a number, a yes/no
+  or empty, text at most 500 characters and without `<` or `>`.
 - Step numbers are unique (`step_no`, or the row's place when empty).
 
 The validator `names_and_numbers_from_input` also refuses, under a key the input item lacks,
