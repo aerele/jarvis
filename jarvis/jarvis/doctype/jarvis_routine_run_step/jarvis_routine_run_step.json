@@ -10,12 +10,16 @@
   "run",
   "step_no",
   "step",
+  "label",
   "status",
   "model_used",
   "run_as",
   "duration_ms",
   "input_json",
-  "output_json"
+  "output_json",
+  "error_code",
+  "error_message",
+  "error_log"
  ],
  "fields": [
   {
@@ -38,6 +42,11 @@
    "fieldtype": "Data",
    "label": "Step type",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "label",
+   "fieldtype": "Data",
+   "label": "Label"
   },
   {
    "fieldname": "status",
@@ -72,11 +81,27 @@
    "fieldname": "output_json",
    "fieldtype": "JSON",
    "label": "Output"
+  },
+  {
+   "fieldname": "error_code",
+   "fieldtype": "Data",
+   "label": "Error Code"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Small Text",
+   "label": "Error Message"
+  },
+  {
+   "fieldname": "error_log",
+   "fieldtype": "Link",
+   "options": "Error Log",
+   "label": "Error Log"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 10:00:00.000000",
+ "modified": "2026-11-27 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine Run Step",

@@ -1,0 +1,268 @@
+"""Code checks on what a routine's think step returns.
+
+The agent server checks the JSON shape against the schema; only code can check facts
+against the input (F0 test T3). ``validate`` runs the schema check again here (the
+model can answer through a path that did not check it) and then the named rules.
+An output with any error is never written: the runner retries the item once and then
+puts it in the run's exceptions.
+
+There is no ``jsonschema`` package on the bench, so ``schema_errors`` checks the
+small part of JSON Schema a routine uses: ``type``, ``required``, ``properties``,
+``additionalProperties: false``, ``items``, ``minItems``, ``maxItems``,
+``maxLength`` and ``enum``.
+"""
+
+from __future__ import annotations
+
+import re
+
+MAX_ERRORS = 20
+# Two numbers are the same amount when they differ by less than half a paisa or cent.
+_AMOUNT_TOLERANCE = 0.005
+# Words that promise a price, a discount or a guarantee nobody approved.
+PRICE_PROMISES = (
+	r"\b\d+(\.\d+)?\s*%\s*(off|discount)\b",
+	r"\bdiscount(s|ed)?\b",
+	r"\bfree of (charge|cost)\b",
+	r"\b(lowest|best|guaranteed|special) (price|rate)s?\b",
+	r"\bprice (lock|guarantee|match)\b",
+	r"\bwe (will|can) (match|beat)\b",
+	r"\bguarantee(d)?\b",
+)
+_PRICE_RE = re.compile("|".join(PRICE_PROMISES), re.IGNORECASE)
+_MAX_LENGTH_RE = re.compile(r"^max_length:([1-9][0-9]{0,5})$")
+_TYPES = {
+	"string": str,
+	"object": dict,
+	"array": list,
+	"boolean": bool,
+}
+
+
+def validate(output, schema: dict, validators: list, input_items: list) -> list[str]:
+	"""The errors in ``output``: first the schema shape, then each rule in
+	``validators`` (names from ``RULES``). An empty list means the output may be used.
+	``input_items`` is what the model was given: one item for a step that runs per
+	item, else the whole list."""
+	errors = schema_errors(output, schema or {})
+	if errors:
+		return errors[:MAX_ERRORS]
+	for name in validators or []:
+		rule, arg = _parse(name)
+		if rule is None:
+			errors.append(f"unknown check {name}")
+			continue
+		errors.extend(RULES[rule](output, input_items or [], arg, schema or {}))
+	return errors[:MAX_ERRORS]
+
+
+def rule_ok(name) -> bool:
+	"""True when ``name`` is a rule ``validate`` knows (``max_length`` with a number)."""
+	return _parse(name)[0] is not None
+
+
+def _parse(name) -> tuple[str | None, int | None]:
+	if not isinstance(name, str):
+		return None, None
+	match = _MAX_LENGTH_RE.match(name)
+	if match:
+		return "max_length", int(match.group(1))
+	return (name, None) if name in RULES and name != "max_length" else (None, None)
+
+
+# Schema
+
+
+def schema_errors(value, schema: dict, path: str = "output") -> list[str]:
+	"""Errors of ``value`` against the supported part of JSON Schema."""
+	if not isinstance(schema, dict):
+		return []
+	kinds = schema.get("type")
+	if kinds is not None and not _type_ok(value, kinds):
+		return [f"{path} must be {_kind_words(kinds)}"]
+	if "enum" in schema and value not in (schema.get("enum") or []):
+		return [f"{path} is not one of the allowed values"]
+	if (
+		isinstance(value, str)
+		and isinstance(schema.get("maxLength"), int)
+		and len(value) > schema["maxLength"]
+	):
+		return [f"{path} is longer than {schema['maxLength']} characters"]
+	if isinstance(value, dict):
+		return _object_errors(value, schema, path)
+	if isinstance(value, list):
+		return _array_errors(value, schema, path)
+	return []
+
+
+def _object_errors(value: dict, schema: dict, path: str) -> list[str]:
+	errors = []
+	props = schema.get("properties") or {}
+	for key in schema.get("required") or []:
+		if key not in value:
+			errors.append(f"{path}.{key} is missing")
+	if schema.get("additionalProperties") is False:
+		errors.extend(f"{path}.{key} is not allowed" for key in value if key not in props)
+	for key, sub in props.items():
+		if key in value:
+			errors.extend(schema_errors(value[key], sub, f"{path}.{key}"))
+	return errors
+
+
+def _array_errors(value: list, schema: dict, path: str) -> list[str]:
+	errors = []
+	low, high = schema.get("minItems"), schema.get("maxItems")
+	if isinstance(low, int) and len(value) < low:
+		errors.append(f"{path} has fewer than {low} items")
+	if isinstance(high, int) and len(value) > high:
+		errors.append(f"{path} has more than {high} items")
+	items = schema.get("items")
+	if isinstance(items, dict):
+		for i, item in enumerate(value):
+			errors.extend(schema_errors(item, items, f"{path}[{i}]"))
+	return errors
+
+
+def _type_ok(value, kinds) -> bool:
+	for kind in kinds if isinstance(kinds, list) else [kinds]:
+		if kind == "null" and value is None:
+			return True
+		if kind == "number" and isinstance(value, int | float) and not isinstance(value, bool):
+			return True
+		if kind == "integer" and isinstance(value, int) and not isinstance(value, bool):
+			return True
+		expected = _TYPES.get(kind)
+		if expected and isinstance(value, expected):
+			return True
+	return False
+
+
+def _kind_words(kinds) -> str:
+	return " or ".join(kinds) if isinstance(kinds, list) else str(kinds)
+
+
+# Rules
+
+
+def _required_fields(output, _inputs, _arg, schema) -> list[str]:
+	"""Every field the schema marks required has a value (not empty text or list)."""
+	errors = []
+	for path, value in _walk_required(output, schema, "output"):
+		if value is None or value == "" or value == [] or value == {}:
+			errors.append(f"{path} is empty")
+	return errors
+
+
+def _walk_required(value, schema, path):
+	if not isinstance(schema, dict):
+		return
+	if isinstance(value, dict):
+		props = schema.get("properties") or {}
+		for key in schema.get("required") or []:
+			yield f"{path}.{key}", value.get(key)
+		for key, sub in props.items():
+			if key in value:
+				yield from _walk_required(value[key], sub, f"{path}.{key}")
+	elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+		for i, item in enumerate(value):
+			yield from _walk_required(item, schema["items"], f"{path}[{i}]")
+
+
+def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
+	"""Each record in the output must copy its facts from one input item: every field
+	the record shares with that item holds the item's value exactly, and every number
+	in the record is a number of that item. A record is matched to the input item it
+	shares the most values with; a record that shares none is unknown."""
+	items = [i for i in inputs if isinstance(i, dict)]
+	errors = []
+	for path, record in _records(output, "output"):
+		source = _best_match(record, items)
+		if source is None:
+			errors.append(f"{path} does not match any input item")
+			continue
+		numbers = [v for v in _scalars(source) if _is_number(v)]
+		for key, value in record.items():
+			if key in source and not _same(value, source[key]):
+				errors.append(f"{path}.{key} is {value!r}, but the input has {source[key]!r}")
+			elif key not in source and _is_number(value) and not any(_same(value, n) for n in numbers):
+				errors.append(f"{path}.{key} amount {value!r} is not in the input")
+	return errors
+
+
+def _records(output, path):
+	"""The records to check: each object in the first list of objects in the output,
+	or the output itself."""
+	if isinstance(output, dict):
+		for key, value in output.items():
+			if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+				return [(f"{path}.{key}[{i}]", v) for i, v in enumerate(value)]
+		return [(path, output)]
+	if isinstance(output, list):
+		return [(f"{path}[{i}]", v) for i, v in enumerate(output) if isinstance(v, dict)]
+	return []
+
+
+def _best_match(record: dict, items: list[dict]) -> dict | None:
+	best, score = None, 0
+	for item in items:
+		shared = sum(1 for k, v in record.items() if k in item and _same(v, item[k]))
+		if shared > score:
+			best, score = item, shared
+	return best
+
+
+def _scalars(value):
+	if isinstance(value, dict):
+		for v in value.values():
+			yield from _scalars(v)
+	elif isinstance(value, list):
+		for v in value:
+			yield from _scalars(v)
+	else:
+		yield value
+
+
+def _is_number(value) -> bool:
+	return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _same(a, b) -> bool:
+	if _is_number(a) and _is_number(b):
+		return abs(float(a) - float(b)) < _AMOUNT_TOLERANCE
+	return a == b
+
+
+def _max_length(output, _inputs, arg, _schema) -> list[str]:
+	return [
+		f"{path} is longer than {arg} characters"
+		for path, text in _texts(output, "output")
+		if len(text) > (arg or 0)
+	]
+
+
+def _no_price_promises(output, _inputs, _arg, _schema) -> list[str]:
+	errors = []
+	for path, text in _texts(output, "output"):
+		match = _PRICE_RE.search(text)
+		if match:
+			errors.append(f"{path} promises a price or discount: {match.group(0)!r}")
+	return errors
+
+
+def _texts(value, path):
+	if isinstance(value, str):
+		yield path, value
+	elif isinstance(value, dict):
+		for k, v in value.items():
+			yield from _texts(v, f"{path}.{k}")
+	elif isinstance(value, list):
+		for i, v in enumerate(value):
+			yield from _texts(v, f"{path}[{i}]")
+
+
+RULES = {
+	"required_fields": _required_fields,
+	"names_and_numbers_from_input": _names_and_numbers,
+	"max_length": _max_length,
+	"no_price_promises": _no_price_promises,
+}

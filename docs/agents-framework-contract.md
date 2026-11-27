@@ -475,3 +475,52 @@ with `context["dedupe_key"]` set; the runner uses it as the run's `dedupe_key`.
   fire time (a bad field is a `ConditionError`: no fire, recorded) and on save of an enabled
   routine by `triggers.validate_condition(doctype, condition, owner)`, which also requires
   that the owner has read permission on `event_doctype` and raises `frappe.ValidationError`.
+
+## Amendments 2 (Task 5, routines; additive)
+
+Nothing above is renamed or removed. Task 5 adds:
+
+- `Jarvis Routine Run Step` adds `label` (Data, the routine step's label at run time),
+  `error_code` (Data), `error_message` (Small Text, one plain line, the RunDTO step
+  `error`) and `error_log` (Link Error Log, the traceback; System Manager reads it in
+  Desk). A step error never stores a traceback in the row.
+- `Jarvis Routine Run.state_json` reserves keys that start with `__`: `__steps__` (the
+  routine's steps copied at start, so an edit never changes a running or approved run),
+  `__committed__` (keys `<step_no>:<item>` of written items), `__approved_by__`,
+  `__origin__` (the first run of a retry chain), `__limits__`. `context` holds what the
+  trigger passed, without `dedupe_key`. Output names match `^[a-z][a-z0-9_]{0,39}$`.
+- Runner: `jarvis.agents.runner.start(routine, *, trigger, run_user, context=None) -> str`,
+  `execute(run)`, `resume(run, decided_by=None)`, `retry(run, by) -> str`,
+  `reap_stuck_runs()` (scheduler, every 10 minutes), `decide_gate(request, decision,
+  approve) -> dict`. `start` returns the existing run for a known
+  `context["dedupe_key"]` (checked before `door.admit`, so a duplicate uses no budget);
+  a race on the unique index rolls back and calls `door.refund(receipt)` when the door
+  has it. A retry's `dedupe_key` is `retry:<old run>`, so a second retry of the same run
+  returns the first retry. Manual runs have a NULL key.
+- `approvals_api.decide` hands a request with `routine_run` set to `runner.decide_gate`
+  before any chat path. Only the request named by `Run.approval_request` counts, only the
+  routine owner (who is the run person) decides, and only while the run is
+  `waiting_approval`. Approve sets the run `queued` and enqueues `resume`; reject stops
+  the run. The gate request is created with no conversation, owner = run person, and a
+  read share to that person (the generic permission hook needs it). A run whose request
+  is dismissed is stopped by the reaper.
+- Save rules (`step_registry.check_steps`, run again at start and retry; every execute
+  and resume re-checks the tools with `refused_tool` and the run person with `may_use`):
+  write and notify steps come after a `gate.approval`; a write step reads the output the
+  gate showed (`values_from` / `input_from` = the gate's `input_from`), lists the fields
+  it writes, and every written field (`fields`, `name_from`, `to_from`, `subject_from`,
+  `body_from`) is in the gate's `show`. `check.rule` takes `required_fields`,
+  `no_price_promises` and `max_length:<n>`; `names_and_numbers_from_input` is a
+  `think.json` validator only.
+- Step params beyond the plan: `erp.list` `order_by`; `erp.get` `name` or `name_from`
+  (`out.key`), `fields`; `erp.create_draft` `fields`, `defaults`; `erp.update`
+  `fields`; `erp.send_email` `input_from`, `doctype` and `name_from` (the tool needs the
+  record the mail is about); `notify.owner` `input_from` (`{count}` and
+  `{title}` in `template`); `check.rule` `fields`.
+- Statuses: a used-up `max_model_calls` ends the run `stopped`; a rejected gate ends it
+  `stopped`; a step error, lost access or a missing tool ends it `failed`.
+- While a step runs, the runner sets `frappe.flags.in_agent_routine = True` and
+  `frappe.flags.agent_routine_agent = <Jarvis User Agent row name>` and puts both back
+  in a `finally` (lane A's `user_agents.agent_context` reads them).
+- `delete_routine` on a routine that has runs: Frappe refuses (`LinkExistsError`, the
+  run's `routine` Link). Not fixed in Task 5 (`routine_store` belongs to Task 0).
