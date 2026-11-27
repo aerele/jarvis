@@ -25,6 +25,9 @@ OTHER_SENDER = "5550002"
 class TestChannelLink(UserAgentCase):
 	def setUp(self):
 		super().setUp()
+		# A crashed earlier run may have left a test person disabled.
+		for user in (OWNER, OTHER):
+			frappe.db.set_value("User", user, "enabled", 1)
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
 		# No network: the bot name lookup (getMe) fails closed to "".
 		self._start(patch("jarvis.agents.channels.requests.get", side_effect=OSError("offline")))
@@ -85,10 +88,11 @@ class TestChannelLink(UserAgentCase):
 			doc.save()
 
 	def disable_user(self, user):
+		# Cleanup first: a save that raises after the write must not leave the user disabled.
+		self.addCleanup(lambda: frappe.db.set_value("User", user, "enabled", 1))
 		doc = frappe.get_doc("User", user)
 		doc.enabled = 0
 		doc.save(ignore_permissions=True)
-		self.addCleanup(lambda: frappe.db.set_value("User", user, "enabled", 1))
 
 	# link codes
 
