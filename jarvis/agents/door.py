@@ -22,9 +22,9 @@ import secrets
 from dataclasses import dataclass
 
 import frappe
-from redis.exceptions import RedisError
 from frappe import _
 from frappe.utils import cint, getdate, nowdate
+from redis.exceptions import RedisError
 
 from jarvis.agents import access
 from jarvis.chat import user_agent_scheduler, user_agents

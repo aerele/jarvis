@@ -393,9 +393,11 @@ def _require_agent(agent: str, user: str) -> None:
 def _plan(spec: dict) -> tuple[list[dict], dict, str]:
 	"""``(steps, trigger, title)`` from a template, or from steps the caller wrote. Steps
 	the caller wrote replace the template's; a trigger the caller wrote replaces its."""
-	template = templates.render(templates.get_template(spec["template"]), spec.get("answers")) if spec.get(
-		"template"
-	) else None
+	template = (
+		templates.render(templates.get_template(spec["template"]), spec.get("answers"))
+		if spec.get("template")
+		else None
+	)
 	steps = spec.get("steps")
 	if steps is None and template is None:
 		raise InvalidArgumentError("give a template, or the steps of the routine")
@@ -418,7 +420,12 @@ def _step(n: int, item) -> dict:
 			params = None
 	if not isinstance(params, dict):
 		frappe.throw(_("Step {0} has settings that are not a JSON object.").format(n))
-	return {"step": item["step"].strip(), "params": params, "out": item.get("out"), "label": item.get("label")}
+	return {
+		"step": item["step"].strip(),
+		"params": params,
+		"out": item.get("out"),
+		"label": item.get("label"),
+	}
 
 
 def _trigger_of(given, base: dict) -> dict:
@@ -451,7 +458,9 @@ def _trigger_values(trigger: dict) -> dict:
 def _when_words(values: dict) -> str:
 	kind = values["trigger_type"]
 	if kind == "schedule":
-		return f"On a schedule: {values['cron']}" + (f" ({values['timezone']})" if values.get("timezone") else "")
+		return f"On a schedule: {values['cron']}" + (
+			f" ({values['timezone']})" if values.get("timezone") else ""
+		)
 	if kind == "document_event":
 		return f"When a {values['event_doctype']} is changed ({values['event']})"
 	return "Only when the person runs it"
@@ -485,7 +494,13 @@ def describe_save(tool: str, args: dict) -> str:
 		state = " (switched off)" if a.get("enabled") is not None and not cint(a["enabled"]) else ""
 		return f"{verb} {a.get('agent_name') or a.get('agent') or ''}{extra}{state}".strip()
 	count = len(a["steps"]) if isinstance(a.get("steps"), list) else None
-	extra = f" with {count} steps" if count else f" from the {a['template']} template" if a.get("template") else ""
+	extra = (
+		f" with {count} steps"
+		if count
+		else f" from the {a['template']} template"
+		if a.get("template")
+		else ""
+	)
 	return f"Save routine {a.get('title') or a.get('template') or ''}{extra}, switched off".strip()
 
 

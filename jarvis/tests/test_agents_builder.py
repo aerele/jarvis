@@ -12,9 +12,9 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.chat.actions_api import confirm_tool
 from jarvis.agents import routine_store, step_registry, templates
 from jarvis.chat import user_agents
+from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_confirm_gate import _spy_mint
@@ -62,7 +62,7 @@ class TestProposeAgent(BuilderCase):
 		self.assertIn("Sales User", out["roles"])
 		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
 		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
-		self.assertIn("get_list", sum(out["tool_choices"].values(), []))
+		self.assertIn("get_list", [t for ids in out["tool_choices"].values() for t in ids])
 		self.assertIn("one job", out["guide"].lower())
 		self.assertNotIn("name: agent-builder", out["guide"])
 
@@ -241,7 +241,10 @@ class TestRoutineTools(BuilderCase):
 		self.assertEqual(store.call_args.kwargs, {"owner": OWNER})
 		row = frappe.db.get_value(ROUTINE, out["routine"], "*", as_dict=True)
 		self.assertEqual((row.enabled, row.routine_owner, row.owner), (0, OWNER, OWNER))
-		self.assertEqual((row.agent, row.version, row.trigger_type, row.cron), (self.agent.name, 1, "schedule", "0 9 * * 1-5"))
+		self.assertEqual(
+			(row.agent, row.version, row.trigger_type, row.cron),
+			(self.agent.name, 1, "schedule", "0 9 * * 1-5"),
+		)
 		self.assertIsNone(row.next_run_at, "a routine that is off has no next run")
 		steps = frappe.get_all(
 			"Jarvis Routine Step", filters={"parent": row.name}, fields=["step"], order_by="idx asc"
@@ -306,12 +309,20 @@ class TestRoutineTools(BuilderCase):
 
 	def test_save_refuses_a_condition_on_a_field_the_user_cannot_read(self):
 		frappe.make_property_setter(
-			{"doctype": "Note", "fieldname": "content", "property": "permlevel", "value": 5, "property_type": "Int"}
+			{
+				"doctype": "Note",
+				"fieldname": "content",
+				"property": "permlevel",
+				"value": 5,
+				"property_type": "Int",
+			}
 		)
 		frappe.clear_cache(doctype="Note")
 
 		def undo():
-			frappe.db.delete("Property Setter", {"doc_type": "Note", "field_name": "content", "property": "permlevel"})
+			frappe.db.delete(
+				"Property Setter", {"doc_type": "Note", "field_name": "content", "property": "permlevel"}
+			)
 			frappe.clear_cache(doctype="Note")
 
 		self.addCleanup(undo)
@@ -320,7 +331,10 @@ class TestRoutineTools(BuilderCase):
 		kwargs = {"agent": self.agent.name, "steps": steps}
 		with self.assertRaisesRegex(frappe.ValidationError, "cannot be used.*content"):
 			self.tool(
-				"save_routine", title="Peek", trigger={**trigger, "event_condition": {"content": "secret"}}, **kwargs
+				"save_routine",
+				title="Peek",
+				trigger={**trigger, "event_condition": {"content": "secret"}},
+				**kwargs,
 			)
 		self.assertEqual(self.routines(), 0)
 		# Control: a field the person can read passes the same check.
@@ -389,7 +403,12 @@ class TestStarterTemplates(BuilderCase):
 				)
 				plan = templates.render(template)
 				rows = [
-					{"step_no": n, "step": s["step"], "params_json": json.dumps(s["params"]), "out": s.get("out")}
+					{
+						"step_no": n,
+						"step": s["step"],
+						"params_json": json.dumps(s["params"]),
+						"out": s.get("out"),
+					}
 					for n, s in enumerate(plan["steps"], start=1)
 				]
 				step_registry.check_steps(rows, agent=agent.name)

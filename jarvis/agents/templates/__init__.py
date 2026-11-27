@@ -50,9 +50,14 @@ def render(template: dict, answers: dict | None = None) -> dict:
 		value = given.get(question["key"], question.get("default"))
 		values[f"@{question['key']}"] = _coerce(value, question)
 	steps = [
-		{**step, "params": _fill(step.get("params") or {}, values)} for step in copy.deepcopy(template["steps"])
+		{**step, "params": _fill(step.get("params") or {}, values)}
+		for step in copy.deepcopy(template["steps"])
 	]
-	return {"title": template["title"], "trigger": copy.deepcopy(template.get("trigger") or {}), "steps": steps}
+	return {
+		"title": template["title"],
+		"trigger": copy.deepcopy(template.get("trigger") or {}),
+		"steps": steps,
+	}
 
 
 def _coerce(value, question: dict):
