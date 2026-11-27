@@ -80,6 +80,10 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._refuse_tool_write()
 		if frappe.session.user != self.owner and "System Manager" not in frappe.get_roles():
 			frappe.throw(_("Only this agent's owner can delete it."), frappe.PermissionError)
+		from jarvis.agents import memory
+
+		# Everyone's memory of this agent goes with it (it would block the delete as a link).
+		memory.delete_for_agent(self.name)
 
 	def after_delete(self):
 		from jarvis.chat import user_agent_sync

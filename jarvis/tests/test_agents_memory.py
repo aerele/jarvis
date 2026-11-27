@@ -88,9 +88,9 @@ class TestAgentMemory(UserAgentCase):
 		self.assertEqual(recall()["content"], "- other fact")
 		self.session(OWNER)
 		self.assertEqual(recall()["content"], "- owner fact")
-		with _as(OWNER):
-			rows = frappe.get_list(MEMORY, fields=["user", "content"])
-		self.assertEqual([(r.user, r.content) for r in rows], [(OWNER, "- owner fact")])
+		# A plain Jarvis user cannot list the table at all, whoever the rows belong to.
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			frappe.get_list(MEMORY, fields=["user", "content"])
 
 	def test_one_person_has_a_memory_per_agent(self):
 		second = self.make_agent(agent_name="Second", tools_json='["get_list"]')
@@ -115,13 +115,13 @@ class TestAgentMemory(UserAgentCase):
 	def test_plain_chat_still_uses_user_memory(self):
 		for key in (None, "agent:main:dashboard:jarvis-chat-x-1", "agent:agent-ap-bot:dashboard:x"):
 			with self.subTest(key=key):
+				self.wipe()
 				frappe.set_user(OWNER)
 				_agent_run_ctx.set_session_key(key)
-				base = None if key is None else _user_memory.UNSEEN
-				out = remember(f"- plain {key}", base_version=base if base != _user_memory.UNSEEN else None)
-				self.assertTrue(out["saved"] or out.get("conflict"))
-		self.assertTrue(frappe.db.exists(USER_MEMORY, {"user": OWNER}))
-		self.assertEqual(frappe.db.count(MEMORY), 0)
+				self.assertTrue(remember("- plain fact")["saved"])
+				self.assertEqual(recall()["content"], "- plain fact")
+				self.assertEqual(frappe.db.get_value(USER_MEMORY, {"user": OWNER}, "content"), "- plain fact")
+				self.assertEqual(frappe.db.count(MEMORY), 0)
 
 	def test_routine_run_cannot_remember(self):
 		frappe.set_user(OWNER)
@@ -241,8 +241,9 @@ class TestAgentMemory(UserAgentCase):
 			# The agent argument is the only thing the caller names: there is no user argument.
 			with self.assertRaises(TypeError):
 				api_memory.get_my_memory(self.agent.name, user=OTHER)
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			frappe.get_list(MEMORY, filters={"user": OTHER})
 		with _as(OWNER):
-			self.assertEqual(frappe.get_list(MEMORY, filters={"user": OTHER}), [])
 			self.assertFalse(frappe.has_permission(MEMORY, "read", frappe.db.get_value(MEMORY, {"user": OTHER})))
 
 	def test_api_compare_and_set(self):

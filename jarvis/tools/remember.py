@@ -23,15 +23,18 @@ by the database: the second sees the first's blob, or its lock wait fails and it
 gets a RetryLaterError saying nothing was saved, never a receipt for an overwrite.
 Capped to keep it terse and to bound the context it later consumes.
 
-Written only in a chat with the person present: a File Box run, a delegated agent run
-and a scheduled macro run are refused (``UNATTENDED_MESSAGE``), since what they read
+In a user agent's session the same save goes to the agent's memory of this person
+(``Jarvis Agent Memory``, ``_agent_memory``), never to ``Jarvis User Memory``.
+
+Written only in a chat with the person present: a File Box run, a delegated agent run,
+a scheduled macro run, a scheduled run of a user agent and a routine run are refused (``UNATTENDED_MESSAGE``), since what they read
 from a document or a tool result could otherwise be saved into every later chat.
 """
 
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, RetryLaterError
-from jarvis.tools import _agent_run_ctx, _delegate_capability, _user_memory
+from jarvis.tools import _agent_memory, _agent_run_ctx, _delegate_capability, _user_memory
 from jarvis.tools._user_memory import DOCTYPE, version_of
 
 MAX_BYTES = 8192
@@ -59,8 +62,11 @@ BUSY_MESSAGE = (
 
 def remember(content: str, base_version: str | None = None) -> dict:
 	_refuse_unattended()
+	agent = _agent_memory.target()
 	content = _checked_content(content)
 	base = _checked_base(base_version) or _user_memory.session_base()
+	if agent is not None:
+		return _agent_memory.save(agent, content, base)
 	try:
 		return _save(frappe.session.user, content, base)
 	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError) as e:
@@ -73,14 +79,21 @@ def remember(content: str, base_version: str | None = None) -> dict:
 def _refuse_unattended() -> None:
 	"""Refuse a run with no person present: File Box, a delegate's Jarvis Agent Run, or a
 	scheduled Jarvis Macro Run. Only a call over a plugin session can be one."""
+	if frappe.flags.get("in_agent_routine"):
+		raise PermissionDeniedError(UNATTENDED_MESSAGE)
 	session_key = _agent_run_ctx.get_session_key()
 	if not session_key:
 		return
 	conv = frappe.db.get_value(
-		"Jarvis Conversation", {"session_key": session_key}, ["name", "file_box"], as_dict=True
+		"Jarvis Conversation",
+		{"session_key": session_key},
+		["name", "file_box", "agent_initiated", "user_agent"],
+		as_dict=True,
 	)
 	if (
 		(conv and conv.file_box)
+		# a scheduled run of a user agent: its chat is opened by the schedule, not a person
+		or (conv and conv.agent_initiated and conv.user_agent)
 		or _delegate_capability.resolve(session_key)
 		or (conv and _scheduled_macro_run(conv.name))
 	):
