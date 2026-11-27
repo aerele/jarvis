@@ -287,6 +287,8 @@ class TestChannelLink(UserAgentCase):
 		self.assertIsNone(channels.sender_of_key(self.key + "\n"))
 		self.assertIsNone(channels.linked_user("telegram", self.account, SENDER + "\n"))
 		self.assertFalse(user_agents.ID_RE.fullmatch(self.account + "\n"))
+		self.assertFalse(user_agents.ID_RE.match(self.account + "\n"))
+		self.assertFalse(channels.SENDER_RE.match(SENDER + "\n"))
 		self.assertFalse(channels.SENDER_RE.fullmatch(SENDER + "\n"))
 		self.assertFalse(channels.TOKEN_RE.fullmatch(TOKEN + "\n"))
 
@@ -309,7 +311,11 @@ class TestChannelLink(UserAgentCase):
 
 	def test_session_key_must_be_lower_case(self):
 		self._ready()
-		for key in (self.key.upper(), self.key.replace("agent:", "Agent:", 1), "agent:" + self.account.upper() + self.key[len("agent:" + self.account) :]):
+		for key in (
+			self.key.upper(),
+			self.key.replace("agent:", "Agent:", 1),
+			"agent:" + self.account.upper() + self.key[len("agent:" + self.account) :],
+		):
 			self.assertIn("not valid", user_agents.tool_refusal(key, OWNER, "get_list") or "", key)
 		upper_web = f"AGENT:{self.account}:dashboard:jarvis-chat-x"
 		self.assertIn("not valid", user_agents.tool_refusal(upper_web, OWNER, "get_list") or "")
@@ -329,7 +335,9 @@ class TestChannelLink(UserAgentCase):
 
 	def test_admit_refusal_is_plain_and_short(self):
 		self.link()
-		with patch.object(door, "admit", side_effect=frappe.ValidationError("<b>Stop</b> <a href='x'>now</a>" + "z" * 600)):
+		with patch.object(
+			door, "admit", side_effect=frappe.ValidationError("<b>Stop</b> <a href='x'>now</a>" + "z" * 600)
+		):
 			out = self.session()
 		self.assertFalse(out["linked"])
 		self.assertNotIn("<", out["hint"])
@@ -340,7 +348,14 @@ class TestChannelLink(UserAgentCase):
 		def code(label, used_ago=None, expires_ago_h=0, expires_in_h=0):
 			doc = frappe.new_doc(CODE)
 			expires = add_to_date(now_datetime(), hours=expires_in_h - expires_ago_h)
-			doc.update({"code_hash": hashlib.sha256(label.encode()).hexdigest(), "user": OWNER, "agent": self.agent.name, "expires_at": expires})
+			doc.update(
+				{
+					"code_hash": hashlib.sha256(label.encode()).hexdigest(),
+					"user": OWNER,
+					"agent": self.agent.name,
+					"expires_at": expires,
+				}
+			)
 			if used_ago is not None:
 				doc.used_at = add_to_date(now_datetime(), hours=-used_ago)
 			doc.insert(ignore_permissions=True)

@@ -544,6 +544,7 @@ scheduler_events = {
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
 		"jarvis.chat.pending_actions.purge",
+		"jarvis.agents.channels.purge_link_codes",  # Telegram link codes used or expired over a day ago.
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.

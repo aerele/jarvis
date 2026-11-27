@@ -12,7 +12,16 @@ DOCTYPE = "Jarvis Channel Link"
 
 
 class JarvisChannelLink(NotRenamable, Document):
-	pass
+	def on_update(self):
+		"""A Desk edit (a status set to revoked included) cuts the sender off at once."""
+		from jarvis.agents import channels
+
+		channels.on_link_change(self)
+
+	def on_trash(self):
+		from jarvis.agents import channels
+
+		channels.on_link_change(self)
 
 
 def get_permission_query_conditions(user=None, doctype=None) -> str:
