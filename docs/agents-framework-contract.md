@@ -346,3 +346,85 @@ These close the gaps the UI lane found. Backend lanes build to them; the UI adap
 - Retry shows on `failed` runs only in the UI; the endpoint also accepts `stopped`.
 - The budget sentence is "You have used your runs of this agent for today. Try again
   tomorrow." (per person per agent per day).
+
+## Amendments 4 (Tasks 2 and 4, 2026-11-27)
+
+Behaviour the Task 2 and Task 4 builds fixed. Nothing above is renamed or removed.
+
+Card and API (`jarvis.agents.api_agents`, DTO built in `jarvis.agents.card`):
+
+- `list_models` calls the workspace pool (`llm_task_client.pool_model_refs`), primary first
+  (`is_default`), `label` is `<model> (<provider>)`. Pool unreadable: `[]`. `update_agent`
+  refuses a non-blank `model_ref` that is not in that list (and refuses it while the pool is
+  unreadable). The pool is asked only when `model_ref` changed.
+- `list_skills_for_pick` returns `{name, title, description}` (`title` = the slug); it lists
+  the enabled site skills the caller may read, admin-held ones left out. The plan said
+  `use_when`: the contract field `description` is the one built.
+- `skills` must name site skills the owner may read (checked when `skills_json` changes).
+- A connector action the owner gives must be on a connector the owner can read, with the
+  action switched on. Checked for new rows only, so a later change on the connector does not
+  block an unrelated edit; the broker still refuses a switched-off action.
+- A `connector_actions` row names the connector by its document name (Link). The broker
+  compares the row `_resolve_row` chose, so a person's own connector of the same key does not
+  widen the list. An owner with a Personal connector of the same key as a Shared one picked
+  for the agent is refused at call time (the Personal row wins the resolve).
+- `update_agent` drops the transport key `cmd`; any other key outside the Amendments 1 list is
+  refused with a plain sentence. `allow_shell` and `allow_browser` stay on the prototype
+  endpoints; the card invariant (never both Shared and shell or browser) is enforced on save,
+  so it holds for both directions on every endpoint.
+- A person who only uses an agent gets `instructions` and `tools` read only, plus `access: []`,
+  `schedule.prompt: ""`, an empty `last_run` and no sync error text (keys kept, values emptied).
+  `routines_count` and `telegram.linked` are the caller's own.
+- `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `set_access`,
+  `list_models` and the pick lists refuse while `enable_user_agents` is off (`list_agents`
+  answers `[]`, `get_agent_limits` answers `feature_enabled: false`).
+- `search_share_targets` needs the caller to own at least one agent (PermissionError
+  otherwise); half the room goes to people, half to roles.
+- Enabling an agent that has no tool, no shell and no memory is refused: the runtime refuses
+  such an entry for the whole push.
+
+Tool allowlist and sync:
+
+- `memory_enabled` adds `recall` and `remember` to the runtime allowlist and to
+  `tool_refusal` (`user_agents.effective_tools`), never to `tools_json` (they stay unpickable).
+  The picks are cut to 62 when memory is on, so the 64 cap holds.
+- `model_ref`, `skills_json` and `memory_enabled` are sync fields. `model` and `skills` go in
+  the entry only when they have a value. Fleet capability key `user_agent_model` (gates both
+  `model` and `skills`); `CONTRACT_VERSION` numbers were not changed. Admin refuses a push
+  with `model` or `skills` to a host that does not report the key
+  (`user_agents_unsupported_fleet`).
+- Fleet keeps `model` and `skills` in the container-writable `agent.json` sidecar and checks
+  both again on every read (a bad value is dropped). Rendered entry: `model: {primary}` and
+  `skills: [...]`; absent keys render byte for byte as before.
+
+Connector calls for an agent (`connectors/broker._gate`, so `call` and `precheck`):
+
+- Every call made for a user agent is checked: a web or channel session (key parsed with
+  `user_agents.SESSION_RE`) or a routine run. An action not on the agent's list answers
+  `{ok: False, error: {code: "action_not_on_agent"}}`. A malformed key, a deleted agent and an
+  agent with no connector actions fail closed. Other sessions are unchanged.
+- Routine seam for lane B: the runner sets `frappe.flags.in_agent_routine = True` (already in
+  the plan) AND `frappe.flags.agent_routine_agent = <Jarvis User Agent name>` around every
+  step. With the first flag and no agent name the broker refuses (fail closed).
+  `user_agents.agent_context()` is the one reader of both seams.
+
+Memory (`jarvis.agents.memory`, `api_memory`, `tools/_agent_memory`):
+
+- `memory.read(agent, user) -> {content, version}`, `memory.write(agent, user, content,
+  base_version) -> {version}`, `memory.clear`, `memory.delete_for_agent`. `version` is the
+  16-hex hash of the text (the `remember` rule); the empty memory is `memory.EMPTY_VERSION`.
+  A stale base raises `MemoryConflict`; no base passes only while the stored text is empty;
+  with no row the text is inserted. Cap 8192 bytes (`MemoryTooLarge`).
+- `set_my_memory` throws (a plain sentence, ValidationError) on a stale base, no base while text
+  is stored, or text over the cap; it also throws while the agent has `memory_enabled` off.
+  `get_my_memory` and `clear_my_memory` work with memory off. A person who lost access can
+  still clear a row they already have; every other call needs `may_use`. No user argument
+  exists: the person is always the session user, so an owner cannot read a shared user's row.
+- In an agent session (web or channel) `recall` and `remember` use that row and never fall back
+  to `Jarvis User Memory`. Memory off, an unknown agent, a person who lost access, a routine
+  run, and a scheduled run of an agent (`agent_initiated` with `user_agent`) are refused.
+  `recall` is also refused in a routine run. `remember` keeps its conflict reply (`saved:
+  false, conflict: true, content, version`).
+- Deleting an agent deletes everyone's memory row of it.
+- The plugin needs no source change: session-start injection already calls `recall` with the
+  session key, which now answers with that person's memory of that agent.
