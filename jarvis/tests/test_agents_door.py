@@ -21,6 +21,7 @@ class TestAgentDoor(UserAgentCase):
 		super().setUp()
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
 		self.agent = self.make_agent(tools_json='["get_list"]', schedule_prompt="")
+		self.forget_budget(self.agent.name)
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
@@ -37,9 +38,10 @@ class TestAgentDoor(UserAgentCase):
 			doc.save()
 
 	def forget_budget(self, agent_name):
-		key = door.budget_key(agent_name)
-		self.addCleanup(lambda: frappe.cache.delete(key))
-		frappe.cache.delete(key)
+		"""Redis does not roll back with the test: start and end from zero."""
+		keys = [door.budget_key(agent_name, user) for user in (OWNER, OTHER)]
+		self.addCleanup(lambda: frappe.cache.delete(*keys))
+		frappe.cache.delete(*keys)
 
 	def disable_user(self, user):
 		frappe.db.set_value("User", user, "enabled", 0)
@@ -65,8 +67,8 @@ class TestAgentDoor(UserAgentCase):
 		with self.assertRaises(frappe.PermissionError) as raised:
 			door.admit(self.agent.name, OTHER, kind="routine")
 		self.assertIn("Ask its owner to share it with you", str(raised.exception))
-		# A refused caller does not use the agent's budget.
-		self.assertEqual(door.runs_today(self.agent.name), 0)
+		# A refused caller does not use any budget.
+		self.assertEqual(door.runs_today(self.agent.name, OTHER), 0)
 
 	def test_administrator_and_guest_never_use_an_agent(self):
 		self.share(("Role", "Jarvis User"))
@@ -131,15 +133,49 @@ class TestAgentDoor(UserAgentCase):
 		with self.assertRaises(frappe.ValidationError) as raised:
 			door.admit(self.agent.name, OWNER, kind="routine", budget={"max_runs": 1})
 		self.assertNotIsInstance(raised.exception, frappe.PermissionError)
-		self.assertIn("used its budget for today", str(raised.exception))
+		self.assertIn("used your runs of this agent for today", str(raised.exception))
+
+	def test_budget_is_per_person(self):
+		# B uses up their runs on A's shared agent; A still runs it.
+		self.share(("User", OTHER))
+		self.forget_budget(self.agent.name)
+		frappe.cache.set(door.budget_key(self.agent.name, OTHER), door.DEFAULT_MAX_RUNS)
+		with self.assertRaises(frappe.ValidationError):
+			door.admit(self.agent.name, OTHER, kind="chat")
+		self.assertEqual(door.admit(self.agent.name, OWNER, kind="chat").user, OWNER)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
+
+	def test_budget_exhausted_refuses_chat_start_and_send(self):
+		self.share(("User", OTHER))
+		self.forget_budget(self.agent.name)
+		with _as(OTHER):
+			conversation = user_agents_api.start_user_agent_chat(self.agent.name)["conversation"]
+		conv_doc = frappe.get_doc(CONV, conversation)
+		# Each message is one run: a send counts.
+		user_agents.refuse_send(conv_doc)
+		self.assertEqual(door.runs_today(self.agent.name, OTHER), 1)
+		# Opening a chat checks the budget but does not count.
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+		frappe.cache.set(door.budget_key(self.agent.name, OTHER), door.DEFAULT_MAX_RUNS)
+		with self.assertRaises(frappe.ValidationError) as raised:
+			user_agents.refuse_send(conv_doc)
+		self.assertIn("used your runs of this agent for today", str(raised.exception))
+		with _as(OTHER), self.assertRaises(frappe.ValidationError):
+			user_agents_api.start_user_agent_chat(self.agent.name)
+		with patch(
+			"jarvis.chat.user_agent_scheduler.entitlement_code", return_value="subscription_suspended"
+		):
+			with _as(OWNER), self.assertRaises(frappe.ValidationError) as gated:
+				user_agents_api.start_user_agent_chat(self.agent.name)
+		self.assertIn("subscription does not include chat", str(gated.exception))
 
 	def test_budget_is_a_shared_counter_with_a_ttl(self):
 		self.forget_budget(self.agent.name)
-		key = door.budget_key(self.agent.name)
+		key = door.budget_key(self.agent.name, OWNER)
 		stamp = frappe.utils.nowdate().replace("-", "")
-		self.assertIn(f"jarvis:agent_runs:{self.agent.name}:{stamp}", frappe.safe_decode(key))
+		self.assertIn(f"jarvis:agent_runs:{self.agent.name}:{OWNER}:{stamp}", frappe.safe_decode(key))
 		door.admit(self.agent.name, OWNER, kind="chat")
-		self.assertEqual(door.runs_today(self.agent.name), 1)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
 		ttl = frappe.cache.ttl(key)
 		self.assertTrue(0 < ttl <= door.BUDGET_TTL_SEC, ttl)
 		# Another worker that already counted to the limit: the next admit is refused.
@@ -153,7 +189,7 @@ class TestAgentDoor(UserAgentCase):
 			with self.assertRaises(frappe.ValidationError) as raised:
 				door.admit(self.agent.name, OWNER, kind="chat")
 		self.assertIn("monthly usage limit", str(raised.exception))
-		self.assertEqual(door.runs_today(self.agent.name), 0)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
 
 	def test_admit_refuses_an_unknown_kind_and_the_flag_off(self):
 		with self.assertRaises(frappe.ValidationError):
@@ -269,7 +305,7 @@ class TestAgentDoor(UserAgentCase):
 			user_agents_api.run_user_agent_now(self.agent.name, prompt="Chase my invoices")
 		self.assertEqual(started.call_args.args[1], "Chase my invoices")
 		self.assertFalse(frappe.db.get_value(DOCTYPE, self.agent.name, "last_run_conversation"))
-		self.assertEqual(door.runs_today(self.agent.name), 1)
+		self.assertEqual(door.runs_today(self.agent.name, OTHER), 1)
 
 	# routines
 

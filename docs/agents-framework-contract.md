@@ -137,20 +137,31 @@ role, a disabled user or a disabled agent stops the next call at once.
   (`enable_user_agents`, else `frappe.PermissionError`), the plan gate
   `user_agent_scheduler.entitlement_code(user)` (else `frappe.ValidationError` with
   its sentence), `may_use` (else `frappe.PermissionError` "You cannot use this agent.
-  Ask its owner to share it with you."), then the daily budget (else
-  `frappe.ValidationError` "This agent has used its budget for today. It runs again
-  tomorrow."). Only an admitted call counts against the budget. `admit` does not
-  check the runtime sync; a caller that needs the agent on the runtime also calls
+  Ask its owner to share it with you."), then the person's daily budget (else
+  `frappe.ValidationError` "You have used your runs of this agent for today. Try
+  again tomorrow."). Only an admitted call counts against the budget. `admit` does
+  not check the runtime sync; a caller that needs the agent on the runtime also calls
   `user_agents.refuse_unusable`.
+- `door.check(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> None`:
+  the same gates as `admit` without counting, and a refusal when the person's budget
+  is already used. For a step that only prepares work (opening an empty chat).
 - `AdmitReceipt` (frozen dataclass): `agent` (row name), `agent_id`
   (`agent-u-<10 hex>`), `user` (the person the run acts as), `kind`, `run_slot_token`
   (an opaque random string for this one admission; the caller stores it on its run
   log row to match a run with its admission).
-- Budget: `budget = {"max_runs": int}`, default 200 runs per agent per site day. The
-  counter is the Redis key `jarvis:agent_runs:<agent name>:<yyyymmdd>` (site scoped
-  through `frappe.cache.make_key`, 2-day TTL), raised with one atomic increment before
-  the compare, so two admits at the limit cannot both pass. `door.runs_today(agent)`
-  reads it.
+- Budget: `budget = {"max_runs": int}`, default 200 runs per agent PER PERSON per site
+  day, so a shared user never uses up the owner's or another person's runs. The
+  counter is the Redis key `jarvis:agent_runs:<agent name>:<user>:<yyyymmdd>` (site
+  scoped through `frappe.cache.make_key`, 2-day TTL), raised with one atomic increment
+  before the compare, so two admits at the limit cannot both pass.
+  `door.runs_today(agent, user)` reads it.
+- What one run is: ONE CHAT TURN (each message sent into a chat bound to the agent:
+  `user_agents.refuse_send` calls `admit` on every `send_message`, one Redis increment),
+  one `run_user_agent_now` (its first turn is queued directly, not through
+  `send_message`), one routine run (counted under the run's `run_user`), one channel
+  message. Opening an empty chat (`start_user_agent_chat`) calls `check`, not `admit`.
+  The prototype schedule sweep (`user_agent_scheduler`) is the owner's own and does not
+  pass the door.
 - Session keys: every session of a user agent starts `agent:<agent_id>:`
   (`user_agents.SESSION_RE`): web chat `:dashboard:`, and channels such as
   `agent:agent-u-0123456789:telegram:direct:<sender>`. `tool_refusal` applies to all
@@ -162,6 +173,24 @@ role, a disabled user or a disabled agent stops the next call at once.
   stamped on the card), `user_agents.refuse_send`, `mint_for_conversation`,
   `tool_refusal`, and `Jarvis Routine` ownership. A chat or run opened by a shared
   user is that user's conversation and session, so every tool call runs as them.
+
+### Accepted risk: a shared agent runs the owner's instructions
+
+A shared agent runs its OWNER's instructions (brief) with the SHARED user's ERP
+permissions and memory (owner decision: each person uses their own permissions and
+memory). An owner can therefore write instructions that steer what the agent does
+with another person's rights. Accepted, with these mitigations, which must hold:
+
+- The shared user's session can call only the tools on the agent's allowlist
+  (`tool_refusal`, tested in `TestAgentDoor.test_tool_refusal_allows_shared_user` and
+  `test_tool_refusal_applies_to_telegram_key`), and every tool runs as the shared user,
+  never the owner (`TestAgentDoor.test_shared_user_chat_runs_as_that_user`).
+- Every ERP write still stops at the confirm card for THAT user: the write tools go
+  through the same `call_tool` confirm path as any chat; nothing in the agents
+  framework skips it, and routine writes always pass a gate step (Task 5).
+- The shared user can read the agent's brief and tool list before and while using
+  it: `get_agent` (Task 2) returns them, read-only, to anyone who `may_use` the agent.
+- No role-based refusal of shares is added: who to share with is the owner's call.
 
 ## Value grammars
 

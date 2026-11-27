@@ -280,6 +280,8 @@ def start_user_agent_chat(name: str) -> dict:
 	user_agents.require_enabled()
 	row = user_agents.get_usable(name, frappe.session.user)
 	user_agents.refuse_unusable(row)
+	# The same gates as a turn (plan, budget), without counting: each message counts.
+	door.check(row.name, frappe.session.user, kind="chat")
 	conversation = user_agents.open_conversation(row)
 	return {"conversation": conversation, "agent_id": row.agent_id, "agent_name": row.agent_name}
 
