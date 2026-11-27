@@ -359,7 +359,8 @@ class TestSync(UserAgentCase):
 		entry = payload[0]
 		self.assertEqual(set(entry), {"id", "body", "tools_allow", "sandbox", "timeout_s"})
 		self.assertEqual(entry["id"], on.agent_id)
-		self.assertEqual(entry["tools_allow"], ["jarvis__get_list"])
+		# Memory is on by default, so its two tools follow the owner's picks.
+		self.assertEqual(entry["tools_allow"], ["jarvis__get_list", "jarvis__recall", "jarvis__remember"])
 		self.assertIs(entry["sandbox"], True)
 		self.assertTrue(60 <= entry["timeout_s"] <= 5400)
 		self.assertIn("List overdue Sales Invoices", entry["body"])

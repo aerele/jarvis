@@ -8,6 +8,8 @@ memory, routines, runs, run steps or channel links.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -375,7 +377,12 @@ class TestAgentsContract(FrappeTestCase):
 					with self.assertRaises(frappe.ValidationError):
 						frappe.get_doc(_routine(agent_b, **over)).insert(ignore_permissions=True)
 
-	def test_agent_card_fields_are_checked(self):
+	@patch("jarvis.agents.card.skills_problem", return_value=None)
+	@patch(
+		"jarvis.agents.card.models_offered",
+		return_value=[{"ref": "openrouter/anthropic/claude-sonnet-4.5", "label": "x", "is_default": True}],
+	)
+	def test_agent_card_fields_are_checked(self, _pool, _skills):
 		def card(**over):
 			doc = frappe.new_doc("Jarvis User Agent")
 			doc.update({"agent_name": "afc", "instructions": "help"})

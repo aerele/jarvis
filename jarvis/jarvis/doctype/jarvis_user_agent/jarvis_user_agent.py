@@ -12,7 +12,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, escape_html
 
-from jarvis.agents import contract
+from jarvis.agents import card, contract
 from jarvis.chat import user_agents
 from jarvis.permissions import NotRenamable
 
@@ -36,6 +36,9 @@ SYNC_FIELDS = (
 	"allow_browser",
 	"browser_mode",
 	"browser_sites",
+	"model_ref",
+	"skills_json",
+	"memory_enabled",
 )
 _SCHEDULE_FIELDS = (
 	"enabled",
@@ -60,6 +63,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_text()
 		self._validate_tools()
 		self._validate_browser()
+		self._validate_runnable()
 		self._validate_card()
 		self._validate_schedule()
 		self._keep_server_fields()
@@ -76,6 +80,10 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._refuse_tool_write()
 		if frappe.session.user != self.owner and "System Manager" not in frappe.get_roles():
 			frappe.throw(_("Only this agent's owner can delete it."), frappe.PermissionError)
+		from jarvis.agents import memory
+
+		# Everyone's memory of this agent goes with it (it would block the delete as a link).
+		memory.delete_for_agent(self.name)
 
 	def after_delete(self):
 		from jarvis.chat import user_agent_sync
@@ -241,9 +249,11 @@ class JarvisUserAgent(NotRenamable, Document):
 		if self.avatar_color and not contract.AVATAR_COLOR_RE.fullmatch(self.avatar_color):
 			frappe.throw(_("Write the avatar color as a hex color, for example #2f80ed."))
 		self.model_ref = (self.model_ref or "").strip()
-		# TODO(Task 2): also refuse a model the workspace does not offer (list_models).
 		if self.model_ref and not contract.model_ref_ok(self.model_ref):
 			frappe.throw(_("Write the model as provider/model, for example openai/gpt-5.1."))
+		# The pool is asked only when the model changed, so other saves never call it.
+		if self.model_ref and self._changed("model_ref") and (problem := card.model_problem(self.model_ref)):
+			frappe.throw(problem)
 
 	def _validate_skills(self):
 		raw = self.skills_json
@@ -256,6 +266,8 @@ class JarvisUserAgent(NotRenamable, Document):
 		picked = list(dict.fromkeys(value))
 		if len(picked) > contract.MAX_SKILLS:
 			frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_SKILLS))
+		if self._changed("skills_json") and (problem := card.skills_problem(picked)):
+			frappe.throw(problem)
 		self.skills_json = json.dumps(picked)
 
 	def _validate_access(self):
@@ -296,7 +308,8 @@ class JarvisUserAgent(NotRenamable, Document):
 			frappe.throw(_("{0} is disabled and cannot be added.").format(frappe.bold(escape_html(name))))
 
 	def _validate_connector_actions(self):
-		# TODO(Task 2): also refuse an action the owner may not give.
+		before = self.get_doc_before_save()
+		kept = {(r.connector, r.action) for r in (before.get("connector_actions") or [])} if before else set()
 		seen = set()
 		for row in self.connector_actions or []:
 			row.action = (row.action or "").strip()
@@ -307,6 +320,20 @@ class JarvisUserAgent(NotRenamable, Document):
 			if (row.connector, row.action) in seen:
 				frappe.throw(_("Row {0}: this connector action is listed twice.").format(row.idx))
 			seen.add((row.connector, row.action))
+			# A row already saved is not asked again, so a connector change later does
+			# not block an unrelated edit; the broker still refuses a switched off action.
+			if (row.connector, row.action) not in kept and (
+				problem := card.connector_action_problem(row.connector, row.action)
+			):
+				frappe.throw(_("Row {0}: {1}").format(row.idx, problem))
+
+	def _validate_runnable(self):
+		"""The runtime refuses a whole push for an agent with no tools and no shell, so
+		an agent is switched on only when it has a tool, a shell or its memory tools."""
+		if not cint(self.enabled) or cint(self.allow_shell):
+			return
+		if not user_agents.effective_tools(self):
+			frappe.throw(_("Pick at least one tool, or turn on memory, before you switch this agent on."))
 
 	def _validate_schedule(self):
 		from jarvis.chat.macro_scheduler import (

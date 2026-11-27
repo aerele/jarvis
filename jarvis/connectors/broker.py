@@ -293,9 +293,38 @@ def _credential(row) -> str:
 # action gate + arg validation (pure decisions live in jarvis.connectors.policy)
 # --------------------------------------------------------------------------- #
 def _gate(row, action: str) -> None:
-	denied = policy.action_decision(row, action)
+	denied = policy.action_decision(row, action) or _agent_denial(row, action)
 	if denied:
 		raise _BrokerError(*denied)
+
+
+def _agent_denial(row, action: str) -> tuple[str, str] | None:
+	"""For a call made for a user agent (a web or channel session, or a routine run): a
+	refusal unless the owner picked THIS connector row and action for the agent. The
+	row compared is the one ``_resolve_row`` chose, so a person's own connector of the
+	same key does not widen the list. Fails closed when the agent cannot be found.
+	Other calls: None."""
+	from jarvis.chat import user_agents
+
+	context = user_agents.agent_context()
+	if context is None:
+		return None
+	if context.agent and frappe.db.exists(
+		"Jarvis User Agent Connector Action",
+		{
+			"parent": context.agent,
+			"parenttype": "Jarvis User Agent",
+			"parentfield": "connector_actions",
+			"connector": row.get("name"),
+			"action": action,
+		},
+	):
+		return None
+	return (
+		"action_not_on_agent",
+		f"This agent is not allowed to use the {action} action on this connector. "
+		"Its owner can add it on the Agents page.",
+	)
 
 
 def _validate_args(row, action: str, args, schema_obj) -> None:

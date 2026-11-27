@@ -11,14 +11,21 @@ mid-session for a fresh read.
 
 Read via ``frappe.db.get_value`` filtered on the current user, so it never returns
 another user's row regardless of doc permissions.
+
+In a user agent's session (web or channel) it returns the agent's memory of the current
+user instead, from ``Jarvis Agent Memory``; it never falls back to the user's own memory
+(``_agent_memory``).
 """
 
 import frappe
 
-from jarvis.tools import _user_memory
+from jarvis.tools import _agent_memory, _user_memory
 
 
 def recall() -> dict:
+	answer = _agent_memory.recall_for()
+	if answer is not None:
+		return answer
 	content = frappe.db.get_value(_user_memory.DOCTYPE, {"user": frappe.session.user}, "content") or ""
 	version = _user_memory.version_of(content)
 	_user_memory.note_seen(version)

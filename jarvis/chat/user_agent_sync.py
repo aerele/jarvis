@@ -24,6 +24,7 @@ import re
 import frappe
 from frappe.utils import cint, now_datetime
 
+from jarvis.agents import card
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -158,6 +159,9 @@ def build_payload() -> list[dict]:
 			"allow_browser",
 			"browser_mode",
 			"browser_sites",
+			"model_ref",
+			"skills_json",
+			"memory_enabled",
 		],
 		order_by="creation asc",
 	)
@@ -242,9 +246,7 @@ def _entry(row, browser_on: bool = False) -> dict:
 	entry = {
 		"id": row.agent_id,
 		"body": body_for(row, browser=browser is not None),
-		"tools_allow": [user_agents.TOOL_PREFIX + t for t in user_agents.picked_tools(row.tools_json)][
-			: user_agents.MAX_TOOLS
-		],
+		"tools_allow": [user_agents.TOOL_PREFIX + t for t in user_agents.effective_tools(row)],
 		"sandbox": bool(cint(row.allow_shell)),
 		"timeout_s": TIMEOUT_S,
 	}
@@ -260,8 +262,8 @@ def _framework_keys(row) -> dict:
 	Stubs until Task 2 (model, skills) and Task 6 (telegram) fill them from the
 	validated card. Like ``browser``, a key goes out only when it has a value: a
 	control plane without the matching change refuses unknown keys."""
-	model: str | None = None
-	skills: list[str] = []
+	model: str | None = (row.get("model_ref") or "").strip() or None
+	skills: list[str] = card.skill_list(row.get("skills_json"))
 	telegram: dict | None = None
 	keys = {"model": model, "skills": skills, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
