@@ -714,6 +714,117 @@ class TestRoutineRunner(UserAgentCase):
 			runner.start(routine, trigger="manual", run_user=OTHER)
 		self.assertFalse(frappe.db.exists(RUN, {"routine": routine}))
 
+	# set-aside rules (Amendments 8)
+
+	INVOICE = {"type": "object", "required": ["name", "customer", "contact_email", "subject", "body"]}
+	INVOICE_ROWS = {
+		"A": {"name": "SINV-SA-A", "customer": "Acme", "contact_email": "a@example.com"},
+		"B": {"name": "SINV-SA-B", "customer": "Bharat", "contact_email": None},
+		"C": {"name": "SINV-SA-C", "customer": "Citadel", "contact_email": "c@example.com"},
+		"D": {"name": "SINV-SA-D", "customer": "Delta", "contact_email": None},
+	}
+	TOOL_ERROR = (500, b'{"ok": false, "error": {"message": "tool_error"}}')
+
+	def invoice_routine(self):
+		keys = ["name", "customer", "contact_email", "subject", "body"]
+		schema = {
+			"type": "object",
+			"required": keys,
+			"properties": {k: {"type": "string"} for k in keys},
+		}
+		return self.routine(
+			(
+				"erp.list",
+				{
+					"doctype": "Sales Invoice",
+					"fields": ["name", "customer", "contact_email"],
+					"limit": 10,
+				},
+				"invoices",
+			),
+			(
+				"think.json",
+				{
+					"prompt": "Write a reminder.",
+					"input_from": "invoices",
+					"for_each": True,
+					"output_schema": schema,
+					"validators": ["names_and_numbers_from_input"],
+				},
+				"mails",
+			),
+			("gate.approval", {"input_from": "mails", "show": keys}),
+			(
+				"erp.send_email",
+				{
+					"input_from": "mails",
+					"to_from": "contact_email",
+					"subject_from": "subject",
+					"body_from": "body",
+					"doctype": "Sales Invoice",
+					"name_from": "name",
+				},
+			),
+		)
+
+	def run_invoices(self, rows, *replies):
+		fake, calls = model_route(*replies)
+		read = {"ok": True, "data": [self.INVOICE_ROWS[k] for k in rows]}
+		with (
+			patch("jarvis.agents.runner._read", return_value=read),
+			patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake),
+		):
+			run = self.run_now(self.invoice_routine())
+		return self.run_row(run), calls
+
+	def reminder(self, key):
+		row = self.INVOICE_ROWS[key]
+		return {**row, "subject": f"About {row['name']}", "body": "Please pay."}
+
+	def test_item_without_recipient_email_is_set_aside_before_the_model(self):
+		row, calls = self.run_invoices("AB", self.reminder("A"))
+		self.assertEqual(len(calls), 1)  # no model call for the invoice without an email
+		self.assertEqual(row.model_calls, 1)
+		self.assertNotIn("null", calls[0]["args"]["input"])
+		self.assertEqual(row.status, "waiting_approval")
+		(exc,) = json.loads(row.exceptions_json)
+		self.assertEqual(
+			exc["errors"],
+			["Sales Invoice SINV-SA-B has no contact email. Add one to the sales invoice, then run again."],
+		)
+		self.assertEqual(exc["item"], 1)
+		self.assertEqual(json.loads(row.state_json)["mails"][0]["name"], "SINV-SA-A")
+
+	def test_run_continues_when_one_item_think_fails(self):
+		row, calls = self.run_invoices("AC", self.TOOL_ERROR, self.reminder("C"))
+		self.assertEqual(len(calls), 2)
+		self.assertEqual(row.status, "waiting_approval")
+		(exc,) = json.loads(row.exceptions_json)
+		self.assertEqual(
+			exc["errors"], ["The model did not answer for Sales Invoice SINV-SA-A. Try the run again later."]
+		)
+		self.assertEqual([m["name"] for m in json.loads(row.state_json)["mails"]], ["SINV-SA-C"])
+
+	def test_run_fails_plainly_when_every_item_think_fails(self):
+		row, calls = self.run_invoices("AC", self.TOOL_ERROR, self.TOOL_ERROR)
+		self.assertEqual(len(calls), 2)
+		self.assertEqual(row.status, "failed")
+		self.assertEqual(row.error, "The model did not answer for any of the 2 items. Try the run again later.")
+
+	def test_nothing_to_approve_completes_with_plain_line(self):
+		row, calls = self.run_invoices("BD")
+		self.assertEqual(calls, [])
+		self.assertEqual(row.model_calls, 0)
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(row.error, "Nothing to approve. 2 items were set aside.")
+		self.assertFalse(row.approval_request)
+		self.assertEqual(len(json.loads(row.exceptions_json)), 2)
+		note = frappe.db.exists(
+			"Notification Log",
+			{"for_user": OWNER, "email_content": ["like", "%Nothing to approve. 2 items were set aside.%"]},
+		)
+		self.assertTrue(note)
+
 	# failures
 
 	def test_failed_run_notifies_owner(self):

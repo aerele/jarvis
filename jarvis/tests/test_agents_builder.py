@@ -623,6 +623,32 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self.assertIn(email, sent.recipients)
 		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
 
+	def test_overdue_invoice_without_email_is_set_aside_and_the_other_is_offered(self):
+		user, routine = self.agent_and_routine("overdue_invoice_reminder")
+		good, bare = f"{self.marker}-GOOD", f"{self.marker}-BARE"
+		for name, email in ((good, f"{self.marker}@example.com"), (bare, None)):
+			frappe.get_doc(
+				{
+					"doctype": "Sales Invoice",
+					"name": name,
+					"customer": f"{self.marker} Traders",
+					"contact_email": email,
+					"outstanding_amount": 10,
+					"due_date": FAR_PAST,
+					"status": "Overdue",
+					"docstatus": 1,
+				}
+			).db_insert()
+		asked = []
+		writes = self.model_for_each(lambda item: (asked.append(item["name"]) or "Reminder", "Please pay.\nThanks"))
+		run, row = self.run_to_gate(user, routine, writes)
+		self.assertEqual([n for n in asked if n.startswith(self.marker)], [good])
+		with _as(user):
+			data = api_routines.get_run(run)["data"]
+		self.assertEqual([i["name"] for i in data["approval"]["items"] if i["name"].startswith(self.marker)], [good])
+		sentence = f"Sales Invoice {bare} has no contact email. Add one to the sales invoice, then run again."
+		self.assertIn(sentence, [e for x in data["exceptions"] for e in x["errors"]])
+
 	def test_sales_quotation_followup_sends_once_what_was_approved(self):
 		user, routine = self.agent_and_routine("sales_quotation_followup")
 		email = f"{self.marker}@example.com"
