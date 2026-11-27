@@ -48,10 +48,19 @@ export const stubs = {
 		emits: ["update:modelValue", "update:query"],
 		template: `<div class="autocomplete" :data-placeholder="placeholder"><button v-for="o in options" :key="o.value" class="opt" @click="$emit('update:modelValue', o)">{{ o.label }}</button></div>`,
 	},
+	// Mirrors node_modules/frappe-ui/src/components/Dialog/Dialog.vue (0.1.278): the ONLY
+	// slots are body > body-main > body-header (title) + body-content, and `actions`
+	// (shown inside the dialog, given {close}). Any other slot name renders nothing,
+	// so a spec that presses a button in a wrong slot fails, as it does in the browser.
 	Dialog: {
 		props: ["modelValue", "options"],
-		emits: ["update:modelValue"],
-		template: `<div v-if="modelValue" class="dialog"><h2>{{ options && options.title }}</h2><slot name="body-content" /><slot name="body-actions" /></div>`,
+		emits: ["update:modelValue", "after-leave"],
+		methods: {
+			close() {
+				this.$emit("update:modelValue", false);
+			},
+		},
+		template: `<div v-if="modelValue" class="dialog"><slot name="body"><slot name="body-main"><slot name="body-header"><h2><slot name="body-title">{{ (options && options.title) || 'Untitled' }}</slot></h2></slot><slot name="body-content" /></slot><div v-if="$slots.actions" class="dialog-actions"><slot name="actions" :close="close" /></div></slot></div>`,
 	},
 	ListView: {
 		props: ["columns", "rows"],

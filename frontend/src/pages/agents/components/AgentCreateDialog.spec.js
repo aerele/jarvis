@@ -42,4 +42,19 @@ describe("AgentCreateDialog", () => {
 		await flushPromises();
 		expect(api.createAgent).not.toHaveBeenCalled();
 	});
+
+	it("Enter in the Name field submits", async () => {
+		api.createAgent.mockResolvedValue({ name: "x1", agent_name: "Sales bot" });
+		const w = mount(AgentCreateDialog, { props: { modelValue: true } });
+		await w.find("input.fc").setValue("Sales bot");
+		await w.find("input.fc").trigger("keydown", { key: "Enter" });
+		await flushPromises();
+		expect(api.createAgent).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows Create and Cancel in the real Dialog slot", () => {
+		const w = mount(AgentCreateDialog, { props: { modelValue: true } });
+		expect(w.find(".dialog-actions [data-label='Create']").exists()).toBe(true);
+		expect(w.find(".dialog-actions [data-label='Cancel']").exists()).toBe(true);
+	});
 });

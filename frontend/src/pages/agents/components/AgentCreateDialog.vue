@@ -12,6 +12,7 @@
 					placeholder="e.g. Overdue invoices"
 					:modelValue="name"
 					@update:modelValue="(v) => (name = v)"
+					@keydown.enter="submit"
 				/>
 				<FormControl
 					type="select"
@@ -30,7 +31,7 @@
 				<ErrorMessage :message="error" />
 			</div>
 		</template>
-		<template #body-actions>
+		<template #actions>
 			<div class="flex justify-end gap-2">
 				<Button label="Cancel" @click="emit('update:modelValue', false)" />
 				<Button variant="solid" label="Create" :loading="saving" @click="submit" />

@@ -73,8 +73,8 @@
 				</div>
 			</template>
 		</template>
-		<template #body-actions>
-			<div v-if="run" class="flex justify-end gap-2">
+		<template v-if="hasActions" #actions>
+			<div class="flex justify-end gap-2">
 				<template v-if="gate">
 					<Button label="Reject" :loading="busy === 'reject'" @click="decide(false)" />
 					<Button variant="solid" label="Approve" :loading="busy === 'approve'" @click="decide(true)" />
@@ -125,6 +125,10 @@ const gate = computed(() => {
 });
 const canStop = computed(
 	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status),
+);
+
+const hasActions = computed(
+	() => !!(props.run && (gate.value || canStop.value || props.run.status === "failed")),
 );
 
 // A text shows as it is; a number, yes/no, list or empty value shows as JSON text.

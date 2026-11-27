@@ -41,7 +41,7 @@
 				<ErrorMessage :message="error" />
 			</div>
 		</template>
-		<template #body-actions>
+		<template #actions>
 			<div class="flex justify-end gap-2">
 				<Button label="Cancel" @click="emit('update:modelValue', false)" />
 				<Button variant="solid" label="Save" :loading="saving" @click="save" />
