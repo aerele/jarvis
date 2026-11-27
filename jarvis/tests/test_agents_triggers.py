@@ -43,7 +43,9 @@ class TestRoutineTriggers(UserAgentCase):
 		)
 
 	def todo(self, allocated_to=OWNER, **values):
-		doc = frappe.get_doc({"doctype": "ToDo", "description": "first", "allocated_to": allocated_to, **values})
+		doc = frappe.get_doc(
+			{"doctype": "ToDo", "description": "first", "allocated_to": allocated_to, **values}
+		)
 		doc.insert(ignore_permissions=True)
 		return doc
 

@@ -12,8 +12,8 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import routine_store, step_registry, templates
-from jarvis.chat import user_agents
+from jarvis.agents import api_routines, door, routine_store, runner, step_registry, templates
+from jarvis.chat import approvals_api, plugin_routes, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
@@ -474,3 +474,177 @@ class TestAgentCannotBuild(BuilderCase):
 		for name in BUILDER_TOOLS:
 			with self.subTest(tool=name):
 				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name))
+
+
+TEMPLATE_USERS = {
+	"low_stock_alert": ("af-tpl-stock@example.com", ["Jarvis User", "Stock User", "Stock Manager"]),
+	"overdue_invoice_reminder": (
+		"af-tpl-acc@example.com",
+		["Jarvis User", "Accounts User", "Accounts Manager"],
+	),
+	"sales_quotation_followup": ("af-tpl-sales@example.com", ["Jarvis User", "Sales User", "Sales Manager"]),
+}
+ROUTE = "jarvis.triggers.llm_task_client._call_route"
+FAR_PAST = "2000-01-01"
+
+
+class TestTemplatesRunEndToEnd(BuilderCase):
+	"""Each starter template is saved through ``save_routine`` for an agent that has its
+	tools, run with the model mocked at ``_call_route`` up to the approval, approved by the
+	owner, and must write once with exactly the approved values."""
+
+	def setUp(self):
+		super().setUp()
+		for user, roles in TEMPLATE_USERS.values():
+			_ensure_user(user, roles)
+		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
+		self._start(patch("jarvis.agents.runner._commit"))
+		self._start(patch("jarvis.agents.runner._enqueue"))
+		self._start(patch("jarvis.agents.runner._sleep"))
+		self.marker = f"aftpl{frappe.generate_hash(length=6)}"
+
+	def agent_and_routine(self, key):
+		user, _roles = TEMPLATE_USERS[key]
+		template = templates.get_template(key)
+		agent = self.make_agent(
+			user, tools_json=json.dumps(template["tools"]), enabled=1, agent_name=key[:40], schedule_prompt=""
+		)
+		keys = [door.budget_key(agent.name, user)]
+		self.addCleanup(lambda: frappe.cache.delete(*keys))
+		frappe.cache.delete(*keys)
+		saved = self.tool("save_routine", user=user, agent=agent.name, template=key)
+		return user, saved["routine"]
+
+	def model_for_each(self, prompt_writes):
+		"""A ``_call_route`` that answers each unit from its own input, like a model that copies
+		the record and writes the mail. ``prompt_writes(item) -> (subject, body)``."""
+
+		def fake(path, body, timeout):
+			if path == plugin_routes.LLM_TASK_MODELS_PATH:
+				models = [{"provider": "anthropic", "model": "claude-opus-5"}]
+				return 200, json.dumps({"ok": True, "models": models}).encode()
+			item = json.loads(body["input"]) if isinstance(body["input"], str) else body["input"]
+			subject, text = prompt_writes(item)
+			answer = {**item, "subject": subject, "body": text}
+			details = {"json": answer, "provider": "anthropic", "model": "claude-opus-5"}
+			return 200, json.dumps({"ok": True, "result": {"content": [], "details": details}}).encode()
+
+		return fake
+
+	def run_to_gate(self, user, routine, model=None):
+		run = runner.start(routine, trigger="manual", run_user=user)
+		with patch(ROUTE, side_effect=model) if model else patch(ROUTE):
+			runner.execute(run)
+		row = frappe.db.get_value("Jarvis Routine Run", run, "*", as_dict=True)
+		self.assertEqual(row.status, "waiting_approval", row.error)
+		return run, row
+
+	def approve(self, user, run, row):
+		with _as(user):
+			approvals_api.decide(row.approval_request, "Approve", 1)
+		with patch(ROUTE):
+			runner.resume(run, user)
+		return frappe.db.get_value("Jarvis Routine Run", run, "*", as_dict=True)
+
+	def mails_about(self, doctype, name):
+		return frappe.get_all(
+			"Communication",
+			filters={"reference_doctype": doctype, "reference_name": name},
+			fields=["name", "subject", "content", "recipients"],
+		)  # nosemgrep: system context in a test, no permission to check
+
+	def test_overdue_invoice_reminder_sends_once_what_was_approved(self):
+		user, routine = self.agent_and_routine("overdue_invoice_reminder")
+		email = f"{self.marker}@example.com"
+		name = f"{self.marker}-INV"
+		frappe.get_doc(
+			{
+				"doctype": "Sales Invoice",
+				"name": name,
+				"customer": f"{self.marker} Traders",
+				"contact_email": email,
+				"outstanding_amount": 1250.5,
+				"due_date": FAR_PAST,
+				"status": "Overdue",
+				"docstatus": 1,
+			}
+		).db_insert()
+		model = self.model_for_each(
+			lambda item: (
+				f"Payment reminder for {item['name']}",
+				f"Dear {item['customer']},\n\nPlease pay {item['outstanding_amount']}.\nThanks",
+			)
+		)
+		run, row = self.run_to_gate(user, routine, model)
+		with _as(user):
+			approval = api_routines.get_run(run)["data"]["approval"]
+		mine = [i for i in approval["items"] if i["name"] == name]
+		self.assertEqual(len(mine), 1)
+		self.assertTrue(any("Will send" in line and "Sales Invoice" in line for line in approval["will"]))
+		self.assertEqual(self.mails_about("Sales Invoice", name), [], "nothing is sent before approval")
+		done = self.approve(user, run, row)
+		self.assertEqual(done.status, "completed", done.error)
+		(sent,) = self.mails_about("Sales Invoice", name)
+		self.assertEqual(sent.subject, mine[0]["subject"])
+		self.assertIn(mine[0]["body"].split("\n")[0], frappe.utils.strip_html(sent.content))
+		self.assertIn(email, sent.recipients)
+		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
+
+	def test_sales_quotation_followup_sends_once_what_was_approved(self):
+		user, routine = self.agent_and_routine("sales_quotation_followup")
+		email = f"{self.marker}@example.com"
+		name = f"{self.marker}-QTN"
+		frappe.get_doc(
+			{
+				"doctype": "Quotation",
+				"name": name,
+				"party_name": f"{self.marker} Buyer",
+				"contact_email": email,
+				"grand_total": 900,
+				"transaction_date": FAR_PAST,
+				"status": "Open",
+				"docstatus": 1,
+			}
+		).db_insert()
+		model = self.model_for_each(
+			lambda item: (f"About quotation {item['name']}", "Hello,\nDo you have questions?\nThanks")
+		)
+		run, row = self.run_to_gate(user, routine, model)
+		with _as(user):
+			approval = api_routines.get_run(run)["data"]["approval"]
+		mine = [i for i in approval["items"] if i["name"] == name]
+		self.assertEqual(len(mine), 1)
+		done = self.approve(user, run, row)
+		self.assertEqual(done.status, "completed", done.error)
+		(sent,) = self.mails_about("Quotation", name)
+		self.assertEqual(sent.subject, mine[0]["subject"])
+		self.assertIn(email, sent.recipients)
+		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
+
+	def test_low_stock_alert_waits_for_approval_then_tells_the_owner(self):
+		user, routine = self.agent_and_routine("low_stock_alert")
+		bin_name = f"{self.marker}-BIN"
+		item, warehouse = f"{self.marker}-ITEM", f"{self.marker} - WH"
+		frappe.get_doc(
+			{
+				"doctype": "Bin",
+				"name": bin_name,
+				"item_code": item,
+				"warehouse": warehouse,
+				"actual_qty": -1000000,
+			}
+		).db_insert()
+		run, row = self.run_to_gate(user, routine)
+		with _as(user):
+			approval = api_routines.get_run(run)["data"]["approval"]
+		self.assertIn(
+			{"item_code": item, "warehouse": warehouse, "actual_qty": -1000000.0}, approval["items"]
+		)
+		done = self.approve(user, run, row)
+		self.assertEqual(done.status, "completed", done.error)
+		steps = frappe.get_all(
+			"Jarvis Routine Run Step", filters={"run": run}, fields=["step", "status"], order_by="step_no asc"
+		)  # nosemgrep: system context in a test
+		self.assertEqual(
+			[(s.step, s.status) for s in steps][-2:], [("gate.approval", "ok"), ("notify.owner", "ok")]
+		)
