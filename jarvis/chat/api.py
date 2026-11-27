@@ -2669,7 +2669,13 @@ def send_message(
 	from jarvis.agents import door
 	from jarvis.chat.user_agents import refuse_send
 
-	refuse_send(conv_doc)
+	try:
+		refuse_send(conv_doc)
+	except (frappe.ValidationError, frappe.PermissionError) as refusal:
+		# Nothing started yet: answer like the other plain refusals instead of an
+		# exception, which the delivery receipt would report as an interrupted send.
+		frappe.clear_last_message()
+		return {"ok": False, "reason": "agent_unavailable", "message": str(refusal)}
 
 	# Every field this send changes on the conversation row is collected here and
 	# persisted as ONE locked, targeted write (see below, right before

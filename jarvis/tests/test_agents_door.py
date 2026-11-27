@@ -251,6 +251,23 @@ class TestAgentDoor(UserAgentCase):
 		self.assertFalse(out["ok"])
 		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
 
+	def test_send_after_unshare_is_a_plain_refusal(self):
+		# Not an exception: the delivery receipt would call that an interrupted send.
+		from jarvis.chat import api as chat_api
+
+		self.share(("User", OTHER))
+		with _as(OTHER):
+			conversation = user_agents_api.start_user_agent_chat(self.agent.name)["conversation"]
+		self.share()
+		frappe.local.message_log = []
+		with _as(OTHER), patch("jarvis.chat.api.validate_can_send", return_value=(True, "")):
+			out = chat_api.send_message(conversation, "hello")
+		self.assertFalse(out["ok"])
+		self.assertEqual(out["reason"], "agent_unavailable")
+		self.assertEqual(out["message"], "This agent was not found, or it is not shared with you.")
+		self.assertEqual(frappe.local.message_log, [])
+		self.assertEqual(door.runs_today(self.agent.name, OTHER), 0)
+
 	def test_refused_admit_does_not_raise_the_counter(self):
 		budget = {"max_runs": 1}
 		door.admit(self.agent.name, OWNER, kind="chat", budget=budget)
