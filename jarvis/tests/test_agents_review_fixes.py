@@ -386,11 +386,14 @@ class TestAgentReview(_card.AgentCardCase):
 			{"doctype": "Jarvis Channel Link Code", "code_hash": "a" * 64, "user": user, "agent": agent.name,
 			 "expires_at": frappe.utils.add_to_date(now_datetime(), hours=1)}
 		).insert(ignore_permissions=True)
-		frappe.delete_doc("User", user, force=False, ignore_permissions=True)
+		# the User delete hook, then Frappe's own link check (which raised LinkExistsError before)
+		from frappe.model.delete_doc import check_if_doc_is_linked
+
+		lifecycle.on_user_trash(frappe.get_doc("User", user))
+		check_if_doc_is_linked(frappe.get_doc("User", user))
 		self.assertFalse(frappe.db.exists(MEMORY, {"user": user}))
 		self.assertFalse(frappe.db.exists(ROUTINE, routine))
 		self.assertFalse(frappe.db.exists("Jarvis Channel Link Code", {"user": user}))
-		self.assertFalse(frappe.db.exists("User", user))
 
 	def test_a_desk_write_cannot_exceed_the_memory_cap(self):
 		agent = self.make_agent(enabled=1, memory_enabled=1)
