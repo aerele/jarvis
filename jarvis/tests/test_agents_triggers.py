@@ -58,6 +58,8 @@ class TestRoutineTriggers(UserAgentCase):
 	def test_next_run_skips_holiday(self):
 		tz = get_system_timezone()
 		after = datetime(2031, 3, 10, 8, 0, 0)
+		if frappe.db.exists("Holiday List", "AF Triggers Holidays"):
+			frappe.delete_doc("Holiday List", "AF Triggers Holidays", force=True)
 		holiday = frappe.get_doc(
 			{
 				"doctype": "Holiday List",
