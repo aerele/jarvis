@@ -1334,6 +1334,8 @@ persistent_cache_keys = [
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
 	"jarvis:agent_runs:",  # The daily run budget per agent and person (agents.door) must survive the 5-minute clear.
 	"jarvis:chlink_tries:",  # The Telegram link try limit (5 per sender per hour) must survive the 5-minute clear.
+	"jarvis:agent_routine_starts:",  # The hourly start cap per routine (agents.runner) must survive the clear.
+	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

@@ -30,6 +30,7 @@ PRICE_PROMISES = (
 	r"\bguarantee(d)?\b",
 )
 _PRICE_RE = re.compile("|".join(PRICE_PROMISES), re.IGNORECASE)
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MAX_LENGTH_RE = re.compile(r"^max_length:([1-9][0-9]{0,5})$")
 _TYPES = {
 	"string": str,
@@ -170,9 +171,12 @@ def _walk_required(value, schema, path):
 
 def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
 	"""Each record in the output must copy its facts from one input item: every field
-	the record shares with that item holds the item's value exactly, and every number
-	in the record is a number of that item. A record is matched to the input item it
-	shares the most values with; a record that shares none is unknown."""
+	the record shares with that item holds the item's value exactly, every number in
+	the record is a number of that item, and every email-like or name-like value (an
+	address anywhere in the record, or a key such as ``to``, ``email_id``, ``name``,
+	``customer_name``, ``supplier_id``) is a text of that item, copied exactly. A
+	record is matched to the input item it shares the most values with; a record that
+	shares none is unknown."""
 	items = [i for i in inputs if isinstance(i, dict)]
 	errors = []
 	for path, record in _records(output, "output"):
@@ -181,12 +185,35 @@ def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
 			errors.append(f"{path} does not match any input item")
 			continue
 		numbers = [v for v in _scalars(source) if _is_number(v)]
+		texts = {v for v in _scalars(source) if isinstance(v, str)}
 		for key, value in record.items():
 			if key in source and not _same(value, source[key]):
 				errors.append(f"{path}.{key} is {value!r}, but the input has {source[key]!r}")
 			elif key not in source and _is_number(value) and not any(_same(value, n) for n in numbers):
 				errors.append(f"{path}.{key} amount {value!r} is not in the input")
+			elif key not in source:
+				errors.extend(_foreign_texts(f"{path}.{key}", key, value, texts))
 	return errors
+
+
+def _foreign_texts(path: str, key: str, value, texts: set) -> list[str]:
+	"""Email-like and name-like values under ``key`` that the input item does not have."""
+	errors = []
+	keyed = _email_key(key) or _name_key(key)
+	for sub, text in _texts(value, path):
+		if text and text not in texts and (keyed or _EMAIL_RE.match(text.strip())):
+			errors.append(f"{sub} {text!r} is not in the input")
+	return errors
+
+
+def _email_key(key: str) -> bool:
+	low = key.lower()
+	return "email" in low or "mail_to" in low or low in ("to", "cc", "bcc", "recipient", "recipients")
+
+
+def _name_key(key: str) -> bool:
+	low = key.lower()
+	return low == "name" or low.endswith("_name") or low.endswith("_id")
 
 
 def _records(output, path):
@@ -200,6 +227,18 @@ def _records(output, path):
 	if isinstance(output, list):
 		return [(f"{path}[{i}]", v) for i, v in enumerate(output) if isinstance(v, dict)]
 	return []
+
+
+def best_match_index(record: dict, items: list) -> int | None:
+	"""The index in ``items`` of the dict ``record`` shares the most values with."""
+	best, score = None, 0
+	for i, item in enumerate(items):
+		if not isinstance(item, dict):
+			continue
+		shared = sum(1 for k, v in record.items() if k in item and _same(v, item[k]))
+		if shared > score:
+			best, score = i, shared
+	return best
 
 
 def _best_match(record: dict, items: list[dict]) -> dict | None:

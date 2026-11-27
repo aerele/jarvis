@@ -22,11 +22,18 @@ COMMITTED_KEY = "__committed__"
 APPROVER_KEY = "__approved_by__"
 ORIGIN_KEY = "__origin__"
 LIMITS_KEY = "__limits__"
-META_KEYS = (STEPS_KEY, COMMITTED_KEY, APPROVER_KEY, ORIGIN_KEY, LIMITS_KEY)
+# The gate's approved write plan per gate step_no (``steps.plan``).
+GATE_KEY = "__gate__"
+# Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
+SOURCES_KEY = "__sources__"
+META_KEYS = (STEPS_KEY, COMMITTED_KEY, APPROVER_KEY, ORIGIN_KEY, LIMITS_KEY, GATE_KEY, SOURCES_KEY)
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.
 BACKOFF_S = (5, 30)
 MAX_MESSAGE = 200
+# A step output kept in the run state, serialized, at most this many bytes.
+MAX_OUTPUT_BYTES = 256 * 1024
+TOO_MUCH = "This step returned too much data. Narrow the filters or the fields."
 # Error codes of the ERP tool envelope, as run step codes.
 _TOOL_CODES = {
 	"PermissionDeniedError": "permission_denied",
@@ -51,6 +58,10 @@ class StepError(Exception):
 
 class BudgetStop(Exception):
 	"""The run used its model calls."""
+
+
+class RunLost(Exception):
+	"""The run is no longer this job's (stopped, reaped or claimed by another job)."""
 
 
 class GateParked(Exception):
@@ -84,6 +95,9 @@ class StepContext:
 	exceptions: list = field(default_factory=list)
 	model_used: str | None = None
 	run_as: str | None = None
+	job_token: str | None = None
+	# Lineage of this step's output, ``{"" or key: [sources per item]}`` (``steps.plan``).
+	out_sources: dict = field(default_factory=dict)
 
 	# reading earlier outputs
 
@@ -108,7 +122,11 @@ class StepContext:
 
 		self.model_calls += 1
 		# system context: the run row belongs to this run's person, checked at start
-		frappe.db.set_value("Jarvis Routine Run", self.run, "model_calls", self.model_calls)
+		frappe.db.set_value(
+			"Jarvis Routine Run",
+			self.run,
+			{"model_calls": self.model_calls, "heartbeat_at": frappe.utils.now_datetime()},
+		)
 		# The count is on disk before the call, and the row's ``modified`` is the
 		# reaper's sign of progress during a long think step.
 		runner._commit()
@@ -140,6 +158,7 @@ class StepContext:
 		approver = runner._check_approver(self)
 		self.run_as = approver
 		for attempt in range(len(BACKOFF_S) + 1):
+			self.hold_run()
 			savepoint = f"routine_item_{frappe.generate_hash(length=8)}"
 			frappe.db.savepoint(savepoint)
 			try:
@@ -149,6 +168,7 @@ class StepContext:
 				_rollback_to(savepoint)
 				raise
 			if envelope.get("ok") and _inner_ok(envelope):
+				_mark_touched(tool, args, envelope.get("data"))
 				self.state[COMMITTED_KEY].append(key)
 				runner._persist_committed(self)
 				return envelope.get("data")
@@ -159,6 +179,33 @@ class StepContext:
 				runner._sleep(BACKOFF_S[attempt])
 				continue
 			raise tool_error(envelope)
+
+	def hold_run(self) -> None:
+		"""Lock the run row and require that it is still ``running`` and still this
+		job's (``job_token`` set when the job claimed it). Called before every write: the
+		lock is held until the write and its committed key are on disk, so the reaper or
+		a stop cannot end the run between this check and the write. Raises ``RunLost``."""
+		# system context: the run row of this job, checked at start
+		row = frappe.db.get_value(
+			"Jarvis Routine Run", self.run, ["status", "job_token"], as_dict=True, for_update=True
+		)
+		if not row or row.status != "running" or row.job_token != self.job_token:
+			raise RunLost()
+
+
+def _mark_touched(tool: str, args: dict, data) -> None:
+	"""Mark the records a committed write changed, so their document events do not
+	start routines again (``triggers.mark_touched``)."""
+	from jarvis.agents import triggers
+
+	data = data if isinstance(data, dict) else {}
+	doctype = args.get("doctype")
+	names = [args.get("name"), data.get("name") if tool == "create_doc" else None]
+	for name in names:
+		if doctype and isinstance(name, str) and name:
+			triggers.mark_touched(doctype, name)
+	if tool == "send_email" and data.get("communication_name"):
+		triggers.mark_touched("Communication", data["communication_name"])
 
 
 def as_items(value) -> list:

@@ -3,9 +3,12 @@ the owner's approvals surfaces, and stopping a run (contract Amendments 6)."""
 
 from __future__ import annotations
 
+import json
+
 import frappe
 
 from jarvis.agents import api_agents, api_routines, routine_store, runner
+from jarvis.agents import steps as S
 from jarvis.chat import approvals_api
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import APPROVAL, RUN, RUN_STEP, SM_USER
@@ -13,6 +16,8 @@ from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
 
 IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
 OTHERS = "Other people still have routines on this agent. Unshare it first."
+
+
 class TestRunnerGaps(_Base):
 	"""Reuses the runner fixtures; the inherited tests are switched off below."""
 
@@ -108,11 +113,25 @@ class TestRunnerGaps(_Base):
 
 	def test_client_cannot_attach_a_run_to_an_existing_request(self):
 		_routine, run, _request = self.parked()
-		with _as(OWNER):
+		# A System Manager may write any approval request (has_approval_permission), so for
+		# them only the server-only field guard stands between a save and naming a run:
+		# the harmless save must pass and the run must be refused, through the same ORM
+		# save a client call makes, with no server flag.
+		with _as(SM_USER):
 			doc = frappe.get_doc({"doctype": APPROVAL, "title": "x", "question": "x"}).insert()
+			doc.title = "y"
+			doc.save()
+			doc.reload()
 			doc.routine_run = run
 			with self.assertRaises(frappe.PermissionError):
 				doc.save()
+		self.assertFalse(frappe.db.get_value(APPROVAL, doc.name, "routine_run"))
+		# A Jarvis User cannot even write a request outside their own conversation.
+		with _as(OWNER):
+			mine = frappe.get_doc({"doctype": APPROVAL, "title": "x", "question": "x"}).insert()
+			mine.routine_run = run
+			with self.assertRaises(frappe.PermissionError):
+				mine.save()
 
 	# 3. the owner sees and acts on the gate
 
@@ -238,12 +257,26 @@ class TestRunnerGaps(_Base):
 		self.assertTrue(all("approval" in r for r in rows))
 
 	def test_run_dto_items_are_capped_at_fifty(self):
-		_routine, run, request = self.parked()
-		head = "| # | description |\n|---|---|\n"
-		rows = "\n".join(f"| {i} | row {i} |" for i in range(1, 80))
-		frappe.db.set_value(APPROVAL, request, "context_md", f"Routine.\n\n{head}{rows}")
+		_routine, run, _request = self.parked()
+		state = json.loads(self.run_row(run).state_json)
+		snapshot = state[S.GATE_KEY][str(self.run_row(run).current_step)]
+		snapshot["items"] = [{"shown": {"description": f"row {i}"}, "writes": {}} for i in range(80)]
+		frappe.db.set_value(RUN, run, "state_json", json.dumps(state))
 		with _as(OWNER):
 			self.assertEqual(len(api_routines.get_run(run)["data"]["approval"]["items"]), 50)
+
+	def test_run_dto_items_are_the_approved_values_in_full(self):
+		text = f"{self.marker} source 3 | a pipe\n" + "z" * 400
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": text}).insert()
+		stored = frappe.db.get_value(
+			"ToDo", {"description": ["like", f"{self.marker} source 3%"]}, "description"
+		)
+		_routine, run, _request = self.parked()
+		with _as(OWNER):
+			approval = api_routines.get_run(run)["data"]["approval"]
+		self.assertIn({"description": stored}, approval["items"])
+		self.assertEqual(approval["will"], ["Will create 3 ToDo drafts."])
 
 
 for _name in [n for n in dir(_Base) if n.startswith("test_")]:

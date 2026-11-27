@@ -20,7 +20,9 @@
   "finished_at",
   "error",
   "state_json",
-  "exceptions_json"
+  "exceptions_json",
+  "job_token",
+  "heartbeat_at"
  ],
  "fields": [
   {
@@ -58,12 +60,14 @@
    "options": "queued\nrunning\nwaiting_approval\ncompleted\nfailed\nstopped",
    "default": "queued",
    "in_list_view": 1,
-   "search_index": 1
+   "search_index": 1,
+   "read_only": 1
   },
   {
    "fieldname": "current_step",
    "fieldtype": "Int",
-   "label": "Current step"
+   "label": "Current step",
+   "read_only": 1
   },
   {
    "fieldname": "dedupe_key",
@@ -77,13 +81,15 @@
    "fieldname": "approval_request",
    "fieldtype": "Link",
    "label": "Approval request",
-   "options": "Jarvis Approval Request"
+   "options": "Jarvis Approval Request",
+   "read_only": 1
   },
   {
    "fieldname": "model_calls",
    "fieldtype": "Int",
    "label": "Model calls",
-   "default": "0"
+   "default": "0",
+   "read_only": 1
   },
   {
    "fieldname": "started_at",
@@ -104,17 +110,33 @@
    "fieldname": "state_json",
    "fieldtype": "JSON",
    "label": "State",
-   "description": "The named step outputs so far."
+   "description": "The named step outputs so far.",
+   "read_only": 1
   },
   {
    "fieldname": "exceptions_json",
    "fieldtype": "JSON",
    "label": "Exceptions"
+  },
+  {
+   "fieldname": "job_token",
+   "fieldtype": "Data",
+   "label": "Job Token",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "heartbeat_at",
+   "fieldtype": "Datetime",
+   "label": "Heartbeat At",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 10:00:00.000000",
+ "modified": "2026-11-28 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine Run",

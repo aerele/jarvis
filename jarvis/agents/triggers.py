@@ -25,6 +25,26 @@ MAP_KEY = "jarvis:agent_routine_events"
 MAP_TTL_SEC = 300
 MAX_HOLIDAY_SKIPS = 366
 OPERATORS = ("=", "!=", "in", "not in", ">", ">=", "<", "<=", "changed")
+# A record a routine just wrote: its document events start no routine for this long.
+TOUCH_KEY = "jarvis:agent_routine_touch:{doctype}:{name}"
+TOUCH_TTL_SEC = 120
+# Document types whose events never start a routine (plus every Jarvis module type):
+# logs and system rows a routine run itself makes, so a routine cannot loop on them.
+DENIED_EVENT_DOCTYPES = frozenset(
+	(
+		"Notification Log",
+		"Email Queue",
+		"Error Log",
+		"Version",
+		"Comment",
+		"Communication",
+		"Activity Log",
+		"Access Log",
+		"Scheduled Job Log",
+		"Route History",
+		"DocShare",
+	)
+)
 
 
 class ConditionError(ValueError):
@@ -158,7 +178,7 @@ def on_doc_event(doc, method=None) -> None:
 		if flags.in_install or flags.in_patch or flags.in_migrate or flags.in_import:
 			return
 		routines = _routine_map().get(doc.doctype)
-		if not routines:
+		if not routines or event_doctype_denied(doc.doctype) or touched(doc.doctype, doc.name):
 			return
 		flags.in_agent_trigger = True
 		try:
@@ -169,6 +189,34 @@ def on_doc_event(doc, method=None) -> None:
 			flags.in_agent_trigger = False
 	except Exception:
 		_log_quietly(f"Routine document event failed: {getattr(doc, 'doctype', '')}")
+
+
+def event_doctype_denied(doctype: str) -> bool:
+	"""True for a document type whose events may not start a routine: a Jarvis module
+	type or one of ``DENIED_EVENT_DOCTYPES`` (File is allowed)."""
+	if doctype in DENIED_EVENT_DOCTYPES:
+		return True
+	try:
+		return frappe.get_meta(doctype).module == "Jarvis"
+	except frappe.DoesNotExistError:
+		return True
+
+
+def mark_touched(doctype: str, name: str) -> None:
+	"""A routine committed a write to this record: its events start nothing for
+	``TOUCH_TTL_SEC``, even when they come back through a later job."""
+	try:
+		frappe.cache.set_value(TOUCH_KEY.format(doctype=doctype, name=name), 1, expires_in_sec=TOUCH_TTL_SEC)
+	except Exception:
+		_log_quietly("Routine touch mark failed")
+
+
+def touched(doctype: str, name) -> bool:
+	try:
+		# expires=True: read Redis every time, never this request's local copy
+		return bool(frappe.cache.get_value(TOUCH_KEY.format(doctype=doctype, name=name), expires=True))
+	except Exception:
+		return False
 
 
 def _fire_for_doc(routine: dict, doc, method: str) -> None:
@@ -264,6 +312,8 @@ def validate_condition(doctype: str, condition, owner: str) -> None:
 	in the grammar or names a field the owner may not read. Raises ``frappe.ValidationError``."""
 	from frappe import _
 
+	if event_doctype_denied(doctype):
+		frappe.throw(_("A routine cannot start from {0} records.").format(_(doctype)))
 	if not frappe.has_permission(doctype, "read", user=owner):
 		frappe.throw(_("You need read access to {0} to start a routine from it.").format(_(doctype)))
 	if not condition or not str(condition).strip():

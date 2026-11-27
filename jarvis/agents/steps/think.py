@@ -19,7 +19,7 @@ import json
 import frappe
 
 from jarvis.agents import checks
-from jarvis.agents.steps import StepContext, StepError, as_items
+from jarvis.agents.steps import MAX_OUTPUT_BYTES, TOO_MUCH, StepContext, StepError, as_items, dumps, plan
 
 TIMEOUT_S = 120
 MAX_TOKENS = 4000
@@ -40,7 +40,10 @@ def think_json(ctx: StepContext, params: dict):
 	validators = params.get("validators") or []
 	model = _model_override(ctx.agent)
 	units = as_items(data)[: ctx.max_items] if for_each else [data]
-	out = []
+	if not for_each and len(dumps(data).encode()) > MAX_OUTPUT_BYTES:
+		raise StepError("too_much_data", TOO_MUCH)
+	src = plan.sources(ctx, params["input_from"])
+	out, kept = [], []
 	for i, unit in enumerate(units):
 		inputs = [unit] if for_each else as_items(data)
 		answer, errors = None, []
@@ -54,14 +57,34 @@ def think_json(ctx: StepContext, params: dict):
 			errors = checks.validate(answer, schema, validators, inputs)
 			if not errors:
 				out.append(answer)
+				kept.append(i)
 				break
 		else:
 			ctx.exceptions.append(
 				{"step_no": ctx.step_no, "item": i, "input": unit, "answer": answer, "errors": errors[:5]}
 			)
 	if for_each:
+		ctx.out_sources[""] = plan.pick(src, kept)
 		return out
+	if out:
+		ctx.out_sources.update(_whole_sources(out[0], as_items(data)[: ctx.max_items], src))
 	return out[0] if out else None
+
+
+def _whole_sources(answer: dict, inputs: list, src: list | None) -> dict:
+	"""Lineage of one answer over the whole input: the answer (as one item) and each
+	record of a list of records in it come from the input item they share the most
+	values with (``checks.best_match``); no shared value means no source."""
+
+	def origin(record) -> list:
+		index = checks.best_match_index(record, inputs) if isinstance(record, dict) else None
+		return plan.pick(src, [index])[0] if index is not None else []
+
+	out = {"": [origin(answer)]}
+	for key, value in answer.items():
+		if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+			out[key] = [origin(v) for v in value]
+	return out
 
 
 def closed(schema: dict) -> dict:
