@@ -375,7 +375,8 @@ Nothing above is renamed or removed. Task 5 adds:
   the run. The gate request is created with no conversation, owner = run person, and a
   read share to that person (the generic permission hook needs it). A run whose request
   is dismissed is stopped by the reaper.
-- Save rules (`step_registry.check_steps`, also at start, retry and every execute):
+- Save rules (`step_registry.check_steps`, run again at start and retry; every execute
+  and resume re-checks the tools with `refused_tool` and the run person with `may_use`):
   write and notify steps come after a `gate.approval`; a write step reads the output the
   gate showed (`values_from` / `input_from` = the gate's `input_from`), lists the fields
   it writes, and every written field (`fields`, `name_from`, `to_from`, `subject_from`,
@@ -384,7 +385,13 @@ Nothing above is renamed or removed. Task 5 adds:
   `think.json` validator only.
 - Step params beyond the plan: `erp.list` `order_by`; `erp.get` `name` or `name_from`
   (`out.key`), `fields`; `erp.create_draft` `fields`, `defaults`; `erp.update`
-  `fields`; `erp.send_email` `input_from`; `notify.owner` `input_from` (`{count}` and
+  `fields`; `erp.send_email` `input_from`, `doctype` and `name_from` (the tool needs the
+  record the mail is about); `notify.owner` `input_from` (`{count}` and
   `{title}` in `template`); `check.rule` `fields`.
 - Statuses: a used-up `max_model_calls` ends the run `stopped`; a rejected gate ends it
   `stopped`; a step error, lost access or a missing tool ends it `failed`.
+- While a step runs, the runner sets `frappe.flags.in_agent_routine = True` and
+  `frappe.flags.agent_routine_agent = <Jarvis User Agent row name>` and puts both back
+  in a `finally` (lane A's `user_agents.agent_context` reads them).
+- `delete_routine` on a routine that has runs: Frappe refuses (`LinkExistsError`, the
+  run's `routine` Link). Not fixed in Task 5 (`routine_store` belongs to Task 0).
