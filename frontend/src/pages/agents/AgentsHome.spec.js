@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ listAgents: vi.fn() }));
+const api = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 const route = vi.hoisted(() => ({ hash: "", name: "AgentsList" }));
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
@@ -20,6 +20,8 @@ const agent = (name) => ({ name, agent_name: `Agent ${name}`, avatar: { shape: "
 
 beforeEach(() => {
 	api.listAgents.mockReset();
+	api.getAgentLimits.mockReset();
+	api.getAgentLimits.mockResolvedValue({ feature_enabled: true, can_create: true, owned: 1, max_per_owner: 5 });
 	router.push.mockReset();
 	router.replace.mockReset();
 	route.hash = "";
@@ -47,6 +49,26 @@ describe("AgentsHome", () => {
 		const w = mount(AgentsHome);
 		await flushPromises();
 		expect(w.text()).toContain("No agents yet");
+	});
+
+	it("disables the plus with a reason when can_create is false", async () => {
+		api.getAgentLimits.mockResolvedValue({ feature_enabled: true, can_create: false, owned: 5, max_per_owner: 5 });
+		api.listAgents.mockResolvedValue([agent("a")]);
+		const w = mount(AgentsHome);
+		await flushPromises();
+		expect(w.find("[data-icon='plus']").attributes("disabled")).toBeDefined();
+		expect(w.find(".tooltip[data-text*='5']").exists()).toBe(true);
+	});
+
+	it("shows the empty state with one line and no plus when the feature is off", async () => {
+		api.getAgentLimits.mockResolvedValue({ feature_enabled: false, can_create: false, owned: 0, max_per_owner: 0 });
+		api.listAgents.mockResolvedValue([agent("a")]);
+		const w = mount(AgentsHome);
+		await flushPromises();
+		expect(w.text()).toContain("Agents are not turned on for your workspace.");
+		expect(w.find("[data-icon='plus']").exists()).toBe(false);
+		expect(w.find("[data-label='New agent']").exists()).toBe(false);
+		expect(w.find(".panel").exists()).toBe(false);
 	});
 
 	it("keeps the marketplace reachable from the header", async () => {

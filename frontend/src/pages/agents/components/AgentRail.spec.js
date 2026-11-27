@@ -30,6 +30,15 @@ describe("AgentRail", () => {
 		expect(w.emitted("create")).toHaveLength(1);
 	});
 
+	it("a disabled plus is disabled, explained by a Tooltip and does not create", async () => {
+		const w = mount(AgentRail, {
+			props: { agents: [], disabled: true, disabledReason: "You have 5 of 5 agents." },
+		});
+		const btn = w.find("[data-icon='plus']");
+		expect(btn.attributes("disabled")).toBeDefined();
+		expect(w.find(".tooltip[data-text='You have 5 of 5 agents.']").exists()).toBe(true);
+	});
+
 	it("is an in-page list, not the app sidebar", () => {
 		expect(railSource).not.toMatch(/AppSidebar/);
 	});

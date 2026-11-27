@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const fw = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const fw = vi.hoisted(() => ({
 	updateAgent: vi.fn(),
 	startChannelLink: vi.fn(),
 	unlinkChannel: vi.fn(),
+	getAgent: vi.fn(),
 }));
 const proto = vi.hoisted(() => ({ listPickableTools: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => fw);
@@ -80,7 +81,8 @@ describe("AgentIntegrationsTab", () => {
 		expect(name).toBe("a1");
 		expect(fields.model_ref).toBe("anthropic/claude-x");
 		expect(fields.connector_actions).toEqual([{ connector: "gmail", action: "send" }]);
-		expect(fields.skills_json).toEqual(["invoice-help"]);
+		expect(fields.skills).toEqual(["invoice-help"]);
+		expect(Object.keys(fields).sort()).toEqual(["connector_actions", "model_ref", "skills", "tools"]);
 	});
 
 	it("a non owner sees no controls and no Link Telegram", async () => {
@@ -89,6 +91,66 @@ describe("AgentIntegrationsTab", () => {
 		expect(w.find("select.select").exists()).toBe(false);
 		expect(w.find("[data-label='Save']").exists()).toBe(false);
 		expect(w.find("[data-label='Link Telegram']").exists()).toBe(false);
+	});
+
+	it("a non owner sees the tool list read only", async () => {
+		const w = mount(AgentIntegrationsTab, {
+			props: { agent: agent({ can_edit: false, tools: ["get_list", "get_doc"] }) },
+		});
+		await flushPromises();
+		expect(w.text()).toContain("get_list");
+		expect(w.text()).toContain("get_doc");
+		expect(w.find("input.check").exists()).toBe(false);
+	});
+
+	describe("polling after Link Telegram", () => {
+		const code = { code: "K7Q2-9XPM", expires_at: "x", bot_username: "my_agent_bot" };
+		beforeEach(() => vi.useFakeTimers());
+		afterEach(() => vi.useRealTimers());
+
+		it("polls get_agent every 5 seconds and shows Linked when it turns true", async () => {
+			fw.startChannelLink.mockResolvedValue(code);
+			fw.getAgent
+				.mockResolvedValueOnce(agent())
+				.mockResolvedValueOnce(agent({ telegram: { enabled: true, bot_username: "b", linked: true } }));
+			const w = mount(AgentIntegrationsTab, { props: { agent: agent() } });
+			await flushPromises();
+			await w.find("[data-label='Link Telegram']").trigger("click");
+			await flushPromises();
+			expect(fw.getAgent).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(fw.getAgent).toHaveBeenCalledWith("a1");
+			expect(w.find(".badge").text()).toContain("Not linked");
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(fw.getAgent).toHaveBeenCalledTimes(2);
+			expect(w.find(".badge").text()).toContain("Linked");
+			expect(w.text()).not.toContain("K7Q2-9XPM");
+			await vi.advanceTimersByTimeAsync(20000);
+			expect(fw.getAgent).toHaveBeenCalledTimes(2);
+		});
+
+		it("stops after 10 minutes", async () => {
+			fw.startChannelLink.mockResolvedValue(code);
+			fw.getAgent.mockResolvedValue(agent());
+			const w = mount(AgentIntegrationsTab, { props: { agent: agent() } });
+			await flushPromises();
+			await w.find("[data-label='Link Telegram']").trigger("click");
+			await flushPromises();
+			await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 30000);
+			expect(fw.getAgent).toHaveBeenCalledTimes(120);
+		});
+
+		it("stops on unmount", async () => {
+			fw.startChannelLink.mockResolvedValue(code);
+			fw.getAgent.mockResolvedValue(agent());
+			const w = mount(AgentIntegrationsTab, { props: { agent: agent() } });
+			await flushPromises();
+			await w.find("[data-label='Link Telegram']").trigger("click");
+			await flushPromises();
+			w.unmount();
+			await vi.advanceTimersByTimeAsync(30000);
+			expect(fw.getAgent).not.toHaveBeenCalled();
+		});
 	});
 
 	it("never shows a shell toggle", async () => {

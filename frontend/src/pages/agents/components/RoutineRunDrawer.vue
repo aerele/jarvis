@@ -33,7 +33,7 @@
 					>
 						<div class="flex items-center gap-2">
 							<span class="text-base font-medium text-ink-gray-8">
-								{{ s.step_no }}. {{ s.step }}
+								{{ s.step_no }}. {{ s.label || s.step }}
 							</span>
 							<Badge
 								variant="subtle"
@@ -47,6 +47,10 @@
 							Run as {{ s.run_as || "-" }}
 							<template v-if="s.model_used">, model {{ s.model_used }}</template>
 						</div>
+						<div v-if="s.input_summary" class="text-sm text-ink-gray-6">
+							{{ s.input_summary }}
+						</div>
+						<div v-if="s.error" class="text-sm text-ink-red-4">{{ s.error }}</div>
 						<div v-if="s.output_summary" class="text-sm text-ink-gray-8">
 							{{ s.output_summary }}
 						</div>

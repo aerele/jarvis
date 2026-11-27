@@ -40,6 +40,9 @@
 						:theme="runStatusTheme(row.status)"
 						:label="runStatusLabel(row.status)"
 					/>
+					<span v-else-if="column.key === 'routine_title'" class="text-ink-gray-8">
+						{{ row.routine_title || row.routine }}
+					</span>
 					<span v-else-if="column.key === 'trigger'" class="text-ink-gray-7">
 						{{ row.trigger }}
 					</span>
@@ -82,6 +85,7 @@ import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 const props = defineProps({ agent: { type: Object, required: true } });
 
 const COLUMNS = [
+	{ label: "Routine", key: "routine_title", width: "14rem" },
 	{ label: "Status", key: "status", width: "9rem" },
 	{ label: "Trigger", key: "trigger", width: "9rem" },
 	{ label: "Started", key: "started_at", width: "12rem" },

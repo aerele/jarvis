@@ -29,22 +29,13 @@
 					<span v-if="!entries.length" class="text-sm text-ink-gray-4">Nobody yet</span>
 				</div>
 
-				<div @focusin="userSearch.prime()" @click="userSearch.prime()">
+				<div @focusin="search.prime()" @click="search.prime()">
 					<Autocomplete
-						:options="userOptions"
+						:options="options"
 						:modelValue="null"
-						placeholder="Add a person…"
-						@update:query="userSearch.onQuery"
-						@update:modelValue="(o) => o && add('User', o.value)"
-					/>
-				</div>
-				<div @focusin="roleSearch.prime()" @click="roleSearch.prime()">
-					<Autocomplete
-						:options="roleOptions"
-						:modelValue="null"
-						placeholder="Add a role…"
-						@update:query="roleSearch.onQuery"
-						@update:modelValue="(o) => o && add('Role', o.value)"
+						placeholder="Add a person or a role…"
+						@update:query="search.onQuery"
+						@update:modelValue="(o) => o && add(o.type, o.principal)"
 					/>
 				</div>
 				<ErrorMessage :message="error" />
@@ -61,12 +52,10 @@
 
 <script setup>
 // Share dialog: who may use the agent. The list is saved with visibility Shared, or
-// Private when it is empty. Pickers copy AgentAccessEditor (Autocomplete + useLinkSearch).
+// Private when it is empty. One picker for people and roles, copied from AgentAccessEditor (Autocomplete + useLinkSearch).
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Autocomplete, Button, Dialog, ErrorMessage } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
-import { searchUsers } from "@/api/agents";
-import { searchLink } from "@/api";
 import { useLinkSearch } from "@/composables/useLinkSearch";
 import { errMessage } from "@/lib/errors";
 
@@ -80,12 +69,8 @@ const entries = ref([]);
 const saving = ref(false);
 const error = ref("");
 
-const userSearch = useLinkSearch((q) => searchUsers(q), { debounceMs: 200 });
-const roleSearch = useLinkSearch((q) => searchLink("Role", q, 20), { debounceMs: 200 });
-onBeforeUnmount(() => {
-	userSearch.cleanup();
-	roleSearch.cleanup();
-});
+const search = useLinkSearch((q) => api.searchShareTargets(q), { debounceMs: 200 });
+onBeforeUnmount(() => search.cleanup());
 
 watch(
 	() => props.modelValue,
@@ -93,22 +78,22 @@ watch(
 		if (!open) return;
 		entries.value = (props.agent.access || []).map((a) => ({ type: a.type, principal: a.principal }));
 		error.value = "";
-		userSearch.reprime();
-		roleSearch.reprime();
+		search.reprime();
 	},
 	{ immediate: true }
 );
 
 const taken = (type) => new Set(entries.value.filter((e) => e.type === type).map((e) => e.principal));
-const userOptions = computed(() =>
-	userSearch.options.value
-		.filter((u) => !taken("User").has(u.name))
-		.map((u) => ({ value: u.name, label: u.full_name ? `${u.full_name} (${u.name})` : u.name }))
-);
-const roleOptions = computed(() =>
-	roleSearch.options.value
-		.filter((r) => !taken("Role").has(r.value))
-		.map((r) => ({ value: r.value, label: r.value }))
+const TYPE_LABEL = { User: "Person", Role: "Role" };
+const options = computed(() =>
+	search.options.value
+		.filter((t) => !taken(t.type).has(t.principal))
+		.map((t) => ({
+			value: t.type + ":" + t.principal,
+			label: `${t.label || t.principal} (${TYPE_LABEL[t.type] || t.type})`,
+			type: t.type,
+			principal: t.principal,
+		}))
 );
 
 function add(type, principal) {

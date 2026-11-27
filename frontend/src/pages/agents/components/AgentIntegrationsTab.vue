@@ -89,7 +89,13 @@
 
 		<div v-else class="flex flex-col gap-2 text-p-base text-ink-gray-8">
 			<div>Model: {{ modelLabel }}</div>
-			<div>Tools: {{ (agent.tools || []).length }}</div>
+			<div class="flex flex-col gap-1">
+				<span class="text-xs text-ink-gray-5">Tools</span>
+				<div v-if="(agent.tools || []).length" class="flex flex-wrap gap-1.5">
+					<Badge v-for="t in agent.tools" :key="t" variant="subtle" theme="gray" :label="t" />
+				</div>
+				<span v-else class="text-ink-gray-5">None</span>
+			</div>
 			<div>Skills: {{ (agent.skills || []).length }}</div>
 		</div>
 	</div>
@@ -98,7 +104,7 @@
 <script setup>
 // Integrations tab: model, ERP tools, app actions, skills and the Telegram link.
 // Editable by the owner only; everyone else sees a summary.
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { Badge, Button, Checkbox, Select, toast } from "frappe-ui";
 import UserAgentToolPicker from "../UserAgentToolPicker.vue";
 import * as api from "@/api/agentsFramework";
@@ -190,7 +196,7 @@ async function save() {
 			model_ref: draft.model_ref,
 			tools: draft.tools,
 			connector_actions: draft.connector_actions,
-			skills_json: draft.skills,
+			skills: draft.skills,
 		});
 		emit("updated", { ...props.agent, ...res });
 		toast.success("Saved.");
@@ -205,6 +211,7 @@ async function link() {
 	busy.value = "link";
 	try {
 		linkInfo.value = await api.startChannelLink(props.agent.name);
+		startPolling();
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
@@ -212,7 +219,38 @@ async function link() {
 	}
 }
 
+// After a code is shown, ask the server every 5 seconds for up to 10 minutes whether
+// the person has sent it to the bot.
+const POLL_MS = 5000;
+const POLL_MAX = 120;
+let pollTimer = null;
+function stopPolling() {
+	clearInterval(pollTimer);
+	pollTimer = null;
+}
+function startPolling() {
+	stopPolling();
+	let ticks = 0;
+	pollTimer = setInterval(async () => {
+		if (++ticks >= POLL_MAX) stopPolling();
+		try {
+			const res = await api.getAgent(props.agent.name);
+			if (pollTimer === null && ticks < POLL_MAX) return;
+			if (res && res.telegram && res.telegram.linked) {
+				stopPolling();
+				linked.value = true;
+				linkInfo.value = null;
+				emit("updated", { ...props.agent, ...res });
+			}
+		} catch (e) {
+			// keep polling; the next tick tries again
+		}
+	}, POLL_MS);
+}
+onBeforeUnmount(stopPolling);
+
 async function unlink() {
+	stopPolling();
 	busy.value = "unlink";
 	try {
 		await api.unlinkChannel(props.agent.name);
