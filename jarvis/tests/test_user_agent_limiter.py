@@ -18,7 +18,6 @@ class TestUserAgentLimiter(UserAgentCase):
 		super().setUp()
 		self.agent = self.make_agent(tools_json='["get_list"]')
 		self.key = user_agents.mint_session(self.agent.agent_id, OWNER)
-		frappe.local.jarvis_user_agent_rows = None
 
 	@contextlib.contextmanager
 	def plugin(self, *, key=None, user=OWNER):
@@ -34,7 +33,6 @@ class TestUserAgentLimiter(UserAgentCase):
 			patch("frappe.enqueue"),
 			patch("jarvis.api.dispatch", return_value=[{"name": "T-1"}]) as dispatch,
 		):
-			frappe.local.jarvis_user_agent_rows = None
 			yield dispatch
 
 	def call(self, tool="get_list", **kw):
@@ -98,10 +96,12 @@ class TestUserAgentLimiter(UserAgentCase):
 				with self.subTest(key=key):
 					self.assertIsNone(user_agents.tool_refusal(key, OWNER, "delete_doc"))
 
-	def test_the_agent_row_is_read_once_per_request(self):
-		frappe.local.jarvis_user_agent_rows = None
+	def test_the_agent_row_is_read_fresh_on_every_call(self):
+		# One agent row read per call and no memo, so a switch-off or an unshare in
+		# another process stops the next call (Review Focus 2).
 		with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as get_value:
-			user_agents.tool_refusal(self.key, OWNER, "get_list")
-			user_agents.tool_refusal(self.key, OWNER, "get_doc")
+			self.assertIsNone(user_agents.tool_refusal(self.key, OWNER, "get_list"))
+			frappe.db.set_value(DOCTYPE, self.agent.name, "enabled", 0)
+			self.assertIn("switched off", user_agents.tool_refusal(self.key, OWNER, "get_list"))
 		reads = [c for c in get_value.call_args_list if c.args and c.args[0] == DOCTYPE]
-		self.assertEqual(len(reads), 1)
+		self.assertEqual(len(reads), 2)
