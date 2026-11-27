@@ -710,12 +710,20 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_update",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_update",
+		"jarvis.agents.channels.on_user_update",
 	],
 	"on_trash": [
 		"jarvis.chat.sharing.on_user_trash",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
 	],
+}
+
+# Agents framework F6: an agent change or delete drops the channel sessions and cached
+# sender lookups of people who may no longer use it (access is still checked on every call).
+doc_events["Jarvis User Agent"] = {
+	"on_update": "jarvis.agents.channels.on_agent_update",
+	"on_trash": "jarvis.agents.channels.on_agent_trash",
 }
 
 doc_events["Jarvis Approval Request"] = {
@@ -1318,6 +1326,7 @@ persistent_cache_keys = [
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
 	"jarvis:agent_runs:",  # The daily run budget per agent and person (agents.door) must survive the 5-minute clear.
+	"jarvis:chlink_tries:",  # The Telegram link try limit (5 per sender per hour) must survive the 5-minute clear.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.
