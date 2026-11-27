@@ -516,6 +516,7 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 				"default_outgoing": 1,
 				"smtp_server": "localhost",
 				"smtp_port": 25,
+				"password": "not-used",
 				"always_use_account_email_id_as_sender": 1,
 			}
 		).insert(ignore_permissions=True)
