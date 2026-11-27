@@ -183,6 +183,17 @@ def _owns_routine_gate(doc) -> bool:
 	return bool(run_user) and run_user == frappe.session.user
 
 
+def _dismiss_routine_gate(doc) -> dict:
+	"""Dismissing a routine gate request stops its run at once (the routine owner only,
+	checked by the caller)."""
+	if doc.status != "Pending":
+		frappe.throw(f"Approval {doc.name} is already {doc.status}")
+	from jarvis.agents import runner
+
+	runner.stop(doc.routine_run, frappe.session.user)
+	return {"ok": True, "status": "Dismissed", "resumed": False}
+
+
 def _may_act_on(conversation: str | None, doc=None) -> bool:
 	# SM, or the owner of the linked conversation. A routine gate request is the
 	# routine owner's alone, whatever the role.
@@ -1397,6 +1408,8 @@ def dismiss_approval(name: str) -> dict:
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation, doc):
 		frappe.throw("Not permitted", frappe.PermissionError)
+	if _is_routine_gate(doc):
+		return _dismiss_routine_gate(doc)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1446,6 +1459,8 @@ def restore_approval(name: str) -> dict:
 		approval_reviewers.check(doc, manage=True)
 	elif not _may_act_on(doc.conversation, doc):
 		frappe.throw("Not permitted", frappe.PermissionError)
+	if _is_routine_gate(doc):
+		frappe.throw("This run was stopped, so the request cannot be restored.")
 	_refuse_if_linked(doc)
 	if doc.get("routing"):
 		frappe.throw("A dismissed routing question was answered 'Skip this file': re-run the file instead.")

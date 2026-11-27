@@ -512,7 +512,14 @@ def stop(run: str, by: str) -> None:
 	if row.approval_request:
 		# system context: the gate request of the caller's own run; a pending one is closed
 		frappe.db.set_value(
-			APPROVAL, {"name": row.approval_request, "status": "Pending"}, "status", "Dismissed"
+			APPROVAL,
+			{"name": row.approval_request, "status": "Pending"},
+			{
+				"status": "Dismissed",
+				"decision": "(stopped - no action taken)",
+				"decided_by": by,
+				"decided_at": now_datetime(),
+			},
 		)
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})

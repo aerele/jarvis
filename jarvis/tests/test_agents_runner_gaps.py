@@ -152,6 +152,31 @@ class TestRunnerGaps(_Base):
 		with _as(SM_USER):
 			self.assertTrue(approvals_api._may_act_on(None))
 
+	def test_dismiss_and_restore_are_the_owners_and_dismiss_stops_the_run(self):
+		_routine, run, request = self.parked()
+		for user in (OTHER, SM_USER):
+			with self.subTest(user=user), _as(user):
+				with self.assertRaises(frappe.PermissionError):
+					approvals_api.dismiss_approval(request)
+				with self.assertRaises(frappe.PermissionError):
+					approvals_api.restore_approval(request)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		with _as(OWNER):
+			self.assertEqual(approvals_api.dismiss_approval(request)["status"], "Dismissed")
+		self.assertEqual(self.run_row(run).status, "stopped")
+		self.assertEqual(frappe.db.get_value(APPROVAL, request, "status"), "Dismissed")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			approvals_api.restore_approval(request)
+		self.assertEqual(frappe.db.get_value(APPROVAL, request, "status"), "Dismissed")
+
+	def test_the_paged_list_and_pending_count_hide_the_gate_from_others(self):
+		_routine, _run, request = self.parked()
+		for user, expected in ((OWNER, True), (OTHER, False), (SM_USER, False)):
+			with self.subTest(user=user), _as(user):
+				page = approvals_api.list_approvals_page(status="Pending", limit=200)
+				names = [r["name"] for r in (page.get("rows") or page.get("items") or [])]
+				self.assertEqual(request in names, expected)
+
 	# 4. stop_run and the RunDTO approval
 
 	def test_stop_run_stops_a_waiting_run_and_closes_its_request(self):
