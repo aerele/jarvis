@@ -272,11 +272,16 @@ class TestAgentsContract(FrappeTestCase):
 					self.assertIn(fn, frappe.whitelisted)
 					self.assertTrue(getattr(fn, "__jarvis_gated__", False), "missing @require_jarvis_user")
 
-	def test_list_steps_answers_an_empty_registry(self):
+	def test_list_steps_answers_the_registry(self):
 		from jarvis.agents.api_routines import list_steps
+		from jarvis.agents.step_registry import STEPS
 
 		with _as(USER_A):
-			self.assertEqual(list_steps(), {"ok": True, "data": []})
+			out = list_steps()
+		self.assertTrue(out["ok"])
+		self.assertEqual([row["step"] for row in out["data"]], list(STEPS))
+		for row in out["data"]:
+			self.assertEqual(set(row), {"step", "label", "kind", "params_schema"})
 
 	def test_generic_tools_cannot_read_new_doctypes(self):
 		seeded = _seed_for_user_a()
