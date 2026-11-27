@@ -523,9 +523,11 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 			if path == plugin_routes.LLM_TASK_MODELS_PATH:
 				models = [{"provider": "anthropic", "model": "claude-opus-5"}]
 				return 200, json.dumps({"ok": True, "models": models}).encode()
-			item = json.loads(body["input"]) if isinstance(body["input"], str) else body["input"]
+			args = body["args"]
+			item = json.loads(args["input"])
 			subject, text = prompt_writes(item)
-			answer = {**item, "subject": subject, "body": text}
+			wanted = args["schema"]["properties"]
+			answer = {key: item[key] for key in wanted if key in item} | {"subject": subject, "body": text}
 			details = {"json": answer, "provider": "anthropic", "model": "claude-opus-5"}
 			return 200, json.dumps({"ok": True, "result": {"content": [], "details": details}}).encode()
 
