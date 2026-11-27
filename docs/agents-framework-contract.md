@@ -346,3 +346,43 @@ These close the gaps the UI lane found. Backend lanes build to them; the UI adap
 - Retry shows on `failed` runs only in the UI; the endpoint also accepts `stopped`.
 - The budget sentence is "You have used your runs of this agent for today. Try again
   tomorrow." (per person per agent per day).
+
+## Amendments 3 (Task 6, Telegram identity link)
+
+Additive only; nothing above changes.
+
+- Plugin endpoints (signed exactly like `call_tool` through `_plugin_auth.validate_plugin_request`,
+  whitelisted `allow_guest` only so the signature is the authentication, like `vouch_session`):
+  - `jarvis.api.channel_session(channel, account, sender_id, session_key=None)` returns
+    `{linked: true}` after writing the `Jarvis Chat Session` row for the signed session key, or
+    `{linked: false, hint}` with no row. The session key is the signed `X-Jarvis-Session` header;
+    it must equal `agent:<account>:telegram:direct:<sender_id>`, and a body `session_key` that
+    differs is refused. Every linked message passes `door.admit(agent, user, kind="channel")`.
+  - `jarvis.api.channel_link_claim(code, channel, account, sender_id)` returns `{ok, message}`;
+    `message` is shown to the sender. The signed key must be the sender's own key.
+- Module `jarvis.agents.channels` holds the rules: `send(user: str, agent: str, text: str) -> bool`
+  (outbound Bot API `sendMessage` to the person's linked sender; never raises; no error text of
+  the call is logged), `linked_user`, `link_refusal`, `is_linked(agent_id, user)` (for
+  `AgentDTO.telegram.linked`), `validate_card`, `telegram_payload`.
+- `tool_refusal` also refuses a Telegram key whose sender is not linked to the session user now.
+- Link rules: one active link per (channel, account, sender_id) and one per (user, account); a
+  relink to another person rewrites the link and drops the key's session row.
+- Card: a new `telegram_bot_token` must match the sync token grammar and may serve one agent
+  only; Telegram on needs a token. `telegram_enabled` and `telegram_bot_token` are sync fields
+  (a change sets the card Pending). `telegram_bot_username` is filled from the Bot API `getMe`
+  on the first `start_channel_link` and cleared when the token changes.
+- Redis: `jarvis:chlink:<channel>:<account>:<sender>` (sender to user, 300 s, may be cleared) and
+  `jarvis:chlink_tries:<channel>:<account>:<sender>` (5 tries per hour, in
+  `persistent_cache_keys`).
+- doc_events: `User.on_update` (disabled user) and `Jarvis User Agent.on_update` / `on_trash`
+  drop session rows and cached lookups; access is still checked on every call without them.
+- Sync and admin: `telegram` is sent only for an enabled agent with Telegram on and a valid
+  token. The admin refuses a push with `telegram` unless the fleet reports the capability key
+  `user_agent_telegram` (code `user_agent_telegram_unsupported`, 409). Fleet code
+  `telegram_policy_unreadable` (502) is on the admin allowlist.
+- Fleet render (only while an agent has a bot): `channels.telegram.accounts.<agent_id>`
+  `{enabled, tokenFile, dmPolicy: "open", allowFrom: ["*"], groupPolicy: "disabled"}`, a binding
+  `{agentId, match: {channel: "telegram", accountId: <agent_id>}}`, `session.dmScope =
+  "per-channel-peer"`, `commands.ownerAllowFrom = ["telegram:0"]` (no command owner) and
+  `commands.allowFrom.telegram = []` (no Telegram commands). The first and the last bot restart
+  the runtime; other bot changes hot reload.
