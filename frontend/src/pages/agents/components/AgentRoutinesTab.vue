@@ -144,11 +144,15 @@ function confirmDelete(r) {
 		title: `Delete ${r.title}?`,
 		message: "Deletes the routine and its run history. This can't be undone.",
 		onConfirm: async ({ hideDialog }) => {
+			// Close and drop the row first, so no stale row waits on the server.
+			hideDialog();
+			const before = routines.value;
+			routines.value = before.filter((x) => x.name !== r.name);
 			try {
 				await api.deleteRoutine(r.name);
-				hideDialog();
 				await load();
 			} catch (e) {
+				routines.value = before;
 				toast.error(errHtml(e));
 			}
 		},

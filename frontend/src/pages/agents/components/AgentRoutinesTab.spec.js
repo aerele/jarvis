@@ -148,6 +148,25 @@ describe("AgentRoutinesTab", () => {
 		expect(api.listRoutines).toHaveBeenCalled();
 	});
 
+	it("closes the dialog and drops the row at once, before the server answers", async () => {
+		let finish;
+		api.deleteRoutine.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		expect(w.text()).toContain("Routine r1");
+		await w.find("[data-label='Delete']").trigger("click");
+		const hideDialog = vi.fn();
+		const done = confirmCalls.at(-1).onConfirm({ hideDialog });
+		await flushPromises();
+		expect(hideDialog).toHaveBeenCalled();
+		expect(w.text()).not.toContain("Routine r1");
+		api.listRoutines.mockResolvedValue([]);
+		finish({ name: "r1" });
+		await done;
+		await flushPromises();
+		expect(w.text()).toContain("No routines yet");
+	});
+
 	it("shows the server's refusal in a toast and keeps the routine", async () => {
 		const err = vi.spyOn(toast, "error");
 		api.deleteRoutine.mockRejectedValue(new Error("This routine has a run in progress."));
