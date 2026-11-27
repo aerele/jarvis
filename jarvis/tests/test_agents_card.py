@@ -269,6 +269,27 @@ class TestAgentCard(AgentCardCase):
 		self.assertEqual(self.api(api_agents.get_agent, OWNER, agent.name)["routines_count"], 1)
 		self.assertEqual(self.api(api_agents.get_agent, OTHER, agent.name)["routines_count"], 0)
 
+	def test_telegram_linked_follows_the_active_link_of_the_caller(self):
+		agent = self.make_agent()
+		self.share(agent, ("User", OTHER))
+		frappe.get_doc(
+			{
+				"doctype": "Jarvis Channel Link",
+				"channel": "telegram",
+				"account": agent.agent_id,
+				"sender_id": "5550001",
+				"user": OWNER,
+				"status": "active",
+			}
+		).insert(ignore_permissions=True)
+		from jarvis.agents import channels
+
+		self.assertTrue(channels.is_linked(agent.agent_id, OWNER))
+		self.assertTrue(self.api(api_agents.get_agent, OWNER, agent.name)["telegram"]["linked"])
+		self.assertFalse(self.api(api_agents.get_agent, OTHER, agent.name)["telegram"]["linked"])
+		listed = {a["name"]: a for a in self.api(api_agents.list_agents, OWNER)}
+		self.assertTrue(listed[agent.name]["telegram"]["linked"])
+
 	# model
 
 	def test_list_models_comes_from_the_pool(self):

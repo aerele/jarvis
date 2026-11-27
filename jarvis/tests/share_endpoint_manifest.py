@@ -137,6 +137,53 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_agents",
+	"The caller's own user agents (Jarvis User Agent cards, access rows, pick lists): owner or may_use checks on agent names, never a conversation lookup; shared chat identifiers grant no authority.",
+	"""
+    list_agents
+    get_agent
+    create_agent
+    update_agent
+    delete_agent
+    set_access
+    list_models
+    list_connector_actions_for_pick
+    list_skills_for_pick
+    get_agent_limits
+    search_share_targets
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_memory",
+	"The session user's own memory row of one agent, keyed by agent and user (never an argument); no conversation lookup.",
+	"""
+    get_my_memory
+    set_my_memory
+    clear_my_memory
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_routines",
+	"The caller's own routines and their runs (routine owner or run person only), keyed by routine and run names; no conversation lookup.",
+	"""
+    list_routines
+    get_routine
+    copy_routine
+    set_routine_enabled
+    delete_routine
+    run_routine_now
+    list_runs
+    list_agent_runs
+    get_run
+    retry_run
+    stop_run
+    list_steps
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""
