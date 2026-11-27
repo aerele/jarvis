@@ -4077,6 +4077,17 @@ def _build_park_card(
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
+	if tool in ("save_agent", "save_routine"):
+		# The card is the only place the person sees what an agent or routine save does
+		# (Amendments 9): no card, no park, never the one-line fallback.
+		card = confirm_card.build_card(tool, args, preview)
+		if not isinstance(card, dict):
+			return None, _error(
+				"ConfirmationUnavailableError",
+				"The confirmation card for this save could not be built, so nothing was saved. "
+				"Tell the user and stop; do not retry with other arguments.",
+			)
+		return card, None
 	if not sensitive and structural is None:
 		return confirm_card.build_card(tool, args, preview, draft), None
 	if confirm_card.too_large(None, args):
@@ -5487,7 +5498,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			from jarvis.agents import builder
 
 			try:
-				builder.precheck(tool, args)
+				# From here on the call IS its final form (Amendments 9): the card is
+				# built from it, it is what gets sealed, and it is what Confirm runs.
+				args = builder.precheck(tool, args)
 			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
 				frappe.clear_messages()
 				return _preview_error(e)

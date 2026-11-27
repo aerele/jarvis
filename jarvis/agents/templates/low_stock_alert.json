@@ -5,7 +5,7 @@
 	"roles": ["Stock User", "Stock Manager"],
 	"tools": ["get_list"],
 	"questions": [
-		{"key": "threshold", "text": "Alert when an item has fewer than how many units in a warehouse?", "default": 5}
+		{"key": "threshold", "text": "Alert when an item has fewer than how many units in a warehouse?", "default": 5, "min": 0, "max": 1000000}
 	],
 	"trigger": {"type": "schedule", "cron": "0 8 * * *"},
 	"steps": [

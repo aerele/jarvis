@@ -61,13 +61,37 @@ def render(template: dict, answers: dict | None = None) -> dict:
 
 
 def _coerce(value, question: dict):
+	"""A number question's answer as a whole number within the question's ``min`` and
+	``max``. Anything else (a yes/no, a fraction, an endless or huge number, text that is
+	not a number) is a plain refusal, never a server error."""
 	default = question.get("default")
-	if isinstance(default, int) and not isinstance(default, bool):
+	if not isinstance(default, int) or isinstance(default, bool):
+		return value
+	low, high = question.get("min"), question.get("max")
+	number = _whole(value)
+	if number is None or (low is not None and number < low) or (high is not None and number > high):
+		if low is not None and high is not None:
+			frappe.throw(
+				_("The answer to '{0}' must be a whole number from {1} to {2}.").format(
+					question["text"], low, high
+				)
+			)
+		frappe.throw(_("The answer to '{0}' must be a whole number.").format(question["text"]))
+	return number
+
+
+def _whole(value) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, float):
 		try:
-			return int(value)
-		except (TypeError, ValueError):
-			frappe.throw(_("The answer to '{0}' must be a number.").format(question["text"]))
-	return value
+			return int(value) if value.is_integer() else None
+		except (OverflowError, ValueError):
+			return None
+	try:
+		return int(value)
+	except (TypeError, ValueError, OverflowError):
+		return None
 
 
 def _fill(node, values: dict):

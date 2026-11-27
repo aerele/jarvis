@@ -132,6 +132,9 @@ const CARD_KINDS = new Set([
 	"wiki",
 	"import",
 	"schedule",
+	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
+	"agent",
+	"routine",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server

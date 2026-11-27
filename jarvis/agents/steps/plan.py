@@ -275,11 +275,7 @@ def _feeds(rows: list, ref, out: str, before: int) -> bool:
 		if head == out:
 			return True
 		producer = next(
-			(
-				r
-				for r in rows
-				if (r.get("out") or "").strip() == head and int(r.get("step_no") or 0) < before
-			),
+			(r for r in rows if (r.get("out") or "").strip() == head and int(r.get("step_no") or 0) < before),
 			None,
 		)
 		if not producer or producer.get("step") != "check.rule":
@@ -301,7 +297,11 @@ def missing_field(ctx: StepContext, ref: str, item, index: int, fields: list[str
 	df = meta.get_field(key) if meta else None
 	label = ((df.label if df else None) or key.replace("_", " ")).lower()
 	name = item.get("name")
-	who = f"{doctype or _('Item')} {name}" if isinstance(name, str) and name else _("Item {0}").format(index + 1)
+	who = (
+		f"{doctype or _('Item')} {name}"
+		if isinstance(name, str) and name
+		else _("Item {0}").format(index + 1)
+	)
 	noun = (doctype or _("record")).lower()
 	return _("{0} has no {1}. Add one to the {2}, then run again.").format(who, label, noun)
 
@@ -408,29 +408,36 @@ def will(ctx: StepContext, entries: list[dict]) -> list[str]:
 	"""One plain line per write step: what approving makes happen."""
 	lines = []
 	for row in write_steps(ctx.state, ctx.step_no):
-		params = _params(row)
 		count = sum(1 for e in entries if str(row["step_no"]) in e["writes"])
-		doctype = params.get("doctype") or ""
-		if row["step"] == "erp.send_email":
-			noun = _("email") if count == 1 else _("emails")
-			lines.append(_("Will send {0} {1} about {2} records.").format(count, noun, doctype))
-		elif row["step"] == "erp.update":
-			noun = _("record") if count == 1 else _("records")
-			fields = ", ".join(f for f in params.get("fields") or [] if f != params.get("name_from"))
-			lines.append(_("Will update {0} {1} {2}: {3}.").format(count, doctype, noun, fields))
-		else:
-			noun = _("draft") if count == 1 else _("drafts")
-			defaults = params.get("defaults") or {}
-			if defaults:
-				fixed = ", ".join(f"{k} = {json.dumps(v, default=str)}" for k, v in defaults.items())
-				lines.append(
-					_("Will create {0} {1} {2} with these fixed values: {3}.").format(
-						count, doctype, noun, fixed
-					)
-				)
-			else:
-				lines.append(_("Will create {0} {1} {2}.").format(count, doctype, noun))
+		lines.append(will_line(row["step"], _params(row), count))
 	return lines
+
+
+def will_line(step: str, params: dict, count: int | None = None) -> str:
+	"""The plain line for one write step. ``count`` is the number of items approved; None
+	(a routine being saved, nothing fetched yet) leaves the number out."""
+	doctype = params.get("doctype") or ""
+	if step == "erp.send_email":
+		if count is None:
+			return _("Will send emails about {0} records.").format(doctype)
+		noun = _("email") if count == 1 else _("emails")
+		return _("Will send {0} {1} about {2} records.").format(count, noun, doctype)
+	if step == "erp.update":
+		fields = ", ".join(f for f in params.get("fields") or [] if f != params.get("name_from"))
+		if count is None:
+			return _("Will update {0} records: {1}.").format(doctype, fields)
+		noun = _("record") if count == 1 else _("records")
+		return _("Will update {0} {1} {2}: {3}.").format(count, doctype, noun, fields)
+	defaults = params.get("defaults") or {}
+	fixed = ", ".join(f"{k} = {json.dumps(v, default=str)}" for k, v in defaults.items())
+	if count is None:
+		if fixed:
+			return _("Will create {0} drafts with these fixed values: {1}.").format(doctype, fixed)
+		return _("Will create {0} drafts.").format(doctype)
+	noun = _("draft") if count == 1 else _("drafts")
+	if fixed:
+		return _("Will create {0} {1} {2} with these fixed values: {3}.").format(count, doctype, noun, fixed)
+	return _("Will create {0} {1} {2}.").format(count, doctype, noun)
 
 
 def render(ctx: StepContext, entries: list[dict], lines: list[str], skipped: int) -> str:

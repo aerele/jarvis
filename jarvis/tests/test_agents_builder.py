@@ -435,7 +435,7 @@ class TestStarterTemplates(BuilderCase):
 			step_registry.check_steps(rows, agent=agent.name)
 
 	def test_a_wrong_answer_is_refused(self):
-		with self.assertRaisesRegex(frappe.ValidationError, "must be a number"):
+		with self.assertRaisesRegex(frappe.ValidationError, "must be a whole number"):
 			templates.render(templates.get_template("low_stock_alert"), {"threshold": "many"})
 
 

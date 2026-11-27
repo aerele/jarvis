@@ -21,6 +21,9 @@ RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
 ACTIVE_STATUSES = ("queued", "running", "waiting_approval")
 IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
+# Routines one person may keep on one agent (Amendments 9).
+MAX_PER_AGENT = 20
+FULL = "This agent already has {0} of your routines. Delete one first."
 _NOT_SETTABLE = ("name", "doctype", "owner", "routine_owner", "enabled", "version", "next_run_at")
 
 
@@ -36,6 +39,7 @@ def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:
 		doc = _owned(name, owner)
 		doc.update(fields)
 	else:
+		check_room(fields.get("agent"), owner)
 		doc = frappe.new_doc("Jarvis Routine")
 		doc.update(fields)
 		doc.routine_owner = owner
@@ -45,6 +49,14 @@ def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:
 	# that `owner` is the session user and may use the agent; Jarvis User has no write role on purpose
 	doc.save(ignore_permissions=True)
 	return doc.name
+
+
+def check_room(agent: str | None, owner: str) -> None:
+	"""Refuse a new routine when ``owner`` already keeps ``MAX_PER_AGENT`` on ``agent``.
+	Every insert path (the page's copy, the builder) comes through ``save_routine``."""
+	# system context: a count of the owner's own routines on one agent
+	if agent and frappe.db.count("Jarvis Routine", {"agent": agent, "routine_owner": owner}) >= MAX_PER_AGENT:
+		frappe.throw(_(FULL).format(MAX_PER_AGENT))
 
 
 def set_enabled(name: str, enabled: bool, *, owner: str) -> None:

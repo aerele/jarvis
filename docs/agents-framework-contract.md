@@ -756,3 +756,52 @@ a plain reason, and the run goes on.
   aside." ("Nothing to approve." with none set aside, "1 item was" for one) and the owner gets
   a notice "Routine <title> finished" with the same line. `RunDTO.exceptions` already carries
   every set-aside item, so the run view shows them.
+
+## Amendments 9 (builder card and caps)
+
+Nothing above is renamed or removed. The person sees exactly what a builder save writes, and
+what is written is exactly what was shown.
+
+- One final form per call. `builder.precheck(tool, args)` runs every save check and returns
+  the call in its final form: text cleaned, `tools` / `skills` / `connector_actions` parsed
+  (a JSON string too) and de-duplicated as the controller stores them, a new agent with every
+  setting named (`instructions` = the default brief when none is given, `enabled` explicit),
+  an update with only the keys it changes, a routine with its concrete `steps`, `trigger` and
+  `title` (no `template` or `answers` left). The gate replaces the call with this form before
+  the card is built; the form is what is sealed (the pending-action seal binds the call and a
+  hash of the card) and what Confirm runs. The save re-runs every check on it; the form is a
+  fixed point, so the write equals the card. No card means no park: a save whose card cannot
+  be built is refused, never shown as the one-line summary.
+- A new agent is still switched on unless `enabled=false` (a routine needs an agent that is
+  on); the card always says On or Off.
+- `save_agent` card: `{kind: "agent", action: "create" | "update", agent, name,
+  current_name, shared_with, enabled, model, model_changed, memory, tools: {changed, count,
+  read, write}, connector_actions: {changed, count, items: [{connector, label, action}]},
+  skills: {changed, count, items}, instructions: {changed, text}}`. `name` is the name after
+  the save, `current_name` the stored name of the agent an update changes, `shared_with` the
+  number of people and roles a Shared target lists. `model` is `"Workspace default"` when
+  none is set. `write` lists every tool that is not a plain read (`collaboration_tools`
+  read and in neither `api._WRITE_TOOLS` nor `api._GATED_WRITES`); unknown tools count as
+  writes. On an update a list that does not change carries only its count; `instructions`
+  carries the full text (up to 12000 characters, never clipped) only when it changes.
+- `save_routine` card: `{kind: "routine", title, agent, agent_name, agent_owner, trigger:
+  {type, text, cron, timezone, next_run, doctype, event, condition}, steps, will, max_items,
+  max_model_calls, enabled: false}`. `agent_owner` is the agent owner's full name when it is
+  not the caller. `next_run` is the first run if the routine were switched on now, on its own
+  clock. `steps` is one plain line per step in order. `will` is one line per write step,
+  worded by `steps.plan.will_line` without a count ("Will send emails about Quotation
+  records.").
+- Labels the model writes (`agent_name`, `title`, step `label`): control and format
+  characters removed (line breaks, bidi and zero-width marks), spaces collapsed, capped at
+  140 characters; text with `<` or `>` is refused ("The title cannot contain < or >. Remove
+  them and try again."). A non-text `agent`, `agent_name`, `title`, step `out` or `label`, or
+  trigger `type`, `cron`, `timezone`, `holiday_list`, `event_doctype`, `event` is a plain
+  refusal.
+- Template answers: a number question takes a whole number within its `min` / `max`
+  (`low_stock_alert.threshold`: 0 to 1,000,000); a yes/no, a fraction, an endless or huge
+  number is refused with one sentence.
+- A routine on an agent that is missing or not shared with the caller reads the same: "This
+  agent was not found, or it is not shared with you."
+- At most `routine_store.MAX_PER_AGENT = 20` routines per owner per agent, checked on every
+  insert in `routine_store.save_routine` (the page's copy and the builder) and before a
+  builder card is parked: "This agent already has 20 of your routines. Delete one first."
