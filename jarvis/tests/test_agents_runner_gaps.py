@@ -169,12 +169,12 @@ class TestRunnerGaps(_Base):
 			approvals_api.restore_approval(request)
 		self.assertEqual(frappe.db.get_value(APPROVAL, request, "status"), "Dismissed")
 
-	def test_the_paged_list_and_pending_count_hide_the_gate_from_others(self):
+	def test_the_paged_list_hides_the_gate_from_others(self):
 		_routine, _run, request = self.parked()
 		for user, expected in ((OWNER, True), (OTHER, False), (SM_USER, False)):
 			with self.subTest(user=user), _as(user):
-				page = approvals_api.list_approvals_page(status="Pending", limit=200)
-				names = [r["name"] for r in (page.get("rows") or page.get("items") or [])]
+				page = approvals_api.list_approvals_page(page_length=200)
+				names = [r["name"] for r in (page["rows"])]
 				self.assertEqual(request in names, expected)
 
 	# 4. stop_run and the RunDTO approval
