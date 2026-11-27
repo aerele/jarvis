@@ -228,14 +228,21 @@ class TestAgentReview(_card.AgentCardCase):
 		with _as("Administrator"):
 			self.assertTrue(frappe.has_permission(DOCTYPE, "read", agent.name))
 
-	def test_a_shared_person_reads_but_cannot_write(self):
+	def test_a_shared_person_may_read_but_not_write(self):
+		"""The hook lets a shared person read. The Jarvis User role reads if_owner, so over
+		REST the role still stops them; they read the card through the Agents API."""
+		from jarvis.jarvis.doctype.jarvis_user_agent import jarvis_user_agent as controller
+
 		agent = self.make_agent(enabled=1)
 		self.share(agent, ("User", OTHER))
-		with _as(OTHER):
-			self.assertTrue(frappe.has_permission(DOCTYPE, "read", agent.name))
-			self.assertTrue(frappe.get_list(DOCTYPE, filters={"name": agent.name}))
-			self.assertFalse(frappe.has_permission(DOCTYPE, "write", agent.name))
-			self.assertFalse(frappe.has_permission(DOCTYPE, "delete", agent.name))
+		doc = frappe._dict(name=agent.name, owner=OWNER)
+		self.assertTrue(controller.has_permission(doc, "read", OTHER))
+		self.assertFalse(controller.has_permission(doc, "write", OTHER))
+		self.assertFalse(controller.has_permission(doc, "delete", OTHER))
+		self.assertFalse(controller.has_permission(doc, "read", SM))
+		self.assertIn(OTHER, controller.get_permission_query_conditions(OTHER))
+		self.assertIn("Jarvis User Agent Access", controller.get_permission_query_conditions(OTHER))
+		self.assertEqual(self.api(api_agents.get_agent, OTHER, agent.name)["name"], agent.name)
 		with _as(SM):
 			self.assertFalse(frappe.has_permission(DOCTYPE, "read", agent.name))
 

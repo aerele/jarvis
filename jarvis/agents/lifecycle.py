@@ -4,7 +4,7 @@
   it, but they cannot start any more. Their enabled routines are switched off at once, so
   the state tells the truth, and the person gets one notice per routine.
 * ``on_user_trash``: deleting a User removes everything the framework holds for them
-  (memory, channel links and codes, routines with their runs), so no Link blocks it.
+  (memory, channel links and codes, share rows, routines with their runs), so no Link blocks it.
 """
 
 from __future__ import annotations
@@ -82,6 +82,10 @@ def on_user_trash(doc, method=None) -> None:
 	runs = frappe.get_all(RUN_STEP, filters={"run_as": user}, pluck="name")
 	if runs:
 		frappe.db.delete(RUN_STEP, {"name": ["in", runs]})
+	# the person's name in other owners' share lists: a Link that would block the delete
+	frappe.db.delete(
+		"Jarvis User Agent Access", {"parenttype": AGENT, "principal_type": "User", "principal": user}
+	)
 	frappe.db.delete(MEMORY, {"user": user})
 	frappe.db.delete(CHANNEL_LINK, {"user": user})
 	frappe.db.delete(CHANNEL_LINK_CODE, {"user": user})

@@ -825,6 +825,9 @@ Row access:
   (`user_agents.get_owned`), and nothing legitimate reads these rows as System Manager. The sync
   job, the card API, the scheduler and the channel code read in system context, and admin never
   reads the rows over Frappe (it receives the pushed payload).
+- The Jarvis User role reads `if_owner`, which Frappe applies before the hook, so over REST a shared
+  person still cannot read the row: they read the card through the Agents API. The hook's shared
+  read only matters for a role without `if_owner`.
 - A confirmed `call_connector` card of a chat bound to a user agent is checked at confirm
   time (`api.dispatch_confirmed(..., conversation=)`, `broker.confirm_denial`): the person must
   still be allowed to use the agent (`agent_not_usable`) and the action must still be on its
@@ -838,7 +841,7 @@ Memory and users:
   plain sentence. A duplicate first insert is retried inside `memory.write`.
 - Unsharing keeps the person's memory row (they may be shared again). `clear_my_memory` still
   works for a person who lost access and has a row.
-- Deleting a User deletes their memory rows, channel links, link codes, routines (through
+- Deleting a User deletes their memory rows, their name in other agents' share lists, channel links, link codes, routines (through
   `routine_store`, with their runs and gate requests) and any leftover runs and run steps
   (`jarvis.agents.lifecycle.on_user_trash`, a `User` `on_trash` hook, which runs before
   Frappe's link check). A routine with a run in progress stops the delete with a plain sentence.
