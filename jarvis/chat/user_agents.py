@@ -71,6 +71,8 @@ SITE_NOT_PUBLIC = "not_public"
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://")
 BROWSER_LIMIT_SENTENCE = f"Only {MAX_BROWSER_PER_SITE} agents per workspace can have a browser. Turn it off on another agent first."
 TOOL_PREFIX = "jarvis__"
+# Never picked and never stored in ``tools_json``: they follow ``memory_enabled``.
+MEMORY_TOOLS = ("recall", "remember")
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -263,6 +265,38 @@ def picked_tools(raw) -> list[str]:
 	return [normalize_tool(t) for t in value if isinstance(t, str) and normalize_tool(t)]
 
 
+def effective_tools(row) -> list[str]:
+	"""The tools an agent may call: the owner's picks, plus ``recall`` and ``remember``
+	while ``memory_enabled`` is on. The runtime allowlist and ``tool_refusal`` both use
+	this, so they never differ. At most ``MAX_TOOLS``, the memory tools kept."""
+	picked = [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS]
+	if not cint(row.get("memory_enabled")):
+		return picked[:MAX_TOOLS]
+	return picked[: MAX_TOOLS - len(MEMORY_TOOLS)] + list(MEMORY_TOOLS)
+
+
+def agent_context() -> frappe._dict | None:
+	"""Which agent the current call acts for, or None for an ordinary call.
+
+	An agent session (web or channel key, parsed with ``SESSION_RE``) and a routine run
+	(``frappe.flags.in_agent_routine``, with the agent's row name in
+	``frappe.flags.agent_routine_agent``) both answer ``{agent, routine}``. ``agent`` is
+	the row name, or None when it cannot be resolved (a malformed key, a deleted agent,
+	a routine that did not say which agent): a caller must then fail closed."""
+	from jarvis.tools._agent_run_ctx import get_session_key
+
+	if frappe.flags.get("in_agent_routine"):
+		name = frappe.flags.get("agent_routine_agent")
+		known = isinstance(name, str) and bool(name) and frappe.db.exists(DOCTYPE, name)
+		return frappe._dict(agent=name if known else None, routine=True)
+	key = get_session_key()
+	if not isinstance(key, str) or not key.startswith(SESSION_PREFIX):
+		return None
+	match = SESSION_RE.match(key)
+	name = frappe.db.get_value(DOCTYPE, {"agent_id": match.group(1)}, "name") if match else None
+	return frappe._dict(agent=name, routine=False)
+
+
 def get_owned(name: str, user: str | None = None) -> frappe._dict:
 	"""The agent row ``name`` if ``user`` (default: the caller) owns it, else a
 	PermissionError. System Managers are not exempt: agents are owner-only in v1."""
@@ -425,7 +459,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	row = frappe.db.get_value(
 		DOCTYPE,
 		{"agent_id": match.group(1)},
-		["name", "owner", "enabled", "visibility", "tools_json"],
+		["name", "owner", "enabled", "visibility", "tools_json", "memory_enabled"],
 		as_dict=True,
 	)
 	if not row:
@@ -436,7 +470,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
-	if normalize_tool(tool) not in set(picked_tools(row.tools_json)):
+	if normalize_tool(tool) not in set(effective_tools(row)):
 		return (
 			f"This agent is not allowed to use the {normalize_tool(tool)} tool. "
 			"Its owner can add the tool on the Agents page."

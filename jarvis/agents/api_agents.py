@@ -1,73 +1,316 @@
 """Agents API: the agent card, sharing, model, connector actions and skills.
 
-Frozen contract (docs/agents-framework-contract.md); Task 2 fills the bodies.
-Every endpoint returns ``{"ok": True, "data": ...}`` or throws."""
+Frozen contract (docs/agents-framework-contract.md, with Amendments 1 and 4). Every
+endpoint returns ``{"ok": True, "data": ...}`` or throws. Every write needs the OWNER
+(``access.may_edit``); every read needs the caller to own the agent or be allowed to use
+it (``access.may_use``). Nothing here runs from inside a tool call.
+"""
+
+import json
 
 import frappe
+from frappe import _
+from frappe.utils import cint
 
-from jarvis.permissions import require_jarvis_user
+from jarvis.agents import access, card
+from jarvis.chat import user_agents
+from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
-_TODO = "Not built yet (agents framework, Task 2)."
+DOCTYPE = user_agents.DOCTYPE
+DEFAULT_BRIEF = "You are {name}. Help the person who uses you with their work in Jarvis. Use only your tools."
+# What ``update_agent`` accepts (Amendments 1). Anything else is refused.
+UPDATE_KEYS = frozenset(
+	{
+		"agent_name",
+		"instructions",
+		"enabled",
+		"avatar_shape",
+		"avatar_color",
+		"model_ref",
+		"tools",
+		"connector_actions",
+		"skills",
+		"memory_enabled",
+		"telegram_enabled",
+		"telegram_bot_token",
+	}
+)
+# Keys frappe adds to a request that are not fields of the agent.
+_TRANSPORT_KEYS = frozenset({"cmd"})
+_NEVER_TARGETS = ("Guest", "All", "Administrator")
+_MAX_TARGETS = 50
+
+
+def _ok(data) -> dict:
+	return {"ok": True, "data": data}
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_agents() -> dict:
-	"""``data``: [AgentDTO], the agents the caller owns or may use."""
-	raise NotImplementedError(_TODO)
+	"""``data``: [AgentDTO], the agents the caller owns or may use (newest last). An empty
+	list while the feature is off."""
+	if not user_agents.is_enabled():
+		return _ok([])
+	user = frappe.session.user
+	rows = frappe.get_list(DOCTYPE, filters={"owner": user}, fields=["*"], order_by="creation asc")
+	rows += [r for r in _shared_candidates(user) if access.row_allows(r, user)]
+	return _ok(card.agent_dtos(rows, user))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_agent(name: str) -> dict:
-	"""``data``: AgentDTO."""
-	raise NotImplementedError(_TODO)
+	"""``data``: AgentDTO. The owner, or a person the agent is shared with."""
+	user_agents.require_enabled()
+	return _ok(card.agent_dto(_readable(name), frappe.session.user))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def create_agent(agent_name: str, avatar_shape: str | None = None, avatar_color: str | None = None) -> dict:
-	"""``data``: AgentDTO of the new agent."""
-	raise NotImplementedError(_TODO)
+	"""``data``: AgentDTO of the new agent. It starts switched off, private, with no tools."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	name = (agent_name or "").strip()
+	doc = frappe.get_doc(
+		{
+			"doctype": DOCTYPE,
+			"agent_name": name,
+			"instructions": DEFAULT_BRIEF.format(name=name),
+			"tools_json": "[]",
+			"enabled": 0,
+			"visibility": "Private",
+			"avatar_shape": avatar_shape or "",
+			"avatar_color": avatar_color or "",
+		}
+	)
+	doc.insert()
+	return _ok(_dto(doc.name))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def update_agent(name: str, **fields) -> dict:
-	"""Owner only. ``data``: AgentDTO after the change."""
-	raise NotImplementedError(_TODO)
+	"""Owner only. ``data``: AgentDTO after the change. Accepts only ``UPDATE_KEYS``."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	fields = {k: v for k, v in fields.items() if k not in _TRANSPORT_KEYS}
+	unknown = sorted(set(fields) - UPDATE_KEYS)
+	if unknown:
+		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
+	doc = _owned_doc(name)
+	for key, value in fields.items():
+		_apply(doc, key, value)
+	doc.save()
+	return _ok(_dto(name))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def delete_agent(name: str) -> dict:
 	"""Owner only. ``data``: ``{"name": name}``."""
-	raise NotImplementedError(_TODO)
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	_owned_doc(name).delete()
+	return _ok({"name": name})
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def set_access(name: str, visibility: str, access: list | str | None = None) -> dict:
-	"""Owner only. ``access``: [{type: "User" | "Role", principal}]. ``data``: AgentDTO."""
-	raise NotImplementedError(_TODO)
+	"""Owner only. ``access``: [{type: "User" | "Role", principal}]. ``data``: AgentDTO.
+	Sharing is refused while the agent has a shell or a browser."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = _owned_doc(name)
+	if visibility not in ("Private", "Shared"):
+		frappe.throw(_("Choose Private or Shared."))
+	doc.visibility = visibility
+	doc.set("access", [_access_row(item) for item in _as_list(access, "access")])
+	doc.save()
+	return _ok(_dto(name))
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_models() -> dict:
-	"""``data``: [{ref: "provider/model", label, is_default}]."""
-	raise NotImplementedError(_TODO)
+	"""``data``: [{ref: "provider/model", label, is_default}], the models this workspace's
+	pool offers, the default first. Empty when the pool cannot be read."""
+	user_agents.require_enabled()
+	return _ok(card.models_offered())
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_connector_actions_for_pick() -> dict:
 	"""``data``: [{connector, connector_label, action, action_label}] the caller may give."""
-	raise NotImplementedError(_TODO)
+	user_agents.require_enabled()
+	return _ok(card.action_options())
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_skills_for_pick() -> dict:
 	"""``data``: [{name, title, description}] the caller may give."""
-	raise NotImplementedError(_TODO)
+	user_agents.require_enabled()
+	return _ok(card.readable_skills())
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_agent_limits() -> dict:
+	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner}``."""
+	enabled = user_agents.is_enabled()
+	owned = frappe.db.count(DOCTYPE, {"owner": frappe.session.user}) if enabled else 0
+	room = owned < user_agents.MAX_PER_OWNER and frappe.db.count(DOCTYPE) < user_agents.MAX_PER_SITE
+	return _ok(
+		{
+			"feature_enabled": enabled,
+			"can_create": bool(enabled and room),
+			"owned": owned,
+			"max_per_owner": user_agents.MAX_PER_OWNER,
+		}
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def search_share_targets(txt: str = "", limit: int | str = 10) -> dict:
+	"""``data``: [{type: "User" | "Role", principal, label}]: enabled people with Jarvis
+	access and roles, never Guest, All or Administrator. Only an agent owner may ask."""
+	user_agents.require_enabled()
+	if not frappe.db.exists(DOCTYPE, {"owner": frappe.session.user}):
+		frappe.throw(_("Create an agent first, then choose who to share it with."), frappe.PermissionError)
+	limit = max(1, min(cint(limit) or 10, _MAX_TARGETS))
+	txt = (txt or "").strip()[:100]
+	users, roles = _user_targets(txt, limit), _role_targets(txt, limit)
+	# Half the room for each kind first, so a long list of people never hides every role.
+	first = users[: (limit + 1) // 2]
+	picked = first + roles[: limit - len(first)]
+	return _ok((picked + users[len(first) :])[:limit])
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _dto(name: str) -> dict:
+	row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True)
+	return card.agent_dto(row, frappe.session.user)
+
+
+def _readable(name: str):
+	"""The agent row for a read: the owner (switched off or on), or a person it is shared
+	with while it is on. Anything else is a PermissionError."""
+	user = frappe.session.user
+	row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True) if name else None
+	if not row or not (row.owner == user and access.reaches(row, user) or access.row_allows(row, user)):
+		frappe.throw(_("This agent was not found, or it is not shared with you."), frappe.PermissionError)
+	return row
+
+
+def _owned_doc(name: str):
+	if not access.may_edit(name, frappe.session.user):
+		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+	return frappe.get_doc(DOCTYPE, name)
+
+
+def _shared_candidates(user: str) -> list:
+	"""Rows of other people's enabled, Shared agents that name ``user`` or one of their
+	roles. System context: the caller cannot read another owner's row; ``row_allows``
+	then decides each one."""
+	agent, child = frappe.qb.DocType(DOCTYPE), frappe.qb.DocType(access.ACCESS)
+	roles = list(set(frappe.get_roles(user)) - set(_NEVER_TARGETS))
+	named = (child.principal_type == "User") & (child.principal == user)
+	if roles:
+		named = named | ((child.principal_type == "Role") & child.principal.isin(roles))
+	ids = (
+		frappe.qb.from_(child)
+		.select(child.parent)
+		.where((child.parenttype == DOCTYPE) & (child.parentfield == "access") & named)
+	)
+	return (
+		frappe.qb.from_(agent)
+		.select(agent.star)
+		.where((agent.visibility == "Shared") & (agent.enabled == 1) & (agent.owner != user))
+		.where(agent.name.isin(ids))
+		.orderby(agent.creation)
+		.run(as_dict=True)
+	)
+
+
+def _apply(doc, key: str, value) -> None:
+	if key == "tools":
+		doc.tools_json = json.dumps(_as_list(value, "tools"))
+	elif key == "skills":
+		doc.skills_json = json.dumps(_as_list(value, "skills"))
+	elif key == "connector_actions":
+		doc.set("connector_actions", [_action_row(i) for i in _as_list(value, "connector_actions")])
+	elif key in ("enabled", "memory_enabled", "telegram_enabled"):
+		doc.set(key, cint(value))
+	else:
+		doc.set(key, value)
+
+
+def _as_list(value, label: str) -> list:
+	if value is None or value == "":
+		return []
+	if isinstance(value, str):
+		try:
+			value = frappe.parse_json(value)
+		except Exception:
+			value = None
+	if not isinstance(value, list):
+		frappe.throw(_("{0} must be a list.").format(label))
+	return value
+
+
+def _action_row(item) -> dict:
+	if not isinstance(item, dict):
+		frappe.throw(_("Each connector action needs a connector and an action."))
+	return {"connector": item.get("connector"), "action": item.get("action")}
+
+
+def _access_row(item) -> dict:
+	if not isinstance(item, dict):
+		frappe.throw(_("Share with a user or a role."))
+	return {"principal_type": item.get("type"), "principal": item.get("principal")}
+
+
+def _user_targets(txt: str, limit: int) -> list[dict]:
+	"""System context: ``tabUser`` is not readable by every Jarvis user, and only name and
+	email of enabled people with Jarvis access come out."""
+	user, has_role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
+	holders = (
+		frappe.qb.from_(has_role)
+		.select(has_role.parent)
+		.where((has_role.parenttype == "User") & has_role.role.isin(list(JARVIS_ACCESS_ROLES)))
+	)
+	query = (
+		frappe.qb.from_(user)
+		.select(user.name, user.full_name)
+		.where((user.enabled == 1) & (user.user_type == "System User"))
+		.where(user.name.notin(list(_NEVER_TARGETS)) & user.name.isin(holders))
+		.orderby(user.full_name)
+		.limit(limit)
+	)
+	if txt:
+		query = query.where(user.name.like(f"%{txt}%") | user.full_name.like(f"%{txt}%"))
+	return [
+		{"type": "User", "principal": r["name"], "label": r["full_name"] or r["name"]}
+		for r in query.run(as_dict=True)
+	]
+
+
+def _role_targets(txt: str, limit: int) -> list[dict]:
+	role = frappe.qb.DocType("Role")
+	query = (
+		frappe.qb.from_(role)
+		.select(role.name)
+		.where((role.disabled == 0) & role.name.notin(list(_NEVER_TARGETS)))
+		.orderby(role.name)
+		.limit(limit)
+	)
+	if txt:
+		query = query.where(role.name.like(f"%{txt}%"))
+	return [{"type": "Role", "principal": r["name"], "label": r["name"]} for r in query.run(as_dict=True)]

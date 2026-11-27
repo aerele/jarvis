@@ -40,13 +40,24 @@ class AgentCardCase(UserAgentCase):
 			)
 		)
 		self._start(patch("jarvis.chat.user_agents.browser_switch_on", return_value=True))
+		self.wipe_fixtures()
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
 		_agent_run_ctx.clear_session_key()
+		self.wipe_fixtures()
 		super().tearDown()
 
-	def connector(self, key="github", actions=("list_repos", "create_issue"), scope="Shared", owner=None):
+	def wipe_fixtures(self):
+		"""Rows these tests make; the test class does not roll back between tests."""
+		frappe.set_user("Administrator")
+		frappe.db.delete(DOCTYPE)
+		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "af%"]}, pluck="name"):
+			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
+		for name in frappe.get_all(SKILL, filters={"skill_name": "gst-check"}, pluck="name"):
+			frappe.delete_doc(SKILL, name, force=True, ignore_permissions=True)
+
+	def connector(self, key="afgithub", actions=("list_repos", "create_issue"), scope="Shared", owner=None):
 		with _as("Administrator"):
 			doc = frappe.get_doc(
 				{
@@ -300,11 +311,11 @@ class TestAgentCard(AgentCardCase):
 		rows = self.api(api_agents.list_connector_actions_for_pick, OWNER)
 		mine = [r for r in rows if r["connector"] == conn]
 		self.assertEqual(sorted(r["action"] for r in mine), ["create_issue", "list_repos"])
-		self.assertEqual(mine[0]["connector_label"], "AF github")
+		self.assertEqual(mine[0]["connector_label"], "AF afgithub")
 		self.assertTrue(mine[0]["action_label"])
 
 	def test_pick_list_hides_another_users_personal_connector(self):
-		hidden = self.connector("notes", ("read",), scope="Personal", owner=OTHER)
+		hidden = self.connector("afnotes", ("read",), scope="Personal", owner=OTHER)
 		rows = self.api(api_agents.list_connector_actions_for_pick, OWNER)
 		self.assertNotIn(hidden, {r["connector"] for r in rows})
 
@@ -321,7 +332,7 @@ class TestAgentCard(AgentCardCase):
 
 	def test_connector_action_not_allowed_on_connector_refused(self):
 		conn = self.connector(actions=("list_repos",))
-		with_off = self.connector("gitlab", ("read",))
+		with_off = self.connector("afgitlab", ("read",))
 		frappe.db.set_value("Jarvis Connector Action", {"parent": with_off, "action": "read"}, "allowed", 0)
 		agent = self.make_agent()
 		for connector, action in ((conn, "nope"), (with_off, "read")):
@@ -329,7 +340,7 @@ class TestAgentCard(AgentCardCase):
 				api_agents.update_agent(agent.name, connector_actions=[{"connector": connector, "action": action}])
 
 	def test_owner_cannot_give_a_connector_they_cannot_see(self):
-		hidden = self.connector("notes", ("read",), scope="Personal", owner=OTHER)
+		hidden = self.connector("afnotes", ("read",), scope="Personal", owner=OTHER)
 		agent = self.make_agent()
 		with _as(OWNER), self.assertRaises(frappe.PermissionError):
 			api_agents.update_agent(agent.name, connector_actions=[{"connector": hidden, "action": "read"}])
@@ -472,7 +483,7 @@ class TestAgentConnectorGate(AgentCardCase):
 
 	def test_broker_refuses_unpicked_action_in_agent_session(self):
 		_agent_run_ctx.set_session_key(self.web())
-		out = broker.call("github", "create_issue", {})
+		out = broker.call("afgithub", "create_issue", {})
 		self.assertEqual(out["ok"], False)
 		self.assertEqual(out["error"]["code"], "action_not_on_agent")
 		self.assertIn("create_issue", out["error"]["message"])
@@ -480,54 +491,54 @@ class TestAgentConnectorGate(AgentCardCase):
 
 	def test_broker_lets_a_picked_action_through(self):
 		_agent_run_ctx.set_session_key(self.web())
-		self.assertTrue(broker.call("github", "list_repos", {})["ok"])
+		self.assertTrue(broker.call("afgithub", "list_repos", {})["ok"])
 		self.execute.assert_called_once()
 
 	def test_telegram_session_is_checked_too(self):
 		_agent_run_ctx.set_session_key(TELEGRAM_KEY.format(self.agent.agent_id))
-		self.assertEqual(broker.call("github", "create_issue", {})["error"]["code"], "action_not_on_agent")
-		self.assertTrue(broker.call("github", "list_repos", {})["ok"])
+		self.assertEqual(broker.call("afgithub", "create_issue", {})["error"]["code"], "action_not_on_agent")
+		self.assertTrue(broker.call("afgithub", "list_repos", {})["ok"])
 
 	def test_non_agent_sessions_are_unchanged(self):
 		for key in (None, "agent:main:dashboard:jarvis-chat-x-1", "agent:agent-ap-bot:dashboard:x"):
 			with self.subTest(key=key):
 				_agent_run_ctx.set_session_key(key)
-				self.assertTrue(broker.call("github", "create_issue", {})["ok"])
+				self.assertTrue(broker.call("afgithub", "create_issue", {})["ok"])
 
 	def test_an_agent_with_no_connector_actions_refuses_every_call(self):
 		bare = self.make_agent(agent_name="Bare")
 		_agent_run_ctx.set_session_key(WEB_KEY.format(bare.agent_id))
-		self.assertEqual(broker.call("github", "list_repos", {})["error"]["code"], "action_not_on_agent")
+		self.assertEqual(broker.call("afgithub", "list_repos", {})["error"]["code"], "action_not_on_agent")
 
 	def test_malformed_or_deleted_agent_keys_fail_closed(self):
 		for key in ("agent:agent-u-zzzz:dashboard:x", "agent:agent-u-0123456789:dashboard:x"):
 			with self.subTest(key=key):
 				_agent_run_ctx.set_session_key(key)
-				self.assertFalse(broker.call("github", "list_repos", {})["ok"])
+				self.assertFalse(broker.call("afgithub", "list_repos", {})["ok"])
 
 	def test_precheck_refuses_before_a_card_is_parked(self):
 		_agent_run_ctx.set_session_key(self.web())
 		frappe.db.set_value(CONNECTOR, self.conn, {"last_test_status": "Passed", "tools_cache": "[]"})
-		denied = broker.precheck("github", "create_issue", {})
+		denied = broker.precheck("afgithub", "create_issue", {})
 		self.assertEqual(denied["error"]["code"], "action_not_on_agent")
-		self.assertIsNone(broker.precheck("github", "list_repos", {}))
+		self.assertIsNone(broker.precheck("afgithub", "list_repos", {}))
 
 	def test_routine_run_is_checked_against_its_agent(self):
 		frappe.flags.in_agent_routine = True
 		frappe.flags.agent_routine_agent = self.agent.name
 		self.addCleanup(lambda: (setattr(frappe.flags, "in_agent_routine", None), setattr(frappe.flags, "agent_routine_agent", None)))
-		self.assertEqual(broker.call("github", "create_issue", {})["error"]["code"], "action_not_on_agent")
-		self.assertTrue(broker.call("github", "list_repos", {})["ok"])
+		self.assertEqual(broker.call("afgithub", "create_issue", {})["error"]["code"], "action_not_on_agent")
+		self.assertTrue(broker.call("afgithub", "list_repos", {})["ok"])
 
 	def test_routine_run_without_a_known_agent_fails_closed(self):
 		frappe.flags.in_agent_routine = True
 		frappe.flags.agent_routine_agent = None
 		self.addCleanup(lambda: setattr(frappe.flags, "in_agent_routine", None))
-		self.assertFalse(broker.call("github", "list_repos", {})["ok"])
+		self.assertFalse(broker.call("afgithub", "list_repos", {})["ok"])
 
 	def test_the_shared_users_own_personal_connector_does_not_widen_the_list(self):
-		mine = self.connector("github", ("create_issue",), scope="Personal", owner=OTHER)
+		mine = self.connector("afgithub", ("create_issue",), scope="Personal", owner=OTHER)
 		self.assertTrue(mine)
 		frappe.set_user(OTHER)
 		_agent_run_ctx.set_session_key(self.web())
-		self.assertEqual(broker.call("github", "create_issue", {})["error"]["code"], "action_not_on_agent")
+		self.assertEqual(broker.call("afgithub", "create_issue", {})["error"]["code"], "action_not_on_agent")

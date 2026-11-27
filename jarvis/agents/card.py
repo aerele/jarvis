@@ -1,0 +1,252 @@
+"""The agent card: what the Agents API shows and what a card may hold.
+
+``agent_dto`` builds the ``AgentDTO`` of the frozen contract. The checks the Jarvis User
+Agent controller shares with the API live here too: the models the workspace offers, the
+connector actions an owner may give and the site skills an owner may read.
+"""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.query_builder.functions import Count
+from frappe.utils import cint
+
+from jarvis.agents import access
+from jarvis.chat import user_agents
+
+DOCTYPE = user_agents.DOCTYPE
+ACCESS = "Jarvis User Agent Access"
+CONNECTOR_ACTION = "Jarvis User Agent Connector Action"
+CONNECTOR = "Jarvis Connector"
+CONNECTOR_CHILD = "Jarvis Connector Action"
+SKILL = "Jarvis Custom Skill"
+ROUTINE = "Jarvis Routine"
+CHANNEL_LINK = "Jarvis Channel Link"
+MAX_SKILL_PICKS = 500
+
+
+# --------------------------------------------------------------------------- #
+# models, skills and connector actions an owner may give
+# --------------------------------------------------------------------------- #
+def models_offered() -> list[dict]:
+	"""``[{ref, label, is_default}]`` for the models the workspace's own pool serves, the
+	primary first. ``[]`` when the pool cannot be read: nothing is then offered, so a
+	model change is refused (fail closed)."""
+	from jarvis.agents import contract
+	from jarvis.triggers import llm_task_client
+
+	try:
+		pool = llm_task_client.pool_model_refs()
+	except Exception:
+		frappe.logger("jarvis.agents").warning("model pool could not be read", exc_info=True)
+		return []
+	out: list[dict] = []
+	for item in pool:
+		ref = f"{item['provider']}/{item['model']}"
+		if contract.model_ref_ok(ref) and all(ref != m["ref"] for m in out):
+			out.append({"ref": ref, "label": f"{item['model']} ({item['provider']})", "is_default": not out})
+	return out
+
+
+def model_problem(ref: str) -> str | None:
+	"""A sentence when ``ref`` is not a model the workspace offers (blank is the default)."""
+	if not ref or any(ref == m["ref"] for m in models_offered()):
+		return None
+	return _("This model is not available on this workspace. Pick one from the list, or leave it blank.")
+
+
+def readable_skills() -> list[dict]:
+	"""``[{name, title, description}]``: the enabled site skills the session user may read."""
+	rows = frappe.get_list(
+		SKILL,
+		filters={"enabled": 1},
+		fields=["skill_name", "description"],
+		order_by="skill_name asc",
+		limit_page_length=MAX_SKILL_PICKS,
+	)
+	# System context: ``admin_hold`` is not readable by every skill reader; only the names
+	# of skills the caller already listed are looked up, and only to leave held ones out.
+	held = set(
+		frappe.get_all(
+			SKILL, filters={"admin_hold": 1, "skill_name": ["in", [r.skill_name for r in rows]]}, pluck="skill_name"
+		)
+		if rows
+		else []
+	)
+	return [
+		{"name": r.skill_name, "title": r.skill_name, "description": r.description or ""}
+		for r in rows
+		if r.skill_name not in held
+	]
+
+
+def skills_problem(names: list[str]) -> str | None:
+	"""A sentence naming the skills that are not on this site (or not readable by the
+	session user), else None."""
+	if not names:
+		return None
+	have = {s["name"] for s in readable_skills()}
+	missing = [n for n in names if n not in have]
+	if not missing:
+		return None
+	return _("These skills are not on this site: {0}. Remove them and save again.").format(", ".join(missing))
+
+
+def connector_action_problem(connector: str, action: str) -> str | None:
+	"""A sentence when the session user may not give ``action`` of ``connector``: they
+	cannot read the connector (a colleague's personal one), or the action is not on, or
+	not known to, the connector. Raises ``PermissionError`` for the first."""
+	if not frappe.has_permission(CONNECTOR, "read", connector):
+		frappe.throw(_("You cannot use this connector, so you cannot give it to an agent."), frappe.PermissionError)
+	allowed = frappe.db.get_value(
+		CONNECTOR_CHILD,
+		{"parent": connector, "parenttype": CONNECTOR, "parentfield": "allowed_actions", "action": action},
+		"allowed",
+	)
+	if not cint(allowed):
+		return _("The action {0} is not turned on for this connector.").format(frappe.bold(action))
+	return None
+
+
+def action_options() -> list[dict]:
+	"""``[{connector, connector_label, action, action_label}]`` for the enabled connectors
+	the session user can read, with the actions switched on."""
+	from jarvis.connectors import action_rows
+
+	rows = frappe.get_list(
+		CONNECTOR,
+		filters={"enabled": 1},
+		fields=["name", "label"],
+		order_by="scope asc, label asc",
+		limit_page_length=200,
+	)
+	children = action_rows.by_parent([r.name for r in rows], ["action", "allowed"])
+	return [
+		{
+			"connector": row.name,
+			"connector_label": row.label,
+			"action": child["action"],
+			"action_label": child["action"].replace("_", " ").capitalize(),
+		}
+		for row in rows
+		for child in children.get(row.name, [])
+		if cint(child["allowed"])
+	]
+
+
+# --------------------------------------------------------------------------- #
+# the AgentDTO
+# --------------------------------------------------------------------------- #
+def agent_dto(row, user: str) -> dict:
+	"""``AgentDTO`` of ``row`` (a full row) for ``user``, who owns it or may use it.
+
+	A person who only uses the agent gets its brief and tools, read only. Everything the
+	owner keeps to themselves (who it is shared with, the schedule message, the last
+	run, sync error text) keeps its key and loses its value."""
+	return agent_dtos([row], user)[0]
+
+
+def agent_dtos(rows: list, user: str) -> list[dict]:
+	"""``agent_dto`` for many rows with a fixed number of queries."""
+	extras = _extras(rows, user)
+	return [_build(row, user, extras) for row in rows]
+
+
+def _build(row, user: str, extras: dict) -> dict:
+	is_owner = row.owner == user
+	from jarvis.chat import user_agents_api  # lazy: user_agent_sync imports this module
+
+	dto = user_agents_api._shape(row)
+	if not is_owner:
+		dto["schedule"]["prompt"] = ""
+		dto["last_run"] = {"at": None, "status": "", "error": "", "message": "", "conversation": None}
+		dto["sync"] = {**dto["sync"], "error": "", "message": ""}
+	dto.update(
+		{
+			"avatar": {"shape": row.avatar_shape or "circle", "color": row.avatar_color or ""},
+			"model_ref": row.model_ref or "",
+			"visibility": row.visibility or "Private",
+			"access": extras["access"].get(row.name, []) if is_owner else [],
+			"connector_actions": extras["actions"].get(row.name, []),
+			"skills": skill_list(row.skills_json),
+			"memory_enabled": bool(cint(row.memory_enabled)),
+			"telegram": {
+				"enabled": bool(cint(row.telegram_enabled)),
+				"bot_username": row.telegram_bot_username or "",
+				"linked": row.agent_id in extras["linked"],
+			},
+			"is_owner": is_owner,
+			"can_edit": is_owner and access.may_edit(row.name, user),
+			"routines_count": extras["routines"].get(row.name, 0),
+		}
+	)
+	return dto
+
+
+def skill_list(raw) -> list[str]:
+	try:
+		value = frappe.parse_json(raw) if isinstance(raw, str) and raw.strip() else raw or []
+	except Exception:
+		return []
+	return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _extras(rows: list, user: str) -> dict:
+	"""Child rows, routine counts and channel links for ``rows``, one query each. System
+	context: the rows are agents the caller already owns or may use; the routine count
+	and the link are the CALLER's own only."""
+	names = [r.name for r in rows]
+	owned = [r.name for r in rows if r.owner == user]
+	ids = [r.agent_id for r in rows]
+	return {
+		"access": _children(owned, ACCESS, "access", ["principal_type", "principal"], _access_item),
+		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
+		"routines": _routine_counts(names, user),
+		"linked": _linked(ids, user),
+	}
+
+
+def _access_item(row) -> dict:
+	return {"type": row["principal_type"], "principal": row["principal"]}
+
+
+def _children(parents: list[str], doctype: str, field: str, fields: list[str], shape) -> dict[str, list]:
+	if not parents:
+		return {}
+	rows = frappe.get_all(
+		doctype,
+		filters={"parent": ["in", parents], "parenttype": DOCTYPE, "parentfield": field},
+		fields=["parent", *fields],
+		order_by="parent asc, idx asc",
+	)
+	grouped: dict[str, list] = {}
+	for row in rows:
+		grouped.setdefault(row["parent"], []).append(shape({k: row[k] for k in fields}))
+	return grouped
+
+
+def _routine_counts(names: list[str], user: str) -> dict[str, int]:
+	if not names:
+		return {}
+	table = frappe.qb.DocType(ROUTINE)
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.agent, Count(table.name).as_("n"))
+		.where(table.agent.isin(names))
+		.where(table.routine_owner == user)
+		.groupby(table.agent)
+		.run(as_dict=True)
+	)
+	return {r["agent"]: r["n"] for r in rows}
+
+
+def _linked(agent_ids: list[str], user: str) -> set[str]:
+	if not agent_ids:
+		return set()
+	rows = frappe.get_all(
+		CHANNEL_LINK,
+		filters={"channel": "telegram", "account": ["in", agent_ids], "user": user, "status": "active"},
+		pluck="account",
+	)
+	return set(rows)
