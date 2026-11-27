@@ -28,7 +28,7 @@ const userAgentsApi = vi.hoisted(() => ({ listUserAgents: vi.fn() }));
 vi.mock("@/api/userAgents", () => userAgentsApi);
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
-const route = vi.hoisted(() => ({ hash: "", name: "AgentsList", query: {}, params: {} }));
+const route = vi.hoisted(() => ({ hash: "", name: "AgentsMarketplace", query: {}, params: {} }));
 // jarvis#1062 E2E defect: AgentsList.vue no longer imports onBeforeRouteLeave
 // (the in-SPA leave-confirm dialog was removed, along with the beforeunload
 // listener - see the no-leave-guard describe block below).

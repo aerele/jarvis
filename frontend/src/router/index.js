@@ -237,6 +237,12 @@ const routes = [
 	{
 		path: "/agents",
 		name: "AgentsList",
+		component: () => import("@/pages/agents/AgentsHome.vue"),
+	},
+	// The marketplace (the former /agents page). Static, so it is registered before /agents/:slug.
+	{
+		path: "/agents/marketplace",
+		name: "AgentsMarketplace",
 		component: () => import("@/pages/agents/AgentsList.vue"),
 	},
 	// Billing — the in-SPA replacement for the retired
@@ -267,9 +273,9 @@ const routes = [
 	// Legacy round-2 tab routes — static, registered BEFORE :slug (§9). Point at
 	// the current hash-tabs (mine→Installed, activity→Activity); admin is now a
 	// per-agent detail tab, so it falls back to the catalog.
-	{ path: "/agents/mine", redirect: "/agents#installed" },
-	{ path: "/agents/activity", redirect: "/agents#activity" },
-	{ path: "/agents/admin", redirect: "/agents" },
+	{ path: "/agents/mine", redirect: "/agents/marketplace#installed" },
+	{ path: "/agents/activity", redirect: "/agents/marketplace#activity" },
+	{ path: "/agents/admin", redirect: "/agents/marketplace" },
 	{
 		path: "/agents/:slug",
 		name: "AgentDetail",
