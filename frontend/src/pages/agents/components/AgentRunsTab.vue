@@ -22,15 +22,19 @@
 			:columns="COLUMNS"
 			:rows="runs"
 			row-key="name"
-			:options="{ selectable: false, rowHeight: 48, resizeColumn: false, showTooltip: true }"
+			:options="{
+				selectable: false,
+				onRowClick: open,
+				rowHeight: 48,
+				resizeColumn: false,
+				showTooltip: true,
+			}"
 		>
 			<template #default>
 				<ListHeader>
 					<ListHeaderItem v-for="c in COLUMNS" :key="c.key" :item="c" />
 				</ListHeader>
-				<ListRows>
-					<PlainRows />
-				</ListRows>
+				<ListRows />
 			</template>
 			<template #cell="{ column, row }">
 				<div class="text-base">
@@ -40,26 +44,15 @@
 						:theme="runStatusTheme(row.status)"
 						:label="runStatusLabel(row.status)"
 					/>
-					<Badge
-						v-if="column.key === 'status' && row.status === 'waiting_approval'"
-						class="ml-1"
-						variant="subtle"
-						theme="orange"
-						label="Waiting for you"
-					/>
 					<span v-else-if="column.key === 'routine_title'" class="text-ink-gray-8">
 						{{ row.routine_title || row.routine }}
 					</span>
 					<span v-else-if="column.key === 'trigger'" class="text-ink-gray-7">
 						{{ row.trigger }}
 					</span>
-					<Button
-						v-else-if="column.key === 'started_at'"
-						variant="ghost"
-						:data-open-run="row.name"
-						:label="timeAgo(row.started_at) || 'Open'"
-						@click="open(row)"
-					/>
+					<span v-else-if="column.key === 'started_at'" class="text-ink-gray-7">
+						{{ timeAgo(row.started_at) || "-" }}
+					</span>
 					<span v-else class="text-ink-gray-7">{{ runDuration(row) || "-" }}</span>
 				</div>
 			</template>
@@ -71,7 +64,7 @@
 
 <script setup>
 // Runs tab: the last 50 runs of the agent's routines (the caller's own). A click opens
-// the run in RoutineRunDrawer; a retry reloads the list.
+// the run in RoutineRunDrawer (the whole row is the click target); a retry reloads the list.
 import { onMounted, ref, watch } from "vue";
 import {
 	Badge,
@@ -82,7 +75,6 @@ import {
 	ListRows,
 	ListView,
 } from "frappe-ui";
-import PlainRows from "@/components/list/PlainRows.vue";
 import * as api from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
 import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";

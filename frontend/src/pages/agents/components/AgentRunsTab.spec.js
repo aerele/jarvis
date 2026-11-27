@@ -4,7 +4,6 @@ import { mount, flushPromises } from "@vue/test-utils";
 const api = vi.hoisted(() => ({ listAgentRuns: vi.fn(), retryRun: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
-vi.mock("@/components/list/PlainRows.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("./RoutineRunDrawer.vue", () => ({
 	default: {
 		name: "RoutineRunDrawer",
@@ -40,7 +39,7 @@ describe("AgentRunsTab", () => {
 		await flushPromises();
 		expect(api.listAgentRuns).toHaveBeenCalledWith("a1", 50);
 		expect(w.findAll(".row")).toHaveLength(2);
-		expect(w.find(".row[data-name='run2']").text()).toContain("failed");
+		expect(w.find(".row[data-name='run2']").text()).toContain("Failed");
 		expect(w.find(".row[data-name='run1']").text()).toContain("manual");
 		expect(w.find(".row[data-name='run1']").text()).toContain("1m 30s");
 	});
@@ -54,14 +53,14 @@ describe("AgentRunsTab", () => {
 	it("opens the drawer for a clicked run", async () => {
 		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
 		await flushPromises();
-		await w.find("[data-open-run='run2']").trigger("click");
+		await w.find(".row[data-name='run2']").trigger("click");
 		expect(w.find(".drawer").attributes("data-run")).toBe("run2");
 	});
 
 	it("reloads after a retry", async () => {
 		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
 		await flushPromises();
-		await w.find("[data-open-run='run2']").trigger("click");
+		await w.find(".row[data-name='run2']").trigger("click");
 		await w.find(".retry").trigger("click");
 		await flushPromises();
 		expect(api.listAgentRuns).toHaveBeenCalledTimes(2);
@@ -82,10 +81,28 @@ describe("AgentRunsTab", () => {
 		expect(w.find("[data-name='run1']").text()).not.toContain("Waiting for you");
 	});
 
+	it("shows one status badge on a waiting run, in plain words", async () => {
+		api.listAgentRuns.mockResolvedValue([
+			run("r1", "queued"),
+			run("r2", "running"),
+			run("r3", "waiting_approval"),
+			run("r4", "completed"),
+			run("r5", "failed"),
+			run("r6", "stopped"),
+		]);
+		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		const labels = ["Queued", "Running", "Waiting for you", "Completed", "Failed", "Stopped"];
+		labels.forEach((label, i) => {
+			const badges = w.findAll(`.row[data-name='r${i + 1}'] .cell-status .badge`);
+			expect(badges.map((b) => b.text())).toEqual([label]);
+		});
+	});
+
 	it("reloads the list when the drawer changed the run", async () => {
 		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
 		await flushPromises();
-		await w.find("[data-open-run='run1']").trigger("click");
+		await w.find(".row[data-name='run1']").trigger("click");
 		api.listAgentRuns.mockClear();
 		w.findComponent({ name: "RoutineRunDrawer" }).vm.$emit("changed", run("run1", "stopped"));
 		await flushPromises();

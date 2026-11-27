@@ -11,7 +11,16 @@ const STEP_THEME = { ok: "green", error: "red", skipped: "gray", waiting: "orang
 
 export const runStatusTheme = (s) => STATUS_THEME[s] || "gray";
 export const stepStatusTheme = (s) => STEP_THEME[s] || "gray";
-export const runStatusLabel = (s) => String(s || "").replace(/_/g, " ");
+const STATUS_LABEL = {
+	queued: "Queued",
+	running: "Running",
+	waiting_approval: "Waiting for you",
+	completed: "Completed",
+	failed: "Failed",
+	stopped: "Stopped",
+};
+export const runStatusLabel = (s) =>
+	STATUS_LABEL[s] || String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 // Both stamps are naive site datetimes, so their difference needs no zone.
 function ms(d) {
