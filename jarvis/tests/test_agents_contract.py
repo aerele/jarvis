@@ -136,6 +136,11 @@ UNIQUE_INDEXES = (
 )
 
 
+def _set_owner(doctype: str, name: str, owner: str) -> None:
+	# db_insert stamps the session user as owner; the server writers set it after.
+	frappe.db.set_value(doctype, name, "owner", owner, update_modified=False)
+
+
 def _seed_for_user_a() -> dict[str, str]:
 	"""One row of each private doctype that belongs to user A, written as the
 	server writes them (no controller, no permission check)."""
@@ -160,9 +165,9 @@ def _seed_for_user_a() -> dict[str, str]:
 	for doctype, fields in values.items():
 		doc = frappe.new_doc(doctype)
 		doc.update(fields)
-		doc.owner = USER_A
 		doc.name = frappe.generate_hash(length=10)
 		doc.db_insert()
+		_set_owner(doctype, doc.name, USER_A)
 		names[doctype] = doc.name
 	return names
 
@@ -177,9 +182,9 @@ def _seed_agent(owner: str) -> str:
 			"agent_id": f"agent-u-{frappe.generate_hash(length=10)}",
 		}
 	)
-	doc.owner = owner
 	doc.name = frappe.generate_hash(length=10)
 	doc.db_insert()
+	_set_owner("Jarvis User Agent", doc.name, owner)
 	return doc.name
 
 

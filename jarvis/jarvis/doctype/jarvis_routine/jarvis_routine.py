@@ -55,6 +55,8 @@ class JarvisRoutine(NotRenamable, Document):
 		if self.is_new() or not before:
 			if not self._trusted() or not self.routine_owner:
 				self.routine_owner = frappe.session.user
+			# The role row reads with if_owner, so the run-as person is also the row owner.
+			self.owner = self.routine_owner
 			self.enabled = 0
 		elif before.routine_owner != self.routine_owner:
 			frappe.throw(_("A routine cannot be handed to another person."), frappe.PermissionError)
