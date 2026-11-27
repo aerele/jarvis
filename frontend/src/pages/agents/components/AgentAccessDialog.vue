@@ -52,17 +52,17 @@
 							v-for="o in options"
 							:key="o.value"
 							variant="ghost"
-							class="!h-auto !w-full !justify-between !rounded-none !px-3 !py-1.5"
+							class="!h-auto !w-full !justify-start !rounded-none !px-3 !py-1.5"
 							:data-pick="o.value"
 							@click="add(o)"
 						>
-							<span class="flex min-w-0 flex-col items-start text-left">
-								<span class="truncate text-sm text-ink-gray-8">{{ o.name }}</span>
-								<span v-if="o.type === 'User' && o.name !== o.principal" class="truncate text-xs text-ink-gray-5">{{
+							<span class="flex items-center gap-2">
+								<span class="text-sm text-ink-gray-8">{{ o.name }}</span>
+								<span v-if="o.type === 'User' && o.name !== o.principal" class="text-xs text-ink-gray-5">{{
 									o.principal
 								}}</span>
+								<Badge variant="subtle" theme="gray" :label="TYPE_LABEL[o.type] || o.type" />
 							</span>
-							<Badge variant="subtle" theme="gray" :label="TYPE_LABEL[o.type] || o.type" />
 						</Button>
 						<p v-if="search.loading.value && !options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
 							Searching…
