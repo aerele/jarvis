@@ -64,7 +64,7 @@ class GateParked(Exception):
 def plain(text) -> str:
 	"""One short line: no line breaks, no em or en dashes, at most 200 characters."""
 	value = " ".join(frappe.utils.strip_html(str(text or "")).split())
-	value = value.replace("—", ", ").replace("–", ", ")
+	value = value.replace("\u2014", ", ").replace("\u2013", ", ")
 	return value[:MAX_MESSAGE] or "This step failed."
 
 
