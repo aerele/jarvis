@@ -211,7 +211,7 @@ class TestRunnerSecurity(_Base):
 			run = self.run_now(routine)
 		row = self.run_row(run)
 		self.assertFalse(row.approval_request)
-		self.assertIn(evil, row.exceptions_json)
+		self.assertIn(evil, row.exceptions_json or "", (row.status, row.error, self.steps_of(run)))
 		# In code, without the validator: another fetched record's address is refused too.
 		run = self.a_run()
 		todos = [{"name": todo, "owner": OWNER}, {"name": "OTHER-TODO", "owner": OTHER}]
@@ -522,7 +522,10 @@ class TestRunnerSecurity(_Base):
 		triggers.clear_cache()
 		self.addCleanup(triggers.clear_cache)
 		self.assertIn(watcher, [r["name"] for r in triggers._routine_map().get("ToDo", [])])
-		fresh = self.a_todo()
+		sources = frappe.get_all(
+			"ToDo", filters={"description": ["like", f"{self.marker} source%"]}, pluck="name"
+		)
+		fresh = next(n for n in sources if n not in made)  # a source record, not one the run wrote
 		self.assertTrue(triggers.touched("ToDo", made[0]))
 		self.assertFalse(triggers.touched("ToDo", fresh))
 		with patch(START, return_value="RUN-X") as start:

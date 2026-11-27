@@ -115,9 +115,15 @@ class TestRunnerGaps(_Base):
 		_routine, run, _request = self.parked()
 		with _as(OWNER):
 			doc = frappe.get_doc({"doctype": APPROVAL, "title": "x", "question": "x"}).insert()
+			# The same person may save their own request: only naming a run is refused, so
+			# the refusal below comes from the server-only guard and not from a role rule.
+			doc.title = "y"
+			doc.save()
+			doc.reload()
 			doc.routine_run = run
 			with self.assertRaises(frappe.PermissionError):
 				doc.save()
+		self.assertFalse(frappe.db.get_value(APPROVAL, doc.name, "routine_run"))
 
 	# 3. the owner sees and acts on the gate
 
