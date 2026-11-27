@@ -219,6 +219,7 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 			"owner": user,
 		}
 	)
+	doc.set("__islocal", 1)  # a new card: the cap checks run
 	if fields.get("instructions") is None:
 		fields["instructions"] = doc.instructions
 	enabled = spec.get("enabled")
