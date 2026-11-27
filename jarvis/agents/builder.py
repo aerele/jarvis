@@ -261,9 +261,11 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 	agent_name = _text(spec.get("agent_name"), _("The agent name"))
 	if not agent_name:
 		raise frappe.ValidationError(_("Give the agent a name."))
-	doc = frappe.get_doc(
+	# new_doc: the DocType defaults (memory on) are set as insert sets them, so the draft
+	# and the card show what the saved agent will have.
+	doc = frappe.new_doc(api_agents.DOCTYPE)
+	doc.update(
 		{
-			"doctype": api_agents.DOCTYPE,
 			"agent_name": agent_name,
 			"instructions": api_agents.DEFAULT_BRIEF.format(name=agent_name),
 			"tools_json": "[]",
@@ -272,7 +274,6 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 			"owner": user,
 		}
 	)
-	doc.set("__islocal", 1)  # a new card: the cap checks run
 	if fields.get("instructions") is None:
 		fields["instructions"] = doc.instructions
 	enabled = spec.get("enabled")

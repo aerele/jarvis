@@ -745,11 +745,13 @@ class CardCase(BuilderCase):
 		self.addCleanup(self._wipe_fixtures)
 
 	def _wipe_fixtures(self):
+		"""Raw deletes: ``delete_doc`` enqueues a job, and a busy test bench refuses it."""
 		frappe.set_user("Administrator")
-		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "afb%"]}, pluck="name"):
-			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
-		for name in frappe.get_all(SKILL, filters={"skill_name": "afb-check"}, pluck="name"):
-			frappe.delete_doc(SKILL, name, force=True, ignore_permissions=True)
+		connectors = frappe.get_all(CONNECTOR, filters={"key": ["like", "afb%"]}, pluck="name")
+		if connectors:
+			frappe.db.delete("Jarvis Connector Action", {"parent": ["in", connectors]})
+			frappe.db.delete(CONNECTOR, {"name": ["in", connectors]})
+		frappe.db.delete(SKILL, {"skill_name": "afb-check"})
 
 	def park(self, tool, args, user=OWNER):
 		"""``(result, card, sealed args, token)`` of one park; nothing may be written."""
