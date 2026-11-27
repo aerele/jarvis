@@ -2,8 +2,9 @@
 
 Jarvis User may only READ their own routines (``if_owner`` plus the query hook and
 ``has_permission`` below on ``routine_owner``). Every write goes through
-``jarvis.agents.api_routines``, which sets ``flags.from_agents_api``; System
-Manager keeps full access from Desk. ``validate`` fails closed on every other
+``jarvis.agents.routine_store``, which sets ``flags.from_agents_api``. System
+Manager gets no access to other people's routines, from Desk or from an agent's
+tools; only Administrator sees them all. ``validate`` fails closed on every other
 path: the run-as person is the caller, a new routine is off, and the server
 fields keep their stored values."""
 

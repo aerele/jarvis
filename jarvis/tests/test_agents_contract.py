@@ -431,3 +431,49 @@ class TestAgentsContract(FrappeTestCase):
 
 	def test_telegram_bot_username_is_kept_server_side(self):
 		self.assertIn("telegram_bot_username", _kept_fields())
+
+	def test_a_system_manager_cannot_read_another_persons_rows(self):
+		seeded = _seed_for_user_a()
+		for user in (USER_B, ADMIN_B):
+			for doctype, name in seeded.items():
+				for ptype in ("read", "write", "delete"):
+					with self.subTest(user=user, doctype=doctype, ptype=ptype):
+						self.assertFalse(frappe.has_permission(doctype, ptype, doc=name, user=user))
+				with self.subTest(user=user, doctype=doctype, door="get_doc"), _as(user):
+					with self.assertRaises(frappe.PermissionError):
+						frappe.get_doc(doctype, name).check_permission("read")
+		for doctype, name in seeded.items():
+			with self.subTest(doctype=doctype, who="owner"):
+				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user=USER_A))
+				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user="Administrator"))
+
+	def test_routine_store_is_the_write_path(self):
+		from jarvis.agents import routine_store
+
+		agent_a = _seed_agent(USER_A)
+		name = routine_store.save_routine({"agent": agent_a, "title": "stored", "enabled": 1}, owner=USER_A)
+		self.assertEqual(
+			frappe.db.get_value("Jarvis Routine", name, ["routine_owner", "owner", "enabled"]),
+			(USER_A, USER_A, 0),
+		)
+		routine_store.save_routine({"title": "renamed"}, owner=USER_A, name=name)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", name, "title"), "renamed")
+		with self.assertRaises(frappe.PermissionError):
+			routine_store.save_routine({"title": "mine now"}, owner=USER_B, name=name)
+		with self.assertRaises(frappe.PermissionError):
+			routine_store.set_enabled(name, True, owner=USER_B)
+		with self.assertRaises(frappe.PermissionError):
+			routine_store.delete_routine(name, owner=USER_B)
+		routine_store.set_enabled(name, True, owner=USER_A)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", name, "enabled"), 1)
+		routine_store.set_enabled(name, False, owner=USER_A)
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", name, "enabled"), 0)
+		# A direct save by the owner (a Jarvis User, read-only role) cannot switch it on.
+		with _as(USER_A):
+			doc = frappe.get_doc("Jarvis Routine", name)
+			doc.enabled = 1
+			with self.assertRaises(frappe.PermissionError):
+				doc.save()
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", name, "enabled"), 0)
+		routine_store.delete_routine(name, owner=USER_A)
+		self.assertFalse(frappe.db.exists("Jarvis Routine", name))

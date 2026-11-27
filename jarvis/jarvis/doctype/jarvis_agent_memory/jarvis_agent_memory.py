@@ -29,3 +29,10 @@ def on_doctype_update():
 	synced, a new site's first sync included. ``add_unique`` no-ops when the index
 	is already there."""
 	frappe.db.add_unique(DOCTYPE, ["agent", "user"], constraint_name="agent_user")
+
+
+def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""Own rows only, every ptype; System Manager included (Administrator exempt)."""
+	from jarvis.permissions import person_only
+
+	return person_only(doc.get("user"), user)

@@ -30,3 +30,10 @@ def on_doctype_update():
 	frappe.db.add_unique(
 		DOCTYPE, ["channel", "account", "sender_id"], constraint_name="channel_account_sender"
 	)
+
+
+def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""Own rows only, every ptype; System Manager included (Administrator exempt)."""
+	from jarvis.permissions import person_only
+
+	return person_only(doc.get("user"), user)

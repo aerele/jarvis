@@ -466,3 +466,11 @@ def deny_cache_table_permission(doc=None, ptype=None, user=None, **_):
 def deny_cache_table_query_conditions(user=None, doctype=None):
 	"""`permission_query_conditions` hook of the cache DocTypes: no row for any user but Administrator."""
 	return "" if (user or frappe.session.user) == "Administrator" else "1=0"
+
+
+def person_only(person: str | None, user: str | None = None) -> bool:
+	"""Row-level rule of the agents framework: Administrator, or the person the row
+	belongs to. System Manager gets no pass: an ERP admin's agent tools run as a System
+	Manager and must not read another person's memory, runs or channel links."""
+	user = user or frappe.session.user
+	return user == "Administrator" or (bool(person) and person == user)

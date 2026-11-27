@@ -27,3 +27,12 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 		f"(`tab{DOCTYPE}`.`run_as` = {esc} or exists (select 1 from `tabJarvis Routine Run` r "
 		f"where r.name = `tab{DOCTYPE}`.`run` and r.run_user = {esc}))"
 	)
+
+
+def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""A step belongs to the person its run ran for (the run's ``run_user``), every
+	ptype; System Manager included (Administrator exempt)."""
+	from jarvis.permissions import person_only
+
+	run = doc.get("run")
+	return person_only(frappe.db.get_value("Jarvis Routine Run", run, "run_user") if run else None, user)

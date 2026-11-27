@@ -22,3 +22,10 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 	if user == "Administrator":
 		return ""
 	return f"`tab{DOCTYPE}`.`run_user` = {frappe.db.escape(user)}"
+
+
+def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""Own rows only, every ptype; System Manager included (Administrator exempt)."""
+	from jarvis.permissions import person_only
+
+	return person_only(doc.get("run_user"), user)

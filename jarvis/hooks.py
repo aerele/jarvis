@@ -1199,7 +1199,19 @@ permission_query_conditions.update(
 		)
 	}
 )
-has_permission["Jarvis Routine"] = f"{_AF_DOCTYPES}.jarvis_routine.jarvis_routine.has_permission"
+has_permission.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.has_permission"
+		for dt, mod in (
+			("Jarvis Agent Memory", "jarvis_agent_memory"),
+			("Jarvis Routine", "jarvis_routine"),
+			("Jarvis Routine Run", "jarvis_routine_run"),
+			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
+			("Jarvis Channel Link", "jarvis_channel_link"),
+			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+		)
+	}
+)
 
 # ---------------------------------------------------------------------------
 # llm_switch (jarvis#1425 follow-up)

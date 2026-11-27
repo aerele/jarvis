@@ -73,7 +73,7 @@ The two composite unique indexes are created in each DocType's `on_doctype_updat
   check (system-context comment on each), never `get_doc(...).save(ignore_permissions=True)`.
 - `Jarvis Routine`: `Jarvis User` READ only with `if_owner`, plus a
   `permission_query_conditions` hook and `has_permission` on `routine_owner = session user`;
-  System Manager full. Every write goes through `jarvis.agents.api_routines`, which sets
+  System Manager gets no access to other people's routines. Every write goes through `jarvis.agents.routine_store`, which sets
   `doc.flags.from_agents_api = True` before insert or save. Without that flag (and
   without System Manager) the controller sets `routine_owner` to the caller. On every
   path: a new routine is saved with `enabled = 0`; `routine_owner` never changes after
@@ -90,6 +90,26 @@ The two composite unique indexes are created in each DocType's `on_doctype_updat
   `run_user` or its own `run_as`), System Manager included, Administrator exempt. So
   the agent's own `get_list` / `query` tools never reach another person's memory,
   routines, runs, run steps or links.
+
+## Write paths
+
+- `Jarvis Routine` rows are written only through `jarvis.agents.routine_store`:
+  `save_routine(values: dict, *, owner: str, name: str | None = None) -> str`
+  (insert or update for `owner`, returns the name; a new routine is saved off),
+  `set_enabled(name: str, enabled: bool, *, owner: str) -> None` (the only way to
+  switch a routine on) and `delete_routine(name: str, *, owner: str) -> None`. Each
+  raises `frappe.PermissionError` when the stored `routine_owner` is not `owner`.
+  The callers check the session user and `may_use` first.
+- `Jarvis Routine Run`, `Jarvis Routine Run Step`, `Jarvis Agent Memory`, `Jarvis
+  Channel Link` and `Jarvis Channel Link Code` rows are written with `frappe.db`,
+  `frappe.qb` or `new_doc` + `insert(ignore_permissions=True)` in system context,
+  after an owner or `may_use` check, each with a system-context comment.
+- Row-level `has_permission` hooks on all six doctypes allow only Administrator or the
+  person on the row (`user`, `run_user`, `routine_owner`; a run step uses its run's
+  `run_user`). System Manager gets no pass.
+- `Jarvis Routine Run.dedupe_key` is NULL (`None`), never `""`, when a run has no key:
+  the unique index treats two empty strings as a clash.
+- The telegram bot token is never returned by any DTO and never logged.
 
 ## Value grammars
 
