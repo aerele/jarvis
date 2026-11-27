@@ -617,7 +617,9 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self.assertEqual(done.status, "completed", done.error)
 		(sent,) = self.mails_about("Sales Invoice", name)
 		self.assertEqual(sent.subject, mine[0]["subject"])
-		self.assertIn(mine[0]["body"].split("\n")[0], frappe.utils.strip_html(sent.content))
+		plain = frappe.utils.strip_html(sent.content)
+		for line in filter(None, mine[0]["body"].split("\n")):
+			self.assertIn(line, plain)
 		self.assertIn(email, sent.recipients)
 		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
 
@@ -649,6 +651,9 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self.assertEqual(done.status, "completed", done.error)
 		(sent,) = self.mails_about("Quotation", name)
 		self.assertEqual(sent.subject, mine[0]["subject"])
+		plain = frappe.utils.strip_html(sent.content)
+		for line in filter(None, mine[0]["body"].split("\n")):
+			self.assertIn(line, plain)
 		self.assertIn(email, sent.recipients)
 		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
 
