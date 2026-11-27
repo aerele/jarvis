@@ -19,8 +19,30 @@ const run = (status, extra = {}) => ({
 	finished_at: "2026-11-27 09:00:05",
 	error: "",
 	steps: [
-		{ step_no: 1, step: "query", status: "ok", model_used: "openai/gpt-5", run_as: "a@b.c", duration_ms: 1200, output_summary: "12 invoices", label: "Read overdue invoices", error: null, input_summary: "Status is overdue" },
-		{ step_no: 2, step: "notify", status: "error", model_used: "", run_as: "a@b.c", duration_ms: 30, output_summary: "", label: "Tell the owner", error: "The mail server refused the message.", input_summary: "" },
+		{
+			step_no: 1,
+			step: "query",
+			status: "ok",
+			model_used: "openai/gpt-5",
+			run_as: "a@b.c",
+			duration_ms: 1200,
+			output_summary: "12 invoices",
+			label: "Read overdue invoices",
+			error: null,
+			input_summary: "Status is overdue",
+		},
+		{
+			step_no: 2,
+			step: "notify",
+			status: "error",
+			model_used: "",
+			run_as: "a@b.c",
+			duration_ms: 30,
+			output_summary: "",
+			label: "Tell the owner",
+			error: "The mail server refused the message.",
+			input_summary: "",
+		},
 	],
 	...extra,
 });
@@ -64,7 +86,10 @@ describe("RoutineRunDrawer", () => {
 	it("shows the error text of a failed run and a Retry button", async () => {
 		api.retryRun.mockResolvedValue({ name: "run2", status: "queued", steps: [] });
 		const w = mount(RoutineRunDrawer, {
-			props: { modelValue: true, run: run("failed", { error: "The ERP refused the write." }) },
+			props: {
+				modelValue: true,
+				run: run("failed", { error: "The ERP refused the write." }),
+			},
 		});
 		expect(w.text()).toContain("The ERP refused the write.");
 		await w.find("[data-label='Retry']").trigger("click");
@@ -100,7 +125,15 @@ describe("RoutineRunDrawer", () => {
 				run: run("waiting_approval", {
 					approval: gate({
 						will: ["Will send 2 emails about Sales Invoice records."],
-						items: [{ customer: "Acme", body, amount: 1200, to: ["a@b.c", "d@e.f"], paid: false }],
+						items: [
+							{
+								customer: "Acme",
+								body,
+								amount: 1200,
+								to: ["a@b.c", "d@e.f"],
+								paid: false,
+							},
+						],
 					}),
 				}),
 			},
@@ -108,9 +141,17 @@ describe("RoutineRunDrawer", () => {
 		const will = w.find("[data-gate-will]");
 		const item = w.find("[data-gate-item]");
 		expect(will.text()).toContain("Will send 2 emails about Sales Invoice records.");
-		expect(will.element.compareDocumentPosition(item.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(
+			will.element.compareDocumentPosition(item.element) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
 		const fields = w.findAll("[data-gate-field]");
-		expect(fields.map((f) => f.attributes("data-gate-field"))).toEqual(["customer", "body", "amount", "to", "paid"]);
+		expect(fields.map((f) => f.attributes("data-gate-field"))).toEqual([
+			"customer",
+			"body",
+			"amount",
+			"to",
+			"paid",
+		]);
 		const value = (name) => w.find(`[data-gate-field='${name}'] [data-gate-value]`);
 		expect(value("body").element.textContent).toBe(body);
 		expect(value("body").classes()).toContain("whitespace-pre-wrap");
@@ -123,7 +164,9 @@ describe("RoutineRunDrawer", () => {
 		const w = mount(RoutineRunDrawer, {
 			props: {
 				modelValue: true,
-				run: run("waiting_approval", { approval: gate({ items: [{ body: "<b>bold</b> " + "x".repeat(900) }] }) }),
+				run: run("waiting_approval", {
+					approval: gate({ items: [{ body: "<b>bold</b> " + "x".repeat(900) }] }),
+				}),
 			},
 		});
 		const box = w.find("[data-gate-items]");
@@ -135,9 +178,14 @@ describe("RoutineRunDrawer", () => {
 
 	it("shows no Approve or Reject when the person cannot act or the run is not waiting", () => {
 		const cannot = mount(RoutineRunDrawer, {
-			props: { modelValue: true, run: run("waiting_approval", { approval: gate({ can_act: 0 }) }) },
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ can_act: 0 }) }),
+			},
 		});
-		const done = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("completed") } });
+		const done = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("completed") },
+		});
 		for (const w of [cannot, done]) {
 			expect(w.find("[data-label='Approve']").exists()).toBe(false);
 			expect(w.find("[data-label='Reject']").exists()).toBe(false);
@@ -230,7 +278,9 @@ describe("RoutineRunDrawer", () => {
 				await vi.advanceTimersByTimeAsync(10000);
 				w.unmount();
 			}
-			const closed = mount(RoutineRunDrawer, { props: { modelValue: false, run: run("queued") } });
+			const closed = mount(RoutineRunDrawer, {
+				props: { modelValue: false, run: run("queued") },
+			});
 			await vi.advanceTimersByTimeAsync(10000);
 			closed.unmount();
 			expect(api.getRun).not.toHaveBeenCalled();
@@ -278,7 +328,9 @@ describe("RoutineRunDrawer", () => {
 		});
 
 		it("a failed poll does not break the next one", async () => {
-			api.getRun.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(run("running"));
+			api.getRun
+				.mockRejectedValueOnce(new Error("offline"))
+				.mockResolvedValue(run("running"));
 			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("queued") } });
 			await vi.advanceTimersByTimeAsync(6000);
 			expect(api.getRun).toHaveBeenCalledTimes(2);

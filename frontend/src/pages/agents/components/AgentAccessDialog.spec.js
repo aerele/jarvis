@@ -42,7 +42,9 @@ describe("AgentAccessDialog", () => {
 		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();
 		fw.searchShareTargets.mockClear();
-		fw.searchShareTargets.mockResolvedValue([{ type: "Role", principal: "F0 Accounts", label: "F0 Accounts" }]);
+		fw.searchShareTargets.mockResolvedValue([
+			{ type: "Role", principal: "F0 Accounts", label: "F0 Accounts" },
+		]);
 		const input = w.find("input.fc");
 		for (const text of ["a", "ac", "acct"]) {
 			await input.setValue(text);
@@ -52,7 +54,9 @@ describe("AgentAccessDialog", () => {
 		await vi.advanceTimersByTimeAsync(300);
 		expect(fw.searchShareTargets.mock.calls.map((c) => c[0])).toEqual(["acct"]);
 		expect(input.element.value).toBe("acct");
-		expect(w.findAll("[data-pick]").map((r) => r.attributes("data-pick"))).toEqual(["Role:F0 Accounts"]);
+		expect(w.findAll("[data-pick]").map((r) => r.attributes("data-pick"))).toEqual([
+			"Role:F0 Accounts",
+		]);
 		w.unmount();
 		vi.useRealTimers();
 	});
@@ -82,7 +86,13 @@ describe("AgentAccessDialog", () => {
 	it("saves Private when nobody is listed", async () => {
 		fw.setAccess.mockResolvedValue(agent());
 		const w = mount(AgentAccessDialog, {
-			props: { modelValue: true, agent: agent({ visibility: "Shared", access: [{ type: "User", principal: "bob@x.io" }] }) },
+			props: {
+				modelValue: true,
+				agent: agent({
+					visibility: "Shared",
+					access: [{ type: "User", principal: "bob@x.io" }],
+				}),
+			},
 		});
 		await flushPromises();
 		await w.find("[data-remove='User:bob@x.io']").trigger("click");
@@ -107,7 +117,10 @@ describe("AgentAccessDialog", () => {
 			txt === "bob@x.io" ? [{ type: "User", principal: "bob@x.io", label: "Bob" }] : []
 		);
 		const w = mount(AgentAccessDialog, {
-			props: { modelValue: true, agent: agent({ access: [{ type: "User", principal: "bob@x.io" }] }) },
+			props: {
+				modelValue: true,
+				agent: agent({ access: [{ type: "User", principal: "bob@x.io" }] }),
+			},
 		});
 		await flushPromises();
 		expect(w.find("[data-chip='User:bob@x.io'] [data-chip-name]").text()).toBe("Bob");
@@ -115,7 +128,10 @@ describe("AgentAccessDialog", () => {
 
 	it("a role chip shows the role name only", async () => {
 		const w = mount(AgentAccessDialog, {
-			props: { modelValue: true, agent: agent({ access: [{ type: "Role", principal: "Sales Manager" }] }) },
+			props: {
+				modelValue: true,
+				agent: agent({ access: [{ type: "Role", principal: "Sales Manager" }] }),
+			},
 		});
 		await flushPromises();
 		const chip = w.find("[data-chip='Role:Sales Manager']");

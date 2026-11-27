@@ -12291,7 +12291,8 @@ async function send(textArg, resendAck) {
 					messages.value = [...messages.value, _optBubble];
 				if (_agentGone) {
 					if (_originOnScreen && !input.value) input.value = text;
-					else if (!_originOnScreen && !drafts.value[_sentScope]) drafts.value[_sentScope] = text;
+					else if (!_originOnScreen && !drafts.value[_sentScope])
+						drafts.value[_sentScope] = text;
 				}
 			} else {
 				_pendingSends.remove(_sentScope, _optBubble.name);

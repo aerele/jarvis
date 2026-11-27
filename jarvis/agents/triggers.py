@@ -458,9 +458,7 @@ def _check_field(meta, field: str, owner: str) -> None:
 		raise ConditionError(f"Field not readable by the routine owner: {field}")
 
 
-NUMBER_TYPES = frozenset(
-	("Int", "Long Int", "Float", "Currency", "Percent", "Rating", "Duration", "Check")
-)
+NUMBER_TYPES = frozenset(("Int", "Long Int", "Float", "Currency", "Percent", "Rating", "Duration", "Check"))
 DATE_TYPES = frozenset(("Date", "Datetime", "Time"))
 _SYSTEM_KINDS = {
 	"creation": "date",

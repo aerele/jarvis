@@ -1,13 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ getMyMemory: vi.fn(), setMyMemory: vi.fn(), clearMyMemory: vi.fn() }));
+const api = vi.hoisted(() => ({
+	getMyMemory: vi.fn(),
+	setMyMemory: vi.fn(),
+	clearMyMemory: vi.fn(),
+}));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentMemoryTab from "./AgentMemoryTab.vue";
 
-const mem = (content, version = "v1") => ({ agent: "a1", content, version, bytes: content.length, max_bytes: 8192 });
+const mem = (content, version = "v1") => ({
+	agent: "a1",
+	content,
+	version,
+	bytes: content.length,
+	max_bytes: 8192,
+});
 
 beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());

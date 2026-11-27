@@ -45,7 +45,11 @@ describe("AgentBriefTab", () => {
 	});
 
 	it("flipping Enabled keeps unsaved Brief text, even when the parent hands back a fresh agent object", async () => {
-		fw.updateAgent.mockResolvedValue({ name: "a1", enabled: 0, instructions: "Answer sales questions." });
+		fw.updateAgent.mockResolvedValue({
+			name: "a1",
+			enabled: 0,
+			instructions: "Answer sales questions.",
+		});
 		const w = mount(AgentBriefTab, { props: { agent: agent() } });
 		await w.find("textarea.fc").setValue("Half typed brief");
 		await w.find("input.toggle").setValue(false);
@@ -113,7 +117,9 @@ describe("AgentBriefTab", () => {
 	});
 
 	it("a person the agent is shared with cannot delete it", () => {
-		const w = mount(AgentBriefTab, { props: { agent: agent({ is_owner: false, can_edit: false }) } });
+		const w = mount(AgentBriefTab, {
+			props: { agent: agent({ is_owner: false, can_edit: false }) },
+		});
 		expect(w.find("[data-label='Delete agent']").exists()).toBe(false);
 	});
 });

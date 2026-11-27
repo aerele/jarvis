@@ -810,7 +810,9 @@ class TestRoutineRunner(UserAgentCase):
 		row, calls = self.run_invoices("AC", self.TOOL_ERROR, self.TOOL_ERROR)
 		self.assertEqual(len(calls), 2)
 		self.assertEqual(row.status, "failed")
-		self.assertEqual(row.error, "The model did not answer for any of the 2 items. Try the run again later.")
+		self.assertEqual(
+			row.error, "The model did not answer for any of the 2 items. Try the run again later."
+		)
 
 	def test_nothing_to_approve_completes_with_plain_line(self):
 		row, calls = self.run_invoices("BD")

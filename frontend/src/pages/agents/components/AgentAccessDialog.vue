@@ -47,7 +47,11 @@
 						:modelValue="search.query.value"
 						@update:modelValue="search.onQuery"
 					/>
-					<div class="max-h-48 overflow-y-auto rounded border" role="group" aria-label="People and roles">
+					<div
+						class="max-h-48 overflow-y-auto rounded border"
+						role="group"
+						aria-label="People and roles"
+					>
 						<Button
 							v-for="o in options"
 							:key="o.value"
@@ -58,13 +62,22 @@
 						>
 							<span class="flex items-center gap-2">
 								<span class="text-sm text-ink-gray-8">{{ o.name }}</span>
-								<span v-if="o.type === 'User' && o.name !== o.principal" class="text-xs text-ink-gray-5">{{
-									o.principal
-								}}</span>
-								<Badge variant="subtle" theme="gray" :label="TYPE_LABEL[o.type] || o.type" />
+								<span
+									v-if="o.type === 'User' && o.name !== o.principal"
+									class="text-xs text-ink-gray-5"
+									>{{ o.principal }}</span
+								>
+								<Badge
+									variant="subtle"
+									theme="gray"
+									:label="TYPE_LABEL[o.type] || o.type"
+								/>
 							</span>
 						</Button>
-						<p v-if="search.loading.value && !options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
+						<p
+							v-if="search.loading.value && !options.length"
+							class="px-3 py-2 text-p-sm text-ink-gray-5"
+						>
 							Searching…
 						</p>
 						<p v-else-if="!options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
@@ -110,7 +123,10 @@ watch(
 	() => props.modelValue,
 	(open) => {
 		if (!open) return;
-		entries.value = (props.agent.access || []).map((a) => ({ type: a.type, principal: a.principal }));
+		entries.value = (props.agent.access || []).map((a) => ({
+			type: a.type,
+			principal: a.principal,
+		}));
 		error.value = "";
 		search.reprime();
 		search.prime();
@@ -119,7 +135,8 @@ watch(
 	{ immediate: true }
 );
 
-const taken = (type) => new Set(entries.value.filter((e) => e.type === type).map((e) => e.principal));
+const taken = (type) =>
+	new Set(entries.value.filter((e) => e.type === type).map((e) => e.principal));
 const TYPE_LABEL = { User: "Person", Role: "Role" };
 const options = computed(() =>
 	search.options.value
@@ -147,7 +164,10 @@ async function nameEntries() {
 			try {
 				const hits = (await api.searchShareTargets(e.principal)) || [];
 				const hit = hits.find((t) => t.type === "User" && t.principal === e.principal);
-				if (hit) entries.value = entries.value.map((x) => (x === e ? { ...x, label: hit.label } : x));
+				if (hit)
+					entries.value = entries.value.map((x) =>
+						x === e ? { ...x, label: hit.label } : x
+					);
 			} catch {
 				// the chip keeps the email
 			}
@@ -155,7 +175,9 @@ async function nameEntries() {
 	);
 }
 function remove(e) {
-	entries.value = entries.value.filter((x) => !(x.type === e.type && x.principal === e.principal));
+	entries.value = entries.value.filter(
+		(x) => !(x.type === e.type && x.principal === e.principal)
+	);
 }
 
 async function save() {
@@ -163,7 +185,11 @@ async function save() {
 	error.value = "";
 	try {
 		const access = entries.value.map(({ type, principal }) => ({ type, principal }));
-		const res = await api.setAccess(props.agent.name, access.length ? "Shared" : "Private", access);
+		const res = await api.setAccess(
+			props.agent.name,
+			access.length ? "Shared" : "Private",
+			access
+		);
 		emit("saved", res);
 		emit("update:modelValue", false);
 	} catch (e) {

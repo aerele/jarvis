@@ -74,7 +74,10 @@ describe("AgentRunsTab", () => {
 	});
 
 	it("marks a run that waits for approval with a Waiting for you badge", async () => {
-		api.listAgentRuns.mockResolvedValue([run("run1", "completed"), run("run3", "waiting_approval")]);
+		api.listAgentRuns.mockResolvedValue([
+			run("run1", "completed"),
+			run("run3", "waiting_approval"),
+		]);
 		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
 		await flushPromises();
 		expect(w.find("[data-name='run3']").text()).toContain("Waiting for you");

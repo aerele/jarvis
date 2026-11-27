@@ -129,9 +129,9 @@ class JarvisRoutine(NotRenamable, Document):
 			triggers.parse_condition(self.event_condition)
 		except triggers.ConditionError as e:
 			frappe.throw(
-				_('The condition must be a JSON object of field filters, like {{"status": "Open"}}. {0}').format(
-					str(e)
-				)
+				_(
+					'The condition must be a JSON object of field filters, like {{"status": "Open"}}. {0}'
+				).format(str(e))
 			)
 
 	def _validate_schedule(self):
@@ -177,9 +177,9 @@ class JarvisRoutine(NotRenamable, Document):
 		)
 		if others >= triggers.MAX_ENABLED_EVENT_ROUTINES:
 			frappe.throw(
-				_("You can have {0} routines on that start from a document event. Switch one off first.").format(
-					triggers.MAX_ENABLED_EVENT_ROUTINES
-				)
+				_(
+					"You can have {0} routines on that start from a document event. Switch one off first."
+				).format(triggers.MAX_ENABLED_EVENT_ROUTINES)
 			)
 
 	def _validate_steps(self):

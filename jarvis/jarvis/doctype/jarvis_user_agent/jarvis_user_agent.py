@@ -441,5 +441,7 @@ def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
 		return True
 	if ptype not in _READ_PTYPES or not doc.get("name"):
 		return False
-	row = frappe.db.get_value("Jarvis User Agent", doc.get("name"), ["name", "owner", "enabled", "visibility"], as_dict=True)
+	row = frappe.db.get_value(
+		"Jarvis User Agent", doc.get("name"), ["name", "owner", "enabled", "visibility"], as_dict=True
+	)
 	return access.row_allows(row, user)

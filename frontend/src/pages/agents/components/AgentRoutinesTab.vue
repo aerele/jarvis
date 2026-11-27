@@ -2,7 +2,9 @@
 	<div class="flex flex-col gap-4 p-5">
 		<div>
 			<h2 class="text-lg font-medium text-ink-gray-9">Routines</h2>
-			<p class="text-p-base text-ink-gray-6">Steps the agent runs on a schedule or on demand.</p>
+			<p class="text-p-base text-ink-gray-6">
+				Steps the agent runs on a schedule or on demand.
+			</p>
 		</div>
 
 		<div v-if="loading && !routines.length" class="py-6 text-sm text-ink-gray-5">Loading…</div>
@@ -10,7 +12,10 @@
 			{{ error }}
 			<Button label="Try again" @click="load" />
 		</div>
-		<div v-else-if="!routines.length" class="flex flex-col items-center gap-1 py-10 text-center">
+		<div
+			v-else-if="!routines.length"
+			class="flex flex-col items-center gap-1 py-10 text-center"
+		>
 			<FeatherIcon name="repeat" class="size-7.5 text-ink-gray-5" />
 			<span class="mt-2 text-lg font-medium text-ink-gray-8">No routines yet</span>
 			<span class="text-p-base text-ink-gray-6">Ask the agent in chat to create one.</span>
@@ -58,9 +63,17 @@
 						:loading="busy === r.name + ':run'"
 						@click="runNow(r)"
 					/>
-					<Button v-if="r.is_owner" variant="ghost" label="Delete" @click="deleting = r" />
+					<Button
+						v-if="r.is_owner"
+						variant="ghost"
+						label="Delete"
+						@click="deleting = r"
+					/>
 				</div>
-				<ol v-if="r.steps && r.steps.length" class="list-inside list-decimal text-sm text-ink-gray-6">
+				<ol
+					v-if="r.steps && r.steps.length"
+					class="list-inside list-decimal text-sm text-ink-gray-6"
+				>
 					<li v-for="s in r.steps" :key="s.step_no">{{ s.label || s.step }}</li>
 				</ol>
 			</div>
@@ -73,7 +86,12 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
-		<RoutineRunDrawer v-model="drawerOpen" :run="drawerRun" @retried="load" @changed="changed" />
+		<RoutineRunDrawer
+			v-model="drawerOpen"
+			:run="drawerRun"
+			@retried="load"
+			@changed="changed"
+		/>
 	</div>
 </template>
 

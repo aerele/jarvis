@@ -8,25 +8,37 @@ const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("vue-router", () => ({ useRoute: () => route, useRouter: () => router }));
 vi.mock("frappe-ui", async () => (await import("./components/frappeUiStubs.js")).stubs);
 vi.mock("@/components/LayoutHeader.vue", () => ({
-	default: { template: "<header><slot name='left-header' /><slot name='right-header' /></header>" },
+	default: {
+		template: "<header><slot name='left-header' /><slot name='right-header' /></header>",
+	},
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
 	default: {
 		name: "AgentPanel",
 		props: ["agent"],
 		emits: ["deleted"],
-		template: "<div class='panel' :data-agent='agent.name'><button class='gone' @click=\"$emit('deleted', agent.name)\" /></div>",
+		template:
+			"<div class='panel' :data-agent='agent.name'><button class='gone' @click=\"$emit('deleted', agent.name)\" /></div>",
 	},
 }));
 
 import AgentsHome from "./AgentsHome.vue";
 
-const agent = (name) => ({ name, agent_name: `Agent ${name}`, avatar: { shape: "circle", color: "#2563eb" } });
+const agent = (name) => ({
+	name,
+	agent_name: `Agent ${name}`,
+	avatar: { shape: "circle", color: "#2563eb" },
+});
 
 beforeEach(() => {
 	api.listAgents.mockReset();
 	api.getAgentLimits.mockReset();
-	api.getAgentLimits.mockResolvedValue({ feature_enabled: true, can_create: true, owned: 1, max_per_owner: 5 });
+	api.getAgentLimits.mockResolvedValue({
+		feature_enabled: true,
+		can_create: true,
+		owned: 1,
+		max_per_owner: 5,
+	});
 	router.push.mockReset();
 	router.replace.mockReset();
 	route.hash = "";
@@ -87,7 +99,12 @@ describe("AgentsHome", () => {
 	});
 
 	it("disables the plus with a reason when can_create is false", async () => {
-		api.getAgentLimits.mockResolvedValue({ feature_enabled: true, can_create: false, owned: 5, max_per_owner: 5 });
+		api.getAgentLimits.mockResolvedValue({
+			feature_enabled: true,
+			can_create: false,
+			owned: 5,
+			max_per_owner: 5,
+		});
 		api.listAgents.mockResolvedValue([agent("a")]);
 		const w = mount(AgentsHome);
 		await flushPromises();
@@ -96,7 +113,12 @@ describe("AgentsHome", () => {
 	});
 
 	it("shows the empty state with one line and no plus when the feature is off", async () => {
-		api.getAgentLimits.mockResolvedValue({ feature_enabled: false, can_create: false, owned: 0, max_per_owner: 0 });
+		api.getAgentLimits.mockResolvedValue({
+			feature_enabled: false,
+			can_create: false,
+			owned: 0,
+			max_per_owner: 0,
+		});
 		api.listAgents.mockResolvedValue([agent("a")]);
 		const w = mount(AgentsHome);
 		await flushPromises();
@@ -117,7 +139,10 @@ describe("AgentsHome", () => {
 		route.hash = "#installed";
 		mount(AgentsHome);
 		await flushPromises();
-		expect(router.replace).toHaveBeenCalledWith({ name: "AgentsMarketplace", hash: "#installed" });
+		expect(router.replace).toHaveBeenCalledWith({
+			name: "AgentsMarketplace",
+			hash: "#installed",
+		});
 		expect(api.listAgents).not.toHaveBeenCalled();
 	});
 });

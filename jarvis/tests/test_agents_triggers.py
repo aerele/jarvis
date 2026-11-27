@@ -142,7 +142,9 @@ class TestRoutineTriggers(UserAgentCase):
 		self.assertEqual(kwargs["context"]["docname"], doc.name)
 		self.assertEqual(
 			kwargs["context"]["dedupe_key"],
-			triggers.event_key(name, "ToDo", doc.name, "on_update", frappe.db.get_value("ToDo", doc.name, "modified")),
+			triggers.event_key(
+				name, "ToDo", doc.name, "on_update", frappe.db.get_value("ToDo", doc.name, "modified")
+			),
 		)
 
 	def test_doc_event_filter_miss_no_run(self):

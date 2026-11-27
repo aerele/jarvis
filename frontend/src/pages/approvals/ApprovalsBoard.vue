@@ -298,9 +298,10 @@
 									<div class="mt-1 flex items-center gap-2">
 										<Badge variant="subtle" theme="gray" label="Routine" />
 										<Tooltip :text="exactDate(row.creation)">
-											<span class="whitespace-nowrap text-sm text-ink-gray-7">{{
-												timeAgo(row.creation)
-											}}</span>
+											<span
+												class="whitespace-nowrap text-sm text-ink-gray-7"
+												>{{ timeAgo(row.creation) }}</span
+											>
 										</Tooltip>
 									</div>
 								</div>
@@ -397,7 +398,8 @@
 						/>
 						<div v-else />
 						<div class="text-sm text-ink-gray-7">
-							{{ questionRows.length }} of {{ railTotal - routineRows.length }} questions
+							{{ questionRows.length }} of
+							{{ railTotal - routineRows.length }} questions
 						</div>
 					</div>
 				</template>
@@ -1238,9 +1240,7 @@ const railRows = computed(() => {
 const routineRows = computed(() =>
 	isPending.value ? railRows.value.filter((r) => r.source === "Routine") : []
 );
-const questionRows = computed(() =>
-	railRows.value.filter((r) => !routineRows.value.includes(r))
-);
+const questionRows = computed(() => railRows.value.filter((r) => !routineRows.value.includes(r)));
 const railTotal = computed(() => total.value + (railRows.value.length - rows.value.length));
 
 // A decision row's selection: "held:<pa>" | "sheet:<pa>" | "chat:<pa>" | "wiki:<ar>".

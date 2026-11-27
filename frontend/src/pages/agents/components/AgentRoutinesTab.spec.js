@@ -88,7 +88,9 @@ describe("AgentRoutinesTab", () => {
 	});
 
 	it("a template row shows no last run badge", async () => {
-		api.listRoutines.mockResolvedValue([routine("t1", { is_owner: false, is_template: true })]);
+		api.listRoutines.mockResolvedValue([
+			routine("t1", { is_owner: false, is_template: true }),
+		]);
 		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
 		await flushPromises();
 		expect(w.find("[data-last-run]").exists()).toBe(false);

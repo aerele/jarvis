@@ -8,10 +8,20 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import now_datetime
 
-from jarvis.agents import access, api_agents, api_memory, api_routines, lifecycle, memory, routine_store, runner, triggers
-from jarvis.exceptions import AdminContractError
+from jarvis.agents import (
+	access,
+	api_agents,
+	api_memory,
+	api_routines,
+	lifecycle,
+	memory,
+	routine_store,
+	runner,
+	triggers,
+)
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
+from jarvis.exceptions import AdminContractError
 from jarvis.tests import test_agents_card as _card
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_part3_security import _ensure_user
@@ -56,7 +66,9 @@ class TriggerCase(UserAgentCase):
 		)
 
 	def todo(self, allocated_to=OWNER, **values):
-		doc = frappe.get_doc({"doctype": "ToDo", "description": "first", "allocated_to": allocated_to, **values})
+		doc = frappe.get_doc(
+			{"doctype": "ToDo", "description": "first", "allocated_to": allocated_to, **values}
+		)
 		doc.insert(ignore_permissions=True)
 		return doc
 
@@ -69,7 +81,6 @@ class TestTriggerReview(TriggerCase):
 		frappe.db.set_value(ROUTINE, name, "enabled", 0)  # no cache clear
 		self.todo()
 		self.start.assert_not_called()
-
 
 	# S2
 	def test_a_refused_start_leaves_no_message_for_the_saver(self):
@@ -126,7 +137,9 @@ class TestTriggerReview(TriggerCase):
 			self.doc_routine()
 		with self.assertRaises(frappe.ValidationError):
 			self.doc_routine()
-		other = self.routine(owner=OWNER, enabled=False, trigger_type="document_event", event_doctype="ToDo", event="on_update")
+		other = self.routine(
+			owner=OWNER, enabled=False, trigger_type="document_event", event_doctype="ToDo", event="on_update"
+		)
 		with self.assertRaises(frappe.ValidationError):
 			routine_store.set_enabled(other, True, owner=OWNER)
 
@@ -163,9 +176,24 @@ class TestTriggerReview(TriggerCase):
 
 	# N8
 	def test_the_deny_list_is_longer_and_covers_child_and_single_doctypes(self):
-		for doctype in ("Prepared Report", "Integration Request", "Webhook Request Log", "Energy Point Log", "View Log",
-				"Deleted Document", "Submission Queue", "Email Flag Queue", "Unhandled Email", "RQ Job", "Error Snapshot",
-				"Data Import Log", "Notification Settings", "Session Default", "Sales Invoice Item", "System Settings"):
+		for doctype in (
+			"Prepared Report",
+			"Integration Request",
+			"Webhook Request Log",
+			"Energy Point Log",
+			"View Log",
+			"Deleted Document",
+			"Submission Queue",
+			"Email Flag Queue",
+			"Unhandled Email",
+			"RQ Job",
+			"Error Snapshot",
+			"Data Import Log",
+			"Notification Settings",
+			"Session Default",
+			"Sales Invoice Item",
+			"System Settings",
+		):
 			with self.subTest(doctype):
 				self.assertTrue(triggers.event_doctype_denied(doctype))
 		self.assertFalse(triggers.event_doctype_denied("ToDo"))
@@ -184,7 +212,9 @@ class TestTriggerReview(TriggerCase):
 		):
 			with self.subTest(field=field, operand=operand), self.assertRaises(frappe.ValidationError):
 				triggers.validate_condition("ToDo", json.dumps({field: operand}), OWNER)
-		triggers.validate_condition("ToDo", json.dumps({"docstatus": 1, "date": "2031-01-01", "description": "x"}), OWNER)
+		triggers.validate_condition(
+			"ToDo", json.dumps({"docstatus": 1, "date": "2031-01-01", "description": "x"}), OWNER
+		)
 
 	def test_a_bad_operand_at_fire_time_does_not_fire(self):
 		name = self.doc_routine()
@@ -197,7 +227,9 @@ class TestRunnerEnabled(UserAgentCase):
 	def test_runner_refuses_a_disabled_routine_for_a_trigger_but_not_run_now(self):
 		frappe.db.delete(ROUTINE)
 		agent = self.make_agent()
-		name = routine_store.save_routine({"agent": agent.name, "title": "off", "trigger_type": "manual"}, owner=OWNER)
+		name = routine_store.save_routine(
+			{"agent": agent.name, "title": "off", "trigger_type": "manual"}, owner=OWNER
+		)
 		for trigger in ("schedule", "document_event"):
 			with self.subTest(trigger), self.assertRaises(frappe.PermissionError) as ctx:
 				runner.start(name, trigger=trigger, run_user=OWNER)
@@ -313,7 +345,9 @@ class TestAgentReview(_card.AgentCardCase):
 			doc.save()
 
 	def routine_of(self, owner, agent, enabled=False):
-		name = routine_store.save_routine({"agent": agent.name, "title": "mine", "trigger_type": "manual"}, owner=owner)
+		name = routine_store.save_routine(
+			{"agent": agent.name, "title": "mine", "trigger_type": "manual"}, owner=owner
+		)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)
 		return name
@@ -383,8 +417,13 @@ class TestAgentReview(_card.AgentCardCase):
 			memory.write(agent.name, user, "likes tea", None)
 		routine = self.routine_of(user, agent)
 		frappe.get_doc(
-			{"doctype": "Jarvis Channel Link Code", "code_hash": "a" * 64, "user": user, "agent": agent.name,
-			 "expires_at": frappe.utils.add_to_date(now_datetime(), hours=1)}
+			{
+				"doctype": "Jarvis Channel Link Code",
+				"code_hash": "a" * 64,
+				"user": user,
+				"agent": agent.name,
+				"expires_at": frappe.utils.add_to_date(now_datetime(), hours=1),
+			}
 		).insert(ignore_permissions=True)
 		# the User delete hook, then Frappe's own link check (which raised LinkExistsError before)
 		from frappe.model.delete_doc import check_if_doc_is_linked
@@ -397,7 +436,9 @@ class TestAgentReview(_card.AgentCardCase):
 
 	def test_a_desk_write_cannot_exceed_the_memory_cap(self):
 		agent = self.make_agent(enabled=1, memory_enabled=1)
-		doc = frappe.get_doc({"doctype": MEMORY, "agent": agent.name, "user": OWNER, "content": "x" * (memory.MAX_BYTES + 1)})
+		doc = frappe.get_doc(
+			{"doctype": MEMORY, "agent": agent.name, "user": OWNER, "content": "x" * (memory.MAX_BYTES + 1)}
+		)
 		with self.assertRaises(frappe.ValidationError):
 			doc.insert(ignore_permissions=True)
 
@@ -432,15 +473,22 @@ class TestAgentReview(_card.AgentCardCase):
 		return push
 
 	def run_sync(self, push):
-		with patch("jarvis.admin_client.post_push_user_agents", side_effect=push), patch.object(frappe.db, "commit"):
+		with (
+			patch("jarvis.admin_client.post_push_user_agents", side_effect=push),
+			patch.object(frappe.db, "commit"),
+		):
 			user_agent_sync.run_sync()
 
 	def state(self, agent):
-		return frappe.db.get_value(DOCTYPE, agent.name, ["sync_status", "sync_error", "sync_error_message"], as_dict=True)
+		return frappe.db.get_value(
+			DOCTYPE, agent.name, ["sync_status", "sync_error", "sync_error_message"], as_dict=True
+		)
 
 	def test_one_agent_with_a_model_cannot_block_the_others(self):
 		fine = self.make_agent(agent_name="Fine", enabled=1, synced=False)
-		modelled = self.make_agent(agent_name="Modelled", enabled=1, synced=False, model_ref="openai-codex/gpt-5.1")
+		modelled = self.make_agent(
+			agent_name="Modelled", enabled=1, synced=False, model_ref="openai-codex/gpt-5.1"
+		)
 		calls = []
 		self.run_sync(self.push_ok(calls, (("model", "skills"), "user_agents_unsupported_fleet")))
 		self.assertEqual(len(calls), 2)

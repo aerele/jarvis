@@ -21,7 +21,9 @@ describe("AgentStrip", () => {
 	});
 
 	it("marks the selected agent and selects on click", async () => {
-		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b")], selected: "a" } });
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], selected: "a" },
+		});
 		expect(w.find("[data-agent='a']").attributes("aria-pressed")).toBe("true");
 		expect(w.find("[data-agent='b']").attributes("aria-pressed")).toBe("false");
 		await w.find("[data-agent='b']").trigger("click");

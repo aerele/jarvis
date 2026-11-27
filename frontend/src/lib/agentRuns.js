@@ -20,7 +20,10 @@ const STATUS_LABEL = {
 	stopped: "Stopped",
 };
 export const runStatusLabel = (s) =>
-	STATUS_LABEL[s] || String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+	STATUS_LABEL[s] ||
+	String(s || "")
+		.replace(/_/g, " ")
+		.replace(/^./, (c) => c.toUpperCase());
 
 // Both stamps are naive site datetimes, so their difference needs no zone.
 function ms(d) {

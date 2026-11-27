@@ -11,7 +11,10 @@ export const stubs = {
 	dayjs: () => ({ format: () => "" }),
 	dayjsLocal: (d) => ({ fromNow: () => "5 minutes ago", format: () => String(d) }),
 	FeatherIcon: { template: "<i />" },
-	ErrorMessage: { props: ["message"], template: `<p v-if="message" class="err">{{ message }}</p>` },
+	ErrorMessage: {
+		props: ["message"],
+		template: `<p v-if="message" class="err">{{ message }}</p>`,
+	},
 	Breadcrumbs: { template: "<nav />" },
 	Badge: {
 		props: ["label", "theme"],
@@ -22,7 +25,10 @@ export const stubs = {
 		emits: ["click"],
 		template: `<button :disabled="disabled" :data-label="label" :data-icon="icon" @click="$emit('click')">{{ label }}<slot /><slot name="prefix" /></button>`,
 	},
-	Tooltip: { props: ["text"], template: `<span class="tooltip" :data-text="text"><slot /></span>` },
+	Tooltip: {
+		props: ["text"],
+		template: `<span class="tooltip" :data-text="text"><slot /></span>`,
+	},
 	Switch: {
 		props: ["modelValue", "disabled", "label"],
 		emits: ["update:modelValue"],
@@ -68,6 +74,6 @@ export const stubs = {
 	},
 	ListHeader: { template: "<div><slot /></div>" },
 	ListHeaderItem: { template: "<div />" },
-	ListRows: { template: "<span class=\"list-rows\" />" },
+	ListRows: { template: '<span class="list-rows" />' },
 	ListRowItem: { template: "<div />" },
 };

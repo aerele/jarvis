@@ -19,8 +19,12 @@ describe("AgentAvatar", () => {
 	it("draws the four tile shapes", () => {
 		expect(tile({ shape: "circle", color: "#16a34a" }).classes()).toContain("rounded-full");
 		expect(tile({ shape: "square", color: "#16a34a" }).classes()).toContain("rounded-md");
-		expect(tile({ shape: "hexagon", color: "#16a34a" }).attributes("style")).toContain("clip-path");
-		expect(tile({ shape: "star", color: "#16a34a" }).attributes("style")).toContain("clip-path");
+		expect(tile({ shape: "hexagon", color: "#16a34a" }).attributes("style")).toContain(
+			"clip-path"
+		);
+		expect(tile({ shape: "star", color: "#16a34a" }).attributes("style")).toContain(
+			"clip-path"
+		);
 	});
 
 	it("falls back to a circle and the default colour", () => {

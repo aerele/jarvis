@@ -2,7 +2,9 @@
 	<div class="flex flex-col gap-5 p-5">
 		<div>
 			<h2 class="text-lg font-medium text-ink-gray-9">Integrations</h2>
-			<p class="text-p-base text-ink-gray-6">The tools, apps and model this agent can use.</p>
+			<p class="text-p-base text-ink-gray-6">
+				The tools, apps and model this agent can use.
+			</p>
 		</div>
 
 		<template v-if="agent.can_edit">
@@ -24,7 +26,9 @@
 				<span class="block text-xs text-ink-gray-5">App actions</span>
 				<div class="max-h-56 overflow-y-auto rounded border">
 					<template v-for="g in actionGroups" :key="g.connector">
-						<div class="bg-surface-gray-1 px-3 py-1 text-xs font-medium text-ink-gray-6">
+						<div
+							class="bg-surface-gray-1 px-3 py-1 text-xs font-medium text-ink-gray-6"
+						>
 							{{ g.label }}
 						</div>
 						<Checkbox
@@ -92,7 +96,13 @@
 			<div class="flex flex-col gap-1">
 				<span class="text-xs text-ink-gray-5">Tools</span>
 				<div v-if="(agent.tools || []).length" class="flex flex-wrap gap-1.5">
-					<Badge v-for="t in agent.tools" :key="t" variant="subtle" theme="gray" :label="t" />
+					<Badge
+						v-for="t in agent.tools"
+						:key="t"
+						variant="subtle"
+						theme="gray"
+						:label="t"
+					/>
 				</div>
 				<span v-else class="text-ink-gray-5">None</span>
 			</div>

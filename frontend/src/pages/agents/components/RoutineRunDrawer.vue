@@ -26,14 +26,35 @@
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these items?</div>
-					<ul v-if="gate.will && gate.will.length" data-gate-will class="mt-2 text-sm text-ink-gray-7">
+					<ul
+						v-if="gate.will && gate.will.length"
+						data-gate-will
+						class="mt-2 text-sm text-ink-gray-7"
+					>
 						<li v-for="(line, i) in gate.will" :key="i">{{ line }}</li>
 					</ul>
-					<ul data-gate-items class="mt-2 max-h-80 divide-y overflow-y-auto text-sm text-ink-gray-7">
-						<li v-for="(item, i) in gate.items" :key="i" class="flex flex-col gap-1 py-2" data-gate-item>
-							<div v-for="(value, field) in item" :key="field" :data-gate-field="field">
+					<ul
+						data-gate-items
+						class="mt-2 max-h-80 divide-y overflow-y-auto text-sm text-ink-gray-7"
+					>
+						<li
+							v-for="(item, i) in gate.items"
+							:key="i"
+							class="flex flex-col gap-1 py-2"
+							data-gate-item
+						>
+							<div
+								v-for="(value, field) in item"
+								:key="field"
+								:data-gate-field="field"
+							>
 								<div class="text-xs text-ink-gray-5">{{ field }}</div>
-								<div data-gate-value class="whitespace-pre-wrap break-words text-ink-gray-8">{{ shown(value) }}</div>
+								<div
+									data-gate-value
+									class="whitespace-pre-wrap break-words text-ink-gray-8"
+								>
+									{{ shown(value) }}
+								</div>
 							</div>
 						</li>
 					</ul>
@@ -77,7 +98,12 @@
 			<div class="flex justify-end gap-2">
 				<template v-if="gate">
 					<Button label="Reject" :loading="busy === 'reject'" @click="decide(false)" />
-					<Button variant="solid" label="Approve" :loading="busy === 'approve'" @click="decide(true)" />
+					<Button
+						variant="solid"
+						label="Approve"
+						:loading="busy === 'approve'"
+						@click="decide(true)"
+					/>
 				</template>
 				<Button v-if="canStop" label="Stop" :loading="busy === 'stop'" @click="stop" />
 				<Button
@@ -124,11 +150,11 @@ const gate = computed(() => {
 	return props.run && props.run.status === "waiting_approval" && a && a.can_act ? a : null;
 });
 const canStop = computed(
-	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status),
+	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
 );
 
 const hasActions = computed(
-	() => !!(props.run && (gate.value || canStop.value || props.run.status === "failed")),
+	() => !!(props.run && (gate.value || canStop.value || props.run.status === "failed"))
 );
 
 // A text shows as it is; a number, yes/no, list or empty value shows as JSON text.
@@ -173,7 +199,11 @@ onBeforeUnmount(stopPolling);
 async function decide(approve) {
 	busy.value = approve ? "approve" : "reject";
 	try {
-		await decideApproval(props.run.approval.name, approve ? "Approve" : "Reject", approve ? 1 : 0);
+		await decideApproval(
+			props.run.approval.name,
+			approve ? "Approve" : "Reject",
+			approve ? 1 : 0
+		);
 		await reload();
 	} catch (e) {
 		toast.error(errHtml(e));

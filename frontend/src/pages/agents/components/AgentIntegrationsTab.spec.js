@@ -15,7 +15,11 @@ vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("@/api/userAgents", () => proto);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 vi.mock("../UserAgentToolPicker.vue", () => ({
-	default: { name: "UserAgentToolPicker", props: ["modelValue", "groups"], template: "<div class='tools' />" },
+	default: {
+		name: "UserAgentToolPicker",
+		props: ["modelValue", "groups"],
+		template: "<div class='tools' />",
+	},
 }));
 
 import AgentIntegrationsTab from "./AgentIntegrationsTab.vue";
@@ -39,16 +43,26 @@ beforeEach(() => {
 		{ ref: "anthropic/claude-x", label: "Claude X", is_default: false },
 	]);
 	fw.listConnectorActionsForPick.mockResolvedValue([
-		{ connector: "gmail", connector_label: "Gmail", action: "send", action_label: "Send mail" },
+		{
+			connector: "gmail",
+			connector_label: "Gmail",
+			action: "send",
+			action_label: "Send mail",
+		},
 	]);
-	fw.listSkillsForPick.mockResolvedValue([{ name: "invoice-help", title: "Invoice help", description: "d" }]);
+	fw.listSkillsForPick.mockResolvedValue([
+		{ name: "invoice-help", title: "Invoice help", description: "d" },
+	]);
 });
 
 describe("AgentIntegrationsTab", () => {
 	it("the model Select lists the models from list_models", async () => {
 		const w = mount(AgentIntegrationsTab, { props: { agent: agent() } });
 		await flushPromises();
-		const opts = w.find("select.select").findAll("option").map((o) => o.text());
+		const opts = w
+			.find("select.select")
+			.findAll("option")
+			.map((o) => o.text());
 		expect(opts).toContain("GPT 5");
 		expect(opts).toContain("Claude X");
 	});
@@ -82,7 +96,12 @@ describe("AgentIntegrationsTab", () => {
 		expect(fields.model_ref).toBe("anthropic/claude-x");
 		expect(fields.connector_actions).toEqual([{ connector: "gmail", action: "send" }]);
 		expect(fields.skills).toEqual(["invoice-help"]);
-		expect(Object.keys(fields).sort()).toEqual(["connector_actions", "model_ref", "skills", "tools"]);
+		expect(Object.keys(fields).sort()).toEqual([
+			"connector_actions",
+			"model_ref",
+			"skills",
+			"tools",
+		]);
 	});
 
 	it("a non owner sees no controls and no Link Telegram", async () => {
@@ -112,7 +131,9 @@ describe("AgentIntegrationsTab", () => {
 			fw.startChannelLink.mockResolvedValue(code);
 			fw.getAgent
 				.mockResolvedValueOnce(agent())
-				.mockResolvedValueOnce(agent({ telegram: { enabled: true, bot_username: "b", linked: true } }));
+				.mockResolvedValueOnce(
+					agent({ telegram: { enabled: true, bot_username: "b", linked: true } })
+				);
 			const w = mount(AgentIntegrationsTab, { props: { agent: agent() } });
 			await flushPromises();
 			await w.find("[data-label='Link Telegram']").trigger("click");

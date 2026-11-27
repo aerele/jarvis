@@ -10,7 +10,10 @@ import {
 } from "./agentAvatar.js";
 
 test("every shape maps to a class or a clip path", () => {
-	assert.deepEqual(AVATAR_SHAPES.map((s) => s.value), ["circle", "square", "hexagon", "star"]);
+	assert.deepEqual(
+		AVATAR_SHAPES.map((s) => s.value),
+		["circle", "square", "hexagon", "star"]
+	);
 	assert.equal(avatarShapeClass("circle"), "rounded-full");
 	assert.equal(avatarShapeClass("square"), "rounded-md");
 	assert.equal(avatarShapeClass("hexagon"), "");
@@ -25,7 +28,10 @@ test("a valid colour is used as the background", () => {
 
 test("an invalid colour falls back to the theme default", () => {
 	for (const bad of ["red", "#12345", "#gggggg", "", null, undefined, "#1234567"]) {
-		assert.equal(avatarStyle({ shape: "circle", color: bad }).backgroundColor, DEFAULT_AVATAR_COLOR);
+		assert.equal(
+			avatarStyle({ shape: "circle", color: bad }).backgroundColor,
+			DEFAULT_AVATAR_COLOR
+		);
 	}
 });
 
@@ -40,10 +46,14 @@ test("colour presets are valid hex values", () => {
 
 test("the tile is a soft gradient of the chosen colour", () => {
 	const style = avatarStyle({ shape: "circle", color: "#112233" });
-	assert.match(style.backgroundImage, /^linear-gradient\(135deg, color-mix\(in srgb, #112233 65%, white\), #112233\)$/);
+	assert.match(
+		style.backgroundImage,
+		/^linear-gradient\(135deg, color-mix\(in srgb, #112233 65%, white\), #112233\)$/
+	);
 });
 
 test("the star is a many-pointed burst", () => {
-	const points = avatarStyle({ shape: "star", color: "#112233" }).clipPath.match(/%/g).length / 2;
+	const points =
+		avatarStyle({ shape: "star", color: "#112233" }).clipPath.match(/%/g).length / 2;
 	assert.equal(points, 24);
 });

@@ -13,7 +13,9 @@
 			</template>
 		</LayoutHeader>
 
-		<div v-if="loading" class="py-10 text-center text-sm text-ink-gray-5">Loading your agents…</div>
+		<div v-if="loading" class="py-10 text-center text-sm text-ink-gray-5">
+			Loading your agents…
+		</div>
 		<div v-else-if="error" class="flex flex-col items-center gap-3 py-16">
 			<span class="text-sm text-ink-red-4">{{ error }}</span>
 			<Button label="Try again" @click="load" />
@@ -24,7 +26,9 @@
 		>
 			<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
 			<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
-			<span class="text-p-base text-ink-gray-6">Agents are not turned on for your workspace.</span>
+			<span class="text-p-base text-ink-gray-6"
+				>Agents are not turned on for your workspace.</span
+			>
 		</div>
 		<div
 			v-else-if="!agents.length"
@@ -98,7 +102,14 @@ const current = computed(
 );
 
 // Hashes the marketplace used to own: #marketplace and its four tabs.
-const MARKETPLACE_HASHES = ["#marketplace", "#featured", "#available", "#installed", "#activity", "#mine"];
+const MARKETPLACE_HASHES = [
+	"#marketplace",
+	"#featured",
+	"#available",
+	"#installed",
+	"#activity",
+	"#mine",
+];
 function forwardMarketplaceHash() {
 	const h = route.hash || "";
 	if (!MARKETPLACE_HASHES.includes(h)) return false;

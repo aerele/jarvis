@@ -3,7 +3,9 @@
 		<div class="flex shrink-0 items-center gap-3 border-b px-5 py-3">
 			<AgentAvatar :avatar="agent.avatar" size="lg" />
 			<div class="flex min-w-0 flex-1 items-center gap-2">
-				<span class="truncate text-lg font-medium text-ink-gray-9">{{ agent.agent_name }}</span>
+				<span class="truncate text-lg font-medium text-ink-gray-9">{{
+					agent.agent_name
+				}}</span>
 				<Badge
 					v-if="!agent.is_owner"
 					variant="subtle"
@@ -27,7 +29,12 @@
 			/>
 		</div>
 
-		<TabBar class="shrink-0" :tabs="tabs" :model-value="tab" @update:model-value="(v) => (tab = v)" />
+		<TabBar
+			class="shrink-0"
+			:tabs="tabs"
+			:model-value="tab"
+			@update:model-value="(v) => (tab = v)"
+		/>
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			<AgentBriefTab

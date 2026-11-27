@@ -13,7 +13,9 @@
 		<div v-else-if="!runs.length" class="flex flex-col items-center gap-1 py-10 text-center">
 			<FeatherIcon name="activity" class="size-7.5 text-ink-gray-5" />
 			<span class="mt-2 text-lg font-medium text-ink-gray-8">No runs yet</span>
-			<span class="text-p-base text-ink-gray-6">Runs show up here after a routine runs.</span>
+			<span class="text-p-base text-ink-gray-6"
+				>Runs show up here after a routine runs.</span
+			>
 		</div>
 
 		<ListView
@@ -58,7 +60,12 @@
 			</template>
 		</ListView>
 
-		<RoutineRunDrawer v-model="drawerOpen" :run="selected" @retried="load" @changed="changed" />
+		<RoutineRunDrawer
+			v-model="drawerOpen"
+			:run="selected"
+			@retried="load"
+			@changed="changed"
+		/>
 	</div>
 </template>
 
