@@ -79,8 +79,9 @@ The two composite unique indexes are created in each DocType's `on_doctype_updat
   path: a new routine is saved with `enabled = 0`; `routine_owner` never changes after
   insert; `version` and `next_run_at` keep their stored values (the server writes them
   with `frappe.db.set_value`); a write from inside a tool call is refused; the
-  routine's `agent` must be owned by `routine_owner` (Task 1 widens this to
-  `access.may_use`); `max_items` is held to 1..50 (empty = 50), `max_model_calls` to
+  routine's `agent` must pass `access.may_use(agent, routine_owner)` when the routine
+  is added, moved to another agent or switched on (a person who lost access can still
+  switch it off or delete it); `max_items` is held to 1..50 (empty = 50), `max_model_calls` to
   1..60 (empty = 60); `event_condition` must be a JSON object; a schedule needs a valid
   cron (and a holiday list when `skip_holidays`); a document event needs
   `event_doctype` and `event`; every step needs a step name (Task 5 checks it against
@@ -110,6 +111,57 @@ The two composite unique indexes are created in each DocType's `on_doctype_updat
 - `Jarvis Routine Run.dedupe_key` is NULL (`None`), never `""`, when a run has no key:
   the unique index treats two empty strings as a clash.
 - The telegram bot token is never returned by any DTO and never logged.
+
+## Door and access
+
+`jarvis.agents.access` and `jarvis.agents.door` (Task 1). Every use path calls
+`may_use` (or `door.admit`, which calls it); every edit path calls `may_edit` (the
+prototype `user_agents.get_owned` is the same rule). Neither keeps a cache: each call
+reads the agent row, its `access` rows and `User.enabled` fresh, and roles come from
+Frappe's roles cache, which Frappe clears on a role change. So an unshare, a removed
+role, a disabled user or a disabled agent stops the next call at once.
+
+- `access.may_use(agent_name: str, user: str) -> bool`: True when the user is enabled,
+  has Jarvis access and is not Administrator or Guest; the agent is enabled; and the
+  user owns it, or `visibility` is Shared and the user (principal_type User) or one of
+  the user's roles (principal_type Role) is in `access`. Principals Administrator,
+  Guest and All never count.
+- `access.may_edit(agent_name: str, user: str) -> bool`: True for the owner only (an
+  enabled person with Jarvis access).
+- `access.row_allows(row, user) -> bool`: `may_use` on a row already read (`name`,
+  `owner`, `enabled`, `visibility`). `access.reaches(row, user) -> bool` is the same
+  without the enabled check, for a caller that then says why a switched off agent
+  cannot run (it must still refuse a disabled agent).
+- `door.admit(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> AdmitReceipt`.
+  `kind` is one of `chat`, `routine`, `channel`. Order: the site switch
+  (`enable_user_agents`, else `frappe.PermissionError`), the plan gate
+  `user_agent_scheduler.entitlement_code(user)` (else `frappe.ValidationError` with
+  its sentence), `may_use` (else `frappe.PermissionError` "You cannot use this agent.
+  Ask its owner to share it with you."), then the daily budget (else
+  `frappe.ValidationError` "This agent has used its budget for today. It runs again
+  tomorrow."). Only an admitted call counts against the budget. `admit` does not
+  check the runtime sync; a caller that needs the agent on the runtime also calls
+  `user_agents.refuse_unusable`.
+- `AdmitReceipt` (frozen dataclass): `agent` (row name), `agent_id`
+  (`agent-u-<10 hex>`), `user` (the person the run acts as), `kind`, `run_slot_token`
+  (an opaque random string for this one admission; the caller stores it on its run
+  log row to match a run with its admission).
+- Budget: `budget = {"max_runs": int}`, default 200 runs per agent per site day. The
+  counter is the Redis key `jarvis:agent_runs:<agent name>:<yyyymmdd>` (site scoped
+  through `frappe.cache.make_key`, 2-day TTL), raised with one atomic increment before
+  the compare, so two admits at the limit cannot both pass. `door.runs_today(agent)`
+  reads it.
+- Session keys: every session of a user agent starts `agent:<agent_id>:`
+  (`user_agents.SESSION_RE`): web chat `:dashboard:`, and channels such as
+  `agent:agent-u-0123456789:telegram:direct:<sender>`. `tool_refusal` applies to all
+  of them and allows a tool when the session user may use the agent and the owner
+  picked the tool. Keys without the `agent-u-` prefix (normal chat, role profiles,
+  marketplace agents `agent:agent-<slug>:`) are not touched.
+- Use paths that accept a shared user: `user_agents_api.start_user_agent_chat`,
+  `run_user_agent_now` (a shared user passes their own prompt; their run is not
+  stamped on the card), `user_agents.refuse_send`, `mint_for_conversation`,
+  `tool_refusal`, and `Jarvis Routine` ownership. A chat or run opened by a shared
+  user is that user's conversation and session, so every tool call runs as them.
 
 ## Value grammars
 

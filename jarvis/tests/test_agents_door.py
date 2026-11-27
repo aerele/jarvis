@@ -136,7 +136,8 @@ class TestAgentDoor(UserAgentCase):
 	def test_budget_is_a_shared_counter_with_a_ttl(self):
 		self.forget_budget(self.agent.name)
 		key = door.budget_key(self.agent.name)
-		self.assertIn(f"jarvis:agent_runs:{self.agent.name}:{frappe.utils.nowdate().replace('-', '')}", key)
+		stamp = frappe.utils.nowdate().replace("-", "")
+		self.assertIn(f"jarvis:agent_runs:{self.agent.name}:{stamp}", frappe.safe_decode(key))
 		door.admit(self.agent.name, OWNER, kind="chat")
 		self.assertEqual(door.runs_today(self.agent.name), 1)
 		ttl = frappe.cache.ttl(key)
