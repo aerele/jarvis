@@ -265,7 +265,7 @@ class TestRoutineTools(BuilderCase):
 
 	def test_save_refuses_a_condition_on_a_field_the_user_cannot_read(self):
 		frappe.make_property_setter(
-			{"doctype": "Note", "fieldname": "content", "property": "permlevel", "value": 1, "property_type": "Int"}
+			{"doctype": "Note", "fieldname": "content", "property": "permlevel", "value": 5, "property_type": "Int"}
 		)
 		frappe.clear_cache(doctype="Note")
 
