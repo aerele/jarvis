@@ -86,6 +86,8 @@ NO_APPROVAL = "This step needs an approval first."
 STUCK = "The run stopped responding."
 REJECTED = "The approval was rejected, so the run stopped."
 DISMISSED = "The approval was dismissed, so the run stopped."
+STOPPED = "You stopped this run."
+ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
 
@@ -271,7 +273,8 @@ def _drive(run: str) -> None:
 			model_calls = ctx.model_calls
 			if outcome != "ok":
 				return
-		_finish(run, "completed")
+		if frappe.db.get_value(RUN, run, "status") == "running":
+			_finish(run, "completed")
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
@@ -489,6 +492,31 @@ def retry(run: str, by: str) -> str:
 		"current_step": failed_no,
 	}
 	return _insert_run(values, state, key, receipt)
+
+
+# Stop
+
+
+def stop(run: str, by: str) -> None:
+	"""The run person stops a queued, running or waiting run. The run becomes ``stopped``,
+	a waiting gate request is dismissed and no later step runs (``_drive`` and ``resume``
+	check the status). Raises ``frappe.PermissionError`` for another person's run and
+	``frappe.ValidationError`` for a run that is already over."""
+	row = _run_row(run)
+	if not row:
+		raise frappe.DoesNotExistError(_("Run not found."))
+	if row.run_user != by:
+		frappe.throw(_("You can only stop your own runs."), frappe.PermissionError)
+	if frappe.db.get_value(RUN, run, "status", for_update=True) not in ACTIVE:
+		frappe.throw(_("This run is already over."))
+	if row.approval_request:
+		# system context: the gate request of the caller's own run; a pending one is closed
+		frappe.db.set_value(
+			APPROVAL, {"name": row.approval_request, "status": "Pending"}, "status", "Dismissed"
+		)
+	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
+	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
+	_commit()
 
 
 # Finish, notices, the reaper

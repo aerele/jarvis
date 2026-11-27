@@ -46,6 +46,7 @@ def gate(ctx: StepContext, params: dict) -> list:
 		}
 	)
 	request.owner = ctx.run_user
+	request.flags.jarvis_server_write = True  # Routine requests are server-only rows
 	# system context: the gate runs as the run person (the routine owner, checked at
 	# start); Routine requests have no conversation, so the row is created here.
 	request.insert(ignore_permissions=True)

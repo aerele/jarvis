@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, card
+from jarvis.agents import access, card, routine_store
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -112,8 +112,24 @@ def delete_agent(name: str) -> dict:
 	"""Owner only. ``data``: ``{"name": name}``."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	_owned_doc(name).delete()
+	doc = _owned_doc(name)
+	_clear_own_routines(name, frappe.session.user)
+	doc.delete()
 	return _ok({"name": name})
+
+
+def _clear_own_routines(agent: str, user: str) -> None:
+	"""Delete the caller's routines of the agent (with their runs) before the agent goes.
+	Refuse, changing nothing, while another person has a routine on it or a run is in
+	progress."""
+	# system context: a yes/no about other people's routines on the caller's own agent
+	if frappe.db.exists("Jarvis Routine", {"agent": agent, "routine_owner": ["!=", user]}):
+		frappe.throw(_("Other people still have routines on this agent. Unshare it first."))
+	mine = frappe.get_list("Jarvis Routine", filters={"agent": agent, "routine_owner": user}, pluck="name")
+	if routine_store.run_in_progress(mine):
+		frappe.throw(_(routine_store.IN_PROGRESS))
+	for routine in mine:
+		routine_store.delete_routine(routine, owner=user)
 
 
 @frappe.whitelist(methods=["POST"])

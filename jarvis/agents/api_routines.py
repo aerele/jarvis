@@ -26,6 +26,8 @@ RUN = "Jarvis Routine Run"
 RUN_STEP = "Jarvis Routine Run Step"
 AGENT = "Jarvis User Agent"
 MAX_LIMIT = 200
+MAX_GATE_ITEMS = 50
+APPROVAL_REQUEST = "Jarvis Approval Request"
 _ROUTINE_FIELDS = (
 	"name",
 	"agent",
@@ -200,6 +202,15 @@ def retry_run(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def stop_run(name: str) -> dict:
+	"""The run person stops a queued, running or waiting run; a waiting gate request is
+	closed and no later step runs. ``data``: RunDTO."""
+	runner.stop(name, frappe.session.user)
+	return get_run(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def list_steps() -> dict:
 	"""``data``: the step registry, [{step, label, kind, params_schema}]."""
 	return {"ok": True, "data": step_registry.describe()}
@@ -342,6 +353,7 @@ def _run_dtos(rows: list) -> list[dict]:
 			.run(as_dict=True)
 		):
 			steps.setdefault(s.run, []).append(_step_dto(s))
+	gates = _gates(rows)
 	return [
 		{
 			"name": r.name,
@@ -357,9 +369,48 @@ def _run_dtos(rows: list) -> list[dict]:
 			"steps": steps.get(r.name, []),
 			"exceptions": _loads(r.exceptions_json) or [],
 			"approval_request": r.approval_request,
+			"approval": gates.get(r.name),
 		}
 		for r in rows
 	]
+
+
+def _gates(rows: list) -> dict:
+	"""``{run name: {name, status, can_act, items}}`` for the runs waiting at their gate,
+	from the request's stored table of shown fields (at most ``MAX_GATE_ITEMS`` items)."""
+	waiting = {r.approval_request: r.name for r in rows if r.status == "waiting_approval" and r.approval_request}
+	if not waiting:
+		return {}
+	request = frappe.qb.DocType(APPROVAL_REQUEST)
+	# system context: the gate requests of the caller's own waiting runs (rows filtered above)
+	found = (
+		frappe.qb.from_(request)
+		.select(request.name, request.status, request.context_md)
+		.where(request.name.isin(list(waiting)))
+		.run(as_dict=True)
+	)
+	return {
+		waiting[g.name]: {
+			"name": g.name,
+			"status": g.status,
+			"can_act": 1,  # the run person is the routine owner: _own_runs only returns their runs
+			"items": _gate_items(g.context_md),
+		}
+		for g in found
+	}
+
+
+def _gate_items(table: str | None) -> list[dict]:
+	"""The items of the gate's markdown table: one ``{field: shown text}`` per row."""
+	lines = [ln.strip() for ln in (table or "").splitlines() if ln.strip().startswith("|")]
+	if len(lines) < 3:
+		return []
+	head = _cells(lines[0])[1:]
+	return [dict(zip(head, _cells(ln)[1:], strict=False)) for ln in lines[2 : 2 + MAX_GATE_ITEMS]]
+
+
+def _cells(line: str) -> list[str]:
+	return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
 def _step_dto(s) -> dict:

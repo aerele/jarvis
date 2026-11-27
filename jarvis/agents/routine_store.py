@@ -16,6 +16,11 @@ from frappe.utils import cint
 
 # Fields a caller never sets through ``values``: identity, ownership, and the ones
 # the server or ``set_enabled`` own.
+RUN = "Jarvis Routine Run"
+RUN_STEP = "Jarvis Routine Run Step"
+APPROVAL = "Jarvis Approval Request"
+ACTIVE_STATUSES = ("queued", "running", "waiting_approval")
+IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
 _NOT_SETTABLE = ("name", "doctype", "owner", "routine_owner", "enabled", "version", "next_run_at")
 
 
@@ -53,10 +58,48 @@ def set_enabled(name: str, enabled: bool, *, owner: str) -> None:
 
 
 def delete_routine(name: str, *, owner: str) -> None:
-	"""Delete the routine. Raises ``frappe.PermissionError`` for another person's."""
+	"""Delete the routine together with its runs. Raises ``frappe.PermissionError`` for
+	another person's routine and ``frappe.ValidationError`` while a run of it is queued,
+	running or waiting for approval. Runs are the person's history of this routine, so
+	they go with it: the run steps and the gate requests of those runs too."""
 	_owned(name, owner)
+	if run_in_progress([name]):
+		frappe.throw(_(IN_PROGRESS))
+	_delete_runs(name, owner)
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
 	frappe.delete_doc("Jarvis Routine", name, ignore_permissions=True)
+
+
+def run_in_progress(routines: list[str]) -> bool:
+	"""True when any of the routines has a queued, running or waiting run."""
+	if not routines:
+		return False
+	run = frappe.qb.DocType(RUN)
+	# system context: a yes/no about runs of routines the caller owns (checked by the caller)
+	return bool(
+		frappe.qb.from_(run)
+		.select(run.name)
+		.where(run.routine.isin(routines) & run.status.isin(ACTIVE_STATUSES))
+		.limit(1)
+		.run()
+	)
+
+
+def _delete_runs(routine: str, owner: str) -> None:
+	"""Remove the owner's runs of the routine, their steps and gate requests, in the
+	caller's transaction."""
+	# system context: the routine is the caller's own (checked by _owned) and a run of it
+	# belongs to the run person; frappe.db.delete skips the Link check on purpose, since
+	# these rows are removed together with the routine.
+	runs = frappe.get_all(RUN, filters={"routine": routine, "run_user": owner}, pluck="name")
+	if not runs:
+		return
+	requests = frappe.get_all(APPROVAL, filters={"routine_run": ["in", runs]}, pluck="name")
+	frappe.db.delete(RUN_STEP, {"run": ["in", runs]})
+	frappe.db.delete(RUN, {"name": ["in", runs]})
+	if requests:
+		frappe.db.delete("DocShare", {"share_doctype": APPROVAL, "share_name": ["in", requests]})
+		frappe.db.delete(APPROVAL, {"name": ["in", requests]})
 
 
 def _owned(name: str, owner: str):
