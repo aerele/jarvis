@@ -63,7 +63,12 @@ class TestRunnerSecurity(_Base):
 
 	def rows(self, *steps) -> list[dict]:
 		return [
-			{"step_no": i + 1, "step": s[0], "params_json": json.dumps(s[1]), "out": s[2] if len(s) > 2 else ""}
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
 			for i, s in enumerate(steps)
 		]
 
@@ -155,7 +160,9 @@ class TestRunnerSecurity(_Base):
 		todos = [{"name": todo, "owner": v, "description": "hello"} for v in bad]
 		state = {S.STEPS_KEY: rows, "todos": todos, S.COMMITTED_KEY: []}
 		ctx = self.ctx_for(run, state, 2)
-		self.assertEqual(flow.gate(ctx, {"show": ["name", "owner", "description"], "input_from": "todos"}), [])
+		self.assertEqual(
+			flow.gate(ctx, {"show": ["name", "owner", "description"], "input_from": "todos"}), []
+		)
 		self.assertEqual(len(ctx.exceptions), len(bad))
 
 	# B2: recipients and targets come from fetched records
@@ -247,7 +254,11 @@ class TestRunnerSecurity(_Base):
 		todo = self.a_todo()
 		rows = self.rows(
 			("erp.list", {"doctype": "ToDo", "fields": ["name"]}, "todos"),
-			("think.json", {"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}}, "changes"),
+			(
+				"think.json",
+				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}},
+				"changes",
+			),
 			("gate.approval", {"show": ["name", "description"], "input_from": "changes"}),
 			(
 				"erp.update",
@@ -281,7 +292,10 @@ class TestRunnerSecurity(_Base):
 					think,
 					*middle,
 					("gate.approval", {"show": ["description"], "input_from": source}),
-					("erp.create_draft", {"doctype": "ToDo", "values_from": source, "fields": ["description"]}),
+					(
+						"erp.create_draft",
+						{"doctype": "ToDo", "values_from": source, "fields": ["description"]},
+					),
 				)
 			self.assertIn("names_and_numbers_from_input", str(raised.exception))
 
@@ -381,7 +395,10 @@ class TestRunnerSecurity(_Base):
 		run = self.a_run()
 		old = now_datetime() - timedelta(minutes=31)
 		frappe.db.set_value(
-			RUN, run, {"status": "running", "modified": old, "heartbeat_at": now_datetime()}, update_modified=False
+			RUN,
+			run,
+			{"status": "running", "modified": old, "heartbeat_at": now_datetime()},
+			update_modified=False,
 		)
 		runner.reap_stuck_runs()
 		self.assertEqual(self.run_row(run).status, "running")
@@ -406,7 +423,7 @@ class TestRunnerSecurity(_Base):
 	# S4: caps
 
 	def test_step_output_cap(self):
-		huge = {"ok": True, "data": [{"name": "n" * 1000} for _ in range(300)]}
+		huge = {"ok": True, "data": [{"name": "n" * 30_000} for _ in range(10)]}
 		with patch("jarvis.agents.runner._read", return_value=huge):
 			run = self.run_now(self.routine(self.list_step()))
 		row = self.run_row(run)
@@ -471,13 +488,18 @@ class TestRunnerSecurity(_Base):
 		routine = self.routine(self.list_step())
 		runner.start(routine, trigger="manual", run_user=OWNER)
 		with self.assertRaises(frappe.ValidationError):
-			runner.start(routine, trigger="document_event", run_user=OWNER, context={"dedupe_key": "k-busy"})
+			runner.start(
+				routine,
+				trigger="document_event",
+				run_user=OWNER,
+				context={"dedupe_key": f"{self.marker}-busy"},
+			)
 		self.assertEqual(frappe.db.count(RUN, {"routine": routine}), 1)
 
 	def test_start_refused_after_admit_gives_the_run_back_once(self):
 		routine = self.routine(self.list_step())
 		self.enqueue.side_effect = RuntimeError("queue full")
-		self.assertFalse(triggers._start(routine, "schedule", OWNER, {"dedupe_key": "k-refund"}))
+		self.assertFalse(triggers._start(routine, "schedule", OWNER, {"dedupe_key": f"{self.marker}-refund"}))
 		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
 		self.assertFalse(frappe.db.exists(RUN, {"routine": routine}))
 
@@ -499,10 +521,14 @@ class TestRunnerSecurity(_Base):
 		routine_store.set_enabled(watcher, True, owner=OWNER)
 		triggers.clear_cache()
 		self.addCleanup(triggers.clear_cache)
+		self.assertIn(watcher, [r["name"] for r in triggers._routine_map().get("ToDo", [])])
+		fresh = self.a_todo()
+		self.assertTrue(triggers.touched("ToDo", made[0]))
+		self.assertFalse(triggers.touched("ToDo", fresh))
 		with patch(START, return_value="RUN-X") as start:
 			triggers.on_doc_event(frappe.get_doc("ToDo", made[0]), "on_update")
 			start.assert_not_called()
-			triggers.on_doc_event(frappe.get_doc("ToDo", self.a_todo()), "on_update")
+			triggers.on_doc_event(frappe.get_doc("ToDo", fresh), "on_update")
 			start.assert_called_once()
 
 	# nits
@@ -518,17 +544,20 @@ class TestRunnerSecurity(_Base):
 			self.list_step(),
 			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			("notify.owner", {"template": "<img src=x onerror=alert(1)> {title}", "input_from": "todos"}),
-			title="<b>AF</b>",
+			title=f"<b>{self.marker}</b>",
 		)
 		run = self.run_now(routine)
 		self.approve_and_resume(run)
 		notes = frappe.get_all(
-			"Notification Log", filters={"for_user": OWNER}, fields=["subject", "email_content"]
+			"Notification Log",
+			filters={"for_user": OWNER, "subject": ["like", f"%{self.marker}%"]},
+			fields=["subject", "email_content"],
 		)
+		self.assertTrue(notes)
 		text = json.dumps([dict(n) for n in notes])
 		self.assertIn("&lt;img", text)
 		self.assertNotIn("<img", text)
-		self.assertNotIn("<b>AF</b>", text)
+		self.assertNotIn(f"<b>{self.marker}</b>", text)
 
 	def test_event_doctype_deny_list(self):
 		for doctype in ("Jarvis Routine Run", "Comment", "Communication", "Version", "Error Log"):
@@ -556,7 +585,7 @@ class TestRunnerSecurity(_Base):
 		changes = {
 			"status": "completed",
 			"state_json": json.dumps({S.APPROVER_KEY: SM_USER}),
-			"model_calls": 0,
+			"model_calls": 7,
 			"current_step": 9,
 		}
 		for field, value in changes.items():
@@ -566,7 +595,13 @@ class TestRunnerSecurity(_Base):
 				doc.save()
 		with _as(SM_USER), self.assertRaises(frappe.PermissionError):
 			frappe.get_doc(
-				{"doctype": RUN, "routine": routine, "run_user": SM_USER, "status": "failed", "trigger": "manual"}
+				{
+					"doctype": RUN,
+					"routine": routine,
+					"run_user": SM_USER,
+					"status": "failed",
+					"trigger": "manual",
+				}
 			).insert()
 		self.assertEqual(self.run_row(run).status, "queued")
 

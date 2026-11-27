@@ -561,3 +561,123 @@ Nothing above is renamed or removed.
   `{name, status, can_act, items}`. `items` is read from the gate request's stored table of
   shown fields, one `{field: shown text}` per row, at most 50. `can_act` is 1 (the run
   person is the routine owner).
+
+## Amendments 7 (runner security fixes)
+
+Nothing above is renamed or removed. Model: every read step runs as `run_user`; a write
+happens only after the gate is approved by the routine owner and runs as that approver;
+what the approver saw is exactly what is written; a bad or injected model output is never
+written; nothing commits twice.
+
+The gate's write plan (`jarvis.agents.steps.plan`):
+
+- At the gate, for every item and every write step after it (up to the next gate), the exact
+  tool arguments are built once from the item's shown values plus the step's fixed params
+  (`doctype`, `defaults`). Write fields are always a subset of `show` (save rule, Amendments
+  2), so the arguments come only from what the card shows.
+- Caps, checked before the gate: an email subject (`subject_from`) at most `SUBJECT_MAX = 200`
+  characters; an email body (`body_from`) or a written field whose DocType field is long text
+  (Small Text, Text, Long Text, Text Editor, Markdown Editor, HTML Editor) at most
+  `BODY_MAX = 5000`; every other shown value at most `FIELD_MAX = 500` (a non-text shown value
+  is measured as JSON). A written value is text, a number, a yes/no or empty; a recipient may
+  also be a list. A field capped by two write steps gets the smaller cap.
+- Recipients: one address or a list of at most `MAX_RECIPIENTS = 10`; each is a plain address
+  (no comma, semicolon, line break, space, quote or display name) and must equal
+  `frappe.utils.validate_email_address(value)`.
+- Provenance: a recipient must be an address found in the fetched record(s) THAT item came
+  from; a write target (`erp.update` `name_from`, the record an email is about) and every
+  Link or Dynamic Link value an item writes (`erp.create_draft`, `erp.update`) must be the
+  `name` or a Link field value of those records. Fixed params (`doctype`, `defaults`) are the
+  owner's and pass. Trigger `context` values carry no provenance.
+- Lineage, in run state `__sources__` (`{ref: [[[fetched ref, index], ...] per item]}`): an
+  item of an `erp.list` / `erp.get` output is its own source; a `for_each` think answer keeps
+  its unit's sources; `check.rule` keeps the sources of the items it passes; a whole-input
+  think answer, and each record of a list of records in it, takes the sources of the input
+  item it shares the most values with (`checks.best_match_index`), none when it shares none.
+- An item that fails a cap, the address rule or the provenance rule goes to the run's
+  exceptions with one plain sentence and is not offered. With nothing left, no request is made
+  and the write steps write nothing.
+- The snapshot is stored in run state `__gate__` keyed by the gate's `step_no`:
+  `{run, request, items: [{shown: {field: value}, writes: {step_no: {tool, args}}}], will,
+  digest}`. `digest` is sha256 over the request name, the run, the items and the sha256 of the
+  request's `context_md`.
+- The card (`context_md`) states what approving does, one line per write step (`will`):
+  "Will send N emails about <DocType> records.", "Will create N <DocType> drafts with these
+  fixed values: k = v, ...." (or "Will create N <DocType> drafts."), "Will update N
+  <DocType> records: <fields>." Then every item's shown values in full, each in a fenced block
+  whose fence is longer than any backtick run in the value, so Markdown in a value is shown as
+  text. A copier's own gate shows the copied defaults the same way.
+- Write steps (`erp.create_draft`, `erp.update`, `erp.send_email`) never read items: they
+  replay the snapshot of the gate before them after checking that the request is Approved,
+  names this snapshot's run, was decided by the run's approver, and the digest still holds
+  (`plan.approved`). Otherwise the step fails ("This step needs an approval first." or "What
+  was approved does not match what this step would write, so nothing was written."). A run
+  approved before this change has no snapshot and fails closed. Committed keys are
+  `<step_no>:<snapshot index>`.
+- `RunDTO.approval` (supersedes the Amendments 6 table parse): `{name, status, can_act, items,
+  will}`; `items` = `[{<field>: <full value>, ...}]`, the snapshot's `shown` values (the same
+  data the write steps use), at most 50; `will` = the plain-words lines above.
+
+Save rules (`step_registry.check_steps`; it runs when a routine is saved with changed steps or
+agent or is switched on, and at start and retry; every execute and resume re-checks only the
+tools with `refused_tool` and the run person with `may_use`):
+
+- `erp.list` and `erp.get` need an explicit `fields` list; an entry containing `*` is refused.
+- A think step whose output reaches a write step, directly or through `check.rule`, must carry
+  the `names_and_numbers_from_input` validator.
+- `erp.create_draft` / `erp.update` `fields` and `defaults` keys may not be system fields
+  (`name`, `owner`, `docstatus`, `creation`, `modified`, `modified_by`, `idx`, `doctype`,
+  anything starting `parent` or `_`; `naming_series` is allowed). A default is text, a number,
+  a yes/no or empty, text at most 500 characters.
+- Step numbers are unique (`step_no`, or the row's place when empty).
+
+The validator `names_and_numbers_from_input` also refuses, under a key the input item lacks,
+any email-like value (an address anywhere in the record, or a key with `email`, `mail_to`,
+`to`, `cc`, `bcc`, `recipient(s)`) or name-like value (`name`, `*_name`, `*_id`) that is not
+a text of the matched input item.
+
+Runner:
+
+- Caps: a step output kept in state at most `MAX_OUTPUT_BYTES = 256 KB` serialized, else the
+  step fails "This step returned too much data. Narrow the filters or the fields."; the same
+  cap on a whole-input think step's input (refused before any model call).
+- `Jarvis Routine Run` adds `job_token` (Data, hidden) and `heartbeat_at` (Datetime). A job
+  sets a fresh `job_token` and `heartbeat_at` when it claims the run; `heartbeat_at` moves at
+  every model call, after every committed item and after every step. Before every write,
+  `StepContext.hold_run` locks the run row (`for_update`) and requires `running` and this
+  job's token, so a reaped, stopped or re-claimed run never commits (the step records
+  `run_ended` and leaves the run's status as the reaper or the person set it).
+- `reap_stuck_runs` fails a `running` run only when `heartbeat_at` (or `modified` on a row
+  without one) is older than 30 minutes, re-read under the row lock; `waiting_approval` is
+  never reaped as stuck. A run `queued` or `waiting_approval` untouched for `EXPIRE_DAYS = 7`
+  stops ("Nobody acted on this run for 7 days, so it stopped.") and its pending request is
+  dismissed.
+- `retry` carries `model_calls` over (a run stopped for its model budget cannot retry into a
+  fresh one), the gate snapshots of gates before the failed step, and the lineage of the kept
+  outputs.
+- `start` and `retry` allow at most `MAX_STARTS_PER_HOUR = 30` starts per routine per clock
+  hour (Redis `jarvis:agent_routine_starts:<routine>:<yyyymmddHH>`, `SET NX EX 3600` then
+  `INCR`, persistent across the cache clear, fails closed), counted before `door.admit`. A
+  `document_event` start while a run of the routine is `queued` or `running` raises
+  `frappe.ValidationError` (triggers swallow it). Any failure after `door.admit` (the insert,
+  the enqueue) refunds exactly once inside `runner._insert_run`, so `triggers._start` needs no
+  refund of its own.
+- `start` (missing or not your routine) and `retry` (missing or not your run) raise
+  `frappe.PermissionError` with one sentence each: "Routine not found." / "Run not found.".
+- After every committed write the record (and a sent email's Communication) gets the Redis key
+  `jarvis:agent_routine_touch:<doctype>:<name>` for `TOUCH_TTL_SEC = 120` (persistent);
+  `triggers.on_doc_event` starts nothing for a record that carries it.
+- Notification Log subject and content are `frappe.utils.escape_html`d (routine titles and
+  `notify.owner` templates are text).
+
+Triggers: `triggers.event_doctype_denied(doctype)` refuses every DocType of module Jarvis and
+Notification Log, Email Queue, Error Log, Version, Comment, Communication, Activity Log,
+Access Log, Scheduled Job Log, Route History and DocShare (File is allowed), in
+`validate_condition` (save of an enabled routine) and at fire time.
+
+Run row guard: `status`, `state_json`, `approval_request`, `model_calls`, `current_step` are
+read only in the DocType. `Jarvis Routine Run.validate` refuses any insert, and any save that
+changes `routine`, `run_user`, `status`, `state_json`, `approval_request`, `model_calls`,
+`current_step`, `dedupe_key`, `job_token` or `heartbeat_at`, unless server code set
+`doc.flags.from_runner` (the runner's insert; its updates use `frappe.db`). A System Manager
+editing their own run from Desk or a generic tool is refused (`frappe.PermissionError`).
