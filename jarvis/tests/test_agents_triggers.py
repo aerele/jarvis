@@ -26,8 +26,17 @@ class TestRoutineTriggers(UserAgentCase):
 
 	# helpers
 
+	def agent_with_room(self, owner) -> str:
+		"""The test agent, or a fresh one once ``owner`` keeps the per-agent routine cap on it:
+		these tests need more routines than one agent may hold."""
+		held = frappe.db.count(ROUTINE, {"agent": self.agent.name, "routine_owner": owner})
+		if held < routine_store.MAX_PER_AGENT:
+			return self.agent.name
+		self.agent = self.make_agent()
+		return self.agent.name
+
 	def routine(self, *, enabled=True, owner=OWNER, **values) -> str:
-		fields = {"agent": self.agent.name, "title": "r", "trigger_type": "manual", **values}
+		fields = {"agent": self.agent_with_room(owner), "title": "r", "trigger_type": "manual", **values}
 		name = routine_store.save_routine(fields, owner=owner)
 		if enabled:
 			routine_store.set_enabled(name, True, owner=owner)
