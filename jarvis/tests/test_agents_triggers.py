@@ -140,7 +140,10 @@ class TestRoutineTriggers(UserAgentCase):
 		self.assertEqual(kwargs["run_user"], OWNER)
 		self.assertEqual(kwargs["context"]["doctype"], "ToDo")
 		self.assertEqual(kwargs["context"]["docname"], doc.name)
-		self.assertIn(doc.name, kwargs["context"]["dedupe_key"])
+		self.assertEqual(
+			kwargs["context"]["dedupe_key"],
+			triggers.event_key(name, "ToDo", doc.name, "on_update", frappe.db.get_value("ToDo", doc.name, "modified")),
+		)
 
 	def test_doc_event_filter_miss_no_run(self):
 		self.doc_routine('{"status": "Closed"}')

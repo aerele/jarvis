@@ -142,22 +142,24 @@ class TestTriggerReview(TriggerCase):
 
 	# S5
 	def test_a_broken_condition_logs_once_an_hour_and_tells_the_owner_once(self):
-		name = self.doc_routine()
+		tag = "brk" + frappe.generate_hash(length=6)
+		name = self.doc_routine(title=tag)
 		frappe.db.set_value(ROUTINE, name, "event_condition", '{"no_such_field": 1}')
 		title = f"Routine condition not understood: {name}"
 		for _i in range(3):
 			self.todo()
 		self.assertEqual(routine_name_log(title), 1)
-		self.assertEqual(bell(OWNER, "%did not start%"), 1)
-		self.assertEqual(bell(OTHER, "%did not start%"), 0)
+		self.assertEqual(bell(OWNER, f"Your routine {tag} did not start%"), 1)
+		self.assertEqual(bell(OTHER, f"Your routine {tag} did not start%"), 0)
 
 	def test_a_refused_start_is_recorded_for_the_owner_only(self):
-		self.doc_routine()
+		tag = "ref" + frappe.generate_hash(length=6)
+		self.doc_routine(title=tag)
 		self.start.side_effect = frappe.ValidationError("Your plan has no runs left")
-		before = bell(OWNER, "Your routine rt did not start%")
 		self.todo()
 		self.todo()
-		self.assertEqual(bell(OWNER, "Your routine rt did not start%") - before, 1)
+		self.assertEqual(bell(OWNER, f"Your routine {tag} did not start%"), 1)
+		self.assertEqual(bell(OTHER, f"Your routine {tag} did not start%"), 0)
 
 	# N8
 	def test_the_deny_list_is_longer_and_covers_child_and_single_doctypes(self):
