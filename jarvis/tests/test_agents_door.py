@@ -54,7 +54,13 @@ class TestAgentDoor(UserAgentCase):
 			return name
 		doc = frappe.new_doc("Jarvis Channel Link")
 		doc.update(
-			{"channel": "telegram", "account": self.agent.agent_id, "sender_id": str(sender), "user": user, "status": "active"}
+			{
+				"channel": "telegram",
+				"account": self.agent.agent_id,
+				"sender_id": str(sender),
+				"user": user,
+				"status": "active",
+			}
 		)
 		doc.insert(ignore_permissions=True)
 		return doc.name

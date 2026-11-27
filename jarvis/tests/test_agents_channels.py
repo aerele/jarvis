@@ -30,9 +30,7 @@ class TestChannelLink(UserAgentCase):
 		self._start(patch("jarvis.agents.channels.requests.get", side_effect=OSError("offline")))
 		frappe.db.delete(LINK)
 		frappe.db.delete(CODE)
-		self.agent = self.make_agent(
-			tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=TOKEN
-		)
+		self.agent = self.make_agent(tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=TOKEN)
 		self.account = self.agent.agent_id
 		self.key = channels.session_key_for(self.account, SENDER)
 		self._clean_redis(self.agent.name)
@@ -67,7 +65,9 @@ class TestChannelLink(UserAgentCase):
 		return channels.channel_session(key, channels.CHANNEL, self.account, sender)
 
 	def row_user(self, sender=SENDER):
-		return frappe.db.get_value(SESSION, {"session_key": channels.session_key_for(self.account, sender)}, "user")
+		return frappe.db.get_value(
+			SESSION, {"session_key": channels.session_key_for(self.account, sender)}, "user"
+		)
 
 	def share_with(self, user):
 		with _as(OWNER):
@@ -139,7 +139,9 @@ class TestChannelLink(UserAgentCase):
 		self.assertFalse(frappe.db.exists(LINK, {"sender_id": OTHER_SENDER}))
 
 	def test_claim_code_for_other_agent_refused(self):
-		other = self.make_agent(agent_name="Second", tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=OTHER_TOKEN)
+		other = self.make_agent(
+			agent_name="Second", tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=OTHER_TOKEN
+		)
 		code = self.code_for(agent=other.name)
 		out = channels.channel_link_claim(code, "telegram", self.account, SENDER)
 		self.assertFalse(out["ok"])
@@ -309,7 +311,10 @@ class TestChannelLink(UserAgentCase):
 
 		for fn, kwargs in (
 			(api.channel_session, {"channel": "telegram", "account": self.account, "sender_id": SENDER}),
-			(api.channel_link_claim, {"code": "ABCDEFGH", "channel": "telegram", "account": self.account, "sender_id": SENDER}),
+			(
+				api.channel_link_claim,
+				{"code": "ABCDEFGH", "channel": "telegram", "account": self.account, "sender_id": SENDER},
+			),
 		):
 			with self.subTest(fn=fn.__name__), patch.object(frappe, "request", _FakeRequest({}), create=True):
 				frappe.local.response.http_status_code = None
@@ -324,9 +329,14 @@ class TestChannelLink(UserAgentCase):
 
 		code = self.code_for()
 		with patch("jarvis.api.validate_plugin_request", return_value=self.key):
-			claimed = api.channel_link_claim(code=code, channel="telegram", account=self.account, sender_id=SENDER)
+			claimed = api.channel_link_claim(
+				code=code, channel="telegram", account=self.account, sender_id=SENDER
+			)
 			self.assertTrue(claimed["ok"], claimed)
-			self.assertEqual(api.channel_session(channel="telegram", account=self.account, sender_id=SENDER), {"linked": True})
+			self.assertEqual(
+				api.channel_session(channel="telegram", account=self.account, sender_id=SENDER),
+				{"linked": True},
+			)
 			# A body key that differs from the signed header is refused.
 			out = api.channel_session(
 				session_key=channels.session_key_for(self.account, OTHER_SENDER),
@@ -364,9 +374,14 @@ class TestChannelLink(UserAgentCase):
 		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_enabled", 1)
 
 		before = frappe.db.count("Error Log")
-		with patch(
-			"jarvis.admin_client.post_push_user_agents", side_effect=AdminUnreachableError(f"down {TOKEN}")
-		), patch("jarvis._redis_lock.redis_lock") as lock, patch.object(frappe.db, "rollback"):
+		with (
+			patch(
+				"jarvis.admin_client.post_push_user_agents",
+				side_effect=AdminUnreachableError(f"down {TOKEN}"),
+			),
+			patch("jarvis._redis_lock.redis_lock") as lock,
+			patch.object(frappe.db, "rollback"),
+		):
 			lock.return_value.__enter__.return_value = True
 			user_agent_sync.run_sync()
 		self.assertGreaterEqual(frappe.db.count("Error Log"), before)

@@ -68,7 +68,9 @@ HINT = (
 BAD_CODE = "This code is not valid or has expired. In Jarvis, choose Link Telegram again to get a new code."
 TOO_MANY = "Too many tries. Wait one hour, then get a new code in Jarvis."
 LINKED = "Your Telegram is linked to Jarvis. Send your message again."
-NOT_LINKED = "This Telegram account is not linked to Jarvis now, so this agent cannot act. Link it again in Jarvis."
+NOT_LINKED = (
+	"This Telegram account is not linked to Jarvis now, so this agent cannot act. Link it again in Jarvis."
+)
 
 
 # --- keys and lookups -----------------------------------------------------------
@@ -186,7 +188,9 @@ def start_link(agent_name: str, user: str) -> dict:
 	bot_username}``. Older unused codes of the same person and agent are dropped."""
 	user_agents.require_enabled()
 	if not access.may_use(agent_name, user):
-		frappe.throw(_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+		)
 	row = frappe.db.get_value(
 		AGENT, agent_name, ["name", "telegram_enabled", "telegram_bot_username"], as_dict=True
 	)
@@ -200,7 +204,11 @@ def start_link(agent_name: str, user: str) -> dict:
 	doc = frappe.new_doc(CODE)
 	doc.update({"code_hash": _hash(code), "user": user, "agent": agent_name, "expires_at": expires})
 	doc.insert(ignore_permissions=True)
-	return {"code": code, "expires_at": str(expires), "bot_username": row.telegram_bot_username or _bot_username(agent_name, token)}
+	return {
+		"code": code,
+		"expires_at": str(expires),
+		"bot_username": row.telegram_bot_username or _bot_username(agent_name, token),
+	}
 
 
 def unlink(agent_name: str, user: str) -> dict:
@@ -214,7 +222,9 @@ def unlink(agent_name: str, user: str) -> dict:
 
 def is_linked(agent_id: str, user: str) -> bool:
 	"""For the agent card: does ``user`` have an active link to this agent's bot."""
-	return bool(frappe.db.exists(LINK, {"channel": CHANNEL, "account": agent_id, "user": user, "status": ACTIVE}))
+	return bool(
+		frappe.db.exists(LINK, {"channel": CHANNEL, "account": agent_id, "user": user, "status": ACTIVE})
+	)
 
 
 # --- outbound ----------------------------------------------------------------------
@@ -396,11 +406,7 @@ def _drop_rows(keys: list[str]) -> None:
 
 def _upsert_link(channel, account, sender_id, user) -> None:
 	"""One link per sender (the unique index), one active link per person and bot."""
-	others = [
-		lk
-		for lk in _links({"account": account, "user": user})
-		if lk.sender_id != sender_id
-	]
+	others = [lk for lk in _links({"account": account, "user": user}) if lk.sender_id != sender_id]
 	revoke(others)
 	name = frappe.db.get_value(LINK, {"channel": channel, "account": account, "sender_id": sender_id}, "name")
 	values = {"user": user, "status": ACTIVE, "linked_at": now_datetime()}
@@ -430,7 +436,9 @@ def _token(agent_name) -> str:
 		return ""
 	from frappe.utils.password import get_decrypted_password
 
-	return (get_decrypted_password(AGENT, agent_name, "telegram_bot_token", raise_exception=False) or "").strip()
+	return (
+		get_decrypted_password(AGENT, agent_name, "telegram_bot_token", raise_exception=False) or ""
+	).strip()
 
 
 def _token_in_use(token: str, own_name: str | None) -> bool:
@@ -446,7 +454,9 @@ def _bot_username(agent_name: str, token: str) -> str:
 	call fails (the link still works; the page then shows no bot name)."""
 	try:
 		resp = requests.get(BOT_API.format(token=token, method="getMe"), timeout=BOT_API_TIMEOUT_S)
-		username = ((resp.json() or {}).get("result") or {}).get("username") if resp.status_code == 200 else ""
+		username = (
+			((resp.json() or {}).get("result") or {}).get("username") if resp.status_code == 200 else ""
+		)
 	except Exception:
 		return ""
 	username = username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{5,64}", username) else ""
