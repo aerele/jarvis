@@ -247,10 +247,11 @@ class TestAgentCard(AgentCardCase):
 
 	def test_no_dto_carries_the_telegram_token(self):
 		agent = self.make_agent()
-		frappe.db.set_value(DOCTYPE, agent.name, "telegram_bot_username", "af_bot")
 		out = self.api(
 			api_agents.update_agent, OWNER, agent.name, telegram_enabled=1, telegram_bot_token=TOKEN
 		)
+		# A new token clears the stored bot name; the first start_channel_link fills it again.
+		frappe.db.set_value(DOCTYPE, agent.name, "telegram_bot_username", "af_bot")
 		self.assertNotIn(TOKEN, json.dumps(out, default=str))
 		dto = self.api(api_agents.get_agent, OWNER, agent.name)
 		self.assertNotIn(TOKEN, json.dumps(dto, default=str))
