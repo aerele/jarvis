@@ -2,9 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const fw = vi.hoisted(() => ({ updateAgent: vi.fn() }));
-const proto = vi.hoisted(() => ({ setUserAgentEnabled: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => fw);
-vi.mock("@/api/userAgents", () => proto);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentBriefTab from "./AgentBriefTab.vue";
@@ -20,7 +18,6 @@ const agent = (extra = {}) => ({
 
 beforeEach(() => {
 	fw.updateAgent.mockReset();
-	proto.setUserAgentEnabled.mockReset();
 });
 
 describe("AgentBriefTab", () => {
@@ -35,11 +32,11 @@ describe("AgentBriefTab", () => {
 	});
 
 	it("the owner switches the agent on and off", async () => {
-		proto.setUserAgentEnabled.mockResolvedValue({ name: "a1", enabled: false });
+		fw.updateAgent.mockResolvedValue({ name: "a1", enabled: 0 });
 		const w = mount(AgentBriefTab, { props: { agent: agent() } });
 		await w.find("input.toggle").setValue(false);
 		await flushPromises();
-		expect(proto.setUserAgentEnabled).toHaveBeenCalledWith("a1", false);
+		expect(fw.updateAgent).toHaveBeenCalledWith("a1", { enabled: 0 });
 	});
 
 	it("a non owner sees the brief read only", () => {

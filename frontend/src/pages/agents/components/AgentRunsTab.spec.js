@@ -19,6 +19,7 @@ import AgentRunsTab from "./AgentRunsTab.vue";
 const run = (name, status, extra = {}) => ({
 	name,
 	routine: "r1",
+	routine_title: "Overdue chase",
 	status,
 	trigger: "manual",
 	started_at: "2026-11-27 09:00:00",
@@ -42,6 +43,12 @@ describe("AgentRunsTab", () => {
 		expect(w.find(".row[data-name='run2']").text()).toContain("failed");
 		expect(w.find(".row[data-name='run1']").text()).toContain("manual");
 		expect(w.find(".row[data-name='run1']").text()).toContain("1m 30s");
+	});
+
+	it("shows the routine title column", async () => {
+		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.find(".row[data-name='run1']").text()).toContain("Overdue chase");
 	});
 
 	it("opens the drawer for a clicked run", async () => {

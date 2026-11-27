@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
 	setRoutineEnabled: vi.fn(),
 	runRoutineNow: vi.fn(),
 	getRun: vi.fn(),
+	copyRoutine: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
@@ -27,6 +28,8 @@ const routine = (name, extra = {}) => ({
 	version: 1,
 	trigger: { type: "manual" },
 	steps: [{ step_no: 1, step: "query", label: "Read overdue invoices", params: {} }],
+	is_owner: true,
+	is_template: false,
 	last_run: { name: "run1", status: "completed", finished_at: "2026-11-27 09:00:00" },
 	next_run_at: null,
 	...extra,
@@ -55,7 +58,41 @@ describe("AgentRoutinesTab", () => {
 		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
 	});
 
-	it("a non owner sees no Switch and no Run now", async () => {
+	it("a template row has only Copy to my routines, which copies and reloads", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("t1", { is_owner: false, is_template: true }),
+			routine("r1"),
+		]);
+		api.copyRoutine.mockResolvedValue(routine("c1"));
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
+		await flushPromises();
+		expect(w.findAll("input.toggle")).toHaveLength(1);
+		expect(w.findAll("[data-label='Run now']")).toHaveLength(1);
+		const copy = w.findAll("[data-label='Copy to my routines']");
+		expect(copy).toHaveLength(1);
+		await copy[0].trigger("click");
+		await flushPromises();
+		expect(api.copyRoutine).toHaveBeenCalledWith("t1");
+		expect(api.listRoutines).toHaveBeenCalledTimes(2);
+	});
+
+	it("an own row of a shared user keeps Switch, Run now and the last run", async () => {
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
+		await flushPromises();
+		expect(w.find("input.toggle").exists()).toBe(true);
+		expect(w.find("[data-label='Run now']").exists()).toBe(true);
+		expect(w.find("[data-last-run='run1']").exists()).toBe(true);
+	});
+
+	it("a template row shows no last run badge", async () => {
+		api.listRoutines.mockResolvedValue([routine("t1", { is_owner: false, is_template: true })]);
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
+		await flushPromises();
+		expect(w.find("[data-last-run]").exists()).toBe(false);
+	});
+
+	it("a row you do not own and that is no template has no controls", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { is_owner: false })]);
 		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(false);

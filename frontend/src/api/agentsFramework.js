@@ -19,10 +19,16 @@ export const listAgents = () => post(AG + "list_agents");
 export const getAgent = (name) => post(AG + "get_agent", { name });
 export const createAgent = ({ agent_name, avatar_shape, avatar_color }) =>
 	post(AG + "create_agent", { agent_name, avatar_shape, avatar_color });
-// fields: the card fields to change (instructions, model_ref, tools,
-// connector_actions, skills_json, ...); only the keys passed change.
+// fields: the card fields to change. Pinned keys only: agent_name, instructions,
+// enabled, avatar_shape, avatar_color, model_ref, tools, connector_actions, skills,
+// memory_enabled, telegram_enabled, telegram_bot_token. Only the keys passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });
+// -> {feature_enabled, can_create, owned, max_per_owner}
+export const getAgentLimits = () => post(AG + "get_agent_limits");
+// -> [{type: "User" | "Role", principal, label}]
+export const searchShareTargets = (txt, limit = 10) =>
+	post(AG + "search_share_targets", { txt: txt || "", limit });
 // access: [{type: "User" | "Role", principal}]
 export const setAccess = (name, visibility, access) =>
 	post(AG + "set_access", { name, visibility, access });

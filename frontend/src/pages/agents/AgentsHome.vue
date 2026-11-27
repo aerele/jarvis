@@ -19,6 +19,14 @@
 			<Button label="Try again" @click="load" />
 		</div>
 		<div
+			v-else-if="!limits.feature_enabled"
+			class="flex flex-1 flex-col items-center justify-center gap-1 text-center"
+		>
+			<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
+			<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
+			<span class="text-p-base text-ink-gray-6">Agents are not turned on for your workspace.</span>
+		</div>
+		<div
 			v-else-if="!agents.length"
 			class="flex flex-1 flex-col items-center justify-center gap-1 text-center"
 		>
@@ -27,12 +35,22 @@
 			<span class="text-p-base text-ink-gray-6">
 				Create an agent, then set it up in the chat.
 			</span>
-			<Button class="mt-3" variant="solid" label="New agent" @click="createOpen = true" />
+			<Tooltip :text="limitReason" :disabled="limits.can_create">
+				<Button
+					class="mt-3"
+					variant="solid"
+					label="New agent"
+					:disabled="!limits.can_create"
+					@click="createOpen = true"
+				/>
+			</Tooltip>
 		</div>
 		<div v-else class="flex min-h-0 flex-1">
 			<AgentRail
 				:agents="agents"
 				:selected="current ? current.name : ''"
+				:disabled="!limits.can_create"
+				:disabled-reason="limitReason"
 				@select="(n) => (selected = n)"
 				@create="createOpen = true"
 			/>
@@ -49,9 +67,9 @@
 // marketplace lives at /agents/marketplace; the legacy hashes on /agents forward there.
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Breadcrumbs, Button, FeatherIcon } from "frappe-ui";
+import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
-import { listAgents } from "@/api/agentsFramework";
+import { getAgentLimits, listAgents } from "@/api/agentsFramework";
 import { setChatPrefill } from "@/composables/chatPrefill";
 import { errMessage } from "@/lib/errors";
 import AgentRail from "./components/AgentRail.vue";
@@ -66,6 +84,14 @@ const selected = ref("");
 const loading = ref(true);
 const error = ref("");
 const createOpen = ref(false);
+
+// A failed limits call must not hide the page: treat it as allowed, the server refuses.
+const limits = ref({ feature_enabled: true, can_create: true, owned: 0, max_per_owner: 0 });
+const limitReason = computed(() =>
+	limits.value.max_per_owner
+		? `You have ${limits.value.owned} of ${limits.value.max_per_owner} agents. Delete one to add another.`
+		: "You cannot add another agent."
+);
 
 const current = computed(
 	() => agents.value.find((a) => a.name === selected.value) || agents.value[0] || null
@@ -84,7 +110,9 @@ async function load() {
 	loading.value = true;
 	error.value = "";
 	try {
-		agents.value = (await listAgents()) || [];
+		const [list, lim] = await Promise.all([listAgents(), getAgentLimits().catch(() => null)]);
+		agents.value = list || [];
+		if (lim) limits.value = lim;
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {

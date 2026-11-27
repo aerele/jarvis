@@ -20,13 +20,13 @@
 			<div v-for="r in routines" :key="r.name" class="flex flex-col gap-2 px-4 py-3">
 				<div class="flex items-center gap-3">
 					<Switch
-						v-if="agent.can_edit"
+						v-if="r.is_owner"
 						:modelValue="!!r.enabled"
 						:disabled="busy === r.name"
 						@update:modelValue="(v) => toggle(r, v)"
 					/>
 					<Badge
-						v-else
+						v-else-if="!r.is_template"
 						variant="subtle"
 						:theme="r.enabled ? 'green' : 'gray'"
 						:label="r.enabled ? 'On' : 'Paused'"
@@ -35,7 +35,7 @@
 						{{ r.title }}
 					</span>
 					<Button
-						v-if="r.last_run"
+						v-if="r.last_run && !r.is_template"
 						variant="ghost"
 						:data-last-run="r.last_run.name"
 						@click="openRun(r.last_run.name)"
@@ -47,7 +47,13 @@
 						/>
 					</Button>
 					<Button
-						v-if="agent.can_edit"
+						v-if="r.is_template"
+						label="Copy to my routines"
+						:loading="busy === r.name + ':copy'"
+						@click="copy(r)"
+					/>
+					<Button
+						v-if="r.is_owner"
 						label="Run now"
 						:loading="busy === r.name + ':run'"
 						@click="runNow(r)"
@@ -64,8 +70,8 @@
 </template>
 
 <script setup>
-// Routines tab: each routine with its Switch, last run, Run now and its steps in
-// plain words. A run opens in RoutineRunDrawer.
+// Routines tab: each own routine with its Switch, last run, Run now and its steps in
+// plain words. A template (the owner's routine) only offers Copy to my routines. A run opens in RoutineRunDrawer.
 import { onMounted, ref, watch } from "vue";
 import { Badge, Button, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
@@ -99,6 +105,18 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+async function copy(r) {
+	busy.value = r.name + ":copy";
+	try {
+		await api.copyRoutine(r.name);
+		await load();
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

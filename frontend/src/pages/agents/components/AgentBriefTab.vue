@@ -40,7 +40,6 @@
 import { computed, ref, watch } from "vue";
 import { Button, FormControl, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
-import { setUserAgentEnabled } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 
 const props = defineProps({ agent: { type: Object, required: true } });
@@ -72,7 +71,7 @@ async function save() {
 async function toggle(on) {
 	switching.value = true;
 	try {
-		const res = await setUserAgentEnabled(props.agent.name, on);
+		const res = await api.updateAgent(props.agent.name, { enabled: on ? 1 : 0 });
 		emit("updated", { ...props.agent, ...res });
 	} catch (e) {
 		toast.error(errHtml(e));

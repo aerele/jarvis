@@ -13,7 +13,7 @@
 				<AgentAvatar :avatar="a.avatar" :name="a.agent_name" />
 			</Button>
 		</Tooltip>
-		<Tooltip text="New agent" placement="right">
+		<Tooltip :text="disabled && disabledReason ? disabledReason : 'New agent'" placement="right">
 			<Button
 				variant="subtle"
 				icon="plus"
@@ -36,6 +36,7 @@ defineProps({
 	agents: { type: Array, default: () => [] },
 	selected: { type: String, default: "" },
 	disabled: { type: Boolean, default: false },
+	disabledReason: { type: String, default: "" },
 });
 const emit = defineEmits(["select", "create"]);
 </script>
