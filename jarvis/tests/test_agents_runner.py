@@ -178,14 +178,29 @@ class TestRoutineRunner(UserAgentCase):
 		real = runner._read
 
 		def spy(tool, args):
-			seen.append((frappe.session.user, bool(frappe.flags.in_agent_routine)))
+			flags = frappe.flags
+			seen.append((frappe.session.user, bool(flags.in_agent_routine), flags.agent_routine_agent))
 			return real(tool, args)
 
 		with patch("jarvis.agents.runner._read", side_effect=spy):
 			run = self.run_now(self.routine(self.list_step()))
-		self.assertEqual(seen, [(OWNER, True)])
+		self.assertEqual(seen, [(OWNER, True, self.agent.name)])
 		self.assertEqual(self.run_row(run).status, "completed")
 		self.assertFalse(frappe.flags.in_agent_routine)
+		self.assertFalse(frappe.flags.agent_routine_agent)
+		self.assertEqual(frappe.session.user, "Administrator")
+
+	def test_routine_flags_cleared_after_a_failing_step(self):
+		with patch("jarvis.agents.runner._read", side_effect=RuntimeError("boom")):
+			run = self.run_now(self.routine(self.list_step()))
+		row = self.run_row(run)
+		self.assertEqual(row.status, "failed")
+		(step,) = self.steps_of(run)
+		self.assertEqual(step.error_code, "internal")
+		self.assertTrue(step.error_log)
+		self.assertNotIn("boom", step.error_message)
+		self.assertFalse(frappe.flags.in_agent_routine)
+		self.assertFalse(frappe.flags.agent_routine_agent)
 		self.assertEqual(frappe.session.user, "Administrator")
 
 	# think
@@ -347,6 +362,122 @@ class TestRoutineRunner(UserAgentCase):
 		row = self.run_row(run)
 		self.assertEqual(row.status, "failed")
 		self.assertEqual(self.todos(), 2)
+
+	# the other steps
+
+	def approve_and_resume(self, run):
+		self.approve(self.run_row(run).approval_request)
+		runner.resume(run, OWNER)
+		return self.run_row(run)
+
+	def a_todo(self) -> str:
+		return frappe.get_all("ToDo", filters={"description": f"{self.marker} source 1"}, pluck="name")[0]
+
+	def test_erp_get_and_check_rule(self):
+		todo = self.a_todo()
+		routine = self.routine(
+			("erp.get", {"doctype": "ToDo", "name_from": "context.todo", "fields": ["description"]}, "one"),
+			(
+				"check.rule",
+				{"rule": "required_fields", "input_from": "context.rows", "fields": ["a"]},
+				"kept",
+			),
+		)
+		run = self.run_now(routine, context={"todo": todo, "rows": [{"a": "x"}, {"a": ""}]})
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		state = json.loads(row.state_json)
+		self.assertEqual(state["one"]["description"], f"{self.marker} source 1")
+		self.assertEqual(state["kept"], [{"a": "x"}])
+		self.assertEqual(len(json.loads(row.exceptions_json)), 1)
+
+	def test_erp_update_runs_as_approver(self):
+		todo = self.a_todo()
+		rows = [{"name": todo, "description": f"{self.marker} changed"}]
+		routine = self.routine(
+			("gate.approval", {"show": ["name", "description"], "input_from": "context.rows"}),
+			(
+				"erp.update",
+				{
+					"doctype": "ToDo",
+					"name_from": "name",
+					"values_from": "context.rows",
+					"fields": ["description"],
+				},
+			),
+		)
+		run = self.run_now(routine, context={"rows": rows})
+		self.assertEqual(self.approve_and_resume(run).status, "completed")
+		self.assertEqual(
+			frappe.db.get_value("ToDo", todo, ["description", "modified_by"]),
+			(f"{self.marker} changed", OWNER),
+		)
+
+	def test_erp_send_email_queues_once(self):
+		todo = self.a_todo()
+		subject = f"{self.marker} mail"
+		rows = [{"to": "af-runner-to@example.com", "subject": subject, "body": "Hello", "todo": todo}]
+		params = {
+			"input_from": "context.rows",
+			"to_from": "to",
+			"subject_from": "subject",
+			"body_from": "body",
+			"doctype": "ToDo",
+			"name_from": "todo",
+		}
+		routine = self.routine(
+			("gate.approval", {"show": ["to", "subject", "body", "todo"], "input_from": "context.rows"}),
+			("erp.send_email", params),
+		)
+		run = self.run_now(routine, context={"rows": rows})
+		row = self.approve_and_resume(run)
+		if row.status == "completed":
+			self.assertEqual(frappe.db.count("Communication", {"subject": subject}), 1)
+		else:  # a site with no outgoing email account
+			self.assertEqual(self.steps_of(run)[-1].error_code, "email_not_set_up")
+		runner.resume(run, OWNER)
+		self.assertLessEqual(frappe.db.count("Communication", {"subject": subject}), 1)
+
+	def test_notify_owner_after_the_gate(self):
+		routine = self.routine(
+			self.list_step(),
+			("gate.approval", {"show": ["description"], "input_from": "todos"}),
+			("notify.owner", {"template": "Done {count} for {title}", "input_from": "todos"}),
+		)
+		run = self.run_now(routine)
+		self.assertEqual(self.approve_and_resume(run).status, "completed")
+		self.assertTrue(
+			frappe.db.exists(
+				"Notification Log", {"for_user": OWNER, "email_content": "Done 2 for AF routine"}
+			)
+		)
+
+	def test_structure_and_sensitive_writes_refused_even_for_a_system_manager(self):
+		agent = self.make_agent(owner=SM_USER, tools_json=TOOLS, schedule_prompt="")
+		self.forget_budget(agent.name)
+		cases = {
+			"Custom Field": {"dt": "ToDo", "fieldname": "af_routine_x", "label": "AF X", "fieldtype": "Data"},
+			"Role": {"role_name": "AF Routine Role", "desk_access": 1},
+		}
+		for doctype, values in cases.items():
+			with self.subTest(doctype):
+				fields = list(values)
+				routine = self.routine(
+					("gate.approval", {"show": fields, "input_from": "context.rows"}),
+					(
+						"erp.create_draft",
+						{"doctype": doctype, "values_from": "context.rows", "fields": fields},
+					),
+					owner=SM_USER,
+					agent=agent.name,
+				)
+				run = self.run_now(routine, user=SM_USER, context={"rows": [values]})
+				self.approve(self.run_row(run).approval_request, user=SM_USER)
+				runner.resume(run, SM_USER)
+				self.assertEqual(self.run_row(run).status, "failed")
+				self.assertEqual(self.steps_of(run)[-1].error_code, "write_refused")
+		self.assertFalse(frappe.db.exists("Custom Field", {"dt": "ToDo", "fieldname": "af_routine_x"}))
+		self.assertFalse(frappe.db.exists("Role", "AF Routine Role"))
 
 	# dedupe, retry
 

@@ -104,9 +104,14 @@ class StepContext:
 	def charge_model_call(self) -> None:
 		if self.model_calls >= self.max_model_calls:
 			raise BudgetStop()
+		from jarvis.agents import runner
+
 		self.model_calls += 1
 		# system context: the run row belongs to this run's person, checked at start
 		frappe.db.set_value("Jarvis Routine Run", self.run, "model_calls", self.model_calls)
+		# The count is on disk before the call, and the row's ``modified`` is the
+		# reaper's sign of progress during a long think step.
+		runner._commit()
 
 	# ERP tools
 

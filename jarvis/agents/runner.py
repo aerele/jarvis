@@ -64,6 +64,8 @@ APPROVAL = "Jarvis Approval Request"
 TRIGGERS = ("manual", "schedule", "document_event", "dry_run")
 STUCK_MINUTES = 30
 REAP_LIMIT = 200
+# 60 model calls of up to two minutes each, plus the ERP steps and their waits.
+JOB_TIMEOUT_S = 3 * 3600
 MAX_OUTPUT_CHARS = 60_000
 HANDLERS = {
 	"erp.list": erp.erp_list,
@@ -240,12 +242,17 @@ def _drive(run: str) -> None:
 	limits = state.get(S.LIMITS_KEY) or {}
 	model_calls = cint(row.model_calls)
 	exceptions = _loads(row.exceptions_json) or []
-	previous = frappe.flags.in_agent_routine
+	# The broker, the memory tools and the document triggers read both flags
+	# (``user_agents.agent_context``): this call is a routine step of this agent.
+	previous = (frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent)
 	frappe.flags.in_agent_routine = True
+	frappe.flags.agent_routine_agent = routine.agent
 	try:
 		for step_row in rows:
 			if cint(step_row.get("step_no")) < cint(row.current_step):
 				continue
+			if frappe.db.get_value(RUN, run, "status") != "running":
+				return  # the reaper or a person ended the run while it ran
 			ctx = S.StepContext(
 				run=run,
 				routine=row.routine,
@@ -266,7 +273,7 @@ def _drive(run: str) -> None:
 				return
 		_finish(run, "completed")
 	finally:
-		frappe.flags.in_agent_routine = previous
+		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
 
 def _run_step(ctx: S.StepContext, step_row: dict) -> str:
@@ -595,7 +602,7 @@ def _commit() -> None:
 
 
 def _enqueue(method: str, **kwargs) -> None:
-	frappe.enqueue(method, queue="long", enqueue_after_commit=True, **kwargs)
+	frappe.enqueue(method, queue="long", timeout=JOB_TIMEOUT_S, enqueue_after_commit=True, **kwargs)
 
 
 def _sleep(seconds: float) -> None:

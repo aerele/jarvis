@@ -69,10 +69,19 @@ def send_email(ctx: StepContext, params: dict) -> list:
 	out = []
 	for i, item in enumerate(ctx.items(params["input_from"])):
 		item = item if isinstance(item, dict) else {}
-		to, subject, body = (item.get(params[k]) for k in ("to_from", "subject_from", "body_from"))
-		if not to or not subject or not body:
-			raise StepError("invalid_input", f"Item {i + 1} has no address, subject or text.")
-		out.append(ctx.commit(i, "send_email", {"recipients": to, "subject": subject, "content": body}))
+		to, subject, body, name = (
+			item.get(params[k]) for k in ("to_from", "subject_from", "body_from", "name_from")
+		)
+		if not to or not subject or not body or not name:
+			raise StepError("invalid_input", f"Item {i + 1} has no address, subject, text or record.")
+		args = {
+			"recipients": to,
+			"subject": subject,
+			"content": body,
+			"doctype": params["doctype"],
+			"name": name,
+		}
+		out.append(ctx.commit(i, "send_email", args))
 	return out
 
 
