@@ -1,19 +1,137 @@
 """Jarvis Routine: a stored list of steps an agent runs as a person.
 
-Jarvis User may read and write their own routines (``if_owner``). The query hook
-and ``has_permission`` below scope every read to ``routine_owner``, so the agent's
-generic read tools never reach another person's routine."""
+Jarvis User may only READ their own routines (``if_owner`` plus the query hook and
+``has_permission`` below on ``routine_owner``). Every write goes through
+``jarvis.agents.api_routines``, which sets ``flags.from_agents_api``; System
+Manager keeps full access from Desk. ``validate`` fails closed on every other
+path: the run-as person is the caller, a new routine is off, and the server
+fields keep their stored values."""
+
+import json
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint
 
 from jarvis.permissions import NotRenamable
 
 DOCTYPE = "Jarvis Routine"
+AGENT = "Jarvis User Agent"
+MAX_ITEMS = 50
+MAX_MODEL_CALLS = 60
+TRIGGERS = ("manual", "schedule", "document_event")
+EVENTS = ("after_insert", "on_update", "on_submit")
+_SERVER_FIELDS = ("version", "next_run_at")
 
 
 class JarvisRoutine(NotRenamable, Document):
-	pass
+	def validate(self):
+		self._refuse_tool_write()
+		self._validate_owner()
+		self._validate_agent()
+		self._keep_server_fields()
+		self._clamp_limits()
+		self._validate_trigger()
+		self._validate_steps()
+
+	def on_trash(self):
+		self._refuse_tool_write()
+
+	def _trusted(self) -> bool:
+		"""The routines API or a System Manager may set the run-as person."""
+		return bool(self.flags.from_agents_api) or "System Manager" in frappe.get_roles()
+
+	def _refuse_tool_write(self):
+		from jarvis.tools.registry import in_tool_dispatch
+
+		if in_tool_dispatch():
+			frappe.throw(
+				_("Routines can only be changed on the Agents page, not from a chat."), frappe.PermissionError
+			)
+
+	def _validate_owner(self):
+		before = self.get_doc_before_save()
+		if self.is_new() or not before:
+			if not self._trusted() or not self.routine_owner:
+				self.routine_owner = frappe.session.user
+			self.enabled = 0
+		elif before.routine_owner != self.routine_owner:
+			frappe.throw(_("A routine cannot be handed to another person."), frappe.PermissionError)
+		if self.routine_owner in ("Administrator", "Guest"):
+			frappe.throw(
+				_("Sign in as your own user to own a routine. Administrator and Guest cannot own one."),
+				frappe.PermissionError,
+			)
+
+	def _validate_agent(self):
+		# TODO(Task 1): a shared user may own a routine of an agent they may use
+		# (access.may_use). Until then only the agent's owner may.
+		agent_owner = frappe.db.get_value(AGENT, self.agent, "owner") if self.agent else None
+		if not agent_owner:
+			frappe.throw(_("Pick an agent for this routine."))
+		if agent_owner != self.routine_owner:
+			frappe.throw(_("You can add routines only to your own agents."), frappe.PermissionError)
+
+	def _keep_server_fields(self):
+		"""``version`` and ``next_run_at`` are written by the server with ``db.set_value``."""
+		before = self.get_doc_before_save()
+		for field in _SERVER_FIELDS:
+			if before:
+				self.set(field, before.get(field))
+			else:
+				self.set(field, 1 if field == "version" else None)
+
+	def _clamp_limits(self):
+		self.max_items = _clamp(self.max_items, MAX_ITEMS)
+		self.max_model_calls = _clamp(self.max_model_calls, MAX_MODEL_CALLS)
+
+	def _validate_trigger(self):
+		self.trigger_type = self.trigger_type or "manual"
+		if self.trigger_type not in TRIGGERS:
+			frappe.throw(_("Pick how the routine starts: manual, schedule or document event."))
+		if self.trigger_type == "schedule":
+			self._validate_schedule()
+		if self.trigger_type == "document_event":
+			self._validate_event()
+		if self.event_condition and str(self.event_condition).strip():
+			try:
+				condition = json.loads(self.event_condition)
+			except (TypeError, ValueError):
+				condition = None
+			if not isinstance(condition, dict):
+				frappe.throw(
+					_('The condition must be a JSON object of field filters, like {"status": "Open"}.')
+				)
+
+	def _validate_schedule(self):
+		from croniter import croniter
+
+		if not self.cron or not croniter.is_valid(self.cron):
+			frappe.throw(_("Write when the routine runs as a cron line, for example 0 9 * * 1-5."))
+		if cint(self.skip_holidays) and not self.holiday_list:
+			frappe.throw(_("Pick the holiday list to skip, or turn off Skip holidays."))
+
+	def _validate_event(self):
+		if not self.event_doctype:
+			frappe.throw(_("Pick the document type that starts the routine."))
+		if self.event not in EVENTS:
+			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
+
+	def _validate_steps(self):
+		# TODO(Task 5): check each step name against the step registry and its params.
+		for row in self.steps or []:
+			if not isinstance(row.step, str) or not row.step.strip():
+				frappe.throw(_("Step {0} needs a step type.").format(row.idx))
+			row.step = row.step.strip()
+
+
+def _clamp(value, high: int) -> int:
+	"""Empty or 0 is the default (``high``); anything else is held to 1 to ``high``."""
+	number = cint(value)
+	if not number:
+		return high
+	return max(1, min(number, high))
 
 
 def get_permission_query_conditions(user=None, doctype=None) -> str:
@@ -24,8 +142,12 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 
 
 def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
+	"""Owner-scoped, every ptype. A create names the caller (or no one yet: validate
+	sets the caller); only System Manager may create for another person."""
 	user = user or frappe.session.user
-	if user == "Administrator" or ptype == "create":
-		# ``create`` is governed by the role row; the routine API sets routine_owner.
+	if user == "Administrator":
 		return True
-	return doc.get("routine_owner") == user
+	owner = doc.get("routine_owner")
+	if ptype == "create":
+		return not owner or owner == user or "System Manager" in frappe.get_roles(user)
+	return owner == user

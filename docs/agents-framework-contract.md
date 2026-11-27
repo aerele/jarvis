@@ -71,13 +71,51 @@ The two composite unique indexes are created in each DocType's `on_doctype_updat
   Channel Link`, `Jarvis Channel Link Code`: role permission System Manager only. The
   API reads and writes them with `frappe.db` / `frappe.qb` after `may_use` or an owner
   check (system-context comment on each), never `get_doc(...).save(ignore_permissions=True)`.
-- `Jarvis Routine`: `Jarvis User` read/write with `if_owner`, plus a
-  `permission_query_conditions` hook and `has_permission` on `routine_owner = session user`.
+- `Jarvis Routine`: `Jarvis User` READ only with `if_owner`, plus a
+  `permission_query_conditions` hook and `has_permission` on `routine_owner = session user`;
+  System Manager full. Every write goes through `jarvis.agents.api_routines`, which sets
+  `doc.flags.from_agents_api = True` before insert or save. Without that flag (and
+  without System Manager) the controller sets `routine_owner` to the caller. On every
+  path: a new routine is saved with `enabled = 0`; `routine_owner` never changes after
+  insert; `version` and `next_run_at` keep their stored values (the server writes them
+  with `frappe.db.set_value`); a write from inside a tool call is refused; the
+  routine's `agent` must be owned by `routine_owner` (Task 1 widens this to
+  `access.may_use`); `max_items` is held to 1..50 (empty = 50), `max_model_calls` to
+  1..60 (empty = 60); `event_condition` must be a JSON object; a schedule needs a valid
+  cron (and a holiday list when `skip_holidays`); a document event needs
+  `event_doctype` and `event`; every step needs a step name (Task 5 checks it against
+  the registry).
 - Every DocType above also has a `permission_query_conditions` hook on its person
   field (`user`, `run_user`, `routine_owner`; a run step is visible through its run's
   `run_user` or its own `run_as`), System Manager included, Administrator exempt. So
   the agent's own `get_list` / `query` tools never reach another person's memory,
   routines, runs, run steps or links.
+
+## Value grammars
+
+Both planes check the same grammars: the bench in `jarvis.agents.contract` (used by
+`Jarvis User Agent.validate`), the admin in `push_user_agents`.
+
+- `avatar_shape`: one of circle, square, hexagon, star (empty = circle).
+- `avatar_color`: empty or `^#[0-9a-fA-F]{6}$`.
+- `model_ref` / sync `model`: empty (bench only) or
+  `^[a-z0-9][a-z0-9_-]{0,39}/[A-Za-z0-9][A-Za-z0-9._:@-]*(?:/[A-Za-z0-9][A-Za-z0-9._:@-]*)*$`,
+  the model part after the provider at most 128 characters. One provider segment, then
+  one or more model segments (`openrouter/vendor/name` is valid); no segment is empty or
+  `..`. Task 2 adds the check against the models the workspace offers.
+- `skills_json` / sync `skills`: at most 20 distinct names, each
+  `^[a-z0-9]+(?:-[a-z0-9]+)*$` and at most 64 characters (the skill slug grammar; no
+  `/`, `\` or `..`).
+- sync `telegram`: exactly `{token, account}`, `token` matches
+  `^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`, `account` is the entry's own agent id. The token
+  never appears in an error.
+- `access`: `principal_type` User or Role; never Guest, All or Administrator; a User must
+  exist and be enabled when added; a Role must exist; no duplicates. `visibility =
+  Shared` is refused while `allow_shell` or `allow_browser` is on.
+- `connector_actions`: the connector exists, the action is not empty, no duplicates
+  (Task 2 adds the may-give check).
+- `telegram_bot_username` is server-kept (a save never changes it); every write to the
+  card from inside a tool call is refused, the bot token included.
 
 ## Sync payload keys (bench to admin to fleet)
 

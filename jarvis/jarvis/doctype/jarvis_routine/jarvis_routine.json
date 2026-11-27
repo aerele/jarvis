@@ -154,13 +154,15 @@
    "fieldname": "max_items",
    "fieldtype": "Int",
    "label": "Most items per run",
-   "default": "50"
+   "default": "50",
+   "description": "1 to 50."
   },
   {
    "fieldname": "max_model_calls",
    "fieldtype": "Int",
    "label": "Most model calls per run",
-   "default": "60"
+   "default": "60",
+   "description": "1 to 60."
   },
   {
    "fieldname": "golden_json",
@@ -201,12 +203,9 @@
    "write": 1
   },
   {
-   "create": 1,
-   "delete": 1,
    "if_owner": 1,
    "read": 1,
-   "role": "Jarvis User",
-   "write": 1
+   "role": "Jarvis User"
   }
  ],
  "sort_field": "modified",

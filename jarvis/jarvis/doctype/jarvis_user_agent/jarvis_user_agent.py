@@ -12,6 +12,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, escape_html
 
+from jarvis.agents import contract
 from jarvis.chat import user_agents
 from jarvis.permissions import NotRenamable
 
@@ -19,6 +20,10 @@ MAX_NAME = 140
 MAX_DESCRIPTION = 1000
 MAX_INSTRUCTIONS = 12000
 MAX_PROMPT = 4000
+VISIBILITY_PRIVATE = "Private"
+VISIBILITY_SHARED = "Shared"
+# Never a share target: these reach every user, or no real person.
+_NEVER_SHARE = frozenset({"Guest", "All", "Administrator"})
 
 # A change to one of these changes what the runtime holds, so it is pushed again.
 SYNC_FIELDS = (
@@ -55,6 +60,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_text()
 		self._validate_tools()
 		self._validate_browser()
+		self._validate_card()
 		self._validate_schedule()
 		self._keep_server_fields()
 		self._mark_pending()
@@ -219,6 +225,89 @@ class JarvisUserAgent(NotRenamable, Document):
 		if others >= user_agents.MAX_BROWSER_PER_SITE:
 			frappe.throw(user_agents.BROWSER_LIMIT_SENTENCE)
 
+	def _validate_card(self):
+		"""The agents framework card fields. Each check fails closed; the checks
+		that need the framework (allowed models, what a person may give) come later."""
+		self._validate_look()
+		self._validate_skills()
+		self._validate_access()
+		self._validate_connector_actions()
+
+	def _validate_look(self):
+		self.avatar_shape = self.avatar_shape or contract.AVATAR_SHAPES[0]
+		if self.avatar_shape not in contract.AVATAR_SHAPES:
+			frappe.throw(_("Pick an avatar shape: circle, square, hexagon or star."))
+		self.avatar_color = (self.avatar_color or "").strip()
+		if self.avatar_color and not contract.AVATAR_COLOR_RE.fullmatch(self.avatar_color):
+			frappe.throw(_("Write the avatar color as a hex color, for example #2f80ed."))
+		self.model_ref = (self.model_ref or "").strip()
+		# TODO(Task 2): also refuse a model the workspace does not offer (list_models).
+		if self.model_ref and not contract.model_ref_ok(self.model_ref):
+			frappe.throw(_("Write the model as provider/model, for example openai/gpt-5.1."))
+
+	def _validate_skills(self):
+		raw = self.skills_json
+		try:
+			value = frappe.parse_json(raw) if isinstance(raw, str) and raw.strip() else raw or []
+		except Exception:
+			value = None
+		if not isinstance(value, list) or not all(contract.skill_name_ok(v) for v in value):
+			frappe.throw(_("Skills must be a list of skill names, like gst-check."))
+		picked = list(dict.fromkeys(value))
+		if len(picked) > contract.MAX_SKILLS:
+			frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_SKILLS))
+		self.skills_json = json.dumps(picked)
+
+	def _validate_access(self):
+		if self.visibility not in (VISIBILITY_PRIVATE, VISIBILITY_SHARED):
+			self.visibility = VISIBILITY_PRIVATE
+		if self.visibility == VISIBILITY_SHARED and (cint(self.allow_shell) or cint(self.allow_browser)):
+			frappe.throw(
+				_("An agent with a shell or a web browser cannot be shared. Turn them off first."),
+				frappe.PermissionError,
+			)
+		before = self.get_doc_before_save()
+		kept = {(r.principal_type, r.principal) for r in (before.get("access") or [])} if before else set()
+		seen = set()
+		for row in self.access or []:
+			key = (row.principal_type, (row.principal or "").strip())
+			row.principal = key[1]
+			if key in seen:
+				frappe.throw(_("{0} is listed twice. Remove one.").format(frappe.bold(escape_html(key[1]))))
+			seen.add(key)
+			self._validate_principal(row, is_new=key not in kept)
+
+	def _validate_principal(self, row, *, is_new: bool):
+		name = row.principal
+		if row.principal_type not in ("User", "Role") or not name:
+			frappe.throw(_("Share with a user or a role."))
+		if name in _NEVER_SHARE:
+			frappe.throw(
+				_("An agent cannot be shared with {0}.").format(frappe.bold(name)), frappe.PermissionError
+			)
+		if row.principal_type == "Role":
+			if not frappe.db.exists("Role", name):
+				frappe.throw(_("There is no role named {0}.").format(frappe.bold(escape_html(name))))
+			return
+		enabled = frappe.db.get_value("User", name, "enabled")
+		if enabled is None:
+			frappe.throw(_("There is no user {0}.").format(frappe.bold(escape_html(name))))
+		if is_new and not cint(enabled):
+			frappe.throw(_("{0} is disabled and cannot be added.").format(frappe.bold(escape_html(name))))
+
+	def _validate_connector_actions(self):
+		# TODO(Task 2): also refuse an action the owner may not give.
+		seen = set()
+		for row in self.connector_actions or []:
+			row.action = (row.action or "").strip()
+			if not row.connector or not frappe.db.exists("Jarvis Connector", row.connector):
+				frappe.throw(_("Row {0}: pick a connector that exists.").format(row.idx))
+			if not row.action:
+				frappe.throw(_("Row {0}: pick the connector action.").format(row.idx))
+			if (row.connector, row.action) in seen:
+				frappe.throw(_("Row {0}: this connector action is listed twice.").format(row.idx))
+			seen.add((row.connector, row.action))
+
 	def _validate_schedule(self):
 		from jarvis.chat.macro_scheduler import (
 			validate_schedule_day_of_month_or_throw,
@@ -245,6 +334,7 @@ class JarvisUserAgent(NotRenamable, Document):
 			"last_run_error",
 			"last_run_message",
 			"last_run_conversation",
+			"telegram_bot_username",
 		):
 			if before:
 				self.set(field, before.get(field))

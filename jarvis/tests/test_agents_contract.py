@@ -11,11 +11,12 @@ from __future__ import annotations
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.exceptions import PermissionDeniedError
+from jarvis.exceptions import JarvisError, PermissionDeniedError
 from jarvis.tests.test_part3_security import _as, _ensure_user
 from jarvis.tools.get_list import get_list
 from jarvis.tools.query import query
 
+REFUSAL = (frappe.ValidationError, frappe.PermissionError)
 USER_A = "afc-usera@example.com"
 USER_B = "afc-userb@example.com"
 ADMIN_B = "afc-adminb@example.com"  # System Manager, still not user A
@@ -166,6 +167,41 @@ def _seed_for_user_a() -> dict[str, str]:
 	return names
 
 
+def _seed_agent(owner: str) -> str:
+	"""A user agent row owned by ``owner``, written without its controller."""
+	doc = frappe.new_doc("Jarvis User Agent")
+	doc.update(
+		{
+			"agent_name": "afc agent",
+			"instructions": "help",
+			"agent_id": f"agent-u-{frappe.generate_hash(length=10)}",
+		}
+	)
+	doc.owner = owner
+	doc.name = frappe.generate_hash(length=10)
+	doc.db_insert()
+	return doc.name
+
+
+def _routine(agent: str, **over) -> dict:
+	values = {"doctype": "Jarvis Routine", "agent": agent, "title": "afc routine", "enabled": 1}
+	values.update(over)
+	return values
+
+
+def _refused(write) -> bool:
+	"""True when ``write`` raised: a refusal of any kind (role, row, validation)."""
+	try:
+		write()
+	except (frappe.ValidationError, frappe.PermissionError, JarvisError):
+		return True
+	return False
+
+
+def _routines_of(owner: str) -> list[str]:
+	return frappe.get_all("Jarvis Routine", filters={"routine_owner": owner}, pluck="name")  # test read
+
+
 def _visible(read) -> list[str]:
 	"""Names a generic read tool returns, or none when it refuses the doctype."""
 	try:
@@ -174,6 +210,18 @@ def _visible(read) -> list[str]:
 		return []
 	rows = result.get("rows") if isinstance(result, dict) else result
 	return [r["name"] for r in rows or []]
+
+
+def _kept_fields() -> tuple:
+	import inspect
+
+	from jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent import JarvisUserAgent
+
+	return tuple(
+		f
+		for f in FIELDS["Jarvis User Agent"]
+		if f'"{f}"' in inspect.getsource(JarvisUserAgent._keep_server_fields)
+	)
 
 
 class TestAgentsContract(FrappeTestCase):
@@ -245,3 +293,136 @@ class TestAgentsContract(FrappeTestCase):
 						)
 						self.assertNotIn(seeded[doctype], by_list)
 						self.assertNotIn(seeded[doctype], by_query)
+
+	def test_a_jarvis_user_cannot_write_routines_by_any_generic_door(self):
+		from frappe.client import insert as client_insert
+
+		from jarvis.tools.create_doc import create_doc
+		from jarvis.tools.update_doc import update_doc
+
+		agent_a = _seed_agent(USER_A)
+		agent_b = _seed_agent(USER_B)
+		owned = frappe.get_doc(_routine(agent_a, enabled=0))
+		owned.flags.from_agents_api = True
+		owned.routine_owner = USER_A
+		owned.insert(ignore_permissions=True)
+		before_a = _routines_of(USER_A)
+		with _as(USER_B):
+			for name, write in {
+				"orm insert": lambda: frappe.get_doc(_routine(agent_a, routine_owner=USER_A)).insert(),
+				"orm insert own agent": lambda: frappe.get_doc(_routine(agent_b)).insert(),
+				"frappe.client.insert": lambda: client_insert(_routine(agent_a, routine_owner=USER_A)),
+				"create_doc tool": lambda: create_doc(
+					"Jarvis Routine", {"agent": agent_a, "title": "x", "routine_owner": USER_A, "enabled": 1}
+				),
+				"update_doc tool": lambda: update_doc(
+					"Jarvis Routine", owned.name, {"routine_owner": USER_B, "enabled": 1}
+				),
+			}.items():
+				with self.subTest(door=name):
+					self.assertTrue(_refused(write), f"{name} was not refused")
+		self.assertEqual(_routines_of(USER_A), before_a)
+		self.assertEqual(_routines_of(USER_B), [])
+		self.assertEqual(frappe.db.get_value("Jarvis Routine", owned.name, "enabled"), 0)
+
+	def test_routine_insert_forces_the_caller_as_owner_and_off(self):
+		agent_b = _seed_agent(USER_B)
+		agent_a = _seed_agent(USER_A)
+		with _as(USER_B):
+			# A path that skips the role check but not the controller (no API flag).
+			doc = frappe.get_doc(_routine(agent_b, routine_owner=USER_A, version=7, next_run_at="2030-01-01"))
+			doc.insert(ignore_permissions=True)
+			self.assertEqual(
+				(doc.routine_owner, doc.enabled, doc.version, doc.next_run_at), (USER_B, 0, 1, None)
+			)
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_doc(_routine(agent_a)).insert(ignore_permissions=True)
+			doc.routine_owner = USER_A
+			with self.assertRaises(frappe.PermissionError):
+				doc.save(ignore_permissions=True)
+		frappe.local.jarvis_dispatch_depth = 1
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_doc(_routine(agent_b)).insert(ignore_permissions=True)
+		finally:
+			frappe.local.jarvis_dispatch_depth = 0
+
+	def test_routine_limits_trigger_and_steps_are_checked(self):
+		agent_b = _seed_agent(USER_B)
+		with _as(USER_B):
+			doc = frappe.get_doc(_routine(agent_b, max_items=500, max_model_calls=-3))
+			doc.insert(ignore_permissions=True)
+			self.assertEqual((doc.max_items, doc.max_model_calls), (50, 1))
+			for name, over in {
+				"bad cron": {"trigger_type": "schedule", "cron": "every day"},
+				"holidays without a list": {
+					"trigger_type": "schedule",
+					"cron": "0 9 * * *",
+					"skip_holidays": 1,
+				},
+				"event without a doctype": {"trigger_type": "document_event", "event": "on_submit"},
+				"event without an event": {"trigger_type": "document_event", "event_doctype": "ToDo"},
+				"condition not an object": {"event_condition": "[1, 2]"},
+				"condition not json": {"event_condition": "doc.status == 'Open'"},
+				"empty step": {"steps": [{"step_no": 1, "step": "  "}]},
+			}.items():
+				with self.subTest(name):
+					with self.assertRaises(frappe.ValidationError):
+						frappe.get_doc(_routine(agent_b, **over)).insert(ignore_permissions=True)
+
+	def test_agent_card_fields_are_checked(self):
+		def card(**over):
+			doc = frappe.new_doc("Jarvis User Agent")
+			doc.update({"agent_name": "afc", "instructions": "help"})
+			doc.update(over)
+			return doc
+
+		good = card(
+			avatar_color="#2f80ed",
+			model_ref="openrouter/anthropic/claude-sonnet-4.5",
+			skills_json='["gst-check", "gst-check"]',
+			visibility="Shared",
+			access=[
+				{"principal_type": "User", "principal": USER_B},
+				{"principal_type": "Role", "principal": "Jarvis User"},
+			],
+		)
+		good._validate_card()
+		self.assertEqual((good.avatar_shape, good.skills_json), ("circle", '["gst-check"]'))
+		bad = {
+			"avatar shape": {"avatar_shape": "triangle"},
+			"avatar color": {"avatar_color": "blue"},
+			"model without provider": {"model_ref": "gpt-5.1"},
+			"model dot dot segment": {"model_ref": "openrouter/../x"},
+			"model empty segment": {"model_ref": "openrouter//x"},
+			"skills not a list": {"skills_json": '"gst-check"'},
+			"skill with a slash": {"skills_json": '["a/b"]'},
+			"skill dot dot": {"skills_json": '[".."]'},
+			"21 skills": {"skills_json": str([f"s{n}" for n in range(21)]).replace("'", '"')},
+			"share with Guest": {"access": [{"principal_type": "User", "principal": "Guest"}]},
+			"share with All": {"access": [{"principal_type": "Role", "principal": "All"}]},
+			"share with Administrator": {
+				"access": [{"principal_type": "User", "principal": "Administrator"}]
+			},
+			"share with nobody real": {
+				"access": [{"principal_type": "User", "principal": "nobody@afc.example"}]
+			},
+			"shared with a shell": {"visibility": "Shared", "allow_shell": 1},
+			"shared with a browser": {"visibility": "Shared", "allow_browser": 1},
+			"connector that does not exist": {
+				"connector_actions": [{"connector": "afc-none", "action": "send"}]
+			},
+		}
+		for name, over in bad.items():
+			with self.subTest(name):
+				with self.assertRaises(REFUSAL):
+					card(**over)._validate_card()
+		frappe.db.set_value("User", USER_B, "enabled", 0)
+		try:
+			with self.assertRaises(REFUSAL):
+				card(access=[{"principal_type": "User", "principal": USER_B}])._validate_card()
+		finally:
+			frappe.db.set_value("User", USER_B, "enabled", 1)
+
+	def test_telegram_bot_username_is_kept_server_side(self):
+		self.assertIn("telegram_bot_username", _kept_fields())
