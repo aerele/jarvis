@@ -507,6 +507,12 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 	def outgoing_account(self):
 		"""A default outgoing account so the send queues; nothing here flushes the queue."""
 		frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+		smtp = "frappe.email.doctype.email_account.email_account.EmailAccount.validate_smtp_conn"
+		with patch(smtp):
+			self._insert_outgoing_account()
+		frappe.clear_cache()
+
+	def _insert_outgoing_account(self):
 		frappe.get_doc(
 			{
 				"doctype": "Email Account",
@@ -520,7 +526,6 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 				"always_use_account_email_id_as_sender": 1,
 			}
 		).insert(ignore_permissions=True)
-		frappe.clear_cache()
 
 	def agent_and_routine(self, key):
 		user, _roles = TEMPLATE_USERS[key]
