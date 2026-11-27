@@ -44,6 +44,34 @@ describe("AgentBriefTab", () => {
 		expect(fw.updateAgent).toHaveBeenCalledWith("a1", { enabled: 0 });
 	});
 
+	it("flipping Enabled keeps unsaved Brief text, even when the parent hands back a fresh agent object", async () => {
+		fw.updateAgent.mockResolvedValue({ name: "a1", enabled: 0, instructions: "Answer sales questions." });
+		const w = mount(AgentBriefTab, { props: { agent: agent() } });
+		await w.find("textarea.fc").setValue("Half typed brief");
+		await w.find("input.toggle").setValue(false);
+		await flushPromises();
+		expect(fw.updateAgent).toHaveBeenCalledWith("a1", { enabled: 0 });
+		await w.setProps({ agent: agent({ enabled: false }) });
+		expect(w.find("textarea.fc").element.value).toBe("Half typed brief");
+		expect(w.find("[data-label='Save']").attributes("disabled")).toBeUndefined();
+	});
+
+	it("a changed brief from the server replaces a clean draft but not a dirty one", async () => {
+		const w = mount(AgentBriefTab, { props: { agent: agent() } });
+		await w.setProps({ agent: agent({ instructions: "Server v2" }) });
+		expect(w.find("textarea.fc").element.value).toBe("Server v2");
+		await w.find("textarea.fc").setValue("My edit");
+		await w.setProps({ agent: agent({ instructions: "Server v3" }) });
+		expect(w.find("textarea.fc").element.value).toBe("My edit");
+	});
+
+	it("another agent opens with its own brief", async () => {
+		const w = mount(AgentBriefTab, { props: { agent: agent() } });
+		await w.find("textarea.fc").setValue("My edit");
+		await w.setProps({ agent: agent({ name: "a2", instructions: "Other brief" }) });
+		expect(w.find("textarea.fc").element.value).toBe("Other brief");
+	});
+
 	it("a non owner sees the brief read only", () => {
 		const w = mount(AgentBriefTab, { props: { agent: agent({ can_edit: false }) } });
 		expect(w.find("textarea.fc").exists()).toBe(false);
@@ -57,12 +85,11 @@ describe("AgentBriefTab", () => {
 		const w = mount(AgentBriefTab, { props: { agent: agent() } });
 		await w.find("[data-label='Delete agent']").trigger("click");
 		expect(fw.deleteAgent).not.toHaveBeenCalled();
-		expect(confirmCalls.at(-1).title).toContain("Sales bot");
-		const hideDialog = vi.fn();
-		await confirmCalls.at(-1).onConfirm({ hideDialog });
+		expect(w.find(".dialog").text()).toContain("Delete Sales bot?");
+		await w.find(".dialog [data-confirm], .dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(fw.deleteAgent).toHaveBeenCalledWith("a1");
-		expect(hideDialog).toHaveBeenCalled();
+		expect(w.find(".dialog").exists()).toBe(false);
 		expect(w.emitted("deleted")[0]).toEqual(["a1"]);
 	});
 
@@ -71,10 +98,18 @@ describe("AgentBriefTab", () => {
 		fw.deleteAgent.mockRejectedValue(new Error("Other people have routines on this agent."));
 		const w = mount(AgentBriefTab, { props: { agent: agent() } });
 		await w.find("[data-label='Delete agent']").trigger("click");
-		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		await w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(err).toHaveBeenCalled();
 		expect(w.emitted("deleted")).toBeFalsy();
+	});
+
+	it("Cancel closes the delete dialog and deletes nothing", async () => {
+		const w = mount(AgentBriefTab, { props: { agent: agent() } });
+		await w.find("[data-label='Delete agent']").trigger("click");
+		await w.find(".dialog [data-label='Cancel']").trigger("click");
+		expect(w.find(".dialog").exists()).toBe(false);
+		expect(fw.deleteAgent).not.toHaveBeenCalled();
 	});
 
 	it("a person the agent is shared with cannot delete it", () => {

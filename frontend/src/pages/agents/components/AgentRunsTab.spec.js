@@ -99,12 +99,16 @@ describe("AgentRunsTab", () => {
 		});
 	});
 
-	it("reloads the list when the drawer changed the run", async () => {
+	it("reloads the list when the run view closes, not on every change", async () => {
 		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
 		await flushPromises();
 		await w.find(".row[data-name='run1']").trigger("click");
 		api.listAgentRuns.mockClear();
-		w.findComponent({ name: "RoutineRunDrawer" }).vm.$emit("changed", run("run1", "stopped"));
+		const drawer = w.findComponent({ name: "RoutineRunDrawer" });
+		drawer.vm.$emit("changed", run("run1", "stopped"));
+		await flushPromises();
+		expect(api.listAgentRuns).not.toHaveBeenCalled();
+		drawer.vm.$emit("update:modelValue", false);
 		await flushPromises();
 		expect(api.listAgentRuns).toHaveBeenCalled();
 	});

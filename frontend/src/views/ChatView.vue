@@ -12278,7 +12278,10 @@ async function send(textArg, resendAck) {
 				bubbleVoiceAck: _optBubble.voiceAck,
 				preserveRequest: !!retryBubble || attachments.length > 0,
 			});
-			if (_plan.keepBubble) {
+			// An agent that is no longer shared: its sentence stays in the thread on the kept
+			// message (the inline error row), and the draft is also back in the composer.
+			const _agentGone = r.reason === "agent_unavailable";
+			if (_plan.keepBubble || _agentGone) {
 				// Keep the complete request (including files and any voice token) retryable.
 				// A text-only composer fallback cannot represent it. Store it in its
 				// originating scope, even if another conversation is now on screen.
@@ -12286,6 +12289,10 @@ async function send(textArg, resendAck) {
 				_pendingSends.add(_sentScope, _optBubble);
 				if (_originOnScreen && !messages.value.some((x) => x.name === tmpName))
 					messages.value = [...messages.value, _optBubble];
+				if (_agentGone) {
+					if (_originOnScreen && !input.value) input.value = text;
+					else if (!_originOnScreen && !drafts.value[_sentScope]) drafts.value[_sentScope] = text;
+				}
 			} else {
 				_pendingSends.remove(_sentScope, _optBubble.name);
 				// Drop the bubble (a main-composer send / a programmatic send). Restore its text to

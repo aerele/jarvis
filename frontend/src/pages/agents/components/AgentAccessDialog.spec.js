@@ -24,28 +24,52 @@ beforeEach(() => {
 });
 
 describe("AgentAccessDialog", () => {
-	it("uses one picker for people and roles, labelled by type", async () => {
+	it("has one search box and one list for people and roles, labelled by type", async () => {
 		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();
-		expect(w.findAll(".autocomplete")).toHaveLength(1);
-		await w.find(".autocomplete").trigger("focusin");
+		expect(w.findAll("input.fc")).toHaveLength(1);
+		expect(fw.searchShareTargets).toHaveBeenCalledWith("");
+		const rows = w.findAll("[data-pick]");
+		expect(rows[0].text()).toContain("Bob");
+		expect(rows[0].text()).toContain("bob@x.io");
+		expect(rows[0].text()).toContain("Person");
+		expect(rows[1].text()).toContain("Sales Manager");
+		expect(rows[1].text()).toContain("Role");
+	});
+
+	it("typing searches with the typed text after the debounce, and the list follows", async () => {
+		vi.useFakeTimers();
+		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();
-		expect(fw.searchShareTargets).toHaveBeenCalled();
-		const opts = w.findAll("button.opt").map((o) => o.text());
-		expect(opts[0]).toContain("Bob");
-		expect(opts[0]).toContain("Person");
-		expect(opts[1]).toContain("Sales Manager");
-		expect(opts[1]).toContain("Role");
+		fw.searchShareTargets.mockClear();
+		fw.searchShareTargets.mockResolvedValue([{ type: "Role", principal: "F0 Accounts", label: "F0 Accounts" }]);
+		const input = w.find("input.fc");
+		for (const text of ["a", "ac", "acct"]) {
+			await input.setValue(text);
+			await vi.advanceTimersByTimeAsync(50);
+		}
+		expect(fw.searchShareTargets).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(300);
+		expect(fw.searchShareTargets.mock.calls.map((c) => c[0])).toEqual(["acct"]);
+		expect(input.element.value).toBe("acct");
+		expect(w.findAll("[data-pick]").map((r) => r.attributes("data-pick"))).toEqual(["Role:F0 Accounts"]);
+		w.unmount();
+		vi.useRealTimers();
+	});
+
+	it("Enter in the search box adds the first match", async () => {
+		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
+		await flushPromises();
+		await w.find("input.fc").trigger("keydown", { key: "Enter" });
+		expect(w.find("[data-chip='User:bob@x.io']").exists()).toBe(true);
 	});
 
 	it("adds a person and a role, then saves with visibility Shared", async () => {
 		fw.setAccess.mockResolvedValue(agent({ visibility: "Shared" }));
 		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();
-		await w.find(".autocomplete").trigger("focusin");
-		await flushPromises();
-		await w.findAll("button.opt")[0].trigger("click");
-		await w.findAll("button.opt")[0].trigger("click");
+		await w.find("[data-pick='User:bob@x.io']").trigger("click");
+		await w.find("[data-pick='Role:Sales Manager']").trigger("click");
 		await w.find("[data-label='Save']").trigger("click");
 		await flushPromises();
 		expect(fw.setAccess).toHaveBeenCalledWith("a1", "Shared", [
@@ -71,9 +95,7 @@ describe("AgentAccessDialog", () => {
 		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();
 		expect(w.text()).toContain("Nobody yet");
-		await w.find(".autocomplete").trigger("focusin");
-		await flushPromises();
-		await w.findAll("button.opt")[0].trigger("click");
+		await w.find("[data-pick='User:bob@x.io']").trigger("click");
 		expect(w.text()).not.toContain("Nobody yet");
 		const chip = w.find("[data-chip='User:bob@x.io']");
 		expect(chip.find("[data-chip-name]").text()).toBe("Bob");

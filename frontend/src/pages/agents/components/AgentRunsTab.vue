@@ -111,8 +111,12 @@ async function load() {
 
 function changed(fresh) {
 	selected.value = { ...selected.value, ...fresh };
-	load();
 }
+
+// The list shows the runs' final states once the run view closes.
+watch(drawerOpen, (open) => {
+	if (!open) load();
+});
 
 function open(row) {
 	selected.value = row;

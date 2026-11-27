@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const api = vi.hoisted(() => ({ retryRun: vi.fn(), stopRun: vi.fn(), getRun: vi.fn() }));
@@ -194,5 +194,96 @@ describe("RoutineRunDrawer", () => {
 		await flushPromises();
 		expect(api.stopRun).toHaveBeenCalledWith("run1");
 		expect(w.emitted("changed")[0][0].status).toBe("stopped");
+	});
+
+	describe("polling", () => {
+		beforeEach(() => vi.useFakeTimers());
+		afterEach(() => vi.useRealTimers());
+
+		it("asks for the run every 3 seconds while it is queued and reports each answer", async () => {
+			api.getRun.mockResolvedValue(run("waiting_approval", { approval: gate() }));
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("queued") } });
+			expect(api.getRun).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.getRun).toHaveBeenCalledWith("run1");
+			expect(w.emitted("changed")[0][0].status).toBe("waiting_approval");
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(api.getRun).toHaveBeenCalledTimes(3);
+			w.unmount();
+		});
+
+		it("keeps asking while running and while waiting for approval", async () => {
+			api.getRun.mockResolvedValue(run("running"));
+			for (const s of ["running", "waiting_approval"]) {
+				api.getRun.mockClear();
+				const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run(s) } });
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(api.getRun).toHaveBeenCalledTimes(1);
+				w.unmount();
+			}
+		});
+
+		it("does not ask for a finished run, a closed dialog or an unmounted one", async () => {
+			api.getRun.mockResolvedValue(run("running"));
+			for (const s of ["completed", "failed", "stopped"]) {
+				const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run(s) } });
+				await vi.advanceTimersByTimeAsync(10000);
+				w.unmount();
+			}
+			const closed = mount(RoutineRunDrawer, { props: { modelValue: false, run: run("queued") } });
+			await vi.advanceTimersByTimeAsync(10000);
+			closed.unmount();
+			expect(api.getRun).not.toHaveBeenCalled();
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("queued") } });
+			w.unmount();
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(api.getRun).not.toHaveBeenCalled();
+		});
+
+		it("stops when the dialog closes and when the status turns final", async () => {
+			api.getRun.mockResolvedValue(run("running"));
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("queued") } });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.getRun).toHaveBeenCalledTimes(1);
+			await w.setProps({ modelValue: false });
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(api.getRun).toHaveBeenCalledTimes(1);
+			await w.setProps({ modelValue: true });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.getRun).toHaveBeenCalledTimes(2);
+			await w.setProps({ run: run("completed") });
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(api.getRun).toHaveBeenCalledTimes(2);
+			w.unmount();
+		});
+
+		it("after Approve it reloads at once and keeps polling until the run is final", async () => {
+			approvals.decideApproval.mockResolvedValue({ ok: true });
+			api.getRun.mockResolvedValue(run("running"));
+			const w = mount(RoutineRunDrawer, {
+				props: { modelValue: true, run: run("waiting_approval", { approval: gate() }) },
+			});
+			await w.find("[data-label='Approve']").trigger("click");
+			await flushPromises();
+			expect(api.getRun).toHaveBeenCalledTimes(1);
+			await w.setProps({ run: run("running") });
+			api.getRun.mockResolvedValue(run("completed"));
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.getRun).toHaveBeenCalledTimes(2);
+			expect(w.emitted("changed").at(-1)[0].status).toBe("completed");
+			await w.setProps({ run: run("completed") });
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(api.getRun).toHaveBeenCalledTimes(2);
+			w.unmount();
+		});
+
+		it("a failed poll does not break the next one", async () => {
+			api.getRun.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(run("running"));
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("queued") } });
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(api.getRun).toHaveBeenCalledTimes(2);
+			expect(w.emitted("changed")).toHaveLength(1);
+			w.unmount();
+		});
 	});
 });

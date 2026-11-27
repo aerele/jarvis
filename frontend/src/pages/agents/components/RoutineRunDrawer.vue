@@ -97,7 +97,7 @@
 // output. A failed run shows Retry, which starts a new run. A run waiting at its gate
 // shows the items with Approve and Reject (the approvals decide endpoint), and a run
 // that has not finished shows Stop.
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Badge, Button, Dialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { decideApproval } from "@/api";
@@ -139,6 +139,36 @@ function shown(value) {
 async function reload() {
 	emit("changed", await api.getRun(props.run.name));
 }
+
+// While the dialog is open and the run has not finished, ask for it again every 3 seconds. The
+// timer stops on close, on unmount and as soon as the status is final.
+const POLL_MS = 3000;
+const LIVE = ["queued", "running", "waiting_approval"];
+let timer = null;
+function stopPolling() {
+	clearInterval(timer);
+	timer = null;
+}
+async function poll() {
+	const name = props.run && props.run.name;
+	if (!name || !props.modelValue) return;
+	try {
+		const fresh = await api.getRun(name);
+		if (props.modelValue && props.run && props.run.name === name) emit("changed", fresh);
+	} catch {
+		// the next tick tries again
+	}
+}
+watch(
+	() => [props.modelValue, props.run && props.run.name, props.run && props.run.status],
+	() => {
+		const live = props.modelValue && props.run && LIVE.includes(props.run.status);
+		if (live && !timer) timer = setInterval(poll, POLL_MS);
+		else if (!live) stopPolling();
+	},
+	{ immediate: true }
+);
+onBeforeUnmount(stopPolling);
 
 async function decide(approve) {
 	busy.value = approve ? "approve" : "reject";

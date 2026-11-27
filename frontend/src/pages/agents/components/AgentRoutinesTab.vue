@@ -58,7 +58,7 @@
 						:loading="busy === r.name + ':run'"
 						@click="runNow(r)"
 					/>
-					<Button v-if="r.is_owner" variant="ghost" label="Delete" @click="confirmDelete(r)" />
+					<Button v-if="r.is_owner" variant="ghost" label="Delete" @click="deleting = r" />
 				</div>
 				<ol v-if="r.steps && r.steps.length" class="list-inside list-decimal text-sm text-ink-gray-6">
 					<li v-for="s in r.steps" :key="s.step_no">{{ s.label || s.step }}</li>
@@ -66,6 +66,13 @@
 			</div>
 		</div>
 
+		<AgentConfirmDialog
+			:modelValue="!!deleting"
+			:title="deleting ? `Delete ${deleting.title}?` : ''"
+			message="Deletes the routine and its run history. This can't be undone."
+			@update:modelValue="(v) => !v && (deleting = null)"
+			@confirm="confirmDelete"
+		/>
 		<RoutineRunDrawer v-model="drawerOpen" :run="drawerRun" @retried="load" @changed="changed" />
 	</div>
 </template>
@@ -75,10 +82,11 @@
 // plain words, and Delete (asks first). A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer.
 import { onMounted, ref, watch } from "vue";
-import { Badge, Button, FeatherIcon, Switch, confirmDialog, toast } from "frappe-ui";
+import { Badge, Button, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml, errMessage } from "@/lib/errors";
 import { runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
+import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
 const props = defineProps({ agent: { type: Object, required: true } });
@@ -89,6 +97,7 @@ const error = ref("");
 const busy = ref("");
 const drawerOpen = ref(false);
 const drawerRun = ref(null);
+const deleting = ref(null);
 
 async function load() {
 	loading.value = true;
@@ -139,30 +148,30 @@ async function runNow(r) {
 	}
 }
 
-function confirmDelete(r) {
-	confirmDialog({
-		title: `Delete ${r.title}?`,
-		message: "Deletes the routine and its run history. This can't be undone.",
-		onConfirm: async ({ hideDialog }) => {
-			// Close and drop the row first, so no stale row waits on the server.
-			hideDialog();
-			const before = routines.value;
-			routines.value = before.filter((x) => x.name !== r.name);
-			try {
-				await api.deleteRoutine(r.name);
-				await load();
-			} catch (e) {
-				routines.value = before;
-				toast.error(errHtml(e));
-			}
-		},
-	});
+async function confirmDelete() {
+	const r = deleting.value;
+	if (!r) return;
+	// Close and drop the row first, so no stale row waits on the server.
+	deleting.value = null;
+	const before = routines.value;
+	routines.value = before.filter((x) => x.name !== r.name);
+	try {
+		await api.deleteRoutine(r.name);
+		await load();
+	} catch (e) {
+		routines.value = before;
+		toast.error(errHtml(e));
+	}
 }
 
 function changed(fresh) {
 	drawerRun.value = { ...drawerRun.value, ...fresh };
-	load();
 }
+
+// The list shows the run's final state once the run view closes.
+watch(drawerOpen, (open) => {
+	if (!open) load();
+});
 
 async function openRun(name) {
 	try {

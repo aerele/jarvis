@@ -33,8 +33,15 @@
 		</p>
 
 		<div v-if="agent.is_owner" class="border-t pt-4">
-			<Button variant="subtle" theme="red" label="Delete agent" @click="confirmDelete" />
+			<Button variant="subtle" theme="red" label="Delete agent" @click="confirming = true" />
 		</div>
+		<AgentConfirmDialog
+			v-model="confirming"
+			:title="`Delete ${agent.agent_name}?`"
+			message="Deletes the agent, its routines and their run history. This can't be undone."
+			:loading="deleting"
+			@confirm="confirmDelete"
+		/>
 	</div>
 </template>
 
@@ -42,9 +49,10 @@
 // Brief tab: the instructions, the enabled Switch and, for the owner, Delete agent. Read only for a person who
 // may use the agent but does not own it.
 import { computed, ref, watch } from "vue";
-import { Button, FormControl, Switch, confirmDialog, toast } from "frappe-ui";
+import { Button, FormControl, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
+import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 
 const props = defineProps({ agent: { type: Object, required: true } });
 const emit = defineEmits(["updated", "deleted"]);
@@ -52,11 +60,21 @@ const emit = defineEmits(["updated", "deleted"]);
 const draft = ref(props.agent.instructions || "");
 const saving = ref(false);
 const switching = ref(false);
+const confirming = ref(false);
+const deleting = ref(false);
 const dirty = computed(() => draft.value !== (props.agent.instructions || ""));
 
+// Another agent opens with its own brief. A new brief from the server replaces the text only
+// while it is clean, so a flip of Enabled (or any other save) never discards what is being typed.
 watch(
-	() => [props.agent.name, props.agent.instructions],
+	() => props.agent.name,
 	() => (draft.value = props.agent.instructions || "")
+);
+watch(
+	() => props.agent.instructions,
+	(fresh, old) => {
+		if (draft.value === (old || "")) draft.value = fresh || "";
+	}
 );
 
 async function save() {
@@ -72,20 +90,17 @@ async function save() {
 	}
 }
 
-function confirmDelete() {
-	confirmDialog({
-		title: `Delete ${props.agent.agent_name}?`,
-		message: "Deletes the agent, its routines and their run history. This can't be undone.",
-		onConfirm: async ({ hideDialog }) => {
-			try {
-				await api.deleteAgent(props.agent.name);
-				hideDialog();
-				emit("deleted", props.agent.name);
-			} catch (e) {
-				toast.error(errHtml(e));
-			}
-		},
-	});
+async function confirmDelete() {
+	deleting.value = true;
+	try {
+		await api.deleteAgent(props.agent.name);
+		confirming.value = false;
+		emit("deleted", props.agent.name);
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		deleting.value = false;
+	}
 }
 
 async function toggle(on) {

@@ -36,14 +36,41 @@
 					<span v-if="!entries.length" class="text-sm text-ink-gray-4">Nobody yet</span>
 				</div>
 
-				<div @focusin="search.prime()" @click="search.prime()">
-					<Autocomplete
-						:options="options"
-						:modelValue="null"
+				<!-- Search box and an inline list inside the dialog body. Not the frappe-ui Autocomplete,
+				     whose popover is portaled outside a Dialog and loses the typed text to its focus trap
+				     (UserAgentToolPicker, PromotionRequestDialog). -->
+				<div class="flex flex-col gap-1" @keydown.enter.prevent="addFirst">
+					<FormControl
+						type="text"
 						placeholder="Add a person or a role…"
-						@update:query="search.onQuery"
-						@update:modelValue="(o) => o && add(o)"
+						autocomplete="off"
+						:modelValue="search.query.value"
+						@update:modelValue="search.onQuery"
 					/>
+					<div class="max-h-48 overflow-y-auto rounded border" role="group" aria-label="People and roles">
+						<Button
+							v-for="o in options"
+							:key="o.value"
+							variant="ghost"
+							class="!h-auto !w-full !justify-between !rounded-none !px-3 !py-1.5"
+							:data-pick="o.value"
+							@click="add(o)"
+						>
+							<span class="flex min-w-0 flex-col items-start text-left">
+								<span class="truncate text-sm text-ink-gray-8">{{ o.name }}</span>
+								<span v-if="o.type === 'User' && o.name !== o.principal" class="truncate text-xs text-ink-gray-5">{{
+									o.principal
+								}}</span>
+							</span>
+							<Badge variant="subtle" theme="gray" :label="TYPE_LABEL[o.type] || o.type" />
+						</Button>
+						<p v-if="search.loading.value && !options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
+							Searching…
+						</p>
+						<p v-else-if="!options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
+							No one matches.
+						</p>
+					</div>
 				</div>
 				<ErrorMessage :message="error" />
 			</div>
@@ -59,9 +86,9 @@
 
 <script setup>
 // Share dialog: who may use the agent. The list is saved with visibility Shared, or
-// Private when it is empty. One picker for people and roles, copied from AgentAccessEditor (Autocomplete + useLinkSearch).
+// Private when it is empty. One search box and list for people and roles (useLinkSearch).
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Autocomplete, Button, Dialog, ErrorMessage } from "frappe-ui";
+import { Badge, Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { useLinkSearch } from "@/composables/useLinkSearch";
 import { errMessage } from "@/lib/errors";
@@ -86,6 +113,7 @@ watch(
 		entries.value = (props.agent.access || []).map((a) => ({ type: a.type, principal: a.principal }));
 		error.value = "";
 		search.reprime();
+		search.prime();
 		nameEntries();
 	},
 	{ immediate: true }
@@ -98,7 +126,6 @@ const options = computed(() =>
 		.filter((t) => !taken(t.type).has(t.principal))
 		.map((t) => ({
 			value: t.type + ":" + t.principal,
-			label: `${t.label || t.principal} (${TYPE_LABEL[t.type] || t.type})`,
 			type: t.type,
 			principal: t.principal,
 			name: t.label || t.principal,
@@ -106,8 +133,11 @@ const options = computed(() =>
 );
 
 function add({ type, principal, name }) {
-	if (!taken(type).has(principal)) entries.value = [...entries.value, { type, principal, label: name }];
+	if (taken(type).has(principal)) return;
+	entries.value = [...entries.value, { type, principal, label: name }];
+	search.onQuery("");
 }
+const addFirst = () => options.value.length && add(options.value[0]);
 
 // People already shared with come back as bare emails: look each one up for its name.
 async function nameEntries() {

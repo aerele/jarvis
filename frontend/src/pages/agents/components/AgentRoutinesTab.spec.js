@@ -140,9 +140,9 @@ describe("AgentRoutinesTab", () => {
 		confirmCalls.length = 0;
 		await w.find("[data-label='Delete']").trigger("click");
 		expect(api.deleteRoutine).not.toHaveBeenCalled();
-		expect(confirmCalls.at(-1).title).toContain("Routine r1");
+		expect(w.find(".dialog").text()).toContain("Delete Routine r1?");
 		api.listRoutines.mockClear();
-		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		await w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(api.deleteRoutine).toHaveBeenCalledWith("r1");
 		expect(api.listRoutines).toHaveBeenCalled();
@@ -155,10 +155,9 @@ describe("AgentRoutinesTab", () => {
 		await flushPromises();
 		expect(w.text()).toContain("Routine r1");
 		await w.find("[data-label='Delete']").trigger("click");
-		const hideDialog = vi.fn();
-		const done = confirmCalls.at(-1).onConfirm({ hideDialog });
+		const done = w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
-		expect(hideDialog).toHaveBeenCalled();
+		expect(w.find(".dialog").exists()).toBe(false);
 		expect(w.text()).not.toContain("Routine r1");
 		api.listRoutines.mockResolvedValue([]);
 		finish({ name: "r1" });
@@ -173,17 +172,33 @@ describe("AgentRoutinesTab", () => {
 		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
 		await w.find("[data-label='Delete']").trigger("click");
-		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		await w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(err).toHaveBeenCalled();
 		expect(w.text()).toContain("Routine r1");
 	});
 
-	it("reloads after the drawer changed a run", async () => {
+	it("Cancel on the delete dialog deletes nothing", async () => {
 		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
+		await w.find("[data-label='Delete']").trigger("click");
+		await w.find(".dialog [data-label='Cancel']").trigger("click");
+		expect(w.find(".dialog").exists()).toBe(false);
+		expect(api.deleteRoutine).not.toHaveBeenCalled();
+	});
+
+	it("reloads when the run view closes", async () => {
+		api.runRoutineNow.mockResolvedValue({ name: "run1", status: "queued", steps: [] });
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		await w.find("[data-label='Run now']").trigger("click");
+		await flushPromises();
 		api.listRoutines.mockClear();
-		w.findComponent({ name: "RoutineRunDrawer" }).vm.$emit("changed", { name: "run1" });
+		const drawer = w.findComponent({ name: "RoutineRunDrawer" });
+		drawer.vm.$emit("changed", { name: "run1", status: "completed" });
+		await flushPromises();
+		expect(api.listRoutines).not.toHaveBeenCalled();
+		drawer.vm.$emit("update:modelValue", false);
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalled();
 	});
