@@ -11,6 +11,7 @@ from frappe.utils import add_to_date, now_datetime
 from jarvis.agents import api_channels, channels, door
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests.test_api import _FakeRequest
 
 LINK = "Jarvis Channel Link"
 CODE = "Jarvis Channel Link Code"
@@ -310,7 +311,7 @@ class TestChannelLink(UserAgentCase):
 			(api.channel_session, {"channel": "telegram", "account": self.account, "sender_id": SENDER}),
 			(api.channel_link_claim, {"code": "ABCDEFGH", "channel": "telegram", "account": self.account, "sender_id": SENDER}),
 		):
-			with self.subTest(fn=fn.__name__):
+			with self.subTest(fn=fn.__name__), patch.object(frappe, "request", _FakeRequest({}), create=True):
 				frappe.local.response.http_status_code = None
 				out = fn(**kwargs)
 				self.assertFalse(out.get("ok", False))
@@ -365,7 +366,7 @@ class TestChannelLink(UserAgentCase):
 		before = frappe.db.count("Error Log")
 		with patch(
 			"jarvis.admin_client.post_push_user_agents", side_effect=AdminUnreachableError(f"down {TOKEN}")
-		), patch("jarvis._redis_lock.redis_lock") as lock:
+		), patch("jarvis._redis_lock.redis_lock") as lock, patch.object(frappe.db, "rollback"):
 			lock.return_value.__enter__.return_value = True
 			user_agent_sync.run_sync()
 		self.assertGreaterEqual(frappe.db.count("Error Log"), before)
