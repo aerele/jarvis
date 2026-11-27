@@ -122,4 +122,6 @@ def _current(agent: str, user: str) -> tuple[str, str]:
 
 def _require_use(agent: str, user: str) -> None:
 	if not access.may_use(agent, user):
-		frappe.throw(_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+		)

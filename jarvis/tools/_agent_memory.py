@@ -17,10 +17,11 @@ from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools import _user_memory
 
 OFF_MESSAGE = "This agent does not keep memory. Its owner can turn memory on for it."
-UNKNOWN_MESSAGE = "This agent session is not valid, so memory is not available. Start a new chat with the agent."
+UNKNOWN_MESSAGE = (
+	"This agent session is not valid, so memory is not available. Start a new chat with the agent."
+)
 ROUTINE_MESSAGE = (
-	"Memory is not available in a routine run, where no one is present to check what is stored. "
-	"Do not retry."
+	"Memory is not available in a routine run, where no one is present to check what is stored. Do not retry."
 )
 DENIED_MESSAGE = "You cannot use this agent now, so its memory is not available."
 
@@ -38,6 +39,22 @@ def target() -> str | None:
 	if not cint(frappe.db.get_value(user_agents.DOCTYPE, context.agent, "memory_enabled")):
 		raise PermissionDeniedError(OFF_MESSAGE)
 	return context.agent
+
+
+def recall_for() -> dict | None:
+	"""The ``recall`` answer for an agent session or routine run, or None for an ordinary
+	chat. An agent that keeps no memory answers an empty memory (the session-start
+	warm-up asks every session); a routine run and an unknown agent are refused."""
+	context = user_agents.agent_context()
+	if context is None:
+		return None
+	if context.routine:
+		raise PermissionDeniedError(ROUTINE_MESSAGE)
+	if not context.agent:
+		raise PermissionDeniedError(UNKNOWN_MESSAGE)
+	if not cint(frappe.db.get_value(user_agents.DOCTYPE, context.agent, "memory_enabled")):
+		return {"content": "", "version": memory.EMPTY_VERSION}
+	return recall(context.agent)
 
 
 def recall(agent: str) -> dict:

@@ -23,9 +23,9 @@ from jarvis.tools import _agent_memory, _user_memory
 
 
 def recall() -> dict:
-	agent = _agent_memory.target()
-	if agent is not None:
-		return _agent_memory.recall(agent)
+	answer = _agent_memory.recall_for()
+	if answer is not None:
+		return answer
 	content = frappe.db.get_value(_user_memory.DOCTYPE, {"user": frappe.session.user}, "content") or ""
 	version = _user_memory.version_of(content)
 	_user_memory.note_seen(version)

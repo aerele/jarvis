@@ -34,7 +34,9 @@ def set_my_memory(agent: str, content: str, base_version: str | None = None) -> 
 	user_agents.require_enabled()
 	user = frappe.session.user
 	if not access.may_use(agent, user):
-		frappe.throw(_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+		)
 	if not cint(frappe.db.get_value(user_agents.DOCTYPE, agent, "memory_enabled")):
 		frappe.throw(_("This agent does not keep memory."))
 	try:
@@ -42,7 +44,9 @@ def set_my_memory(agent: str, content: str, base_version: str | None = None) -> 
 	except memory.MemoryConflict:
 		frappe.throw(_(STALE))
 	except memory.MemoryTooLarge as exc:
-		frappe.throw(_("Memory can be at most {0} bytes. This text is {1}.").format(memory.MAX_BYTES, exc.size))
+		frappe.throw(
+			_("Memory can be at most {0} bytes. This text is {1}.").format(memory.MAX_BYTES, exc.size)
+		)
 	return _ok(agent, memory.read(agent, user))
 
 
@@ -55,7 +59,9 @@ def clear_my_memory(agent: str) -> dict:
 	user = frappe.session.user
 	# A person who lost access can still wipe the memory they already have.
 	if not (access.may_use(agent, user) or memory.has_row(agent, user)):
-		frappe.throw(_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+		)
 	memory.clear(agent, user)
 	return _ok(agent, {"content": "", "version": memory.EMPTY_VERSION})
 

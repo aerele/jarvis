@@ -470,7 +470,10 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
-	if normalize_tool(tool) not in set(effective_tools(row)):
+	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
+	# session-start warm-up of every agent session passes quietly. The runtime allowlist
+	# (``effective_tools``) still hands the model the tool only while memory is on.
+	if normalize_tool(tool) != "recall" and normalize_tool(tool) not in set(effective_tools(row)):
 		return (
 			f"This agent is not allowed to use the {normalize_tool(tool)} tool. "
 			"Its owner can add the tool on the Agents page."

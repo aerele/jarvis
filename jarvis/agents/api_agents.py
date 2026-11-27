@@ -204,7 +204,7 @@ def _readable(name: str):
 	with while it is on. Anything else is a PermissionError."""
 	user = frappe.session.user
 	row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True) if name else None
-	if not row or not (row.owner == user and access.reaches(row, user) or access.row_allows(row, user)):
+	if not row or not ((row.owner == user and access.reaches(row, user)) or access.row_allows(row, user)):
 		frappe.throw(_("This agent was not found, or it is not shared with you."), frappe.PermissionError)
 	return row
 

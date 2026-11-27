@@ -69,7 +69,9 @@ def readable_skills() -> list[dict]:
 	# of skills the caller already listed are looked up, and only to leave held ones out.
 	held = set(
 		frappe.get_all(
-			SKILL, filters={"admin_hold": 1, "skill_name": ["in", [r.skill_name for r in rows]]}, pluck="skill_name"
+			SKILL,
+			filters={"admin_hold": 1, "skill_name": ["in", [r.skill_name for r in rows]]},
+			pluck="skill_name",
 		)
 		if rows
 		else []
@@ -98,7 +100,9 @@ def connector_action_problem(connector: str, action: str) -> str | None:
 	cannot read the connector (a colleague's personal one), or the action is not on, or
 	not known to, the connector. Raises ``PermissionError`` for the first."""
 	if not frappe.has_permission(CONNECTOR, "read", connector):
-		frappe.throw(_("You cannot use this connector, so you cannot give it to an agent."), frappe.PermissionError)
+		frappe.throw(
+			_("You cannot use this connector, so you cannot give it to an agent."), frappe.PermissionError
+		)
 	allowed = frappe.db.get_value(
 		CONNECTOR_CHILD,
 		{"parent": connector, "parenttype": CONNECTOR, "parentfield": "allowed_actions", "action": action},
@@ -159,9 +163,18 @@ def _build(row, user: str, extras: dict) -> dict:
 
 	dto = user_agents_api._shape(row)
 	if not is_owner:
-		dto["schedule"]["prompt"] = ""
+		dto["schedule"] = {
+			"enabled": False,
+			"frequency": "daily",
+			"weekday": "",
+			"day_of_month": None,
+			"time": None,
+			"prompt": "",
+			"next_run_at": None,
+		}
 		dto["last_run"] = {"at": None, "status": "", "error": "", "message": "", "conversation": None}
 		dto["sync"] = {**dto["sync"], "error": "", "message": ""}
+		dto["browser"] = {**dto["browser"], "sites": []}
 	dto.update(
 		{
 			"avatar": {"shape": row.avatar_shape or "circle", "color": row.avatar_color or ""},

@@ -65,9 +65,9 @@ def remember(content: str, base_version: str | None = None) -> dict:
 	agent = _agent_memory.target()
 	content = _checked_content(content)
 	base = _checked_base(base_version) or _user_memory.session_base()
-	if agent is not None:
-		return _agent_memory.save(agent, content, base)
 	try:
+		if agent is not None:
+			return _agent_memory.save(agent, content, base)
 		return _save(frappe.session.user, content, base)
 	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError) as e:
 		# A lock wait that failed (deadlock, timeout, or MariaDB's snapshot check:

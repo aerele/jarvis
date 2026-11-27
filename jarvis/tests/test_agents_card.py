@@ -138,7 +138,9 @@ class TestAgentCard(AgentCardCase):
 			with self.subTest(key=key), _as(OWNER), self.assertRaises(frappe.ValidationError):
 				api_agents.update_agent(agent.name, **{key: 1})
 		# The transport key frappe adds to a real request is not a field.
-		out = self.api(api_agents.update_agent, OWNER, agent.name, cmd="jarvis.agents.api_agents.update_agent")
+		out = self.api(
+			api_agents.update_agent, OWNER, agent.name, cmd="jarvis.agents.api_agents.update_agent"
+		)
 		self.assertEqual(out["name"], agent.name)
 
 	def test_non_owner_cannot_update(self):
@@ -150,6 +152,15 @@ class TestAgentCard(AgentCardCase):
 			api_agents.delete_agent(agent.name)
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_agents.set_access(agent.name, "Private", [])
+
+	def test_delete_agent_with_routines_is_refused_by_the_link_check(self):
+		agent = self.make_agent()
+		frappe.get_doc(
+			{"doctype": "Jarvis Routine", "agent": agent.name, "routine_owner": OWNER, "title": "Mine"}
+		).insert(ignore_permissions=True)
+		with _as(OWNER), self.assertRaises(frappe.LinkExistsError):
+			api_agents.delete_agent(agent.name)
+		self.assertTrue(frappe.db.exists(DOCTYPE, agent.name))
 
 	def test_delete_agent_by_owner(self):
 		agent = self.make_agent()
@@ -209,6 +220,8 @@ class TestAgentCard(AgentCardCase):
 		# Owner-only data keeps its keys and loses its values.
 		self.assertEqual(row["access"], [])
 		self.assertEqual(row["schedule"]["prompt"], "")
+		self.assertIsNone(row["schedule"]["next_run_at"])
+		self.assertEqual(row["browser"]["sites"], [])
 		self.assertIsNone(row["last_run"]["conversation"])
 		owner_rows = self.api(api_agents.list_agents, OWNER)
 		self.assertTrue(owner_rows[0]["can_edit"])
@@ -337,7 +350,9 @@ class TestAgentCard(AgentCardCase):
 		agent = self.make_agent()
 		for connector, action in ((conn, "nope"), (with_off, "read")):
 			with self.subTest(action=action), _as(OWNER), self.assertRaises(frappe.ValidationError):
-				api_agents.update_agent(agent.name, connector_actions=[{"connector": connector, "action": action}])
+				api_agents.update_agent(
+					agent.name, connector_actions=[{"connector": connector, "action": action}]
+				)
 
 	def test_owner_cannot_give_a_connector_they_cannot_see(self):
 		hidden = self.connector("afnotes", ("read",), scope="Personal", owner=OTHER)
@@ -526,7 +541,12 @@ class TestAgentConnectorGate(AgentCardCase):
 	def test_routine_run_is_checked_against_its_agent(self):
 		frappe.flags.in_agent_routine = True
 		frappe.flags.agent_routine_agent = self.agent.name
-		self.addCleanup(lambda: (setattr(frappe.flags, "in_agent_routine", None), setattr(frappe.flags, "agent_routine_agent", None)))
+		self.addCleanup(
+			lambda: (
+				setattr(frappe.flags, "in_agent_routine", None),
+				setattr(frappe.flags, "agent_routine_agent", None),
+			)
+		)
 		self.assertEqual(broker.call("afgithub", "create_issue", {})["error"]["code"], "action_not_on_agent")
 		self.assertTrue(broker.call("afgithub", "list_repos", {})["ok"])
 

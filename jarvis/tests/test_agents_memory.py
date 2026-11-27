@@ -74,6 +74,16 @@ class TestAgentMemory(UserAgentCase):
 		got = recall()
 		self.assertEqual(got, {"content": "- prefers short answers", "version": out["version"]})
 
+	def test_a_busy_row_lock_is_retry_later_not_a_receipt(self):
+		from jarvis.exceptions import RetryLaterError
+
+		self.session(OWNER)
+		with (
+			patch.object(memory, "write", side_effect=frappe.QueryTimeoutError),
+			self.assertRaises(RetryLaterError),
+		):
+			remember("- busy")
+
 	def test_telegram_session_uses_the_same_agent_memory(self):
 		self.save(OWNER, "- from the web", key=WEB_KEY.format(self.agent.agent_id))
 		self.session(OWNER, TELEGRAM_KEY.format(self.agent.agent_id))
@@ -106,8 +116,8 @@ class TestAgentMemory(UserAgentCase):
 		self.session(OWNER)
 		with self.assertRaises(PermissionDeniedError):
 			remember("- nope")
-		with self.assertRaises(PermissionDeniedError):
-			recall()
+		# recall answers an empty memory, so the session-start warm-up stays quiet.
+		self.assertEqual(recall(), {"content": "", "version": memory.EMPTY_VERSION})
 		self.assertIsNone(self.stored(OWNER))
 		# Nothing fell through to the person's own memory either.
 		self.assertFalse(frappe.db.exists(USER_MEMORY, {"user": OWNER}))
@@ -200,11 +210,18 @@ class TestAgentMemory(UserAgentCase):
 			self.assertIsNone(user_agents.tool_refusal(key, OTHER, tool), tool)
 		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "get_doc"))
 		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
-		for tool in ("recall", "remember"):
-			self.assertIn("not allowed", user_agents.tool_refusal(key, OWNER, tool))
+		self.assertIn("not allowed", user_agents.tool_refusal(key, OWNER, "remember"))
+		# recall is read only and answers empty, so it is never what refuses a warm-up.
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "recall"))
+		# ... but only for a person who may use the agent.
+		third = THIRD_USER()
+		self.assertIn("belongs to someone else", user_agents.tool_refusal(key, third, "recall"))
 
 	def test_memory_tools_never_push_the_tool_count_over_the_cap(self):
-		row = frappe._dict(tools_json=str([f"t{i}" for i in range(user_agents.MAX_TOOLS)]).replace("'", '"'), memory_enabled=1)
+		row = frappe._dict(
+			tools_json=str([f"t{i}" for i in range(user_agents.MAX_TOOLS)]).replace("'", '"'),
+			memory_enabled=1,
+		)
 		tools = user_agents.effective_tools(row)
 		self.assertEqual(len(tools), user_agents.MAX_TOOLS)
 		self.assertEqual(tools[-2:], ["recall", "remember"])
@@ -225,7 +242,9 @@ class TestAgentMemory(UserAgentCase):
 
 	def test_api_reads_and_writes_the_callers_own_row_only(self):
 		with _as(OTHER):
-			out = api_memory.set_my_memory(self.agent.name, "- other private fact", memory.EMPTY_VERSION)["data"]
+			out = api_memory.set_my_memory(self.agent.name, "- other private fact", memory.EMPTY_VERSION)[
+				"data"
+			]
 		self.assertEqual(out["content"], "- other private fact")
 		self.assertEqual(out["bytes"], len("- other private fact"))
 		self.assertEqual(out["max_bytes"], memory.MAX_BYTES)
@@ -244,7 +263,9 @@ class TestAgentMemory(UserAgentCase):
 		with _as(OWNER), self.assertRaises(frappe.PermissionError):
 			frappe.get_list(MEMORY, filters={"user": OTHER})
 		with _as(OWNER):
-			self.assertFalse(frappe.has_permission(MEMORY, "read", frappe.db.get_value(MEMORY, {"user": OTHER})))
+			self.assertFalse(
+				frappe.has_permission(MEMORY, "read", frappe.db.get_value(MEMORY, {"user": OTHER}))
+			)
 
 	def test_api_compare_and_set(self):
 		with _as(OWNER):
@@ -297,3 +318,78 @@ class TestAgentMemory(UserAgentCase):
 		with _as(OWNER):
 			frappe.get_doc(DOCTYPE, self.agent.name).delete()
 		self.assertEqual(frappe.db.count(MEMORY, {"agent": self.agent.name}), 0)
+
+
+def THIRD_USER():
+	from jarvis.tests.test_part3_security import _ensure_user
+
+	_ensure_user("ua-third@example.com", ["Jarvis User"])
+	return "ua-third@example.com"
+
+
+class TestAgentMemoryThroughCallTool(UserAgentCase):
+	"""The path the plugin's session-start injection and the model's tools really take:
+	``jarvis.api.call_tool`` with a Chat Session row that maps the key to a person."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
+		frappe.set_user("Administrator")
+		frappe.db.delete(MEMORY)
+		self.agent = self.make_agent(tools_json='["get_list"]')
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, self.agent.name)
+			doc.visibility = "Shared"
+			doc.set("access", [{"principal_type": "User", "principal": OTHER}])
+			doc.save()
+		with _as(OWNER):
+			self.owner_key = user_agents.mint_session(self.agent.agent_id, OWNER)
+		with _as(OTHER):
+			self.other_key = user_agents.mint_session(self.agent.agent_id, OTHER)
+		self.addCleanup(frappe.set_user, "Administrator")
+
+	def call(self, key, tool, args=None):
+		from jarvis import api
+		from jarvis.tests.test_api import _FakeRequest
+
+		headers = {"X-Jarvis-Token": "t", "X-Jarvis-Session": key}
+		with (
+			patch.object(frappe, "request", _FakeRequest(headers), create=True),
+			patch("jarvis.api.validate_plugin_request", return_value=key),
+			patch("jarvis.chat.device.session_device_is_stale", return_value=False),
+			patch("jarvis.api._persist_and_publish_tool_call"),
+			patch("frappe.enqueue"),
+		):
+			frappe.local.response.http_status_code = 200
+			return api.call_tool(tool=tool, args=args or {})
+
+	def test_each_person_reads_and_writes_their_own_row(self):
+		self.assertTrue(self.call(self.other_key, "remember", {"content": "- other fact"})["ok"])
+		self.assertTrue(self.call(self.owner_key, "remember", {"content": "- owner fact"})["ok"])
+		self.assertEqual(
+			frappe.db.get_value(MEMORY, {"agent": self.agent.name, "user": OTHER}, "content"), "- other fact"
+		)
+		out = self.call(self.other_key, "recall")
+		self.assertEqual(out["data"]["content"], "- other fact")
+		self.assertEqual(self.call(self.owner_key, "recall")["data"]["content"], "- owner fact")
+		# Nothing went to the people's own memory.
+		self.assertFalse(frappe.db.exists(USER_MEMORY, {"user": ["in", [OWNER, OTHER]]}))
+
+	def test_memory_off_answers_recall_empty_and_refuses_remember(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
+		out = self.call(self.other_key, "recall")
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(out["data"]["content"], "")
+		out = self.call(self.other_key, "remember", {"content": "- x"})
+		self.assertFalse(out["ok"])
+		self.assertEqual(frappe.local.response.http_status_code, 403)
+		self.assertEqual(frappe.db.count(MEMORY), 0)
+
+	def test_an_unshared_person_is_refused_at_the_door(self):
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, self.agent.name)
+			doc.visibility = "Private"
+			doc.save()
+		out = self.call(self.other_key, "recall")
+		self.assertFalse(out["ok"])
+		self.assertEqual(frappe.local.response.http_status_code, 403)
