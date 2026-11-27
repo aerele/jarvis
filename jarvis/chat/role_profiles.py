@@ -134,6 +134,8 @@ _STANDARD_TOOLS_ALLOW = [
 	"jarvis__preview_doc",
 	"jarvis__preview_landed_cost_voucher",
 	"jarvis__preview_import",
+	"jarvis__propose_agent",
+	"jarvis__propose_routine",
 	"jarvis__query",
 	"jarvis__query_file",
 	"jarvis__query_report",
@@ -147,8 +149,10 @@ _STANDARD_TOOLS_ALLOW = [
 	"jarvis__run_import",
 	"jarvis__run_method",
 	"jarvis__run_report",
+	"jarvis__save_agent",
 	"jarvis__save_agent_dashboard",
 	"jarvis__save_dashboard",
+	"jarvis__save_routine",
 	"jarvis__schedule_run",
 	"jarvis__send_email",
 	"jarvis__share_doc",
@@ -168,13 +172,15 @@ _STANDARD_TOOLS_ALLOW = [
 
 
 def standard_tools_allow() -> list[str]:
-	"""The 72-tool allow list for the ``standard`` tier (spec §3 sized 68;
+	"""The 78-tool allow list for the ``standard`` tier (spec §3 sized 68;
 	session_status pulled to the drop list for the fleet-wide white-label deny;
 	the two MCP connector tools added after; memory_get/memory_search pulled to
 	the drop list for the fleet-wide native cross-user memory deny; the per-user
 	bench memory tools remember/recall added so standard-tier memory works;
 	get_comments added as the read side of add_comment;
-	schedule_run added: a standard user may set a one-time run, behind its card)."""
+	schedule_run added: a standard user may set a one-time run, behind its card;
+	propose_agent, save_agent, propose_routine and save_routine added: the root
+	agent's builder, saves behind their card)."""
 	return list(_STANDARD_TOOLS_ALLOW)
 
 

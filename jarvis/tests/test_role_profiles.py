@@ -89,7 +89,7 @@ class TestRoleProfiles(FrappeTestCase):
 
 	def test_standard_tools_allow_excludes_drops_keeps_features(self):
 		allow = set(role_profiles.standard_tools_allow())
-		self.assertEqual(len(allow), 74)
+		self.assertEqual(len(allow), 78)
 		for kept in (
 			"exec",
 			"read",
@@ -112,6 +112,11 @@ class TestRoleProfiles(FrappeTestCase):
 			"jarvis__get_comments",
 			# a one-time run from chat, behind its confirmation card
 			"jarvis__schedule_run",
+			# the root agent's builder
+			"jarvis__propose_agent",
+			"jarvis__save_agent",
+			"jarvis__propose_routine",
+			"jarvis__save_routine",
 		):
 			self.assertIn(kept, allow)
 		for dropped in (
@@ -127,16 +132,17 @@ class TestRoleProfiles(FrappeTestCase):
 		):
 			self.assertNotIn(dropped, allow)
 
-	def test_tool_universe_is_103(self):
-		# standard_tools_allow() (74) + STANDARD_DROP_TOOLS (29) must
+	def test_tool_universe_is_107(self):
+		# standard_tools_allow() (78) + STANDARD_DROP_TOOLS (29) must
 		# reconstruct the evidence-captured 94-tool universe plus the two MCP
 		# connector tools, the two per-user memory tools, get_comments and schedule_run and landed-cost preview added after (101),
+		# and the four builder tools (propose_agent, save_agent, propose_routine, save_routine) added last (107),
 		# with no overlap and no gap.
 		allow = set(role_profiles.standard_tools_allow())
 		drop = set(role_profiles.STANDARD_DROP_TOOLS)
 		self.assertEqual(len(drop), 29)
 		self.assertEqual(allow & drop, set())
-		self.assertEqual(len(allow | drop), 103)
+		self.assertEqual(len(allow | drop), 107)
 
 	def test_shared_core_membership(self):
 		shared = role_profiles.SHARED_CORE_SKILLS

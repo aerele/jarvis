@@ -374,6 +374,11 @@ const RECEIPT_VERB = {
 	run_import: { past: "Queued", present: "queue" },
 	// A one-time macro: "Scheduled “Review comments” to run once".
 	schedule_run: { past: "Scheduled", present: "schedule" },
+	// The root agent's builder: the saves ask first, the proposals only describe.
+	propose_agent: { past: "Drafted", present: "draft" },
+	save_agent: { past: "Saved", present: "save" },
+	propose_routine: { past: "Drafted", present: "draft" },
+	save_routine: { past: "Saved", present: "save" },
 };
 
 function pluralize(word, n) {
