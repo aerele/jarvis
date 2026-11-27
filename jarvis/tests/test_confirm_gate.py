@@ -44,7 +44,7 @@ class TestUnifiedBrakeCovered(FrappeTestCase):
 	covered sets (a deliberate behaviour change from the old macro set, which used
 	to cover it)."""
 
-	def test_brake_is_the_six_always_ask_tools(self):
+	def test_brake_is_the_eight_always_ask_tools(self):
 		# schedule_run: scheduling work to run later, unattended, is the user's call
 		# every time, never an armed macro's or an approved skill's.
 		self.assertEqual(
@@ -57,6 +57,9 @@ class TestUnifiedBrakeCovered(FrappeTestCase):
 					"create_custom_skill",
 					"call_connector",
 					"schedule_run",
+					# The root agent's builder saves: an agent or a routine runs unattended later.
+					"save_agent",
+					"save_routine",
 				}
 			),
 		)

@@ -73,6 +73,9 @@ BROWSER_LIMIT_SENTENCE = f"Only {MAX_BROWSER_PER_SITE} agents per workspace can 
 TOOL_PREFIX = "jarvis__"
 # Never picked and never stored in ``tools_json``: they follow ``memory_enabled``.
 MEMORY_TOOLS = ("recall", "remember")
+# The root agent's builder tools. Never picked, and refused in an agent session or a
+# routine run: an agent must not build or change agents.
+BUILDER_TOOLS = ("propose_agent", "save_agent", "propose_routine", "save_routine")
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -223,7 +226,7 @@ def pickable_tools() -> dict[str, str]:
 	installed = set(frappe.get_installed_apps())
 	registered = set(list_tools())
 	out = {}
-	for tool in sorted(((READ_TOOLS | WRITE_TOOLS) & registered) - _DELEGATE_ONLY):
+	for tool in sorted(((READ_TOOLS | WRITE_TOOLS) & registered) - _DELEGATE_ONLY - set(BUILDER_TOOLS)):
 		app = next((a for a, tools in _APP_TOOLS.items() if tool in tools), None)
 		if app and app not in installed:
 			continue
@@ -269,7 +272,7 @@ def effective_tools(row) -> list[str]:
 	"""The tools an agent may call: the owner's picks, plus ``recall`` and ``remember``
 	while ``memory_enabled`` is on. The runtime allowlist and ``tool_refusal`` both use
 	this, so they never differ. At most ``MAX_TOOLS``, the memory tools kept."""
-	picked = [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS]
+	picked = [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + BUILDER_TOOLS]
 	if not cint(row.get("memory_enabled")):
 		return picked[:MAX_TOOLS]
 	return picked[: MAX_TOOLS - len(MEMORY_TOOLS)] + list(MEMORY_TOOLS)
@@ -477,6 +480,8 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
+	if normalize_tool(tool) in BUILDER_TOOLS:
+		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
 	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.

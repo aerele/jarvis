@@ -38,6 +38,7 @@ create_custom_skill create_dashboard create_dashboard_chart finish_app_learning_
 list_app_modules read_app_source get_cycle_count_inputs get_purchase_match_inputs get_receivables_review_inputs get_ticket_triage_inputs
 prepare_reorder_review recall record_agent_run record_app_wiki remember run_stock_variance_evaluation save_agent_dashboard stage_ticket_triage_proposals
 save_dashboard schedule_run update_wiki
+propose_agent save_agent propose_routine save_routine
 """.split()
 )
 

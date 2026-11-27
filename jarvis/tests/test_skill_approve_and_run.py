@@ -1790,6 +1790,9 @@ class TestSkillAutorunPartition(FrappeTestCase):
 					"create_custom_skill",
 					"call_connector",
 					"schedule_run",
+					# The root agent's builder saves always ask.
+					"save_agent",
+					"save_routine",
 				}
 			),
 		)
