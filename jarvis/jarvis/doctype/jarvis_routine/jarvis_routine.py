@@ -144,6 +144,10 @@ class JarvisRoutine(NotRenamable, Document):
 			frappe.throw(_("Pick the document type that starts the routine."))
 		if self.event not in EVENTS:
 			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
+		if cint(self.enabled):
+			from jarvis.agents import triggers
+
+			triggers.validate_condition(self.event_doctype, self.event_condition, self.routine_owner)
 
 	def _validate_steps(self):
 		# TODO(Task 5): check each step name against the step registry and its params.

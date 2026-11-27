@@ -196,7 +196,7 @@ def _condition_ok(routine: dict, doc) -> bool:
 	if not raw or not str(raw).strip():
 		return True
 	try:
-		return condition_matches(json.loads(raw), doc)
+		return condition_matches(json.loads(raw), doc, routine["routine_owner"])
 	except (ConditionError, TypeError, ValueError) as e:
 		_log_quietly(f"Routine condition not understood: {routine['name']}", str(e))
 		return False
@@ -209,44 +209,74 @@ def _log_quietly(title: str, message: str | None = None) -> None:
 		pass
 
 
-def condition_matches(condition, doc) -> bool:
+def condition_matches(condition, doc, owner: str | None = None) -> bool:
 	"""Evaluate a field filter against ``doc`` (grammar: contract "Amendments 5").
-	Raises ``ConditionError`` when ``condition`` is outside the grammar."""
+	Raises ``ConditionError`` when ``condition`` is outside the grammar, or, when
+	``owner`` is given, names a field that person may not read."""
+	clauses = _clauses(condition)
+	if owner:
+		meta = frappe.get_meta(doc.doctype)
+		for field, _tests in clauses:
+			_check_field(meta, field, owner)
+	return all(_test(f, op, operand, doc.get(f), doc) for f, tests in clauses for op, operand in tests)
+
+
+def _clauses(condition) -> list[tuple[str, list]]:
+	"""[(field, [(operator, operand)])], checked against the grammar."""
 	if not isinstance(condition, dict):
 		raise ConditionError("The condition must be a JSON object.")
-	results = [_field_matches(field, test, doc) for field, test in condition.items()]
-	return all(results)
+	out = []
+	for field, test in condition.items():
+		if not isinstance(field, str) or not field.isidentifier():
+			raise ConditionError(f"Field name not allowed: {field!r}")
+		tests = test if isinstance(test, dict) else {"=": test}
+		if not tests:
+			raise ConditionError(f"No test for field {field}.")
+		for op, operand in tests.items():
+			if op not in OPERATORS:
+				raise ConditionError(f"Operator not allowed: {op!r}")
+			if op in ("in", "not in") and not isinstance(operand, list):
+				raise ConditionError(f"{op} needs a list.")
+		out.append((field, list(tests.items())))
+	return out
 
 
-def _field_matches(field, test, doc) -> bool:
-	if not isinstance(field, str) or not field.isidentifier():
-		raise ConditionError(f"Field name not allowed: {field!r}")
-	tests = test if isinstance(test, dict) else {"=": test}
-	if not tests:
-		raise ConditionError(f"No test for field {field}.")
-	value = doc.get(field)
-	checks = [_test(field, op, operand, value, doc) for op, operand in tests.items()]
-	return all(checks)
+READABLE_SYSTEM_FIELDS = ("name", "owner", "modified_by", "creation", "modified", "docstatus")
+UNTESTABLE_TYPES = frozenset(
+	("Password", "Table", "Table MultiSelect", "Section Break", "Column Break", "Tab Break", "HTML", "Button")
+)
 
 
-def _test(field, op, operand, value, doc) -> bool:
-	if op not in OPERATORS:
-		raise ConditionError(f"Operator not allowed: {op!r}")
-	if op == "changed":
-		return bool(doc.has_value_changed(field)) == bool(operand)
-	if op in ("in", "not in"):
-		if not isinstance(operand, list):
-			raise ConditionError(f"{op} needs a list.")
-		found = any(_same(value, item) for item in operand)
-		return found if op == "in" else not found
-	if op == "=":
-		return _same(value, operand)
-	if op == "!=":
-		return not _same(value, operand)
-	if value is None:
-		return False
-	left, right = _comparable(value, operand)
-	return {">": left > right, ">=": left >= right, "<": left < right, "<=": left <= right}[op]
+def _check_field(meta, field: str, owner: str) -> None:
+	"""The field must be one ``owner`` can read, or a condition would leak its value
+	through whether the routine fired."""
+	if field in READABLE_SYSTEM_FIELDS:
+		return
+	df = meta.get_field(field)
+	if not df or df.fieldtype in UNTESTABLE_TYPES or df.hidden or field.startswith("_"):
+		raise ConditionError(f"Field not allowed: {field}")
+	if (df.permlevel or 0) not in meta.get_permlevel_access("read", user=owner):
+		raise ConditionError(f"Field not readable by the routine owner: {field}")
+
+
+def validate_condition(doctype: str, condition, owner: str) -> None:
+	"""Refuse a routine whose owner cannot read ``doctype``, or whose condition is not
+	in the grammar or names a field the owner may not read. Raises ``frappe.ValidationError``."""
+	from frappe import _
+
+	if not frappe.has_permission(doctype, "read", user=owner):
+		frappe.throw(_("You need read access to {0} to start a routine from it.").format(_(doctype)))
+	if not condition or not str(condition).strip():
+		return
+	try:
+		parsed = json.loads(condition) if isinstance(condition, str) else condition
+		meta = frappe.get_meta(doctype)
+		for field, _tests in _clauses(parsed):
+			_check_field(meta, field, owner)
+	except ConditionError as e:
+		frappe.throw(_("The condition cannot be used: {0}").format(str(e)))
+	except (TypeError, ValueError):
+		frappe.throw(_("The condition must be a JSON object of field filters."))
 
 
 def _same(value, operand) -> bool:

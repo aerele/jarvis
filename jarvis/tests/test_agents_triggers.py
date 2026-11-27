@@ -237,3 +237,49 @@ class TestRoutineTriggers(UserAgentCase):
 		self.assertIn("ToDo", triggers._routine_map())
 		routine_store.delete_routine(name, owner=OWNER)
 		self.assertNotIn("ToDo", triggers._routine_map())
+
+	# fields the owner may not read
+
+	def test_condition_on_unreadable_permlevel_field_is_refused_and_does_not_fire(self):
+		name = self.doc_routine('{"description": "first"}')
+		with self._field_level(1):
+			with self.assertRaises(frappe.ValidationError):
+				triggers.validate_condition("ToDo", '{"description": "first"}', OWNER)
+			self.todo()
+		self.start.assert_not_called()
+		self.assertTrue(name)
+
+	def _field_level(self, level):
+		df = frappe._dict(fieldtype="Data", hidden=0, permlevel=level)
+		return patch("frappe.model.meta.Meta.get_field", return_value=df)
+
+	def test_password_hidden_and_unknown_fields_are_refused(self):
+		df = frappe._dict(fieldtype="Password", hidden=0, permlevel=0)
+		with patch("frappe.model.meta.Meta.get_field", return_value=df):
+			with self.assertRaises(frappe.ValidationError):
+				triggers.validate_condition("ToDo", '{"description": "x"}', OWNER)
+		df = frappe._dict(fieldtype="Data", hidden=1, permlevel=0)
+		with patch("frappe.model.meta.Meta.get_field", return_value=df):
+			with self.assertRaises(frappe.ValidationError):
+				triggers.validate_condition("ToDo", '{"description": "x"}', OWNER)
+		for bad in ('{"no_such_field": 1}', '{"_assign": "x"}', '{"idx": 1}'):
+			with self.assertRaises(frappe.ValidationError):
+				triggers.validate_condition("ToDo", bad, OWNER)
+		triggers.validate_condition("ToDo", '{"status": "Open", "owner": "a", "docstatus": 0}', OWNER)
+
+	def test_unknown_field_at_fire_time_does_not_fire(self):
+		name = self.doc_routine()
+		frappe.db.set_value(ROUTINE, name, "event_condition", '{"no_such_field": 1}')
+		triggers.clear_cache()
+		self.todo()
+		self.start.assert_not_called()
+
+	def test_owner_without_read_on_the_doctype_is_refused_at_save(self):
+		with self.assertRaises(frappe.ValidationError):
+			self.routine(trigger_type="document_event", event_doctype="Error Log", event="on_update")
+		# saved off is fine; only switching on is refused
+		name = self.routine(
+			enabled=False, trigger_type="document_event", event_doctype="Error Log", event="on_update"
+		)
+		with self.assertRaises(frappe.ValidationError):
+			routine_store.set_enabled(name, True, owner=OWNER)
