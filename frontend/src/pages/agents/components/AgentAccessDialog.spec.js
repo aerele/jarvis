@@ -66,4 +66,38 @@ describe("AgentAccessDialog", () => {
 		await flushPromises();
 		expect(fw.setAccess).toHaveBeenCalledWith("a1", "Private", []);
 	});
+
+	it("shows a picked person as a name with the email beside it, and hides Nobody yet", async () => {
+		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
+		await flushPromises();
+		expect(w.text()).toContain("Nobody yet");
+		await w.find(".autocomplete").trigger("focusin");
+		await flushPromises();
+		await w.findAll("button.opt")[0].trigger("click");
+		expect(w.text()).not.toContain("Nobody yet");
+		const chip = w.find("[data-chip='User:bob@x.io']");
+		expect(chip.find("[data-chip-name]").text()).toBe("Bob");
+		expect(chip.find("[data-chip-email]").text()).toBe("bob@x.io");
+	});
+
+	it("names a person who was already shared with", async () => {
+		fw.searchShareTargets.mockImplementation(async (txt) =>
+			txt === "bob@x.io" ? [{ type: "User", principal: "bob@x.io", label: "Bob" }] : []
+		);
+		const w = mount(AgentAccessDialog, {
+			props: { modelValue: true, agent: agent({ access: [{ type: "User", principal: "bob@x.io" }] }) },
+		});
+		await flushPromises();
+		expect(w.find("[data-chip='User:bob@x.io'] [data-chip-name]").text()).toBe("Bob");
+	});
+
+	it("a role chip shows the role name only", async () => {
+		const w = mount(AgentAccessDialog, {
+			props: { modelValue: true, agent: agent({ access: [{ type: "Role", principal: "Sales Manager" }] }) },
+		});
+		await flushPromises();
+		const chip = w.find("[data-chip='Role:Sales Manager']");
+		expect(chip.find("[data-chip-name]").text()).toBe("Sales Manager");
+		expect(chip.find("[data-chip-email]").exists()).toBe(false);
+	});
 });

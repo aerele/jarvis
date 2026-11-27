@@ -14,9 +14,16 @@
 					<div
 						v-for="e in entries"
 						:key="e.type + ':' + e.principal"
+						:data-chip="e.type + ':' + e.principal"
 						class="flex h-6 items-center gap-1 rounded bg-surface-gray-2 px-2 text-sm text-ink-gray-8"
 					>
-						<span class="truncate">{{ e.principal }}</span>
+						<span data-chip-name class="truncate">{{ e.label || e.principal }}</span>
+						<span
+							v-if="e.type === 'User' && e.label && e.label !== e.principal"
+							data-chip-email
+							class="truncate text-ink-gray-5"
+							>{{ e.principal }}</span
+						>
 						<Button
 							variant="ghost"
 							icon="x"
@@ -35,7 +42,7 @@
 						:modelValue="null"
 						placeholder="Add a person or a role…"
 						@update:query="search.onQuery"
-						@update:modelValue="(o) => o && add(o.type, o.principal)"
+						@update:modelValue="(o) => o && add(o)"
 					/>
 				</div>
 				<ErrorMessage :message="error" />
@@ -79,6 +86,7 @@ watch(
 		entries.value = (props.agent.access || []).map((a) => ({ type: a.type, principal: a.principal }));
 		error.value = "";
 		search.reprime();
+		nameEntries();
 	},
 	{ immediate: true }
 );
@@ -93,11 +101,28 @@ const options = computed(() =>
 			label: `${t.label || t.principal} (${TYPE_LABEL[t.type] || t.type})`,
 			type: t.type,
 			principal: t.principal,
+			name: t.label || t.principal,
 		}))
 );
 
-function add(type, principal) {
-	if (!taken(type).has(principal)) entries.value = [...entries.value, { type, principal }];
+function add({ type, principal, name }) {
+	if (!taken(type).has(principal)) entries.value = [...entries.value, { type, principal, label: name }];
+}
+
+// People already shared with come back as bare emails: look each one up for its name.
+async function nameEntries() {
+	const people = entries.value.filter((e) => e.type === "User");
+	await Promise.all(
+		people.map(async (e) => {
+			try {
+				const hits = (await api.searchShareTargets(e.principal)) || [];
+				const hit = hits.find((t) => t.type === "User" && t.principal === e.principal);
+				if (hit) entries.value = entries.value.map((x) => (x === e ? { ...x, label: hit.label } : x));
+			} catch {
+				// the chip keeps the email
+			}
+		})
+	);
 }
 function remove(e) {
 	entries.value = entries.value.filter((x) => !(x.type === e.type && x.principal === e.principal));
@@ -107,11 +132,8 @@ async function save() {
 	saving.value = true;
 	error.value = "";
 	try {
-		const res = await api.setAccess(
-			props.agent.name,
-			entries.value.length ? "Shared" : "Private",
-			entries.value
-		);
+		const access = entries.value.map(({ type, principal }) => ({ type, principal }));
+		const res = await api.setAccess(props.agent.name, access.length ? "Shared" : "Private", access);
 		emit("saved", res);
 		emit("update:modelValue", false);
 	} catch (e) {
