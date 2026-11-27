@@ -11,12 +11,13 @@ other sender gets the link hint and no row: ``call_tool`` then refuses the key.
 A person links a Telegram account with a one-time code: ``start_link`` makes an
 8 character code (stored only as its sha256, 10 minutes, single use) and the person
 sends ``/link <code>`` to the agent's bot. ``channel_link_claim`` counts the try in
-Redis BEFORE it compares the hash (at most 5 per sender per hour).
+Redis BEFORE it compares the hash (at most 5 per sender per hour, and at most 50 failed claims per bot per hour).
 
 The sender to user lookup is cached in Redis for at most 5 minutes; the link table
 stays the source of truth. The cache never decides access on its own: every message
 passes ``door.admit`` (fresh ``may_use``, plan gate, budget), and every tool call
-passes ``tool_refusal`` (fresh ``may_use`` plus the link). Unlink, a revoked link, a
+passes ``tool_refusal`` (fresh ``may_use`` plus a fresh read of the link row and the
+agent's ``telegram_enabled``; never the cache). Unlink, a revoked link, a
 disabled user, an unshare and a switched off or deleted agent delete the sender's
 session rows and the cache entry at once.
 """
@@ -30,7 +31,8 @@ import secrets
 import frappe
 import requests
 from frappe import _
-from frappe.utils import add_to_date, cint, get_datetime, now_datetime
+from frappe.utils import add_to_date, cint, get_datetime, now_datetime, strip_html
+from redis.exceptions import RedisError
 
 from jarvis.agents import access
 from jarvis.chat import user_agents
@@ -48,15 +50,24 @@ CODE_LEN = 8
 CODE_TTL_MIN = 10
 MAX_TRIES = 5
 TRIES_TTL_SEC = 3600
+# Failed claims per bot (account) per hour: defence in depth against a code guessed from
+# many sender accounts. Past it every claim on that bot is refused for the rest of the hour.
+MAX_ACCOUNT_TRIES = 50
+MAX_HINT = 200
 LINK_CACHE_TTL_SEC = 300
 # The link lookup may be cleared at any time (the table is the truth). The try counter
 # is listed in ``persistent_cache_keys`` so the 5-minute full cache clear keeps it.
 LINK_CACHE = "jarvis:chlink:{channel}:{account}:{sender}"
 TRIES_KEY = "jarvis:chlink_tries:{channel}:{account}:{sender}"
+# Same persistent prefix as the sender counter, so the 5-minute clear keeps it too.
+ACCOUNT_TRIES_KEY = "jarvis:chlink_tries:{channel}:{account}"
 
-TOKEN_RE = re.compile(r"^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$")
+TOKEN_RE = re.compile(r"^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}\Z")
 # A Telegram user id is a positive number.
-SENDER_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+SENDER_RE = re.compile(r"^[1-9][0-9]{0,19}\Z")
+# The one shape of a Telegram direct message key (use ``fullmatch``). Id regexes end in
+# ``\Z``: ``$`` would accept a trailing newline.
+TELEGRAM_KEY_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):telegram:direct:([1-9][0-9]{0,19})")
 BOT_API = "https://api.telegram.org/bot{token}/{method}"
 BOT_API_TIMEOUT_S = 10
 MAX_TEXT = 4096
@@ -89,6 +100,10 @@ def tries_key(channel: str, account: str, sender_id: str) -> str:
 	return frappe.cache.make_key(TRIES_KEY.format(channel=channel, account=account, sender=sender_id))
 
 
+def account_tries_key(channel: str, account: str) -> str:
+	return frappe.cache.make_key(ACCOUNT_TRIES_KEY.format(channel=channel, account=account))
+
+
 def linked_user(channel: str, account: str, sender_id: str) -> str | None:
 	"""The user an active link maps this sender to, or None. Cached in Redis."""
 	if not _ids_ok(channel, account, sender_id):
@@ -111,17 +126,25 @@ def forget(channel: str, account: str, sender_id: str) -> None:
 
 def sender_of_key(session_key: str) -> tuple[str, str] | None:
 	"""``(account, sender_id)`` of a Telegram direct message key, else None."""
-	match = re.fullmatch(r"agent:(agent-u-[0-9a-f]{10}):telegram:direct:([0-9]{1,20})", session_key or "")
+	match = TELEGRAM_KEY_RE.fullmatch(session_key) if isinstance(session_key, str) else None
 	return (match.group(1), match.group(2)) if match else None
 
 
 def link_refusal(session_key: str, user: str) -> str | None:
-	"""For ``tool_refusal``: a sentence when a Telegram key's sender is not linked to
-	``user`` now. None for any other key."""
+	"""For ``tool_refusal``, on a channel key: a sentence unless the key is a valid
+	Telegram key, the agent has Telegram on, and the sender has an ACTIVE link to ``user``
+	now. Both are read fresh (two indexed reads), never from the 5-minute cache, so a link
+	revoked or deleted in Desk, or Telegram switched off, stops the very next tool call."""
 	parts = sender_of_key(session_key)
 	if parts is None:
-		return NOT_LINKED if f":{CHANNEL}:" in (session_key or "") else None
-	return None if linked_user(CHANNEL, *parts) == user else NOT_LINKED
+		return NOT_LINKED
+	account, sender_id = parts
+	if not cint(frappe.db.get_value(AGENT, {"agent_id": account}, "telegram_enabled")):
+		return NOT_LINKED
+	linked = frappe.db.get_value(
+		LINK, {"channel": CHANNEL, "account": account, "sender_id": sender_id, "status": ACTIVE}, "user"
+	)
+	return None if linked == user else NOT_LINKED
 
 
 # --- the plugin's two calls -------------------------------------------------------
@@ -154,8 +177,15 @@ def channel_link_claim(code: str, channel: str, account: str, sender_id: str) ->
 	is shown to the sender. The try is counted before any compare."""
 	if not _ids_ok(channel, account, sender_id):
 		return {"ok": False, "message": BAD_CODE}
-	if _count_try(channel, account, sender_id) > MAX_TRIES:
+	if _account_blocked(channel, account) or _count_try(channel, account, sender_id) > MAX_TRIES:
 		return {"ok": False, "message": TOO_MANY}
+	out = _claim(code, channel, account, sender_id)
+	if not out["ok"] and out["message"] == BAD_CODE:
+		_count_account_failure(channel, account)
+	return out
+
+
+def _claim(code: str, channel: str, account: str, sender_id: str) -> dict:
 	value = str(code or "").strip().upper()
 	if len(value) != CODE_LEN or not set(value) <= set(CODE_ALPHABET):
 		return {"ok": False, "message": BAD_CODE}
@@ -293,6 +323,28 @@ def telegram_payload(row) -> dict | None:
 # --- doc_events (cleanup; access is still checked fresh on every call) --------------
 
 
+def on_link_change(doc, method=None) -> None:
+	"""``Jarvis Channel Link`` on_update / on_trash: whatever changed the row (Desk edit,
+	status set to revoked, delete), drop the session rows and the cached lookup of its
+	sender, and of the sender it had before an edit. The cache is also read-through only
+	for the plugin's session call; the per tool call check reads the row fresh."""
+	pairs = {(doc.channel, doc.account, doc.sender_id)}
+	before = doc.get_doc_before_save() if not doc.is_new() else None
+	if before:
+		pairs.add((before.channel, before.account, before.sender_id))
+	_drop_rows([session_key_for(account, sender) for _channel, account, sender in pairs])
+	for channel, account, sender in pairs:
+		forget(channel, account, sender)
+
+
+def purge_link_codes() -> None:
+	"""Daily: delete link codes used, or expired, more than a day ago."""
+	cutoff = add_to_date(now_datetime(), days=-1)
+	table = frappe.qb.DocType(CODE)
+	# system context (scheduler): code rows are System Manager only and no person owns the purge.
+	frappe.qb.from_(table).delete().where((table.used_at < cutoff) | (table.expires_at < cutoff)).run()
+
+
 def on_user_update(doc, method=None) -> None:
 	"""A disabled user: drop their channel session rows and cached lookups."""
 	if cint(doc.get("enabled")):
@@ -344,9 +396,9 @@ def _ids_ok(channel, account, sender_id) -> bool:
 	return (
 		channel == CHANNEL
 		and isinstance(account, str)
-		and bool(user_agents.ID_RE.match(account))
+		and bool(user_agents.ID_RE.fullmatch(account))
 		and isinstance(sender_id, str)
-		and bool(SENDER_RE.match(sender_id))
+		and bool(SENDER_RE.fullmatch(sender_id))
 	)
 
 
@@ -354,12 +406,35 @@ def _hash(code: str) -> str:
 	return hashlib.sha256(code.encode()).hexdigest()
 
 
+def _bump(key: str) -> int:
+	"""Count one event under ``key`` for ``TRIES_TTL_SEC``. The TTL is set with the key in
+	one MULTI/EXEC block (``SET key 0 EX ttl NX``, then ``INCR``), so a crash cannot leave a
+	counter without a TTL, as in ``door.py``. Redis down: fail closed (over every limit)."""
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.set(key, 0, ex=TRIES_TTL_SEC, nx=True)
+		pipe.incr(key)
+		return pipe.execute()[-1]
+	except RedisError:
+		return MAX_ACCOUNT_TRIES + MAX_TRIES + 1
+
+
 def _count_try(channel, account, sender_id) -> int:
-	key = tries_key(channel, account, sender_id)
-	count = frappe.cache.incrby(key, 1)
-	if count == 1:
-		frappe.cache.expire(key, TRIES_TTL_SEC)
-	return count
+	return _bump(tries_key(channel, account, sender_id))
+
+
+def _account_blocked(channel, account) -> bool:
+	"""True once this bot has had ``MAX_ACCOUNT_TRIES`` failed claims in the hour."""
+	try:
+		raw = frappe.cache.get(account_tries_key(channel, account))
+		raw = raw.decode() if isinstance(raw, bytes) else raw
+		return cint(raw) >= MAX_ACCOUNT_TRIES
+	except RedisError:
+		return True
+
+
+def _count_account_failure(channel, account) -> None:
+	_bump(account_tries_key(channel, account))
 
 
 def _admit(agent_name: str, user: str) -> str | None:
@@ -370,7 +445,9 @@ def _admit(agent_name: str, user: str) -> str | None:
 		door.admit(agent_name, user, kind="channel")
 	except (frappe.PermissionError, frappe.ValidationError) as exc:
 		frappe.clear_messages()
-		return str(exc) or _("This agent cannot run right now. Try again later.")
+		# The text may hold HTML (frappe.throw): send plain, short words only.
+		text = " ".join(strip_html(str(exc)).split())[:MAX_HINT]
+		return text or _("This agent cannot run right now. Try again later.")
 	return None
 
 

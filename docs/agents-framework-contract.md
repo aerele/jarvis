@@ -757,6 +757,40 @@ a plain reason, and the run goes on.
   a notice "Routine <title> finished" with the same line. `RunDTO.exceptions` already carries
   every set-aside item, so the run view shows them.
 
+## Amendments 10 (Telegram review fixes)
+
+Additive; fixes from the security review of the Telegram link.
+
+- Plugin `before_agent_run` treats a run as a Telegram run when the provider is `telegram`, OR
+  the session key has the Telegram shape, OR it is any user agent channel key (not `:dashboard:`).
+  A run with no provider (agent to agent send, heartbeat, cron, internal run) now needs a
+  matching `senderId` and `accountId` and a live link, or it is blocked (fail closed).
+- Plugin hook registration order: `before_tool_call`, `before_agent_run`, then `before_dispatch`
+  inside a try/catch (one warning line). A runtime that rejects `before_dispatch` keeps the two
+  security hooks; `before_agent_run` alone enforces the link, so `capabilities.json`
+  (`telegram_sender_guard`) stays a static file. Only the `/link` command and the plain reply
+  are lost on such a build.
+- `link_refusal` (the per tool call check) reads the `Jarvis Channel Link` row fresh (status
+  `active`, same user) and the agent's `telegram_enabled`; it never trusts the 300 s cache.
+- `Jarvis Channel Link` `on_update` and `on_trash` drop the session rows and the cached lookup
+  of the row's sender (and of its sender before an edit). A Desk status change to `revoked`
+  or a delete cuts the sender off at once.
+- Strict key shape in `tool_refusal`: an `agent:agent-u-` key is valid only as
+  `agent:<id>:dashboard:<non-space text>` or the full Telegram direct key
+  `agent:<id>:telegram:direct:<sender>`; anything else is refused as invalid. A key that is not
+  already lower case is refused before any session row lookup (the lookup is case-insensitive).
+  `agent_context` answers no agent for a non-canonical key. Every id and key regex uses
+  `fullmatch` (a trailing newline never passes).
+- Code tries: the per-sender counter (5 per hour) is set with its TTL in one MULTI/EXEC block
+  (`SET key 0 EX ttl NX`, `INCR`), as in `door.py`. New per-bot counter
+  `jarvis:chlink_tries:<channel>:<account>` (same persistent prefix) counts failed claims
+  ("not valid" answers): at 50 per hour every claim on that bot gets "Too many tries" for the
+  rest of the hour. Good claims are not counted.
+- The refusal text of `door.admit` shown to a Telegram sender has HTML stripped and is cut to
+  200 characters.
+- Scheduler: `jarvis.agents.channels.purge_link_codes` (daily) deletes `Jarvis Channel Link
+  Code` rows used or expired more than one day ago.
+
 ## Amendments 9 (builder card and caps)
 
 Nothing above is renamed or removed. The person sees exactly what a builder save writes, and

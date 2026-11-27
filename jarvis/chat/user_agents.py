@@ -36,12 +36,16 @@ FLAG = "enable_user_agents"
 BROWSER_FLAG = "enable_user_agent_browser"
 
 ID_PREFIX = "agent-u-"
-ID_RE = re.compile(r"^agent-u-[0-9a-f]{10}$")
+# ``\Z``, not ``$``: ``$`` accepts a trailing newline, also for callers that use ``match``.
+ID_RE = re.compile(r"^agent-u-[0-9a-f]{10}\Z")
 # Every session of a user agent (web chat ``:dashboard:``, channel ``:telegram:``)
 # starts ``agent:<agent_id>:``. A key that starts with ``agent:agent-u-`` but has no
 # valid id after it was not minted here and is refused outright. Marketplace agents
 # (``agent:agent-<slug>:``) and role profiles never use the ``agent-u-`` prefix.
-SESSION_RE = re.compile(r"^agent:(agent-u-[0-9a-f]{10}):")
+SESSION_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):")
+# A web chat key (and nothing else) on the agent prefix; a channel key is the full
+# Telegram shape (``channels.TELEGRAM_KEY_RE``). Any other ``agent:agent-u-`` key is invalid.
+DASHBOARD_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):dashboard:\S+")
 SESSION_PREFIX = "agent:" + ID_PREFIX
 
 MAX_PER_OWNER = 5
@@ -293,9 +297,10 @@ def agent_context() -> frappe._dict | None:
 		known = isinstance(name, str) and bool(name) and frappe.db.exists(DOCTYPE, name)
 		return frappe._dict(agent=name if known else None, routine=True)
 	key = get_session_key()
-	if not isinstance(key, str) or not key.startswith(SESSION_PREFIX):
+	if not isinstance(key, str) or not key.lower().startswith(SESSION_PREFIX):
 		return None
-	match = SESSION_RE.match(key)
+	# A key that is not in canonical lower-case form never matches: the agent is None.
+	match = SESSION_RE.match(key) if key == key.lower() else None
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": match.group(1)}, "name") if match else None
 	return frappe._dict(agent=name, routine=False)
 
@@ -348,7 +353,7 @@ def mint_session(agent_id: str, user: str) -> str:
 	from jarvis.chat import device
 	from jarvis.chat.entities import scrub
 
-	if not ID_RE.match(agent_id or ""):
+	if not ID_RE.fullmatch(agent_id or ""):
 		frappe.throw(_("This agent has no valid id. Save it again."), UserAgentUnavailableError)
 	settings = frappe.get_single(SETTINGS)
 	if not settings.agent_url or not device.has_paired_token(settings):
@@ -456,13 +461,16 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	sentence unless the flag is on, the agent exists, the session ``user`` may use it
 	(``access.may_use``) and the tool is one its owner picked. The row is read fresh
 	on every call, so an unshare or a switch-off stops the next call."""
-	from jarvis.agents import access
+	from jarvis.agents import access, channels
 
 	key = session_key if isinstance(session_key, str) else ""
-	if not key.startswith(SESSION_PREFIX):
+	# Case-folded prefix: the session row lookup is case-insensitive (MariaDB), so a
+	# mixed-case key must not slip past as "not an agent key".
+	if not key.lower().startswith(SESSION_PREFIX):
 		return None
 	match = SESSION_RE.match(key)
-	if not match:
+	web = DASHBOARD_RE.fullmatch(key) is not None
+	if not match or key != key.lower() or not (web or channels.TELEGRAM_KEY_RE.fullmatch(key)):
 		return "This agent session is not valid. Start a new chat with the agent."
 	if not is_enabled():
 		return "Custom agents are turned off on this site, so this agent cannot use tools."
@@ -490,10 +498,8 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			f"This agent is not allowed to use the {normalize_tool(tool)} tool. "
 			"Its owner can add the tool on the Agents page."
 		)
-	if ":dashboard:" not in key:
-		# A channel key (Telegram): the sender must still be linked to this user, so an
-		# unlink stops the next tool call even if a session row was left behind.
-		from jarvis.agents import channels
-
+	if not web:
+		# A channel key (Telegram): the sender must still be linked to this user (fresh
+		# read), so an unlink stops the next tool call even if a session row was left behind.
 		return channels.link_refusal(key, user)
 	return None

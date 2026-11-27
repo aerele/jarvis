@@ -25,6 +25,9 @@ OTHER_SENDER = "5550002"
 class TestChannelLink(UserAgentCase):
 	def setUp(self):
 		super().setUp()
+		# A crashed earlier run may have left a test person disabled.
+		for user in (OWNER, OTHER):
+			frappe.db.set_value("User", user, "enabled", 1)
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
 		# No network: the bot name lookup (getMe) fails closed to "".
 		self._start(patch("jarvis.agents.channels.requests.get", side_effect=OSError("offline")))
@@ -47,6 +50,7 @@ class TestChannelLink(UserAgentCase):
 		for sender in (SENDER, OTHER_SENDER):
 			keys.append(channels.link_cache_key(channels.CHANNEL, self.account, sender))
 			keys.append(channels.tries_key(channels.CHANNEL, self.account, sender))
+		keys.append(channels.account_tries_key(channels.CHANNEL, self.account))
 		frappe.cache.delete(*keys)
 		self.addCleanup(lambda: frappe.cache.delete(*keys))
 
@@ -84,10 +88,11 @@ class TestChannelLink(UserAgentCase):
 			doc.save()
 
 	def disable_user(self, user):
+		# Cleanup first: a save that raises after the write must not leave the user disabled.
+		self.addCleanup(lambda: frappe.db.set_value("User", user, "enabled", 1))
 		doc = frappe.get_doc("User", user)
 		doc.enabled = 0
 		doc.save(ignore_permissions=True)
-		self.addCleanup(lambda: frappe.db.set_value("User", user, "enabled", 1))
 
 	# link codes
 
@@ -238,6 +243,157 @@ class TestChannelLink(UserAgentCase):
 		self.assertEqual(frappe.db.get_value(LINK, {"sender_id": SENDER}, "status"), "revoked")
 		self.assertEqual(self.session(), {"linked": False, "hint": channels.HINT})
 		self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
+
+	# review fixes (Amendments 10)
+
+	def _link_name(self, sender=SENDER):
+		return frappe.db.get_value(LINK, {"sender_id": sender}, "name")
+
+	def _ready(self):
+		self.link()
+		self.session()
+		self.assertEqual(channels.linked_user("telegram", self.account, SENDER), OWNER)
+		self.assertIsNone(user_agents.tool_refusal(self.key, OWNER, "get_list"))
+
+	def _assert_cut_off(self):
+		self.assertEqual(self.session(), {"linked": False, "hint": channels.HINT})
+		self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
+		self.assertIn("not linked", user_agents.tool_refusal(self.key, OWNER, "get_list"))
+
+	def test_desk_revoke_through_controller_cuts_off(self):
+		self._ready()
+		doc = frappe.get_doc(LINK, self._link_name())
+		doc.status = "revoked"
+		doc.save(ignore_permissions=True)
+		self._assert_cut_off()
+
+	def test_desk_revoke_with_stale_cache_refused_per_tool_call(self):
+		self._ready()
+		# A raw write (no controller) leaves the 300 s cache in place.
+		frappe.db.set_value(LINK, self._link_name(), "status", "revoked")
+		self.assertTrue(frappe.cache.get(channels.link_cache_key("telegram", self.account, SENDER)))
+		self.assertIn("not linked", user_agents.tool_refusal(self.key, OWNER, "get_list"))
+
+	def test_desk_delete_cuts_off(self):
+		self._ready()
+		frappe.delete_doc(LINK, self._link_name(), ignore_permissions=True, force=True)
+		self._assert_cut_off()
+
+	def test_link_refusal_refuses_when_telegram_is_off(self):
+		self._ready()
+		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_enabled", 0)
+		self.assertIn("not linked", user_agents.tool_refusal(self.key, OWNER, "get_list"))
+
+	def test_trailing_newline_never_passes_an_id_check(self):
+		self.assertTrue(channels._ids_ok("telegram", self.account, SENDER))
+		self.assertFalse(channels._ids_ok("telegram", self.account, SENDER + "\n"))
+		self.assertFalse(channels._ids_ok("telegram", self.account + "\n", SENDER))
+		self.assertIsNone(channels.sender_of_key(self.key + "\n"))
+		self.assertIsNone(channels.linked_user("telegram", self.account, SENDER + "\n"))
+		self.assertFalse(user_agents.ID_RE.fullmatch(self.account + "\n"))
+		self.assertFalse(user_agents.ID_RE.match(self.account + "\n"))
+		self.assertFalse(channels.SENDER_RE.match(SENDER + "\n"))
+		self.assertFalse(channels.SENDER_RE.fullmatch(SENDER + "\n"))
+		self.assertFalse(channels.TOKEN_RE.fullmatch(TOKEN + "\n"))
+
+	def test_session_key_shape_is_strict(self):
+		self._ready()
+		web = f"agent:{self.account}:dashboard:jarvis-chat-ua-owner-1"
+		self.assertIsNone(user_agents.tool_refusal(web, OWNER, "get_list"))
+		bad = [
+			web + "\n",
+			f"agent:{self.account}:dashboard:",
+			f"agent:{self.account}:cron:job1",
+			f"agent:{self.account}:telegram:direct:{SENDER}\n",
+			f"agent:{self.account}:telegram:group:-100",
+			f"agent:{self.account}:telegram:direct:0{SENDER}",
+			f"agent:{self.account}:subagent:dashboard:collab:x",
+			f"agent:{self.account}:",
+		]
+		for key in bad:
+			self.assertIn("not valid", user_agents.tool_refusal(key, OWNER, "get_list") or "", repr(key))
+
+	def test_session_key_must_be_lower_case(self):
+		self._ready()
+		for key in (
+			self.key.upper(),
+			self.key.replace("agent:", "Agent:", 1),
+			"agent:" + self.account.upper() + self.key[len("agent:" + self.account) :],
+		):
+			self.assertIn("not valid", user_agents.tool_refusal(key, OWNER, "get_list") or "", key)
+		upper_web = f"AGENT:{self.account}:dashboard:jarvis-chat-x"
+		self.assertIn("not valid", user_agents.tool_refusal(upper_web, OWNER, "get_list") or "")
+		# agent_context fails closed on such a key as well.
+		from jarvis.tools import _agent_run_ctx
+
+		with patch.object(_agent_run_ctx, "get_session_key", return_value=self.key.upper()):
+			self.assertIsNone(user_agents.agent_context().agent)
+
+	def test_try_counter_always_has_a_ttl(self):
+		key = channels.tries_key("telegram", self.account, SENDER)
+		self.assertEqual(channels._count_try("telegram", self.account, SENDER), 1)
+		ttl = frappe.cache.ttl(key)
+		self.assertTrue(0 < ttl <= channels.TRIES_TTL_SEC, ttl)
+		self.assertEqual(channels._count_try("telegram", self.account, SENDER), 2)
+		self.assertTrue(0 < frappe.cache.ttl(key) <= channels.TRIES_TTL_SEC)
+
+	def test_admit_refusal_is_plain_and_short(self):
+		self.link()
+		with patch.object(
+			door, "admit", side_effect=frappe.ValidationError("<b>Stop</b> <a href='x'>now</a>" + "z" * 600)
+		):
+			out = self.session()
+		self.assertFalse(out["linked"])
+		self.assertNotIn("<", out["hint"])
+		self.assertTrue(out["hint"].startswith("Stop now"))
+		self.assertLessEqual(len(out["hint"]), channels.MAX_HINT)
+
+	def test_purge_link_codes(self):
+		def code(label, used_ago=None, expires_ago_h=0, expires_in_h=0):
+			doc = frappe.new_doc(CODE)
+			expires = add_to_date(now_datetime(), hours=expires_in_h - expires_ago_h)
+			doc.update(
+				{
+					"code_hash": hashlib.sha256(label.encode()).hexdigest(),
+					"user": OWNER,
+					"agent": self.agent.name,
+					"expires_at": expires,
+				}
+			)
+			if used_ago is not None:
+				doc.used_at = add_to_date(now_datetime(), hours=-used_ago)
+			doc.insert(ignore_permissions=True)
+			return doc.name
+
+		old_used = code("a", used_ago=48, expires_in_h=-30)
+		old_expired = code("b", expires_ago_h=48)
+		fresh_used = code("c", used_ago=1, expires_in_h=1)
+		fresh_expired = code("d", expires_ago_h=1)
+		live = code("e", expires_in_h=1)
+		channels.purge_link_codes()
+		left = set(frappe.get_all(CODE, pluck="name"))
+		self.assertEqual(left, {fresh_used, fresh_expired, live})
+		self.assertNotIn(old_used, left)
+		self.assertNotIn(old_expired, left)
+
+	def test_bot_wide_failed_claims_are_limited(self):
+		with patch.object(channels, "MAX_ACCOUNT_TRIES", 3):
+			for sender in (SENDER, SENDER, OTHER_SENDER):
+				out = channels.channel_link_claim("ZZZZZZZZ", "telegram", self.account, sender)
+				self.assertEqual(out["message"], channels.BAD_CODE)
+			# Another sender with a good code is refused for the rest of the hour.
+			code = self.code_for()
+			out = channels.channel_link_claim(code, "telegram", self.account, "5550003")
+			self.assertFalse(out["ok"])
+			self.assertEqual(out["message"], channels.TOO_MANY)
+			self.assertFalse(frappe.db.exists(LINK, {"sender_id": "5550003"}))
+		ttl = frappe.cache.ttl(channels.account_tries_key("telegram", self.account))
+		self.assertTrue(0 < ttl <= channels.TRIES_TTL_SEC)
+
+	def test_good_claims_do_not_count_against_the_bot(self):
+		with patch.object(channels, "MAX_ACCOUNT_TRIES", 1):
+			self.link()
+			self.assertFalse(frappe.cache.get(channels.account_tries_key("telegram", self.account)))
 
 	def test_tool_refusal_requires_active_link(self):
 		self.link()
