@@ -981,6 +981,12 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 	if not decision:
 		frappe.throw("Decision text is required")
 	doc = frappe.get_doc(APPROVAL, name)
+	if doc.get("routine_run"):
+		# Before every chat path: a routine gate has no conversation, only the routine
+		# owner decides it, and an approval queues the run's resume.
+		from jarvis.agents import runner
+
+		return runner.decide_gate(doc, decision, bool(int(approve)))
 	if _is_intake(doc):
 		# Before every chat path: an Intake request has no conversation to resume.
 		from jarvis.intake import review

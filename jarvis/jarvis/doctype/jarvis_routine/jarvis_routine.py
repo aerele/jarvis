@@ -131,11 +131,31 @@ class JarvisRoutine(NotRenamable, Document):
 			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
 
 	def _validate_steps(self):
-		# TODO(Task 5): check each step name against the step registry and its params.
+		"""Each step names a registry step with good params, reads only outputs made
+		before it, writes only after a gate, and calls only tools on the agent's list
+		(``step_registry.check_steps``). Checked when the steps or the agent change or
+		the routine is switched on, so a routine whose agent later lost a tool can still
+		be switched off or saved; the runner checks the tools again on every run."""
+		from jarvis.agents import step_registry
+
 		for row in self.steps or []:
 			if not isinstance(row.step, str) or not row.step.strip():
 				frappe.throw(_("Step {0} needs a step type.").format(row.idx))
 			row.step = row.step.strip()
+		before = self.get_doc_before_save()
+		switching_on = cint(self.enabled) and not (before and cint(before.enabled))
+		if (
+			before
+			and before.agent == self.agent
+			and not switching_on
+			and _steps_of(before) == _steps_of(self)
+		):
+			return
+		step_registry.check_steps([row.as_dict() for row in self.steps or []], agent=self.agent)
+
+
+def _steps_of(doc) -> list[tuple]:
+	return [(r.step_no, r.step, r.params_json or "", r.out or "") for r in doc.steps or []]
 
 
 def _clamp(value, high: int) -> int:

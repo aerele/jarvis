@@ -1,0 +1,170 @@
+"""The think step: one model call per item (or one for the whole input) with a JSON
+schema, then the code checks of ``jarvis.agents.checks``.
+
+The call goes to the agent server's llm-task route with the step's schema closed
+(``additionalProperties: false``) and a prompt that always ends with the top-level
+shape (F0 test T3: without it the server refused the answer). An answer with any
+error is never used: the item is asked once more, then goes to the run's exceptions.
+The model that really answered (``details.provider/model``) is recorded on the step.
+
+The agent's ``model_ref`` is used only when the workspace's model pool offers it:
+the pool's first model is the default and needs no override; another pool model is
+named per call; anything else fails closed."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import frappe
+
+from jarvis.agents import checks
+from jarvis.agents.steps import StepContext, StepError, as_items
+
+TIMEOUT_S = 120
+MAX_TOKENS = 4000
+_TIMEOUT_BUFFER_S = 5
+MODEL_NOT_ALLOWED = "This agent's model cannot run routine steps yet. Ask your Jarvis admin."
+NO_ANSWER = "The model did not answer. Try the run again later."
+
+
+class _BadAnswer(Exception):
+	pass
+
+
+def think_json(ctx: StepContext, params: dict):
+	data = ctx.resolve(params["input_from"])
+	for_each = bool(params.get("for_each"))
+	schema = closed(params["output_schema"])
+	prompt = with_shape(params["prompt"], schema)
+	validators = params.get("validators") or []
+	model = _model_override(ctx.agent)
+	units = as_items(data)[: ctx.max_items] if for_each else [data]
+	out = []
+	for i, unit in enumerate(units):
+		inputs = [unit] if for_each else as_items(data)
+		answer, errors = None, []
+		for _attempt in range(2):
+			ctx.charge_model_call()
+			try:
+				answer = _ask(ctx, prompt, unit, schema, model)
+			except _BadAnswer as e:
+				answer, errors = None, [str(e)]
+				continue
+			errors = checks.validate(answer, schema, validators, inputs)
+			if not errors:
+				out.append(answer)
+				break
+		else:
+			ctx.exceptions.append(
+				{"step_no": ctx.step_no, "item": i, "input": unit, "answer": answer, "errors": errors[:5]}
+			)
+	if for_each:
+		return out
+	return out[0] if out else None
+
+
+def closed(schema: dict) -> dict:
+	"""A copy of ``schema`` where every object refuses keys it does not list."""
+	schema = copy.deepcopy(schema or {})
+
+	def walk(node):
+		if not isinstance(node, dict):
+			return
+		if node.get("type") == "object" or "properties" in node:
+			node["additionalProperties"] = False
+		for sub in (node.get("properties") or {}).values():
+			walk(sub)
+		walk(node.get("items"))
+
+	walk(schema)
+	return schema
+
+
+def with_shape(prompt: str, schema: dict) -> str:
+	return (
+		f"{(prompt or '').rstrip()}\n\nReturn ONLY a JSON object of the form {shape(schema)}, "
+		"with no prose and no code fence."
+	)
+
+
+def shape(schema) -> str:
+	"""A short picture of the schema: ``{"mails": [{"customer": string, ...}]}``."""
+	if not isinstance(schema, dict):
+		return "value"
+	if schema.get("type") == "array" or "items" in schema:
+		return f"[{shape(schema.get('items'))}, ...]"
+	if schema.get("type") == "object" or "properties" in schema:
+		inner = ", ".join(f'"{k}": {shape(v)}' for k, v in (schema.get("properties") or {}).items())
+		return "{" + inner + "}"
+	kind = schema.get("type")
+	return " or ".join(kind) if isinstance(kind, list) else str(kind or "value")
+
+
+def _model_override(agent: str) -> dict | None:
+	from jarvis.chat import user_agents
+	from jarvis.triggers import llm_task_client
+
+	ref = (frappe.db.get_value(user_agents.DOCTYPE, agent, "model_ref") or "").strip()
+	if not ref:
+		return None
+	provider, _, model = ref.partition("/")
+	try:
+		pool = llm_task_client.pool_model_refs()
+	except llm_task_client.LLMTaskError:
+		pool = []
+	wanted = {"provider": provider, "model": model}
+	if pool and pool[0] == wanted:
+		return None  # the workspace default: no override needed
+	if wanted in pool:
+		return wanted
+	raise StepError("model_not_allowed", MODEL_NOT_ALLOWED)
+
+
+def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
+	from jarvis.chat import plugin_routes
+	from jarvis.triggers import llm_task_client
+
+	args = {
+		"prompt": prompt,
+		"input": json.dumps(unit, default=str),
+		"schema": schema,
+		"maxTokens": MAX_TOKENS,
+		"timeoutMs": TIMEOUT_S * 1000,
+		**(model or {}),
+	}
+	try:
+		status, raw = llm_task_client._call_route(
+			plugin_routes.LLM_TASK_PATH, {"args": args}, TIMEOUT_S + _TIMEOUT_BUFFER_S
+		)
+	except llm_task_client.LLMTaskError as e:
+		raise StepError("model_failed", NO_ANSWER) from e
+	if status == 404:
+		raise StepError("model_failed", "Routine steps need a newer agent server. Ask your Jarvis admin.")
+	if status in (401, 403):
+		raise StepError("model_failed", NO_ANSWER)
+	try:
+		payload = json.loads(raw.decode("utf-8")) if raw else {}
+	except (UnicodeDecodeError, ValueError):
+		raise _BadAnswer("the answer was not JSON") from None
+	if not isinstance(payload, dict):
+		raise _BadAnswer("the answer was not a JSON object")
+	if status != 200 or not payload.get("ok"):
+		error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+		message = str(error.get("message") or "")
+		if "schema" in message.lower() or "json" in message.lower():
+			raise _BadAnswer(message[:200])
+		raise StepError("model_failed", NO_ANSWER)
+	result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+	details = result.get("details") if isinstance(result.get("details"), dict) else {}
+	if details.get("provider") and details.get("model"):
+		ctx.model_used = f"{details['provider']}/{details['model']}"
+	answer = details.get("json")
+	if isinstance(answer, str):
+		try:
+			answer = json.loads(answer)
+		except ValueError:
+			raise _BadAnswer("the answer was not JSON") from None
+	if not isinstance(answer, dict):
+		raise _BadAnswer("the answer was not a JSON object")
+	return answer

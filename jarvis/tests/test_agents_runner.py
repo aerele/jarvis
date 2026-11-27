@@ -127,7 +127,11 @@ class TestRoutineRunner(UserAgentCase):
 		return self.routine(
 			self.list_step(),
 			("gate.approval", {"show": ["description"], "input_from": "todos"}),
-			("erp.create_draft", {"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}, "made"),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
 			*extra,
 		)
 
@@ -138,7 +142,9 @@ class TestRoutineRunner(UserAgentCase):
 		return frappe.db.get_value(RUN, name, "*", as_dict=True)
 
 	def steps_of(self, run):
-		return frappe.get_all(RUN_STEP, filters={"run": run}, fields=["*"], order_by="step_no asc, creation asc")
+		return frappe.get_all(
+			RUN_STEP, filters={"run": run}, fields=["*"], order_by="step_no asc, creation asc"
+		)
 
 	def run_now(self, routine, user=OWNER, **kw) -> str:
 		name = runner.start(routine, trigger=kw.pop("trigger", "manual"), run_user=user, **kw)
@@ -368,9 +374,7 @@ class TestRoutineRunner(UserAgentCase):
 		a = runner.start(routine, trigger="manual", run_user=OWNER)
 		b = runner.start(routine, trigger="manual", run_user=OWNER)
 		self.assertNotEqual(a, b)
-		self.assertEqual(
-			frappe.get_all(RUN, filters={"routine": routine}, pluck="dedupe_key"), [None, None]
-		)
+		self.assertEqual(frappe.get_all(RUN, filters={"routine": routine}, pluck="dedupe_key"), [None, None])
 
 	def test_retry_resumes_from_failed_step_without_recommit(self):
 		run, request = self.park()
@@ -416,7 +420,10 @@ class TestRoutineRunner(UserAgentCase):
 		self.assertEqual(self.run_row(run).status, "completed")
 
 		self.sleep.reset_mock()
-		denied = {"ok": False, "error": {"code": "PermissionDeniedError", "message": "No read.", "kind": "fixable"}}
+		denied = {
+			"ok": False,
+			"error": {"code": "PermissionDeniedError", "message": "No read.", "kind": "fixable"},
+		}
 		with patch("jarvis.api._dispatch_and_wrap", side_effect=[denied, ok]) as wrap:
 			run = self.run_now(self.routine(self.list_step()))
 		self.assertEqual(wrap.call_count, 1)
