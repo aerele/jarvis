@@ -346,10 +346,13 @@ class TestRoutineRunner(UserAgentCase):
 
 	def test_forged_request_naming_a_run_does_not_resume_it(self):
 		run, _request = self.park()
-		with _as(OWNER):
-			forged = frappe.get_doc(
-				{"doctype": APPROVAL, "title": "x", "question": "x", "source": "Routine", "routine_run": run}
-			).insert()
+		# A client cannot insert this row any more (see test_agents_runner_gaps); this is
+		# the defence in depth: a row server code made wrongly still does not resume the run.
+		forged = frappe.get_doc(
+			{"doctype": APPROVAL, "title": "x", "question": "x", "source": "Routine", "routine_run": run}
+		)
+		forged.flags.jarvis_server_write = True
+		forged.insert(ignore_permissions=True)
 		with self.assertRaises(frappe.ValidationError):
 			self.approve(forged.name)
 		self.assertEqual(self.run_row(run).status, "waiting_approval")

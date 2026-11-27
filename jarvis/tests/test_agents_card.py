@@ -153,14 +153,15 @@ class TestAgentCard(AgentCardCase):
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			api_agents.set_access(agent.name, "Private", [])
 
-	def test_delete_agent_with_routines_is_refused_by_the_link_check(self):
+	def test_delete_agent_deletes_the_owners_own_routines(self):
 		agent = self.make_agent()
-		frappe.get_doc(
+		routine = frappe.get_doc(
 			{"doctype": "Jarvis Routine", "agent": agent.name, "routine_owner": OWNER, "title": "Mine"}
 		).insert(ignore_permissions=True)
-		with _as(OWNER), self.assertRaises(frappe.LinkExistsError):
+		with _as(OWNER):
 			api_agents.delete_agent(agent.name)
-		self.assertTrue(frappe.db.exists(DOCTYPE, agent.name))
+		self.assertFalse(frappe.db.exists(DOCTYPE, agent.name))
+		self.assertFalse(frappe.db.exists("Jarvis Routine", routine.name))
 
 	def test_delete_agent_by_owner(self):
 		agent = self.make_agent()
