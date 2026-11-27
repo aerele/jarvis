@@ -105,6 +105,8 @@ _SENTENCES = {
 	"admin_auth": "This site is not connected to Jarvis. Ask your Jarvis admin to reconnect it, then use Retry sync.",
 	"admin_outdated": "This workspace's control plane cannot apply custom agents yet. Ask support to update it, then use Retry sync.",
 	"changed_during_sync": "This agent changed while it was being applied. Use Retry sync to send the latest version.",
+	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
+	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",

@@ -349,6 +349,26 @@ class TestChannelLink(UserAgentCase):
 			out = api.channel_session(channel="telegram", account=self.account, sender_id=SENDER)
 			self.assertFalse(out["linked"])
 
+	def test_plugin_endpoints_work_as_guest(self):
+		"""The signed plugin call has no Frappe user (Guest): the claim, the row and the
+		door still work, and the row maps the key to the linked person."""
+		from jarvis import api
+
+		code = self.code_for()
+		frappe.set_user("Guest")
+		try:
+			with patch("jarvis.api.validate_plugin_request", return_value=self.key):
+				claimed = api.channel_link_claim(
+					code=code, channel="telegram", account=self.account, sender_id=SENDER
+				)
+				self.assertTrue(claimed["ok"], claimed)
+				out = api.channel_session(channel="telegram", account=self.account, sender_id=SENDER)
+				self.assertEqual(out, {"linked": True})
+		finally:
+			frappe.set_user("Administrator")
+		self.assertEqual(self.row_user(), OWNER)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
+
 	# card and sync
 
 	def test_bad_or_shared_token_refused_on_card(self):
