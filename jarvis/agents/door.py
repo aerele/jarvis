@@ -10,7 +10,10 @@ Only an admitted call counts, so a refused caller uses up nothing.
 The daily budget is a counter in Redis per agent, per person and per site day,
 shared by every worker, so a shared user never uses up the owner's or another
 person's runs. A routine run counts under its run user. ``admit`` raises the counter
-first and then compares, so two admits at the limit can never both pass.
+first and then compares, so two admits at the limit can never both pass; an admit over
+the limit gives its increment back, so only admitted calls count. A caller whose work
+is rejected after ``admit`` hands the receipt to ``refund``. When Redis is down the
+budget fails closed with one plain sentence.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import secrets
 from dataclasses import dataclass
 
 import frappe
+from redis.exceptions import RedisError
 from frappe import _
 from frappe.utils import cint, getdate, nowdate
 
@@ -55,6 +59,7 @@ class AdmitReceipt:
 	user: str
 	kind: str
 	run_slot_token: str
+	budget_key: str = ""
 
 
 def admit(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> AdmitReceipt:
@@ -67,14 +72,29 @@ def admit(agent_name: str, user: str, *, kind: str, budget: dict | None = None) 
 	budget. It does not check the runtime sync: a caller that needs the agent on the
 	runtime checks ``user_agents.refuse_unusable`` too."""
 	row = _gate(agent_name, user, kind)
-	_take_run(row.name, user, _max_runs(budget))
+	key = budget_key(row.name, user)
+	_take_run(key, _max_runs(budget))
 	return AdmitReceipt(
 		agent=row.name,
 		agent_id=row.agent_id,
 		user=user,
 		kind=kind,
 		run_slot_token=secrets.token_urlsafe(16),
+		budget_key=key,
 	)
+
+
+def refund(receipt: AdmitReceipt | None) -> None:
+	"""Give back the run ``receipt`` counted, for work rejected after ``admit``. Never
+	raises (a failed refund only leaves the person one run short for the day) and
+	never takes the counter below zero."""
+	if not receipt or not receipt.budget_key:
+		return
+	try:
+		if frappe.cache.decr(receipt.budget_key) < 0:
+			frappe.cache.incr(receipt.budget_key)
+	except RedisError:
+		frappe.log_error(title="agent run refund failed", message=frappe.get_traceback())
 
 
 def check(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> None:
@@ -93,7 +113,10 @@ def budget_key(agent_name: str, user: str, day=None) -> str:
 
 
 def runs_today(agent_name: str, user: str) -> int:
-	raw = frappe.cache.get(budget_key(agent_name, user))
+	try:
+		raw = frappe.cache.get(budget_key(agent_name, user))
+	except RedisError:
+		_refuse_budget_unavailable()
 	return cint(raw.decode() if isinstance(raw, bytes) else raw)
 
 
@@ -120,16 +143,27 @@ def _max_runs(budget: dict | None) -> int:
 	return value if value > 0 else DEFAULT_MAX_RUNS
 
 
-def _take_run(agent_name: str, user: str, max_runs: int) -> None:
-	"""Count one run, then refuse when the count is over the limit. One atomic
-	increment, so concurrent admits at the limit cannot both pass."""
-	key = budget_key(agent_name, user)
-	count = frappe.cache.incrby(key, 1)
-	if count == 1:
-		frappe.cache.expire(key, BUDGET_TTL_SEC)
+def _take_run(key: str, max_runs: int) -> None:
+	"""Count one run, then refuse when the count is over the limit and give the
+	increment back, so only admitted calls count. The counter is created with its TTL
+	and raised in one MULTI/EXEC block (a crash cannot leave a key without a TTL), and
+	the increment is atomic, so concurrent admits at the limit cannot both pass."""
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.set(key, 0, ex=BUDGET_TTL_SEC, nx=True)
+		pipe.incr(key)
+		count = pipe.execute()[-1]
+		if count > max_runs:
+			frappe.cache.decr(key)
+	except RedisError:
+		_refuse_budget_unavailable()
 	if count > max_runs:
 		_refuse_budget()
 
 
 def _refuse_budget():
 	frappe.throw(_("You have used your runs of this agent for today. Try again tomorrow."))
+
+
+def _refuse_budget_unavailable():
+	frappe.throw(_("Jarvis cannot check your runs right now. Try again in a minute."))

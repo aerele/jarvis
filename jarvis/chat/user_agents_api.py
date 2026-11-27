@@ -308,9 +308,11 @@ def run_user_agent_now(name: str, prompt: str | None = None) -> dict:
 		frappe.throw(_("Write what the agent should do on this run, or set a scheduled prompt first."))
 	if len(text) > 4000:
 		frappe.throw(_("The prompt can be at most 4,000 characters. Shorten it and try again."))
-	door.admit(row.name, user, kind="chat")
+	receipt = door.admit(row.name, user, kind="chat")
 	out = user_agent_scheduler.start_run(row, text, scheduled=False)
 	if not out.get("ok"):
+		# A run that never started does not use one of the person's runs.
+		door.refund(receipt)
 		# The removal of the chat opened for this run must outlive the refusal's
 		# rollback of the request.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the cleanup before the refusal

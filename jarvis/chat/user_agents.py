@@ -389,10 +389,14 @@ def agent_names(agent_ids, owner: str) -> dict[str, str]:
 	return {r.agent_id: r.agent_name for r in rows}
 
 
-def refuse_send(conv_doc) -> None:
+def refuse_send(conv_doc, *, count: bool = False):
 	"""``send_message`` guard: a chat bound to an agent only runs while the chat's
 	owner may use that agent (an unshare stops the next message). Each message is one
-	run through the admission door (plan gate and the person's daily budget)."""
+	run through the admission door (plan gate and the person's daily budget). The
+	early guard calls it without ``count`` (``door.check``, nothing used); the caller
+	calls it again with ``count=True`` where the turn is really queued and gets the
+	``AdmitReceipt`` (None for a chat with no agent) to ``door.refund`` if the turn is
+	still rejected."""
 	from jarvis.agents import door
 
 	agent_id = bound_agent(conv_doc)
@@ -403,7 +407,10 @@ def refuse_send(conv_doc) -> None:
 	if not name:
 		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentUnavailableError)
 	refuse_unusable(get_usable(name, conv_doc.owner))
-	door.admit(name, conv_doc.owner, kind="chat")
+	if count:
+		return door.admit(name, conv_doc.owner, kind="chat")
+	door.check(name, conv_doc.owner, kind="chat")
+	return None
 
 
 def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:

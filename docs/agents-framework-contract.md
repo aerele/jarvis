@@ -152,16 +152,26 @@ role, a disabled user or a disabled agent stops the next call at once.
 - Budget: `budget = {"max_runs": int}`, default 200 runs per agent PER PERSON per site
   day, so a shared user never uses up the owner's or another person's runs. The
   counter is the Redis key `jarvis:agent_runs:<agent name>:<user>:<yyyymmdd>` (site
-  scoped through `frappe.cache.make_key`, 2-day TTL, listed in `persistent_cache_keys`
-  so the 5-minute full cache clear keeps it), raised with one atomic increment
-  before the compare, so two admits at the limit cannot both pass.
-  `door.runs_today(agent, user)` reads it.
+  scoped through `frappe.cache.make_key`, listed in `persistent_cache_keys` so the
+  5-minute full cache clear keeps it), created with its 2-day TTL and raised in one
+  MULTI/EXEC block (`SET key 0 EX ttl NX`, then `INCR`), compared after the
+  increment, so two admits at the limit cannot both pass. An admit over the limit
+  decrements before it raises, so only admitted calls count. When Redis is down
+  `admit` and `check` fail closed with `frappe.ValidationError` "Jarvis cannot check
+  your runs right now. Try again in a minute."
+  `door.runs_today(agent, user)` reads it. `door.refund(receipt)` gives one run back
+  (never below zero, never raises) for work rejected after `admit`.
 - What one run is: ONE CHAT TURN (each message sent or retried in a chat bound to the
-  agent: `user_agents.refuse_send` calls `admit` on every `send_message` and
-  `retry_message`, one Redis increment; `send_message`'s own plan gate answers first),
-  one `run_user_agent_now` (its first turn is queued directly, not through
-  `send_message`), one routine run (counted under the run's `run_user`), one channel
-  message. Opening an empty chat (`start_user_agent_chat`) calls `check`, not `admit`.
+  agent). `send_message` and `retry_message` first gate with
+  `user_agents.refuse_send(conv_doc)` (`door.check`, nothing counted; `send_message`'s
+  own plan gate answers first). The run is counted by `refuse_send(conv_doc, count=True)`
+  (`admit`) where the turn is really accepted: in `send_message` right before the user
+  message commits (a later overload rejection refunds), in `retry_message` after every
+  check and just before `_retry_errored` (refunded when it refuses). So a send
+  rejected as busy, empty, over a model pin or by a client retry uses no run.
+  `run_user_agent_now` admits, then refunds when `start_run` fails. One routine run
+  (counted under the run's `run_user`) and one channel message call `admit`. Opening
+  an empty chat (`start_user_agent_chat`) calls `check`, not `admit`.
   The prototype schedule sweep (`user_agent_scheduler`) is the owner's own and does not
   pass the door.
 - Session keys: every session of a user agent starts `agent:<agent_id>:`

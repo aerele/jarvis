@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import frappe
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from jarvis.agents import access, door, routine_store
 from jarvis.chat import user_agents, user_agents_api
@@ -151,15 +152,18 @@ class TestAgentDoor(UserAgentCase):
 		with _as(OTHER):
 			conversation = user_agents_api.start_user_agent_chat(self.agent.name)["conversation"]
 		conv_doc = frappe.get_doc(CONV, conversation)
-		# Each message is one run: a send counts.
+		# The guard alone does not count; the turn that is really queued does.
 		user_agents.refuse_send(conv_doc)
+		self.assertEqual(door.runs_today(self.agent.name, OTHER), 0)
+		user_agents.refuse_send(conv_doc, count=True)
 		self.assertEqual(door.runs_today(self.agent.name, OTHER), 1)
 		# Opening a chat checks the budget but does not count.
 		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
 		frappe.cache.set(door.budget_key(self.agent.name, OTHER), door.DEFAULT_MAX_RUNS)
-		with self.assertRaises(frappe.ValidationError) as raised:
-			user_agents.refuse_send(conv_doc)
-		self.assertIn("used your runs of this agent for today", str(raised.exception))
+		for count in (False, True):
+			with self.assertRaises(frappe.ValidationError) as raised:
+				user_agents.refuse_send(conv_doc, count=count)
+			self.assertIn("used your runs of this agent for today", str(raised.exception))
 		with _as(OTHER), self.assertRaises(frappe.ValidationError):
 			user_agents_api.start_user_agent_chat(self.agent.name)
 		with patch(
@@ -207,6 +211,54 @@ class TestAgentDoor(UserAgentCase):
 		frappe.cache.set(key, door.DEFAULT_MAX_RUNS)
 		with self.assertRaises(frappe.ValidationError):
 			door.admit(self.agent.name, OWNER, kind="chat")
+
+	def test_send_rejected_as_busy_does_not_use_a_run(self):
+		from jarvis.chat import api as chat_api
+
+		with _as(OWNER):
+			conversation = user_agents_api.start_user_agent_chat(self.agent.name)["conversation"]
+		self.forget_budget(self.agent.name)
+		with (
+			_as(OWNER),
+			patch("jarvis.chat.api.validate_can_send", return_value=(True, "")),
+			patch("jarvis.chat.api.admission.turn_machine_enabled", return_value=False),
+			patch("jarvis.chat.api._compacting_reject", return_value=None),
+			patch("jarvis.chat.api._conversation_busy", return_value=True),
+		):
+			out = chat_api.send_message(conversation, "hello")
+		self.assertFalse(out["ok"])
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+
+	def test_refused_admit_does_not_raise_the_counter(self):
+		budget = {"max_runs": 1}
+		door.admit(self.agent.name, OWNER, kind="chat", budget=budget)
+		for _attempt in range(3):
+			with self.assertRaises(frappe.ValidationError):
+				door.admit(self.agent.name, OWNER, kind="chat", budget=budget)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
+
+	def test_refund_gives_back_one_run(self):
+		receipt = door.admit(self.agent.name, OWNER, kind="chat")
+		door.refund(receipt)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+
+	def test_first_admit_sets_the_ttl(self):
+		key = door.budget_key(self.agent.name, OWNER)
+		door.admit(self.agent.name, OWNER, kind="chat")
+		self.assertTrue(0 < frappe.cache.ttl(key) <= door.BUDGET_TTL_SEC)
+
+	def test_budget_fails_closed_when_redis_is_down(self):
+		down = RedisConnectionError("down")
+		for call in (door.admit, door.check):
+			with (
+				patch.object(frappe.cache, "pipeline", side_effect=down),
+				patch.object(frappe.cache, "get", side_effect=down),
+				self.assertRaises(frappe.ValidationError) as raised,
+			):
+				call(self.agent.name, OWNER, kind="chat")
+			self.assertEqual(
+				str(raised.exception), "Jarvis cannot check your runs right now. Try again in a minute."
+			)
 
 	def test_admit_runs_the_plan_gate_first(self):
 		self.forget_budget(self.agent.name)

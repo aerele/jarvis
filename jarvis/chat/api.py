@@ -2666,6 +2666,7 @@ def send_message(
 
 	_reject_send_into_armed_conversation(conv_doc)
 	# A chat bound to a user agent runs only while that agent is usable by its owner.
+	from jarvis.agents import door
 	from jarvis.chat.user_agents import refuse_send
 
 	refuse_send(conv_doc)
@@ -2979,6 +2980,10 @@ def send_message(
 	if _claim is not None and not _claim():
 		frappe.db.rollback()
 		return {"ok": False, "reason": "already_claimed"}
+	# The turn is accepted: only now does a chat bound to a user agent use one of the
+	# person's runs (the guard above only checked). A budget refusal here rolls the
+	# uncommitted user row back with the request.
+	_run_receipt = refuse_send(conv_doc, count=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- visible to the job before enqueue
 
 	# R1: the typed reply acts only now that the user row is committed.
@@ -3170,6 +3175,7 @@ def send_message(
 				frappe.db.commit()
 			except Exception:
 				frappe.log_error(title="send_message overload seed cleanup", message=frappe.get_traceback())
+			door.refund(_run_receipt)
 			return {"ok": False, "reason": _adm.get("reason"), **_typed_out}
 	else:
 		# CDX-19: the legacy path may REROUTE to the pump accept path under the cutover gate
@@ -3193,6 +3199,7 @@ def send_message(
 				frappe.db.commit()
 			except Exception:
 				frappe.log_error(title="send_message overload seed cleanup", message=frappe.get_traceback())
+			door.refund(_run_receipt)
 			return {"ok": False, "reason": _adm.get("reason"), **_typed_out}
 
 	# Latency telemetry (plan Phase 0): one line per send so the web-request
@@ -4131,6 +4138,7 @@ def retry_message(message: str) -> dict:
 	_reject_send_into_armed_conversation(conv_doc)
 	# A retry is a turn: a chat bound to a user agent passes the same guard as a send
 	# (may use the agent, admission door).
+	from jarvis.agents import door
 	from jarvis.chat.user_agents import refuse_send
 
 	refuse_send(conv_doc)
@@ -4185,7 +4193,12 @@ def retry_message(message: str) -> dict:
 				"no_seed", _("We couldn't find the message to retry. Send your message again instead.")
 			),
 		)
-	return _retry_errored(doc.conversation, message=doc.name, failed=failed)
+	# Every check has passed: the retry is a run now (the guard above only checked).
+	receipt = refuse_send(conv_doc, count=True)
+	out = _retry_errored(doc.conversation, message=doc.name, failed=failed)
+	if not out.get("ok"):
+		door.refund(receipt)
+	return out
 
 
 class _FailedTurn(NamedTuple):
