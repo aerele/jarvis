@@ -57,6 +57,8 @@ export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
 export const listRuns = (routine, limit = 20) => post(RT + "list_runs", { routine, limit });
 export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs", { agent, limit });
 export const getRun = (name) => post(RT + "get_run", { name });
+// -> the stopped run (queued, running or waiting runs only)
+export const stopRun = (name) => post(RT + "stop_run", { name });
 // -> the NEW run
 export const retryRun = (name) => post(RT + "retry_run", { name });
 export const listSteps = () => post(RT + "list_steps");

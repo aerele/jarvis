@@ -40,6 +40,13 @@
 						:theme="runStatusTheme(row.status)"
 						:label="runStatusLabel(row.status)"
 					/>
+					<Badge
+						v-if="column.key === 'status' && row.status === 'waiting_approval'"
+						class="ml-1"
+						variant="subtle"
+						theme="orange"
+						label="Waiting for you"
+					/>
 					<span v-else-if="column.key === 'routine_title'" class="text-ink-gray-8">
 						{{ row.routine_title || row.routine }}
 					</span>
@@ -58,7 +65,7 @@
 			</template>
 		</ListView>
 
-		<RoutineRunDrawer v-model="drawerOpen" :run="selected" @retried="load" />
+		<RoutineRunDrawer v-model="drawerOpen" :run="selected" @retried="load" @changed="changed" />
 	</div>
 </template>
 
@@ -108,6 +115,11 @@ async function load() {
 	} finally {
 		loading.value = false;
 	}
+}
+
+function changed(fresh) {
+	selected.value = { ...selected.value, ...fresh };
+	load();
 }
 
 function open(row) {

@@ -522,5 +522,42 @@ Nothing above is renamed or removed. Task 5 adds:
 - While a step runs, the runner sets `frappe.flags.in_agent_routine = True` and
   `frappe.flags.agent_routine_agent = <Jarvis User Agent row name>` and puts both back
   in a `finally` (lane A's `user_agents.agent_context` reads them).
-- `delete_routine` on a routine that has runs: Frappe refuses (`LinkExistsError`, the
-  run's `routine` Link). Not fixed in Task 5 (`routine_store` belongs to Task 0).
+- `delete_routine` on a routine that has runs: Frappe refused (`LinkExistsError`). Fixed
+  in Amendments 6.
+
+## Amendments 6 (runner loose ends)
+
+Nothing above is renamed or removed.
+
+- `routine_store.delete_routine` deletes the owner's runs of the routine, their run steps
+  and their gate approval requests (with the shares) in the same transaction, then the
+  routine. It refuses with "This routine has a run in progress. Wait for it to finish or
+  stop it first." while a run of it is queued, running or waiting_approval.
+  `routine_store.run_in_progress(routines)` is the yes/no.
+- `api_agents.delete_agent` deletes the caller's own routines of the agent through
+  `routine_store.delete_routine` first. It changes nothing and refuses with "Other people
+  still have routines on this agent. Unshare it first." when another person has a routine on
+  it, or with the in-progress sentence above when a run is in progress.
+- `Jarvis Approval Request`: `Routine` is a server-only source and `routine_run` a
+  server-only field, like Intake. Only server code that sets `flags.jarvis_server_write`
+  (the gate step) can create such a request or set the field; a client insert or save is
+  refused. `decide_gate` keeps its own checks.
+- A request with `source = Routine` is visible and actionable to exactly one person: the
+  `run_user` of its `routine_run`. No role passes, System Manager and Administrator
+  included. This holds on `get_approval` (`can_act` is 1 only for that person; a DocShare
+  never opens it), `list_approvals`, `list_approvals_page` and the pending counts (one
+  shared visibility predicate), and `_may_act_on(conversation, doc)`. Every other approval
+  path is unchanged.
+- `dismiss_approval` of a routine request: the run person only; it calls
+  `runner.stop`, so the run stops at once. `restore_approval` of a routine request is
+  refused ("This run was stopped, so the request cannot be restored.").
+- New `jarvis.agents.api_routines.stop_run(name)` -> RunDTO. The run person only
+  (PermissionError otherwise); a queued, running or waiting_approval run becomes `stopped`
+  ("You stopped this run."), a pending gate request is dismissed, waiting steps become
+  skipped, and no later step runs (`_drive` and `resume` check the status; a stopped run is
+  never finished as completed). A finished run raises "This run is already over." Backed by
+  `runner.stop(run, by)`.
+- `RunDTO` gains `approval`: null, or for a run in `waiting_approval`
+  `{name, status, can_act, items}`. `items` is read from the gate request's stored table of
+  shown fields, one `{field: shown text}` per row, at most 50. `can_act` is 1 (the run
+  person is the routine owner).

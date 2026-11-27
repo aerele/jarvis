@@ -24,6 +24,15 @@
 					{{ run.error }}
 				</p>
 
+				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
+					<div class="text-base font-medium text-ink-gray-8">Approve these items?</div>
+					<ul class="mt-2 divide-y text-sm text-ink-gray-7">
+						<li v-for="(item, i) in gate.items" :key="i" class="py-1.5" data-gate-item>
+							{{ Object.values(item).join(", ") }}
+						</li>
+					</ul>
+				</div>
+
 				<div v-if="run.steps && run.steps.length" class="mt-4 divide-y rounded-lg border">
 					<div
 						v-for="s in run.steps"
@@ -59,8 +68,19 @@
 			</template>
 		</template>
 		<template #body-actions>
-			<div v-if="run && run.status === 'failed'" class="flex justify-end">
-				<Button variant="solid" label="Retry" :loading="retrying" @click="retry" />
+			<div v-if="run" class="flex justify-end gap-2">
+				<template v-if="gate">
+					<Button label="Reject" :loading="busy === 'reject'" @click="decide(false)" />
+					<Button variant="solid" label="Approve" :loading="busy === 'approve'" @click="decide(true)" />
+				</template>
+				<Button v-if="canStop" label="Stop" :loading="busy === 'stop'" @click="stop" />
+				<Button
+					v-if="run.status === 'failed'"
+					variant="solid"
+					label="Retry"
+					:loading="retrying"
+					@click="retry"
+				/>
 			</div>
 		</template>
 	</Dialog>
@@ -68,10 +88,13 @@
 
 <script setup>
 // One routine run: its status, error text and every step with run_as, model used and
-// output. A failed run shows Retry, which starts a new run.
+// output. A failed run shows Retry, which starts a new run. A run waiting at its gate
+// shows the items with Approve and Reject (the approvals decide endpoint), and a run
+// that has not finished shows Stop.
 import { computed, ref } from "vue";
 import { Badge, Button, Dialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
 import {
 	runDuration,
@@ -85,10 +108,45 @@ const props = defineProps({
 	modelValue: { type: Boolean, default: false },
 	run: { type: Object, default: null },
 });
-const emit = defineEmits(["update:modelValue", "retried"]);
+const emit = defineEmits(["update:modelValue", "retried", "changed"]);
 
 const retrying = ref(false);
+const busy = ref("");
 const duration = computed(() => runDuration(props.run));
+const gate = computed(() => {
+	const a = props.run && props.run.approval;
+	return props.run && props.run.status === "waiting_approval" && a && a.can_act ? a : null;
+});
+const canStop = computed(
+	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status),
+);
+
+async function reload() {
+	emit("changed", await api.getRun(props.run.name));
+}
+
+async function decide(approve) {
+	busy.value = approve ? "approve" : "reject";
+	try {
+		await decideApproval(props.run.approval.name, approve ? "Approve" : "Reject", approve ? 1 : 0);
+		await reload();
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+async function stop() {
+	busy.value = "stop";
+	try {
+		emit("changed", await api.stopRun(props.run.name));
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
 
 async function retry() {
 	retrying.value = true;

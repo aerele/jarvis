@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ retryRun: vi.fn() }));
+const api = vi.hoisted(() => ({ retryRun: vi.fn(), stopRun: vi.fn(), getRun: vi.fn() }));
+const approvals = vi.hoisted(() => ({ decideApproval: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
+vi.mock("@/api", () => approvals);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
@@ -23,7 +25,21 @@ const run = (status, extra = {}) => ({
 	...extra,
 });
 
-beforeEach(() => api.retryRun.mockReset());
+const gate = (extra = {}) => ({
+	name: "ar1",
+	status: "Pending",
+	can_act: 1,
+	items: [
+		{ customer: "Acme", amount: "1,200" },
+		{ customer: "Bharat", amount: "90" },
+	],
+	...extra,
+});
+
+beforeEach(() => {
+	Object.values(api).forEach((f) => f.mockReset());
+	approvals.decideApproval.mockReset();
+});
 
 describe("RoutineRunDrawer", () => {
 	it("shows each step with status, run as, model and output", () => {
@@ -62,5 +78,80 @@ describe("RoutineRunDrawer", () => {
 			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run(s) } });
 			expect(w.find("[data-label='Retry']").exists()).toBe(false);
 		}
+	});
+
+	it("shows the items to approve with Approve and Reject when the run waits and the person can act", () => {
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval: gate() }) },
+		});
+		const text = w.find("[data-gate]").text();
+		expect(text).toContain("Acme");
+		expect(text).toContain("1,200");
+		expect(text).toContain("Bharat");
+		expect(w.find("[data-label='Approve']").exists()).toBe(true);
+		expect(w.find("[data-label='Reject']").exists()).toBe(true);
+	});
+
+	it("shows no Approve or Reject when the person cannot act or the run is not waiting", () => {
+		const cannot = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval: gate({ can_act: 0 }) }) },
+		});
+		const done = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("completed") } });
+		for (const w of [cannot, done]) {
+			expect(w.find("[data-label='Approve']").exists()).toBe(false);
+			expect(w.find("[data-label='Reject']").exists()).toBe(false);
+		}
+	});
+
+	it("Approve calls the approvals decide endpoint, then reloads the run", async () => {
+		approvals.decideApproval.mockResolvedValue({ ok: true });
+		api.getRun.mockResolvedValue(run("queued"));
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval: gate() }) },
+		});
+		await w.find("[data-label='Approve']").trigger("click");
+		await flushPromises();
+		expect(approvals.decideApproval).toHaveBeenCalledWith("ar1", "Approve", 1);
+		expect(api.getRun).toHaveBeenCalledWith("run1");
+		expect(w.emitted("changed")[0][0].status).toBe("queued");
+	});
+
+	it("Reject calls decide with approve 0", async () => {
+		approvals.decideApproval.mockResolvedValue({ ok: true });
+		api.getRun.mockResolvedValue(run("stopped"));
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval: gate() }) },
+		});
+		await w.find("[data-label='Reject']").trigger("click");
+		await flushPromises();
+		expect(approvals.decideApproval).toHaveBeenCalledWith("ar1", "Reject", 0);
+		expect(api.getRun).toHaveBeenCalledWith("run1");
+	});
+
+	it("a refused decision shows no reload", async () => {
+		approvals.decideApproval.mockRejectedValue(new Error("Not permitted"));
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval: gate() }) },
+		});
+		await w.find("[data-label='Approve']").trigger("click");
+		await flushPromises();
+		expect(api.getRun).not.toHaveBeenCalled();
+	});
+
+	it("shows Stop on a queued, running or waiting run and calls stop_run", async () => {
+		for (const s of ["queued", "running", "waiting_approval"]) {
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run(s) } });
+			expect(w.find("[data-label='Stop']").exists()).toBe(true);
+		}
+		for (const s of ["completed", "failed", "stopped"]) {
+			const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run(s) } });
+			expect(w.find("[data-label='Stop']").exists()).toBe(false);
+		}
+		api.stopRun.mockResolvedValue(run("stopped"));
+		const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: run("running") } });
+		await w.find("[data-label='Stop']").trigger("click");
+		await flushPromises();
+		expect(api.stopRun).toHaveBeenCalledWith("run1");
+		expect(w.emitted("changed")[0][0].status).toBe("stopped");
 	});
 });

@@ -7,9 +7,12 @@ const api = vi.hoisted(() => ({
 	runRoutineNow: vi.fn(),
 	getRun: vi.fn(),
 	copyRoutine: vi.fn(),
+	deleteRoutine: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+import { confirmCalls } from "./frappeUiStubs.js";
+import { toast } from "frappe-ui";
 vi.mock("./RoutineRunDrawer.vue", () => ({
 	default: {
 		name: "RoutineRunDrawer",
@@ -123,5 +126,46 @@ describe("AgentRoutinesTab", () => {
 		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
 		expect(w.text()).toContain("No routines yet");
+	});
+
+	it("each own routine has a Delete button that asks first, then calls delete_routine", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1"),
+			routine("t1", { is_owner: false, is_template: true }),
+		]);
+		api.deleteRoutine.mockResolvedValue({ name: "r1" });
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		expect(w.findAll("[data-label='Delete']")).toHaveLength(1);
+		confirmCalls.length = 0;
+		await w.find("[data-label='Delete']").trigger("click");
+		expect(api.deleteRoutine).not.toHaveBeenCalled();
+		expect(confirmCalls.at(-1).title).toContain("Routine r1");
+		api.listRoutines.mockClear();
+		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		await flushPromises();
+		expect(api.deleteRoutine).toHaveBeenCalledWith("r1");
+		expect(api.listRoutines).toHaveBeenCalled();
+	});
+
+	it("shows the server's refusal in a toast and keeps the routine", async () => {
+		const err = vi.spyOn(toast, "error");
+		api.deleteRoutine.mockRejectedValue(new Error("This routine has a run in progress."));
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		await w.find("[data-label='Delete']").trigger("click");
+		await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+		await flushPromises();
+		expect(err).toHaveBeenCalled();
+		expect(w.text()).toContain("Routine r1");
+	});
+
+	it("reloads after the drawer changed a run", async () => {
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		api.listRoutines.mockClear();
+		w.findComponent({ name: "RoutineRunDrawer" }).vm.$emit("changed", { name: "run1" });
+		await flushPromises();
+		expect(api.listRoutines).toHaveBeenCalled();
 	});
 });

@@ -73,4 +73,22 @@ describe("AgentRunsTab", () => {
 		await flushPromises();
 		expect(w.text()).toContain("No runs yet");
 	});
+
+	it("marks a run that waits for approval with a Waiting for you badge", async () => {
+		api.listAgentRuns.mockResolvedValue([run("run1", "completed"), run("run3", "waiting_approval")]);
+		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.find("[data-name='run3']").text()).toContain("Waiting for you");
+		expect(w.find("[data-name='run1']").text()).not.toContain("Waiting for you");
+	});
+
+	it("reloads the list when the drawer changed the run", async () => {
+		const w = mount(AgentRunsTab, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		await w.find("[data-open-run='run1']").trigger("click");
+		api.listAgentRuns.mockClear();
+		w.findComponent({ name: "RoutineRunDrawer" }).vm.$emit("changed", run("run1", "stopped"));
+		await flushPromises();
+		expect(api.listAgentRuns).toHaveBeenCalled();
+	});
 });

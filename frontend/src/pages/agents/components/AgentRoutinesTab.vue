@@ -58,6 +58,7 @@
 						:loading="busy === r.name + ':run'"
 						@click="runNow(r)"
 					/>
+					<Button v-if="r.is_owner" variant="ghost" label="Delete" @click="confirmDelete(r)" />
 				</div>
 				<ol v-if="r.steps && r.steps.length" class="list-inside list-decimal text-sm text-ink-gray-6">
 					<li v-for="s in r.steps" :key="s.step_no">{{ s.label || s.step }}</li>
@@ -65,15 +66,16 @@
 			</div>
 		</div>
 
-		<RoutineRunDrawer v-model="drawerOpen" :run="drawerRun" @retried="load" />
+		<RoutineRunDrawer v-model="drawerOpen" :run="drawerRun" @retried="load" @changed="changed" />
 	</div>
 </template>
 
 <script setup>
 // Routines tab: each own routine with its Switch, last run, Run now and its steps in
-// plain words. A template (the owner's routine) only offers Copy to my routines. A run opens in RoutineRunDrawer.
+// plain words, and Delete (asks first). A template (the owner's routine) only offers Copy
+// to my routines. A run opens in RoutineRunDrawer.
 import { onMounted, ref, watch } from "vue";
-import { Badge, Button, FeatherIcon, Switch, toast } from "frappe-ui";
+import { Badge, Button, FeatherIcon, Switch, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml, errMessage } from "@/lib/errors";
 import { runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
@@ -135,6 +137,27 @@ async function runNow(r) {
 	} finally {
 		busy.value = "";
 	}
+}
+
+function confirmDelete(r) {
+	confirmDialog({
+		title: `Delete ${r.title}?`,
+		message: "Deletes the routine and its run history. This can't be undone.",
+		onConfirm: async ({ hideDialog }) => {
+			try {
+				await api.deleteRoutine(r.name);
+				hideDialog();
+				await load();
+			} catch (e) {
+				toast.error(errHtml(e));
+			}
+		},
+	});
+}
+
+function changed(fresh) {
+	drawerRun.value = { ...drawerRun.value, ...fresh };
+	load();
 }
 
 async function openRun(name) {
