@@ -356,7 +356,10 @@ class TestAgentDoor(UserAgentCase):
 		self.assertIn("was deleted", user_agents.tool_refusal(TELEGRAM_KEY, OWNER, "get_list"))
 		key = f"agent:{self.agent.agent_id}:telegram:direct:42"
 		# A Telegram key also needs Telegram on and an active link from its sender to the user.
-		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_enabled", 1)
+		card = frappe.get_doc(DOCTYPE, self.agent.name)
+		card.telegram_enabled = 1
+		card.telegram_bot_token = "123456789:AAH" + "x" * 32
+		card.save(ignore_permissions=True)
 		link = self.link_sender(42, OWNER)
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
 		self.assertIn("not allowed to use the get_doc tool", user_agents.tool_refusal(key, OWNER, "get_doc"))
