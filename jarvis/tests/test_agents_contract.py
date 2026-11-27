@@ -165,7 +165,7 @@ def _seed_for_user_a() -> dict[str, str]:
 	for doctype, fields in values.items():
 		doc = frappe.new_doc(doctype)
 		doc.update(fields)
-		doc.name = frappe.generate_hash(length=10)
+		doc.name = run if doctype == "Jarvis Routine Run" else frappe.generate_hash(length=10)
 		doc.db_insert()
 		_set_owner(doctype, doc.name, USER_A)
 		names[doctype] = doc.name
