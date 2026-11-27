@@ -4127,7 +4127,13 @@ def retry_message(message: str) -> dict:
 	# conversation's owner is the authority, not the message row's owner.
 	# A retry is a human turn-entry too, so an armed macro-run conversation refuses
 	# it (T4): re-running a step there would run the covered set uncarded on demand.
-	_reject_send_into_armed_conversation(_get_owned_conversation(doc.conversation))
+	conv_doc = _get_owned_conversation(doc.conversation)
+	_reject_send_into_armed_conversation(conv_doc)
+	# A retry is a turn: a chat bound to a user agent passes the same guard as a send
+	# (may use the agent, admission door).
+	from jarvis.chat.user_agents import refuse_send
+
+	refuse_send(conv_doc)
 	from jarvis.chat.collaboration import require_legacy_conversation
 
 	require_legacy_conversation(doc.conversation)

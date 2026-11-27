@@ -1317,6 +1317,7 @@ persistent_cache_keys = [
 	"jarvis:activity_flood:",  # App-action dedupe (5 min) and per-person cap (1 min) must survive the clear.
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
+	"jarvis:agent_runs:",  # The daily run budget per agent and person (agents.door) must survive the 5-minute clear.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

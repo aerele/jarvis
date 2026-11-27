@@ -152,11 +152,13 @@ role, a disabled user or a disabled agent stops the next call at once.
 - Budget: `budget = {"max_runs": int}`, default 200 runs per agent PER PERSON per site
   day, so a shared user never uses up the owner's or another person's runs. The
   counter is the Redis key `jarvis:agent_runs:<agent name>:<user>:<yyyymmdd>` (site
-  scoped through `frappe.cache.make_key`, 2-day TTL), raised with one atomic increment
+  scoped through `frappe.cache.make_key`, 2-day TTL, listed in `persistent_cache_keys`
+  so the 5-minute full cache clear keeps it), raised with one atomic increment
   before the compare, so two admits at the limit cannot both pass.
   `door.runs_today(agent, user)` reads it.
-- What one run is: ONE CHAT TURN (each message sent into a chat bound to the agent:
-  `user_agents.refuse_send` calls `admit` on every `send_message`, one Redis increment),
+- What one run is: ONE CHAT TURN (each message sent or retried in a chat bound to the
+  agent: `user_agents.refuse_send` calls `admit` on every `send_message` and
+  `retry_message`, one Redis increment; `send_message`'s own plan gate answers first),
   one `run_user_agent_now` (its first turn is queued directly, not through
   `send_message`), one routine run (counted under the run's `run_user`), one channel
   message. Opening an empty chat (`start_user_agent_chat`) calls `check`, not `admit`.
@@ -186,10 +188,13 @@ with another person's rights. Accepted, with these mitigations, which must hold:
   `test_tool_refusal_applies_to_telegram_key`), and every tool runs as the shared user,
   never the owner (`TestAgentDoor.test_shared_user_chat_runs_as_that_user`).
 - Every ERP write still stops at the confirm card for THAT user: the write tools go
-  through the same `call_tool` confirm path as any chat; nothing in the agents
-  framework skips it, and routine writes always pass a gate step (Task 5).
+  through the same `call_tool` confirmation gate as any chat, and nothing in the
+  agents framework skips it (the user's own per-chat auto mode or "confirm all"
+  applies, as in any of their chats). Routine writes always pass a gate step (Task 5).
+  Not covered by a Task 1 test: the gate is the existing chat path, unchanged here.
 - The shared user can read the agent's brief and tool list before and while using
-  it: `get_agent` (Task 2) returns them, read-only, to anyone who `may_use` the agent.
+  it: `get_agent` (Task 2) MUST return them, read-only, to anyone who `may_use` the
+  agent. Until Task 2 ships, the prototype `get_user_agent` is owner-only.
 - No role-based refusal of shares is added: who to share with is the owner's call.
 
 ## Value grammars

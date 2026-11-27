@@ -169,6 +169,31 @@ class TestAgentDoor(UserAgentCase):
 				user_agents_api.start_user_agent_chat(self.agent.name)
 		self.assertIn("subscription does not include chat", str(gated.exception))
 
+	def test_budget_survives_a_full_cache_clear(self):
+		# The watchdog runs frappe.clear_cache() every 5 minutes; the count must stay.
+		door.admit(self.agent.name, OWNER, kind="chat")
+		frappe.clear_cache()
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
+
+	def test_retry_on_an_agent_chat_passes_the_guard(self):
+		from jarvis.chat import api as chat_api
+
+		self.share(("User", OTHER))
+		with _as(OTHER):
+			conversation = user_agents_api.start_user_agent_chat(self.agent.name)["conversation"]
+		message = frappe.get_doc(
+			{
+				"doctype": "Jarvis Chat Message",
+				"conversation": conversation,
+				"seq": 1,
+				"role": "user",
+				"content": "hi",
+			}
+		).insert(ignore_permissions=True)
+		self.share()
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			chat_api.retry_message(message.name)
+
 	def test_budget_is_a_shared_counter_with_a_ttl(self):
 		self.forget_budget(self.agent.name)
 		key = door.budget_key(self.agent.name, OWNER)
