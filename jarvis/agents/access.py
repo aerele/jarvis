@@ -60,6 +60,11 @@ def reaches(row, user: str) -> bool:
 	return _in_access(row.get("name"), user)
 
 
+def person_ok(user) -> bool:
+	"""A real, enabled person with Jarvis access (the first test of ``may_use``)."""
+	return _person_ok(user)
+
+
 def _person_ok(user) -> bool:
 	"""A real, enabled person with Jarvis access."""
 	from jarvis.permissions import has_jarvis_access

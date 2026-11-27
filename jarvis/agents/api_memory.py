@@ -40,7 +40,7 @@ def set_my_memory(agent: str, content: str, base_version: str | None = None) -> 
 	if not cint(frappe.db.get_value(user_agents.DOCTYPE, agent, "memory_enabled")):
 		frappe.throw(_("This agent does not keep memory."))
 	try:
-		memory.write(agent, user, content, base_version)
+		_write_once_more(agent, user, content, base_version)
 	except memory.MemoryConflict:
 		frappe.throw(_(STALE))
 	except memory.MemoryTooLarge as exc:
@@ -48,6 +48,19 @@ def set_my_memory(agent: str, content: str, base_version: str | None = None) -> 
 			_("Memory can be at most {0} bytes. This text is {1}.").format(memory.MAX_BYTES, exc.size)
 		)
 	return _ok(agent, memory.read(agent, user))
+
+
+def _write_once_more(agent: str, user: str, content: str, base_version: str | None) -> None:
+	"""``memory.write``, tried a second time after a deadlock or a lock timeout (two saves
+	of the same row at once), as ``remember`` does. A duplicate first insert is retried
+	inside ``memory.write``. Still busy: a plain sentence."""
+	for attempt in range(2):
+		try:
+			memory.write(agent, user, content, base_version)
+			return
+		except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+			if attempt:
+				frappe.throw(_("Your memory is being saved from another place. Try again in a moment."))
 
 
 @frappe.whitelist(methods=["POST"])

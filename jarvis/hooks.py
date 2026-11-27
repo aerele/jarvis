@@ -718,13 +718,15 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_trash",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
+		"jarvis.agents.lifecycle.on_user_trash",
 	],
 }
 
 # Agents framework F6: an agent change or delete drops the channel sessions and cached
 # sender lookups of people who may no longer use it (access is still checked on every call).
 doc_events["Jarvis User Agent"] = {
-	"on_update": "jarvis.agents.channels.on_agent_update",
+	# an unshare switches the routines of people who lost the agent off (agents.lifecycle)
+	"on_update": ["jarvis.agents.channels.on_agent_update", "jarvis.agents.lifecycle.on_agent_update"],
 	"on_trash": "jarvis.agents.channels.on_agent_trash",
 }
 
@@ -1213,6 +1215,13 @@ permission_query_conditions.update(
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
 		)
 	}
+)
+# Jarvis User Agent: owner, people it is shared with (read), Administrator; no System Manager pass.
+permission_query_conditions["Jarvis User Agent"] = (
+	"jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent.get_permission_query_conditions"
+)
+has_permission["Jarvis User Agent"] = (
+	"jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent.has_permission"
 )
 has_permission.update(
 	{

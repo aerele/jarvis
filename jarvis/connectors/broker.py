@@ -309,13 +309,19 @@ def _agent_denial(row, action: str) -> tuple[str, str] | None:
 	context = user_agents.agent_context()
 	if context is None:
 		return None
-	if context.agent and frappe.db.exists(
+	return _agent_action_denial(context.agent, row.get("name"), action)
+
+
+def _agent_action_denial(agent: str | None, connector_row: str | None, action: str) -> tuple[str, str] | None:
+	"""``(code, message)`` unless ``action`` of the connector ROW ``connector_row`` is on
+	``agent``'s list (``agent`` None, a deleted agent, fails closed)."""
+	if agent and frappe.db.exists(
 		"Jarvis User Agent Connector Action",
 		{
-			"parent": context.agent,
+			"parent": agent,
 			"parenttype": "Jarvis User Agent",
 			"parentfield": "connector_actions",
-			"connector": row.get("name"),
+			"connector": connector_row,
 			"action": action,
 		},
 	):
@@ -325,6 +331,30 @@ def _agent_denial(row, action: str) -> tuple[str, str] | None:
 		f"This agent is not allowed to use the {action} action on this connector. "
 		"Its owner can add it on the Agents page.",
 	)
+
+
+def confirm_denial(agent: str, person: str, connector_key: str, action: str) -> dict | None:
+	"""The refusal envelope for a CONFIRMED ``call_connector`` card of a chat bound to the
+	user agent ``agent``, or None. A confirm runs from the browser, with no plugin session
+	key, so the per-agent gate in ``_gate`` does not see it: the same two checks run here.
+	The person must still be allowed to use the agent, and the action must still be on its
+	list. An unknown connector is left to the call itself."""
+	from jarvis.agents import access
+
+	if not access.may_use(agent, person):
+		return {
+			"ok": False,
+			"error": {
+				"code": "agent_not_usable",
+				"message": "You cannot use this agent any more, so this connector call was not made.",
+			},
+		}
+	try:
+		row = _resolve_row(connector_key)
+	except _BrokerError:
+		return None
+	denied = _agent_action_denial(agent, row.get("name"), action)
+	return _BrokerError(*denied).as_dict() if denied else None
 
 
 def _validate_args(row, action: str, args, schema_obj) -> None:

@@ -382,6 +382,7 @@ def _dispatch(
 				provenance=_PROVENANCE[row.kind],
 				provenance_name=row.name if row.kind != "chat" else "",
 				allow_risky=allow_risky,
+				conversation=row.conversation,
 			)
 			api._apply_run_method_read_filter(row.tool, result)
 	except Exception as e:

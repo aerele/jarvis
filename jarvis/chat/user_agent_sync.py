@@ -84,6 +84,14 @@ NEEDS_SUPPORT = frozenset(
 _SUPPORT_SENTENCE = (
 	"Jarvis could not set up this agent on your workspace. Contact support and share this code: {code}."
 )
+# The site cannot ask a host what it supports before it pushes, so it reads the typed refusal:
+# a 409 with one of these codes means the host lacks the feature these entry keys need. Only
+# the agents that carry such a key are affected: they are sent again without it.
+UNSUPPORTED_KEYS = {
+	"user_agents_unsupported_fleet": ("model", "skills"),
+	"user_agent_telegram_unsupported": ("telegram",),
+}
+_MAX_ATTEMPTS = 6
 _CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _SENTENCES = {
 	"InvalidUserAgents": "The runtime refused this agent's settings. Check its instructions and tools, then save again.",
@@ -109,6 +117,7 @@ _SENTENCES = {
 	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
 	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
+	"model_not_offered": "The model this agent was set to is no longer offered on this workspace, so it uses the workspace default. Pick a model again on the agent.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",
 }
@@ -142,11 +151,13 @@ def request_sync() -> None:
 	)
 
 
-def build_payload() -> list[dict]:
+def build_payload(strip: dict | None = None, dropped_models: set | None = None) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
 	agent has the browser; otherwise it is left out (an older control plane refuses
-	unknown keys)."""
+	unknown keys). ``strip`` maps an agent id to entry keys to leave out (a host that
+	refused them). A ``model`` the pool no longer offers is always left out, and its
+	agent id is added to ``dropped_models`` when the caller passes a set."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -171,7 +182,29 @@ def build_payload() -> list[dict]:
 		order_by="creation asc",
 	)
 	browser_on = user_agents.browser_switch_on()
-	return [_entry(row, browser_on) for row in rows if user_agents.ID_RE.match(row.agent_id or "")]
+	rows = [row for row in rows if user_agents.ID_RE.match(row.agent_id or "")]
+	gone = _unoffered_models(rows)
+	if dropped_models is not None:
+		dropped_models.update(gone)
+	entries = []
+	for row in rows:
+		entry = _entry(row, browser_on, drop_model=row.agent_id in gone)
+		for key in (strip or {}).get(row.agent_id, ()):
+			entry.pop(key, None)
+		entries.append(entry)
+	return entries
+
+
+def _unoffered_models(rows: list) -> set:
+	"""Agent ids whose ``model_ref`` the workspace pool does not offer now. An unreadable
+	pool drops nothing: that is no proof the model is gone."""
+	picked = [row for row in rows if (row.get("model_ref") or "").strip()]
+	if not picked:
+		return set()
+	offered = {m["ref"] for m in card.models_offered()}
+	if not offered:
+		return set()
+	return {row.agent_id for row in picked if row.model_ref.strip() not in offered}
 
 
 def body_for(row, *, browser: bool = False) -> str:
@@ -246,7 +279,7 @@ def sentence_for(code: str) -> str:
 	return _SENTENCES.get(code) or _SUPPORT_SENTENCE.format(code=code or "unknown")
 
 
-def _entry(row, browser_on: bool = False) -> dict:
+def _entry(row, browser_on: bool = False, drop_model: bool = False) -> dict:
 	browser = user_agents.browser_payload(row) if browser_on else None
 	entry = {
 		"id": row.agent_id,
@@ -257,11 +290,11 @@ def _entry(row, browser_on: bool = False) -> dict:
 	}
 	if browser is not None:
 		entry["browser"] = browser
-	entry.update(_framework_keys(row))
+	entry.update(_framework_keys(row, drop_model))
 	return entry
 
 
-def _framework_keys(row) -> dict:
+def _framework_keys(row, drop_model: bool = False) -> dict:
 	"""The frozen agents framework keys: ``model`` (provider/model or None),
 	``skills`` (site skill names) and ``telegram`` ({token, account} or None).
 	Model and skills come from the validated card, ``telegram`` is the agent's own bot
@@ -270,42 +303,82 @@ def _framework_keys(row) -> dict:
 	control plane without the matching change refuses unknown keys."""
 	from jarvis.agents import channels
 
-	model: str | None = (row.get("model_ref") or "").strip() or None
+	model: str | None = None if drop_model else (row.get("model_ref") or "").strip() or None
 	skills: list[str] = card.skill_list(row.get("skills_json"))
 	telegram: dict | None = channels.telegram_payload(row)
 	keys = {"model": model, "skills": skills, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
 
 
-def _send_until_settled() -> tuple[list, dict, list]:
+def _send_until_settled() -> tuple[list, dict, list, dict]:
 	"""Send, and send again while the set changed during the send. At most
 	_MAX_SENDS sends of up to 180 s each, inside the job's TIMEOUT_S. Returns
-	``(last sent, admin's answer, the set as it stands after that send)``; a set
-	still changing after the last send is recorded per row (``_record_success``)."""
+	``(last sent, admin's answer, the set as it stands after that send, notes)``; a set
+	still changing after the last send is recorded per row (``_record_success``).
+
+	A host that refuses ``model``, ``skills`` or ``telegram`` (a typed 409) refuses the
+	whole push, so every agent carrying that key is sent again without it and noted
+	(``notes``: agent id to code), and the rest go through. Such a retry is not a send of
+	a changed set."""
 	from jarvis import admin_client
 
-	payload = build_payload()
+	strip: dict = {}
+	notes: dict = {}
+	gone: set = set()
+	payload = build_payload(strip, gone)
 	result: dict = {}
 	current = payload
-	for sends in range(1, _MAX_SENDS + 1):
-		result = admin_client.post_push_user_agents(user_agents=payload) or {}
+	sends = attempts = 0
+	while sends < _MAX_SENDS:
+		attempts += 1
+		try:
+			result = admin_client.post_push_user_agents(user_agents=payload) or {}
+		except Exception as exc:
+			code = classify(exc)
+			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
+				raise
+			gone = set()
+			payload = build_payload(strip, gone)
+			continue
+		sends += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
-		current = build_payload()
+		gone = set()
+		current = build_payload(strip, gone)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
-	return payload, result, current
+	for agent_id in gone:
+		notes.setdefault(agent_id, "model_not_offered")
+	return payload, result, current, notes
 
 
-def _record_success(payload: list, result: dict, current: list) -> None:
+def _strip_offenders(code: str, payload: list, strip: dict, notes: dict) -> bool:
+	"""Mark the agents of ``payload`` that carry a key the host refused. False when the
+	code is not a capability refusal or no agent carries the key (nothing to retry)."""
+	keys = UNSUPPORTED_KEYS.get(code)
+	found = False
+	for entry in payload if keys else []:
+		offending = [k for k in keys if k in entry]
+		if offending:
+			strip.setdefault(entry["id"], set()).update(offending)
+			notes[entry["id"]] = code
+			found = True
+	return found
+
+
+def _record_success(payload: list, result: dict, current: list, notes: dict | None = None) -> None:
 	"""Each row against what was SENT, not what it holds now: a row saved after the
 	last send is not on the runtime yet, so it stays Pending with a retryable code.
-	One grouped update per outcome."""
+	One grouped update per outcome. ``notes`` (agent id to code): an agent sent without a
+	key its host refuses is Failed with that code's sentence (it runs without the key);
+	one whose model is no longer offered is Synced with the sentence."""
+	notes = notes or {}
 	sent = {entry["id"]: entry for entry in payload}
 	now_held = {entry["id"]: entry for entry in current}
 	confirmed = result.get("user_agents") if isinstance(result, dict) else None
 	confirmed = set(confirmed) if isinstance(confirmed, list) else set(sent)
 	changed, removed, missing, synced = [], [], [], []
+	noted: dict[str, list] = {}
 	# System context: the outcome lands on every owner's rows.
 	for row in frappe.get_all(DOCTYPE, fields=["name", "agent_id"]):
 		if sent.get(row.agent_id) != now_held.get(row.agent_id):
@@ -314,12 +387,16 @@ def _record_success(payload: list, result: dict, current: list) -> None:
 			removed.append(row.name)
 		elif row.agent_id not in confirmed:
 			missing.append(row.name)
+		elif row.agent_id in notes:
+			noted.setdefault(notes[row.agent_id], []).append(row.name)
 		else:
 			synced.append(row.name)
 	_set(changed, "Pending", "changed_during_sync")
 	_set(removed, "Synced", "")
 	_set(missing, "Failed", "runtime_missing")
 	_set(synced, "Synced", "", synced_at=now_datetime())
+	for code, names in noted.items():
+		_set(names, "Synced" if code == "model_not_offered" else "Failed", code, synced_at=now_datetime())
 
 
 def _record_failure(code: str) -> None:

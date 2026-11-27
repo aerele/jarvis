@@ -544,6 +544,7 @@ class TestRunnerSecurity(_Base):
 
 	def test_document_event_skipped_while_a_run_is_active(self):
 		routine = self.routine(self.list_step())
+		routine_store.set_enabled(routine, True, owner=OWNER)  # a trigger starts only a routine that is on
 		runner.start(routine, trigger="manual", run_user=OWNER)
 		with self.assertRaises(frappe.ValidationError):
 			runner.start(
@@ -579,7 +580,7 @@ class TestRunnerSecurity(_Base):
 		routine_store.set_enabled(watcher, True, owner=OWNER)
 		triggers.clear_cache()
 		self.addCleanup(triggers.clear_cache)
-		self.assertIn(watcher, [r["name"] for r in triggers._routine_map().get("ToDo", [])])
+		self.assertIn(watcher, [r[0] for r in triggers._routine_map().get("ToDo", [])])
 		sources = frappe.get_all(
 			"ToDo", filters={"description": ["like", f"{self.marker} source%"]}, pluck="name"
 		)
@@ -626,7 +627,7 @@ class TestRunnerSecurity(_Base):
 			with self.subTest(doctype), self.assertRaises(frappe.ValidationError):
 				triggers.validate_condition(doctype, None, OWNER)
 		triggers.validate_condition("ToDo", None, OWNER)
-		routine = {"name": "R-1", "routine_owner": OWNER, "event": "on_update", "event_condition": None}
+		routine = ("R-1", OWNER, "on_update")
 		comment = frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", "name": "C-1"})
 		with (
 			patch("jarvis.agents.triggers._routine_map", return_value={"Comment": [routine]}),

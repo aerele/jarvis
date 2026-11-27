@@ -525,6 +525,7 @@ class TestRoutineRunner(UserAgentCase):
 
 	def test_start_with_same_context_dedupe_key_starts_once(self):
 		routine = self.routine(self.list_step())
+		routine_store.set_enabled(routine, True, owner=OWNER)  # a trigger starts only a routine that is on
 		key = f"{routine}:202611270900"
 		first = runner.start(routine, trigger="schedule", run_user=OWNER, context={"dedupe_key": key})
 		second = runner.start(routine, trigger="schedule", run_user=OWNER, context={"dedupe_key": key})

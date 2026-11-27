@@ -12,7 +12,15 @@ DOCTYPE = "Jarvis Agent Memory"
 
 
 class JarvisAgentMemory(NotRenamable, Document):
-	pass
+	def validate(self):
+		"""A Desk write cannot exceed what the memory API allows (``memory.MAX_BYTES``)."""
+		from jarvis.agents import memory
+
+		size = len((self.content or "").encode("utf-8"))
+		if size > memory.MAX_BYTES:
+			frappe.throw(
+				frappe._("Memory can be at most {0} bytes. This text is {1}.").format(memory.MAX_BYTES, size)
+			)
 
 
 def get_permission_query_conditions(user=None, doctype=None) -> str:
