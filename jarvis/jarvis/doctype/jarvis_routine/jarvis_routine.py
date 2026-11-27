@@ -68,13 +68,22 @@ class JarvisRoutine(NotRenamable, Document):
 			)
 
 	def _validate_agent(self):
-		# TODO(Task 1): a shared user may own a routine of an agent they may use
-		# (access.may_use). Until then only the agent's owner may.
-		agent_owner = frappe.db.get_value(AGENT, self.agent, "owner") if self.agent else None
-		if not agent_owner:
+		"""The run-as person must own the agent or may use it (``access.may_use``). Checked
+		when a routine is added, moved to another agent or switched on, so a person who
+		lost access can still switch their routine off or delete it."""
+		from jarvis.agents import access
+
+		if not self.agent or not frappe.db.exists(AGENT, self.agent):
 			frappe.throw(_("Pick an agent for this routine."))
-		if agent_owner != self.routine_owner:
-			frappe.throw(_("You can add routines only to your own agents."), frappe.PermissionError)
+		before = self.get_doc_before_save()
+		switching_on = cint(self.enabled) and not (before and cint(before.enabled))
+		if before and before.agent == self.agent and not switching_on:
+			return
+		if not access.may_use(self.agent, self.routine_owner):
+			frappe.throw(
+				_("You can add routines only to agents you own or that are shared with you."),
+				frappe.PermissionError,
+			)
 
 	def _keep_server_fields(self):
 		"""``version`` and ``next_run_at`` are written by the server with ``db.set_value``."""

@@ -1,7 +1,9 @@
 """SPA endpoints for "My agents" (user agents v1).
 
-Every endpoint is POST, needs Jarvis access, and acts only on the CALLER's own
-agents (System Managers included: agents are owner-only in v1). Every endpoint but
+Every endpoint is POST and needs Jarvis access. The edit endpoints act only on
+the CALLER's own agents (System Managers included). ``start_user_agent_chat`` and
+``run_user_agent_now`` also work on an agent shared with the caller
+(``jarvis.agents.access.may_use``); the chat then runs as the caller. Every endpoint but
 ``list_user_agents`` refuses while ``Jarvis Settings.enable_user_agents`` is off;
 ``list_user_agents`` answers ``enabled: False`` instead, so the SPA can hide the page.
 
@@ -53,20 +55,13 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
+from jarvis.agents import door
 from jarvis.chat import user_agent_scheduler, user_agent_sync, user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 DOCTYPE = user_agents.DOCTYPE
 _RETRY_LIMIT_KEY = "jarvis_user_agent_retry:{}"
-_RUN_SENTENCES = {
-	"usage_limit": "Your monthly usage limit is reached, so the agent cannot run now.",
-	"subscription_suspended": "The subscription does not include chat right now, so the agent cannot run.",
-	"llm_not_configured": "No AI model connection is set up. Connect a model first.",
-	"overloaded": "Jarvis is too busy to start this run. Try again in a minute.",
-	"release_update_required": "A Jarvis update is rolling out on this workspace. Try again shortly.",
-	"workspace_resetting": "The workspace is being rebuilt. Try again shortly.",
-	"maintenance": "This workspace is being upgraded. Try again shortly.",
-}
+_RUN_SENTENCES = door.RUN_SENTENCES
 
 
 @frappe.whitelist(methods=["POST"])
@@ -277,12 +272,13 @@ def list_pickable_tools() -> dict:
 def start_user_agent_chat(name: str) -> dict:
 	"""Open a new, empty chat with the agent. The SPA routes to the conversation and
 	sends messages with the normal ``jarvis.chat.api.send_message``; the chat stays
-	bound to the agent. Refused while the agent is off or not yet synced.
+	bound to the agent and runs as the caller. The caller owns the agent or may use
+	it (shared). Refused while the agent is off or not yet synced.
 
 	Args: ``name``. Returns ``{"conversation": str, "agent_id": str, "agent_name": str}``."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	row = user_agents.get_owned(name)
+	row = user_agents.get_usable(name, frappe.session.user)
 	user_agents.refuse_unusable(row)
 	conversation = user_agents.open_conversation(row)
 	return {"conversation": conversation, "agent_id": row.agent_id, "agent_name": row.agent_name}
@@ -293,28 +289,33 @@ def start_user_agent_chat(name: str) -> dict:
 def run_user_agent_now(name: str, prompt: str | None = None) -> dict:
 	"""Run the agent now, as a scheduled run would: a new chat with ``prompt`` (or the
 	scheduled prompt when omitted) as its first message. Does not move the schedule.
+	A person the agent is shared with runs it as themselves and must pass ``prompt``
+	(the scheduled prompt is the owner's); their run is not stamped on the agent.
+	The run passes the admission door (plan gate and the agent's daily budget).
 
 	Args: ``name``, ``prompt`` (optional, max 4,000). Returns ``{"conversation": str,
 	"run_id": str | None}``; the reply streams into that conversation."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	row = user_agents.get_owned(name)
+	user = frappe.session.user
+	row = user_agents.get_usable(name, user)
 	user_agents.refuse_unusable(row)
-	text = (prompt or row.schedule_prompt or "").strip()
+	is_owner = row.owner == user
+	text = (prompt or (row.schedule_prompt if is_owner else "") or "").strip()
 	if not text:
 		frappe.throw(_("Write what the agent should do on this run, or set a scheduled prompt first."))
 	if len(text) > 4000:
 		frappe.throw(_("The prompt can be at most 4,000 characters. Shorten it and try again."))
-	code = user_agent_scheduler.entitlement_code(frappe.session.user)
-	if code:
-		frappe.throw(_RUN_SENTENCES.get(code) or _("This agent cannot run right now. Try again later."))
+	door.admit(row.name, user, kind="chat")
 	out = user_agent_scheduler.start_run(row, text, scheduled=False)
 	if not out.get("ok"):
 		# The removal of the chat opened for this run must outlive the refusal's
 		# rollback of the request.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the cleanup before the refusal
 		frappe.throw(_RUN_SENTENCES["overloaded"])
-	user_agent_scheduler.stamp_started(row.name, now_datetime(), out["conversation"])
+	if is_owner:
+		# The card's last run is the owner's; a shared user's chat never shows there.
+		user_agent_scheduler.stamp_started(row.name, now_datetime(), out["conversation"])
 	return {"conversation": out["conversation"], "run_id": out.get("run_id")}
 
 

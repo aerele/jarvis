@@ -100,7 +100,8 @@ def run_due_user_agents() -> None:
 
 def start_run(row, prompt: str, *, scheduled: bool) -> dict:
 	"""Open a new chat on agent ``row`` and send ``prompt`` as its first turn. Runs
-	as the current user, who must be the owner. Returns ``{ok, conversation, run_id}``,
+	as the current user, who must own the agent or may use it (the caller checked).
+	Returns ``{ok, conversation, run_id}``,
 	or ``{ok: False, code}`` when the turn could not be queued: the chat opened for
 	it is then removed again, so nothing links to a chat that never ran."""
 	from jarvis.chat import api as chat_api

@@ -1,13 +1,16 @@
 """User agents: agents a Jarvis user builds for themselves (v1).
 
-An agent is one ``Jarvis User Agent`` row. It runs as its OWNER, with only the
-tools the owner picked, and only the owner can chat with it, run it or edit it.
-Everything is off unless ``Jarvis Settings.enable_user_agents`` is on.
+An agent is one ``Jarvis User Agent`` row. Each chat or run acts as the person
+using it, with only the tools the owner picked. The owner, and the people and roles
+it is shared with (``jarvis.agents.access.may_use``), may chat with it and run it;
+only the owner may edit it (``get_owned``). Everything is off unless
+``Jarvis Settings.enable_user_agents`` is on.
 
-The runtime knows an agent by its ``agent_id`` (``agent-u-<10 hex>``). A chat
+The runtime knows an agent by its ``agent_id`` (``agent-u-<10 hex>``). A web chat
 addresses it with the session key ``agent:<agent_id>:dashboard:jarvis-chat-...``
 (the same self-addressing shape a role profile uses), and its conversation
-carries ``user_agent`` so a session minted again later still reaches the agent.
+carries ``user_agent`` so a session minted again later still reaches the agent. A
+channel chat (Telegram) uses ``agent:<agent_id>:<channel>:...``.
 
 This module holds the rules every entry point shares: the flag, the tool
 catalogue, who may use an agent, the session key and the ``call_tool`` limiter.
@@ -34,9 +37,11 @@ BROWSER_FLAG = "enable_user_agent_browser"
 
 ID_PREFIX = "agent-u-"
 ID_RE = re.compile(r"^agent-u-[0-9a-f]{10}$")
-# The one session key shape a user agent may have. Anything else that starts with
-# ``agent:agent-u-`` was not minted here and is refused outright.
-SESSION_RE = re.compile(r"^agent:(agent-u-[0-9a-f]{10}):dashboard:")
+# Every session of a user agent (web chat ``:dashboard:``, channel ``:telegram:``)
+# starts ``agent:<agent_id>:``. A key that starts with ``agent:agent-u-`` but has no
+# valid id after it was not minted here and is refused outright. Marketplace agents
+# (``agent:agent-<slug>:``) and role profiles never use the ``agent-u-`` prefix.
+SESSION_RE = re.compile(r"^agent:(agent-u-[0-9a-f]{10}):")
 SESSION_PREFIX = "agent:" + ID_PREFIX
 
 MAX_PER_OWNER = 5
@@ -93,8 +98,6 @@ _GROUP_LABELS = {
 	"india_compliance": "India Compliance",
 	"connectors": "Connectors",
 }
-
-_LOCAL_ROWS = "jarvis_user_agent_rows"
 
 
 class UserAgentUnavailableError(frappe.ValidationError):
@@ -270,6 +273,18 @@ def get_owned(name: str, user: str | None = None) -> frappe._dict:
 	return row
 
 
+def get_usable(name: str, user: str) -> frappe._dict:
+	"""The agent row ``name`` if ``user`` may use it (``access.may_use`` without the
+	enabled check), else a PermissionError. The caller then runs ``refuse_unusable``,
+	which says why a switched off or unsynced agent cannot run."""
+	from jarvis.agents import access
+
+	row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True) if name else None
+	if not row or not access.reaches(row, user):
+		frappe.throw(_("This agent was not found, or it is not shared with you."), frappe.PermissionError)
+	return row
+
+
 def is_ready(row) -> bool:
 	"""Enabled, and the runtime holds its CURRENT content: every definition change
 	sets Pending, and only a push that carried this exact content sets Synced."""
@@ -316,20 +331,22 @@ def mint_session(agent_id: str, user: str) -> str:
 def mint_for_conversation(agent_id: str, user: str) -> str:
 	"""A fresh key for an existing agent chat whose session was reclaimed or
 	invalidated. Refuses, rather than falling back to the main agent, when the agent
-	is gone, off, or not ``user``'s."""
+	is gone, off, or ``user`` may not use it."""
 	require_enabled()
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "name")
 	if not name:
 		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentUnavailableError)
-	refuse_unusable(get_owned(name, user))
+	refuse_unusable(get_usable(name, user))
 	return mint_session(agent_id, user)
 
 
 def open_conversation(row, *, agent_initiated: bool = False) -> str:
-	"""Create a conversation bound to agent ``row`` for its owner (the current user)
-	and return its name. ``session_key`` and ``user_agent`` are permlevel 1, so they
-	are written straight to the row, as the chat worker writes ``session_key``."""
-	key = mint_session(row.agent_id, row.owner)
+	"""Create a conversation bound to agent ``row`` for the current user (its owner,
+	or a person it is shared with; the caller checked ``may_use``) and return its
+	name. The session key maps to the same user as the conversation, so every tool
+	call runs as that person. ``session_key`` and ``user_agent`` are permlevel 1, so
+	they are written straight to the row, as the chat worker writes ``session_key``."""
+	key = mint_session(row.agent_id, frappe.session.user)
 	conv = frappe.get_doc(
 		{
 			"doctype": CONV,
@@ -373,8 +390,8 @@ def agent_names(agent_ids, owner: str) -> dict[str, str]:
 
 
 def refuse_send(conv_doc) -> None:
-	"""``send_message`` guard: a chat bound to an agent only runs while that agent
-	is usable by the chat's owner."""
+	"""``send_message`` guard: a chat bound to an agent only runs while the chat's
+	owner may use that agent (an unshare stops the next message)."""
 	agent_id = bound_agent(conv_doc)
 	if not agent_id:
 		return
@@ -382,14 +399,17 @@ def refuse_send(conv_doc) -> None:
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "name")
 	if not name:
 		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentUnavailableError)
-	refuse_unusable(get_owned(name, conv_doc.owner))
+	refuse_unusable(get_usable(name, conv_doc.owner))
 
 
 def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	"""The ``call_tool`` limiter. None for any key that is not a user agent's (one
-	string check, no query). For a user agent key: a refusal sentence unless the
-	flag is on, the agent exists, is enabled, is owned by the session ``user`` and
-	the tool is one its owner picked. One indexed read per request at most."""
+	string check, no query). For a user agent key (web chat or channel): a refusal
+	sentence unless the flag is on, the agent exists, the session ``user`` may use it
+	(``access.may_use``) and the tool is one its owner picked. The row is read fresh
+	on every call, so an unshare or a switch-off stops the next call."""
+	from jarvis.agents import access
+
 	key = session_key if isinstance(session_key, str) else ""
 	if not key.startswith(SESSION_PREFIX):
 		return None
@@ -398,10 +418,17 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent session is not valid. Start a new chat with the agent."
 	if not is_enabled():
 		return "Custom agents are turned off on this site, so this agent cannot use tools."
-	row = _row_for_request(match.group(1))
+	row = frappe.db.get_value(
+		DOCTYPE,
+		{"agent_id": match.group(1)},
+		["name", "owner", "enabled", "visibility", "tools_json"],
+		as_dict=True,
+	)
 	if not row:
 		return "This agent was deleted, so it cannot use tools. Start a new chat."
-	if row.owner != user:
+	if not access.reaches(row, user):
+		if row.owner == user:
+			return "This user cannot use agents now, so this agent cannot act for them."
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
@@ -411,16 +438,3 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			"Its owner can add the tool on the Agents page."
 		)
 	return None
-
-
-def _row_for_request(agent_id: str):
-	"""The limiter's row, read once per request and cached on ``frappe.local``."""
-	cache = getattr(frappe.local, _LOCAL_ROWS, None)
-	if cache is None:
-		cache = {}
-		setattr(frappe.local, _LOCAL_ROWS, cache)
-	if agent_id not in cache:
-		cache[agent_id] = frappe.db.get_value(
-			DOCTYPE, {"agent_id": agent_id}, ["owner", "enabled", "tools_json"], as_dict=True
-		)
-	return cache[agent_id]
