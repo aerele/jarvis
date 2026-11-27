@@ -45,8 +45,8 @@
 				/>
 			</Tooltip>
 		</div>
-		<div v-else class="flex min-h-0 flex-1">
-			<AgentRail
+		<div v-else class="flex min-h-0 flex-1 flex-col">
+			<AgentStrip
 				:agents="agents"
 				:selected="current ? current.name : ''"
 				:disabled="!limits.can_create"
@@ -54,7 +54,7 @@
 				@select="(n) => (selected = n)"
 				@create="createOpen = true"
 			/>
-			<AgentPanel v-if="current" :agent="current" @updated="upsert" />
+			<AgentPanel v-if="current" :agent="current" @updated="upsert" @deleted="onDeleted" />
 		</div>
 
 		<AgentCreateDialog v-model="createOpen" @created="onCreated" />
@@ -62,7 +62,7 @@
 </template>
 
 <script setup>
-// /agents: the Grok-style agents home. An agent list column, the selected agent's
+// /agents: the agents home. A strip of agents under the header, the selected agent's
 // header and five tabs (Brief, Routines, Integrations, Memories, Runs). The old
 // marketplace lives at /agents/marketplace; the legacy hashes on /agents forward there.
 import { computed, onMounted, ref, watch } from "vue";
@@ -72,7 +72,7 @@ import LayoutHeader from "@/components/LayoutHeader.vue";
 import { getAgentLimits, listAgents } from "@/api/agentsFramework";
 import { setChatPrefill } from "@/composables/chatPrefill";
 import { errMessage } from "@/lib/errors";
-import AgentRail from "./components/AgentRail.vue";
+import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentCreateDialog from "./components/AgentCreateDialog.vue";
 
@@ -124,6 +124,17 @@ function upsert(agent) {
 	const i = agents.value.findIndex((a) => a.name === agent.name);
 	if (i >= 0) agents.value.splice(i, 1, agent);
 	else agents.value.push(agent);
+}
+
+// The next agent (or the empty state) takes over; the limits are read again.
+async function onDeleted(name) {
+	agents.value = agents.value.filter((a) => a.name !== name);
+	selected.value = "";
+	try {
+		limits.value = (await getAgentLimits()) || limits.value;
+	} catch {
+		// the old limits stay until the next load
+	}
 }
 
 // A new agent is set up in the root chat, not in a form.

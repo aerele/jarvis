@@ -1,23 +1,26 @@
 <template>
 	<span
-		class="agent-avatar inline-flex shrink-0 items-center justify-center font-medium text-white"
+		class="agent-avatar inline-flex shrink-0 items-center justify-center"
 		:class="[avatarShapeClass(avatar && avatar.shape), SIZE[size]]"
 		:style="avatarStyle(avatar)"
 		aria-hidden="true"
 	>
-		{{ avatarInitial(name) }}
+		<svg class="size-[56%]" viewBox="0 0 24 24" fill="#fff">
+			<path :d="BRAND_STAR_PATH" />
+		</svg>
 	</span>
 </template>
 
 <script setup>
-// The round (or square, hexagon, star) badge of an agent: its shape and colour.
-import { avatarInitial, avatarShapeClass, avatarStyle } from "@/lib/agentAvatar";
+// The badge of an agent: the white Jarvis spark on a tile. The owner picks only the
+// tile's shape and colour.
+import { BRAND_STAR_PATH } from "@/lib/brand";
+import { avatarShapeClass, avatarStyle } from "@/lib/agentAvatar";
 
 defineProps({
 	avatar: { type: Object, default: () => ({}) },
-	name: { type: String, default: "" },
 	size: { type: String, default: "md" },
 });
 
-const SIZE = { sm: "size-6 text-xs", md: "size-9 text-base", lg: "size-12 text-xl" };
+const SIZE = { sm: "size-6", md: "size-9", lg: "size-12" };
 </script>

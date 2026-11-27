@@ -31,19 +31,23 @@
 		<p v-else class="whitespace-pre-wrap text-p-base text-ink-gray-8">
 			{{ agent.instructions }}
 		</p>
+
+		<div v-if="agent.is_owner" class="border-t pt-4">
+			<Button variant="subtle" theme="red" label="Delete agent" @click="confirmDelete" />
+		</div>
 	</div>
 </template>
 
 <script setup>
-// Brief tab: the instructions and the enabled Switch. Read only for a person who
+// Brief tab: the instructions, the enabled Switch and, for the owner, Delete agent. Read only for a person who
 // may use the agent but does not own it.
 import { computed, ref, watch } from "vue";
-import { Button, FormControl, Switch, toast } from "frappe-ui";
+import { Button, FormControl, Switch, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
 
 const props = defineProps({ agent: { type: Object, required: true } });
-const emit = defineEmits(["updated"]);
+const emit = defineEmits(["updated", "deleted"]);
 
 const draft = ref(props.agent.instructions || "");
 const saving = ref(false);
@@ -66,6 +70,22 @@ async function save() {
 	} finally {
 		saving.value = false;
 	}
+}
+
+function confirmDelete() {
+	confirmDialog({
+		title: `Delete ${props.agent.agent_name}?`,
+		message: "Deletes the agent, its routines and their run history. This can't be undone.",
+		onConfirm: async ({ hideDialog }) => {
+			try {
+				await api.deleteAgent(props.agent.name);
+				hideDialog();
+				emit("deleted", props.agent.name);
+			} catch (e) {
+				toast.error(errHtml(e));
+			}
+		},
+	});
 }
 
 async function toggle(on) {

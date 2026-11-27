@@ -14,20 +14,25 @@
 					@update:modelValue="(v) => (name = v)"
 					@keydown.enter="submit"
 				/>
-				<FormControl
-					type="select"
-					label="Shape"
-					:options="AVATAR_SHAPES"
-					:modelValue="shape"
-					@update:modelValue="(v) => (shape = v)"
-				/>
-				<FormControl
-					type="select"
-					label="Colour"
-					:options="AVATAR_COLORS"
-					:modelValue="color"
-					@update:modelValue="(v) => (color = v)"
-				/>
+				<div class="flex items-end gap-3">
+					<AgentAvatar :avatar="{ shape, color }" size="lg" />
+					<FormControl
+						class="min-w-0 flex-1"
+						type="select"
+						label="Shape"
+						:options="AVATAR_SHAPES"
+						:modelValue="shape"
+						@update:modelValue="(v) => (shape = v)"
+					/>
+					<FormControl
+						class="min-w-0 flex-1"
+						type="select"
+						label="Colour"
+						:options="AVATAR_COLORS"
+						:modelValue="color"
+						@update:modelValue="(v) => (color = v)"
+					/>
+				</div>
 				<ErrorMessage :message="error" />
 			</div>
 		</template>
@@ -41,12 +46,13 @@
 </template>
 
 <script setup>
-// Create dialog: a name, a shape and a colour. Everything else happens in the chat.
+// Create dialog: a name and the look of the avatar (tile shape and colour). Everything else happens in the chat.
 import { ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { errMessage } from "@/lib/errors";
+import AgentAvatar from "./AgentAvatar.vue";
 
 const props = defineProps({ modelValue: { type: Boolean, default: false } });
 const emit = defineEmits(["update:modelValue", "created"]);

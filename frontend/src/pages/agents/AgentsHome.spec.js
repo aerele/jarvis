@@ -11,7 +11,12 @@ vi.mock("@/components/LayoutHeader.vue", () => ({
 	default: { template: "<header><slot name='left-header' /><slot name='right-header' /></header>" },
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
-	default: { name: "AgentPanel", props: ["agent"], template: "<div class='panel' :data-agent='agent.name' />" },
+	default: {
+		name: "AgentPanel",
+		props: ["agent"],
+		emits: ["deleted"],
+		template: "<div class='panel' :data-agent='agent.name'><button class='gone' @click=\"$emit('deleted', agent.name)\" /></div>",
+	},
 }));
 
 import AgentsHome from "./AgentsHome.vue";
@@ -44,6 +49,36 @@ describe("AgentsHome", () => {
 		expect(w.find(".panel").attributes("data-agent")).toBe("b");
 	});
 
+	it("has one navigation only: a strip under the header, no vertical rail", async () => {
+		api.listAgents.mockResolvedValue([agent("a"), agent("b")]);
+		const w = mount(AgentsHome);
+		await flushPromises();
+		const strip = w.find("[data-agent-strip]");
+		expect(strip.exists()).toBe(true);
+		expect(strip.classes()).toContain("overflow-x-auto");
+		expect(w.html().indexOf("<header")).toBeLessThan(w.html().indexOf("data-agent-strip"));
+		expect(w.find(".panel").element.parentElement.classList.contains("flex-col")).toBe(true);
+	});
+
+	it("deleting an agent selects another one", async () => {
+		api.listAgents.mockResolvedValue([agent("a"), agent("b")]);
+		const w = mount(AgentsHome);
+		await flushPromises();
+		await w.find("[data-agent='b']").trigger("click");
+		await w.find(".gone").trigger("click");
+		expect(w.find("[data-agent='b']").exists()).toBe(false);
+		expect(w.find(".panel").attributes("data-agent")).toBe("a");
+	});
+
+	it("deleting the last agent shows the empty state", async () => {
+		api.listAgents.mockResolvedValue([agent("a")]);
+		const w = mount(AgentsHome);
+		await flushPromises();
+		await w.find(".gone").trigger("click");
+		expect(w.text()).toContain("No agents yet");
+		expect(w.find(".panel").exists()).toBe(false);
+	});
+
 	it("shows an empty state with a New agent button", async () => {
 		api.listAgents.mockResolvedValue([]);
 		const w = mount(AgentsHome);
@@ -56,7 +91,7 @@ describe("AgentsHome", () => {
 		api.listAgents.mockResolvedValue([agent("a")]);
 		const w = mount(AgentsHome);
 		await flushPromises();
-		expect(w.find("[data-icon='plus']").attributes("disabled")).toBeDefined();
+		expect(w.find("[data-label='New agent']").attributes("disabled")).toBeDefined();
 		expect(w.find(".tooltip[data-text*='5']").exists()).toBe(true);
 	});
 
@@ -66,7 +101,6 @@ describe("AgentsHome", () => {
 		const w = mount(AgentsHome);
 		await flushPromises();
 		expect(w.text()).toContain("Agents are not turned on for your workspace.");
-		expect(w.find("[data-icon='plus']").exists()).toBe(false);
 		expect(w.find("[data-label='New agent']").exists()).toBe(false);
 		expect(w.find(".panel").exists()).toBe(false);
 	});

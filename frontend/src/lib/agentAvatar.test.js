@@ -7,7 +7,6 @@ import {
 	DEFAULT_AVATAR_COLOR,
 	avatarShapeClass,
 	avatarStyle,
-	avatarInitial,
 } from "./agentAvatar.js";
 
 test("every shape maps to a class or a clip path", () => {
@@ -39,7 +38,12 @@ test("colour presets are valid hex values", () => {
 	for (const c of AVATAR_COLORS) assert.match(c.value, /^#[0-9a-fA-F]{6}$/);
 });
 
-test("initial is the first letter, upper case", () => {
-	assert.equal(avatarInitial("sales bot"), "S");
-	assert.equal(avatarInitial(""), "?");
+test("the tile is a soft gradient of the chosen colour", () => {
+	const style = avatarStyle({ shape: "circle", color: "#112233" });
+	assert.match(style.backgroundImage, /^linear-gradient\(135deg, color-mix\(in srgb, #112233 65%, white\), #112233\)$/);
+});
+
+test("the star is a many-pointed burst", () => {
+	const points = avatarStyle({ shape: "star", color: "#112233" }).clipPath.match(/%/g).length / 2;
+	assert.equal(points, 24);
 });

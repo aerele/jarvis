@@ -1,0 +1,56 @@
+import { describe, it, expect, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import stripSource from "./AgentStrip.vue?raw";
+
+vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+
+import AgentStrip from "./AgentStrip.vue";
+
+const agent = (name) => ({
+	name,
+	agent_name: `Agent ${name}`,
+	avatar: { shape: "circle", color: "#2563eb" },
+});
+
+describe("AgentStrip", () => {
+	it("renders one pill per agent with its avatar and name", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b"), agent("c")] } });
+		expect(w.findAll("[data-agent]")).toHaveLength(3);
+		expect(w.findAll(".agent-avatar")).toHaveLength(3);
+		expect(w.find("[data-agent='b']").text()).toContain("Agent b");
+	});
+
+	it("marks the selected agent and selects on click", async () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b")], selected: "a" } });
+		expect(w.find("[data-agent='a']").attributes("aria-pressed")).toBe("true");
+		expect(w.find("[data-agent='b']").attributes("aria-pressed")).toBe("false");
+		await w.find("[data-agent='b']").trigger("click");
+		expect(w.emitted("select")[0]).toEqual(["b"]);
+	});
+
+	it("ends with a New agent button that asks to create", async () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		const buttons = w.findAll("button");
+		expect(buttons.at(-1).attributes("data-label")).toBe("New agent");
+		await buttons.at(-1).trigger("click");
+		expect(w.emitted("create")).toHaveLength(1);
+	});
+
+	it("a disabled New agent is explained by a Tooltip and does not create", async () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [], disabled: true, disabledReason: "You have 5 of 5 agents." },
+		});
+		const btn = w.find("[data-label='New agent']");
+		expect(btn.attributes("disabled")).toBeDefined();
+		expect(w.find(".tooltip[data-text='You have 5 of 5 agents.']").exists()).toBe(true);
+		await btn.trigger("click");
+		expect(w.emitted("create")).toBeFalsy();
+	});
+
+	it("is one horizontal strip that scrolls sideways, not a second column", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.classes()).toContain("overflow-x-auto");
+		expect(w.classes()).not.toContain("flex-col");
+		expect(stripSource).not.toMatch(/AppSidebar|w-16|border-r/);
+	});
+});

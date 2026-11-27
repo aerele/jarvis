@@ -57,4 +57,15 @@ describe("AgentCreateDialog", () => {
 		expect(w.find(".dialog-actions [data-label='Create']").exists()).toBe(true);
 		expect(w.find(".dialog-actions [data-label='Cancel']").exists()).toBe(true);
 	});
+
+	it("previews the avatar as the spark on the chosen shape and colour", async () => {
+		const w = mount(AgentCreateDialog, { props: { modelValue: true } });
+		const preview = () => w.find(".agent-avatar");
+		expect(preview().exists()).toBe(true);
+		expect(preview().classes()).toContain("rounded-full");
+		await w.find("select.fc[data-label='Shape']").setValue("square");
+		await w.find("select.fc[data-label='Colour']").setValue("#16a34a");
+		expect(preview().classes()).toContain("rounded-md");
+		expect(preview().attributes("style")).toContain("#16a34a");
+	});
 });

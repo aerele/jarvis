@@ -1,7 +1,7 @@
 <template>
 	<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 		<div class="flex shrink-0 items-center gap-3 border-b px-5 py-3">
-			<AgentAvatar :avatar="agent.avatar" :name="agent.agent_name" size="lg" />
+			<AgentAvatar :avatar="agent.avatar" size="lg" />
 			<div class="flex min-w-0 flex-1 items-center gap-2">
 				<span class="truncate text-lg font-medium text-ink-gray-9">{{ agent.agent_name }}</span>
 				<Badge
@@ -30,7 +30,13 @@
 		<TabBar class="shrink-0" :tabs="tabs" :model-value="tab" @update:model-value="(v) => (tab = v)" />
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
-			<AgentBriefTab v-if="tab === 'brief'" :key="agent.name" :agent="agent" @updated="(a) => emit('updated', a)" />
+			<AgentBriefTab
+				v-if="tab === 'brief'"
+				:key="agent.name"
+				:agent="agent"
+				@updated="(a) => emit('updated', a)"
+				@deleted="(n) => emit('deleted', n)"
+			/>
 			<AgentRoutinesTab v-else-if="tab === 'routines'" :key="agent.name" :agent="agent" />
 			<AgentIntegrationsTab
 				v-else-if="tab === 'integrations'"
@@ -68,7 +74,7 @@ import AgentRunsTab from "./AgentRunsTab.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 
 const props = defineProps({ agent: { type: Object, required: true } });
-const emit = defineEmits(["updated"]);
+const emit = defineEmits(["updated", "deleted"]);
 const router = useRouter();
 
 const tab = ref("brief");
