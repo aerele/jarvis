@@ -728,3 +728,31 @@ changes `routine`, `run_user`, `status`, `state_json`, `approval_request`, `mode
 `current_step`, `dedupe_key`, `job_token` or `heartbeat_at`, unless server code set
 `doc.flags.from_runner` (the runner's insert; its updates use `frappe.db`). A System Manager
 editing their own run from Desk or a generic tool is refused (`frappe.PermissionError`).
+
+## Amendments 8 (set-aside rules)
+
+Nothing above is renamed or removed. An item that cannot be written is set aside early, with
+a plain reason, and the run goes on.
+
+- Before the first model call of a `think.json` step with `for_each` whose output reaches a
+  gate and a write step (directly or through `check.rule`), each fetched record is checked
+  for the fields the later write needs: `to_from` of `erp.send_email` and `name_from` of
+  `erp.update` (only a key the record has; null, empty text, an empty list or object is
+  empty). An item with an empty field goes to the run's exceptions and costs no model call:
+  `{step_no, item, input, errors: ["Sales Invoice ACC-SINV-2026-00005 has no contact email.
+  Add one to the sales invoice, then run again."]}` (DocType, record name and the field's label
+  from meta; "Item N" when the record has no name).
+- A null field is never sent to the model: the item's input leaves out keys whose value is
+  null (nested too).
+- A think step failure for one item (route error, timeout, refused or unreadable call) sets
+  that item aside ("The model did not answer for <DocType> <name>. Try the run again later.")
+  and the next item runs. When every item of the step failed this way, the run fails with "The
+  model did not answer for any of the N items. Try the run again later." (a specific message
+  such as "needs a newer agent server" is kept). An item with an invalid answer after the one
+  retry goes to the exceptions as before. A used-up `max_model_calls` still ends the run
+  `stopped`.
+- When the gate has nothing to offer (no item left, or nothing fetched) no request is made, the
+  run ends `completed`, `Run.error` holds the plain line "Nothing to approve. N items were set
+  aside." ("Nothing to approve." with none set aside, "1 item was" for one) and the owner gets
+  a notice "Routine <title> finished" with the same line. `RunDTO.exceptions` already carries
+  every set-aside item, so the run view shows them.

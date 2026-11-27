@@ -74,19 +74,22 @@ def think_json(ctx: StepContext, params: dict):
 				raise
 			route_failed += 1
 			last = e
+			reason = _("The model did not answer for {0}. Try the run again later.")
 			ctx.exceptions.append(
 				{
 					"step_no": ctx.step_no,
 					"item": i,
 					"input": plan._trimmed(unit),
-					"errors": [_("The model did not answer for {0}. Try the run again later.").format(_who(ctx, params, i, unit))],
+					"errors": [reason.format(_who(ctx, params, i, unit))],
 				}
 			)
 	if for_each and numbered and route_failed == len(numbered):
 		if last.message == NO_ANSWER:
 			raise StepError(
 				"model_failed",
-				_("The model did not answer for any of the {0} items. Try the run again later.").format(route_failed),
+				_("The model did not answer for any of the {0} items. Try the run again later.").format(
+					route_failed
+				),
 			)
 		raise last
 	if for_each:
