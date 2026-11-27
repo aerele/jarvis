@@ -210,7 +210,7 @@ class TestRoutineRunner(UserAgentCase):
 		fake, calls = model_route(wrong, wrong, _mail(OPPS[1]))
 		routine = self.routine(
 			self.think_step(OPPS),
-			("gate.approval", {"show": ["customer"], "input_from": "mails"}),
+			("gate.approval", {"show": ["customer", "subject"], "input_from": "mails"}),
 			("erp.create_draft", {"doctype": "ToDo", "values_from": "mails", "fields": ["subject"]}),
 		)
 		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
@@ -445,6 +445,24 @@ class TestRoutineRunner(UserAgentCase):
 			)
 		with self.assertRaises(frappe.ValidationError):  # an input that no earlier step makes
 			self.routine(("gate.approval", {"show": ["x"], "input_from": "later"}))
+
+	def test_write_step_writes_only_what_the_gate_showed(self):
+		gate = ("gate.approval", {"show": ["description"], "input_from": "todos"})
+		cases = {
+			"field not shown": {"doctype": "ToDo", "values_from": "todos", "fields": ["priority"]},
+			"no field list": {"doctype": "ToDo", "values_from": "todos"},
+		}
+		for label, params in cases.items():
+			with self.subTest(label), self.assertRaises(frappe.ValidationError):
+				self.routine(self.list_step(), gate, ("erp.create_draft", params))
+		fetch_again = ("erp.list", {"doctype": "ToDo", "fields": ["name", "description"]}, "other")
+		with self.assertRaises(frappe.ValidationError):  # not the items the gate showed
+			self.routine(
+				self.list_step(),
+				gate,
+				fetch_again,
+				("erp.create_draft", {"doctype": "ToDo", "values_from": "other", "fields": ["description"]}),
+			)
 
 	def test_step_tool_not_on_agent_refused_at_save_and_run(self):
 		frappe.db.set_value(DOCTYPE, self.agent.name, "tools_json", '["get_list"]')

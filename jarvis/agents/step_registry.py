@@ -214,13 +214,19 @@ def ordered(rows) -> list:
 def check_steps(rows, *, agent: str) -> None:
 	"""Refuse a step list a routine cannot run, with one plain sentence: an unknown
 	step type, bad params, an input that no earlier step makes, a write with no gate
-	before it, or a tool that is not on ``agent``'s tool list."""
+	before it, a write that is not what the gate showed, or a tool that is not on
+	``agent``'s tool list.
+
+	What the approver saw is what is written: a write step reads the output its gate
+	showed, and every field it writes (``fields``, ``name_from``, ``to_from``,
+	``subject_from``, ``body_from``) is one of the gate's ``show`` fields."""
 	rows = ordered(rows)
 	if len(rows) > MAX_STEPS:
 		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
 	picked = agent_tools(agent)
 	outs = {CONTEXT}
 	gate_seen = False
+	gate: dict | None = None
 	for n, row in enumerate(rows, start=1):
 		step = spec(row.get("step"))
 		if step is None:
@@ -240,7 +246,10 @@ def check_steps(rows, *, agent: str) -> None:
 			frappe.throw(
 				_("Step {0} needs the {1} tool. Add it to the agent first.").format(n, ", ".join(missing))
 			)
-		gate_seen = gate_seen or step.kind == "gate"
+		if step.writes:
+			_check_shown(n, params, gate)
+		if step.kind == "gate":
+			gate_seen, gate = True, params
 		out = (row.get("out") or "").strip()
 		if out:
 			if not OUT_RE.match(out) or out == CONTEXT:
@@ -269,6 +278,21 @@ def agent_tools(agent: str) -> set[str]:
 
 	raw = frappe.db.get_value(user_agents.DOCTYPE, agent, "tools_json") if agent else None
 	return set(user_agents.picked_tools(raw))
+
+
+def _check_shown(n: int, params: dict, gate: dict | None) -> None:
+	source = params.get("values_from") or params.get("input_from")
+	if not gate or source != gate.get("input_from"):
+		frappe.throw(_("Step {0} must write the items its approval step showed.").format(n))
+	written = list(params.get("fields") or [])
+	written += [params[k] for k in ITEM_KEY_PARAMS if params.get(k)]
+	if "values_from" in params and not params.get("fields"):
+		frappe.throw(_("Step {0} must list the fields it writes.").format(n))
+	unseen = [f for f in written if f not in (gate.get("show") or [])]
+	if unseen:
+		frappe.throw(
+			_("Step {0} writes {1}, so the approval step must show it.").format(n, ", ".join(unseen))
+		)
 
 
 def _check_refs(n: int, params: dict, outs: set) -> None:
