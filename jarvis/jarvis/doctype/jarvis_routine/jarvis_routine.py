@@ -9,6 +9,7 @@ path: the run-as person is the caller, a new routine is off, and the server
 fields keep their stored values."""
 
 import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import frappe
 from frappe import _
@@ -36,8 +37,17 @@ class JarvisRoutine(NotRenamable, Document):
 		self._validate_trigger()
 		self._validate_steps()
 
+	def on_update(self):
+		from jarvis.agents import triggers
+
+		triggers.clear_cache()
+		triggers.refresh_schedule(self)
+
 	def on_trash(self):
 		self._refuse_tool_write()
+		from jarvis.agents import triggers
+
+		triggers.clear_cache()
 
 	def _trusted(self) -> bool:
 		"""The routines API or a System Manager may set the run-as person."""
@@ -121,6 +131,11 @@ class JarvisRoutine(NotRenamable, Document):
 
 		if not self.cron or not croniter.is_valid(self.cron):
 			frappe.throw(_("Write when the routine runs as a cron line, for example 0 9 * * 1-5."))
+		if self.timezone:
+			try:
+				ZoneInfo(self.timezone)
+			except (ValueError, ZoneInfoNotFoundError):
+				frappe.throw(_("The time zone is not known. Use a name like Asia/Kolkata."))
 		if cint(self.skip_holidays) and not self.holiday_list:
 			frappe.throw(_("Pick the holiday list to skip, or turn off Skip holidays."))
 
