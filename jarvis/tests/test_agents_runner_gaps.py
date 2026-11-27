@@ -7,31 +7,14 @@ import frappe
 
 from jarvis.agents import api_agents, api_routines, routine_store, runner
 from jarvis.chat import approvals_api
-from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import APPROVAL, RUN, RUN_STEP, SM_USER
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
 
 IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
 OTHERS = "Other people still have routines on this agent. Unshare it first."
-_HELPERS = (
-	"setUp",
-	"tearDown",
-	"forget_budget",
-	"routine",
-	"share",
-	"list_step",
-	"gated",
-	"todos",
-	"run_row",
-	"steps_of",
-	"run_now",
-	"park",
-	"approve",
-)
-
-
-class TestRunnerGaps(UserAgentCase):
-	locals().update({name: _Base.__dict__[name] for name in _HELPERS})
+class TestRunnerGaps(_Base):
+	"""Reuses the runner fixtures; the inherited tests are switched off below."""
 
 	def finished_run(self):
 		routine = self.routine(self.list_step())
@@ -236,3 +219,7 @@ class TestRunnerGaps(UserAgentCase):
 		frappe.db.set_value(APPROVAL, request, "context_md", f"Routine.\n\n{head}{rows}")
 		with _as(OWNER):
 			self.assertEqual(len(api_routines.get_run(run)["data"]["approval"]["items"]), 50)
+
+
+for _name in [n for n in dir(_Base) if n.startswith("test_")]:
+	setattr(TestRunnerGaps, _name, None)  # the unittest loader skips a non-callable
