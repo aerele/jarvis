@@ -485,4 +485,10 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			f"This agent is not allowed to use the {normalize_tool(tool)} tool. "
 			"Its owner can add the tool on the Agents page."
 		)
+	if ":dashboard:" not in key:
+		# A channel key (Telegram): the sender must still be linked to this user, so an
+		# unlink stops the next tool call even if a session row was left behind.
+		from jarvis.agents import channels
+
+		return channels.link_refusal(key, user)
 	return None

@@ -44,6 +44,28 @@ class TestAgentDoor(UserAgentCase):
 		self.addCleanup(lambda: frappe.cache.delete(*keys))
 		frappe.cache.delete(*keys)
 
+	def link_sender(self, sender, user, name=None):
+		"""An active Telegram link from ``sender`` to ``user`` on this agent's bot."""
+		from jarvis.agents import channels
+
+		channels.forget("telegram", self.agent.agent_id, str(sender))
+		self.addCleanup(channels.forget, "telegram", self.agent.agent_id, str(sender))
+		if name:
+			frappe.db.set_value("Jarvis Channel Link", name, "user", user)
+			return name
+		doc = frappe.new_doc("Jarvis Channel Link")
+		doc.update(
+			{
+				"channel": "telegram",
+				"account": self.agent.agent_id,
+				"sender_id": str(sender),
+				"user": user,
+				"status": "active",
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		return doc.name
+
 	def disable_user(self, user):
 		frappe.db.set_value("User", user, "enabled", 0)
 		self.addCleanup(lambda: frappe.db.set_value("User", user, "enabled", 1))
@@ -316,10 +338,14 @@ class TestAgentDoor(UserAgentCase):
 		# The literal key names no agent on this site: refused, never let through.
 		self.assertIn("was deleted", user_agents.tool_refusal(TELEGRAM_KEY, OWNER, "get_list"))
 		key = f"agent:{self.agent.agent_id}:telegram:direct:42"
+		# A Telegram key also needs an active link from its sender to the user (F6).
+		link = self.link_sender(42, OWNER)
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
 		self.assertIn("not allowed to use the get_doc tool", user_agents.tool_refusal(key, OWNER, "get_doc"))
 		self.assertIn("belongs to someone else", user_agents.tool_refusal(key, OTHER, "get_list"))
 		self.share(("User", OTHER))
+		self.assertIn("not linked", user_agents.tool_refusal(key, OTHER, "get_list"))
+		self.link_sender(42, OTHER, name=link)
 		self.assertIsNone(user_agents.tool_refusal(key, OTHER, "get_list"))
 		frappe.db.set_value(DOCTYPE, self.agent.name, "enabled", 0)
 		self.assertIn("switched off", user_agents.tool_refusal(key, OTHER, "get_list"))

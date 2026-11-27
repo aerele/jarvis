@@ -106,6 +106,9 @@ _SENTENCES = {
 	"admin_auth": "This site is not connected to Jarvis. Ask your Jarvis admin to reconnect it, then use Retry sync.",
 	"admin_outdated": "This workspace's control plane cannot apply custom agents yet. Ask support to update it, then use Retry sync.",
 	"changed_during_sync": "This agent changed while it was being applied. Use Retry sync to send the latest version.",
+	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
+	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
+	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",
 }
@@ -149,6 +152,7 @@ def build_payload() -> list[dict]:
 		DOCTYPE,
 		filters={"enabled": 1},
 		fields=[
+			"name",
 			"agent_id",
 			"agent_name",
 			"description",
@@ -162,6 +166,7 @@ def build_payload() -> list[dict]:
 			"model_ref",
 			"skills_json",
 			"memory_enabled",
+			"telegram_enabled",
 		],
 		order_by="creation asc",
 	)
@@ -259,12 +264,15 @@ def _entry(row, browser_on: bool = False) -> dict:
 def _framework_keys(row) -> dict:
 	"""The frozen agents framework keys: ``model`` (provider/model or None),
 	``skills`` (site skill names) and ``telegram`` ({token, account} or None).
-	Stubs until Task 2 (model, skills) and Task 6 (telegram) fill them from the
-	validated card. Like ``browser``, a key goes out only when it has a value: a
+	Model and skills come from the validated card, ``telegram`` is the agent's own bot
+	(``channels.telegram_payload``): the token is read from the Password field here and
+	goes nowhere else. Like ``browser``, a key goes out only when it has a value: a
 	control plane without the matching change refuses unknown keys."""
+	from jarvis.agents import channels
+
 	model: str | None = (row.get("model_ref") or "").strip() or None
 	skills: list[str] = card.skill_list(row.get("skills_json"))
-	telegram: dict | None = None
+	telegram: dict | None = channels.telegram_payload(row)
 	keys = {"model": model, "skills": skills, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
 

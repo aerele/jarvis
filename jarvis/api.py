@@ -684,6 +684,54 @@ def vouch_session(pinned_instance_id: str | None = None) -> dict:
 	return {"known": known, "instance_id": own_id}
 
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_session(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	session_key: str | None = None,
+) -> dict:
+	"""Who is this channel sender? Signed exactly like ``call_tool``; the session key is
+	the signed ``X-Jarvis-Session`` header, never the body (a body key that differs is
+	refused). ``channel``, ``account`` and ``sender_id`` are the agent server's own
+	event fields. Returns ``{linked: True}`` after writing the key's session row, or
+	``{linked: False, hint}`` with no row (see ``jarvis.agents.channels``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channels
+
+	if session_key and session_key != signed_key:
+		return {"linked": False, "hint": channels.HINT}
+	return channels.channel_session(signed_key, channel, account, sender_id)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_link_claim(
+	code: str | None = None,
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+) -> dict:
+	"""Claim a one-time link code for this channel sender. Signed like ``call_tool``;
+	the signed session key must be this sender's own key. Returns ``{ok, message}``,
+	the message shown to the sender."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channels
+
+	if not isinstance(account, str) or not isinstance(sender_id, str):
+		return {"ok": False, "message": channels.BAD_CODE}
+	if signed_key != channels.session_key_for(account, sender_id):
+		return {"ok": False, "message": channels.BAD_CODE}
+	return channels.channel_link_claim(code, channel, account, sender_id)
+
+
 def _dispatch_current_user(tool: str, args: dict | str | None) -> dict:
 	return _run_tool(tool, args)
 

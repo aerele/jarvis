@@ -116,6 +116,26 @@ _unrelated(
     """,
 )
 
+
+_unrelated(
+	"jarvis.api",
+	"Plugin-signed channel identity calls: the signed session key must be the sender's own Telegram key; they write only that key's session row or link row, never a conversation.",
+	"""
+    channel_session
+    channel_link_claim
+    """,
+)
+
+
+_unrelated(
+	"jarvis.agents.api_channels",
+	"The caller's own Telegram link code and unlink for an agent they may use; shared chat identifiers grant no authority.",
+	"""
+    start_channel_link
+    unlink_channel
+    """,
+)
+
 _unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",

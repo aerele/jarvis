@@ -39,6 +39,8 @@ SYNC_FIELDS = (
 	"model_ref",
 	"skills_json",
 	"memory_enabled",
+	"telegram_enabled",
+	"telegram_bot_token",
 )
 _SCHEDULE_FIELDS = (
 	"enabled",
@@ -65,6 +67,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_browser()
 		self._validate_runnable()
 		self._validate_card()
+		self._validate_telegram()
 		self._validate_schedule()
 		self._keep_server_fields()
 		self._mark_pending()
@@ -345,6 +348,11 @@ class JarvisUserAgent(NotRenamable, Document):
 		validate_schedule_day_of_month_or_throw(self.schedule_day_of_month)
 		if cint(self.schedule_enabled) and not self.schedule_prompt:
 			frappe.throw(_("Write the message the agent gets on each scheduled run."))
+
+	def _validate_telegram(self):
+		from jarvis.agents import channels
+
+		channels.validate_card(self)
 
 	def _keep_server_fields(self):
 		"""Sync and run state is written by the server with ``db.set_value``; whatever

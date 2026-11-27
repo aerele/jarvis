@@ -1,0 +1,465 @@
+"""Channel identity: which Jarvis user a Telegram sender is, per agent bot (F6).
+
+Each user agent may have its own Telegram bot. The agent server routes a direct
+message to the agent with the session key ``agent:<agent_id>:telegram:direct:<sender>``
+and, before the model reads the message, asks this site (plugin-signed, see
+``jarvis.api.channel_session``) who the sender is. Only a sender with an active
+``Jarvis Channel Link`` who may use the agent and passes the admission door gets a
+``Jarvis Chat Session`` row for that key, so every tool call runs as that person. Any
+other sender gets the link hint and no row: ``call_tool`` then refuses the key.
+
+A person links a Telegram account with a one-time code: ``start_link`` makes an
+8 character code (stored only as its sha256, 10 minutes, single use) and the person
+sends ``/link <code>`` to the agent's bot. ``channel_link_claim`` counts the try in
+Redis BEFORE it compares the hash (at most 5 per sender per hour).
+
+The sender to user lookup is cached in Redis for at most 5 minutes; the link table
+stays the source of truth. The cache never decides access on its own: every message
+passes ``door.admit`` (fresh ``may_use``, plan gate, budget), and every tool call
+passes ``tool_refusal`` (fresh ``may_use`` plus the link). Unlink, a revoked link, a
+disabled user, an unshare and a switched off or deleted agent delete the sender's
+session rows and the cache entry at once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+
+import frappe
+import requests
+from frappe import _
+from frappe.utils import add_to_date, cint, get_datetime, now_datetime
+
+from jarvis.agents import access
+from jarvis.chat import user_agents
+
+CHANNEL = "telegram"
+LINK = "Jarvis Channel Link"
+CODE = "Jarvis Channel Link Code"
+SESSION = "Jarvis Chat Session"
+AGENT = user_agents.DOCTYPE
+ACTIVE = "active"
+REVOKED = "revoked"
+
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LEN = 8
+CODE_TTL_MIN = 10
+MAX_TRIES = 5
+TRIES_TTL_SEC = 3600
+LINK_CACHE_TTL_SEC = 300
+# The link lookup may be cleared at any time (the table is the truth). The try counter
+# is listed in ``persistent_cache_keys`` so the 5-minute full cache clear keeps it.
+LINK_CACHE = "jarvis:chlink:{channel}:{account}:{sender}"
+TRIES_KEY = "jarvis:chlink_tries:{channel}:{account}:{sender}"
+
+TOKEN_RE = re.compile(r"^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$")
+# A Telegram user id is a positive number.
+SENDER_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+BOT_API = "https://api.telegram.org/bot{token}/{method}"
+BOT_API_TIMEOUT_S = 10
+MAX_TEXT = 4096
+
+HINT = (
+	"Link your Telegram to Jarvis first. In Jarvis, open this agent, choose Link Telegram, "
+	"and send the code here."
+)
+BAD_CODE = "This code is not valid or has expired. In Jarvis, choose Link Telegram again to get a new code."
+TOO_MANY = "Too many tries. Wait one hour, then get a new code in Jarvis."
+LINKED = "Your Telegram is linked to Jarvis. Send your message again."
+NOT_LINKED = (
+	"This Telegram account is not linked to Jarvis now, so this agent cannot act. Link it again in Jarvis."
+)
+
+
+# --- keys and lookups -----------------------------------------------------------
+
+
+def session_key_for(account: str, sender_id: str) -> str:
+	"""The agent server's direct message key for one sender of one agent bot."""
+	return f"agent:{account}:{CHANNEL}:direct:{sender_id}"
+
+
+def link_cache_key(channel: str, account: str, sender_id: str) -> str:
+	return frappe.cache.make_key(LINK_CACHE.format(channel=channel, account=account, sender=sender_id))
+
+
+def tries_key(channel: str, account: str, sender_id: str) -> str:
+	return frappe.cache.make_key(TRIES_KEY.format(channel=channel, account=account, sender=sender_id))
+
+
+def linked_user(channel: str, account: str, sender_id: str) -> str | None:
+	"""The user an active link maps this sender to, or None. Cached in Redis."""
+	if not _ids_ok(channel, account, sender_id):
+		return None
+	key = link_cache_key(channel, account, sender_id)
+	cached = frappe.cache.get(key)
+	if cached:
+		return cached.decode() if isinstance(cached, bytes) else str(cached)
+	user = frappe.db.get_value(
+		LINK, {"channel": channel, "account": account, "sender_id": sender_id, "status": ACTIVE}, "user"
+	)
+	if user:
+		frappe.cache.set(key, user, ex=LINK_CACHE_TTL_SEC)
+	return user or None
+
+
+def forget(channel: str, account: str, sender_id: str) -> None:
+	frappe.cache.delete(link_cache_key(channel, account, sender_id))
+
+
+def sender_of_key(session_key: str) -> tuple[str, str] | None:
+	"""``(account, sender_id)`` of a Telegram direct message key, else None."""
+	match = re.fullmatch(r"agent:(agent-u-[0-9a-f]{10}):telegram:direct:([0-9]{1,20})", session_key or "")
+	return (match.group(1), match.group(2)) if match else None
+
+
+def link_refusal(session_key: str, user: str) -> str | None:
+	"""For ``tool_refusal``: a sentence when a Telegram key's sender is not linked to
+	``user`` now. None for any other key."""
+	parts = sender_of_key(session_key)
+	if parts is None:
+		return NOT_LINKED if f":{CHANNEL}:" in (session_key or "") else None
+	return None if linked_user(CHANNEL, *parts) == user else NOT_LINKED
+
+
+# --- the plugin's two calls -------------------------------------------------------
+
+
+def channel_session(session_key: str, channel: str, account: str, sender_id: str) -> dict:
+	"""``{linked: True}`` after writing the session row for ``session_key``, or
+	``{linked: False, hint}`` with no row. ``session_key`` comes from the signed request
+	and must be this sender's own key, so a sender can never claim another key."""
+	if not _ids_ok(channel, account, sender_id) or session_key != session_key_for(account, sender_id):
+		return {"linked": False, "hint": HINT}
+	user = linked_user(channel, account, sender_id)
+	if not user:
+		_drop_rows([session_key])
+		return {"linked": False, "hint": HINT}
+	agent = frappe.db.get_value(AGENT, {"agent_id": account}, ["name", "telegram_enabled"], as_dict=True)
+	if not agent or not cint(agent.telegram_enabled):
+		_drop_rows([session_key])
+		return {"linked": False, "hint": _("This agent is not set up for Telegram now.")}
+	refusal = _admit(agent.name, user)
+	if refusal:
+		_drop_rows([session_key])
+		return {"linked": False, "hint": refusal}
+	_write_row(session_key, user)
+	return {"linked": True}
+
+
+def channel_link_claim(code: str, channel: str, account: str, sender_id: str) -> dict:
+	"""Link this sender to the person who made ``code``. ``{ok, message}``; the message
+	is shown to the sender. The try is counted before any compare."""
+	if not _ids_ok(channel, account, sender_id):
+		return {"ok": False, "message": BAD_CODE}
+	if _count_try(channel, account, sender_id) > MAX_TRIES:
+		return {"ok": False, "message": TOO_MANY}
+	value = str(code or "").strip().upper()
+	if len(value) != CODE_LEN or not set(value) <= set(CODE_ALPHABET):
+		return {"ok": False, "message": BAD_CODE}
+	# system context: the code row is System Manager only; the hash is the proof.
+	row = frappe.db.get_value(
+		CODE,
+		{"code_hash": _hash(value)},
+		["name", "user", "agent", "expires_at", "used_at"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not row or row.used_at or get_datetime(row.expires_at) < now_datetime():
+		return {"ok": False, "message": BAD_CODE}
+	agent = frappe.db.get_value(AGENT, row.agent, ["name", "agent_id", "telegram_enabled"], as_dict=True)
+	if not agent or agent.agent_id != account or not cint(agent.telegram_enabled):
+		return {"ok": False, "message": BAD_CODE}
+	if not access.may_use(agent.name, row.user):
+		return {"ok": False, "message": _("You cannot use this agent. Ask its owner to share it with you.")}
+	frappe.db.set_value(CODE, row.name, "used_at", now_datetime(), update_modified=False)
+	_upsert_link(channel, account, sender_id, row.user)
+	frappe.cache.delete(tries_key(channel, account, sender_id))
+	return {"ok": True, "message": LINKED}
+
+
+# --- the person's own endpoints ----------------------------------------------------
+
+
+def start_link(agent_name: str, user: str) -> dict:
+	"""A fresh link code for ``user`` on agent ``agent_name``: ``{code, expires_at,
+	bot_username}``. Older unused codes of the same person and agent are dropped."""
+	user_agents.require_enabled()
+	if not access.may_use(agent_name, user):
+		frappe.throw(
+			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+		)
+	row = frappe.db.get_value(
+		AGENT, agent_name, ["name", "telegram_enabled", "telegram_bot_username"], as_dict=True
+	)
+	token = _token(agent_name)
+	if not cint(row.telegram_enabled) or not token:
+		frappe.throw(_("Telegram is not turned on for this agent. Its owner can turn it on."))
+	# system context: codes are System Manager only; the caller passed may_use above.
+	frappe.db.delete(CODE, {"user": user, "agent": agent_name, "used_at": ("is", "not set")})
+	code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LEN))
+	expires = add_to_date(now_datetime(), minutes=CODE_TTL_MIN)
+	doc = frappe.new_doc(CODE)
+	doc.update({"code_hash": _hash(code), "user": user, "agent": agent_name, "expires_at": expires})
+	doc.insert(ignore_permissions=True)
+	return {
+		"code": code,
+		"expires_at": str(expires),
+		"bot_username": row.telegram_bot_username or _bot_username(agent_name, token),
+	}
+
+
+def unlink(agent_name: str, user: str) -> dict:
+	"""Revoke ``user``'s links to this agent's bot; their next message gets the hint."""
+	agent_id = frappe.db.get_value(AGENT, agent_name, "agent_id")
+	if not agent_id:
+		frappe.throw(_("This agent was not found."), frappe.PermissionError)
+	revoke(_links({"account": agent_id, "user": user}))
+	return {"agent": agent_name, "linked": False}
+
+
+def is_linked(agent_id: str, user: str) -> bool:
+	"""For the agent card: does ``user`` have an active link to this agent's bot."""
+	return bool(
+		frappe.db.exists(LINK, {"channel": CHANNEL, "account": agent_id, "user": user, "status": ACTIVE})
+	)
+
+
+# --- outbound ----------------------------------------------------------------------
+
+
+def send(user: str, agent: str, text: str) -> bool:
+	"""Send ``text`` to ``user``'s linked Telegram chat through agent ``agent``'s bot.
+	True when Telegram accepted it. False (never raises) when the person may not use
+	the agent, has no link, the bot is off, or the call failed. The token is part of
+	the URL, so no error text or traceback of the call is ever logged."""
+	try:
+		row = frappe.db.get_value(AGENT, agent, ["name", "agent_id", "telegram_enabled"], as_dict=True)
+		if not row or not cint(row.telegram_enabled) or not access.may_use(row.name, user):
+			return False
+		sender = frappe.db.get_value(
+			LINK,
+			{"channel": CHANNEL, "account": row.agent_id, "user": user, "status": ACTIVE},
+			"sender_id",
+			order_by="linked_at desc",
+		)
+		token = _token(row.name)
+		if not sender or not token or not str(text or "").strip():
+			return False
+		resp = requests.post(
+			BOT_API.format(token=token, method="sendMessage"),
+			json={"chat_id": sender, "text": str(text)[:MAX_TEXT]},
+			timeout=BOT_API_TIMEOUT_S,
+		)
+		return resp.status_code == 200 and bool((resp.json() or {}).get("ok"))
+	except Exception as exc:
+		frappe.log_error(
+			title="Jarvis: Telegram send failed",
+			message=f"agent={agent} kind={type(exc).__name__}",
+		)
+		return False
+
+
+# --- the card ----------------------------------------------------------------------
+
+
+def validate_card(doc) -> None:
+	"""``Jarvis User Agent.validate``: a new bot token has the BotFather shape and is
+	not another agent's; Telegram on needs a token. The token never enters a message."""
+	new = doc.get("telegram_bot_token")
+	if new and not doc.is_dummy_password(new):
+		if not TOKEN_RE.fullmatch(str(new).strip()):
+			frappe.throw(_("The Telegram bot token is not valid. Copy it again from BotFather."))
+		doc.telegram_bot_token = str(new).strip()
+		if _token_in_use(doc.telegram_bot_token, doc.name):
+			frappe.throw(_("Another agent uses this Telegram bot. Each agent needs its own bot."))
+		doc.flags.telegram_token_changed = True
+	if cint(doc.get("telegram_enabled")) and not new and not (not doc.is_new() and _token(doc.name)):
+		frappe.throw(_("Add the Telegram bot token from BotFather first."))
+
+
+def telegram_payload(row) -> dict | None:
+	"""The sync ``telegram`` key for an enabled agent row, or None (key left out)."""
+	if not cint(row.get("enabled")) or not cint(row.get("telegram_enabled")):
+		return None
+	token = _token(row.get("name"))
+	if not token or not TOKEN_RE.fullmatch(token):
+		return None
+	return {"token": token, "account": row.get("agent_id")}
+
+
+# --- doc_events (cleanup; access is still checked fresh on every call) --------------
+
+
+def on_user_update(doc, method=None) -> None:
+	"""A disabled user: drop their channel session rows and cached lookups."""
+	if cint(doc.get("enabled")):
+		return
+	# system context: every link row of this person, whoever reads them.
+	revoke(_links({"user": doc.name}), keep_links=True)
+
+
+def on_agent_update(doc, method=None) -> None:
+	"""An agent change (unshare, switched off, Telegram off, new token): drop the
+	sessions and cached lookups of every linked person who may not use it now."""
+	if doc.flags.get("telegram_token_changed"):
+		frappe.db.set_value(AGENT, doc.name, "telegram_bot_username", None, update_modified=False)
+	links = _links({"account": doc.agent_id})
+	if not links:
+		return
+	off = not cint(doc.get("enabled")) or not cint(doc.get("telegram_enabled"))
+	for link in links:
+		forget(link.channel, link.account, link.sender_id)
+	revoke([lk for lk in links if off or not access.may_use(doc.name, lk.user)], keep_links=True)
+
+
+def on_agent_trash(doc, method=None) -> None:
+	"""A deleted agent: revoke its links and drop its codes (they link to the row)."""
+	revoke(_links({"account": doc.agent_id}))
+	frappe.db.delete(CODE, {"agent": doc.name})
+
+
+def revoke(links: list, *, keep_links: bool = False) -> None:
+	"""Delete the session rows of these links' senders and their cached lookups; mark
+	the links revoked unless ``keep_links`` (a disabled user keeps a link that works
+	again once re-enabled, still behind the door)."""
+	if not links:
+		return
+	_drop_rows([session_key_for(lk.account, lk.sender_id) for lk in links])
+	for lk in links:
+		forget(lk.channel, lk.account, lk.sender_id)
+	if not keep_links:
+		table = frappe.qb.DocType(LINK)
+		frappe.qb.update(table).set(table.status, REVOKED).where(
+			table.name.isin([lk.name for lk in links])
+		).run()
+
+
+# --- internals ---------------------------------------------------------------------
+
+
+def _ids_ok(channel, account, sender_id) -> bool:
+	return (
+		channel == CHANNEL
+		and isinstance(account, str)
+		and bool(user_agents.ID_RE.match(account))
+		and isinstance(sender_id, str)
+		and bool(SENDER_RE.match(sender_id))
+	)
+
+
+def _hash(code: str) -> str:
+	return hashlib.sha256(code.encode()).hexdigest()
+
+
+def _count_try(channel, account, sender_id) -> int:
+	key = tries_key(channel, account, sender_id)
+	count = frappe.cache.incrby(key, 1)
+	if count == 1:
+		frappe.cache.expire(key, TRIES_TTL_SEC)
+	return count
+
+
+def _admit(agent_name: str, user: str) -> str | None:
+	"""``door.admit`` as one channel message; the refusal sentence, or None."""
+	from jarvis.agents import door
+
+	try:
+		door.admit(agent_name, user, kind="channel")
+	except (frappe.PermissionError, frappe.ValidationError) as exc:
+		frappe.clear_messages()
+		return str(exc) or _("This agent cannot run right now. Try again later.")
+	return None
+
+
+def _write_row(session_key: str, user: str) -> None:
+	"""Create or refresh the key -> user row ``call_tool`` resolves. The device id is
+	the site's current pairing, so the stale-pairing check passes; a relink to another
+	person rewrites ``user``."""
+	device = (frappe.db.get_single_value("Jarvis Settings", "chat_device_id") or "").strip()
+	name = frappe.db.get_value(SESSION, {"session_key": session_key}, "name")
+	if name:
+		frappe.db.set_value(
+			SESSION, name, {"user": user, "chat_device_id": device, "last_seen_at": now_datetime()}
+		)
+		return
+	# system context: the signed plugin call has no Frappe user; the link decided who.
+	doc = frappe.new_doc(SESSION)
+	doc.update(
+		{
+			"session_key": session_key,
+			"user": user,
+			"chat_device_id": device,
+			"created_at": now_datetime(),
+			"last_seen_at": now_datetime(),
+		}
+	)
+	doc.insert(ignore_permissions=True)
+
+
+def _drop_rows(keys: list[str]) -> None:
+	if keys:
+		frappe.db.delete(SESSION, {"session_key": ("in", keys)})
+
+
+def _upsert_link(channel, account, sender_id, user) -> None:
+	"""One link per sender (the unique index), one active link per person and bot."""
+	others = [lk for lk in _links({"account": account, "user": user}) if lk.sender_id != sender_id]
+	revoke(others)
+	name = frappe.db.get_value(LINK, {"channel": channel, "account": account, "sender_id": sender_id}, "name")
+	values = {"user": user, "status": ACTIVE, "linked_at": now_datetime()}
+	if name:
+		frappe.db.set_value(LINK, name, values)
+	else:
+		# system context: link rows are System Manager only; the code proved the person.
+		doc = frappe.new_doc(LINK)
+		doc.update({"channel": channel, "account": account, "sender_id": sender_id, **values})
+		doc.insert(ignore_permissions=True)
+	# A relink to another person must not keep the old person's session row.
+	_drop_rows([session_key_for(account, sender_id)])
+	forget(channel, account, sender_id)
+
+
+def _links(filters: dict) -> list:
+	# system context: link rows are System Manager only; the callers decide who may act.
+	return frappe.get_all(
+		LINK,
+		filters={"channel": CHANNEL, "status": ACTIVE, **filters},
+		fields=["name", "channel", "account", "sender_id", "user"],
+	)
+
+
+def _token(agent_name) -> str:
+	if not agent_name:
+		return ""
+	from frappe.utils.password import get_decrypted_password
+
+	return (
+		get_decrypted_password(AGENT, agent_name, "telegram_bot_token", raise_exception=False) or ""
+	).strip()
+
+
+def _token_in_use(token: str, own_name: str | None) -> bool:
+	# system context: a bot token may serve one agent only, whoever owns the others.
+	for name in frappe.get_all(AGENT, filters={"name": ("!=", own_name or "")}, pluck="name"):
+		if _token(name) == token:
+			return True
+	return False
+
+
+def _bot_username(agent_name: str, token: str) -> str:
+	"""The bot's @username from the Bot API ``getMe``, stored on the card. "" when the
+	call fails (the link still works; the page then shows no bot name)."""
+	try:
+		resp = requests.get(BOT_API.format(token=token, method="getMe"), timeout=BOT_API_TIMEOUT_S)
+		username = (
+			((resp.json() or {}).get("result") or {}).get("username") if resp.status_code == 200 else ""
+		)
+	except Exception:
+		return ""
+	username = username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{5,64}", username) else ""
+	if username:
+		frappe.db.set_value(AGENT, agent_name, "telegram_bot_username", username, update_modified=False)
+	return username
