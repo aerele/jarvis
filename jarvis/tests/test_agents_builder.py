@@ -12,6 +12,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
+from jarvis.chat.actions_api import confirm_tool
 from jarvis.agents import routine_store, step_registry, templates
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
@@ -62,6 +63,8 @@ class TestProposeAgent(BuilderCase):
 		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
 		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
 		self.assertIn("get_list", sum(out["tool_choices"].values(), []))
+		self.assertIn("one job", out["guide"].lower())
+		self.assertNotIn("name: agent-builder", out["guide"])
 
 	def test_a_draft_is_checked_and_never_written(self):
 		out = self.tool(
@@ -90,6 +93,16 @@ class TestProposeAgent(BuilderCase):
 		stored = frappe.db.get_value(DOCTYPE, agent.name, ["instructions", "tools_json"], as_dict=True)
 		self.assertNotEqual(stored.instructions, "New brief.")
 
+	def test_an_update_draft_keeps_rows_the_agent_already_has(self):
+		"""A person who was disabled after the share does not make an unrelated edit fail."""
+		agent = self.make_agent(
+			visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}], enabled=1
+		)
+		frappe.db.set_value("User", OTHER, "enabled", 0)
+		self.addCleanup(frappe.db.set_value, "User", OTHER, "enabled", 1)
+		out = self.tool("propose_agent", agent=agent.name, instructions="A new short brief.")
+		self.assertTrue(out["valid"], out)
+
 	def test_the_builder_tools_cannot_be_picked(self):
 		self.assertFalse(set(BUILDER_TOOLS) & set(user_agents.pickable_tools()))
 		for group in user_agents.pickable_groups():
@@ -114,6 +127,34 @@ class TestSaveAgent(BuilderCase):
 		self.assertIn("save_agent", api._BRAKE)
 		self.assertNotIn("save_agent", api._COVERED)
 		self.assertIn("Create agent Quote helper with 2 tools", api._describe_call("save_agent", self.ARGS))
+
+	def test_the_whole_path_park_then_confirm_with_the_switch_off(self):
+		"""The real entry: arguments parsed, a card parked, nothing written, then the
+		person's confirm writes the agent. ``enabled=False`` is a real value."""
+		args = {**self.ARGS, "enabled": False, "model_ref": "", "skills": []}
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patcher:
+			parked = api._run_tool("save_agent", args)
+			self.assertEqual(parked["data"]["status"], "pending_confirmation")
+			self.assertEqual(self.agents(), 0)
+			done = confirm_tool(captured["token"])
+		self.assertTrue(done["ok"], done)
+		row = frappe.db.get_value(DOCTYPE, {"agent_name": "Quote helper"}, "*", as_dict=True)
+		self.assertEqual((row.owner, row.enabled), (OWNER, 0))
+		self.assertEqual(json.loads(row.tools_json), ["get_list", "send_email"])
+
+	def test_no_card_for_a_save_that_can_only_fail(self):
+		for i in range(5):
+			self.make_agent(agent_name=f"Agent {i}")
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patcher:
+			r = api._run_tool("save_agent", dict(self.ARGS))
+			self.assertFalse(r["ok"])
+			self.assertIn("at most 5 agents", r["error"]["message"])
+			self.flag(False)
+			off = api._run_tool("save_agent", dict(self.ARGS))
+		self.assertFalse(off["ok"])
+		self.assertIsNone(captured.get("token"), "a card was parked for a save that cannot run")
 
 	def test_confirming_the_card_creates_the_callers_agent(self):
 		with _as(OWNER):
@@ -310,6 +351,26 @@ class TestRoutineTools(BuilderCase):
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["steps"][0]["params"]["filters"], {"actual_qty": ["<", 12]})
 		self.assertEqual(out["steps"][2]["params"]["template"], "{count} items are low on stock.")
+
+	def test_a_document_event_needs_its_document_type(self):
+		out = self.tool(
+			"propose_routine",
+			agent=self.agent.name,
+			title="Event",
+			steps=[{"step": "erp.list", "params": {"doctype": "Note", "fields": ["name"]}}],
+			trigger={"type": "document_event", "event": "after_insert"},
+		)
+		self.assertFalse(out["valid"])
+		self.assertIn("document type", out["problems"][0])
+
+	def test_no_card_for_a_routine_that_can_only_fail(self):
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patcher:
+			r = api._run_tool(
+				"save_routine", {"agent": self.agent.name, "title": "X", "steps": [{"step": "erp.nuke"}]}
+			)
+		self.assertFalse(r["ok"])
+		self.assertIsNone(captured.get("token"))
 
 	def test_an_unknown_template_is_refused(self):
 		out = self.tool("propose_routine", agent=self.agent.name, template="nope")

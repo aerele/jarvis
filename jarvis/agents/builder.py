@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 
 import frappe
 from frappe import _
@@ -32,6 +33,18 @@ ROUTINE = "Jarvis Routine"
 BRIEF_PREVIEW = 240
 MAX_CHOICES = 40
 CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
+SPEC_KEYS = (
+	*CARD_KEYS,
+	"agent",
+	"agent_name",
+	"enabled",
+	"title",
+	"template",
+	"answers",
+	"steps",
+	"trigger",
+)
+GUIDE_FILE = Path(__file__).parent / "skills" / "agent-builder" / "SKILL.md"
 TRIGGER_KEYS = (
 	"type",
 	"cron",
@@ -101,26 +114,43 @@ def write_scope():
 # agents
 # --------------------------------------------------------------------------- #
 def propose_agent(**spec) -> dict:
-	"""Without any card field: what the interview needs (roles, tool choices, starter
-	routines, questions, limits). With card fields: check the draft and describe it."""
+	"""Without any card field: what the interview needs (the guide, roles, tool choices,
+	starter routines, questions, limits). With card fields: check the draft and describe it."""
 	user = _begin()
 	fields = _card_fields(spec)
 	if not (spec.get("agent_name") or spec.get("agent") or fields):
 		return _interview(user, spec.get("role_hint"))
-	problems = []
+	problems, doc = [], None
 	try:
-		doc = _draft_doc(user, spec, fields)
-		with write_scope():
-			doc.validate()
+		doc = _check_agent(user, spec, fields)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		problems.append(_plain(e))
-		doc = None
 	return {
 		"valid": not problems,
 		"problems": problems,
 		"preview": _agent_preview(doc) if doc is not None else [],
 		"note": "Nothing is saved. Call save_agent with the same details after the person agrees.",
 	}
+
+
+def precheck(tool: str, args: dict) -> None:
+	"""Run before a save tool parks its confirm card: raises when the save could only
+	fail, so the person is never asked to confirm a call that cannot run."""
+	user = _begin()
+	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
+	if tool == "save_agent":
+		_check_agent(user, spec, _card_fields(spec))
+	else:
+		_routine_draft(user, spec)
+
+
+def _check_agent(user: str, spec: dict, fields: dict):
+	"""The draft agent document after every card check (the controller's own validate),
+	not saved. Raises a ``frappe.ValidationError`` or ``PermissionError`` on a problem."""
+	doc = _draft_doc(user, spec, fields)
+	with write_scope():
+		doc.validate()
+	return doc
 
 
 def save_agent(**spec) -> dict:
@@ -168,6 +198,7 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 		if not access.may_edit(name, user):
 			raise frappe.PermissionError(_("This agent was not found, or it belongs to someone else."))
 		doc = frappe.get_doc(api_agents.DOCTYPE, name)  # a draft to validate, not saved
+		doc.load_doc_before_save()  # so saved rows are not checked again as new
 		if spec.get("agent_name"):
 			fields = {**fields, "agent_name": spec["agent_name"]}
 		extra = {"enabled": cint(spec["enabled"])} if spec.get("enabled") is not None else {}
@@ -244,6 +275,7 @@ def _interview(user: str, role_hint) -> dict:
 	questions[-1]["choices"] = ["none", *[t["key"] for t in listed]]
 	owned = frappe.db.count(api_agents.DOCTYPE, {"owner": user})
 	return {
+		"guide": guide_text(),
 		"roles": roles[:MAX_CHOICES],
 		"tool_choices": {g["label"]: [t["id"] for t in g["tools"]] for g in user_agents.pickable_groups()},
 		"routine_templates": listed,
@@ -259,6 +291,14 @@ def _interview(user: str, role_hint) -> dict:
 			)
 		],
 	}
+
+
+def guide_text() -> str:
+	"""How to interview the person and build well: the agent-builder skill text without
+	its header. Delivered here because the app has no shipped-skill channel, and only the
+	main chat can reach this tool."""
+	text = GUIDE_FILE.read_text(encoding="utf-8")
+	return text.split("---", 2)[2].strip() if text.startswith("---") else text.strip()
 
 
 # --------------------------------------------------------------------------- #
@@ -324,6 +364,8 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	step_registry.check_steps(rows, agent=agent)
 	values = {"agent": agent, "title": title, "steps": rows, **_trigger_values(trigger)}
 	if values["trigger_type"] == "document_event":
+		if not values.get("event_doctype") or not frappe.db.exists("DocType", values["event_doctype"]):
+			frappe.throw(_("Pick the document type that starts the routine."))
 		triggers.validate_condition(values["event_doctype"], values.get("event_condition"), user)
 	if frappe.db.exists(ROUTINE, {"agent": agent, "routine_owner": user, "title": title}):
 		frappe.throw(_("You already have a routine with this title on this agent. Pick another title."))

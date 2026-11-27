@@ -32,8 +32,8 @@ long.
 
 ## The interview
 
-1. Call `jarvis__propose_agent()` with no card fields. It returns the person's
-   roles, the tools an agent may be given, the starter routines that suit them,
+1. Call `jarvis__propose_agent()` with no card fields. It returns this guide, the
+   person's roles, the tools an agent may be given, the starter routines that suit them,
    the questions, their limit of 5 agents, and the agents they already have.
 2. Ask the questions one at a time, in plain words. Do not ask for tool names.
    Work out the smallest set of tools from the job. Read tools first. Add a

@@ -5433,6 +5433,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					if fields and isinstance(refused.get("error"), dict):
 						refused["error"]["fields"] = fields
 				return refused
+		elif tool in ("save_agent", "save_routine"):
+			# No card for a save that can only fail (a sixth agent, an unknown step, the
+			# feature off): the same checks the save runs, before the person is asked.
+			from jarvis.agents import builder
+
+			try:
+				builder.precheck(tool, args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
 		else:
 			refused = _connector_precheck_refusal(tool, args)
 			if refused is not None:
