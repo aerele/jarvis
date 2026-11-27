@@ -502,6 +502,24 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self._start(patch("jarvis.agents.runner._enqueue"))
 		self._start(patch("jarvis.agents.runner._sleep"))
 		self.marker = f"aftpl{frappe.generate_hash(length=6)}"
+		self.outgoing_account()
+
+	def outgoing_account(self):
+		"""A default outgoing account so the send queues; nothing here flushes the queue."""
+		frappe.db.set_value("Email Account", {"default_outgoing": 1}, "default_outgoing", 0)
+		frappe.get_doc(
+			{
+				"doctype": "Email Account",
+				"email_account_name": f"AF template test {self.marker}",
+				"email_id": f"{self.marker}-out@example.com",
+				"enable_outgoing": 1,
+				"default_outgoing": 1,
+				"smtp_server": "localhost",
+				"smtp_port": 25,
+				"always_use_account_email_id_as_sender": 1,
+			}
+		).insert(ignore_permissions=True)
+		frappe.clear_cache()
 
 	def agent_and_routine(self, key):
 		user, _roles = TEMPLATE_USERS[key]
