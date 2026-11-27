@@ -113,10 +113,12 @@ class TestRunnerGaps(_Base):
 
 	def test_client_cannot_attach_a_run_to_an_existing_request(self):
 		_routine, run, _request = self.parked()
-		with _as(OWNER):
+		# A System Manager may write any approval request (has_approval_permission), so for
+		# them only the server-only field guard stands between a save and naming a run:
+		# the harmless save must pass and the run must be refused, through the same ORM
+		# save a client call makes, with no server flag.
+		with _as(SM_USER):
 			doc = frappe.get_doc({"doctype": APPROVAL, "title": "x", "question": "x"}).insert()
-			# The same person may save their own request: only naming a run is refused, so
-			# the refusal below comes from the server-only guard and not from a role rule.
 			doc.title = "y"
 			doc.save()
 			doc.reload()
@@ -124,6 +126,12 @@ class TestRunnerGaps(_Base):
 			with self.assertRaises(frappe.PermissionError):
 				doc.save()
 		self.assertFalse(frappe.db.get_value(APPROVAL, doc.name, "routine_run"))
+		# A Jarvis User cannot even write a request outside their own conversation.
+		with _as(OWNER):
+			mine = frappe.get_doc({"doctype": APPROVAL, "title": "x", "question": "x"}).insert()
+			mine.routine_run = run
+			with self.assertRaises(frappe.PermissionError):
+				mine.save()
 
 	# 3. the owner sees and acts on the gate
 
