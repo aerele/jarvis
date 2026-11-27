@@ -2,7 +2,12 @@
 	<div class="flex h-full flex-col overflow-hidden">
 		<LayoutHeader>
 			<template #left-header>
-				<Breadcrumbs :items="[{ label: 'Agents', route: { name: 'AgentsList' } }]" />
+				<Breadcrumbs
+					:items="[
+						{ label: 'Agents', route: { name: 'AgentsList' } },
+						{ label: 'Marketplace', route: { name: 'AgentsMarketplace' } },
+					]"
+				/>
 			</template>
 			<template #right-header>
 				<!-- Reviewer/SM apply pipeline: prominent while the catalog is dirty,
@@ -392,7 +397,7 @@ applyHash();
 watch(
 	() => route.hash,
 	() => {
-		if (route.name === "AgentsList") applyHash();
+		if (route.name === "AgentsMarketplace") applyHash();
 	}
 );
 // Caps resolve async (probeCaps, below), so the very first applyHash() above

@@ -1,0 +1,90 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+
+const api = vi.hoisted(() => ({
+	listRoutines: vi.fn(),
+	setRoutineEnabled: vi.fn(),
+	runRoutineNow: vi.fn(),
+	getRun: vi.fn(),
+}));
+vi.mock("@/api/agentsFramework", () => api);
+vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+vi.mock("./RoutineRunDrawer.vue", () => ({
+	default: {
+		name: "RoutineRunDrawer",
+		props: ["modelValue", "run"],
+		template: `<div v-if="modelValue" class="drawer" :data-run="run && run.name" />`,
+	},
+}));
+
+import AgentRoutinesTab from "./AgentRoutinesTab.vue";
+
+const routine = (name, extra = {}) => ({
+	name,
+	agent: "a1",
+	title: `Routine ${name}`,
+	enabled: false,
+	version: 1,
+	trigger: { type: "manual" },
+	steps: [{ step_no: 1, step: "query", label: "Read overdue invoices", params: {} }],
+	last_run: { name: "run1", status: "completed", finished_at: "2026-11-27 09:00:00" },
+	next_run_at: null,
+	...extra,
+});
+
+beforeEach(() => {
+	Object.values(api).forEach((f) => f.mockReset());
+	api.listRoutines.mockResolvedValue([routine("r1"), routine("r2", { last_run: null })]);
+});
+
+describe("AgentRoutinesTab", () => {
+	it("loads the routines of the agent and shows steps in words", async () => {
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		expect(api.listRoutines).toHaveBeenCalledWith("a1");
+		expect(w.text()).toContain("Routine r1");
+		expect(w.text()).toContain("Read overdue invoices");
+	});
+
+	it("the Switch calls set_routine_enabled", async () => {
+		api.setRoutineEnabled.mockResolvedValue(routine("r1", { enabled: true }));
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		await w.find("input.toggle").setValue(true);
+		await flushPromises();
+		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
+	});
+
+	it("a non owner sees no Switch and no Run now", async () => {
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: false } } });
+		await flushPromises();
+		expect(w.find("input.toggle").exists()).toBe(false);
+		expect(w.find("[data-label='Run now']").exists()).toBe(false);
+	});
+
+	it("Run now calls run_routine_now", async () => {
+		api.runRoutineNow.mockResolvedValue({ name: "run9", status: "queued", steps: [] });
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		await w.find("[data-label='Run now']").trigger("click");
+		await flushPromises();
+		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
+	});
+
+	it("the last run badge opens the run drawer", async () => {
+		api.getRun.mockResolvedValue({ name: "run1", status: "completed", steps: [] });
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		await w.find("[data-last-run='run1']").trigger("click");
+		await flushPromises();
+		expect(api.getRun).toHaveBeenCalledWith("run1");
+		expect(w.find(".drawer").attributes("data-run")).toBe("run1");
+	});
+
+	it("shows an empty state with no routines", async () => {
+		api.listRoutines.mockResolvedValue([]);
+		const w = mount(AgentRoutinesTab, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		expect(w.text()).toContain("No routines yet");
+	});
+});

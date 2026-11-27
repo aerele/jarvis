@@ -1,0 +1,45 @@
+// frontend/src/lib/agentAvatar.test.js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+	AVATAR_SHAPES,
+	AVATAR_COLORS,
+	DEFAULT_AVATAR_COLOR,
+	avatarShapeClass,
+	avatarStyle,
+	avatarInitial,
+} from "./agentAvatar.js";
+
+test("every shape maps to a class or a clip path", () => {
+	assert.deepEqual(AVATAR_SHAPES.map((s) => s.value), ["circle", "square", "hexagon", "star"]);
+	assert.equal(avatarShapeClass("circle"), "rounded-full");
+	assert.equal(avatarShapeClass("square"), "rounded-md");
+	assert.equal(avatarShapeClass("hexagon"), "");
+	assert.match(avatarStyle({ shape: "hexagon", color: "#112233" }).clipPath, /polygon/);
+	assert.match(avatarStyle({ shape: "star", color: "#112233" }).clipPath, /polygon/);
+	assert.equal(avatarStyle({ shape: "circle", color: "#112233" }).clipPath, undefined);
+});
+
+test("a valid colour is used as the background", () => {
+	assert.equal(avatarStyle({ shape: "circle", color: "#AbCdEf" }).backgroundColor, "#AbCdEf");
+});
+
+test("an invalid colour falls back to the theme default", () => {
+	for (const bad of ["red", "#12345", "#gggggg", "", null, undefined, "#1234567"]) {
+		assert.equal(avatarStyle({ shape: "circle", color: bad }).backgroundColor, DEFAULT_AVATAR_COLOR);
+	}
+});
+
+test("an unknown shape falls back to a circle", () => {
+	assert.equal(avatarShapeClass("blob"), "rounded-full");
+	assert.equal(avatarStyle({ shape: "blob", color: "#112233" }).clipPath, undefined);
+});
+
+test("colour presets are valid hex values", () => {
+	for (const c of AVATAR_COLORS) assert.match(c.value, /^#[0-9a-fA-F]{6}$/);
+});
+
+test("initial is the first letter, upper case", () => {
+	assert.equal(avatarInitial("sales bot"), "S");
+	assert.equal(avatarInitial(""), "?");
+});

@@ -1,0 +1,60 @@
+// Shared frappe-ui doubles for the agents specs. Use as:
+//   vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+export const toast = { success: () => {}, error: () => {} };
+
+export const stubs = {
+	toast,
+	dayjs: () => ({ format: () => "" }),
+	dayjsLocal: (d) => ({ fromNow: () => "5 minutes ago", format: () => String(d) }),
+	FeatherIcon: { template: "<i />" },
+	ErrorMessage: { props: ["message"], template: `<p v-if="message" class="err">{{ message }}</p>` },
+	Breadcrumbs: { template: "<nav />" },
+	Badge: {
+		props: ["label", "theme"],
+		template: `<span class="badge" :data-theme="theme">{{ label }}<slot /></span>`,
+	},
+	Button: {
+		props: ["label", "disabled", "loading", "icon", "variant"],
+		emits: ["click"],
+		template: `<button :disabled="disabled" :data-label="label" :data-icon="icon" @click="$emit('click')">{{ label }}<slot /><slot name="prefix" /></button>`,
+	},
+	Tooltip: { props: ["text"], template: `<span class="tooltip" :data-text="text"><slot /></span>` },
+	Switch: {
+		props: ["modelValue", "disabled", "label"],
+		emits: ["update:modelValue"],
+		template: `<input class="toggle" type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
+	Checkbox: {
+		props: ["modelValue", "disabled", "label"],
+		emits: ["update:modelValue"],
+		template: `<label><input class="check" type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />{{ label }}</label>`,
+	},
+	Select: {
+		props: ["modelValue", "options", "label", "disabled"],
+		emits: ["update:modelValue"],
+		template: `<select class="select" :data-label="label" :value="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
+	},
+	FormControl: {
+		props: ["modelValue", "type", "label", "options", "disabled", "placeholder"],
+		emits: ["update:modelValue"],
+		template: `<select v-if="type === 'select'" class="fc" :data-label="label" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select><textarea v-else-if="type === 'textarea'" class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" /><input v-else class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
+	},
+	Autocomplete: {
+		props: ["options", "modelValue", "placeholder"],
+		emits: ["update:modelValue", "update:query"],
+		template: `<div class="autocomplete" :data-placeholder="placeholder"><button v-for="o in options" :key="o.value" class="opt" @click="$emit('update:modelValue', o)">{{ o.label }}</button></div>`,
+	},
+	Dialog: {
+		props: ["modelValue", "options"],
+		emits: ["update:modelValue"],
+		template: `<div v-if="modelValue" class="dialog"><h2>{{ options && options.title }}</h2><slot name="body-content" /><slot name="body-actions" /></div>`,
+	},
+	ListView: {
+		props: ["columns", "rows"],
+		template: `<div class="list"><div v-for="row in rows" :key="row.name" class="row" :data-name="row.name"><div v-for="c in columns" :key="c.key" :class="'cell-' + c.key"><slot name="cell" :column="c" :row="row" :item="row[c.key]" /></div></div></div>`,
+	},
+	ListHeader: { template: "<div><slot /></div>" },
+	ListHeaderItem: { template: "<div />" },
+	ListRows: { template: "<div><slot /></div>" },
+	ListRowItem: { template: "<div />" },
+};
