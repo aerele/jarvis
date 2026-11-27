@@ -151,17 +151,13 @@ def request_sync() -> None:
 	)
 
 
-def build_payload(strip: dict | None = None) -> list[dict]:
+def build_payload(strip: dict | None = None, dropped_models: set | None = None) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
 	agent has the browser; otherwise it is left out (an older control plane refuses
 	unknown keys). ``strip`` maps an agent id to entry keys to leave out (a host that
-	refused them); a ``model`` the pool no longer offers is always left out."""
-	return _build(strip)[0]
-
-
-def _build(strip: dict | None = None) -> tuple[list[dict], set]:
-	"""``(entries, ids whose model was dropped because the pool no longer offers it)``."""
+	refused them). A ``model`` the pool no longer offers is always left out, and its
+	agent id is added to ``dropped_models`` when the caller passes a set."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -188,13 +184,15 @@ def _build(strip: dict | None = None) -> tuple[list[dict], set]:
 	browser_on = user_agents.browser_switch_on()
 	rows = [row for row in rows if user_agents.ID_RE.match(row.agent_id or "")]
 	gone = _unoffered_models(rows)
+	if dropped_models is not None:
+		dropped_models.update(gone)
 	entries = []
 	for row in rows:
 		entry = _entry(row, browser_on, drop_model=row.agent_id in gone)
 		for key in (strip or {}).get(row.agent_id, ()):
 			entry.pop(key, None)
 		entries.append(entry)
-	return entries, gone
+	return entries
 
 
 def _unoffered_models(rows: list) -> set:
@@ -326,7 +324,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 
 	strip: dict = {}
 	notes: dict = {}
-	payload, gone = _build(strip)
+	gone: set = set()
+	payload = build_payload(strip, gone)
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -338,11 +337,13 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			code = classify(exc)
 			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
 				raise
-			payload, gone = _build(strip)
+			gone = set()
+			payload = build_payload(strip, gone)
 			continue
 		sends += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
-		current, gone = _build(strip)
+		gone = set()
+		current = build_payload(strip, gone)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current

@@ -544,6 +544,7 @@ class TestRunnerSecurity(_Base):
 
 	def test_document_event_skipped_while_a_run_is_active(self):
 		routine = self.routine(self.list_step())
+		routine_store.set_enabled(routine, True, owner=OWNER)  # a trigger starts only a routine that is on
 		runner.start(routine, trigger="manual", run_user=OWNER)
 		with self.assertRaises(frappe.ValidationError):
 			runner.start(
