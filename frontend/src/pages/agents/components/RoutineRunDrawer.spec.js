@@ -92,6 +92,47 @@ describe("RoutineRunDrawer", () => {
 		expect(w.find("[data-label='Reject']").exists()).toBe(true);
 	});
 
+	it("shows the will lines above the items, and each item's fields in full", () => {
+		const body = "Dear Acme,\n\nYour invoice is overdue.\nThanks";
+		const w = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", {
+					approval: gate({
+						will: ["Will send 2 emails about Sales Invoice records."],
+						items: [{ customer: "Acme", body, amount: 1200, to: ["a@b.c", "d@e.f"], paid: false }],
+					}),
+				}),
+			},
+		});
+		const will = w.find("[data-gate-will]");
+		const item = w.find("[data-gate-item]");
+		expect(will.text()).toContain("Will send 2 emails about Sales Invoice records.");
+		expect(will.element.compareDocumentPosition(item.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const fields = w.findAll("[data-gate-field]");
+		expect(fields.map((f) => f.attributes("data-gate-field"))).toEqual(["customer", "body", "amount", "to", "paid"]);
+		const value = (name) => w.find(`[data-gate-field='${name}'] [data-gate-value]`);
+		expect(value("body").element.textContent).toBe(body);
+		expect(value("body").classes()).toContain("whitespace-pre-wrap");
+		expect(value("amount").text()).toBe("1200");
+		expect(value("to").text()).toBe('["a@b.c","d@e.f"]');
+		expect(value("paid").text()).toBe("false");
+	});
+
+	it("scrolls long text inside the dialog and never renders it as HTML", () => {
+		const w = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ items: [{ body: "<b>bold</b> " + "x".repeat(900) }] }) }),
+			},
+		});
+		const box = w.find("[data-gate-items]");
+		expect(box.classes().join(" ")).toMatch(/overflow-y-auto/);
+		expect(box.classes().join(" ")).toMatch(/max-h-/);
+		expect(w.find("[data-gate-value] b").exists()).toBe(false);
+		expect(w.find("[data-gate-value]").text()).toContain("<b>bold</b>");
+	});
+
 	it("shows no Approve or Reject when the person cannot act or the run is not waiting", () => {
 		const cannot = mount(RoutineRunDrawer, {
 			props: { modelValue: true, run: run("waiting_approval", { approval: gate({ can_act: 0 }) }) },
