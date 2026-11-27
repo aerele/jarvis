@@ -376,41 +376,45 @@ def _run_dtos(rows: list) -> list[dict]:
 
 
 def _gates(rows: list) -> dict:
-	"""``{run name: {name, status, can_act, items}}`` for the runs waiting at their gate,
-	from the request's stored table of shown fields (at most ``MAX_GATE_ITEMS`` items)."""
-	waiting = {r.approval_request: r.name for r in rows if r.status == "waiting_approval" and r.approval_request}
+	"""``{run name: {name, status, can_act, items, will}}`` for the runs waiting at their
+	gate. ``items`` are the exact values the gate stored for approval (the same snapshot
+	the write steps replay, in full, at most ``MAX_GATE_ITEMS``); ``will`` is the plain
+	words of what approving does."""
+	waiting = {
+		r.approval_request: r.name for r in rows if r.status == "waiting_approval" and r.approval_request
+	}
 	if not waiting:
 		return {}
-	request = frappe.qb.DocType(APPROVAL_REQUEST)
+	request, run = frappe.qb.DocType(APPROVAL_REQUEST), frappe.qb.DocType(RUN)
 	# system context: the gate requests of the caller's own waiting runs (rows filtered above)
 	found = (
 		frappe.qb.from_(request)
-		.select(request.name, request.status, request.context_md)
-		.where(request.name.isin(list(waiting)))
+		.join(run)
+		.on(run.name == request.routine_run)
+		.select(request.name, request.status, run.state_json, run.current_step)
+		.where(request.name.isin(list(waiting)) & (run.name.isin(list(waiting.values()))))
 		.run(as_dict=True)
 	)
-	return {
-		waiting[g.name]: {
+	out = {}
+	for g in found:
+		snapshot = _snapshot(g.state_json, g.current_step, g.name)
+		out[waiting[g.name]] = {
 			"name": g.name,
 			"status": g.status,
 			"can_act": 1,  # the run person is the routine owner: _own_runs only returns their runs
-			"items": _gate_items(g.context_md),
+			"items": [e.get("shown") or {} for e in snapshot.get("items") or []][:MAX_GATE_ITEMS],
+			"will": list(snapshot.get("will") or []),
 		}
-		for g in found
-	}
+	return out
 
 
-def _gate_items(table: str | None) -> list[dict]:
-	"""The items of the gate's markdown table: one ``{field: shown text}`` per row."""
-	lines = [ln.strip() for ln in (table or "").splitlines() if ln.strip().startswith("|")]
-	if len(lines) < 3:
-		return []
-	head = _cells(lines[0])[1:]
-	return [dict(zip(head, _cells(ln)[1:], strict=False)) for ln in lines[2 : 2 + MAX_GATE_ITEMS]]
+def _snapshot(state_json, gate_no, request: str) -> dict:
+	"""The gate's stored snapshot when it belongs to ``request``, else empty."""
+	from jarvis.agents.steps import GATE_KEY
 
-
-def _cells(line: str) -> list[str]:
-	return [c.strip() for c in line.strip().strip("|").split("|")]
+	state = _loads(state_json) or {}
+	snapshot = (state.get(GATE_KEY) or {}).get(str(cint(gate_no))) or {}
+	return snapshot if snapshot.get("request") == request else {}
 
 
 def _step_dto(s) -> dict:

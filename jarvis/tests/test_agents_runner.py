@@ -395,21 +395,36 @@ class TestRoutineRunner(UserAgentCase):
 		self.assertEqual(len(json.loads(row.exceptions_json)), 1)
 
 	def test_erp_update_runs_as_approver(self):
+		# The target name comes from a fetched record (Amendments 7), the new text from
+		# a think step that carries the names check.
 		todo = self.a_todo()
-		rows = [{"name": todo, "description": f"{self.marker} changed"}]
+		schema = {
+			"type": "object",
+			"required": ["name", "description"],
+			"properties": {"name": {"type": "string"}, "description": {"type": "string"}},
+		}
+		fake, _calls = model_route({"name": todo, "description": f"{self.marker} changed"})
 		routine = self.routine(
-			("gate.approval", {"show": ["name", "description"], "input_from": "context.rows"}),
+			("erp.list", {"doctype": "ToDo", "filters": {"name": todo}, "fields": ["name"]}, "todos"),
+			(
+				"think.json",
+				{
+					"prompt": "Rewrite the description.",
+					"input_from": "todos",
+					"output_schema": schema,
+					"validators": ["names_and_numbers_from_input"],
+					"for_each": True,
+				},
+				"rows",
+			),
+			("gate.approval", {"show": ["name", "description"], "input_from": "rows"}),
 			(
 				"erp.update",
-				{
-					"doctype": "ToDo",
-					"name_from": "name",
-					"values_from": "context.rows",
-					"fields": ["description"],
-				},
+				{"doctype": "ToDo", "name_from": "name", "values_from": "rows", "fields": ["description"]},
 			),
 		)
-		run = self.run_now(routine, context={"rows": rows})
+		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
+			run = self.run_now(routine)
 		self.assertEqual(self.approve_and_resume(run).status, "completed")
 		self.assertEqual(
 			frappe.db.get_value("ToDo", todo, ["description", "modified_by"]),
@@ -417,22 +432,27 @@ class TestRoutineRunner(UserAgentCase):
 		)
 
 	def test_erp_send_email_queues_once(self):
+		# The address is a fetched record's value (Amendments 7): the ToDo's owner.
 		todo = self.a_todo()
-		subject = f"{self.marker} mail"
-		rows = [{"to": "af-runner-to@example.com", "subject": subject, "body": "Hello", "todo": todo}]
+		subject = f"{self.marker} source 1"
 		params = {
-			"input_from": "context.rows",
-			"to_from": "to",
-			"subject_from": "subject",
-			"body_from": "body",
+			"input_from": "todos",
+			"to_from": "owner",
+			"subject_from": "description",
+			"body_from": "description",
 			"doctype": "ToDo",
-			"name_from": "todo",
+			"name_from": "name",
 		}
 		routine = self.routine(
-			("gate.approval", {"show": ["to", "subject", "body", "todo"], "input_from": "context.rows"}),
+			(
+				"erp.list",
+				{"doctype": "ToDo", "filters": {"name": todo}, "fields": ["name", "owner", "description"]},
+				"todos",
+			),
+			("gate.approval", {"show": ["owner", "description", "name"], "input_from": "todos"}),
 			("erp.send_email", params),
 		)
-		run = self.run_now(routine, context={"rows": rows})
+		run = self.run_now(routine)
 		row = self.approve_and_resume(run)
 		if row.status == "completed":
 			self.assertEqual(frappe.db.count("Communication", {"subject": subject}), 1)
@@ -458,18 +478,28 @@ class TestRoutineRunner(UserAgentCase):
 	def test_structure_and_sensitive_writes_refused_even_for_a_system_manager(self):
 		agent = self.make_agent(owner=SM_USER, tools_json=TOOLS, schedule_prompt="")
 		self.forget_budget(agent.name)
+		# A Link value written must come from a fetched record or a fixed default
+		# (Amendments 7), so the Custom Field's DocType is a fixed default here.
 		cases = {
-			"Custom Field": {"dt": "ToDo", "fieldname": "af_routine_x", "label": "AF X", "fieldtype": "Data"},
-			"Role": {"role_name": "AF Routine Role", "desk_access": 1},
+			"Custom Field": (
+				{"fieldname": "af_routine_x", "label": "AF X", "fieldtype": "Data"},
+				{"dt": "ToDo"},
+			),
+			"Role": ({"role_name": "AF Routine Role", "desk_access": 1}, {}),
 		}
-		for doctype, values in cases.items():
+		for doctype, (values, defaults) in cases.items():
 			with self.subTest(doctype):
 				fields = list(values)
 				routine = self.routine(
 					("gate.approval", {"show": fields, "input_from": "context.rows"}),
 					(
 						"erp.create_draft",
-						{"doctype": doctype, "values_from": "context.rows", "fields": fields},
+						{
+							"doctype": doctype,
+							"values_from": "context.rows",
+							"fields": fields,
+							"defaults": defaults,
+						},
 					),
 					owner=SM_USER,
 					agent=agent.name,

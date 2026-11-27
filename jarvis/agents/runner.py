@@ -26,7 +26,7 @@ What ``tools.registry.dispatch`` skips compared with ``api._run_tool``, and what
 runner does instead:
 
 * ``tool_refusal`` (agent tool list): ``step_registry.check_steps`` at save, at start
-  and at every execute and resume.
+  and at retry; ``step_registry.refused_tool`` at every execute and resume.
 * The confirm card: the ``gate.approval`` step; write steps refuse to run without an
   approval from the routine owner.
 * The write-risk guard (structure refused, sensitive records, no-commit fence): writes
@@ -63,10 +63,22 @@ RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
 TRIGGERS = ("manual", "schedule", "document_event", "dry_run")
 STUCK_MINUTES = 30
+EXPIRE_DAYS = 7
 REAP_LIMIT = 200
+# Starts per routine per clock hour (Redis counter, kept by the 5-minute cache clear).
+MAX_STARTS_PER_HOUR = 30
+STARTS_KEY = "jarvis:agent_routine_starts:{routine}:{hour}"
+STARTS_TTL_SEC = 3600
 # 60 model calls of up to two minutes each, plus the ERP steps and their waits.
 JOB_TIMEOUT_S = 3 * 3600
 MAX_OUTPUT_CHARS = 60_000
+NOT_FOUND = "Routine not found."
+RUN_NOT_FOUND = "Run not found."
+BUSY = "This routine already has a run in progress, so this change did not start another."
+TOO_OFTEN = "This routine started too many times in the last hour. Try again later."
+NO_COUNT = "Jarvis cannot check this routine's starts right now. Try again in a minute."
+EXPIRED = "Nobody acted on this run for 7 days, so it stopped."
+RUN_LOST = "The run was stopped while this step ran, so nothing more was written."
 HANDLERS = {
 	"erp.list": erp.erp_list,
 	"erp.get": erp.erp_get,
@@ -78,7 +90,6 @@ HANDLERS = {
 	"erp.send_email": erp.send_email,
 	"notify.owner": flow.notify_owner,
 }
-NOT_OWNER = "Only the routine owner can run it. Copy it to your routines to run it as you."
 NOT_APPROVER = "Only the routine owner can approve this run."
 LOST_ACCESS = "The run person cannot use this agent now, so the run stopped."
 APPROVER_LOST = "The approver cannot use this agent now, so the run stopped."
@@ -109,10 +120,15 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 	context = dict(context or {})
 	key = context.pop("dedupe_key", None) or None
 	row = _routine_row(routine)
-	if row.routine_owner != run_user:
-		frappe.throw(_(NOT_OWNER), frappe.PermissionError)
+	if not row or row.routine_owner != run_user:
+		frappe.throw(_(NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
 	if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name")):
 		return existing
+	if trigger == "document_event" and frappe.db.exists(
+		RUN, {"routine": routine, "status": ["in", ["queued", "running"]]}
+	):
+		frappe.throw(_(BUSY))
+	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
 	receipt = door.admit(row.agent, run_user, kind="routine")
@@ -137,14 +153,20 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 
 
 def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
+	"""Insert and enqueue the run. Any failure after ``door.admit`` gives the run back
+	exactly once (the duplicate branch refunds and may re-raise; a sibling ``except``
+	never sees that), so a trigger whose start is refused here uses no budget."""
 	savepoint = f"routine_run_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(savepoint)
 	doc = frappe.new_doc(RUN)
-	doc.update({**values, "status": "queued", "state_json": S.dumps(state), "model_calls": 0})
+	doc.update({"model_calls": 0, **values, "status": "queued", "state_json": S.dumps(state)})
 	doc.dedupe_key = key or None  # NULL, never "": the unique index treats "" as a value
+	doc.flags.from_runner = True
 	try:
 		# system context: the caller checked the routine owner and passed door.admit
 		doc.insert(ignore_permissions=True)
+		frappe.db.set_value(RUN, doc.name, "owner", values["run_user"], update_modified=False)
+		_enqueue("jarvis.agents.runner.execute", run=doc.name)
 	except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
 		frappe.db.rollback(save_point=savepoint)
 		_refund(receipt)
@@ -152,9 +174,32 @@ def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
 		if not existing:
 			raise
 		return existing
-	frappe.db.set_value(RUN, doc.name, "owner", values["run_user"], update_modified=False)
-	_enqueue("jarvis.agents.runner.execute", run=doc.name)
+	except Exception:
+		_refund(receipt)
+		raise
 	return doc.name
+
+
+def _starts_key(routine: str) -> str:
+	hour = now_datetime().strftime("%Y%m%d%H")
+	return frappe.cache.make_key(STARTS_KEY.format(routine=routine, hour=hour))
+
+
+def _count_start(routine: str) -> None:
+	"""At most ``MAX_STARTS_PER_HOUR`` starts per routine per clock hour. Counted before
+	``door.admit``, so a refused start uses no run of the budget. Fails closed."""
+	from redis.exceptions import RedisError
+
+	key = _starts_key(routine)
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.set(key, 0, ex=STARTS_TTL_SEC, nx=True)
+		pipe.incr(key)
+		count = pipe.execute()[-1]
+	except RedisError:
+		frappe.throw(_(NO_COUNT))
+	if count > MAX_STARTS_PER_HOUR:
+		frappe.throw(_(TOO_OFTEN))
 
 
 def _refund(receipt) -> None:
@@ -179,10 +224,13 @@ def execute(run: str) -> None:
 	if row.approval_request:
 		resume(run)  # a queued run with a request is an approved gate
 		return
-	if not _claim(run, "queued", "running", started_at=now_datetime()):
+	token = frappe.generate_hash(length=16)
+	if not _claim(
+		run, "queued", "running", started_at=now_datetime(), job_token=token, heartbeat_at=now_datetime()
+	):
 		return
 	_commit()
-	_drive(run)
+	_drive(run, token)
 
 
 def resume(run: str, decided_by: str | None = None) -> None:
@@ -208,7 +256,8 @@ def resume(run: str, decided_by: str | None = None) -> None:
 		problem = NOT_APPROVER
 	elif not agent or not access.may_use(agent, approver):
 		problem = APPROVER_LOST
-	if not _claim(run, "queued", "running"):
+	token = frappe.generate_hash(length=16)
+	if not _claim(run, "queued", "running", job_token=token, heartbeat_at=now_datetime()):
 		return
 	if problem:
 		_finish(run, "failed", problem)
@@ -219,10 +268,10 @@ def resume(run: str, decided_by: str | None = None) -> None:
 	nxt = _next_step_no(state, gate_no)
 	frappe.db.set_value(RUN, run, {"state_json": S.dumps(state), "current_step": nxt})
 	_commit()
-	_drive(run)
+	_drive(run, token)
 
 
-def _drive(run: str) -> None:
+def _drive(run: str, token: str | None = None) -> None:
 	row = _run_row(run)
 	state = _state(row)
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["agent", "title"], as_dict=True)
@@ -253,8 +302,9 @@ def _drive(run: str) -> None:
 		for step_row in rows:
 			if cint(step_row.get("step_no")) < cint(row.current_step):
 				continue
-			if frappe.db.get_value(RUN, run, "status") != "running":
-				return  # the reaper or a person ended the run while it ran
+			now = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
+			if now.status != "running" or now.job_token != token:
+				return  # the reaper or a person ended the run, or another job owns it
 			ctx = S.StepContext(
 				run=run,
 				routine=row.routine,
@@ -268,12 +318,14 @@ def _drive(run: str) -> None:
 				max_model_calls=cint(limits.get("max_model_calls")) or 60,
 				model_calls=model_calls,
 				exceptions=exceptions,
+				job_token=token,
 			)
 			outcome = _run_step(ctx, step_row)
 			model_calls = ctx.model_calls
 			if outcome != "ok":
 				return
-		if frappe.db.get_value(RUN, run, "status") == "running":
+		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
+		if final.status == "running" and final.job_token == token:
 			_finish(run, "completed")
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
@@ -301,6 +353,8 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 	try:
 		with impersonate(ctx.run_user):
 			output = HANDLERS[spec.name](ctx, params)
+		if len(S.dumps(output).encode()) > S.MAX_OUTPUT_BYTES:
+			raise S.StepError("too_much_data", S.TOO_MUCH)
 	except S.GateParked as parked:
 		_record(ctx, base, "waiting", started)
 		frappe.db.set_value(
@@ -310,11 +364,17 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 				"status": "waiting_approval",
 				"approval_request": parked.request,
 				"current_step": ctx.step_no,
+				"state_json": S.dumps(ctx.state),  # the gate's approved-values snapshot
 				**_progress(ctx),
 			},
 		)
 		_commit()
 		return "parked"
+	except S.RunLost:
+		_rollback_to(savepoint)
+		_record(ctx, base, "error", started, code="run_ended", message=_(RUN_LOST))
+		_commit()
+		return "ended"
 	except S.BudgetStop:
 		_rollback_to(savepoint)
 		_record(ctx, base, "error", started, code="budget_used", message=_(BUDGET))
@@ -334,10 +394,20 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 	out_name = (step_row.get("out") or "").strip()
 	if out_name:
 		ctx.state[out_name] = output
+		lineage = ctx.state.setdefault(S.SOURCES_KEY, {})
+		for suffix, pointers in ctx.out_sources.items():
+			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
 	_record(ctx, base, "ok", started, output=output)
 	nxt = _next_step_no(ctx.state, ctx.step_no)
 	frappe.db.set_value(
-		RUN, ctx.run, {"state_json": S.dumps(ctx.state), "current_step": nxt, **_progress(ctx)}
+		RUN,
+		ctx.run,
+		{
+			"state_json": S.dumps(ctx.state),
+			"current_step": nxt,
+			"heartbeat_at": now_datetime(),
+			**_progress(ctx),
+		},
 	)
 	_commit()
 	return "ok"
@@ -431,7 +501,7 @@ def _check_approver(ctx: S.StepContext) -> str:
 
 def _persist_committed(ctx: S.StepContext) -> None:
 	"""Store the committed keys with the write they record, then commit both."""
-	frappe.db.set_value(RUN, ctx.run, "state_json", S.dumps(ctx.state))
+	frappe.db.set_value(RUN, ctx.run, {"state_json": S.dumps(ctx.state), "heartbeat_at": now_datetime()})
 	_commit()
 
 
@@ -451,18 +521,17 @@ def retry(run: str, by: str) -> str:
 	twice; a run stopped at its gate asks for approval again. A second retry of the
 	same run returns the first retry."""
 	row = _run_row(run)
-	if not row:
-		raise frappe.DoesNotExistError(_("Run not found."))
-	if row.run_user != by:
-		frappe.throw(_("You can only retry your own runs."), frappe.PermissionError)
+	if not row or row.run_user != by:
+		frappe.throw(_(RUN_NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
 	if row.status not in ("failed", "stopped"):
 		frappe.throw(_("Only a failed or stopped run can be retried."))
 	key = f"retry:{run}"
 	if existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name"):
 		return existing
 	routine = _routine_row(row.routine)
-	if routine.routine_owner != by:
-		frappe.throw(_(NOT_OWNER), frappe.PermissionError)
+	if not routine or routine.routine_owner != by:
+		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	_count_start(row.routine)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
@@ -480,6 +549,12 @@ def retry(run: str, by: str) -> str:
 			S.COMMITTED_KEY: list(old.get(S.COMMITTED_KEY) or []),
 			S.LIMITS_KEY: old.get(S.LIMITS_KEY) or {},
 			S.ORIGIN_KEY: old.get(S.ORIGIN_KEY) or run,
+			# the approved snapshots of the gates before the failed step, and the lineage
+			# of the outputs kept
+			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < failed_no},
+			S.SOURCES_KEY: {
+				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
+			},
 		}
 	)
 	if old.get(S.APPROVER_KEY) == by:
@@ -490,6 +565,8 @@ def retry(run: str, by: str) -> str:
 		"run_user": by,
 		"trigger": row.trigger,
 		"current_step": failed_no,
+		# a run stopped for its model budget never retries into a fresh budget
+		"model_calls": cint(row.model_calls),
 	}
 	return _insert_run(values, state, key, receipt)
 
@@ -559,8 +636,9 @@ def _notify(user: str, agent: str | None, subject: str, text: str) -> None:
 				"doctype": "Notification Log",
 				"for_user": user,
 				"type": "Alert",
-				"subject": subject[:140],
-				"email_content": text,
+				# The bell renders both as HTML: a title or template is text, never markup.
+				"subject": frappe.utils.escape_html(subject[:140]),
+				"email_content": frappe.utils.escape_html(text or ""),
 			}
 		).insert(ignore_permissions=True)
 	except Exception:
@@ -579,17 +657,24 @@ def _notify(user: str, agent: str | None, subject: str, text: str) -> None:
 
 
 def reap_stuck_runs() -> None:
-	"""Scheduler: a run ``running`` with no step progress for 30 minutes fails, and a
-	run whose approval was dismissed stops."""
+	"""Scheduler: a ``running`` run with no step or item progress (``heartbeat_at``) for
+	30 minutes fails; a ``waiting_approval`` run is never reaped as stuck. A run waiting
+	or queued for 7 days stops and its pending request is closed. A run whose approval
+	was dismissed stops."""
 	cutoff = now_datetime() - timedelta(minutes=STUCK_MINUTES)
-	# system context: the scheduler sweeps every person's runs
-	stuck = frappe.get_all(
-		RUN, filters={"status": "running", "modified": ["<", cutoff]}, pluck="name", limit=REAP_LIMIT
-	)
-	for name in stuck:
-		if frappe.db.get_value(RUN, name, "status", for_update=True) == "running":
-			_finish(name, "failed", _(STUCK))
 	run, request = frappe.qb.DocType(RUN), frappe.qb.DocType(APPROVAL)
+	quiet = (run.heartbeat_at < cutoff) | (run.heartbeat_at.isnull() & (run.modified < cutoff))
+	# system context: the scheduler sweeps every person's runs
+	stuck = frappe.qb.from_(run).select(run.name).where((run.status == "running") & quiet).limit(REAP_LIMIT)
+	for name in stuck.run(pluck=True):
+		# Re-read under the row lock: a job that wrote meanwhile moved its heartbeat.
+		row = frappe.db.get_value(
+			RUN, name, ["status", "heartbeat_at", "modified"], as_dict=True, for_update=True
+		)
+		beat = row.heartbeat_at or row.modified
+		if row.status == "running" and beat and beat < cutoff:
+			_finish(name, "failed", _(STUCK))
+	_expire(now_datetime() - timedelta(days=EXPIRE_DAYS))
 	dismissed = (
 		frappe.qb.from_(run)
 		.join(request)
@@ -602,6 +687,32 @@ def reap_stuck_runs() -> None:
 	for name in dismissed:
 		if frappe.db.get_value(RUN, name, "status", for_update=True) == "waiting_approval":
 			_finish(name, "stopped", _(DISMISSED))
+
+
+def _expire(cutoff) -> None:
+	"""Stop runs left queued or waiting for approval since ``cutoff`` and close their
+	pending request, so an old approval can never resume a run."""
+	# system context: the scheduler sweeps every person's runs
+	old = frappe.get_all(
+		RUN,
+		filters={"status": ["in", ["queued", "waiting_approval"]], "modified": ["<", cutoff]},
+		fields=["name", "approval_request"],
+		limit=REAP_LIMIT,
+	)
+	for row in old:
+		if frappe.db.get_value(RUN, row.name, "status", for_update=True) not in (
+			"queued",
+			"waiting_approval",
+		):
+			continue
+		if row.approval_request:
+			frappe.db.set_value(
+				APPROVAL,
+				{"name": row.approval_request, "status": "Pending"},
+				{"status": "Dismissed", "decision": _(EXPIRED)[:140], "decided_at": now_datetime()},
+			)
+		frappe.db.set_value(RUN_STEP, {"run": row.name, "status": "waiting"}, "status", "skipped")
+		_finish(row.name, "stopped", _(EXPIRED))
 
 
 # Tool calls (patched in tests)
@@ -654,9 +765,7 @@ def _routine_row(routine: str):
 		["name", "agent", "routine_owner", "title", "version", "max_items", "max_model_calls"],
 		as_dict=True,
 	)
-	if not row:
-		raise frappe.DoesNotExistError(_("Routine not found."))
-	return row
+	return row or None
 
 
 def _routine_steps(routine: str) -> list[dict]:

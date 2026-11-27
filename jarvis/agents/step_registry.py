@@ -9,7 +9,10 @@ the trigger passed: ``doctype``, ``docname``, ``event``, ``slot``).
 Routine steps do not pass through ``call_tool``, so its tool limiter does not see
 them. ``check_steps`` is that limiter for routines: each step maps to the tools it
 calls (``StepSpec.tools``), and every one of them must be on the agent's tool list.
-It runs when a routine is saved and again when a run starts and at each step.
+``check_steps`` runs when a routine is saved with changed steps or agent, or switched
+on (``Jarvis Routine._validate_steps``), and again when a run starts or is retried.
+Every execute and resume re-checks only the tools (``refused_tool``) and the run
+person's access (``may_use``).
 
 Writes in v1 always wait for a person: a step that writes (``writes``) or tells the
 owner (``gated``) must come after a ``gate.approval`` step.
@@ -37,6 +40,8 @@ REF_PARAMS = ("input_from", "values_from")
 ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
 # check.rule judges one item on its own; names_and_numbers needs the think input.
 ITEM_RULES = ("required_fields", "no_price_promises")
+# A think step whose output reaches a write step must carry this validator.
+NAMES_RULE = "names_and_numbers_from_input"
 
 _STR = {"type": "string"}
 _STRS = {"type": "array", "items": {"type": "string"}}
@@ -225,8 +230,12 @@ def check_steps(rows, *, agent: str) -> None:
 	rows = ordered(rows)
 	if len(rows) > MAX_STEPS:
 		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
+	_check_unique_numbers(rows)
 	picked = agent_tools(agent)
 	outs = {CONTEXT}
+	# Outputs that come from a think step without the names check (directly or through
+	# a check step): a write step may not read them.
+	unchecked: set[str] = set()
 	gate_seen = False
 	gate: dict | None = None
 	for n, row in enumerate(rows, start=1):
@@ -250,9 +259,22 @@ def check_steps(rows, *, agent: str) -> None:
 			)
 		if step.writes:
 			_check_shown(n, params, gate)
+			source = (params.get("values_from") or params.get("input_from") or "").split(".", 1)[0]
+			if source in unchecked:
+				frappe.throw(
+					_(
+						"Step {0} writes what a think step wrote, so that think step must use the {1} check."
+					).format(n, NAMES_RULE)
+				)
 		if step.kind == "gate":
 			gate_seen, gate = True, params
 		out = (row.get("out") or "").strip()
+		reads = (params.get("input_from") or "").split(".", 1)[0]
+		if out and (
+			(step.name == "think.json" and NAMES_RULE not in (params.get("validators") or []))
+			or (step.kind == "check" and reads in unchecked)
+		):
+			unchecked.add(out)
 		if out:
 			if not OUT_RE.match(out) or out == CONTEXT:
 				frappe.throw(
@@ -297,6 +319,25 @@ def _check_shown(n: int, params: dict, gate: dict | None) -> None:
 		)
 
 
+def _check_written_fields(n: int, params: dict) -> None:
+	from jarvis.agents.steps import plan
+
+	system = [
+		f for f in [*(params.get("fields") or []), *(params.get("defaults") or {})] if plan.is_system_field(f)
+	]
+	if system:
+		frappe.throw(_("Step {0} cannot set the system field {1}.").format(n, system[0]))
+	for key, value in (params.get("defaults") or {}).items():
+		if not isinstance(value, str | int | float | bool | type(None)):
+			frappe.throw(
+				_("Step {0} has a fixed value for {1} that is not plain text or a number.").format(n, key)
+			)
+		if isinstance(value, str) and len(value) > plan.FIELD_MAX:
+			frappe.throw(
+				_("Step {0} has a fixed value for {1} over {2} characters.").format(n, key, plan.FIELD_MAX)
+			)
+
+
 def _check_refs(n: int, params: dict, outs: set) -> None:
 	for key in REF_PARAMS:
 		ref = params.get(key)
@@ -312,10 +353,26 @@ def _check_refs(n: int, params: dict, outs: set) -> None:
 			)
 
 
+def _check_unique_numbers(rows: list) -> None:
+	"""Two steps with one number would share their committed keys and resume point."""
+	seen = set()
+	for row in rows:
+		number = int(row.get("step_no") or 0) or int(row.get("idx") or 0)
+		if number in seen:
+			frappe.throw(_("Two steps have the number {0}. Give each step its own number.").format(number))
+		seen.add(number)
+
+
 def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 	doctype = params.get("doctype")
 	if doctype is not None and not frappe.db.exists("DocType", doctype):
 		frappe.throw(_("Step {0} names a document type that does not exist: {1}.").format(n, doctype))
+	if step.kind == "fetch":
+		fields = params.get("fields") or []
+		if not fields or any("*" in f for f in fields):
+			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
+	if step.writes and step.name != "erp.send_email":
+		_check_written_fields(n, params)
 	if step.name == "erp.get" and not (params.get("name") or params.get("name_from")):
 		frappe.throw(_("Step {0} needs the record name, or the output that holds it.").format(n))
 	if step.name == "think.json":
