@@ -1181,6 +1181,26 @@ has_permission.update(
 	}
 )
 
+# Agents framework: a person's routines, runs, run steps, agent memory and channel
+# links stay theirs. The role rows are System Manager only (Jarvis User also owns
+# routines); these hooks scope every list read to the person's own rows, so the
+# agent's generic read tools never reach a colleague's rows.
+_AF_DOCTYPES = "jarvis.jarvis.doctype"
+permission_query_conditions.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.get_permission_query_conditions"
+		for dt, mod in (
+			("Jarvis Agent Memory", "jarvis_agent_memory"),
+			("Jarvis Routine", "jarvis_routine"),
+			("Jarvis Routine Run", "jarvis_routine_run"),
+			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
+			("Jarvis Channel Link", "jarvis_channel_link"),
+			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+		)
+	}
+)
+has_permission["Jarvis Routine"] = f"{_AF_DOCTYPES}.jarvis_routine.jarvis_routine.has_permission"
+
 # ---------------------------------------------------------------------------
 # llm_switch (jarvis#1425 follow-up)
 # ---------------------------------------------------------------------------

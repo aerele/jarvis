@@ -1,0 +1,45 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-11-27 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "principal_type",
+  "principal"
+ ],
+ "fields": [
+  {
+   "fieldname": "principal_type",
+   "fieldtype": "Select",
+   "label": "Share with",
+   "options": "User\nRole",
+   "default": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "User: one person. Role: everyone who holds the role."
+  },
+  {
+   "fieldname": "principal",
+   "fieldtype": "Dynamic Link",
+   "label": "User or role",
+   "options": "principal_type",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "The user or the role that may use this agent."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-27 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis User Agent Access",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

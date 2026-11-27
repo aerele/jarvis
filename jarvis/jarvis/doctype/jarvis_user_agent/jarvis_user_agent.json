@@ -13,6 +13,22 @@
   "description",
   "instructions",
   "tools_json",
+  "look_section",
+  "avatar_shape",
+  "avatar_color",
+  "look_col",
+  "model_ref",
+  "sharing_section",
+  "visibility",
+  "access",
+  "abilities_section",
+  "connector_actions",
+  "skills_json",
+  "memory_enabled",
+  "telegram_section",
+  "telegram_enabled",
+  "telegram_bot_token",
+  "telegram_bot_username",
   "browser_section",
   "allow_browser",
   "browser_mode",
@@ -90,6 +106,107 @@
    "fieldtype": "JSON",
    "label": "Tools",
    "description": "JSON list of the tool ids the owner picked (bare names such as get_list). Only these tools can run in this agent's chats."
+  },
+  {
+   "fieldname": "look_section",
+   "fieldtype": "Section Break",
+   "label": "Look and model"
+  },
+  {
+   "fieldname": "avatar_shape",
+   "fieldtype": "Select",
+   "label": "Avatar shape",
+   "options": "circle\nsquare\nhexagon\nstar",
+   "default": "circle"
+  },
+  {
+   "fieldname": "avatar_color",
+   "fieldtype": "Data",
+   "label": "Avatar color",
+   "length": 7,
+   "description": "A hex color, #rrggbb."
+  },
+  {
+   "fieldname": "look_col",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "model_ref",
+   "fieldtype": "Data",
+   "label": "Model",
+   "description": "provider/model. Empty: the workspace default model."
+  },
+  {
+   "fieldname": "sharing_section",
+   "fieldtype": "Section Break",
+   "label": "Sharing"
+  },
+  {
+   "fieldname": "visibility",
+   "fieldtype": "Select",
+   "label": "Who can use it",
+   "options": "Private\nShared",
+   "default": "Private",
+   "description": "Private: only the owner. Shared: the owner and the users and roles below. Each person uses it with their own permissions and memory."
+  },
+  {
+   "fieldname": "access",
+   "fieldtype": "Table",
+   "label": "Shared with",
+   "options": "Jarvis User Agent Access",
+   "depends_on": "eval:doc.visibility=='Shared'"
+  },
+  {
+   "fieldname": "abilities_section",
+   "fieldtype": "Section Break",
+   "label": "Connectors, skills and memory"
+  },
+  {
+   "fieldname": "connector_actions",
+   "fieldtype": "Table",
+   "label": "Connector actions",
+   "options": "Jarvis User Agent Connector Action",
+   "description": "Only these connector actions can run in this agent's chats and routines."
+  },
+  {
+   "fieldname": "skills_json",
+   "fieldtype": "JSON",
+   "label": "Skills",
+   "description": "JSON list of site skill names the agent can use, at most 20."
+  },
+  {
+   "fieldname": "memory_enabled",
+   "fieldtype": "Check",
+   "label": "Remember each person",
+   "default": "1",
+   "description": "On: the agent keeps a separate memory for each person who uses it."
+  },
+  {
+   "fieldname": "telegram_section",
+   "fieldtype": "Section Break",
+   "label": "Telegram"
+  },
+  {
+   "fieldname": "telegram_enabled",
+   "fieldtype": "Check",
+   "label": "Reachable on Telegram",
+   "default": "0"
+  },
+  {
+   "fieldname": "telegram_bot_token",
+   "fieldtype": "Password",
+   "label": "Bot token",
+   "no_copy": 1,
+   "depends_on": "eval:doc.telegram_enabled",
+   "description": "The token BotFather gives for this agent's own bot."
+  },
+  {
+   "fieldname": "telegram_bot_username",
+   "fieldtype": "Data",
+   "label": "Bot username",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.telegram_enabled"
   },
   {
    "fieldname": "browser_section",
@@ -261,7 +378,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-23 10:00:00.000000",
+ "modified": "2026-11-27 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

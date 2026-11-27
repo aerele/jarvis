@@ -81,6 +81,12 @@ NOT_RENAMABLE = (
 	"Jarvis Wiki Graph History",
 	"Jarvis Physical Count",
 	"Jarvis User Agent",
+	"Jarvis Agent Memory",
+	"Jarvis Routine",
+	"Jarvis Routine Run",
+	"Jarvis Routine Run Step",
+	"Jarvis Channel Link",
+	"Jarvis Channel Link Code",
 )
 
 NOT_RENAMABLE_CHILD = (
@@ -98,6 +104,9 @@ NOT_RENAMABLE_CHILD = (
 	"Jarvis Pending Action Waiter",
 	"Jarvis User Model Usage",
 	"Jarvis Physical Count Item",
+	"Jarvis Routine Step",
+	"Jarvis User Agent Access",
+	"Jarvis User Agent Connector Action",
 )
 
 # Doctypes whose definition allows renaming (System Manager, from Desk). Kept.

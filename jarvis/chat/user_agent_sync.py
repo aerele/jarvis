@@ -250,7 +250,21 @@ def _entry(row, browser_on: bool = False) -> dict:
 	}
 	if browser is not None:
 		entry["browser"] = browser
+	entry.update(_framework_keys(row))
 	return entry
+
+
+def _framework_keys(row) -> dict:
+	"""The frozen agents framework keys: ``model`` (provider/model or None),
+	``skills`` (site skill names) and ``telegram`` ({token, account} or None).
+	Stubs until Task 2 (model, skills) and Task 6 (telegram) fill them from the
+	validated card. Like ``browser``, a key goes out only when it has a value: a
+	control plane without the matching change refuses unknown keys."""
+	model: str | None = None
+	skills: list[str] = []
+	telegram: dict | None = None
+	keys = {"model": model, "skills": skills, "telegram": telegram}
+	return {key: value for key, value in keys.items() if value}
 
 
 def _send_until_settled() -> tuple[list, dict, list]:

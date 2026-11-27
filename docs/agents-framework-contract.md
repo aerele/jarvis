@@ -1,0 +1,172 @@
+# Agents framework contract (frozen)
+
+These names are frozen. The build lanes code against this page at the same time, so
+a lane never renames a DocType, a field, an endpoint or a DTO key. A lane may ADD a
+DTO key; it may not remove or rename one. A change to this page needs the plan
+owner's approval. `jarvis/tests/test_agents_contract.py` fails when a DocType, a
+field or an endpoint named here is missing.
+
+Source: `plans/2026-11-27-agents-framework-build-plan.md`, Task 0, plus two endpoints
+the owner approved for the Runs tab (`list_agent_runs`, `retry_run`).
+
+## Identity rule
+
+Every ERP tool call, connector call, memory read and routine step runs as ONE Frappe
+user with that user's permissions. Never Administrator, never Guest, never
+`ignore_permissions` in a user path. An agent's allowlists only narrow the person's
+rights, never widen them.
+
+## DocTypes and fields
+
+Module Jarvis. All names are hash names (`autoname: hash`) unless marked as a child table.
+
+- `Jarvis User Agent` adds: `avatar_shape` (Select: circle, square, hexagon, star),
+  `avatar_color` (Data, hex `#rrggbb`), `model_ref` (Data, `provider/model`, blank =
+  tenant default), `visibility` (Select: Private, Shared; default Private), `access`
+  (Table: Jarvis User Agent Access), `connector_actions` (Table: Jarvis User Agent
+  Connector Action), `memory_enabled` (Check, default 1), `skills_json` (JSON list of
+  site skill names, max 20), `telegram_enabled` (Check), `telegram_bot_token`
+  (Password), `telegram_bot_username` (Data, read only).
+- `Jarvis User Agent Access` (child): `principal_type` (Select: User, Role),
+  `principal` (Dynamic Link on principal_type).
+- `Jarvis User Agent Connector Action` (child): `connector` (Link Jarvis Connector),
+  `action` (Data).
+- `Jarvis Agent Memory` (unique (agent, user)): `agent` (Link Jarvis User Agent),
+  `user` (Link User), `content` (Long Text, max 8192 bytes), `version` (Data).
+- `Jarvis Routine`: `agent` (Link Jarvis User Agent), `routine_owner` (Link User),
+  `title`, `enabled` (Check, default 0), `version` (Int), `trigger_type` (Select:
+  manual, schedule, document_event), `cron` (Data), `timezone` (Data),
+  `skip_holidays` (Check), `holiday_list` (Link Holiday List), `event_doctype` (Link
+  DocType), `event` (Select: after_insert, on_update, on_submit), `event_condition`
+  (Code, a field filter JSON, not Python), `max_items` (Int, default 50),
+  `max_model_calls` (Int, default 60), `golden_json` (JSON), `steps` (Table: Jarvis
+  Routine Step), `next_run_at` (Datetime).
+- `Jarvis Routine Step` (child): `step_no` (Int), `step` (Data, a registry name),
+  `params_json` (JSON), `out` (Data), `label` (Data, plain words).
+- `Jarvis Routine Run`: `routine` (Link Jarvis Routine), `routine_version` (Int),
+  `run_user` (Link User), `trigger` (Select: manual, schedule, document_event,
+  dry_run), `status` (Select: queued, running, waiting_approval, completed, failed,
+  stopped), `current_step` (Int), `dedupe_key` (Data, unique), `state_json` (JSON,
+  the named outputs so far), `approval_request` (Link Jarvis Approval Request),
+  `exceptions_json` (JSON), `model_calls` (Int), `error` (Small Text), `started_at`,
+  `finished_at` (Datetime).
+- `Jarvis Routine Run Step`: `run` (Link Jarvis Routine Run), `step_no`, `step`,
+  `status` (Select: ok, error, skipped, waiting), `input_json`, `output_json`,
+  `model_used` (Data, `provider/model` reported by the runtime), `run_as` (Link
+  User), `duration_ms` (Int).
+- `Jarvis Channel Link` (unique (channel, account, sender_id)): `channel` (Select:
+  telegram), `account` (Data, the agent_id the bot belongs to), `sender_id` (Data),
+  `user` (Link User), `status` (Select: active, revoked), `linked_at` (Datetime).
+- `Jarvis Channel Link Code`: `code_hash` (Data, unique, sha256 of the code), `user`
+  (Link User), `agent` (Link Jarvis User Agent), `expires_at`, `used_at` (Datetime).
+- `Jarvis Approval Request` adds: `routine_run` (Link Jarvis Routine Run) and the
+  `source` option `Routine`.
+
+The two composite unique indexes are created in each DocType's `on_doctype_update`
+(`agent_user`, `channel_account_sender`).
+
+## Row access
+
+- `Jarvis Agent Memory`, `Jarvis Routine Run`, `Jarvis Routine Run Step`, `Jarvis
+  Channel Link`, `Jarvis Channel Link Code`: role permission System Manager only. The
+  API reads and writes them with `frappe.db` / `frappe.qb` after `may_use` or an owner
+  check (system-context comment on each), never `get_doc(...).save(ignore_permissions=True)`.
+- `Jarvis Routine`: `Jarvis User` read/write with `if_owner`, plus a
+  `permission_query_conditions` hook and `has_permission` on `routine_owner = session user`.
+- Every DocType above also has a `permission_query_conditions` hook on its person
+  field (`user`, `run_user`, `routine_owner`; a run step is visible through its run's
+  `run_user` or its own `run_as`), System Manager included, Administrator exempt. So
+  the agent's own `get_list` / `query` tools never reach another person's memory,
+  routines, runs, run steps or links.
+
+## Sync payload keys (bench to admin to fleet)
+
+Added per entry of the `user_agents` list:
+
+- `model: str | None` (`provider/model`)
+- `skills: list[str]`
+- `telegram: {token, account} | None`
+
+A key is sent only when it has a value (like `browser`): a control plane without the
+matching change refuses unknown keys. Until Task 2 (model, skills) and Task 6
+(telegram) fill them, the bench sends none of them. Fleet capability keys:
+`user_agent_model`, `user_agent_telegram`. CONTRACT_VERSION numbers are assigned at
+merge time.
+
+## Envelope
+
+Every endpoint below is `@frappe.whitelist(methods=["POST"])` +
+`@require_jarvis_user` and returns `{ok: true, data}` or throws. Endpoints that are
+not built yet raise `NotImplementedError`.
+
+## DTOs
+
+- `AgentDTO` = prototype `_shape(row)` (`jarvis.chat.user_agents_api._shape`) plus
+  `{avatar: {shape, color}, model_ref, visibility, access: [{type, principal}],
+  connector_actions: [{connector, action}], skills: [str], memory_enabled, telegram:
+  {enabled, bot_username, linked}, is_owner, can_edit, routines_count}`.
+- `RoutineDTO` = `{name, agent, title, enabled, version, trigger: {type, cron,
+  timezone, skip_holidays, event_doctype, event, event_condition}, steps: [{step_no,
+  step, label, params}], last_run: {name, status, finished_at} | null, next_run_at}`.
+- `RunDTO` = `{name, routine, status, current_step, trigger, run_user, started_at,
+  finished_at, error, steps: [{step_no, step, status, model_used, run_as,
+  duration_ms, output_summary}], exceptions: [...], approval_request}`.
+
+Every RunDTO carries `steps`, in lists too (`list_runs`, `list_agent_runs`).
+
+## Endpoints
+
+One module per owning task, so lanes never edit the same file.
+
+`jarvis.agents.api_agents` (Task 2: agents, access, models, connector actions, skills):
+
+| Endpoint | `data` |
+|---|---|
+| `list_agents()` | `[AgentDTO]`: the agents the caller owns or may use |
+| `get_agent(name)` | `AgentDTO` |
+| `create_agent(agent_name, avatar_shape, avatar_color)` | `AgentDTO` |
+| `update_agent(name, **fields)` | `AgentDTO` (owner only) |
+| `delete_agent(name)` | `{name}` (owner only) |
+| `set_access(name, visibility, access)` | `AgentDTO`; `access` = `[{type: "User" \| "Role", principal}]` |
+| `list_models()` | `[{ref, label, is_default}]`, `ref` = `provider/model` |
+| `list_connector_actions_for_pick()` | `[{connector, connector_label, action, action_label}]` |
+| `list_skills_for_pick()` | `[{name, title, description}]` |
+
+`jarvis.agents.api_memory` (Task 4):
+
+| Endpoint | `data` |
+|---|---|
+| `get_my_memory(agent)` | `{agent, content, version, bytes, max_bytes}` |
+| `set_my_memory(agent, content, base_version)` | same shape; compare and set on `base_version` |
+| `clear_my_memory(agent)` | same shape, `content` empty |
+
+`jarvis.agents.api_routines` (Task 5: routines, runs, steps, copy):
+
+| Endpoint | `data` |
+|---|---|
+| `list_routines(agent)` | `[RoutineDTO]`: the caller's own routines plus the owner's routine templates when shared |
+| `get_routine(name)` | `RoutineDTO` |
+| `copy_routine(name)` | `RoutineDTO`: a shared user's own disabled copy |
+| `set_routine_enabled(name, enabled)` | `RoutineDTO` (routine owner only) |
+| `delete_routine(name)` | `{name}` (routine owner only) |
+| `run_routine_now(name)` | `RunDTO` of the queued run |
+| `list_runs(routine, limit=20)` | `[RunDTO]`, newest first |
+| `list_agent_runs(agent, limit=50)` | `[RunDTO]`: the caller's runs of every routine of one agent, newest first (Runs tab) |
+| `get_run(name)` | `RunDTO` |
+| `retry_run(name)` | `RunDTO` of the NEW run; only a failed or stopped run; a retry never commits twice (Task 5 owns the dedupe rule) (Retry button) |
+| `list_steps()` | the step registry `[{step, label, kind, params_schema}]`; returns `[]` until Task 5 |
+
+`jarvis.agents.api_channels` (Task 6):
+
+| Endpoint | `data` |
+|---|---|
+| `start_channel_link(agent)` | `{code, expires_at, bot_username}` |
+| `unlink_channel(agent)` | `{agent, linked: false}` |
+
+The prototype `jarvis.chat.user_agents_api` endpoints stay and keep working.
+
+Shapes the plan gave are copied as written (the DTOs, `start_channel_link`). The
+`data` shapes of `list_models`, `list_connector_actions_for_pick`,
+`list_skills_for_pick`, the memory endpoints, `list_steps`, the delete and unlink
+endpoints, and `list_agent_runs` / `retry_run` were picked in Task 0 so the UI lane can
+mock them; they are frozen the same way.

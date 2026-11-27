@@ -1,0 +1,141 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-27 10:00:00.000000",
+ "description": "One run of a routine. Read and written only by the server after an access check.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "routine",
+  "routine_version",
+  "run_user",
+  "trigger",
+  "status",
+  "current_step",
+  "dedupe_key",
+  "approval_request",
+  "model_calls",
+  "started_at",
+  "finished_at",
+  "error",
+  "state_json",
+  "exceptions_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "routine",
+   "fieldtype": "Link",
+   "label": "Routine",
+   "options": "Jarvis Routine",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "routine_version",
+   "fieldtype": "Int",
+   "label": "Routine version"
+  },
+  {
+   "fieldname": "run_user",
+   "fieldtype": "Link",
+   "label": "Run as",
+   "options": "User",
+   "search_index": 1
+  },
+  {
+   "fieldname": "trigger",
+   "fieldtype": "Select",
+   "label": "Started by",
+   "options": "manual\nschedule\ndocument_event\ndry_run",
+   "default": "manual"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "queued\nrunning\nwaiting_approval\ncompleted\nfailed\nstopped",
+   "default": "queued",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "current_step",
+   "fieldtype": "Int",
+   "label": "Current step"
+  },
+  {
+   "fieldname": "dedupe_key",
+   "fieldtype": "Data",
+   "label": "Dedupe key",
+   "unique": 1,
+   "no_copy": 1,
+   "description": "The same key never starts a second run, so a rerun never commits twice."
+  },
+  {
+   "fieldname": "approval_request",
+   "fieldtype": "Link",
+   "label": "Approval request",
+   "options": "Jarvis Approval Request"
+  },
+  {
+   "fieldname": "model_calls",
+   "fieldtype": "Int",
+   "label": "Model calls",
+   "default": "0"
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started at"
+  },
+  {
+   "fieldname": "finished_at",
+   "fieldtype": "Datetime",
+   "label": "Finished at"
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Error"
+  },
+  {
+   "fieldname": "state_json",
+   "fieldtype": "JSON",
+   "label": "State",
+   "description": "The named step outputs so far."
+  },
+  {
+   "fieldname": "exceptions_json",
+   "fieldtype": "JSON",
+   "label": "Exceptions"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-27 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Routine Run",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

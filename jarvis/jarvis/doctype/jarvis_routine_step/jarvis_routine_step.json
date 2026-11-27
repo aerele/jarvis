@@ -1,0 +1,62 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-11-27 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "step_no",
+  "step",
+  "params_json",
+  "out",
+  "label"
+ ],
+ "fields": [
+  {
+   "fieldname": "step_no",
+   "fieldtype": "Int",
+   "label": "Step",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "step",
+   "fieldtype": "Data",
+   "label": "Step type",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "A name from the step registry."
+  },
+  {
+   "fieldname": "params_json",
+   "fieldtype": "JSON",
+   "label": "Parameters"
+  },
+  {
+   "fieldname": "out",
+   "fieldtype": "Data",
+   "label": "Output name",
+   "description": "Later steps read this step's output by this name."
+  },
+  {
+   "fieldname": "label",
+   "fieldtype": "Data",
+   "label": "Label",
+   "in_list_view": 1,
+   "description": "What the step does, in plain words."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-27 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Routine Step",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
