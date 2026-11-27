@@ -1,0 +1,181 @@
+import { describe, it, expect, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+
+// frappe-ui does not load under vitest: a Badge that renders its label as text.
+vi.mock("frappe-ui", () => ({
+	Badge: {
+		props: ["label", "theme", "variant", "size"],
+		template: '<span class="badge" :data-theme="theme">{{ label }}<slot /></span>',
+	},
+}));
+
+import { pendingCardOf } from "@/lib/actionSummary";
+import PendingCard from "./PendingCard.vue";
+import PwaPendingCard from "../../../pwa/src/components/PendingCard.vue";
+
+// save_agent / save_routine (Amendments 9): the person sees exactly what is saved.
+const agentCard = (overrides = {}) => ({
+	kind: "agent",
+	action: "create",
+	agent: "",
+	name: "Helper",
+	current_name: "",
+	shared_with: 0,
+	enabled: true,
+	model: "Workspace default",
+	model_changed: true,
+	memory: true,
+	tools: { changed: true, count: 3, read: ["get_list"], write: ["delete_doc", "send_email"] },
+	connector_actions: {
+		changed: true,
+		count: 1,
+		items: [{ connector: "c1", label: "GitHub", action: "create_issue" }],
+	},
+	skills: { changed: true, count: 1, items: ["gst-check"] },
+	instructions: { changed: true, text: "Follow up on quotes.\nNever promise a price." },
+	...overrides,
+});
+
+const routineCard = (overrides = {}) => ({
+	kind: "routine",
+	title: "Quotation follow-up",
+	agent: "a1",
+	agent_name: "Quote helper",
+	agent_owner: "",
+	trigger: {
+		type: "schedule",
+		text: "On a schedule: 0 9 * * 1-5 (Asia/Kolkata)",
+		cron: "0 9 * * 1-5",
+		timezone: "Asia/Kolkata",
+		next_run: "Mon, 1 Dec 2026 at 9:00 am (Asia/Kolkata)",
+		doctype: "",
+		event: "",
+		condition: "",
+	},
+	steps: ["Find open quotations (Quotation)", "Write each email", "You approve the emails"],
+	will: ["Will send emails about Quotation records."],
+	max_items: 50,
+	max_model_calls: 60,
+	enabled: false,
+	...overrides,
+});
+
+describe.each([
+	["desktop", PendingCard],
+	["phone", PwaPendingCard],
+])("%s PendingCard agent kind", (_where, Card) => {
+	it("passes the CARD_KINDS gate", () => {
+		expect(pendingCardOf({ preview: { card: agentCard() } })).toBeTruthy();
+		expect(pendingCardOf({ preview: { card: routineCard() } })).toBeTruthy();
+	});
+
+	it("lists every tool, flags the ones that change or send, and says ON", () => {
+		const w = mount(Card, { props: { card: agentCard() } });
+		const text = w.text();
+		expect(text).toContain("Create agent");
+		expect(text).toContain("Helper");
+		expect(text).toContain("Can read");
+		expect(text).toContain("get_list");
+		expect(text).toContain("Can change or send");
+		expect(text).toContain("delete_doc");
+		expect(text).toContain("send_email");
+		expect(text).toContain("GitHub: create_issue");
+		expect(text).toContain("gst-check");
+		expect(text).toContain("Workspace default");
+		const badges = w.findAll(".badge").map((b) => b.text());
+		expect(badges).toContain("On");
+		expect(badges).toContain("Can change or send");
+	});
+
+	it("shows the full instructions as text in a scrolling block", () => {
+		const w = mount(Card, { props: { card: agentCard() } });
+		const pre = w.find("pre");
+		expect(pre.text()).toBe("Follow up on quotes.\nNever promise a price.");
+	});
+
+	it("says Off when the agent is saved switched off", () => {
+		const w = mount(Card, { props: { card: agentCard({ enabled: false }) } });
+		expect(w.findAll(".badge").map((b) => b.text())).toContain("Off");
+	});
+
+	it("names the agent that is changed, the new name and who it is shared with", () => {
+		const card = agentCard({
+			action: "update",
+			agent: "b1",
+			name: "Foo",
+			current_name: "Payroll bot",
+			shared_with: 2,
+			tools: { changed: false, count: 4, read: [], write: [] },
+			instructions: { changed: false, text: "" },
+			skills: { changed: false, count: 0, items: [] },
+			connector_actions: { changed: false, count: 0, items: [] },
+			model_changed: false,
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Update agent");
+		expect(text).toContain("Payroll bot");
+		expect(text).toContain("New name");
+		expect(text).toContain("Foo");
+		expect(text).toContain("Shared with 2 people or roles");
+		expect(text).toContain("Tools: unchanged (4)");
+		expect(text).toContain("Instructions: unchanged");
+		expect(text).not.toContain("Can read");
+	});
+
+	it("renders names and instructions as text, never as markup", () => {
+		const card = agentCard({
+			name: "<img src=x onerror=alert(1)>",
+			instructions: { changed: true, text: "<img src=y onerror=alert(2)>" },
+		});
+		const w = mount(Card, { props: { card } });
+		expect(w.find("img").exists()).toBe(false);
+		expect(w.text()).toContain("<img src=y onerror=alert(2)>");
+	});
+});
+
+describe.each([
+	["desktop", PendingCard],
+	["phone", PwaPendingCard],
+])("%s PendingCard routine kind", (_where, Card) => {
+	it("shows the agent, the trigger, every step, the will lines and the caps", () => {
+		const text = mount(Card, { props: { card: routineCard() } }).text();
+		expect(text).toContain("Save routine");
+		expect(text).toContain("Quotation follow-up");
+		expect(text).toContain("Quote helper");
+		expect(text).toContain("0 9 * * 1-5");
+		expect(text).toContain("Mon, 1 Dec 2026 at 9:00 am");
+		expect(text).toContain("Find open quotations (Quotation)");
+		expect(text).toContain("You approve the emails");
+		expect(text).toContain("Will send emails about Quotation records.");
+		expect(text).toContain("50");
+		expect(text).toContain("60");
+		expect(text).toContain("Saved switched off");
+	});
+
+	it("names the owner of a shared agent and a document event", () => {
+		const card = routineCard({
+			agent_owner: "Asha Rao",
+			trigger: {
+				type: "document_event",
+				text: "When a Note is created",
+				cron: "",
+				timezone: "",
+				next_run: "",
+				doctype: "Note",
+				event: "after_insert",
+				condition: '{"title": "Open"}',
+			},
+			will: [],
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Asha Rao");
+		expect(text).toContain("When a Note is created");
+		expect(text).toContain('{"title": "Open"}');
+	});
+
+	it("renders a step label as text, never as markup", () => {
+		const card = routineCard({ steps: ["<img src=x onerror=alert(1)>"] });
+		const w = mount(Card, { props: { card } });
+		expect(w.find("img").exists()).toBe(false);
+	});
+});

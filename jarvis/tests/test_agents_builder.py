@@ -12,7 +12,16 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import api_routines, door, routine_store, runner, step_registry, templates
+from jarvis.agents import (
+	api_agents,
+	api_routines,
+	builder,
+	door,
+	routine_store,
+	runner,
+	step_registry,
+	templates,
+)
 from jarvis.chat import approvals_api, plugin_routes, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
@@ -640,12 +649,16 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 				}
 			).db_insert()
 		asked = []
-		writes = self.model_for_each(lambda item: (asked.append(item["name"]) or "Reminder", "Please pay.\nThanks"))
+		writes = self.model_for_each(
+			lambda item: (asked.append(item["name"]) or "Reminder", "Please pay.\nThanks")
+		)
 		run, row = self.run_to_gate(user, routine, writes)
 		self.assertEqual([n for n in asked if n.startswith(self.marker)], [good])
 		with _as(user):
 			data = api_routines.get_run(run)["data"]
-		self.assertEqual([i["name"] for i in data["approval"]["items"] if i["name"].startswith(self.marker)], [good])
+		self.assertEqual(
+			[i["name"] for i in data["approval"]["items"] if i["name"].startswith(self.marker)], [good]
+		)
 		sentence = f"Sales Invoice {bare} has no contact email. Add one to the sales invoice, then run again."
 		self.assertIn(sentence, [e for x in data["exceptions"] for e in x["errors"]])
 
@@ -710,3 +723,384 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self.assertEqual(
 			[(s.step, s.status) for s in steps][-2:], [("gate.approval", "ok"), ("notify.owner", "ok")]
 		)
+
+
+# --------------------------------------------------------------------------- #
+# Amendments 9: the confirm card shows exactly what is saved
+# --------------------------------------------------------------------------- #
+CONNECTOR = "Jarvis Connector"
+SKILL = "Jarvis Custom Skill"
+POOL = "jarvis.triggers.llm_task_client.pool_model_refs"
+NOT_FOUND = "This agent was not found, or it is not shared with you."
+
+
+class CardCase(BuilderCase):
+	"""Parks a save through the real gate and reads the card and the sealed call."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(
+			patch(POOL, return_value=[{"provider": "openai-codex", "model": "gpt-5.1"}]),
+		)
+		self.addCleanup(self._wipe_fixtures)
+
+	def _wipe_fixtures(self):
+		frappe.set_user("Administrator")
+		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "afb%"]}, pluck="name"):
+			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
+		for name in frappe.get_all(SKILL, filters={"skill_name": "afb-check"}, pluck="name"):
+			frappe.delete_doc(SKILL, name, force=True, ignore_permissions=True)
+
+	def park(self, tool, args, user=OWNER):
+		"""``(result, card, sealed args, token)`` of one park; nothing may be written."""
+		patcher, captured = _spy_mint()
+		with _as(user), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool(tool, args)
+		self.assertFalse(disp.called, "the save ran before the person confirmed")
+		kwargs = captured.get("kwargs") or {}
+		card = (kwargs.get("preview") or {}).get("card")
+		return r, card, kwargs.get("args"), captured.get("token")
+
+	def parked(self, tool, args, user=OWNER):
+		r, card, sealed, token = self.park(tool, args, user)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertIsInstance(card, dict, "a save must park a structured card")
+		return card, sealed, token
+
+	def refused(self, tool, args, user=OWNER):
+		r, _card, _sealed, token = self.park(tool, args, user)
+		self.assertFalse(r["ok"], r)
+		self.assertIsNone(token, "a card was parked for a call that must be refused")
+		return r["error"]["message"]
+
+	def connector(self, key="afbgithub", actions=("list_repos", "create_issue")):
+		with _as("Administrator"):
+			doc = frappe.get_doc(
+				{
+					"doctype": CONNECTOR,
+					"key": key,
+					"label": f"AF {key}",
+					"scope": "Shared",
+					"enabled": 1,
+					"base_url": "https://example.invalid/mcp",
+					"allowed_actions": [{"action": a, "allowed": 1} for a in actions],
+				}
+			).insert()
+		return doc.name
+
+	def skill(self, slug="afb-check", owner=OWNER):
+		with _as(owner):
+			doc = frappe.get_doc(
+				{
+					"doctype": SKILL,
+					"skill_name": slug,
+					"description": "Checks a GST return.",
+					"instructions": "Check it.",
+					"scope": "User",
+					"enabled": 1,
+				}
+			).insert()
+		return doc.name
+
+
+class TestAgentSaveCard(CardCase):
+	def test_card_lists_every_tool_and_flags_write_tools(self):
+		card, sealed, _token = self.parked(
+			"save_agent",
+			{
+				"agent_name": "Helper",
+				"instructions": "Help with quotes.",
+				"tools": ["get_list", "send_email", "get_doc", "create_doc", "get_list", "delete_doc"],
+			},
+		)
+		self.assertEqual((card["kind"], card["action"]), ("agent", "create"))
+		self.assertEqual(card["tools"]["read"], ["get_doc", "get_list"])
+		self.assertEqual(card["tools"]["write"], ["create_doc", "delete_doc", "send_email"])
+		self.assertEqual(card["tools"]["count"], 5)
+		self.assertTrue(card["tools"]["changed"])
+		self.assertEqual(sealed["tools"], ["create_doc", "delete_doc", "get_doc", "get_list", "send_email"])
+
+	def test_card_shows_instructions_model_connector_actions_and_skills(self):
+		conn = self.connector()
+		self.skill()
+		brief = "Follow up on quotes. " * 500  # about 10,500 characters: shown whole
+		card, sealed, _token = self.parked(
+			"save_agent",
+			{
+				"agent_name": "Helper",
+				"instructions": brief,
+				"tools": ["get_list"],
+				"connector_actions": [
+					{"connector": conn, "action": "create_issue"},
+					{"connector": conn, "action": "list_repos"},
+				],
+				"skills": ["afb-check", "afb-check"],
+				"model_ref": "openai-codex/gpt-5.1",
+			},
+		)
+		self.assertEqual(card["instructions"]["text"], brief.strip())
+		self.assertEqual(card["model"], "openai-codex/gpt-5.1")
+		self.assertEqual(
+			card["connector_actions"]["items"],
+			[
+				{"connector": conn, "label": "AF afbgithub", "action": "create_issue"},
+				{"connector": conn, "label": "AF afbgithub", "action": "list_repos"},
+			],
+		)
+		self.assertEqual(card["skills"]["items"], ["afb-check"])
+		self.assertEqual(sealed["skills"], ["afb-check"])
+		self.assertTrue(card["memory"])
+		# No model named: the card says so.
+		plain, _sealed, _token = self.parked("save_agent", {"agent_name": "Plain", "tools": ["get_list"]})
+		self.assertEqual(plain["model"], "Workspace default")
+		self.assertEqual(plain["instructions"]["text"], api_agents.DEFAULT_BRIEF.format(name="Plain"))
+
+	def test_card_says_on_or_off(self):
+		on, sealed, _token = self.parked("save_agent", {"agent_name": "On by default", "tools": ["get_list"]})
+		self.assertIs(on["enabled"], True)
+		self.assertEqual(sealed["enabled"], 1)
+		off, sealed_off, _token = self.parked(
+			"save_agent", {"agent_name": "Off", "tools": ["get_list"], "enabled": False}
+		)
+		self.assertIs(off["enabled"], False)
+		self.assertEqual(sealed_off["enabled"], 0)
+		self.assertIn("switched on", builder.describe_save("save_agent", sealed))
+		self.assertIn("switched off", builder.describe_save("save_agent", sealed_off))
+
+	def test_update_card_names_the_real_target_and_that_it_is_shared(self):
+		target = self.make_agent(
+			agent_name="Payroll bot",
+			visibility="Shared",
+			access=[
+				{"principal_type": "User", "principal": OTHER},
+				{"principal_type": "Role", "principal": "Sales User"},
+			],
+			enabled=1,
+		)
+		card, sealed, _token = self.parked(
+			"save_agent", {"agent": target.name, "agent_name": "Foo", "tools": ["get_list", "send_email"]}
+		)
+		self.assertEqual(card["action"], "update")
+		self.assertEqual(card["agent"], target.name)
+		self.assertEqual((card["current_name"], card["name"]), ("Payroll bot", "Foo"))
+		self.assertEqual(card["shared_with"], 2)
+		self.assertIs(card["enabled"], True)
+		self.assertTrue(card["tools"]["changed"])
+		self.assertEqual(card["tools"]["write"], ["send_email"])
+		# Only what changes, plus counts for the rest.
+		self.assertFalse(card["instructions"]["changed"])
+		self.assertEqual(card["instructions"]["text"], "")
+		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": []})
+		self.assertEqual(sealed["agent"], target.name)
+		self.assertNotIn("instructions", sealed)
+		line = builder.describe_save("save_agent", sealed)
+		self.assertIn("Payroll bot", line)
+		self.assertIn("Foo", line)
+
+	def test_tools_as_json_string_are_shown(self):
+		card, sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Mailer", "tools": '["send_email", "get_list", "send_email"]'}
+		)
+		self.assertEqual(card["tools"]["write"], ["send_email"])
+		self.assertEqual(card["tools"]["read"], ["get_list"])
+		self.assertEqual(sealed["tools"], ["get_list", "send_email"])
+		self.assertIn("with 2 tools", builder.describe_save("save_agent", sealed))
+
+	def test_saved_agent_equals_the_card(self):
+		from jarvis.chat.pending_actions import _seal
+
+		raw = {
+			"agent_name": "  Quote \n helper  ",
+			"instructions": "  Follow up on quotes.  ",
+			"tools": '["send_email", "get_list", "get_list"]',
+		}
+		card, sealed, token = self.parked("save_agent", raw)
+		# The call the model made changes after the park: the sealed form is what runs.
+		raw["tools"] = '["delete_doc"]'
+		raw["instructions"] = "Delete everything."
+		with _as(OWNER):
+			self.assertEqual(builder.precheck("save_agent", sealed), sealed, "the sealed form is final")
+			done = confirm_tool(token)
+		self.assertTrue(done["ok"], done)
+		row = frappe.db.get_value(DOCTYPE, {"owner": OWNER}, "*", as_dict=True)
+		self.assertEqual(row.agent_name, card["name"])
+		self.assertEqual(row.instructions, card["instructions"]["text"])
+		self.assertEqual(json.loads(row.tools_json), sorted(card["tools"]["read"] + card["tools"]["write"]))
+		self.assertEqual(row.enabled, 1 if card["enabled"] else 0)
+		self.assertEqual(row.model_ref or "", "")
+		# A card edited after the seal never runs.
+		stored = frappe._dict(
+			name="PA-1", kind="chat", tool="save_agent", card=card, preview={"card": card}, summary=""
+		)
+		stored.sealed_call = _seal.seal_call(stored, sealed, [])
+		_seal.unseal_call(stored)
+		stored.card = {**card, "tools": {**card["tools"], "write": []}}
+		with self.assertRaises(_seal.SealError):
+			_seal.unseal_call(stored)
+
+	def test_label_with_markup_or_newlines_is_refused_or_cleaned(self):
+		message = self.refused(
+			"save_agent", {"agent_name": "<img src=x onerror=alert(1)>", "tools": ["get_list"]}
+		)
+		self.assertIn("<", message)
+		self.assertEqual(self.agents(), 0)
+		card, sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Line one\nLine‮ two\x07\t  end", "tools": ["get_list"]}
+		)
+		self.assertEqual(card["name"], "Line one Line two end")
+		self.assertEqual(sealed["agent_name"], "Line one Line two end")
+		long_card, _sealed, _token = self.parked(
+			"save_agent", {"agent_name": "A" * 300, "tools": ["get_list"]}
+		)
+		self.assertEqual(len(long_card["name"]), 140)
+		agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Mail agent")
+		self.refused("save_routine", {"agent": agent.name, **SALES_ARGS, "title": "Hi <b>there</b>"})
+		steps = [
+			{
+				"step": "erp.list",
+				"label": "<script>",
+				"out": "n",
+				"params": {"doctype": "Note", "fields": ["name"]},
+			}
+		]
+		self.refused("save_routine", {"agent": agent.name, "title": "Notes", "steps": steps})
+		routine, sealed_routine, _token = self.parked(
+			"save_routine", {"agent": agent.name, **SALES_ARGS, "title": "Quotes\n\nevery​ day " + "x" * 200}
+		)
+		self.assertEqual(len(routine["title"]), 140)
+		self.assertTrue(routine["title"].startswith("Quotes every day x"))
+		self.assertEqual(sealed_routine["title"], routine["title"])
+
+
+class TestRoutineSaveCard(CardCase):
+	def setUp(self):
+		super().setUp()
+		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
+
+	def test_routine_card_shows_agent_trigger_steps_and_will_lines(self):
+		card, sealed, _token = self.parked("save_routine", {"agent": self.agent.name, **SALES_ARGS})
+		self.assertEqual(card["kind"], "routine")
+		self.assertEqual(card["title"], "Quotation follow-up")
+		self.assertEqual(
+			(card["agent"], card["agent_name"], card["agent_owner"]),
+			(self.agent.name, "Overdue invoices", ""),
+		)
+		trigger = card["trigger"]
+		self.assertEqual((trigger["type"], trigger["cron"]), ("schedule", "0 9 * * 1-5"))
+		self.assertTrue(trigger["next_run"])
+		self.assertIn("0 9 * * 1-5", trigger["text"])
+		self.assertEqual(len(card["steps"]), 4)
+		self.assertTrue(card["steps"][0].startswith("Find open quotations"))
+		self.assertEqual(card["will"], ["Will send emails about Quotation records."])
+		self.assertEqual((card["max_items"], card["max_model_calls"]), (50, 60))
+		self.assertIs(card["enabled"], False)
+		# The sealed call is the concrete routine: no template left to resolve at confirm.
+		self.assertNotIn("template", sealed)
+		self.assertEqual(len(sealed["steps"]), 4)
+		self.assertEqual(sealed["trigger"]["cron"], "0 9 * * 1-5")
+		with _as(OWNER):
+			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
+
+	def test_routine_card_for_a_document_event_on_a_shared_agent(self):
+		shared = self.make_agent(
+			tools_json=MAIL_TOOLS,
+			enabled=1,
+			agent_name="Shared helper",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OTHER}],
+		)
+		args = {
+			"agent": shared.name,
+			"title": "New notes",
+			"steps": [{"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}],
+			"trigger": {
+				"type": "document_event",
+				"event_doctype": "Note",
+				"event": "after_insert",
+				"event_condition": {"title": "Open"},
+			},
+		}
+		card, _sealed, _token = self.parked("save_routine", args, user=OTHER)
+		self.assertEqual(card["agent_owner"], frappe.db.get_value("User", OWNER, "full_name") or OWNER)
+		trigger = card["trigger"]
+		self.assertEqual(
+			(trigger["type"], trigger["doctype"], trigger["event"]),
+			("document_event", "Note", "after_insert"),
+		)
+		self.assertIn("title", trigger["condition"])
+		self.assertEqual(card["will"], [])
+
+	def test_template_answer_bounds(self):
+		template = templates.get_template("low_stock_alert")
+		for bad in (True, float("inf"), -1, 1_000_001, "many", 2.5):
+			with self.subTest(answer=bad), self.assertRaisesRegex(frappe.ValidationError, "whole number"):
+				templates.render(template, {"threshold": bad})
+		self.assertEqual(
+			templates.render(template, {"threshold": "12"})["steps"][0]["params"]["filters"],
+			{"actual_qty": ["<", 12]},
+		)
+		stocker = self.make_agent(tools_json='["get_list"]', enabled=1, agent_name="Stocker")
+		out = self.tool(
+			"propose_routine",
+			agent=stocker.name,
+			template="low_stock_alert",
+			answers={"threshold": float("inf")},
+		)
+		self.assertFalse(out["valid"])
+		self.assertIn("whole number", out["problems"][0])
+
+	def test_non_string_step_fields_are_plain_refusals(self):
+		step = {"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}
+		cases = {
+			"out": {"title": "X", "steps": [{**step, "out": 5}]},
+			"label": {"title": "X", "steps": [{**step, "label": {"x": 1}}]},
+			"title": {"title": ["X"], "steps": [step]},
+			"cron": {"title": "X", "steps": [step], "trigger": {"type": "schedule", "cron": 5}},
+			"agent": {"title": "X", "steps": [step], "agent": ["A"]},
+		}
+		for field, args in cases.items():
+			with self.subTest(field=field):
+				out = self.tool("propose_routine", **{"agent": self.agent.name, **args})
+				self.assertFalse(out["valid"], out)
+				self.assertTrue(out["problems"][0])
+		message = self.refused("save_agent", {"agent_name": 5, "tools": ["get_list"]})
+		self.assertTrue(message)
+
+	def test_missing_and_unshared_agent_read_the_same(self):
+		private = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Private one")
+		missing = self.tool("propose_routine", user=OTHER, agent="no-such-agent", **SALES_ARGS)
+		hidden = self.tool("propose_routine", user=OTHER, agent=private.name, **SALES_ARGS)
+		self.assertEqual(missing["problems"], [NOT_FOUND])
+		self.assertEqual(hidden["problems"], [NOT_FOUND])
+
+	def test_routine_cap_per_owner_per_agent(self):
+		row = {
+			"step_no": 1,
+			"step": "erp.list",
+			"params_json": json.dumps({"doctype": "Note", "fields": ["name"]}),
+			"out": "n",
+		}
+		with _as(OWNER):
+			for i in range(routine_store.MAX_PER_AGENT):
+				routine_store.save_routine(
+					{"agent": self.agent.name, "title": f"R {i}", "steps": [dict(row)]}, owner=OWNER
+				)
+			with self.assertRaisesRegex(frappe.ValidationError, "already has 20 of your routines"):
+				routine_store.save_routine(
+					{"agent": self.agent.name, "title": "One more", "steps": [dict(row)]}, owner=OWNER
+				)
+		message = self.refused("save_routine", {"agent": self.agent.name, **SALES_ARGS})
+		self.assertEqual(message, "This agent already has 20 of your routines. Delete one first.")
+		self.assertEqual(self.routines(), 20)
+		# Another person's routines on a shared agent have their own room.
+		shared = self.make_agent(
+			tools_json=MAIL_TOOLS,
+			enabled=1,
+			agent_name="Shared",
+			visibility="Shared",
+			access=[{"principal_type": "User", "principal": OTHER}],
+		)
+		with _as(OTHER):
+			routine_store.save_routine(
+				{"agent": shared.name, "title": "Mine", "steps": [dict(row)]}, owner=OTHER
+			)
