@@ -147,11 +147,11 @@ def _keep_messages():
 	"""``frappe.throw`` queues its text in ``frappe.message_log`` before it raises. A start
 	that was refused and swallowed here must not show that text to whoever is saving a
 	document (or to the next request), so the log is cut back to its length on entry."""
-	before = len(frappe.local.get("message_log") or [])
+	before = len(getattr(frappe.local, "message_log", None) or [])
 	try:
 		yield
 	finally:
-		log = frappe.local.get("message_log")
+		log = getattr(frappe.local, "message_log", None)
 		if log is not None and len(log) > before:
 			del log[before:]
 

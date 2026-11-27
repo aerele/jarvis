@@ -70,28 +70,23 @@ class TestTriggerReview(TriggerCase):
 		self.todo()
 		self.start.assert_not_called()
 
-	def test_runner_refuses_a_disabled_routine_for_a_trigger_but_not_run_now(self):
-		name = self.routine(enabled=False)
-		for trigger in ("schedule", "document_event"):
-			with self.subTest(trigger), self.assertRaises(frappe.PermissionError):
-				runner.start(name, trigger=trigger, run_user=OWNER)
-		try:
-			runner.start(name, trigger="manual", run_user=OWNER)
-		except Exception as exc:  # no steps, door or budget may refuse; never "switched off"
-			self.assertNotIn("switched off", str(exc))
 
 	# S2
 	def test_a_refused_start_leaves_no_message_for_the_saver(self):
 		self.doc_routine()
 		self.start.side_effect = lambda *a, **k: frappe.throw("You have used your runs for today.")
 		self.todo()
-		self.assertNotIn("used your runs", json.dumps(frappe.local.message_log))
+		self.assertNotIn("used your runs", json.dumps(getattr(frappe.local, "message_log", [])))
 
 	def test_a_condition_date_message_does_not_reach_the_saver(self):
-		self.doc_routine('{"creation": {">": "not a date AUTHORSECRET"}}')
 		with self.assertRaises(frappe.ValidationError):
 			triggers.validate_condition("ToDo", '{"creation": {">": "not a date AUTHORSECRET"}}', OWNER)
-		self.assertNotIn("AUTHORSECRET", json.dumps(frappe.local.message_log))
+		self.assertNotIn("AUTHORSECRET", json.dumps(getattr(frappe.local, "message_log", [])))
+		name = self.doc_routine()
+		frappe.db.set_value(ROUTINE, name, "event_condition", '{"creation": {">": "AUTHORSECRET"}}')
+		self.todo()  # fire time: the bad operand is refused without a message for the saver
+		self.assertNotIn("AUTHORSECRET", json.dumps(getattr(frappe.local, "message_log", [])))
+		self.start.assert_not_called()
 
 	# S3
 	def test_a_long_document_name_still_fires_with_a_short_key(self):
@@ -136,12 +131,13 @@ class TestTriggerReview(TriggerCase):
 			routine_store.set_enabled(other, True, owner=OWNER)
 
 	def test_the_cached_map_carries_no_condition_text(self):
-		name = self.doc_routine('{"description": "SECRETTEXT"}')
+		name = self.doc_routine('{"status": "Open"}')
 		triggers.clear_cache()
 		cached = triggers._routine_map()
-		self.assertNotIn("SECRETTEXT", repr(cached))
+		self.assertNotIn("Open", repr(cached))
+		self.assertNotIn("status", repr(cached))
 		self.assertIn((name, OWNER, "on_update"), [tuple(r) for r in cached["ToDo"]])
-		self.todo(description="SECRETTEXT")
+		self.todo()
 		self.start.assert_called()
 
 	# S5
@@ -178,21 +174,37 @@ class TestTriggerReview(TriggerCase):
 			("description", ["a"]),
 			("description", {"a": 1}),
 			("description", True),
-			("idx", [1]),
-			("idx", True),
-			("idx", "abc"),
+			("docstatus", [1]),
+			("docstatus", True),
+			("docstatus", "abc"),
 			("date", "not a date"),
 			("date", [1]),
 		):
 			with self.subTest(field=field, operand=operand), self.assertRaises(frappe.ValidationError):
 				triggers.validate_condition("ToDo", json.dumps({field: operand}), OWNER)
-		triggers.validate_condition("ToDo", json.dumps({"idx": 1, "date": "2031-01-01", "description": "x"}), OWNER)
+		triggers.validate_condition("ToDo", json.dumps({"docstatus": 1, "date": "2031-01-01", "description": "x"}), OWNER)
 
 	def test_a_bad_operand_at_fire_time_does_not_fire(self):
 		name = self.doc_routine()
 		frappe.db.set_value(ROUTINE, name, "event_condition", '{"description": ["a"]}')
 		self.todo()
 		self.start.assert_not_called()
+
+
+class TestRunnerEnabled(UserAgentCase):
+	def test_runner_refuses_a_disabled_routine_for_a_trigger_but_not_run_now(self):
+		frappe.db.delete(ROUTINE)
+		agent = self.make_agent()
+		name = routine_store.save_routine({"agent": agent.name, "title": "off", "trigger_type": "manual"}, owner=OWNER)
+		for trigger in ("schedule", "document_event"):
+			with self.subTest(trigger), self.assertRaises(frappe.PermissionError) as ctx:
+				runner.start(name, trigger=trigger, run_user=OWNER)
+			self.assertIn("switched off", str(ctx.exception))
+		for trigger in ("manual", "dry_run"):
+			try:
+				runner.start(name, trigger=trigger, run_user=OWNER)
+			except Exception as exc:  # no steps, door or budget may refuse; never "switched off"
+				self.assertNotIn("switched off", str(exc))
 
 
 class TestAgentReview(_card.AgentCardCase):

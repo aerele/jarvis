@@ -129,7 +129,7 @@ class JarvisRoutine(NotRenamable, Document):
 			triggers.parse_condition(self.event_condition)
 		except triggers.ConditionError as e:
 			frappe.throw(
-				_('The condition must be a JSON object of field filters, like {"status": "Open"}. {0}').format(
+				_('The condition must be a JSON object of field filters, like {{"status": "Open"}}. {0}').format(
 					str(e)
 				)
 			)

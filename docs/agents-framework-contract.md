@@ -764,8 +764,8 @@ Nothing above is renamed or removed. These change behaviour only where they say 
 Triggers (`jarvis.agents.triggers`, `runner.start`, the Routine controller):
 
 - A routine that is off does not start from a trigger. `runner.start` reads `enabled` fresh
-  and refuses (`PermissionError`, "This routine is switched off.") for every trigger except
-  `manual`; "Run now" on an off routine stays open to its owner. The document-event path also
+  and refuses (`PermissionError`, "This routine is switched off.") for the `schedule` and
+  `document_event` triggers; "Run now" and a dry run on an off routine stay open to its owner. The document-event path also
   reads the row (enabled, type, doctype, event, condition, owner) with one `get_value` before
   it starts anything, so a stale cache cannot start a routine.
 - The cached trigger map is `{doctype: [(routine name, owner, event)]}`: no condition text.

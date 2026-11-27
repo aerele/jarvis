@@ -122,8 +122,8 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 	row = _routine_row(routine)
 	if not row or row.routine_owner != run_user:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
-	if trigger != "manual" and not cint(row.enabled):
-		# read fresh: a trigger's cached list can be minutes old. "Run now" stays open to the owner.
+	if trigger in ("schedule", "document_event") and not cint(row.enabled):
+		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
 	if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name")):
 		return existing
