@@ -536,7 +536,12 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		with patch(ROUTE, side_effect=model) if model else patch(ROUTE):
 			runner.execute(run)
 		row = frappe.db.get_value("Jarvis Routine Run", run, "*", as_dict=True)
-		self.assertEqual(row.status, "waiting_approval", row.error)
+		failed = frappe.get_all(
+			"Jarvis Routine Run Step",
+			filters={"run": run, "status": "error"},
+			fields=["step", "error_code", "error_message", "error_log"],
+		)  # nosemgrep: system context in a test
+		self.assertEqual(row.status, "waiting_approval", failed)
 		return run, row
 
 	def approve(self, user, run, row):
