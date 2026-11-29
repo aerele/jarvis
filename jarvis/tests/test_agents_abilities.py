@@ -200,7 +200,14 @@ class TestOwnersCase(AbilityCase):
 				r, captured, conv = self.park_in_thread(agent, tool, args)
 				self.assertEqual(r["data"]["status"], "pending_confirmation", f"{tool}: {r}")
 				self.assertEqual(captured["kwargs"]["conversation"], conv, tool)
-		writes = [t for t in user_agents.level_tools(CHANGE) if not user_agents.is_pure_read(t)]
+		# propose_routine only checks a draft and never writes (builder.propose_routine), so
+		# it needs no card; every other tool that is not a pure read must park one.
+		writes = [
+			t
+			for t in user_agents.level_tools(CHANGE)
+			if not user_agents.is_pure_read(t) and t != "propose_routine"
+		]
+		self.assertNotIn("propose_routine", api._WRITE_TOOLS)
 		for tool in writes:
 			self.assertIn(tool, api._GATED_WRITES, f"{tool} would run without a card")
 
