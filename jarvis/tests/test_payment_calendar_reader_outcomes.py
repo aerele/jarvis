@@ -34,7 +34,7 @@ FALLBACK_ROWS = {
 	"assemble_budget",
 }
 COUNTED_ONLY = {"ineligible", "sales_person_scope"}
-COUNTED_STEPS = {"busy", "memo", "budget", "no_key"}
+COUNTED_STEPS = {"busy", "memo", "budget", "no_key", "unsupported_major"}
 
 
 def redis(*command):
@@ -129,8 +129,8 @@ class TestCounters(OutcomeCase):
 		self.assertFalse(any(name.startswith(read_log.FAILURE_PREFIXES) for name in self.counts()))
 
 	def test_a_side_the_switch_keeps_out_is_not_counted(self):
-		self.write(record(step="settings"), record(step="v15"))
-		self.assertEqual(self.counts(), {"v15": 1})
+		self.write(record(step="settings"), record(step="unsupported_major"))
+		self.assertEqual(self.counts(), {"unsupported_major": 1})
 
 	def test_a_side_today_served_or_refused_otherwise_is_not_counted(self):
 		self.write(

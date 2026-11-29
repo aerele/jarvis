@@ -64,6 +64,12 @@ _PROFILES = {
 }
 
 
+# The majors on which the built-in reader, the router and the shadow run (D1). A major outside it is
+# `unsupported_major` there. One constant for the reader, the router, the shadow and the speed paths; a new major
+# also needs its profile (`_PROFILES`), its pins (`_READER_PINS`, `_SPEED_PINS`) and its tests.
+READER_MAJORS = ("15", "16")
+
+
 def source_profile() -> SourceProfile:
 	import erpnext
 
@@ -118,6 +124,7 @@ def bank_one_pass_blocker(helper) -> str | None:
 	function from another module is not the audited function.
 	"""
 	try:
+		# Closed on v15 (S6 D8): `!= "16"` on purpose, not `READER_MAJORS`.
 		if source_profile().major != "16":
 			return "v15"
 	except CalendarSourceUnavailable:
@@ -161,7 +168,11 @@ def bank_balance_arguments(helper) -> dict:
 # never refuses a read: the caller falls back to upstream. Bump procedure: docs/architecture/payment-calendar.md.
 # get_payment_terms: ERPNext 16.55.0 (8e10a348), same source as version-16 head on 2026-11-17.
 # Party details are pre-seeded from the ledger, not copied, so they need no pin.
+# 15: ERPNext 15.125.0 to 15.127.0 and the version-15-hotfix head carry the same source (the hash is the v16 one).
 _SPEED_PINS = {
+	"15": {
+		"get_payment_terms": ("4ccd3880aedf87b29d7e4ce3eea6b57e84e5e5cefe96741d877e686e9c10b763",),
+	},
 	"16": {
 		"get_payment_terms": ("4ccd3880aedf87b29d7e4ce3eea6b57e84e5e5cefe96741d877e686e9c10b763",),
 	},
@@ -207,7 +218,10 @@ def installed_hash(name: str) -> str | None:
 # 16: ERPNext 16.55.0 (8e10a348) and version-16 head 16.60.0 (886ab6ae, 2026-11-17) have the same source for
 # every name below but the last-added pair (build_qb_match_conditions, get_filtered_data), so one hash each;
 # that pair is hashed from the installed ERPNext 16.55.0 and frappe 16.56.0 and not compared with the head.
-# Only a "16" entry exists; v15 entries come with the v15 backport.
+# 15: ERPNext 15.125.0 to 15.127.0 and the version-15-hotfix head (aaec8710), Frappe 15.120.0 to 15.128.0. Eleven
+# names hold the v16 hash byte for byte; six differ (the v15 hash is below) and the four Company Restriction names
+# do not exist, so a v15 site has no audited `company_restriction` source (`reader_pins_cover`). The sales-person
+# method is pinned on 15 only: v16 has a different body and its own handling.
 _RPR = "erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport."
 _RESTRICTION = "erpnext.stock.doctype.company_restriction.company_restriction."
 _READER_PINS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -269,6 +283,49 @@ _READER_PINS: dict[str, dict[str, tuple[str, ...]]] = {
 	},
 }
 
+_READER_PINS["15"] = {
+	# Eleven names hold the v16 hash byte for byte on the installed v15 sources. They are written out on
+	# purpose: a v16 bump must not widen v15 without its own v15 audit (a test freezes this table).
+	_RPR + "get_data": ("6afcb9e48b38f40c5574240d767dc85faf9a4ef09638edf46c0609776997f66b",),
+	_RPR + "fetch_ple_in_buffered_cursor": (
+		"fe84993c128d7c411eb243335c4ef546a3fc2f0a64f0e45a95c6205156b6be7c",
+	),
+	_RPR + "fetch_ple_in_unbuffered_cursor": (
+		"96bc3244934f4f9cff91f7fe77b03125a377aa517e5adf072125922127584987",
+	),
+	_RPR + "build_delivery_note_map": ("3153088d774c46f36c57b34424a748cb077249e764128f511576737a8d58436a",),
+	_RPR + "init_voucher_balance": ("50fcf1862bf45c96f57b29dc6aa07d91a70430730a95865a6a62db439c7b3c40",),
+	_RPR + "prepare_conditions": ("ef00919561052e62486aa0bab3468b17852a2e7777fb6ab62aceb41edbeba640",),
+	_RPR + "add_common_filters": ("f7b280f065d52e374db14a6183be68069d7e500b0ce14fdfcb7442a1c5fbfe92",),
+	_RPR + "exclude_employee_transaction": (
+		"5b498a34caa9b23773d103175623632ea031c9242262ce305882db5f8dfcac22",
+	),
+	_RPR + "build_data": ("e06946f70655cee1a4fee818b465e458e3c843c4c0d59758c1ea4177ecb702ab",),
+	_RPR + "get_return_entries": ("1aad0cf0bdeaa4d8d32ca0b90cb4842b37181cb8fa6e6d99169d7e014001ba9b",),
+	"erpnext.accounts.utils.build_qb_match_conditions": (
+		"191620a81236486bbb1352187da7ba676d15d96b18577dc296d92e997d31d2c7",
+	),
+	# The v15 invoice details read has no `is_return` field (the reader's fields follow the major).
+	_RPR + "get_invoice_details": ("79ab617c073047453ce871043b2a841214c752e13c0f42ebe5440bc766a718ec",),
+	# The v15 bodies lack the v16 Payroll Entry arms and the `sales_person_records` test; the reader reads
+	# `sales_person_records` with `getattr` and mirrors the Payroll Entry arm on v16 only.
+	_RPR + "get_voucher_balance": ("1d461ab0c95a7457fe390e9f64d40d53b63f74589d3a6c8813c42a8783bdcafc",),
+	_RPR + "update_voucher_balance": ("66dd18271f46dc12fae93fdec785a13ffcf59bfe803c7ad919953aa5688a7e68",),
+	# The ledger query, the header update and the report filter differ from v16 only in code the reader does
+	# not copy (a settings read, a lazy document, the masked-field step): no reader change.
+	_RPR + "prepare_ple_query": ("94b47138ad673ff5e0c5b680dc8a56a8e1ff2bfb727db0dbb68c56c861a89c2f",),
+	"erpnext.accounts.utils.update_voucher_outstanding": (
+		"b9d1661975d5d923ae72bae2216847dcf45a4b11d7dc9e61fe4e32398c079461",
+	),
+	"frappe.desk.query_report.get_filtered_data": (
+		"e7de6960c554461e44bab4fc3cb7571bb9bb1b1e4e45f23818d55deb1a541258",
+	),
+	# v15 sets `sales_person_records` only when the filter is set; the reader reads it with `getattr`.
+	_RPR + "get_sales_invoices_or_customers_based_on_sales_person": (
+		"84b0d9e0911c0852dfb7ef3ca8f9078b416d4b4aeed6762881ba72b5d10a2df7",
+	),
+}
+
 
 def qualified_source_hash(qualified: str) -> str | None:
 	"""Uncached sha256 of the source of a fully qualified function or method, or None when unreadable.
@@ -304,6 +361,23 @@ def reader_pin_drift(names: Iterable[str] | None = None) -> list[str]:
 	if pins is None:
 		return sorted(names)
 	return sorted(name for name in names if qualified_source_hash(name) not in pins.get(name, ()))
+
+
+def reader_pins_cover(names: Iterable[str]) -> bool:
+	"""True when the installed major's reader pins name every one of `names` (membership only, no hash).
+
+	Eligibility asks it after `require_supported_source` has already checked the hashes: a source that has no
+	pin on this major (the Company Restriction functions on v15) is not an audited source there, so a hook at
+	its path counts as an unaudited hook. Never raises; any error is False (fail closed). It does not call
+	`source_profile()`.
+	"""
+	try:
+		import erpnext
+
+		pins = _READER_PINS.get(erpnext.__version__.split(".")[0])
+		return pins is not None and all(name in pins for name in names)
+	except Exception:
+		return False
 
 
 # --- Batch permission evaluator: pins and identity checks ---

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import patch
 
 import frappe
@@ -243,11 +243,16 @@ def shadow_summary(units: dict[str, dict]) -> dict:
 # ------------------------------------------------------------------------------------- guard-size limits
 
 
-def deadline_read(args: tuple, user: str) -> dict:
+def _wildcard(enabled: bool):
+	"""`neutral_wildcard_hook()` when `enabled`, else a context that changes nothing (the stock v15 shape)."""
+	return neutral_wildcard_hook() if enabled else nullcontext()
+
+
+def deadline_read(args: tuple, user: str, wildcard_hook: bool = True) -> dict:
 	"""Child work: the reader with a deadline of now + `DEADLINE_RUN_S`, as `user`. Expect `fallback:deadline`."""
 	stats: dict = {}
 	started = time.perf_counter()
-	with session_user(user), neutral_wildcard_hook(), statement_timer() as statements:
+	with session_user(user), _wildcard(wildcard_hook), statement_timer() as statements:
 		_, error = attempt(
 			builtin_reader.read_obligations,
 			*args,
@@ -263,7 +268,7 @@ def deadline_read(args: tuple, user: str) -> dict:
 	}
 
 
-def routed_job(company: str, anchors: dict[str, tuple], user: str) -> dict:
+def routed_job(company: str, anchors: dict[str, tuple], user: str, wildcard_hook: bool = True) -> dict:
 	"""Child work: both sides through the router as `user`, as `collect` calls it, without a read view.
 
 	`anchors` maps a side to the read arguments after the company and side. The whole job time, each side's
@@ -274,7 +279,7 @@ def routed_job(company: str, anchors: dict[str, tuple], user: str) -> dict:
 	with (
 		owned_routing_memos(company),
 		session_user(user),
-		neutral_wildcard_hook(),
+		_wildcard(wildcard_hook),
 		mode_on(company),
 		statement_timer() as statements,
 	):
