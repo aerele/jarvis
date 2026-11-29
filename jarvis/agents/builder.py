@@ -41,6 +41,7 @@ MAX_CHOICES = 40
 CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
 SPEC_KEYS = (
 	*CARD_KEYS,
+	"ability",
 	"agent",
 	"agent_name",
 	"enabled",
@@ -193,8 +194,17 @@ def save_agent(**spec) -> dict:
 		"agent_name": doc.agent_name,
 		"created": created,
 		"enabled": cint(doc.enabled),
+		"ability": user_agents.level_word(doc),
+		"spa_route": spa_route(doc.name),
 		"note": "Saved. It is private to the owner. The person can change or share it on the Agents page.",
 	}
+
+
+def spa_route(agent: str) -> str:
+	"""The Agents page route of ``agent``'s chat (router relative), for the receipt link."""
+	from urllib.parse import quote
+
+	return f"/agents?agent={quote(agent or '', safe='')}"
 
 
 def _agent_call(user: str, spec: dict):
@@ -210,8 +220,14 @@ def _agent_call(user: str, spec: dict):
 	if spec.get("agent"):
 		call["agent"] = spec["agent"]
 		keys = [k for k in (*CARD_KEYS, "agent_name", "enabled") if spec.get(k) is not None]
+		if spec.get("ability") is not None and spec.get("tools") is None:
+			keys.append("ability")
 	else:
-		keys = [*CARD_KEYS, "agent_name", "enabled"]
+		# A new agent names every setting. Its tools are either a level (``ability``) or,
+		# for Custom, the explicit list: never both, so the form is a fixed point.
+		custom = user_agents.level_of(doc) == user_agents.LEVEL_CUSTOM
+		keys = [k for k in CARD_KEYS if k != "tools" or custom]
+		keys += ["agent_name", "enabled"] + ([] if custom else ["ability"])
 	for key in keys:
 		call[key] = _stored_value(doc, key)
 	return call, doc
@@ -232,6 +248,8 @@ def _stored_value(doc, key: str):
 	"""``key`` of the save_agent call, as the checked draft will store it."""
 	if key == "tools":
 		return user_agents.picked_tools(doc.tools_json)
+	if key == "ability":
+		return user_agents.level_word(doc)
 	if key == "skills":
 		return list(frappe.parse_json(doc.skills_json or "[]"))
 	if key == "connector_actions":
@@ -242,8 +260,12 @@ def _stored_value(doc, key: str):
 
 
 def _card_fields(spec: dict) -> dict:
-	"""The card settings the caller named (only the ones that were given)."""
-	return {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
+	"""The card settings the caller named (only the ones that were given). ``ability``
+	counts only without ``tools``: an explicit tool list is Custom."""
+	fields = {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
+	if spec.get("ability") is not None and "tools" not in fields:
+		fields["ability"] = spec["ability"]
+	return fields
 
 
 def _draft_doc(user: str, spec: dict, fields: dict):
@@ -258,8 +280,7 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 		if spec.get("agent_name"):
 			fields = {**fields, "agent_name": spec["agent_name"]}
 		extra = {"enabled": cint(spec["enabled"])} if spec.get("enabled") is not None else {}
-		for key, value in {**fields, **extra}.items():
-			api_agents._apply(doc, key, value)
+		api_agents.apply_fields(doc, {**fields, **extra})
 		return doc
 	agent_name = _text(spec.get("agent_name"), _("The agent name"))
 	if not agent_name:
@@ -281,14 +302,13 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 		fields["instructions"] = doc.instructions
 	enabled = spec.get("enabled")
 	fields["enabled"] = 1 if enabled is None else cint(enabled)
-	for key, value in fields.items():
-		api_agents._apply(doc, key, value)
+	api_agents.apply_fields(doc, fields)
 	return doc
 
 
 def _agent_preview(doc) -> list[str]:
 	"""The draft in plain lines the person can read and confirm."""
-	picked = user_agents.picked_tools(doc.tools_json)
+	picked = user_agents.ability_tools(doc)
 	actions = [f"{r.connector}: {r.action}" for r in doc.connector_actions or []]
 	skills = user_agents.picked_tools(doc.skills_json)
 	brief = " ".join((doc.instructions or "").split())
@@ -296,6 +316,7 @@ def _agent_preview(doc) -> list[str]:
 		f"Agent: {doc.agent_name}",
 		"Switched on" if cint(doc.enabled) else "Switched off",
 		f"Brief: {brief[:BRIEF_PREVIEW]}{'...' if len(brief) > BRIEF_PREVIEW else ''}",
+		f"Can do: {user_agents.level_of(doc)}",
 		f"Tools ({len(picked)}): {', '.join(picked) or 'none'}",
 	]
 	if actions:
@@ -336,6 +357,10 @@ def _interview(user: str, role_hint) -> dict:
 		"guide": guide_text(),
 		"roles": roles[:MAX_CHOICES],
 		"tool_choices": {g["label"]: [t["id"] for t in g["tools"]] for g in user_agents.pickable_groups()},
+		"ability_levels": [
+			{"ability": word, "label": level, "tools": len(user_agents.level_tools(level))}
+			for word, level in user_agents.ABILITY_LEVELS.items()
+		],
 		"routine_templates": listed,
 		"questions": questions,
 		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
@@ -395,7 +420,9 @@ def save_routine(**spec) -> dict:
 		"doctype": ROUTINE,
 		"name": name,
 		"routine": name,
+		"agent": draft["values"]["agent"],
 		"enabled": 0,
+		"spa_route": spa_route(draft["values"]["agent"]),
 		"note": "Saved and switched off. The person switches it on from the Agents page when they are ready.",
 	}
 
@@ -634,12 +661,18 @@ def _agent_card(user: str, call: dict) -> dict:
 	name = call.get("agent") or ""
 	doc = _agent_call(user, call)[1]  # refuses an agent the caller does not own
 	stored = doc.get_doc_before_save() if name else None  # the update target as stored now
-	keys = (*CARD_KEYS, "enabled")
+	keys = (*CARD_KEYS, "enabled", "ability")
 	after = {k: _stored_value(doc, k) for k in keys}
 	before = {k: _stored_value(stored, k) for k in keys} if stored else None
+	# The card's tool list is what the agent will be able to use: its level's tools, or
+	# the explicit list of a Custom agent.
+	after["tools"] = user_agents.ability_tools(doc)
+	if before is not None:
+		before["tools"] = user_agents.ability_tools(stored)
 
 	def changed(key):
-		return before is None or (key in call and after[key] != before[key])
+		named = key in call or (key == "tools" and "ability" in call)
+		return before is None or (named and after[key] != before[key])
 
 	tools = after["tools"]
 	reads = sorted(t for t in tools if not _changes_or_sends(t))
@@ -652,6 +685,9 @@ def _agent_card(user: str, call: dict) -> dict:
 		"current_name": stored.agent_name if stored else "",
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
+		"ability": after["ability"],
+		"ability_label": user_agents.level_of(doc),
+		"ability_changed": before is None or after["ability"] != before["ability"],
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
 		"model_changed": changed("model_ref"),
 		"memory": bool(cint(doc.memory_enabled)),
@@ -681,10 +717,7 @@ def _section(is_changed: bool, count: int, **lists) -> dict:
 def _changes_or_sends(tool: str) -> bool:
 	"""Whether a tool may change, send, delete, import or call out. Fails closed: only a
 	tool the catalogue lists as a read and no write set of the gate names is a read."""
-	from jarvis import api
-	from jarvis.chat.collaboration_tools import tool_kind
-
-	return not (tool_kind(tool) == "read" and tool not in api._WRITE_TOOLS and tool not in api._GATED_WRITES)
+	return not user_agents.is_pure_read(tool)
 
 
 def _labelled_actions(actions: list[dict]) -> list[dict]:
@@ -819,6 +852,8 @@ def describe_save(tool: str, args: dict) -> str:
 		picked = a.get("tools")
 		if isinstance(picked, list) and picked:
 			line += f" with {len(picked)} tools"
+		elif user_agents.ABILITY_LEVELS.get(a.get("ability")):
+			line += f", {user_agents.ABILITY_LEVELS[a['ability']]}"
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"
 		return line.strip()

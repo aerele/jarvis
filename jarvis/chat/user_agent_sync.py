@@ -169,6 +169,7 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 			"description",
 			"instructions",
 			"tools_json",
+			"ability_level",
 			"allow_shell",
 			"enabled",
 			"allow_browser",

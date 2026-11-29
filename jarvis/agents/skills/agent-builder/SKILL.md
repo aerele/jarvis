@@ -36,9 +36,13 @@ long.
    person's roles, the tools an agent may be given, the starter routines that suit them,
    the questions, their limit of 5 agents, and the agents they already have.
 2. Ask the questions one at a time, in plain words. Do not ask for tool names.
-   Work out the smallest set of tools from the job. Read tools first. Add a
-   write tool only when the job needs it.
-3. Call `jarvis__propose_agent(agent_name=..., instructions=..., tools=[...])`.
+   Pick what the agent can do from the job: `ability="read"` (Read only: every
+   read tool and look-ups in the person's connected apps) or `ability="change"`
+   (Can make changes: also comments, tags, assignments, attachments, creating,
+   updating and submitting records and sending email, each of which asks the
+   person first). Start with `read`. Pass `tools=[...]` only when the person
+   asks for an exact list: that makes the agent Custom.
+3. Call `jarvis__propose_agent(agent_name=..., instructions=..., ability=...)`.
    Show the person the `preview` lines. If `problems` is not empty, fix them and
    check again.
 4. When the person agrees, call `jarvis__save_agent` with the same details.
@@ -72,8 +76,8 @@ Rules I follow:
 
 - Every step that changes data or sends something comes after a `gate.approval`,
   and writes only what the gate showed.
-- A step may use only tools the agent has. If a tool is missing, I add it to the
-  agent first.
+- A step may use only tools the agent has. A routine that changes or sends
+  things needs an agent that can make changes (`ability="change"`).
 - Each step can name its result (`out`) and later steps read it (`input_from`).
 - A `think.json` step copies names and amounts from its input. I always add the
   validator `names_and_numbers_from_input`.

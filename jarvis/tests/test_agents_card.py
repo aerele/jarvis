@@ -100,9 +100,11 @@ class AgentCardCase(UserAgentCase):
 class TestAgentCard(AgentCardCase):
 	def test_create_agent_minimal(self):
 		dto = self.api(api_agents.create_agent, OWNER, "Helper", "star", "#112233")
-		self.assertFalse(dto["enabled"])
+		# Amendments 13: a new agent is on at once and "Read only" (every read tool).
+		self.assertTrue(dto["enabled"])
 		self.assertEqual(dto["visibility"], "Private")
-		self.assertEqual(dto["tools"], [])
+		self.assertEqual(dto["ability"], "read")
+		self.assertEqual(dto["tools"], user_agents.level_tools(user_agents.LEVEL_READ))
 		self.assertEqual(dto["avatar"], {"shape": "star", "color": "#112233"})
 		self.assertEqual(
 			dto["instructions"],

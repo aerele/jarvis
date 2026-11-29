@@ -4396,14 +4396,9 @@ def _connector_call_is_safe_read(args) -> bool:
 		row = broker.resolve_for_status(connector)
 		if row is None or not row.get("enabled"):
 			return False
-		for child in row.get("allowed_actions") or []:
-			if child.get("action") != action:
-				continue
-			return (
-				bool(child.get("allowed")) and bool(child.get("read_only")) and not child.get("destructive")
-			)
-		# No child row for this action -> unknown -> confirm (and the broker denies it).
-		return False
+		# The one safe-read rule, shared with the broker's per-agent gate. No child row
+		# for this action -> unknown -> confirm (and the broker denies it).
+		return broker.is_safe_read(row, action)
 	except Exception:
 		# Any error resolving the row / reading the flags fails SAFE: park the call.
 		# The log itself is best-effort - a logging failure must never turn the

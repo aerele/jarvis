@@ -18,6 +18,20 @@ from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, req
 
 DOCTYPE = user_agents.DOCTYPE
 DEFAULT_BRIEF = "You are {name}. Help the person who uses you with their work in Jarvis. Use only your tools."
+# The brief ``create_agent`` writes when the person describes the agent's job. The job
+# text is theirs; the rules around it are fixed.
+JOB_BRIEF = (
+	"You are {name}. Help the person who uses you with their work in Jarvis. Use only your tools.\n\n"
+	"Your job, in the words of the person who made you:\n{job}\n\n"
+	"Rules:\n"
+	"- Ask before you change or send anything.\n"
+	"- Answer only from data you read. Never guess names, numbers or dates.\n"
+	"- Say plainly when you cannot do something, and why."
+)
+MAX_JOB = 2000
+# The connector catalogue: the Settings pane, opened by its deep link (router relative,
+# like ``spa_route``).
+CATALOGUE_ROUTE = "/?settings=connectors"
 # What ``update_agent`` accepts (Amendments 1). Anything else is refused.
 UPDATE_KEYS = frozenset(
 	{
@@ -28,6 +42,7 @@ UPDATE_KEYS = frozenset(
 		"avatar_color",
 		"model_ref",
 		"tools",
+		"ability",
 		"connector_actions",
 		"skills",
 		"memory_enabled",
@@ -98,11 +113,42 @@ def get_agent(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def create_agent(agent_name: str, avatar_shape: str | None = None, avatar_color: str | None = None) -> dict:
-	"""``data``: AgentDTO of the new agent. It starts switched off, private, with no tools."""
+def create_agent(
+	agent_name: str,
+	avatar_shape: str | None = None,
+	avatar_color: str | None = None,
+	job: str | None = "",
+	ability: str | None = "read",
+	enabled: int | str | bool | None = 1,
+) -> dict:
+	"""``data``: AgentDTO of the new agent, complete without the main chat (Amendments 13).
+	Private. ``ability`` is ``read`` or ``change``. ``job`` is the person's own words for
+	what the agent does (at most 2000 characters); the brief is a fixed template around
+	it, or the default brief when it is empty. ``enabled`` (default on) switches it on at
+	once, subject to the usual checks and caps."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	return _ok(_dto(create_card(agent_name, avatar_shape, avatar_color).name))
+	name = (agent_name or "").strip()
+	fields = {
+		"ability": ability or "read",
+		"enabled": cint(enabled),
+		"instructions": compose_brief(name, job),
+	}
+	return _ok(_dto(create_card(agent_name, avatar_shape, avatar_color, fields=fields).name))
+
+
+def compose_brief(name: str, job) -> str:
+	"""The brief for a new agent: ``DEFAULT_BRIEF`` when ``job`` is empty, else
+	``JOB_BRIEF`` around the job text, cleaned like a label (control and format
+	characters removed, spaces collapsed, no ``<`` or ``>``)."""
+	from jarvis.agents.builder import clean_label  # lazy: builder imports this module
+
+	if job is not None and not isinstance(job, str):
+		frappe.throw(_("The job must be text."))
+	if len((job or "").strip()) > MAX_JOB:
+		frappe.throw(_("The job can be at most {0} characters. Shorten it and try again.").format(MAX_JOB))
+	text = clean_label(job or "", MAX_JOB, _("The job"))
+	return JOB_BRIEF.format(name=name, job=text) if text else DEFAULT_BRIEF.format(name=name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -192,6 +238,30 @@ def list_connector_actions_for_pick() -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def list_my_apps() -> dict:
+	"""``data``: ``{apps: [{connector, label, connected: true}], catalogue_route}``. The
+	caller's connected apps: the connectors a call would resolve for them (their own
+	Personal row, else a Shared one; ``_resolve_connectors``) that are ready now
+	(``readiness``: a passing test, an allowed action, and their own sign-in for a
+	sign-in app). Their agents at "Read only" and "Can make changes" use exactly these.
+	``catalogue_route`` opens the connector catalogue to connect more."""
+	from jarvis.connectors import action_rows, readiness
+	from jarvis.tools.list_connector_actions import _resolve_connectors
+
+	user_agents.require_enabled()
+	rows = list(_resolve_connectors(None, extra_fields=readiness.ROW_FIELDS).values())
+	children = action_rows.by_parent([row["name"] for row in rows], list(readiness.ACTION_FIELDS))
+	why_not = readiness.reasons(rows, children)
+	apps = [
+		{"connector": row["name"], "label": row.get("label") or row.get("key"), "connected": True}
+		for row in rows
+		if why_not[row["name"]] is None
+	]
+	return _ok({"apps": apps, "catalogue_route": CATALOGUE_ROUTE})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def list_skills_for_pick() -> dict:
 	"""``data``: [{name, title, description}] the caller may give."""
 	user_agents.require_enabled()
@@ -245,8 +315,8 @@ def create_card(
 	fields: dict | None = None,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
-	private, with no tools, unless ``fields`` (only ``UPDATE_KEYS``) say otherwise. The
-	card controller enforces the caps. Callers check the feature flag."""
+	private and "Read only" (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
+	say otherwise. The card controller enforces the caps. Callers check the feature flag."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -261,8 +331,7 @@ def create_card(
 			"avatar_color": avatar_color or "",
 		}
 	)
-	for key, value in fields.items():
-		_apply(doc, key, value)
+	apply_fields(doc, fields)
 	doc.insert()
 	return doc
 
@@ -272,8 +341,7 @@ def update_card(name: str, fields: dict):
 	Returns the document."""
 	fields = _checked_fields(fields)
 	doc = _owned_doc(name)
-	for key, value in fields.items():
-		_apply(doc, key, value)
+	apply_fields(doc, fields)
 	doc.save()
 	return doc
 
@@ -332,6 +400,27 @@ def _checked_fields(fields: dict) -> dict:
 	if unknown:
 		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
 	return fields
+
+
+def apply_fields(doc, fields: dict) -> None:
+	"""Apply checked ``fields`` to ``doc``. ``tools`` always makes the agent Custom, so a
+	call naming both ``tools`` and ``ability`` is Custom whatever the key order."""
+	for key, value in fields.items():
+		if key != "ability":
+			_apply(doc, key, value)
+	if "tools" in fields:
+		doc.ability_level = user_agents.LEVEL_CUSTOM
+	elif "ability" in fields:
+		doc.ability_level = ability_level(fields["ability"])
+
+
+def ability_level(word) -> str:
+	"""The stored level for an API word: ``read`` or ``change``. Anything else is refused
+	(Custom comes from passing ``tools``)."""
+	level = user_agents.ABILITY_LEVELS.get(word) if isinstance(word, str) else None
+	if not level:
+		frappe.throw(_("Choose what the agent can do: read or change."))
+	return level
 
 
 def _apply(doc, key: str, value) -> None:

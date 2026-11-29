@@ -31,6 +31,7 @@ SYNC_FIELDS = (
 	"description",
 	"instructions",
 	"tools_json",
+	"ability_level",
 	"allow_shell",
 	"enabled",
 	"allow_browser",
@@ -64,6 +65,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_caps()
 		self._validate_text()
 		self._validate_tools()
+		self._settle_level()
 		self._validate_browser()
 		self._validate_runnable()
 		self._validate_card()
@@ -195,6 +197,22 @@ class JarvisUserAgent(NotRenamable, Document):
 		if len(picked) > user_agents.MAX_TOOLS:
 			frappe.throw(_("An agent can have at most {0} tools.").format(user_agents.MAX_TOOLS))
 		self.tools_json = json.dumps(sorted(picked))
+
+	def _settle_level(self):
+		"""The ability level (Amendments 13). A new agent with no level given is Custom when
+		it names tools, else Read only. A saved agent whose tool list changes while its
+		level does not becomes Custom: an explicit tool list always means Custom, on every
+		save path (Desk, REST, the prototype endpoints)."""
+		if self.is_new():
+			if not self.ability_level:
+				picked = user_agents.picked_tools(self.tools_json)
+				self.ability_level = user_agents.LEVEL_CUSTOM if picked else user_agents.LEVEL_READ
+			return
+		before = self.get_doc_before_save()
+		if before is None or self._changed("ability_level"):
+			return
+		if user_agents.picked_tools(before.tools_json) != user_agents.picked_tools(self.tools_json):
+			self.ability_level = user_agents.LEVEL_CUSTOM
 
 	def _validate_browser(self):
 		"""Sites are stored normalised, one per line. A listed-sites browser needs 1 to

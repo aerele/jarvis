@@ -151,6 +151,7 @@ _unrelated(
     list_skills_for_pick
     get_agent_limits
     search_share_targets
+    list_my_apps
     """,
 )
 

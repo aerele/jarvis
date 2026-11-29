@@ -1,0 +1,474 @@
+"""Ability levels, connected apps for every agent, and creating an agent in the UI.
+
+Amendments 13 of docs/agents-framework-contract.md. A person picks what an agent can do
+("Read only", "Can make changes"), never single tools; the old explicit list stays as
+"Custom". Every derived list runs through ``user_agents.effective_tools``, so the
+runtime allowlist, ``tool_refusal``, the builder card and the routine check agree.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import frappe
+
+from jarvis import api
+from jarvis.agents import api_agents, builder, card, step_registry
+from jarvis.chat import user_agent_sync, user_agents
+from jarvis.connectors import broker
+from jarvis.patches import v2_33_user_agent_ability_custom
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
+from jarvis.tests.test_agents_builder import SALES_ARGS, CardCase
+from jarvis.tests.test_agents_card import CONNECTOR, TELEGRAM_KEY, WEB_KEY, AgentCardCase, data
+from jarvis.tests.test_confirm_gate import _spy_mint
+from jarvis.tools import _agent_run_ctx
+
+READ = user_agents.LEVEL_READ
+CHANGE = user_agents.LEVEL_CHANGE
+CUSTOM = user_agents.LEVEL_CUSTOM
+TELEGRAM_SENTENCE = "Open Jarvis to make changes. On Telegram this agent can only read."
+# Minimal arguments that park a card before anything is validated (test_confirm_gate).
+LIGHT_WRITES = (
+	("add_comment", {"doctype": "ToDo", "name": "x", "content": "c"}),
+	("update_comment", {"name": "x", "content": "c"}),
+	("add_tag", {"doctype": "ToDo", "name": "x", "tag": "t"}),
+	("remove_tag", {"doctype": "ToDo", "name": "x", "tag": "t"}),
+	("attach_to_doc", {"file_url": "/f.pdf", "target_doctype": "ToDo", "target_name": "x"}),
+	("unassign_from", {"doctype": "ToDo", "name": "x", "user": "u@example.com"}),
+)
+
+
+class AbilityCase(AgentCardCase):
+	def setUp(self):
+		super().setUp()
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		self.addCleanup(self._clear_routine_flags)
+
+	def _clear_routine_flags(self):
+		frappe.flags.in_agent_routine = None
+		frappe.flags.agent_routine_agent = None
+
+	def level_agent(self, level, owner=OWNER, **values):
+		return self.make_agent(owner, tools_json="[]", ability_level=level, enabled=1, **values)
+
+	def connector_with_flags(self, key="afapps", scope="Shared", owner=None):
+		"""A ready connector: a safe read, a write, and a read the person switched off."""
+		with _as("Administrator"):
+			doc = frappe.get_doc(
+				{
+					"doctype": CONNECTOR,
+					"key": key,
+					"label": f"AF {key}",
+					"scope": scope,
+					"enabled": 1,
+					"base_url": "https://example.invalid/mcp",
+					"last_test_status": "Passed",
+					"tools_cache": json.dumps({"tools": []}),
+					"allowed_actions": [
+						{"action": "list_repos", "allowed": 1, "read_only": 1},
+						{"action": "create_issue", "allowed": 1, "read_only": 0},
+						{"action": "list_secrets", "allowed": 0, "read_only": 1},
+					],
+				}
+			).insert()
+			if owner:
+				frappe.db.set_value(CONNECTOR, doc.name, "owner", owner, update_modified=False)
+		return doc.name
+
+
+class TestAbilityLevels(AbilityCase):
+	def test_levels_derive_from_the_gate_sets_and_fit_the_cap_with_memory(self):
+		pickable = user_agents.pickable_tools()
+		read = user_agents.level_tools(READ)
+		change = user_agents.level_tools(CHANGE)
+		pure = sorted(t for t in pickable if user_agents.is_pure_read(t))
+		self.assertEqual(read, sorted(set(pure) | {"call_connector"}))
+		self.assertEqual(change, sorted(set(read) | set(user_agents.CURATED_WRITES)))
+		for tool in read:
+			if tool != "call_connector":
+				self.assertNotIn(tool, api._WRITE_TOOLS, tool)
+				self.assertNotIn(tool, api._GATED_WRITES, tool)
+		# Adding a tool later must fail here loudly, not cut the list in silence.
+		self.assertLessEqual(len(change) + len(user_agents.MEMORY_TOOLS), user_agents.MAX_TOOLS)
+		row = {"ability_level": CHANGE, "memory_enabled": 1}
+		self.assertEqual(user_agents.effective_tools(row), change + list(user_agents.MEMORY_TOOLS))
+
+	def test_every_curated_write_is_pickable_and_asks_first(self):
+		pickable = user_agents.pickable_tools()
+		for tool in user_agents.CURATED_WRITES:
+			with self.subTest(tool=tool):
+				self.assertIn(tool, pickable)
+				self.assertIn(tool, api._GATED_WRITES)
+		for tool in ("delete_doc", "share_doc", "unshare_doc", "run_import", "run_method", "cancel_doc"):
+			self.assertNotIn(tool, user_agents.level_tools(CHANGE), tool)
+		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.BUILDER_TOOLS))
+
+	def test_a_blank_or_missing_level_is_custom(self):
+		for row in ({}, {"ability_level": ""}, {"ability_level": None}, {"ability_level": "Root"}):
+			with self.subTest(row=row):
+				self.assertEqual(user_agents.level_of(row), CUSTOM)
+		self.assertEqual(user_agents.effective_tools({"tools_json": '["get_list"]'}), ["get_list"])
+
+	def test_the_patch_makes_existing_agents_custom_with_their_exact_tools(self):
+		picked = self.make_agent(tools_json='["get_doc", "get_list"]')
+		empty = self.make_agent(tools_json="[]", ability_level=CUSTOM, agent_name="Empty")
+		frappe.db.set_value(DOCTYPE, picked.name, "ability_level", "", update_modified=False)
+		frappe.db.set_value(DOCTYPE, empty.name, "ability_level", None, update_modified=False)
+		before = {n: frappe.db.get_value(DOCTYPE, n, "tools_json") for n in (picked.name, empty.name)}
+		v2_33_user_agent_ability_custom.execute()
+		for name, tools in before.items():
+			row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True)
+			self.assertEqual(row.ability_level, CUSTOM)
+			self.assertEqual(row.tools_json, tools, "no migration may widen an agent")
+		stored = frappe.db.get_value(DOCTYPE, empty.name, "*", as_dict=True)
+		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), [])
+
+	def test_a_new_agent_is_read_only_unless_it_names_tools(self):
+		with _as(OWNER):
+			bare = api_agents.create_card("Bare")
+			picked = api_agents.create_card("Picked", fields={"tools": ["get_list"]})
+		self.assertEqual(bare.ability_level, READ)
+		self.assertEqual(picked.ability_level, CUSTOM)
+		self.assertEqual(self.make_agent(agent_name="Desk").ability_level, CUSTOM)
+
+	def test_passing_tools_makes_the_agent_custom(self):
+		agent = self.level_agent(CHANGE)
+		with _as(OWNER):
+			api_agents.update_agent(agent.name, ability="read", tools=["get_list"])
+		row = frappe.db.get_value(DOCTYPE, agent.name, ["ability_level", "tools_json"], as_dict=True)
+		self.assertEqual((row.ability_level, json.loads(row.tools_json)), (CUSTOM, ["get_list"]))
+		with _as(OWNER):
+			api_agents.update_agent(agent.name, ability="change")
+			doc = frappe.get_doc(DOCTYPE, agent.name)
+			doc.tools_json = '["get_doc"]'
+			doc.save()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "ability_level"), CUSTOM)
+
+	def test_the_sync_payload_follows_the_level(self):
+		agent = self.level_agent(CHANGE)
+		entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
+		expected = [user_agents.TOOL_PREFIX + t for t in user_agents.level_tools(CHANGE)]
+		expected += [user_agents.TOOL_PREFIX + t for t in user_agents.MEMORY_TOOLS]
+		self.assertEqual(entry["tools_allow"], expected)
+		self.assertIn(user_agents.TOOL_PREFIX + "add_comment", entry["tools_allow"])
+
+
+class TestOwnersCase(AbilityCase):
+	"""F0 Sales Helper could not add a comment to a Sales Order: add_comment was not picked."""
+
+	def test_a_can_make_changes_agent_may_comment_and_the_comment_parks_a_card(self):
+		agent = self.level_agent(CHANGE)
+		key = WEB_KEY.format(agent.agent_id)
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "add_comment"))
+		_agent_run_ctx.set_session_key(key)
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool(
+				"add_comment", {"doctype": "ToDo", "name": "x", "content": "Called the customer."}
+			)
+		self.assertFalse(disp.called, "the comment ran before the person confirmed")
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertIsNotNone(captured.get("token"))
+
+	def test_a_read_only_agent_is_refused_in_plain_words(self):
+		agent = self.level_agent(READ)
+		refusal = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "add_comment")
+		self.assertEqual(
+			refusal,
+			"This agent can only read, so it cannot use the add_comment tool. "
+			"Its owner can set it to Can make changes on the Agents page.",
+		)
+		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "get_list"))
+
+	def test_every_write_of_the_level_asks_first_in_a_web_agent_session(self):
+		agent = self.level_agent(CHANGE)
+		key = WEB_KEY.format(agent.agent_id)
+		_agent_run_ctx.set_session_key(key)
+		for tool, args in LIGHT_WRITES:
+			with self.subTest(tool=tool):
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
+				patcher, captured = _spy_mint()
+				with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
+					r = api._run_tool(tool, dict(args))
+				self.assertFalse(disp.called, tool)
+				self.assertEqual(r["data"]["status"], "pending_confirmation", f"{tool}: {r}")
+		writes = [t for t in user_agents.level_tools(CHANGE) if not user_agents.is_pure_read(t)]
+		for tool in writes:
+			self.assertIn(tool, api._GATED_WRITES, f"{tool} would run without a card")
+
+
+class TestTelegramReadsOnly(AbilityCase):
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.agents.channels.link_refusal", return_value=None))
+
+	def test_a_channel_session_refuses_every_write_and_keeps_reads(self):
+		agent = self.level_agent(CHANGE)
+		key = TELEGRAM_KEY.format(agent.agent_id)
+		for tool in ("add_comment", "create_doc", "send_email", "call_connector"):
+			with self.subTest(tool=tool):
+				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), TELEGRAM_SENTENCE)
+		for tool in ("get_list", "get_doc", "recall", "remember"):
+			with self.subTest(tool=tool):
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
+
+	def test_a_custom_agent_on_telegram_reads_only_too(self):
+		agent = self.make_agent(tools_json='["get_list", "send_email"]', enabled=1)
+		key = TELEGRAM_KEY.format(agent.agent_id)
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "send_email"), TELEGRAM_SENTENCE)
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
+		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "send_email"))
+
+
+class TestConnectAppsOnce(AbilityCase):
+	def setUp(self):
+		super().setUp()
+		self.conn = self.connector_with_flags()
+		self.execute = self._start(patch.object(broker, "_execute", return_value={"content": []}))
+
+	def call_as(self, user, agent, connector_key, action, key=WEB_KEY):
+		_agent_run_ctx.set_session_key(key.format(agent.agent_id))
+		with _as(user):
+			return broker.call(connector_key, action, {})
+
+	def test_a_read_only_agent_reads_the_persons_apps_without_picking(self):
+		agent = self.level_agent(READ)
+		self.assertTrue(self.call_as(OWNER, agent, "afapps", "list_repos")["ok"])
+
+	def test_a_read_only_agent_cannot_run_a_write_action(self):
+		agent = self.level_agent(READ)
+		out = self.call_as(OWNER, agent, "afapps", "create_issue")
+		self.assertEqual(out["error"]["code"], "action_needs_change_level")
+		self.execute.assert_not_called()
+
+	def test_a_can_make_changes_agent_may_run_a_write_action(self):
+		agent = self.level_agent(CHANGE)
+		self.assertTrue(self.call_as(OWNER, agent, "afapps", "create_issue")["ok"])
+
+	def test_an_action_switched_off_on_the_connector_is_still_refused(self):
+		for level in (READ, CHANGE):
+			with self.subTest(level=level):
+				agent = self.level_agent(level, agent_name=f"Off {level}")
+				out = self.call_as(OWNER, agent, "afapps", "list_secrets")
+				self.assertEqual(out["error"]["code"], "action_denied")
+		self.execute.assert_not_called()
+
+	def test_shared_user_cannot_use_the_owners_personal_connector(self):
+		self.connector_with_flags("afmine", scope="Personal", owner=OWNER)
+		agent = self.level_agent(
+			CHANGE, visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}]
+		)
+		out = self.call_as(OTHER, agent, "afmine", "list_repos")
+		self.assertEqual(out["error"]["code"], "connector_not_found")
+		self.execute.assert_not_called()
+
+	def test_shared_user_uses_their_own_connection(self):
+		self.connector_with_flags("afmine", scope="Personal", owner=OWNER)
+		theirs = self.connector_with_flags("afmine", scope="Personal", owner=OTHER)
+		agent = self.level_agent(
+			READ, visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}]
+		)
+		self.assertTrue(self.call_as(OTHER, agent, "afmine", "list_repos")["ok"])
+		self.assertEqual(self.execute.call_args.args[0].name, theirs)
+
+	def test_custom_agents_keep_the_picked_list(self):
+		bare = self.make_agent(agent_name="Bare", enabled=1)
+		self.assertEqual(
+			self.call_as(OWNER, bare, "afapps", "list_repos")["error"]["code"], "action_not_on_agent"
+		)
+		picked = self.make_agent(
+			agent_name="Picked",
+			enabled=1,
+			connector_actions=[{"connector": self.conn, "action": "create_issue"}],
+		)
+		self.assertTrue(self.call_as(OWNER, picked, "afapps", "create_issue")["ok"])
+
+	def test_a_routine_run_reads_but_never_writes_through_a_level_agent(self):
+		for level in (READ, CHANGE):
+			with self.subTest(level=level):
+				agent = self.level_agent(level, agent_name=f"Routine {level}")
+				_agent_run_ctx.clear_session_key()
+				frappe.flags.in_agent_routine = True
+				frappe.flags.agent_routine_agent = agent.name
+				with _as(OWNER):
+					self.assertTrue(broker.call("afapps", "list_repos", {})["ok"])
+					out = broker.call("afapps", "create_issue", {})
+				self.assertEqual(out["error"]["code"], "action_not_in_routine")
+				frappe.flags.agent_routine_agent = None
+				with _as(OWNER):
+					self.assertFalse(broker.call("afapps", "list_repos", {})["ok"], "no agent: fail closed")
+				self._clear_routine_flags()
+
+	def test_a_confirmed_card_follows_the_level_at_confirm_time(self):
+		agent = self.level_agent(CHANGE)
+		with _as(OWNER):
+			self.assertIsNone(broker.confirm_denial(agent.name, OWNER, "afapps", "create_issue"))
+			frappe.db.set_value(DOCTYPE, agent.name, "ability_level", READ)
+			denied = broker.confirm_denial(agent.name, OWNER, "afapps", "create_issue")
+		self.assertEqual(denied["error"]["code"], "action_needs_change_level")
+
+	def test_a_write_action_parks_a_card_for_a_can_make_changes_agent(self):
+		agent = self.level_agent(CHANGE)
+		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patcher:
+			r = api._run_tool("call_connector", {"connector": "afapps", "action": "create_issue", "args": {}})
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.execute.assert_not_called()
+
+	def test_list_my_apps_shows_only_the_callers_connected_apps(self):
+		self.connector_with_flags("afmine", scope="Personal", owner=OTHER)
+		with _as("Administrator"):
+			untested = frappe.get_doc(
+				{
+					"doctype": CONNECTOR,
+					"key": "afuntested",
+					"label": "AF untested",
+					"scope": "Shared",
+					"enabled": 1,
+					"base_url": "https://example.invalid/mcp",
+					"allowed_actions": [{"action": "list_repos", "allowed": 1}],
+				}
+			).insert()
+		out = self.api(api_agents.list_my_apps, OWNER)
+		self.assertEqual(out["catalogue_route"], "/?settings=connectors")
+		mine = [a for a in out["apps"] if a["connector"] in (self.conn, untested.name)]
+		self.assertEqual(mine, [{"connector": self.conn, "label": "AF afapps", "connected": True}])
+		self.assertNotIn("AF afmine", [a["label"] for a in out["apps"]])
+
+
+class TestCreateInTheUi(AbilityCase):
+	def test_create_agent_with_job_ability_and_enabled(self):
+		dto = self.api(
+			api_agents.create_agent,
+			OWNER,
+			"Sales Helper",
+			"star",
+			"#112233",
+			"Follow up\non open quotes.",
+			"change",
+			1,
+		)
+		self.assertTrue(dto["enabled"])
+		self.assertEqual((dto["ability"], dto["ability_label"], dto["can_change"]), ("change", CHANGE, True))
+		self.assertEqual(dto["tools"], user_agents.level_tools(CHANGE))
+		brief = dto["instructions"]
+		self.assertIn("Follow up on open quotes.", brief)
+		for rule in (
+			"Ask before you change or send anything.",
+			"Answer only from data you read.",
+			"Say plainly when you cannot do something",
+		):
+			self.assertIn(rule, brief)
+		self.assertIn("Send email", dto["abilities"])
+		self.assertIn("Add comments and tags", dto["abilities"])
+
+	def test_create_agent_defaults_read_only_on_with_the_default_brief(self):
+		dto = self.api(api_agents.create_agent, OWNER, "Reader")
+		self.assertTrue(dto["enabled"])
+		self.assertEqual(dto["instructions"], api_agents.DEFAULT_BRIEF.format(name="Reader"))
+		self.assertEqual((dto["ability"], dto["can_change"]), ("read", False))
+		self.assertEqual(dto["abilities"][0], "Read your ERP data")
+		self.assertNotIn("Send email", dto["abilities"])
+		off = self.api(api_agents.create_agent, OWNER, "Quiet", enabled=0)
+		self.assertFalse(off["enabled"])
+
+	def test_create_agent_refuses_a_bad_ability_or_a_long_job(self):
+		with _as(OWNER):
+			with self.assertRaises(frappe.ValidationError):
+				api_agents.create_agent("Bad", ability="custom")
+			with self.assertRaises(frappe.ValidationError):
+				api_agents.create_agent("Long", job="x" * 2001)
+			with self.assertRaises(frappe.ValidationError):
+				api_agents.create_agent("Tags", job="<script>")
+		self.assertEqual(frappe.db.count(DOCTYPE), 0)
+
+	def test_update_agent_ability_and_custom_dto(self):
+		dto = self.api(api_agents.create_agent, OWNER, "Mover")
+		out = self.api(api_agents.update_agent, OWNER, dto["name"], ability="change")
+		self.assertEqual(out["ability"], "change")
+		custom = self.api(api_agents.update_agent, OWNER, dto["name"], tools=["get_list", "send_email"])
+		self.assertEqual((custom["ability"], custom["ability_label"]), ("custom", CUSTOM))
+		self.assertEqual(custom["tools"], ["get_list", "send_email"])
+		self.assertEqual(custom["abilities"], ["A custom set of 2 tools"])
+		self.assertTrue(custom["can_change"])
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			api_agents.update_agent(dto["name"], ability="everything")
+
+	def test_a_shared_user_sees_the_level_read_only(self):
+		agent = self.level_agent(
+			READ, visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}]
+		)
+		dto = self.api(api_agents.get_agent, OTHER, agent.name)
+		self.assertEqual((dto["ability"], dto["can_edit"]), ("read", False))
+		self.assertEqual(dto["tools"], user_agents.level_tools(READ))
+
+	def test_ability_view_lines_name_only_what_is_allowed(self):
+		view = card.ability_view({"ability_level": READ}, user_agents.level_tools(READ))
+		self.assertEqual(view["abilities"][0], "Read your ERP data")
+		self.assertFalse(any("comment" in line.lower() for line in view["abilities"]))
+
+
+class TestRoutineCopy(AbilityCase):
+	def test_a_write_routine_on_a_read_only_agent_speaks_in_levels(self):
+		self.assertEqual(
+			step_registry.missing_tools_sentence(READ, ["send_email"], 4),
+			"This routine changes or sends things. Set the agent to Can make changes first.",
+		)
+		self.assertEqual(
+			step_registry.missing_tools_sentence(CUSTOM, ["send_email"], 4),
+			"Step 4 needs the send_email tool. Add it to the agent first.",
+		)
+
+
+class TestBuilderLevels(CardCase):
+	def test_the_card_shows_the_level_and_its_grouped_tools(self):
+		card_, sealed, _token = self.parked("save_agent", {"agent_name": "Changer", "ability": "change"})
+		self.assertEqual((card_["ability"], card_["ability_label"]), ("change", CHANGE))
+		self.assertEqual(card_["tools"]["count"], len(user_agents.level_tools(CHANGE)))
+		self.assertIn("add_comment", card_["tools"]["write"])
+		self.assertIn("get_list", card_["tools"]["read"])
+		self.assertEqual(sealed["ability"], "change")
+		self.assertNotIn("tools", sealed)
+		with _as(OWNER):
+			self.assertEqual(builder.precheck("save_agent", sealed), sealed, "the sealed form is final")
+
+	def test_a_new_agent_without_tools_is_read_only_and_explicit_tools_are_custom(self):
+		card_, sealed, _token = self.parked("save_agent", {"agent_name": "Plain reader"})
+		self.assertEqual((card_["ability_label"], sealed["ability"]), (READ, "read"))
+		custom, sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Exact", "ability": "change", "tools": ["get_list"]}
+		)
+		self.assertEqual(custom["ability_label"], CUSTOM)
+		self.assertEqual(sealed["tools"], ["get_list"])
+		self.assertNotIn("ability", sealed)
+
+	def test_confirmed_save_creates_the_level_and_carries_the_spa_route(self):
+		with _as(OWNER):
+			r = api.dispatch_confirmed(
+				"save_agent", {"agent_name": "Routed", "ability": "change"}, allow_risky=True
+			)
+		self.assertTrue(r["ok"], r)
+		name = r["data"]["name"]
+		self.assertEqual(r["data"]["spa_route"], f"/agents?agent={name}")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, name, "ability_level"), CHANGE)
+
+	def test_a_saved_routine_carries_its_agents_spa_route(self):
+		agent = self.make_agent(tools_json='["get_list", "send_email"]', enabled=1)
+		with _as(OWNER):
+			r = api.dispatch_confirmed("save_routine", {"agent": agent.name, **SALES_ARGS}, allow_risky=True)
+		self.assertTrue(r["ok"], r)
+		self.assertEqual(r["data"]["spa_route"], f"/agents?agent={agent.name}")
+
+	def test_a_write_routine_on_a_read_only_agent_is_refused_in_levels(self):
+		reader = self.make_agent(tools_json="[]", ability_level=READ, enabled=1, agent_name="Reader")
+		out = self.tool("propose_routine", agent=reader.name, **SALES_ARGS)
+		self.assertFalse(out["valid"])
+		self.assertEqual(
+			out["problems"][0],
+			"This routine changes or sends things. Set the agent to Can make changes first.",
+		)
+
+
+__all__ = ["data"]

@@ -142,6 +142,8 @@ def create_user_agent(
 			"agent_name": agent_name,
 			"instructions": instructions,
 			"description": description or "",
+			# This endpoint takes an explicit tool list, so the agent is Custom.
+			"ability_level": user_agents.LEVEL_CUSTOM,
 			"tools_json": _tools_value(tools),
 			"allow_shell": cint(allow_shell),
 			"enabled": cint(enabled),
@@ -184,6 +186,7 @@ def update_user_agent(
 			doc.set(field, value)
 	if tools is not None:
 		doc.tools_json = _tools_value(tools)
+		doc.ability_level = user_agents.LEVEL_CUSTOM
 	if allow_shell is not None:
 		doc.allow_shell = cint(allow_shell)
 	if allow_browser is not None:
@@ -424,7 +427,7 @@ def _shape(row) -> dict:
 		"instructions": row.instructions or "",
 		"enabled": bool(cint(row.enabled)),
 		"allow_shell": bool(cint(row.allow_shell)),
-		"tools": user_agents.picked_tools(row.tools_json),
+		"tools": user_agents.ability_tools(row),
 		"browser": user_agents.browser_view(row),
 		"sync": {
 			"status": row.sync_status or "Pending",

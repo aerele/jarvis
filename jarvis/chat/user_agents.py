@@ -1,10 +1,11 @@
 """User agents: agents a Jarvis user builds for themselves (v1).
 
 An agent is one ``Jarvis User Agent`` row. Each chat or run acts as the person
-using it, with only the tools the owner picked. The owner, and the people and roles
-it is shared with (``jarvis.agents.access.may_use``), may chat with it and run it;
-only the owner may edit it (``get_owned``). Everything is off unless
-``Jarvis Settings.enable_user_agents`` is on.
+using it, with only the tools its ability level gives (the owner's picks for a Custom
+agent). The owner, and the people and roles it is shared with
+(``jarvis.agents.access.may_use``), may chat with it and run it; only the owner may
+edit it (``get_owned``). Everything is off unless ``Jarvis Settings.enable_user_agents``
+is on.
 
 The runtime knows an agent by its ``agent_id`` (``agent-u-<10 hex>``). A web chat
 addresses it with the session key ``agent:<agent_id>:dashboard:jarvis-chat-...``
@@ -98,6 +99,32 @@ _APP_TOOLS = {
 	"india_compliance": frozenset({"get_gstr1_summary"}),
 }
 _CONNECTOR_TOOLS = frozenset({"call_connector", "list_connector_actions"})
+CONNECTOR_CALL = "call_connector"
+
+# Ability levels (Amendments 13). The stored Select value, its API word and its label.
+LEVEL_READ = "Read only"
+LEVEL_CHANGE = "Can make changes"
+LEVEL_CUSTOM = "Custom"
+ABILITY_LEVELS = {"read": LEVEL_READ, "change": LEVEL_CHANGE}
+_LEVEL_WORDS = {LEVEL_READ: "read", LEVEL_CHANGE: "change", LEVEL_CUSTOM: "custom"}
+# The writes a "Can make changes" agent gets: everyday work, and every one of them parks
+# a confirm card (``jarvis.api._GATED_WRITES``). Left out on purpose: deletes, shares,
+# imports, run_method, wiki, skill and dashboard writers, staging tools, the builder
+# tools and anything in ``_BRAKE`` (``call_connector`` is added per action by the broker).
+CURATED_WRITES = (
+	"add_comment",
+	"update_comment",
+	"add_tag",
+	"remove_tag",
+	"assign_to",
+	"unassign_from",
+	"attach_to_doc",
+	"create_doc",
+	"update_doc",
+	"submit_doc",
+	"send_email",
+)
+TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # Read tools in the shared policy that only a marketplace delegate run can use.
 _DELEGATE_ONLY = frozenset({"get_engagement_config", "get_bank_recon_inputs"})
 _GROUP_LABELS = {
@@ -272,11 +299,57 @@ def picked_tools(raw) -> list[str]:
 	return [normalize_tool(t) for t in value if isinstance(t, str) and normalize_tool(t)]
 
 
+def is_pure_read(tool: str) -> bool:
+	"""A tool the catalogue lists as a read that no write set of the gate names. Fails
+	closed: an unknown tool is not a read."""
+	from jarvis import api
+	from jarvis.chat.collaboration_tools import tool_kind
+
+	return tool_kind(tool) == "read" and tool not in api._WRITE_TOOLS and tool not in api._GATED_WRITES
+
+
+def level_of(row) -> str:
+	"""The agent's ability level. Blank, missing or unknown reads as Custom, so a row read
+	without the field, or saved before levels existed, never gains a tool."""
+	value = row.get("ability_level") if row is not None else None
+	return value if value in (LEVEL_READ, LEVEL_CHANGE) else LEVEL_CUSTOM
+
+
+def level_word(row) -> str:
+	"""``read``, ``change`` or ``custom``."""
+	return _LEVEL_WORDS[level_of(row)]
+
+
+def level_tools(level: str) -> list[str]:
+	"""The tools a level gives on this site, sorted: every pickable pure read plus
+	``call_connector`` (the broker allows only safe reads at "Read only"), and at
+	"Can make changes" the curated writes too. Custom has no derived list: ``[]``."""
+	if level not in (LEVEL_READ, LEVEL_CHANGE):
+		return []
+	pickable = pickable_tools()
+	tools = {t for t in pickable if is_pure_read(t)}
+	if CONNECTOR_CALL in pickable:
+		tools.add(CONNECTOR_CALL)
+	if level == LEVEL_CHANGE:
+		tools.update(t for t in CURATED_WRITES if t in pickable)
+	return sorted(tools)
+
+
+def ability_tools(row) -> list[str]:
+	"""The agent's tools without the memory pair: the level's list, or for Custom the
+	owner's picks. What the card shows as ``tools``."""
+	level = level_of(row)
+	if level != LEVEL_CUSTOM:
+		return level_tools(level)
+	return [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + BUILDER_TOOLS]
+
+
 def effective_tools(row) -> list[str]:
-	"""The tools an agent may call: the owner's picks, plus ``recall`` and ``remember``
-	while ``memory_enabled`` is on. The runtime allowlist and ``tool_refusal`` both use
-	this, so they never differ. At most ``MAX_TOOLS``, the memory tools kept."""
-	picked = [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + BUILDER_TOOLS]
+	"""The tools an agent may call: its level's tools (or the owner's picks for Custom),
+	plus ``recall`` and ``remember`` while ``memory_enabled`` is on. The runtime allowlist,
+	``tool_refusal``, the builder card and ``step_registry`` all use this, so they never
+	differ. At most ``MAX_TOOLS``, the memory tools kept."""
+	picked = ability_tools(row)
 	if not cint(row.get("memory_enabled")):
 		return picked[:MAX_TOOLS]
 	return picked[: MAX_TOOLS - len(MEMORY_TOOLS)] + list(MEMORY_TOOLS)
@@ -295,14 +368,14 @@ def agent_context() -> frappe._dict | None:
 	if frappe.flags.get("in_agent_routine"):
 		name = frappe.flags.get("agent_routine_agent")
 		known = isinstance(name, str) and bool(name) and frappe.db.exists(DOCTYPE, name)
-		return frappe._dict(agent=name if known else None, routine=True)
+		return frappe._dict(agent=name if known else None, routine=True, channel=False)
 	key = get_session_key()
 	if not isinstance(key, str) or not key.lower().startswith(SESSION_PREFIX):
 		return None
 	# A key that is not in canonical lower-case form never matches: the agent is None.
 	match = SESSION_RE.match(key) if key == key.lower() else None
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": match.group(1)}, "name") if match else None
-	return frappe._dict(agent=name, routine=False)
+	return frappe._dict(agent=name, routine=False, channel=DASHBOARD_RE.fullmatch(key) is None)
 
 
 def get_owned(name: str, user: str | None = None) -> frappe._dict:
@@ -574,7 +647,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	row = frappe.db.get_value(
 		DOCTYPE,
 		{"agent_id": match.group(1)},
-		["name", "owner", "enabled", "visibility", "tools_json", "memory_enabled"],
+		["name", "owner", "enabled", "visibility", "tools_json", "memory_enabled", "ability_level"],
 		as_dict=True,
 	)
 	if not row:
@@ -590,13 +663,29 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.
-	if normalize_tool(tool) != "recall" and normalize_tool(tool) not in set(effective_tools(row)):
-		return (
-			f"This agent is not allowed to use the {normalize_tool(tool)} tool. "
-			"Its owner can add the tool on the Agents page."
-		)
+	name = normalize_tool(tool)
+	if name != "recall" and name not in set(effective_tools(row)):
+		return _not_allowed(row, name)
 	if not web:
 		# A channel key (Telegram): the sender must still be linked to this user (fresh
 		# read), so an unlink stops the next tool call even if a session row was left behind.
-		return channels.link_refusal(key, user)
+		if refusal := channels.link_refusal(key, user):
+			return refusal
+		# A channel has no confirm card: a gated write there would park a card nobody on
+		# the channel sees. Only reads (and the person's own memory of the agent) run.
+		if name not in MEMORY_TOOLS and not is_pure_read(name):
+			return TELEGRAM_READ_ONLY
 	return None
+
+
+def _not_allowed(row, tool: str) -> str:
+	"""Why an agent may not use ``tool``, in the words of its level."""
+	level = level_of(row)
+	if level == LEVEL_CUSTOM:
+		return f"This agent is not allowed to use the {tool} tool. Its owner can add the tool on the Agents page."
+	if level == LEVEL_READ and tool in CURATED_WRITES:
+		return (
+			f"This agent can only read, so it cannot use the {tool} tool. "
+			"Its owner can set it to Can make changes on the Agents page."
+		)
+	return f"This agent cannot use the {tool} tool."

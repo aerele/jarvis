@@ -298,30 +298,80 @@ def _gate(row, action: str) -> None:
 		raise _BrokerError(*denied)
 
 
+def is_safe_read(row, action: str) -> bool:
+	"""The one safe-read rule (also ``jarvis.api._connector_call_is_safe_read``): the
+	resolved row has a child row for ``action`` that is allowed, read only and not
+	destructive. The flags are stamped server side at Test time; the person sets only
+	``allowed``."""
+	for child in row.get("allowed_actions") or []:
+		if child.get("action") != action:
+			continue
+		return bool(child.get("allowed")) and bool(child.get("read_only")) and not child.get("destructive")
+	return False
+
+
 def _agent_denial(row, action: str) -> tuple[str, str] | None:
 	"""For a call made for a user agent (a web or channel session, or a routine run): a
-	refusal unless the owner picked THIS connector row and action for the agent. The
-	row compared is the one ``_resolve_row`` chose, so a person's own connector of the
-	same key does not widen the list. Fails closed when the agent cannot be found.
-	Other calls: None."""
+	refusal unless the agent may use ``action`` of the connector ROW ``_resolve_row`` chose
+	for the calling person (``_agent_action_denial``). Fails closed when the agent cannot
+	be found. Other calls: None."""
 	from jarvis.chat import user_agents
 
 	context = user_agents.agent_context()
 	if context is None:
 		return None
-	return _agent_action_denial(context.agent, row.get("name"), action)
+	return _agent_action_denial(
+		context.agent, row, action, routine=bool(context.routine), channel=bool(context.get("channel"))
+	)
 
 
-def _agent_action_denial(agent: str | None, connector_row: str | None, action: str) -> tuple[str, str] | None:
-	"""``(code, message)`` unless ``action`` of the connector ROW ``connector_row`` is on
-	``agent``'s list (``agent`` None, a deleted agent, fails closed)."""
-	if agent and frappe.db.exists(
+def _agent_action_denial(
+	agent: str | None, row, action: str, *, routine: bool = False, channel: bool = False
+) -> tuple[str, str] | None:
+	"""``(code, message)`` unless the agent may use ``action`` of the connector ``row``.
+
+	``row`` is the one ``_resolve_row`` resolved for the calling PERSON: their own
+	Personal connector, else a Shared one they can read. Another person's Personal
+	connector is never resolved, so a shared user always uses their own connections.
+
+	By level (Amendments 13): a Custom agent (or a blank level) allows only the actions
+	its owner picked on THIS row, as before. A "Read only" or "Can make changes" agent
+	allows a safe read (``is_safe_read``) on any of the person's own connectors; any
+	other action only at "Can make changes", and never in a routine run or a channel
+	session (neither has a confirm card; a routine writes through its gate steps). The connector's own allow
+	bit is checked before this (``policy.action_decision``). A missing agent fails closed."""
+	from jarvis.chat import user_agents
+
+	level_row = (
+		frappe.db.get_value(user_agents.DOCTYPE, agent, ["name", "ability_level"], as_dict=True)
+		if agent
+		else None
+	)
+	level = user_agents.level_of(level_row) if level_row else user_agents.LEVEL_CUSTOM
+	if level_row and level != user_agents.LEVEL_CUSTOM:
+		if is_safe_read(row, action):
+			return None
+		if level == user_agents.LEVEL_CHANGE and not routine and not channel:
+			return None
+		if channel:
+			return ("action_needs_web", user_agents.TELEGRAM_READ_ONLY)
+		if routine:
+			return (
+				"action_not_in_routine",
+				f"A routine can only read from connected apps, so it cannot use the {action} action.",
+			)
+		return (
+			"action_needs_change_level",
+			f"This agent can only read, so it cannot use the {action} action. "
+			"Its owner can set it to Can make changes on the Agents page.",
+		)
+	if level_row and frappe.db.exists(
 		"Jarvis User Agent Connector Action",
 		{
 			"parent": agent,
 			"parenttype": "Jarvis User Agent",
 			"parentfield": "connector_actions",
-			"connector": connector_row,
+			"connector": row.get("name"),
 			"action": action,
 		},
 	):
@@ -336,9 +386,10 @@ def _agent_action_denial(agent: str | None, connector_row: str | None, action: s
 def confirm_denial(agent: str, person: str, connector_key: str, action: str) -> dict | None:
 	"""The refusal envelope for a CONFIRMED ``call_connector`` card of a chat bound to the
 	user agent ``agent``, or None. A confirm runs from the browser, with no plugin session
-	key, so the per-agent gate in ``_gate`` does not see it: the same two checks run here.
-	The person must still be allowed to use the agent, and the action must still be on its
-	list. An unknown connector is left to the call itself."""
+	key, so the per-agent gate in ``_gate`` does not see it: the same checks run here.
+	The person must still be allowed to use the agent, and the agent must still be allowed
+	the action (its level now, or its list for a Custom agent). An unknown connector is
+	left to the call itself."""
 	from jarvis.agents import access
 
 	if not access.may_use(agent, person):
@@ -353,7 +404,7 @@ def confirm_denial(agent: str, person: str, connector_key: str, action: str) -> 
 		row = _resolve_row(connector_key)
 	except _BrokerError:
 		return None
-	denied = _agent_action_denial(agent, row.get("name"), action)
+	denied = _agent_action_denial(agent, row, action)
 	return _BrokerError(*denied).as_dict() if denied else None
 
 

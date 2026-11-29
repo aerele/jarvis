@@ -8,7 +8,8 @@ the trigger passed: ``doctype``, ``docname``, ``event``, ``slot``).
 
 Routine steps do not pass through ``call_tool``, so its tool limiter does not see
 them. ``check_steps`` is that limiter for routines: each step maps to the tools it
-calls (``StepSpec.tools``), and every one of them must be on the agent's tool list.
+calls (``StepSpec.tools``), and every one of them must be among the agent's effective
+tools (its ability level, or the owner's picks for a Custom agent).
 ``check_steps`` runs when a routine is saved with changed steps or agent, or switched
 on (``Jarvis Routine._validate_steps``), and again when a run starts or is retried.
 Every execute and resume re-checks only the tools (``refused_tool``) and the run
@@ -231,7 +232,7 @@ def check_steps(rows, *, agent: str) -> None:
 	if len(rows) > MAX_STEPS:
 		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
 	_check_unique_numbers(rows)
-	picked = agent_tools(agent)
+	level, picked = _agent_level_and_tools(agent)
 	outs = {CONTEXT}
 	# Outputs that come from a think step without the names check (directly or through
 	# a check step): a write step may not read them.
@@ -254,9 +255,7 @@ def check_steps(rows, *, agent: str) -> None:
 			frappe.throw(_("Step {0} changes data, so an approval step must come before it.").format(n))
 		missing = [t for t in step.tools if t not in picked]
 		if missing:
-			frappe.throw(
-				_("Step {0} needs the {1} tool. Add it to the agent first.").format(n, ", ".join(missing))
-			)
+			frappe.throw(missing_tools_sentence(level, missing, n))
 		if step.writes:
 			_check_shown(n, params, gate)
 			source = (params.get("values_from") or params.get("input_from") or "").split(".", 1)[0]
@@ -286,7 +285,7 @@ def check_steps(rows, *, agent: str) -> None:
 
 
 def refused_tool(rows, agent: str) -> str | None:
-	"""The first tool a step needs that is not on the agent's list, or None."""
+	"""The first tool a step needs that the agent does not have now, or None."""
 	picked = agent_tools(agent)
 	for row in ordered(rows):
 		step = spec(row.get("step"))
@@ -297,11 +296,45 @@ def refused_tool(rows, agent: str) -> str | None:
 
 
 def agent_tools(agent: str) -> set[str]:
-	"""The tools the agent's owner picked, read fresh."""
+	"""The agent's effective tools (its ability level, or the owner's picks for a Custom
+	agent), read fresh."""
+	return _agent_level_and_tools(agent)[1]
+
+
+def agent_level(agent: str) -> str:
+	"""The agent's ability level, read fresh (Custom for a missing agent)."""
+	return _agent_level_and_tools(agent)[0]
+
+
+def missing_tools_sentence(level: str, missing: list[str], step_no: int | None = None) -> str:
+	"""Why a routine cannot use ``missing`` on an agent of ``level``. A level agent hears
+	about its level; a Custom agent hears which tool to add."""
 	from jarvis.chat import user_agents
 
-	raw = frappe.db.get_value(user_agents.DOCTYPE, agent, "tools_json") if agent else None
-	return set(user_agents.picked_tools(raw))
+	if level != user_agents.LEVEL_CUSTOM:
+		if level == user_agents.LEVEL_READ and any(not user_agents.is_pure_read(t) for t in missing):
+			return _("This routine changes or sends things. Set the agent to Can make changes first.")
+		return _("This routine needs the {0} tool, which agents at this level do not have.").format(
+			", ".join(missing)
+		)
+	if step_no is None:
+		return _("This routine needs the {0} tool, which the agent no longer has.").format(", ".join(missing))
+	return _("Step {0} needs the {1} tool. Add it to the agent first.").format(step_no, ", ".join(missing))
+
+
+def _agent_level_and_tools(agent: str) -> tuple[str, set[str]]:
+	from jarvis.chat import user_agents
+
+	row = (
+		frappe.db.get_value(
+			user_agents.DOCTYPE, agent, ["tools_json", "ability_level", "memory_enabled"], as_dict=True
+		)
+		if agent
+		else None
+	)
+	if not row:
+		return user_agents.LEVEL_CUSTOM, set()
+	return user_agents.level_of(row), set(user_agents.effective_tools(row))
 
 
 def _check_shown(n: int, params: dict, gate: dict | None) -> None:

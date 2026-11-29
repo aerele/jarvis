@@ -12,6 +12,7 @@
   "allow_shell",
   "description",
   "instructions",
+  "ability_level",
   "tools_json",
   "look_section",
   "avatar_shape",
@@ -100,6 +101,13 @@
    "label": "Instructions",
    "reqd": 1,
    "description": "What the agent does, in the owner's words. At most 12,000 characters."
+  },
+  {
+   "fieldname": "ability_level",
+   "fieldtype": "Select",
+   "label": "Ability level",
+   "options": "\nRead only\nCan make changes\nCustom",
+   "description": "Read only: every read tool. Can make changes: the reads plus everyday writes, each of which asks first. Custom: exactly the tools listed below. Blank counts as Custom."
   },
   {
    "fieldname": "tools_json",
@@ -378,7 +386,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 10:00:00.000000",
+ "modified": "2026-11-29 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

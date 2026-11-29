@@ -287,11 +287,8 @@ def _drive(run: str, token: str | None = None) -> None:
 	rows = step_registry.ordered(state.get(S.STEPS_KEY) or [])
 	missing = step_registry.refused_tool(rows, routine.agent)
 	if missing:
-		_finish(
-			run,
-			"failed",
-			_("This routine needs the {0} tool, which the agent no longer has.").format(missing),
-		)
+		level = step_registry.agent_level(routine.agent)
+		_finish(run, "failed", step_registry.missing_tools_sentence(level, [missing]))
 		return
 	limits = state.get(S.LIMITS_KEY) or {}
 	model_calls = cint(row.model_calls)

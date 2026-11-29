@@ -192,9 +192,45 @@ def _build(row, user: str, extras: dict) -> dict:
 			"is_owner": is_owner,
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
+			**ability_view(row, dto["tools"]),
 		}
 	)
 	return dto
+
+
+# The plain lines a level's tools allow, in display order: (line, tools that grant it).
+_ABILITY_LINES = (
+	("Add comments and tags", ("add_comment", "update_comment", "add_tag", "remove_tag")),
+	("Assign records and attach files", ("assign_to", "unassign_from", "attach_to_doc")),
+	("Create, update and submit records", ("create_doc", "update_doc", "submit_doc")),
+	("Send email", ("send_email",)),
+)
+
+
+def ability_view(row, tools: list[str]) -> dict:
+	"""The AgentDTO's level keys (Amendments 13): ``ability`` (read, change, custom),
+	``ability_label``, ``can_change`` and ``abilities``, a short list of plain lines for
+	display. ``tools`` is the agent's effective list without the memory pair."""
+	level = user_agents.level_of(row)
+	have = set(tools)
+	if level == user_agents.LEVEL_CUSTOM:
+		count = len(tools)
+		lines = [f"A custom set of {count} tool{'' if count == 1 else 's'}"]
+		can_change = any(not user_agents.is_pure_read(t) for t in tools)
+	else:
+		can_change = level == user_agents.LEVEL_CHANGE
+		lines = ["Read your ERP data"]
+		lines += [line for line, grants in _ABILITY_LINES if have.intersection(grants)]
+		if user_agents.CONNECTOR_CALL in have:
+			lines.append("Use your connected apps" if can_change else "Look things up in your connected apps")
+		if can_change:
+			lines.append("Asks you before it changes or sends anything")
+	return {
+		"ability": user_agents.level_word(row),
+		"ability_label": level,
+		"can_change": can_change,
+		"abilities": lines,
+	}
 
 
 def skill_list(raw) -> list[str]:
