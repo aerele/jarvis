@@ -5,6 +5,7 @@
 		:href="link.href"
 		target="_blank"
 		rel="noopener noreferrer"
+		:title="link.label"
 		class="text-ink-blue-3 underline hover:text-ink-blue-4"
 		>{{ link.label }}</a
 	>
@@ -12,6 +13,7 @@
 		v-else-if="link"
 		:to="link.href"
 		class="text-ink-blue-3 underline hover:text-ink-blue-4"
+		:title="link.label"
 		:aria-label="`Open review of ${row.file_name || row.name}`"
 		>{{ link.label }}</router-link
 	>
