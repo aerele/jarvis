@@ -39,8 +39,11 @@ class TestCollaborationFoundation(SharingCase):
 					"auto_mode",
 					"file_box",
 					"last_active_at",
-					# The bound user agent's name, "" for a normal chat (never the id).
+					# The bound user agent (id, row, name) and the thread flag; empty for a normal chat.
+					"user_agent",
+					"user_agent_row",
 					"user_agent_name",
+					"agent_thread",
 				},
 			)
 			self.assertEqual(
