@@ -16,6 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from frappe.utils import nowdate
 
 from jarvis.payment_calendar import routing, shadow_state, sources
 from jarvis.payment_calendar.errors import TIMEOUTS
@@ -30,7 +31,6 @@ from jarvis.tests.payment_calendar_fixtures import (
 	require_calendar_test_site,
 	sync_outstanding,
 )
-from jarvis.tests.payment_calendar_majors import GATE_NO_V15_READER_PINS, v16_only
 
 SIDES = ("Receivable", "Payable")
 TEST_KEY = "t" * 44
@@ -375,7 +375,6 @@ class TestResultDiff(TestCase):
 		self.assertEqual(found["diffs"], 1)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestAcceptanceRuns(TestCase):
 	"""Committed fixtures with cleanup: `consistent_read` rolls back first, so a savepoint would not survive."""
 
@@ -648,6 +647,31 @@ class TestRoutedAcceptancePure(TestCase):
 		self.assertLessEqual(ledger_rows, sources.MAX_LEDGER_ROWS)
 		self.assertLessEqual(ledger_rows, routing.READER_LEDGER_CAP)
 
+	def test_the_wildcard_hook_choice_of_the_limits_run_reaches_both_child_runs(self):
+		from jarvis.tests import payment_calendar_routed_support as support
+
+		def run_here(work, *, reopen):
+			return work(), {}
+
+		for choice in (True, False):
+			with self.subTest(wildcard_hook=choice):
+				with (
+					patch.object(acceptance, "run_isolated", run_here),
+					patch.object(support, "deadline_read", return_value={}) as deadline,
+					patch.object(support, "routed_job", return_value={}) as job,
+				):
+					acceptance._limits_runs("X", nowdate(), "Guest", True, choice)
+				self.assertEqual(deadline.call_args.args[-1], choice)
+				self.assertEqual(job.call_args.args[-1], choice)
+
+	def test_the_wildcard_hook_of_a_child_run_is_the_stock_shape_when_it_is_off(self):
+		from jarvis.tests import payment_calendar_routed_support as support
+
+		with support._wildcard(False):
+			self.assertNotIn(support.HOOK_PATH, frappe.get_hooks("has_permission").get("*", []))
+		with support._wildcard(True):
+			self.assertIn(support.HOOK_PATH, frappe.get_hooks("has_permission")["*"])
+
 	def test_limits_require_both_sides_to_serve_reader_results_in_both_runs(self):
 		from jarvis.tests import payment_calendar_routed_support as support
 
@@ -747,7 +771,6 @@ class TestRoutedAcceptancePure(TestCase):
 		self.assertIn("non-Administrator", str(raised.exception))
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestRoutedAcceptanceRuns(TestCase):
 	"""Committed fixtures with cleanup, as `TestAcceptanceRuns`: the routed and shadow runs open read views."""
 

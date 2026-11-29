@@ -16,7 +16,7 @@ import frappe
 from frappe.core.doctype.server_script.server_script_utils import get_server_script_map
 from frappe.core.doctype.user_permission.user_permission import get_user_permissions
 from frappe.model import get_permitted_fields
-from frappe.permissions import get_allowed_docs_for_doctype
+from frappe.permissions import get_allowed_docs_for_doctype, get_role_permissions
 
 from jarvis import permission_hooks
 from jarvis.payment_calendar import compatibility, permissions
@@ -61,6 +61,7 @@ COUNTED_HOOK_KINDS = ("permission_query_conditions",)
 _AUDITED_SOURCE_NAMES = tuple(sorted(path for paths in AUDITED_HOOKS.values() for path in paths))
 
 _HEADER_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Journal Entry", "Payment Entry")
+LEDGER_DOCTYPE = "Payment Ledger Entry"
 
 # Every field the reader reads on the four voucher doctypes: discovery, invoice details, the
 # reconciler's header read and future payments (accounts_receivable.py:472-533, :691-765).
@@ -125,6 +126,8 @@ def ineligibility_reasons(
 	linked_doctypes: frozenset[str],
 	column_match_filters: dict,
 	masked_report_fields: bool,
+	shared_only: bool,
+	ledger_unreadable: bool,
 ) -> list[str]:
 	"""Sorted reasons the reader must not serve this user; an empty list means eligible.
 
@@ -132,7 +135,11 @@ def ineligibility_reasons(
 	`masked_report_fields` is True when any field the reader reads on the
 	four voucher doctypes is masked or permlevel-restricted for the user. `server_script_queries` is the
 	set of doctypes that have an enabled Server Script permission query: one on a guarded doctype
-	narrows what the report reads, and nothing audits its code.
+	narrows what the report reads, and nothing audits its code. `shared_only` is True when the user reads a
+	voucher doctype only through documents shared with them (`_shared_only`). `ledger_unreadable` is True when
+	today's read would refuse the user, or narrow their ledger lines by ownership, because their roles give
+	no unrestricted read on the Payment Ledger Entry (`_ledger_unreadable`). Both are required inputs: a
+	caller that forgets one must fail, not be eligible.
 	"""
 	reasons = set()
 	if scope_reasons:
@@ -155,6 +162,10 @@ def ineligibility_reasons(
 		reasons.add("permission_hook")
 	if column_match_filters or masked_report_fields:
 		reasons.add("column_filter")
+	if shared_only:
+		reasons.add("shared_only")
+	if ledger_unreadable:
+		reasons.add("ledger_unreadable")
 	return sorted(reasons)
 
 
@@ -203,7 +214,9 @@ def linked_doctypes(columns: list[dict], party_types: list[str]) -> frozenset[st
 	(build_qb_match_conditions narrows by a User Permission on a ledger entry name), Sales Person
 	(the report's Sales Person scope) and the GL dimensions.
 	"""
-	linked = {column["options"] for column in columns if _is_link_column(column)}
+	linked = {
+		column["options"] for column in permissions.report_filter_columns(columns) if _is_link_column(column)
+	}
 	for doctype in ("Payment Ledger Entry", *_HEADER_DOCTYPES):
 		linked.update(df.options for df in frappe.get_meta(doctype).get_link_fields() if df.options)
 	linked.update(party_types)
@@ -224,13 +237,47 @@ def reader_fields_restricted() -> bool:
 	(mask), and Meta.get_masked_fields() has no user argument, so this checks the session user
 	only. The reader serves the requesting user, who is the session user.
 	"""
+	# Frappe 15 has no field masks: nothing to ask there. The permlevel check below applies on both majors.
+	masks = compatibility.has_native_field_masks()
 	for doctype, fields in READER_FIELDS.items():
-		masked = {df.fieldname for df in frappe.get_meta(doctype).get_masked_fields()}
-		if masked & fields:
-			return True
+		if masks:
+			masked = {df.fieldname for df in frappe.get_meta(doctype).get_masked_fields()}
+			if masked & fields:
+				return True
 		if not fields <= set(get_permitted_fields(doctype, permission_type="read")):
 			return True
 	return False
+
+
+def _shared_only() -> bool:
+	"""True when a voucher doctype is readable only through shares: the doctype-level read check passes with
+	shares counted and fails without them.
+
+	The reader and the report run per-document checks the shares can satisfy for one document and not for
+	another, so a user in this state is not served (reason `shared_only`); today's read serves them.
+	"""
+	return any(
+		frappe.has_permission(doctype, "read")
+		and not frappe.has_permission(doctype, "read", ignore_share_permissions=True)
+		for doctype in _HEADER_DOCTYPES
+	)
+
+
+def _ledger_unreadable() -> bool:
+	"""Frappe 15 only: True when the user's roles do not give an unrestricted read on the Payment Ledger Entry.
+
+	Today's v15 read runs `build_qb_match_conditions("Payment Ledger Entry")`, and Frappe 15's
+	`DatabaseQuery.build_match_conditions` raises "No permission to read" for a user with neither `read` nor
+	`select` on it (no user permission on a linked doctype, no share), and narrows the lines to the user's own
+	for an owner-only role. The reader reads the ledger by plain queries and never asks, so it must not serve
+	such a user. Frappe 16 does not raise there, so nothing changes on 16. Conservative: any role gap counts.
+	"""
+	if frappe.__version__.split(".")[0] != "15":
+		return False
+	role_permissions = get_role_permissions(frappe.get_meta(LEDGER_DOCTYPE), frappe.session.user)
+	if not (role_permissions.get("read") or role_permissions.get("select")):
+		return True
+	return bool({"read", "select"}.intersection(role_permissions.get("if_owner", {})))
 
 
 def reader_ineligibility(
@@ -238,8 +285,9 @@ def reader_ineligibility(
 ) -> list[str]:
 	"""Live inputs for `ineligibility_reasons`; any error makes the user ineligible (fail closed).
 
-	`audited_sources_ok` is True when the caller has already proved every reader pin (the four audited
-	hook sources are among them); None checks the four here.
+	`audited_sources_ok` is True when the caller has already proved that the four audited hook sources are
+	pinned on this major and unchanged (`compatibility.reader_pins_cover` after `require_supported_source`);
+	None checks the four here, so a major without those pins (Frappe 15) gets False.
 
 	An error is `ReaderFallback("eligibility_unknown")` with the error as `__cause__`, so the class of the
 	failure stays recoverable. A job deadline is not an eligibility failure and passes through untouched.
@@ -252,7 +300,9 @@ def reader_ineligibility(
 			set(get_allowed_docs_for_doctype(company_permissions, "Company")) if company_permissions else None
 		)
 		party_types = frappe.get_all("Party Type", filters={"account_type": account_type}, pluck="name")
-		link_doctypes = sorted({c["options"] for c in columns if _is_link_column(c)})
+		link_doctypes = sorted(
+			{c["options"] for c in permissions.report_filter_columns(columns) if _is_link_column(c)}
+		)
 		return ineligibility_reasons(
 			company=company,
 			scope_reasons=permissions.incomplete_scope_reasons(),
@@ -269,6 +319,8 @@ def reader_ineligibility(
 			linked_doctypes=linked_doctypes(columns, party_types),
 			column_match_filters=_column_match_filters(link_doctypes, user),
 			masked_report_fields=reader_fields_restricted(),
+			shared_only=_shared_only(),
+			ledger_unreadable=_ledger_unreadable(),
 		)
 	except TIMEOUTS:
 		raise
@@ -277,6 +329,23 @@ def reader_ineligibility(
 
 
 def _column_match_filters(doctypes: list[str], user: str) -> dict:
+	"""The user's match filters of the report's column doctypes (`get_user_match_filters`).
+
+	Frappe 15 raises `PermissionError` for a doctype the user cannot read (no role, no user permission, no
+	share), where Frappe 16 does not. Today's read asks only for the columns that hold a value
+	(`get_linked_doctypes` drops empty ones), so a user without read on, say, Supplier Group is served today
+	while that column is empty. The doctype is therefore skipped here, on Frappe 15 only: it has no filter to
+	apply. A column that does hold a value raises in `sources._visible_rows`, which the reader runs on the same
+	rows as today's read, so the user is refused exactly as today (the router falls back to today's read).
+	"""
 	from frappe.desk.query_report import get_user_match_filters
 
-	return get_user_match_filters(doctypes, user)
+	if frappe.__version__.split(".")[0] != "15":
+		return get_user_match_filters(doctypes, user)
+	filters = {}
+	for doctype in doctypes:
+		try:
+			filters.update(get_user_match_filters([doctype], user))
+		except frappe.PermissionError:
+			continue
+	return filters
