@@ -1073,10 +1073,11 @@ class TestIntakeDraft(FrappeTestCase):
 		draft.finish(row, {"title": "T", "grand_total": made})
 		return row
 
-	def test_total_mismatch_needs_review_and_says_so_in_summary_and_comment(self):
+	def test_total_mismatch_is_a_warning_not_a_review_status(self):
 		row = self._finish_with_total(6716.10, 7925.00)
 		state = self._state(row)
-		self.assertEqual(state.status, "Needs Review")
+		# "Needs Review" with no approval request could never be cleared.
+		self.assertEqual(state.status, "Success")
 		self.assertEqual(
 			state.summary,
 			f"Draft ready: {PARENT} {state.draft_name}. Total differs: invoice 7,925.00, draft 6,716.10",
@@ -1087,13 +1088,43 @@ class TestIntakeDraft(FrappeTestCase):
 		)
 		self.assertIn("Total differs: invoice 7,925.00, draft 6,716.10", comment)
 
-	def test_total_within_tolerance_or_unread_leaves_the_row_successful(self):
-		# 0.5 % of 7,925.00 is 39.63: a rounding-sized gap is not a mismatch.
-		self.assertEqual(self._state(self._finish_with_total(7900.00, 7925.00)).status, "Success")
-		self.assertEqual(self._state(self._finish_with_total(100.00, None)).status, "Success")
-		# Small totals use the 1.00 floor.
-		self.assertEqual(self._state(self._finish_with_total(10.00, 10.90)).status, "Success")
-		self.assertEqual(self._state(self._finish_with_total(10.00, 11.50)).status, "Needs Review")
+	def _summary(self, made, read):
+		return self._state(self._finish_with_total(made, read)).summary
+
+	def test_total_within_tolerance_unread_or_uncomputed_adds_no_warning(self):
+		for made, read in ((7900.00, 7925.00), (100.00, None), (10.00, 10.90), (0, 500.00), (100.00, "n/a")):
+			self.assertNotIn("Total differs", self._summary(made, read), (made, read))
+		self.assertIn("Total differs", self._summary(10.00, 11.50))
+
+	def test_total_read_as_text_is_parsed_with_the_site_number_format(self):
+		self.assertIn("invoice 7,925.00", self._summary(6716.10, "7,925.00"))
+		self.assertNotIn("Total differs", self._summary(7925.00, "7,925.00"))
+
+	def test_rounded_total_within_tolerance_counts_as_a_match(self):
+		meta = frappe._dict(get_field=lambda name: frappe._dict())
+		values = {"grand_total": 1000.40, "rounded_total": 1000.00}
+		fake = frappe._dict(meta=meta, get=values.get)
+		row = frappe._dict(reading_json=json.dumps({"_document_total": 1002.00}))
+		self.assertEqual(draft._total_mismatch(row, fake), "")
+		values["rounded_total"] = 990.00
+		self.assertIn("Total differs", draft._total_mismatch(row, fake))
+
+	def test_a_failing_tax_fill_still_saves_the_draft_without_taxes(self):
+		row = self._reading_row({"title": "T"})
+
+		def blow_up(doc):
+			doc.notes = "half done"
+			raise RuntimeError("no company")
+
+		with (
+			mock.patch("jarvis.intake.draft._fill_taxes", side_effect=blow_up),
+			mock.patch("frappe.log_error") as log,
+		):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		state = self._state(row)
+		self.assertEqual(state.status, "Success")
+		self.assertFalse(frappe.db.get_value(PARENT, state.draft_name, "notes"))
+		self.assertEqual(log.call_args.kwargs["title"], "Jarvis intake: tax fill skipped")
 
 	# ---- reader schema and prompt ------------------------------------------------
 	def test_total_is_asked_only_for_a_target_with_grand_total(self):
