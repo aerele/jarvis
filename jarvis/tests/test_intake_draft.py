@@ -73,7 +73,10 @@ class _FakeTaxDoc:
 
 	def __init__(self, taxes=None, erpnext=True):
 		self.taxes = taxes or []
-		self.meta = frappe._dict(get_field=lambda name: frappe._dict() if name == "taxes" else None)
+		# A non-empty field: an empty frappe._dict() is falsy and reads as "no taxes table".
+		self.meta = frappe._dict(
+			get_field=lambda name: frappe._dict(fieldname="taxes") if name == "taxes" else None
+		)
 		if erpnext:
 			self.set_missing_values = mock.Mock()
 
@@ -1090,10 +1093,12 @@ class TestIntakeDraft(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value(PARENT, self._state(row).draft_name, "owner"), MAKER)
 
 	def _reading_row(self, reading):
-		rule = self._rule(
-			{"fields": ["title", "grand_total"], "table": None, "match": []},
-		)
-		return self._row(rule, reading_json=json.dumps(reading))
+		# One rule per test: a second enabled rule for the same folder and target is refused.
+		if not getattr(self, "_total_rule", None):
+			self._total_rule = self._rule(
+				{"fields": ["title", "grand_total"], "table": None, "match": []},
+			)
+		return self._row(self._total_rule, reading_json=json.dumps(reading))
 
 	# ---- taxes -----------------------------------------------------------------
 	def test_erpnext_fills_its_missing_values_before_insert(self):
@@ -1156,7 +1161,9 @@ class TestIntakeDraft(FrappeTestCase):
 
 	def test_rounded_total_within_tolerance_counts_as_a_match(self):
 		meta = frappe._dict(get_field=lambda name: frappe._dict())
-		values = {"grand_total": 1000.40, "rounded_total": 1000.00}
+		# Read 1,002.00, tolerance 5.01: grand_total 1,010.00 alone would differ, the rounded
+		# total 1,000.00 matches, so there is no warning; once neither matches there is one.
+		values = {"grand_total": 1010.00, "rounded_total": 1000.00}
 		fake = frappe._dict(meta=meta, get=values.get)
 		row = frappe._dict(reading_json=json.dumps({"_document_total": 1002.00}))
 		self.assertEqual(draft._total_mismatch(row, fake), "")
