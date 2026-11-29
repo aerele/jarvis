@@ -126,10 +126,20 @@ class FieldRefused(ValueError):
 class Spec:
 	"""One accepted entry: a field (``func`` None), an aggregate, or ``*``."""
 
-	__slots__ = ("alias", "arg", "field", "func", "linked", "original", "star", "table")
+	__slots__ = ("alias", "arg", "field", "func", "linked", "original", "star", "table", "via_child")
 
 	def __init__(
-		self, *, table=None, field=None, func=None, alias=None, star=False, original=None, arg=None, linked=()
+		self,
+		*,
+		table=None,
+		field=None,
+		func=None,
+		alias=None,
+		star=False,
+		original=None,
+		arg=None,
+		linked=(),
+		via_child=False,
 	):
 		self.table = table  # doctype holding the field (None for COUNT(*) and *)
 		self.field = field  # field name, "*" for COUNT(*)
@@ -139,6 +149,7 @@ class Spec:
 		self.original = original
 		self.arg = arg  # an aggregate's argument as written ("`tabX`.f", "f", "*")
 		self.linked = linked  # doctypes a filter key reached through link fields, in order
+		self.via_child = via_child  # a filter key that went through a child table first
 
 	@property
 	def key(self) -> str | None:
@@ -444,6 +455,7 @@ def filter_key(tables: Tables, key) -> Spec:
 			f"filter field {text[:80]!r} is not accepted here: it follows more than {MAX_LINK_HOPS} links."
 		)
 	table = tables.resolve(parts[0])
+	via_child = table is not None and table != tables.doctype
 	linked: list[str] = []
 	rest = parts[1:]
 	if table is None:
@@ -462,7 +474,24 @@ def filter_key(tables: Tables, key) -> Spec:
 			)
 		table = target
 		linked.append(table)
-	return Spec(table=table, field=rest[-1], original=key, linked=tuple(linked))
+	return Spec(table=table, field=rest[-1], original=key, linked=tuple(linked), via_child=via_child)
+
+
+def filters_repeat_parents(tables: Tables, specs, groups, orders, conds) -> bool:
+	"""True for a parent read whose filters test a child table's rows (``items.qty``)
+	while nothing it returns, groups or sorts on comes from a child table. Frappe joins
+	the child table for the filter, so each parent comes back once per matching child
+	row: counts, rows and totals would repeat it. A read that names child fields wants
+	one row per child, and is left as it is."""
+	if tables.parent is not None:
+		return False
+
+	def from_child(spec) -> bool:
+		return not spec.linked and spec.table not in (None, tables.doctype)
+
+	if not any(c.spec.via_child or from_child(c.spec) for c in conds):
+		return False
+	return not any(from_child(s) or s.via_child for s in (*specs, *groups, *orders))
 
 
 def _condition(tables: Tables, key, value) -> Condition:
