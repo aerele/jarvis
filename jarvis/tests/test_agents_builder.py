@@ -112,10 +112,13 @@ class TestProposeAgent(BuilderCase):
 		out = self.tool("propose_agent", agent=agent.name, instructions="A new short brief.")
 		self.assertTrue(out["valid"], out)
 
-	def test_the_builder_tools_cannot_be_picked(self):
-		self.assertFalse(set(BUILDER_TOOLS) & set(user_agents.pickable_tools()))
+	def test_the_agent_builder_tools_cannot_be_picked(self):
+		# Amendments 13: the routine tools may be picked (an agent's own thread adds
+		# routines to itself); the tools that build or change agents never.
+		agent_tools = set(user_agents.AGENT_BUILDER_TOOLS)
+		self.assertFalse(agent_tools & set(user_agents.pickable_tools()))
 		for group in user_agents.pickable_groups():
-			self.assertFalse({t["id"] for t in group["tools"]} & set(BUILDER_TOOLS))
+			self.assertFalse({t["id"] for t in group["tools"]} & agent_tools)
 
 
 class TestSaveAgent(BuilderCase):
@@ -206,8 +209,8 @@ class TestSaveAgent(BuilderCase):
 		self.assertEqual(json.loads(stored.tools_json), ["get_list"])
 
 	def test_a_builder_tool_cannot_be_given_to_an_agent(self):
-		with self.assertRaisesRegex(frappe.ValidationError, "save_routine"):
-			self.tool("save_agent", agent_name="Loop", tools=["save_routine"])
+		with self.assertRaisesRegex(frappe.ValidationError, "save_agent"):
+			self.tool("save_agent", agent_name="Loop", tools=["save_agent"])
 		self.assertEqual(self.agents(), 0)
 
 	def test_the_feature_flag_applies(self):
@@ -451,9 +454,14 @@ class TestAgentCannotBuild(BuilderCase):
 		super().setUp()
 		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
 
-	def test_the_four_tools_are_refused_in_a_user_agent_session(self):
+	def test_agent_tools_and_the_save_body_are_refused_in_a_user_agent_session(self):
+		# Amendments 13: the agent's own web thread may only CHECK a routine on itself
+		# (and park a save_routine card, test_agents_abilities); the agent tools and the
+		# save body (which runs only from the person's confirm) stay refused.
 		_agent_run_ctx.set_session_key(f"agent:{self.agent.agent_id}:dashboard:jarvis-chat-x-1")
 		for name, args in self.CALLS.items():
+			if name == "propose_routine":
+				continue
 			with self.subTest(tool=name):
 				if name.endswith("routine"):
 					args = {**args, "agent": self.agent.name}
@@ -480,7 +488,7 @@ class TestAgentCannotBuild(BuilderCase):
 		put the name in the agent's tool list by hand."""
 		frappe.db.set_value(DOCTYPE, self.agent.name, "tools_json", json.dumps(list(BUILDER_TOOLS)))
 		key = f"agent:{self.agent.agent_id}:dashboard:jarvis-chat-x-1"
-		for name in BUILDER_TOOLS:
+		for name in user_agents.AGENT_BUILDER_TOOLS:
 			with self.subTest(tool=name):
 				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name))
 

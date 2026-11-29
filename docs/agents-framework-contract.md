@@ -1004,7 +1004,7 @@ list without the memory pair):
 
 - Read only: every pickable pure read (catalogue kind `read`, in neither `api._WRITE_TOOLS` nor
   `api._GATED_WRITES`) plus `call_connector`, which the broker limits to safe reads at this
-  level.
+  level, plus `propose_routine` and `save_routine` (own web thread only, see below).
 - Can make changes: Read only plus the curated writes `add_comment`, `update_comment`,
   `add_tag`, `remove_tag`, `assign_to`, `unassign_from`, `attach_to_doc`, `create_doc`,
   `update_doc`, `submit_doc`, `send_email`. Every one is pickable and in `_GATED_WRITES`
@@ -1012,7 +1012,7 @@ list without the memory pair):
 - Custom: `tools_json`, as before.
 - `recall` and `remember` are added while `memory_enabled` is on. The derived set must fit
   `MAX_TOOLS` with memory on (`TestAbilityLevels` fails when a new tool breaks it). On the
-  test site: 38 pure reads, Read only 39 tools, Can make changes 50 (52 with memory).
+  test site: 38 pure reads, Read only 41 tools, Can make changes 52 (54 with memory).
 - The runtime allowlist (sync `tools_allow`), `tool_refusal`, the builder card and
   `step_registry.check_steps` / `refused_tool` all read `effective_tools`.
 - ASSUMED (left out of Can make changes on purpose; Custom can still pick the pickable ones):
@@ -1033,6 +1033,31 @@ Telegram sender never sees, and whose confirm skips the agent re-check (`confirm
 a conversation). So in every channel session `tool_refusal` refuses any tool that is not a pure
 read or a memory tool with "Open Jarvis to make changes. On Telegram this agent can only
 read." This applies to Custom agents too; `call_connector` is refused there.
+
+Routines from the agent's own thread (the "New routine" button and greeting put "Help me add
+a routine to this agent." into the agent's own web chat):
+
+- `propose_routine` and `save_routine` are pickable (group "Routines"), in both levels, and in
+  a Custom agent only when listed. `propose_agent` and `save_agent` stay unpickable
+  (`user_agents.AGENT_BUILDER_TOOLS`) and are refused in every agent session and routine run:
+  an agent never creates or changes agents, itself included.
+- `tool_refusal` refuses the two routine tools on a channel key ("An agent adds routines only
+  in its own chat in Jarvis, not here."). `builder.refuse_agent_session(routine=True)` allows
+  them only in an agent's own web (`:dashboard:`) session with a known agent; channel sessions
+  and routine runs are refused.
+- The routine's `agent` is forced to the session's agent when none is given; any other agent is
+  refused with "I can only add routines to myself. Open the other agent to change it."
+  (`builder._own_agent`, inside `_routine_draft`, so `propose_routine`, the park precheck and
+  the card all apply it). The routine is owned by the session user (a shared user's own thread
+  gives a routine owned by them), the full Amendments 9 card is parked, it is saved off, the
+  Amendments 7 save rules and `check_steps` run against THIS agent's effective tools (a write
+  routine on a Read only agent gets the level sentence), and the 20 per agent cap holds.
+- The `save_routine` body never runs in an agent session (`_begin()` without `routine`): it
+  runs only from the person's confirm (`dispatch_confirmed`, no session key). `save_routine` is
+  in `_BRAKE`, so auto mode, "confirm all", a macro or a skill run still park the card.
+- Security trade: a prompt injection inside an agent thread could make the agent propose a
+  routine on itself. A human must still confirm a card that shows every step, the trigger and
+  what each write will do, and the routine is saved switched off; it cannot touch another agent.
 
 Refusal copy in `tool_refusal`: Custom keeps "This agent is not allowed to use the X tool. Its
 owner can add the tool on the Agents page."; a Read only agent asking for a curated write gets

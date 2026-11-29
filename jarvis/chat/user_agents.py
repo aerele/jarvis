@@ -78,9 +78,14 @@ BROWSER_LIMIT_SENTENCE = f"Only {MAX_BROWSER_PER_SITE} agents per workspace can 
 TOOL_PREFIX = "jarvis__"
 # Never picked and never stored in ``tools_json``: they follow ``memory_enabled``.
 MEMORY_TOOLS = ("recall", "remember")
-# The root agent's builder tools. Never picked, and refused in an agent session or a
-# routine run: an agent must not build or change agents.
-BUILDER_TOOLS = ("propose_agent", "save_agent", "propose_routine", "save_routine")
+# The root agent's builder tools (Amendments 13). The agent tools are never picked and
+# refused in every agent session and routine run: an agent must not build or change
+# agents, itself included. The routine tools are allowed in an agent's own WEB thread, for
+# routines on that same agent only (``builder.refuse_agent_session``); a level agent has
+# them, a Custom agent only when listed; refused on a channel and in a routine run.
+AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent")
+ROUTINE_TOOLS = ("propose_routine", "save_routine")
+BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -133,6 +138,7 @@ _GROUP_LABELS = {
 	"hrms": "HR",
 	"india_compliance": "India Compliance",
 	"connectors": "Connectors",
+	"routines": "Routines",
 }
 
 
@@ -262,6 +268,9 @@ def pickable_tools() -> dict[str, str]:
 		if app and app not in installed:
 			continue
 		out[tool] = "connectors" if tool in _CONNECTOR_TOOLS else app or "frappe"
+	for tool in ROUTINE_TOOLS:
+		if tool in registered:
+			out[tool] = "routines"
 	return out
 
 
@@ -271,7 +280,8 @@ def pickable_groups() -> list[dict]:
 
 	groups: dict[str, list] = {}
 	for tool, group in pickable_tools().items():
-		groups.setdefault(group, []).append({"id": tool, "label": tool_label(tool), "kind": tool_kind(tool)})
+		kind = {"propose_routine": "read", "save_routine": "write"}.get(tool) or tool_kind(tool)
+		groups.setdefault(group, []).append({"id": tool, "label": tool_label(tool), "kind": kind})
 	return [
 		{"app": key, "label": _GROUP_LABELS[key], "tools": groups[key]}
 		for key in _GROUP_LABELS
@@ -322,7 +332,8 @@ def level_word(row) -> str:
 
 def level_tools(level: str) -> list[str]:
 	"""The tools a level gives on this site, sorted: every pickable pure read plus
-	``call_connector`` (the broker allows only safe reads at "Read only"), and at
+	``call_connector`` (the broker allows only safe reads at "Read only") and the two
+	routine tools (own web thread only, ``builder.refuse_agent_session``), and at
 	"Can make changes" the curated writes too. Custom has no derived list: ``[]``."""
 	if level not in (LEVEL_READ, LEVEL_CHANGE):
 		return []
@@ -330,6 +341,7 @@ def level_tools(level: str) -> list[str]:
 	tools = {t for t in pickable if is_pure_read(t)}
 	if CONNECTOR_CALL in pickable:
 		tools.add(CONNECTOR_CALL)
+	tools.update(t for t in ROUTINE_TOOLS if t in pickable)
 	if level == LEVEL_CHANGE:
 		tools.update(t for t in CURATED_WRITES if t in pickable)
 	return sorted(tools)
@@ -341,7 +353,7 @@ def ability_tools(row) -> list[str]:
 	level = level_of(row)
 	if level != LEVEL_CUSTOM:
 		return level_tools(level)
-	return [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + BUILDER_TOOLS]
+	return [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + AGENT_BUILDER_TOOLS]
 
 
 def effective_tools(row) -> list[str]:
@@ -658,8 +670,10 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent belongs to someone else, so it cannot act for this user."
 	if not cint(row.enabled):
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
-	if normalize_tool(tool) in BUILDER_TOOLS:
+	if normalize_tool(tool) in AGENT_BUILDER_TOOLS:
 		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
+	if normalize_tool(tool) in ROUTINE_TOOLS and not web:
+		return "An agent adds routines only in its own chat in Jarvis, not here."
 	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.

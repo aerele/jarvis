@@ -10,8 +10,10 @@ confirmed it. The save goes through the same code as the Agents page
 same validation, caps and owner-only rules apply.
 
 An agent must not build or change agents: every function here refuses inside a user
-agent session or a routine run (``user_agents.agent_context``), and the four names are
-kept off the pickable tool list (``user_agents.BUILDER_TOOLS``).
+agent session or a routine run (``user_agents.agent_context``), and ``propose_agent`` /
+``save_agent`` are never pickable (``user_agents.AGENT_BUILDER_TOOLS``). The one exception
+(Amendments 13): an agent's own web thread may check a routine and park a
+``save_routine`` card for a routine on that same agent (``refuse_agent_session``).
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ MAX_NAME = 140  # Jarvis User Agent.agent_name
 MAX_TITLE = 140  # Jarvis Routine.title
 MAX_LABEL = 140  # a routine step's label
 NOT_FOUND = "This agent was not found, or it is not shared with you."
+OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
 WORKSPACE_DEFAULT = "Workspace default"
 MAX_CHOICES = 40
 CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
@@ -85,18 +88,41 @@ QUESTIONS = (
 # --------------------------------------------------------------------------- #
 # guards
 # --------------------------------------------------------------------------- #
-def refuse_agent_session() -> None:
+def refuse_agent_session(routine: bool = False) -> None:
 	"""Builder tools belong to the main chat. A user agent's session and a routine run
-	never build or change agents."""
-	if user_agents.agent_context() is not None:
-		raise PermissionDeniedError(
-			"An agent cannot build or change agents. Ask in the main Jarvis chat instead."
-		)
+	never build or change agents, the agent itself included.
+
+	The one exception (Amendments 13): ``routine=True`` (checking a routine, or parking
+	the card of a ``save_routine``) is allowed in an agent's own WEB thread, a person at
+	the browser. The routine is then held to that same agent (``_own_agent``). Channel
+	sessions and routine runs are refused. The ``save_routine`` body itself never runs in
+	an agent session: it runs only from the person's confirm, which has none."""
+	context = user_agents.agent_context()
+	if context is None:
+		return
+	if routine and context.agent and not context.routine and not context.get("channel"):
+		return
+	raise PermissionDeniedError(
+		"An agent cannot build or change agents. Ask in the main Jarvis chat instead."
+	)
 
 
-def _begin() -> str:
+def _own_agent(agent: str) -> str:
+	"""In an agent's own web thread, the routine's agent: that agent (when none is
+	named), else a refusal for any other agent. Outside an agent session: ``agent``."""
+	context = user_agents.agent_context()
+	if context is None or not context.agent:
+		return agent
+	if not agent:
+		return context.agent
+	if agent != context.agent:
+		frappe.throw(_(OTHER_AGENT), frappe.PermissionError)
+	return agent
+
+
+def _begin(routine: bool = False) -> str:
 	"""The session user, after the checks every builder tool starts with."""
-	refuse_agent_session()
+	refuse_agent_session(routine)
 	user_agents.require_enabled()
 	return frappe.session.user
 
@@ -150,7 +176,7 @@ def precheck(tool: str, args: dict) -> dict:
 	Returns the call in its final form (Amendments 9): text cleaned, lists parsed and
 	de-duplicated, defaults made explicit, a template resolved into its steps. The gate
 	builds the card from it, seals it, and Confirm runs exactly it."""
-	user = _begin()
+	user = _begin(routine=tool == "save_routine")
 	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
 	if tool == "save_agent":
 		return _agent_call(user, spec)[0]
@@ -388,7 +414,7 @@ def guide_text() -> str:
 # --------------------------------------------------------------------------- #
 def propose_routine(**spec) -> dict:
 	"""Check a routine draft and describe it in plain words. Nothing is saved."""
-	user = _begin()
+	user = _begin(routine=True)
 	try:
 		draft = _routine_draft(user, spec)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
@@ -461,7 +487,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	the agent is usable by the caller, ``check_steps``, ``validate_condition``, the
 	per-agent cap and the routine's own save rules (``validate`` of a copy that is not
 	saved)."""
-	agent = _text(spec.get("agent"), _("The agent"))
+	agent = _own_agent(_text(spec.get("agent"), _("The agent")))
 	_require_agent(agent, user)
 	steps, trigger, title = _plan(spec)
 	rows = [
