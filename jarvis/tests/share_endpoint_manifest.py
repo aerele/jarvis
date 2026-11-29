@@ -613,6 +613,7 @@ _unrelated(
     ping_admin
     ping_agent
     reset_agent_pairing
+    sync_connection_now
     """,
 )
 
@@ -642,6 +643,14 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.connection_heal",
+	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
