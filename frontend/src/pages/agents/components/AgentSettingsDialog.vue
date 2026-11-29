@@ -45,7 +45,7 @@
 					<h3 class="text-base font-medium text-ink-gray-9">What it may do</h3>
 					<AgentAbilityChoice
 						:modelValue="draft.ability"
-						:abilities="agent.abilities || []"
+						:abilities="draft.ability === agent.ability ? agent.abilities || [] : []"
 						:disabled="!editable"
 						@update:modelValue="pickAbility"
 					/>

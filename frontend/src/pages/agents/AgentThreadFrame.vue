@@ -204,25 +204,25 @@ async function onDeleted(name) {
    label (lib/agentTheme.js: every preset keeps 4.5:1 or more). The soft tint is mixed with the
    theme's own surface, so the dark theme gets a dark tint. The rules need !important and the
    extra class: the chat sets these colours inline and in scoped rules of its own. */
-.agent-themed .jv-chat-header {
+.jv-root.agent-themed .jv-chat-header {
 	border-top: 2px solid var(--agent-accent);
 }
-.agent-themed [data-agent][aria-pressed="true"] {
+.jv-root.agent-themed [data-agent][aria-pressed="true"] {
 	background: var(--agent-accent-soft) !important;
 }
-.agent-themed .jv-ububble {
+.jv-root.agent-themed .jv-ububble {
 	background: var(--agent-accent-soft) !important;
 }
-.agent-themed .jv-sendbtn.ready:not(:disabled),
-.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
+.jv-root.agent-themed .jv-sendbtn.ready:not(:disabled),
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
 	background: var(--agent-accent) !important;
 	border-color: var(--agent-accent) !important;
 }
-.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
 	filter: brightness(0.92);
 }
-.agent-themed .jv-sendbtn.ready svg,
-.agent-themed .jv-sendbtn.ready:hover:not(:disabled) svg {
+.jv-root.agent-themed .jv-sendbtn.ready svg,
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) svg {
 	stroke: #fff !important;
 }
 </style>

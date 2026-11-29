@@ -3,21 +3,23 @@
 		<section v-if="waiting.length" class="flex flex-col gap-2" data-section="waiting">
 			<h3 class="text-base font-medium text-ink-gray-9">Waiting for you</h3>
 			<div class="divide-y rounded-lg border">
-				<button
+				<div
 					v-for="r in waiting"
 					:key="r.name"
-					type="button"
-					class="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-surface-gray-1"
-					:data-run="r.name"
-					@click="open(r)"
+					class="flex items-center gap-2 px-3 py-2.5"
 				>
 					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">
 						{{ r.routine_title || "Routine" }}
 					</span>
-					<Badge variant="subtle" theme="orange" label="Waiting for you" />
-				</button>
+					<Button variant="ghost" :data-run="r.name" @click="open(r)">
+						<Badge variant="subtle" theme="orange" label="Waiting for you" />
+					</Button>
+				</div>
 			</div>
 		</section>
+
+		<!-- Routines sit between the two run lists: Waiting for you, Routines, Recent runs. -->
+		<slot name="routines" />
 
 		<section class="flex flex-col gap-2" data-section="recent">
 			<div class="flex items-center justify-between gap-2">
@@ -36,14 +38,7 @@
 			</div>
 			<p v-else-if="!runs.length" class="text-p-sm text-ink-gray-5">No runs yet.</p>
 			<div v-else class="divide-y rounded-lg border">
-				<button
-					v-for="r in recent"
-					:key="r.name"
-					type="button"
-					class="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-surface-gray-1"
-					:data-run="r.name"
-					@click="open(r)"
-				>
+				<div v-for="r in recent" :key="r.name" class="flex items-center gap-2 px-3 py-2.5">
 					<div class="min-w-0 flex-1">
 						<div class="truncate text-base text-ink-gray-9">
 							{{ r.routine_title || "Routine" }}
@@ -52,12 +47,14 @@
 							{{ timeAgo(r.started_at) || "-" }}
 						</div>
 					</div>
-					<Badge
-						variant="subtle"
-						:theme="runStatusTheme(r.status)"
-						:label="runStatusLabel(r.status)"
-					/>
-				</button>
+					<Button variant="ghost" :data-run="r.name" @click="open(r)">
+						<Badge
+							variant="subtle"
+							:theme="runStatusTheme(r.status)"
+							:label="runStatusLabel(r.status)"
+						/>
+					</Button>
+				</div>
 			</div>
 		</section>
 

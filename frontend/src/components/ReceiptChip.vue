@@ -128,7 +128,7 @@
 				<!-- A saved agent or routine opens in the app (an SPA route), not on the Desk record. -->
 				<a
 					v-if="singleRoute"
-					:href="singleRoute.to"
+					:href="routeHref(singleRoute.to)"
 					class="jv-receipt-open"
 					data-spa-link
 					@click.prevent="goTo(singleRoute.to)"
@@ -291,6 +291,10 @@ const singleRoute = computed(() => {
 	const t = view.value.targets;
 	return view.value.count === 1 && t.length === 1 && t[0].to ? t[0] : null;
 });
+// The address with the app's base path, so open in a new tab works.
+function routeHref(to) {
+	return router ? router.resolve(to).href : to;
+}
 function goTo(to) {
 	if (router) router.push(to);
 	else window.location.assign(to);

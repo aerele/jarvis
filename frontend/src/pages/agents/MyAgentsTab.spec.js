@@ -259,7 +259,9 @@ describe("MyAgentsTab: actions", () => {
 		);
 		expect(btn(row(w, "c"), "Chat").attributes("disabled")).toBeUndefined();
 		expect(btn(row(w, "c"), "Run now").attributes("disabled")).toBeDefined();
-		expect(btn(row(w, "c"), "Run now").attributes("data-tooltip")).toContain("add a prompt");
+		expect(btn(row(w, "c"), "Run now").attributes("data-tooltip")).toContain(
+			"prompt for each run"
+		);
 	});
 
 	it("shows the server's sentence when Chat is refused", async () => {

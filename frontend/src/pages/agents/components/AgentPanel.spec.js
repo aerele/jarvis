@@ -7,7 +7,7 @@ vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("@/api/userAgents", () => ua);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 vi.mock("./AgentRunsSection.vue", () => ({
-	default: { template: "<div data-section='runs' />" },
+	default: { template: "<div data-section='runs'><slot name='routines' /></div>" },
 }));
 vi.mock("./AgentRoutinesSection.vue", () => ({
 	default: {
@@ -62,13 +62,16 @@ describe("AgentPanel as an Activity column", () => {
 		expect(w.find("h2.sr-only").text()).toBe("Activity");
 	});
 
-	it("shows runs, routines, apps and Telegram to the owner, in that order", () => {
+	it("shows runs (with the routines in between), apps and Telegram to the owner", () => {
 		expect(sections(mountPanel())).toEqual(["runs", "routines", "apps", "telegram"]);
+		expect(mountPanel().find("[data-section='runs'] [data-section='routines']").exists()).toBe(
+			true
+		);
 	});
 
-	it("shows a shared person routines and apps only", () => {
+	it("keeps runs for a shared person: they run their own copies and may approve a waiting one", () => {
 		const w = mountPanel({ agent: agent({ is_owner: false, can_edit: false }) });
-		expect(sections(w)).toEqual(["routines", "apps"]);
+		expect(sections(w)).toEqual(["runs", "routines", "apps"]);
 	});
 
 	it("adds no placeholder sections", () => {

@@ -32,17 +32,18 @@
 		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
 			<h2 class="sr-only">Activity</h2>
 			<div class="flex flex-col gap-6 p-5">
-				<AgentRunsSection
-					v-if="agent.is_owner"
-					:key="'runs-' + agent.name"
-					:agent="agent"
-				/>
-				<AgentRoutinesSection
-					:key="'routines-' + agent.name"
-					:agent="agent"
-					:thread="thread"
-					@ask="(text) => emit('ask', text)"
-				/>
+				<!-- A shared person has runs too (their own copies of routines): the run view with
+				     its Approve and Reject must stay reachable for them. -->
+				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent">
+					<template #routines>
+						<AgentRoutinesSection
+							:key="'routines-' + agent.name"
+							:agent="agent"
+							:thread="thread"
+							@ask="(text) => emit('ask', text)"
+						/>
+					</template>
+				</AgentRunsSection>
 				<AgentAppsSection />
 				<AgentTelegramSection
 					v-if="agent.is_owner"

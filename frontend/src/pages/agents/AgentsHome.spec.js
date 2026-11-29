@@ -143,6 +143,8 @@ describe("AgentsHome states", () => {
 		await w.find("[data-label='New agent']").trigger("click");
 		await w.find(".made").trigger("click");
 		expect(router.push).not.toHaveBeenCalled();
+		// the new agent is selected, so closing the wizard early leaves its panel, not a blank page
+		expect(w.find(".panel").exists()).toBe(true);
 	});
 
 	it("disables New agent with a reason when can_create is false", async () => {

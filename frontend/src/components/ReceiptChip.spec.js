@@ -3,7 +3,12 @@ import { mount } from "@vue/test-utils";
 import ReceiptChip from "./ReceiptChip.vue";
 
 const routerPush = vi.hoisted(() => vi.fn());
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: routerPush }) }));
+vi.mock("vue-router", () => ({
+	useRouter: () => ({
+		push: routerPush,
+		resolve: (to) => ({ href: "/jarvis" + to }),
+	}),
+}));
 vi.mock("frappe-ui", () => ({
 	Button: {
 		props: ["loading"],
@@ -217,7 +222,7 @@ describe("ReceiptChip saved agent", () => {
 		const a = w.find("[data-spa-link]");
 		expect(a.exists()).toBe(true);
 		expect(a.text()).toBe("Open Sales bot");
-		expect(a.attributes("href")).toBe("/agents?agent=UA-0007");
+		expect(a.attributes("href")).toBe("/jarvis/agents?agent=UA-0007"); // with the base path
 		expect(w.text()).not.toContain("UA-0007");
 		expect(w.html()).not.toContain("/app/");
 		a.trigger("click");

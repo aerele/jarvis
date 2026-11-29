@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import fs from "node:fs";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const api = vi.hoisted(() => ({ listAgentRuns: vi.fn(), getRun: vi.fn() }));
@@ -33,6 +34,25 @@ beforeEach(() => {
 });
 
 describe("AgentRunsSection", () => {
+	it("puts the routines between Waiting for you and Recent runs", async () => {
+		api.listAgentRuns.mockResolvedValue([run("w1", "waiting_approval")]);
+		const w = mount(AgentRunsSection, {
+			props: { agent: { name: "a1" } },
+			slots: { routines: "<div data-section='routines' />" },
+		});
+		await flushPromises();
+		const order = w
+			.findAll("[data-section]")
+			.map((n) => n.attributes("data-section"))
+			.filter((n) => n !== "runs");
+		expect(order).toEqual(["waiting", "routines", "recent"]);
+	});
+
+	it("rows use a frappe-ui Button around the Badge, no hand-rolled button", () => {
+		const src = fs.readFileSync("src/pages/agents/components/AgentRunsSection.vue", "utf8");
+		expect(src.slice(0, src.indexOf("<script"))).not.toMatch(/<button/);
+	});
+
 	it("hides Waiting for you when no run waits", async () => {
 		api.listAgentRuns.mockResolvedValue([run("r1"), run("r2", "failed")]);
 		const w = mountSection();

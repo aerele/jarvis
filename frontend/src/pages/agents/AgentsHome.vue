@@ -216,6 +216,7 @@ async function onDeleted(name) {
 // The wizard made the agent and opens its thread itself (with "Getting the agent ready").
 function onCreated(agent) {
 	upsert(agent);
+	selected.value = agent.name; // so the page is not blank if the wizard closes before the thread opens
 }
 
 onMounted(() => {

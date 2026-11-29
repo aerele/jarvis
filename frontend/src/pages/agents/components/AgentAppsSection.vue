@@ -48,10 +48,17 @@ async function load() {
 }
 
 // The catalogue is the Connectors pane of Settings (the router has no page for it), so that is
-// where the button goes. A route from the server wins when the router knows it.
+// where the button goes. A route from the server wins when the router knows it: the router's
+// catch-all makes every path "resolve", so a NotFound match counts as unknown. A
+// `?settings=<pane>` route opens that pane here, since the app reads that param only on load.
 function connect() {
 	const to = catalogueRoute.value;
-	if (to && router.resolve(to)?.matched?.length) return router.push(to);
+	const resolved = to ? router.resolve(to) : null;
+	if (resolved && resolved.name !== "NotFound" && resolved.matched?.length) {
+		const pane = resolved.query?.settings;
+		if (pane) return shell.openSettings(pane, { browse: true });
+		return router.push(to);
+	}
 	shell.openSettings("connectors", { browse: true });
 }
 

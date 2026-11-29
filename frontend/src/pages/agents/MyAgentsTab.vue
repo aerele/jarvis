@@ -173,7 +173,7 @@
 		</div>
 
 		<!-- New agent is the same wizard as on the Agents page. It opens the agent's own thread. -->
-		<AgentCreateDialog v-model="dialogOpen" />
+		<AgentCreateDialog v-model="dialogOpen" @created="emit('reload')" />
 	</div>
 </template>
 
@@ -320,7 +320,7 @@ function notReadyReason(row) {
 }
 function runReason(row) {
 	if (!row.ready) return notReadyReason(row).replace("Chat opens", "Run now works");
-	if (!row.schedule.prompt) return "Edit the agent and add a prompt for each run first.";
+	if (!row.schedule.prompt) return "Give the agent a prompt for each run first.";
 	return "Run now";
 }
 function lastRunHint(row) {

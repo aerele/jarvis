@@ -178,6 +178,14 @@ describe("AgentSettingsDialog, what it may do", () => {
 		expect(w.find("[data-ability-lines]").text()).toContain("Reads your ERP data");
 	});
 
+	it("does not show the stored lines under a choice that is not saved yet", async () => {
+		const w = await mountDialog();
+		await w.find("[data-ability='change']").trigger("click");
+		expect(w.find("[data-ability-lines]").exists()).toBe(false);
+		await w.find("[data-ability='read']").trigger("click");
+		expect(w.find("[data-ability-lines]").exists()).toBe(true);
+	});
+
 	it("a custom set shows the Badge and is replaced only after a confirm", async () => {
 		api.updateAgent.mockResolvedValue(agent());
 		const w = await mountDialog({

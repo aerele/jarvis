@@ -56,6 +56,27 @@ describe("AgentAppsSection", () => {
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 	});
 
+	it("treats the router's catch-all NotFound as unknown, not as the catalogue", async () => {
+		router.resolve.mockReturnValue({ name: "NotFound", matched: [{}] });
+		const w = await mountSection();
+		await w.find("[data-label='Connect apps']").trigger("click");
+		expect(router.push).not.toHaveBeenCalled();
+		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
+	});
+
+	it("opens the pane a ?settings= route names, since the app reads that param only on load", async () => {
+		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "/?settings=connectors" });
+		router.resolve.mockReturnValue({
+			name: "Chat",
+			matched: [{}],
+			query: { settings: "connectors" },
+		});
+		const w = await mountSection();
+		await w.find("[data-label='Connect apps']").trigger("click");
+		expect(router.push).not.toHaveBeenCalled();
+		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
+	});
+
 	it("falls back too when the server sent no route or the call failed", async () => {
 		api.listMyApps.mockRejectedValue(new Error("x"));
 		const w = await mountSection();

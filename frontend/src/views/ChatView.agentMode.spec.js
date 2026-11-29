@@ -137,4 +137,19 @@ describe("ChatView agent mode", () => {
 		const review = fs.readFileSync("src/pages/skills/ReviewTab.vue", "utf8");
 		expect(review).toContain("setChatPrefill");
 	});
+
+	it("A5: the SFC compiles, and has ONE root element (the Agents theme relies on class and style fallthrough)", async () => {
+		const { parse, compileTemplate } = await import("@vue/compiler-sfc");
+		const { descriptor, errors } = parse(source, { filename: "ChatView.vue" });
+		expect(errors).toEqual([]);
+		const compiled = compileTemplate({
+			source: descriptor.template.content,
+			filename: "ChatView.vue",
+			id: "chatview",
+		});
+		expect(compiled.errors).toEqual([]);
+		const roots = descriptor.template.ast.children.filter((n) => n.type === 1);
+		expect(roots).toHaveLength(1);
+		expect(roots[0].tag).toBe("div");
+	});
 });
