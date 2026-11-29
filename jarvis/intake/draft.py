@@ -10,6 +10,7 @@ Expected outcomes set the row's final status here and return; unexpected errors 
 and the worker turns them into a Failed row.
 """
 
+import copy
 import difflib
 import math
 import re
@@ -702,11 +703,17 @@ def create(
 			# instead of inserting a second one.
 			row.db_set({"draft_doctype": doc.doctype, "draft_name": doc.name})
 		lines = _ignored_blanks(s, values, missing, unresolved)
+		field_count = len(lines)
+		mismatch = _total_mismatch(row, doc)
+		if mismatch:
+			lines.append(mismatch)
 		_attach_and_comment(row, doc, lines, resumed, note)
 	status = "Needs Review" if missing else "Success"
 	summary = f"Draft ready: {doc.doctype} {doc.name}"
-	if lines:
-		summary += f" ({len(lines)} field(s) to check)"
+	if field_count:
+		summary += f" ({field_count} field(s) to check)"
+	if mismatch:
+		summary += f". {mismatch}"
 	row.db_set(
 		{
 			"status": status,
@@ -716,8 +723,29 @@ def create(
 		}
 	)
 	_guarded(_write_back, row, trigger, status, doc.name)
-	notify.notify(uploader, _with_note(f"Draft ready: {doc.doctype} {doc.name}", note), doc)
+	bell = f"Draft ready: {doc.doctype} {doc.name}" + (f". {mismatch}" if mismatch else "")
+	notify.notify(uploader, _with_note(bell, note), doc)
 	return doc.doctype, doc.name
+
+
+def _total_mismatch(row, doc) -> str:
+	"""A plain sentence when the file's printed grand total and the draft's differ by more
+	than the tolerance (the larger of 1.00 and 0.5 % of the printed total); else ``""``.
+	Nothing is said when no total was read (or it is not a number), the target has no
+	``grand_total``, or the draft's total was not computed. The draft matches when its
+	grand total or its rounded total is within the tolerance."""
+	if not doc.meta.get_field("grand_total") or not doc.get("grand_total"):
+		return ""
+	raw = frappe.parse_json(row.get("reading_json") or "{}").get(intake_spec.DOCUMENT_TOTAL)
+	read = _number(raw, "Currency", _site_formats()[0])
+	if read is None:
+		return ""
+	made = doc.get("grand_total")
+	rounded = doc.get("rounded_total") if doc.meta.get_field("rounded_total") else None
+	tolerance = max(1.0, 0.005 * abs(read))
+	if any(abs(total - read) <= tolerance for total in (made, rounded) if total):
+		return ""
+	return f"Total differs: invoice {read:,.2f}, draft {made:,.2f}"
 
 
 def existing_draft(row) -> tuple[str, str] | None:
@@ -781,6 +809,40 @@ def _attach_and_comment(row, doc, lines: list[str], resumed: bool, note: str = "
 		_guarded(doc.add_comment, "Comment", "<br>".join(escape_html(line) for line in lines + extra))
 
 
+def _fill_taxes(doc) -> None:
+	"""Let an ERPNext transaction fill its own missing values (tax template and rows, party
+	details) before the insert, as ERPNext does for the documents it maps. A server-side
+	insert only runs ``set_missing_values(for_validate=True)``, which picks the template but
+	appends no rows, so a draft would keep a template and no tax rows. ERPNext fills only
+	what is empty, so read values survive. Does nothing for a target without
+	``set_missing_values`` or a ``taxes`` table, or one that already has tax rows."""
+	if not (doc.meta.get_field("taxes") and hasattr(doc, "set_missing_values")) or doc.get("taxes"):
+		return
+	doc.set_missing_values()
+
+
+def _filled_doc(payload: dict):
+	"""The Document for ``payload`` with ERPNext's missing values filled, best effort: the
+	fill can raise on a partly read payload, and a draft that used to save without taxes
+	must still save. On a failure the fill is rolled back and the Document is rebuilt from
+	the payload, since the failed call may have half-changed it."""
+	# new_doc, not get_doc: it applies the doctype's and the uploader's defaults (the company
+	# first of all) the way a new form does. ERPNext's fill needs the company and would stop
+	# with "Please select a Company", because get_doc only gets those defaults inside insert().
+	doc = frappe.new_doc(payload["doctype"])
+	doc.update({k: v for k, v in copy.deepcopy(payload).items() if k != "doctype"})
+	savepoint = "jarvis_intake_fill"
+	frappe.db.savepoint(savepoint)
+	try:
+		_fill_taxes(doc)
+	except Exception:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.log_error(title="Jarvis intake: tax fill skipped", message=frappe.get_traceback())
+		return frappe.get_doc(copy.deepcopy(payload))
+	frappe.db.release_savepoint(savepoint)
+	return doc
+
+
 def _insert(
 	row, trigger, s, values: dict, allow_missing: bool, keep: bool = False, tell_uploader: bool = True
 ):
@@ -796,7 +858,8 @@ def _insert(
 	savepoint = "jarvis_intake_draft"
 	frappe.db.savepoint(savepoint)
 	try:
-		doc = frappe.get_doc(payload).insert(ignore_mandatory=allow_missing)
+		doc = _filled_doc(payload)
+		doc.insert(ignore_mandatory=allow_missing)
 	except frappe.PermissionError:
 		frappe.db.rollback(save_point=savepoint)
 		_fail(row, trigger, guards.create_refusal_text(s.target), tell_uploader=tell_uploader, keep=keep)
