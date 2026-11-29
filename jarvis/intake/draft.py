@@ -890,7 +890,14 @@ def _write_back(row, trigger, status: str, draft_name: str | None) -> None:
 	if not record_doctype or not (status_field or link_field):
 		return  # nothing configured to write: not even a look at the record
 	if cint(frappe.db.get_value(record_doctype, row.target_docname, "docstatus")) in (1, 2):
-		return  # expected for a rule on submitted records: the books' documents stay as they are
+		# Expected for a rule on submitted records: the books' documents stay as they are.
+		# One manager-facing line on the row (never over a failure reason already there).
+		if not row.get("detail"):
+			row.db_set(
+				"detail",
+				f"Status not written back: {record_doctype} {row.target_docname} is submitted or cancelled.",
+			)
+		return
 	meta = frappe.get_meta(record_doctype)
 	updates = {}
 	if status_field and meta.has_field(status_field):

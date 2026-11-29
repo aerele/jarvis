@@ -1054,7 +1054,7 @@ class TestIntakeDraft(FrappeTestCase):
 		draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "Success")
 
-	def test_write_back_leaves_a_submitted_record_alone_without_an_error_log(self):
+	def test_write_back_leaves_a_submitted_record_alone_with_a_detail_line_and_no_error_log(self):
 		sheet = frappe.get_doc({"doctype": RECORD, "progress": "new"}).insert()
 		frappe.db.set_value(RECORD, sheet.name, "docstatus", 1, update_modified=False)
 		rule = self._rule(
@@ -1068,25 +1068,24 @@ class TestIntakeDraft(FrappeTestCase):
 			draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "new")
 		log.assert_not_called()  # a rule on submitted records is a normal setup, not a fault
+		state = self._state(row)
+		self.assertIn(f"{RECORD} {sheet.name} is submitted", state.detail)
+		self.assertNotIn("Status not written back", state.summary or "")
 
-	def test_write_back_with_no_field_configured_does_nothing_and_logs_nothing(self):
+	def test_write_back_with_no_field_configured_leaves_the_record_and_the_row_alone(self):
 		sheet = frappe.get_doc({"doctype": RECORD, "progress": "new"}).insert()
 		frappe.db.set_value(RECORD, sheet.name, "docstatus", 1, update_modified=False)
 		rule = self._rule(
 			intake_source="Record",
 			intake_folder=None,
 			intake_record_doctype=RECORD,
-			intake_status_field=None,
-			intake_link_field=None,
 		)
 		row = self._row(rule, target_docname=sheet.name)
-		with (
-			mock.patch("frappe.log_error") as log,
-			mock.patch("frappe.db.set_value") as write,
-		):
-			draft.write_back(row, rule, "Success", "X-1")
+		with mock.patch("frappe.log_error") as log:
+			draft.finish(row, self._simple_reading())
 		log.assert_not_called()
-		write.assert_not_called()
+		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "new")
+		self.assertFalse(self._state(row).detail)
 
 	def test_the_draft_belongs_to_the_uploader(self):
 		rule = self._rule()
