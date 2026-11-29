@@ -69,29 +69,14 @@ def _user(email, roles):
 class _FakeTaxDoc:
 	"""Stands in for an ERPNext document: only the surface ``_fill_taxes`` touches."""
 
-	def __init__(self, **values):
-		self.values = {"taxes": [], **values}
-		self.meta = frappe._dict(
-			get_field=lambda name: {
-				"taxes_and_charges": frappe._dict(options="Purchase Taxes and Charges Template"),
-				"taxes": frappe._dict(options="Purchase Taxes and Charges"),
-			}.get(name)
-		)
-		self.append_taxes_from_master = mock.Mock()
+	def __init__(self, taxes=None, erpnext=True):
+		self.taxes = taxes or []
+		self.meta = frappe._dict(get_field=lambda name: frappe._dict() if name == "taxes" else None)
+		if erpnext:
+			self.set_missing_values = mock.Mock()
 
-	def get(self, key, default=None):
-		return self.values.get(key, default)
-
-	def __getattr__(self, key):
-		if key == "values":
-			raise AttributeError(key)
-		return self.values.get(key)
-
-	def __setattr__(self, key, value):
-		if key in ("values", "meta", "append_taxes_from_master"):
-			object.__setattr__(self, key, value)
-		else:
-			self.values[key] = value
+	def get(self, key):
+		return getattr(self, key, None)
 
 
 class TestIntakeDraft(FrappeTestCase):
@@ -1057,32 +1042,18 @@ class TestIntakeDraft(FrappeTestCase):
 		return self._row(rule, reading_json=json.dumps(reading))
 
 	# ---- taxes -----------------------------------------------------------------
-	def test_taxes_come_from_the_template_without_the_accounts_setting(self):
-		doc = _FakeTaxDoc(taxes_and_charges="Input GST In-state - NPM")
-		with mock.patch("frappe.get_single_value") as setting:
-			draft._fill_taxes(doc)
-		doc.append_taxes_from_master.assert_called_once_with("Purchase Taxes and Charges Template")
-		setting.assert_not_called()
+	def test_erpnext_fills_its_missing_values_before_insert(self):
+		doc = _FakeTaxDoc()
+		draft._fill_taxes(doc)
+		doc.set_missing_values.assert_called_once_with()
 
-	def test_default_template_is_resolved_before_the_rows_are_appended(self):
-		doc = _FakeTaxDoc(company="NPM")
-		with mock.patch("frappe.get_list", return_value=["Default GST"]) as lookup:
-			draft._fill_taxes(doc)
-		self.assertEqual(lookup.call_args.kwargs["filters"], {"is_default": 1, "company": "NPM"})
-		self.assertEqual(doc.taxes_and_charges, "Default GST")
-		doc.append_taxes_from_master.assert_called_once()
-
-	def test_taxes_left_alone_when_rows_exist_or_no_template_or_not_erpnext(self):
-		rows = _FakeTaxDoc(taxes_and_charges="T", taxes=[{"account_head": "x"}])
-		pos = _FakeTaxDoc(taxes_and_charges="T", is_pos=1)
-		bare = _FakeTaxDoc()
-		for doc in (rows, pos, bare):
-			draft._fill_taxes(doc)
-			doc.append_taxes_from_master.assert_not_called()
-		# A target without ERPNext's helper (this site's own test doctype) is untouched.
-		plain = frappe.get_doc({"doctype": PARENT, "title": "T"})
-		draft._fill_taxes(plain)
-		self.assertFalse(plain.get("notes"))
+	def test_taxes_left_alone_when_rows_exist_or_not_erpnext(self):
+		rows = _FakeTaxDoc(taxes=[{"account_head": "x"}])
+		draft._fill_taxes(rows)
+		rows.set_missing_values.assert_not_called()
+		# A target without ERPNext's set_missing_values (this site's own test doctype) is untouched.
+		draft._fill_taxes(_FakeTaxDoc(erpnext=False))
+		draft._fill_taxes(frappe.get_doc({"doctype": PARENT, "title": "T"}))
 
 	def test_insert_fills_taxes_before_it_saves(self):
 		row = self._reading_row({"title": "T"})
