@@ -1,12 +1,13 @@
 """Intake draft stage: link matching as the uploader, the required-field gate, the draft."""
 
 import json
+import types
 from unittest import mock
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.intake import draft, guards, notify, spec
+from jarvis.intake import draft, guards, notify, reader, spec
 from jarvis.intake import spec as intake_spec_module
 
 PARENT = "Intake Test Order"
@@ -68,6 +69,22 @@ def _user(email, roles):
 	).insert(ignore_permissions=True)
 
 
+class _FakeTaxDoc:
+	"""Stands in for an ERPNext document: only the surface ``_fill_taxes`` touches."""
+
+	def __init__(self, taxes=None, erpnext=True):
+		self.taxes = taxes or []
+		# A non-empty field: an empty frappe._dict() is falsy and reads as "no taxes table".
+		self.meta = frappe._dict(
+			get_field=lambda name: frappe._dict(fieldname="taxes") if name == "taxes" else None
+		)
+		if erpnext:
+			self.set_missing_values = mock.Mock()
+
+	def get(self, key):
+		return getattr(self, key, None)
+
+
 class TestIntakeDraft(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -101,6 +118,7 @@ class TestIntakeDraft(FrappeTestCase):
 				_field("notes", "Small Text"),
 				_field("priority", "Select", options="Low\nHigh"),
 				_field("urgency", "Select", options="Low\nMedium\nHigh", default="Medium"),
+				_field("grand_total", "Currency"),
 				_field("items", "Table", options=CHILD),
 			],
 			[
@@ -1074,3 +1092,118 @@ class TestIntakeDraft(FrappeTestCase):
 		row = self._row(rule, uploader=MAKER)
 		draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(PARENT, self._state(row).draft_name, "owner"), MAKER)
+
+	def _reading_row(self, reading):
+		# One rule per test: a second enabled rule for the same folder and target is refused.
+		if not getattr(self, "_total_rule", None):
+			self._total_rule = self._rule(
+				{"fields": ["title", "grand_total"], "table": None, "match": []},
+			)
+		return self._row(self._total_rule, reading_json=json.dumps(reading))
+
+	# ---- taxes -----------------------------------------------------------------
+	def test_erpnext_fills_its_missing_values_before_insert(self):
+		doc = _FakeTaxDoc()
+		draft._fill_taxes(doc)
+		doc.set_missing_values.assert_called_once_with()
+
+	def test_taxes_left_alone_when_rows_exist_or_not_erpnext(self):
+		rows = _FakeTaxDoc(taxes=[{"account_head": "x"}])
+		draft._fill_taxes(rows)
+		rows.set_missing_values.assert_not_called()
+		# A target without ERPNext's set_missing_values (this site's own test doctype) is untouched.
+		draft._fill_taxes(_FakeTaxDoc(erpnext=False))
+		draft._fill_taxes(frappe.get_doc({"doctype": PARENT, "title": "T"}))
+
+	def test_insert_fills_taxes_before_it_saves(self):
+		row = self._reading_row({"title": "T"})
+
+		def fill(doc):
+			doc.notes = "filled before insert"
+
+		with mock.patch("jarvis.intake.draft._fill_taxes", side_effect=fill):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		self.assertEqual(
+			frappe.db.get_value(PARENT, self._state(row).draft_name, "notes"), "filled before insert"
+		)
+
+	# ---- total check -----------------------------------------------------------
+	def _finish_with_total(self, made, read):
+		row = self._reading_row({"title": "T", "grand_total": made, "_document_total": read})
+		draft.finish(row, {"title": "T", "grand_total": made})
+		return row
+
+	def test_total_mismatch_is_a_warning_not_a_review_status(self):
+		row = self._finish_with_total(6716.10, 7925.00)
+		state = self._state(row)
+		# "Needs Review" with no approval request could never be cleared.
+		self.assertEqual(state.status, "Success")
+		self.assertEqual(
+			state.summary,
+			f"Draft ready: {PARENT} {state.draft_name}. Total differs: invoice 7,925.00, draft 6,716.10",
+		)
+		self.assertFalse(state.approval_request)
+		comment = frappe.db.get_value(
+			"Comment", {"reference_doctype": PARENT, "reference_name": state.draft_name}, "content"
+		)
+		self.assertIn("Total differs: invoice 7,925.00, draft 6,716.10", comment)
+
+	def _summary(self, made, read):
+		return self._state(self._finish_with_total(made, read)).summary
+
+	def test_total_within_tolerance_unread_or_uncomputed_adds_no_warning(self):
+		for made, read in ((7900.00, 7925.00), (100.00, None), (10.00, 10.90), (0, 500.00), (100.00, "n/a")):
+			self.assertNotIn("Total differs", self._summary(made, read), (made, read))
+		self.assertIn("Total differs", self._summary(10.00, 11.50))
+
+	def test_total_read_as_text_is_parsed_with_the_site_number_format(self):
+		self.assertIn("invoice 7,925.00", self._summary(6716.10, "7,925.00"))
+		self.assertNotIn("Total differs", self._summary(7925.00, "7,925.00"))
+
+	def test_rounded_total_within_tolerance_counts_as_a_match(self):
+		meta = frappe._dict(get_field=lambda name: frappe._dict(fieldname=name))
+		# Read 1,002.00, tolerance 5.01: grand_total 1,010.00 alone would differ, the rounded
+		# total 1,000.00 matches, so there is no warning; once neither matches there is one.
+		values = {"grand_total": 1010.00, "rounded_total": 1000.00}
+		# SimpleNamespace, not frappe._dict: a dict keeps its own .get, so get=... is ignored.
+		fake = types.SimpleNamespace(meta=meta, get=values.get)
+		row = frappe._dict(reading_json=json.dumps({"_document_total": 1002.00}))
+		self.assertEqual(draft._total_mismatch(row, fake), "")
+		values["rounded_total"] = 990.00
+		self.assertIn("Total differs", draft._total_mismatch(row, fake))
+
+	def test_filled_doc_applies_the_doctype_defaults_before_the_fill(self):
+		# ERPNext's fill needs defaults such as the company before insert(); get_doc only
+		# applies them inside insert(), so the fill stopped with "Please select a Company".
+		doc = draft._filled_doc({"doctype": PARENT, "title": "t"})
+		self.assertEqual(doc.urgency, "Medium")
+		self.assertEqual(doc.title, "t")
+
+	def test_a_failing_tax_fill_still_saves_the_draft_without_taxes(self):
+		row = self._reading_row({"title": "T"})
+
+		def blow_up(doc):
+			doc.notes = "half done"
+			raise RuntimeError("no company")
+
+		with (
+			mock.patch("jarvis.intake.draft._fill_taxes", side_effect=blow_up),
+			mock.patch("frappe.log_error") as log,
+		):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		state = self._state(row)
+		self.assertEqual(state.status, "Success")
+		self.assertFalse(frappe.db.get_value(PARENT, state.draft_name, "notes"))
+		self.assertEqual(log.call_args.kwargs["title"], "Jarvis intake: tax fill skipped")
+
+	# ---- reader schema and prompt ------------------------------------------------
+	def test_total_is_asked_only_for_a_target_with_grand_total(self):
+		with_total = self._spec()
+		without = spec.IntakeSpec(target=CUSTOMER, fields=["title"], table=None, match=[], defaults={})
+		for s, asked in ((with_total, True), (without, False)):
+			data = next(b for b in spec.build_schema(s)["anyOf"] if "error" not in b["properties"])
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["properties"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["required"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in reader.build_prompt(s), asked)
+		# Never a field the admin picks: the merged values ignore it.
+		self.assertNotIn(spec.DOCUMENT_TOTAL, draft.merge_values(with_total, {spec.DOCUMENT_TOTAL: 5}))

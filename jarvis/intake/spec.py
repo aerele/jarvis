@@ -346,6 +346,16 @@ def _property(df) -> dict:
 	return prop
 
 
+# Reserved reading key, never a field: the document's grand total as printed on the file.
+# Only asked for when the target has a ``grand_total`` field; the draft stage compares it
+# with the draft's own total.
+DOCUMENT_TOTAL = "_document_total"
+
+
+def reads_total(meta) -> bool:
+	return bool(meta.get_field("grand_total"))
+
+
 def build_schema(s: IntakeSpec) -> dict:
 	"""JSON Schema for the model's reply: either the data object, or
 	``{"error": "NO_IMAGE"}`` when the pages hold nothing readable."""
@@ -363,6 +373,8 @@ def build_schema(s: IntakeSpec) -> dict:
 				"additionalProperties": False,
 			},
 		}
+	if reads_total(meta):
+		properties[DOCUMENT_TOTAL] = {"type": ["number", "null"]}
 	data = {
 		"type": "object",
 		"properties": properties,
