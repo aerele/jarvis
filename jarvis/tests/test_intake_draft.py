@@ -1,6 +1,7 @@
 """Intake draft stage: link matching as the uploader, the required-field gate, the draft."""
 
 import json
+import types
 from unittest import mock
 
 import frappe
@@ -1164,7 +1165,8 @@ class TestIntakeDraft(FrappeTestCase):
 		# Read 1,002.00, tolerance 5.01: grand_total 1,010.00 alone would differ, the rounded
 		# total 1,000.00 matches, so there is no warning; once neither matches there is one.
 		values = {"grand_total": 1010.00, "rounded_total": 1000.00}
-		fake = frappe._dict(meta=meta, get=values.get)
+		# SimpleNamespace, not frappe._dict: a dict keeps its own .get, so get=... is ignored.
+		fake = types.SimpleNamespace(meta=meta, get=values.get)
 		row = frappe._dict(reading_json=json.dumps({"_document_total": 1002.00}))
 		self.assertEqual(draft._total_mismatch(row, fake), "")
 		values["rounded_total"] = 990.00
