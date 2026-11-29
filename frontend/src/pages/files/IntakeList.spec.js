@@ -334,11 +334,22 @@ describe("IntakeList", () => {
 		w = null;
 	});
 
-	it("shows the summary of a row that made a draft, and the full draft name on the link", async () => {
-		w = await mountList([row({ summary: "Draft ready: Purchase Invoice PINV-0001" })]);
-		const cell = w.find(".line-clamp-2");
-		expect(cell.text()).toBe("Draft ready: Purchase Invoice PINV-0001");
-		expect(w.find("a[href^='/app/']").attributes("title")).toBe("Purchase Invoice PINV-0001");
+	it("says the draft once: a bare summary reads 'Draft ready', a note stays", async () => {
+		w = await mountList([
+			row({ summary: "Draft ready: Purchase Invoice PINV-0001" }),
+			row({
+				name: "A2",
+				summary: "Draft ready: Purchase Invoice PINV-0001 (2 field(s) to check)",
+			}),
+			row({
+				name: "A3",
+				summary: "Draft ready: Purchase Invoice PINV-0001. Total differs: 10",
+			}),
+		]);
+		const cells = w.findAll(".line-clamp-2").map((c) => c.text());
+		expect(cells).toEqual(["Draft ready", "(2 field(s) to check)", "Total differs: 10"]);
+		const link = w.find("a[href^='/app/']");
+		expect(link.attributes("title")).toBe("Purchase Invoice PINV-0001");
 	});
 
 	it("lets a long summary wrap to two lines with the full text in the title", async () => {

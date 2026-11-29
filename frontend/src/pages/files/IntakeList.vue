@@ -50,8 +50,8 @@
 					/>
 					<IntakeDraftLink :row="row" />
 				</div>
-				<div v-if="row.summary" class="break-words text-sm text-ink-gray-7">
-					{{ row.summary }}
+				<div v-if="summaryText(row)" class="break-words text-sm text-ink-gray-7">
+					{{ summaryText(row) }}
 				</div>
 				<div class="break-words text-sm text-ink-gray-7">{{ row.source_label }}</div>
 			</div>
@@ -90,7 +90,7 @@
 
 		<template #cell-summary="{ row }">
 			<div class="line-clamp-2 break-words text-base text-ink-gray-7" :title="row.summary">
-				{{ row.summary }}
+				{{ summaryText(row) }}
 			</div>
 		</template>
 
@@ -135,6 +135,14 @@ import {
 } from "@/lib/intakeStatus";
 
 const detailRoute = (row) => ({ name: "IntakeDetail", params: { activity: row.name } });
+
+// The Draft link already names the draft, so "Draft ready: ToDo X" is not said twice: what
+// follows it (a note, "(2 field(s) to check)") stays, and a bare one reads "Draft ready".
+function summaryText(row) {
+	const said = `Draft ready: ${row.draft_doctype} ${row.draft_name}`;
+	if (!row.draft_name || !(row.summary || "").startsWith(said)) return row.summary;
+	return row.summary.slice(said.length).replace(/^[.:,;]?\s*/, "") || "Draft ready";
+}
 
 const ALL_COLUMNS = [
 	{ label: "File", key: "file", width: 3 },
