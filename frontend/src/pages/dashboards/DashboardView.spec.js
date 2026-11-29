@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
 	saveDashboard: vi.fn(),
 	getDashboardConversation: vi.fn(),
 	listDashboardConversations: vi.fn(async () => []),
+	resolveFilterDefaults: vi.fn(),
 }));
 vi.mock("@/api/dashboards", () => api);
 vi.mock("@/api", () => ({ getCanvas: vi.fn() }));

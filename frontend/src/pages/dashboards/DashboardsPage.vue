@@ -125,10 +125,18 @@
 					     gets the same 16px from its px-5 py-4 canvas wrapper) -->
 					<DashboardFilterBar
 						class="pb-4"
-						:defs="detectedFilters"
+						:defs="barFilters"
 						:modelValue="builderFilters"
 						:errors="builderFilterErrors"
-						@update:modelValue="onBuilderFilterChange"
+						:failed="builderFailed"
+						:retrying="builderRetrying"
+						:retry-failed="builderRetryFailed"
+						:reasons="builderReasons"
+						:loading="builderLoading"
+						@update:modelValue="builderSnap.onChange"
+						@update:labels="builderSnap.setLabels"
+						@retry="builderSnap.retry"
+						@clear-default="builderSnap.clearDefault"
 					/>
 					<DashboardCanvas
 						ref="canvasRef"
@@ -138,6 +146,9 @@
 						:caps="caps"
 						:theme="builderTheme"
 						:filters="builderAppliedFilters"
+						:filter-labels="builderLabels"
+						:filters-for="builderSettledKey"
+						:filters-failed="Object.keys(builderFailed)"
 						@sources="(s) => (detectedSources = s)"
 						@filters="
 							(f) => {
@@ -271,7 +282,9 @@ import {
 } from "@/api/dashboards";
 import { takeDashboardPrefill } from "@/composables/dashboardPrefill";
 import { gotoFiredKey } from "@/lib/chatGoto";
-import { debouncedFilterValues } from "@/lib/debouncedFilterValues";
+import { useFilterSnapshot } from "@/composables/useFilterSnapshot";
+import { defsKey, omitKeys, scrubDefs } from "@/lib/dashboardFilterDefaults";
+import { parseFiltersBlock } from "@/lib/dashboardSrcdoc";
 import { builderCanvasFrame } from "@/lib/dashboardRestore";
 import {
 	adoptionIdentity,
@@ -359,40 +372,39 @@ const editingDetail = ref(null); // full get_dashboard detail while editing
 const savedName = ref(""); // last save's name → the "View dashboard" link
 const detectedSources = ref([]); // parsed #jarvis-sources (DashboardCanvas emit)
 const detectedFilters = ref([]); // parsed #jarvis-filters (DashboardCanvas emit)
-const builderFilters = ref({}); // {fieldname: value} fed to the bar; updated immediately
-const builderAppliedFilters = ref({}); // debounced copy fed to the canvas
 const builderFilterErrors = ref({}); // {fieldname: true} for required-empty (DashboardCanvas emit)
-// Same 300ms debounce DashboardView uses: a pick updates the bar right away,
-// but the canvas (and its iframe remount) only sees it once the user stops.
-const builderFilterDebounce = debouncedFilterValues(builderFilters, builderAppliedFilters, () => {
-	builderFilterErrors.value = {};
+// The filter values the canvas may build from (see useFilterSnapshot): a pick
+// updates the bar at once, the canvas only after the 300ms debounce, and a
+// `$user_default` default is looked up before the first frame is built.
+const builderSnap = useFilterSnapshot({
+	onApply: () => (builderFilterErrors.value = {}),
+	// a Retry that resolved a field ends its error ring
+	onResolved: (names) => (builderFilterErrors.value = omitKeys(builderFilterErrors.value, names)),
 });
-function onBuilderFilterChange(v) {
-	builderFilterDebounce.onChange(v);
-}
-// Last-seen defs' fieldname set. Re-initialising on every "filters" emit
-// (the html watcher fires on any rebuild, not just a new filter set) would
-// clobber a value the user already picked; only a genuinely new set resets.
-let filterFieldnameKey = "";
+const {
+	values: builderFilters, // fed to the bar
+	applied: builderAppliedFilters, // fed to the canvas
+	failed: builderFailed,
+	settledKey: builderSettledKey,
+	retrying: builderRetrying,
+	retryFailed: builderRetryFailed,
+	reasons: builderReasons,
+	loading: builderLoading,
+	labels: builderLabels, // the bar's display labels, fed to the canvas
+} = builderSnap;
+// The bar never sees the token: a token default shows as its resolved value.
+const barFilters = computed(() => scrubDefs(detectedFilters.value, builderFilters.value));
+// Re-initialising on every "filters" emit (the html watcher fires on any
+// rebuild, not just a new filter set) would clobber a value the user already
+// picked; only a genuinely new set starts over, carrying the values it can.
+let filterSetKey = "";
 function initBuilderFilters(defs) {
-	const names = (defs || [])
-		.map((d) => d.fieldname)
-		.sort()
-		.join(",");
-	if (names === filterFieldnameKey) return;
-	filterFieldnameKey = names;
-	// A new filter set outdates any pending debounced apply and any error the
-	// canvas flagged against the OLD set - both would otherwise land after this.
-	builderFilterDebounce.cancel();
+	const key = defsKey(defs);
+	if (key === filterSetKey) return;
+	filterSetKey = key;
+	// A new set outdates any error the canvas flagged against the OLD one.
 	builderFilterErrors.value = {};
-	const next = {};
-	for (const d of defs || []) {
-		next[d.fieldname] = Object.prototype.hasOwnProperty.call(builderFilters.value, d.fieldname)
-			? builderFilters.value[d.fieldname]
-			: d.default || "";
-	}
-	builderFilters.value = next;
-	builderAppliedFilters.value = { ...next };
+	builderSnap.revise(defs, { key });
 }
 const saveOpen = ref(false);
 const chatPane = ref(null);
@@ -713,11 +725,9 @@ function clearBuilder() {
 	savedName.value = "";
 	detectedSources.value = [];
 	detectedFilters.value = [];
-	builderFilterDebounce.cancel();
-	builderFilters.value = {};
-	builderAppliedFilters.value = {};
+	builderSnap.reset();
 	builderFilterErrors.value = {};
-	filterFieldnameKey = "";
+	filterSetKey = "";
 	builderTheme.value = DEFAULT_THEME;
 }
 
@@ -828,15 +838,20 @@ function applyEditDetail(d, { deepLink = true } = {}) {
 	// re-adopts the SAME row after every agent save and must NOT hit this -
 	// that is exactly the "keep the user's picks" case initBuilderFilters
 	// protects, so only a genuine identity change resets.
-	if (d.name !== editingName()) {
-		detectedFilters.value = [];
-		builderFilterDebounce.cancel();
-		builderFilters.value = {};
-		builderAppliedFilters.value = {};
+	const newIdentity = d.name !== editingName();
+	if (newIdentity) {
+		builderSnap.reset();
 		builderFilterErrors.value = {};
-		filterFieldnameKey = "";
+		filterSetKey = "";
 	}
 	builderHtml.value = d.html || "";
+	// The canvas re-emits its filters only when the html changes. A byte-identical
+	// html (a first save adopting the canvas it came from) would stay held for a
+	// snapshot nobody re-inits, so init from the html here.
+	if (newIdentity) {
+		detectedFilters.value = parseFiltersBlock(d.html);
+		initBuilderFilters(detectedFilters.value);
+	}
 	editingDetail.value = d;
 	editingSticky.value = d.name;
 	savedName.value = d.name;
@@ -1328,7 +1343,7 @@ watch(isMobile, (singlePane) => {
 onBeforeUnmount(stopResize);
 onBeforeUnmount(() => shell.setSpaciousView(false));
 // A pending debounced filter apply must not fire after this page unmounts.
-onBeforeUnmount(() => builderFilterDebounce.cancel());
+onBeforeUnmount(() => builderSnap.cancel());
 
 // ── caps probe (403 vs transient, TriggersPage pattern) ──────────────────────
 function isPermissionError(e) {

@@ -173,6 +173,16 @@ class TestDashboardsClarifyArm(_DashboardContextTestCase):
 		self.assertIn("Jarvis Dashboards builder page", out)
 		self.assertTrue(out.endswith("\n\nsales dashboard please"))
 
+	def test_save_dashboard_contract_allows_exact_source_routing(self):
+		out = _prepend_doc_context("hi", {"page": "dashboards", "data_mode": "live"}, "")
+		self.assertIn("with ONE jarvis__save_dashboard call", out)
+		self.assertIn(
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk "
+			"report or the Payment Calendar because the figure needs an exact source, "
+			"answer with the reason and the link only, and do not call jarvis__save_dashboard.",
+			out,
+		)
+
 	def test_a_message_that_is_not_a_build_request_gets_a_normal_answer(self):
 		"""The arm cannot read the message, so it says so: "hi" or "what data do
 		you have?" typed into the builder composer must not be interrogated."""
