@@ -51,6 +51,24 @@ _unrelated(
 
 
 _unrelated(
+	"jarvis.payment_calendar.cache",
+	"System Manager operator command on the per-company cache (company and side only); shared chat identifiers grant no authority.",
+	"""
+    reset
+    """,
+)
+
+
+_unrelated(
+	"jarvis.payment_calendar.cache_status",
+	"System Manager operator status of the per-company cache (counters, no row, party or voucher name); shared chat identifiers grant no authority.",
+	"""
+    cache_status
+    """,
+)
+
+
+_unrelated(
 	"jarvis.account",
 	"Workspace billing, subscription and LLM connection metadata; no transcript lookup.",
 	"""
@@ -612,6 +630,7 @@ _unrelated(
     ping_admin
     ping_agent
     reset_agent_pairing
+    sync_connection_now
     """,
 )
 
@@ -641,6 +660,14 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.connection_heal",
+	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
