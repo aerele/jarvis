@@ -2586,7 +2586,9 @@ class TestReview6(ComputeTestCase):
 
 	def test_child_filter_takes_each_parent_once(self):
 		# A second matching item on CT-SINV-0001: Frappe's join for the filter returns that
-		# invoice twice, which doubled its count and its total.
+		# invoice twice, which doubled its count and its total. Deleted after the test:
+		# other tests count this invoice's items, and the rollback alone did not undo it.
+		self.addCleanup(frappe.db.delete, "Sales Invoice Item", {"name": "CT-SINV-0001-ITEM-2"})
 		_raw(
 			{
 				"doctype": "Sales Invoice Item",
