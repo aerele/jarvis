@@ -4623,6 +4623,7 @@ import {
 	pendingCardOf,
 	verbSentence,
 	pendingExpiry,
+	plainSummary,
 	toolFailureCopy,
 } from "@/lib/actionSummary";
 
@@ -8602,7 +8603,8 @@ const LEGACY_GATE_NOTE =
 // The card's headline: the event's own summary, or the described-intent's.
 function pendingSummaryOf(pa) {
 	if (!pa) return "";
-	return pa.summary || (pa.preview && pa.preview.summary) || pa.tool || "";
+	// A card with no structured form still reads in plain words, never as a raw tool id.
+	return plainSummary(pa.summary || (pa.preview && pa.preview.summary) || "", pa.tool) || "";
 }
 // The "will send/execute on confirm" caption carried on either preview shape.
 function pendingNoteOf(pa) {
