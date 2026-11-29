@@ -97,10 +97,10 @@ class TestAbilityLevels(AbilityCase):
 		read = user_agents.level_tools(READ)
 		change = user_agents.level_tools(CHANGE)
 		pure = sorted(t for t in pickable if user_agents.is_pure_read(t))
-		self.assertEqual(read, sorted(set(pure) | {"call_connector"}))
+		self.assertEqual(read, sorted(set(pure) | {"call_connector", *user_agents.ROUTINE_TOOLS}))
 		self.assertEqual(change, sorted(set(read) | set(user_agents.CURATED_WRITES)))
 		for tool in read:
-			if tool != "call_connector":
+			if tool not in ("call_connector", *user_agents.ROUTINE_TOOLS):
 				self.assertNotIn(tool, api._WRITE_TOOLS, tool)
 				self.assertNotIn(tool, api._GATED_WRITES, tool)
 		# Adding a tool later must fail here loudly, not cut the list in silence.
@@ -529,6 +529,8 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		out = self.tool("propose_routine", **SALES_ARGS)
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["agent"], agent.name)
+		by_id = self.tool("propose_routine", agent=agent.agent_id, **SALES_ARGS)
+		self.assertEqual((by_id["valid"], by_id["agent"]), (True, agent.name))
 
 	def test_agent_thread_cannot_save_a_routine_on_another_agent(self):
 		agent, other = self.agent(), self.agent(agent_name="Other agent")

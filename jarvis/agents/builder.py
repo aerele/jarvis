@@ -108,16 +108,17 @@ def refuse_agent_session(routine: bool = False) -> None:
 
 
 def _own_agent(agent: str) -> str:
-	"""In an agent's own web thread, the routine's agent: that agent (when none is
-	named), else a refusal for any other agent. Outside an agent session: ``agent``."""
+	"""In an agent's own web thread, the routine's agent: that agent (when none is named,
+	or it is named by its row name or its ``agent_id``), else a refusal for any other
+	agent. Outside an agent session: ``agent``."""
 	context = user_agents.agent_context()
 	if context is None or not context.agent:
 		return agent
 	if not agent:
 		return context.agent
-	if agent != context.agent:
+	if agent != context.agent and agent != frappe.db.get_value(api_agents.DOCTYPE, context.agent, "agent_id"):
 		frappe.throw(_(OTHER_AGENT), frappe.PermissionError)
-	return agent
+	return context.agent
 
 
 def _begin(routine: bool = False) -> str:
