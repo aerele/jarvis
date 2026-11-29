@@ -1004,7 +1004,12 @@ list without the memory pair):
 
 - Read only: every pickable pure read (catalogue kind `read`, in neither `api._WRITE_TOOLS` nor
   `api._GATED_WRITES`) plus `call_connector`, which the broker limits to safe reads at this
-  level, plus `propose_routine` and `save_routine` (own web thread only, see below).
+  level, plus `propose_routine` and `save_routine` (own web thread only, see below), plus
+  the five file tools `download_pdf`, `export_excel`, `export_query`, `report_pdf` and
+  `export_document` (`user_agents.EXPORT_TOOLS`). ASSUMED (decision, 2026-11-29): they only
+  turn data the caller can already read into a file and change nothing in the ERP, so both
+  levels get them. Gating is unchanged: audited file writes (`api._WRITE_TOOLS`), never
+  gated (no card), and a channel session still refuses them (not pure reads).
 - Can make changes: Read only plus the curated writes `add_comment`, `update_comment`,
   `add_tag`, `remove_tag`, `assign_to`, `unassign_from`, `attach_to_doc`, `create_doc`,
   `update_doc`, `submit_doc`, `send_email`. Every one is pickable and in `_GATED_WRITES`
@@ -1012,15 +1017,13 @@ list without the memory pair):
 - Custom: `tools_json`, as before.
 - `recall` and `remember` are added while `memory_enabled` is on. The derived set must fit
   `MAX_TOOLS` with memory on (`TestAbilityLevels` fails when a new tool breaks it). On the
-  test site: 38 pure reads, Read only 41 tools, Can make changes 52 (54 with memory).
+  test site: 38 pure reads, Read only 46 tools, Can make changes 57 (59 with memory).
 - The runtime allowlist (sync `tools_allow`), `tool_refusal`, the builder card and
   `step_registry.check_steps` / `refused_tool` all read `effective_tools`.
 - ASSUMED (left out of Can make changes on purpose; Custom can still pick the pickable ones):
   `delete_doc`, `share_doc`, `unshare_doc`, `cancel_doc`, `amend_doc`,
   `apply_workflow_action`, `run_import`, `run_method`, `follow_document`,
-  `unfollow_document`, the export and download tools (`download_pdf`, `export_excel`,
-  `export_query`, `report_pdf`, `export_document`: audited file writes, so not pure reads, so
-  not in Read only either), and the never-pickable `update_wiki`, `create_custom_skill`,
+  `unfollow_document`, and the never-pickable `update_wiki`, `create_custom_skill`,
   `create_dashboard`, `create_dashboard_chart`, `stage_*`, the four builder tools and every
   `_BRAKE` tool except `call_connector`.
 - "Asks you first" holds on the web: every write of the level parks a card in an agent's

@@ -99,6 +99,8 @@ class TestAbilityLevels(AbilityCase):
 		pure = sorted(t for t in pickable if user_agents.is_pure_read(t))
 		extras = {"call_connector", *user_agents.ROUTINE_TOOLS, *user_agents.EXPORT_TOOLS}
 		self.assertEqual(read, sorted(set(pure) | extras))
+		# call_connector, two routine tools and five file tools on top of the pure reads.
+		self.assertEqual(len(read), len(pure) + 8)
 		self.assertEqual(change, sorted(set(read) | set(user_agents.CURATED_WRITES)))
 		for tool in read:
 			if tool not in extras:
@@ -224,11 +226,14 @@ class TestOwnersCase(AbilityCase):
 				self.assertEqual(r["data"]["status"], "pending_confirmation", f"{tool}: {r}")
 				self.assertEqual(captured["kwargs"]["conversation"], conv, tool)
 		# propose_routine only checks a draft and never writes (builder.propose_routine), so
-		# it needs no card; every other tool that is not a pure read must park one.
+		# it needs no card; the file tools are audited but never gated (the file is the
+		# point); every other tool that is not a pure read must park one.
 		writes = [
 			t
 			for t in user_agents.level_tools(CHANGE)
-			if not user_agents.is_pure_read(t) and t != "propose_routine"
+			if not user_agents.is_pure_read(t)
+			and t != "propose_routine"
+			and t not in user_agents.EXPORT_TOOLS
 		]
 		self.assertNotIn("propose_routine", api._WRITE_TOOLS)
 		for tool in writes:
