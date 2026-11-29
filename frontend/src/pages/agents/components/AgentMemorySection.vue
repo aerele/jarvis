@@ -1,9 +1,5 @@
 <template>
-	<div class="flex flex-col gap-4 p-5">
-		<div>
-			<h2 class="text-lg font-medium text-ink-gray-9">Memories</h2>
-			<p class="text-p-base text-ink-gray-6">What this agent remembers about you.</p>
-		</div>
+	<div class="flex flex-col gap-3">
 		<div v-if="error" class="flex items-center gap-3 text-sm text-ink-red-4">
 			{{ error }}
 			<Button label="Try again" @click="load" />
@@ -41,7 +37,9 @@
 </template>
 
 <script setup>
-// Memories tab: the viewer's own memory for this agent. View, edit and clear.
+// "What it remembers about you" in the agent settings: the viewer's own memory for this agent.
+// View, edit and clear. It has its own Save and Clear (own endpoint), so a shared person,
+// who cannot change the agent, can still manage it.
 import { computed, onMounted, ref, watch } from "vue";
 import { Button, FormControl, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";

@@ -3,10 +3,8 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 const api = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
 const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
-const prefill = vi.hoisted(() => ({ setChatPrefill: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api/userAgents", () => ua);
-vi.mock("@/composables/chatPrefill", () => prefill);
 const route = vi.hoisted(() => ({ hash: "", name: "AgentsList", query: {} }));
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("vue-router", () => ({ useRoute: () => route, useRouter: () => router }));
@@ -69,7 +67,6 @@ beforeEach(() => {
 	api.getAgentLimits.mockResolvedValue(limits());
 	router.push.mockReset();
 	router.replace.mockReset();
-	prefill.setChatPrefill.mockReset();
 	route.hash = "";
 	route.query = {};
 });
@@ -140,16 +137,12 @@ describe("AgentsHome states", () => {
 		expect(router.replace).not.toHaveBeenCalled();
 	});
 
-	it("a new agent is set up in the root chat", async () => {
+	it("a new agent joins the list; the wizard opens its thread, the root chat is not used", async () => {
 		api.listAgents.mockResolvedValue([]);
 		const w = await mountHome();
 		await w.find("[data-label='New agent']").trigger("click");
 		await w.find(".made").trigger("click");
-		expect(prefill.setChatPrefill).toHaveBeenCalledWith({
-			text: "Help me set up my agent Nine.",
-			autoSend: true,
-		});
-		expect(router.push).toHaveBeenCalledWith("/");
+		expect(router.push).not.toHaveBeenCalled();
 	});
 
 	it("disables New agent with a reason when can_create is false", async () => {

@@ -1,0 +1,92 @@
+<template>
+	<section class="flex flex-col gap-2" data-section="telegram">
+		<h3 class="text-base font-medium text-ink-gray-9">Telegram</h3>
+		<div class="flex items-center gap-3">
+			<Badge
+				variant="subtle"
+				:theme="linked ? 'green' : 'gray'"
+				:label="linked ? 'Linked' : 'Not linked'"
+			/>
+			<Button
+				v-if="linked"
+				label="Unlink Telegram"
+				:loading="busy === 'unlink'"
+				@click="unlink"
+			/>
+			<Button v-else label="Link Telegram" :loading="busy === 'link'" @click="link" />
+		</div>
+		<p v-if="linkInfo" class="text-p-base text-ink-gray-8">
+			Send <b>/link {{ linkInfo.code }}</b> to @{{ linkInfo.bot_username }} on Telegram.
+		</p>
+	</section>
+</template>
+
+<script setup>
+// The owner's Telegram link of the agent: link (shows the code to send to the bot, then
+// asks every 5 s for up to 10 minutes whether it arrived) and unlink.
+import { onBeforeUnmount, ref } from "vue";
+import { Badge, Button, toast } from "frappe-ui";
+import * as api from "@/api/agentsFramework";
+import { errHtml } from "@/lib/errors";
+
+const props = defineProps({ agent: { type: Object, required: true } });
+const emit = defineEmits(["updated"]);
+
+const busy = ref("");
+const linkInfo = ref(null);
+const linked = ref(!!(props.agent.telegram && props.agent.telegram.linked));
+
+async function link() {
+	busy.value = "link";
+	try {
+		linkInfo.value = await api.startChannelLink(props.agent.name);
+		startPolling();
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+const POLL_MS = 5000;
+const POLL_MAX = 120;
+let pollTimer = null;
+function stopPolling() {
+	clearInterval(pollTimer);
+	pollTimer = null;
+}
+function startPolling() {
+	stopPolling();
+	let ticks = 0;
+	pollTimer = setInterval(async () => {
+		if (++ticks >= POLL_MAX) stopPolling();
+		try {
+			const res = await api.getAgent(props.agent.name);
+			if (pollTimer === null && ticks < POLL_MAX) return;
+			if (res && res.telegram && res.telegram.linked) {
+				stopPolling();
+				linked.value = true;
+				linkInfo.value = null;
+				emit("updated", { ...props.agent, ...res });
+			}
+		} catch (e) {
+			// keep polling; the next tick tries again
+		}
+	}, POLL_MS);
+}
+onBeforeUnmount(stopPolling);
+
+async function unlink() {
+	stopPolling();
+	busy.value = "unlink";
+	try {
+		await api.unlinkChannel(props.agent.name);
+		linked.value = false;
+		linkInfo.value = null;
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+</script>

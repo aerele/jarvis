@@ -17,11 +17,27 @@ const post = (path, args) => call(path, args).then(unwrap);
 // ── agents ────────────────────────────────────────────────────────────────────
 export const listAgents = () => post(AG + "list_agents");
 export const getAgent = (name) => post(AG + "get_agent", { name });
-export const createAgent = ({ agent_name, avatar_shape, avatar_color }) =>
-	post(AG + "create_agent", { agent_name, avatar_shape, avatar_color });
-// fields: the card fields to change. Pinned keys only: agent_name, instructions,
-// enabled, avatar_shape, avatar_color, model_ref, tools, connector_actions, skills,
-// memory_enabled, telegram_enabled, telegram_bot_token. Only the keys passed change.
+// ability: "read" | "change". The answer carries ability, ability_label, can_change and
+// abilities (plain lines to show).
+export const createAgent = ({
+	agent_name,
+	avatar_shape,
+	avatar_color,
+	job = "",
+	ability = "read",
+	enabled = 1,
+}) =>
+	post(AG + "create_agent", {
+		agent_name,
+		avatar_shape,
+		avatar_color,
+		job,
+		ability,
+		enabled: enabled ? 1 : 0,
+	});
+// fields: the card fields to change. Pinned keys the screen sends: agent_name, instructions,
+// enabled, avatar_shape, avatar_color, model_ref, ability ("read" | "change"). Only the keys
+// passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });
 // -> {feature_enabled, can_create, owned, max_per_owner}
@@ -34,10 +50,9 @@ export const setAccess = (name, visibility, access) =>
 	post(AG + "set_access", { name, visibility, access });
 // -> [{ref, label, is_default}]
 export const listModels = () => post(AG + "list_models");
-// -> [{connector, connector_label, action, action_label}]
-export const listConnectorActionsForPick = () => post(AG + "list_connector_actions_for_pick");
-// -> [{name, title, description}]
-export const listSkillsForPick = () => post(AG + "list_skills_for_pick");
+// The apps the person has connected, for the Apps section of the panel.
+// -> {apps: [{connector, label, connected}], catalogue_route}
+export const listMyApps = () => post(AG + "list_my_apps");
 
 // ── memory (the caller's own, per agent) ──────────────────────────────────────
 // -> {agent, content, version, bytes, max_bytes}

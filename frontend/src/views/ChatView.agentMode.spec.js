@@ -98,4 +98,43 @@ describe("ChatView agent mode", () => {
 		expect(block).toContain("newChat()");
 		expect(block).toContain("store.conversations");
 	});
+
+	it("A1: an empty agent thread shows the agent's greeting, never the generic welcome", () => {
+		const branch = template.indexOf('v-else-if="showWelcome && agentMode"');
+		expect(branch).toBeGreaterThan(0);
+		// before the holiday stage and the normal welcome, so neither can win in agent mode
+		expect(branch).toBeLessThan(template.indexOf('v-else-if="showWelcome && stageOn"'));
+		expect(branch).toBeLessThan(
+			template.indexOf('<div v-else-if="showWelcome" class="jv-welcome-scroll">')
+		);
+		// the titled-but-empty thread (an agent thread is titled with the agent's name) too,
+		// and only once the conversation has loaded
+		expect(template).toContain(
+			'v-if="agentMode && hasCurrentMessageSnapshot && !visibleMessages.length"'
+		);
+		expect(template.match(/<AgentGreeting/g)).toHaveLength(2);
+		expect(template.match(/@pick="fillInput"/g)).toHaveLength(2);
+	});
+
+	it("A2: the greeting takes its facts from the shared agent state, and calls no backend", () => {
+		expect(template).toContain(':job="agentThread.job"');
+		expect(template).toContain(':avatar="agentThread.avatar"');
+		const greeting = fs.readFileSync("src/components/chat/AgentGreeting.vue", "utf8");
+		expect(greeting).not.toMatch(/api\/|call\(|fetch\(/);
+	});
+
+	it("A3: the panel's New routine fills the composer of an agent thread and never sends", () => {
+		const at = source.indexOf("watch(agentComposerFill");
+		expect(at).toBeGreaterThan(0);
+		const block = source.slice(at, at + 200);
+		expect(block).toContain("agentMode.value");
+		expect(block).toContain("fillInput(v.text)");
+		expect(block).not.toContain("send(");
+	});
+
+	it("A4: the prefill watcher stays: the skills Review tab still uses it", () => {
+		expect(source).toContain("takeChatPrefill()");
+		const review = fs.readFileSync("src/pages/skills/ReviewTab.vue", "utf8");
+		expect(review).toContain("setChatPrefill");
+	});
 });

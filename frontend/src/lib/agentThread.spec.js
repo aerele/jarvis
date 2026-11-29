@@ -145,3 +145,34 @@ describe("openAgentThread", () => {
 		expect(router.push).not.toHaveBeenCalled();
 	});
 });
+
+describe("briefJob", () => {
+	it("is the first sentence of the brief", async () => {
+		const { briefJob } = await import("./agentThread");
+		expect(briefJob("Chase overdue invoices. Then report to me.")).toBe(
+			"Chase overdue invoices."
+		);
+		expect(briefJob("  Answer\n questions about stock?  Yes. ")).toBe(
+			"Answer questions about stock?"
+		);
+		expect(briefJob("")).toBe("");
+		expect(briefJob(null)).toBe("");
+	});
+
+	it("takes a brief with no full stop whole, and cuts a long one at 140 characters", async () => {
+		const { briefJob } = await import("./agentThread");
+		expect(briefJob("Watch stock levels")).toBe("Watch stock levels");
+		const long = "a".repeat(300);
+		const out = briefJob(long);
+		expect(out.length).toBe(140);
+		expect(out.endsWith("…")).toBe(true);
+	});
+
+	it("clears the avatar and the job with the rest of the state", () => {
+		agentThread.avatar = { shape: "circle", color: "#2563eb" };
+		agentThread.job = "x";
+		clearAgentThread();
+		expect(agentThread.avatar).toBeNull();
+		expect(agentThread.job).toBe("");
+	});
+});

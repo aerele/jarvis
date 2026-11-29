@@ -38,7 +38,7 @@
 
 				<!-- Search box and an inline list inside the dialog body. Not the frappe-ui Autocomplete,
 				     whose popover is portaled outside a Dialog and loses the typed text to its focus trap
-				     (UserAgentToolPicker, PromotionRequestDialog). -->
+				     (as PromotionRequestDialog does). -->
 				<div class="flex flex-col gap-1" @keydown.enter.prevent="addFirst">
 					<FormControl
 						type="text"

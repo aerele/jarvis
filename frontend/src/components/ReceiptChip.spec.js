@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import ReceiptChip from "./ReceiptChip.vue";
 
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: routerPush }) }));
 vi.mock("frappe-ui", () => ({
 	Button: {
 		props: ["loading"],
@@ -190,5 +192,35 @@ describe("ReceiptChip draft receipt wording", () => {
 		expect(draft.html().replace("Not saved", "X")).toBe(
 			plain.html().replace("Failed, ToDo TD-1 was not updated", "X")
 		);
+	});
+});
+
+describe("ReceiptChip saved agent", () => {
+	const saved = {
+		role: "tool",
+		tool_name: "save_agent",
+		tool_args: "{}",
+		tool_result: JSON.stringify({
+			ok: true,
+			data: {
+				doctype: "Jarvis User Agent",
+				name: "UA-0007",
+				agent_name: "Sales bot",
+				spa_route: "/agents?agent=UA-0007",
+			},
+		}),
+		action_outcome: "confirmed",
+	};
+
+	it("links the SPA route with the agent name and never the raw id or the Desk record", () => {
+		const w = mount(ReceiptChip, { props: { message: saved } });
+		const a = w.find("[data-spa-link]");
+		expect(a.exists()).toBe(true);
+		expect(a.text()).toBe("Open Sales bot");
+		expect(a.attributes("href")).toBe("/agents?agent=UA-0007");
+		expect(w.text()).not.toContain("UA-0007");
+		expect(w.html()).not.toContain("/app/");
+		a.trigger("click");
+		expect(routerPush).toHaveBeenCalledWith("/agents?agent=UA-0007");
 	});
 });

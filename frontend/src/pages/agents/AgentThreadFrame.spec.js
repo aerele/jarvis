@@ -3,11 +3,11 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 const fw = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
 const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
-const prefill = vi.hoisted(() => ({ setChatPrefill: vi.fn() }));
+const composer = vi.hoisted(() => ({ fillAgentComposer: vi.fn() }));
 const shell = vi.hoisted(() => ({ mobile: false }));
 vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("@/api/userAgents", () => ua);
-vi.mock("@/composables/chatPrefill", () => prefill);
+vi.mock("@/composables/agentComposer", () => composer);
 vi.mock("@/stores/shell", () => ({ useShellStore: () => shell }));
 const route = vi.hoisted(() => ({ params: {}, name: "Conversation" }));
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
@@ -25,9 +25,9 @@ vi.mock("./components/AgentPanel.vue", () => ({
 	default: {
 		name: "AgentPanel",
 		props: ["agent", "thread"],
-		emits: ["deleted", "restarted"],
+		emits: ["deleted", "restarted", "ask"],
 		template:
-			"<div class='panel' :data-agent='agent.name'><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
+			"<div class='panel' :data-agent='agent.name'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
 	},
 }));
 vi.mock("./components/AgentCreateDialog.vue", () => ({
@@ -83,7 +83,7 @@ beforeEach(() => {
 	for (const m of [fw.listAgents, fw.getAgentLimits, ua.startUserAgentChat]) m.mockReset();
 	router.push.mockReset();
 	router.replace.mockReset();
-	prefill.setChatPrefill.mockReset();
+	composer.fillAgentComposer.mockReset();
 	fw.listAgents.mockResolvedValue([agent("a"), agent("b", { model_ref: "gpt" })]);
 	fw.getAgentLimits.mockResolvedValue({
 		feature_enabled: true,
@@ -119,6 +119,54 @@ describe("AgentThreadFrame, a normal conversation", () => {
 		const w = await mountFrame();
 		expect(w.find("[data-agent-strip]").exists()).toBe(false);
 		expect(fw.listAgents).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentThreadFrame, the agent theme", () => {
+	const root = (w) => w.find(".chat");
+
+	it("sets the accent variables and the scoping class for a preset colour", async () => {
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(root(w).classes()).toContain("agent-themed");
+		const style = root(w).attributes("style");
+		expect(style).toContain("--agent-accent: #2563eb");
+		expect(style).toContain(
+			"--agent-accent-soft: color-mix(in srgb, #2563eb 9%, var(--surface"
+		);
+	});
+
+	it("uses the darker accent where the preset is too light for a white label", async () => {
+		fw.listAgents.mockResolvedValue([
+			agent("a", { avatar: { shape: "circle", color: "#16a34a" } }),
+		]);
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(root(w).attributes("style")).toContain("--agent-accent: #12863d");
+	});
+
+	it("sets no variable and no class for a normal chat", async () => {
+		route.params = { id: "C1" };
+		syncAgentThread("C1", { agent_thread: false });
+		const w = await mountFrame();
+		expect(root(w).attributes("style") || "").not.toContain("--agent");
+		expect(root(w).classes()).not.toContain("agent-themed");
+	});
+
+	it("sets no variable and no class for an agent without a preset colour", async () => {
+		fw.listAgents.mockResolvedValue([
+			agent("a", { avatar: { shape: "circle", color: "" } }),
+			agent("b", { avatar: { shape: "circle", color: "#123456" } }),
+		]);
+		thread("C1", "a");
+		let w = await mountFrame();
+		expect(root(w).attributes("style") || "").not.toContain("--agent");
+		expect(root(w).classes()).not.toContain("agent-themed");
+		w.unmount();
+		thread("C2", "b");
+		w = await mountFrame();
+		expect(root(w).attributes("style") || "").not.toContain("--agent");
+		expect(root(w).classes()).not.toContain("agent-themed");
 	});
 });
 
@@ -208,16 +256,33 @@ describe("AgentThreadFrame, an agent thread", () => {
 		expect(router.push).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "b" } });
 	});
 
-	it("New agent opens the create dialog; a new agent is set up in the root chat", async () => {
+	it("New agent opens the wizard; the made agent joins the roster and the root chat is not used", async () => {
 		thread();
 		const w = await mountFrame();
 		await w.find("[data-label='New agent']").trigger("click");
 		await w.find(".made").trigger("click");
-		expect(prefill.setChatPrefill).toHaveBeenCalledWith({
-			text: "Help me set up my agent Nine.",
-			autoSend: true,
-		});
-		expect(router.push).toHaveBeenCalledWith("/");
+		expect(w.find("[data-agent='UA-9']").exists()).toBe(true);
+		expect(composer.fillAgentComposer).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it("a sentence from the panel goes to this thread's composer and is not sent", async () => {
+		thread();
+		const w = await mountFrame();
+		await w.find(".ask").trigger("click");
+		expect(composer.fillAgentComposer).toHaveBeenCalledWith(
+			"Help me add a routine to this agent."
+		);
+	});
+
+	it("tells ChatView the agent's look and first sentence of its brief for the greeting", async () => {
+		fw.listAgents.mockResolvedValue([
+			agent("a", { instructions: "Chase overdue invoices. Then report." }),
+		]);
+		thread("C1", "a");
+		await mountFrame();
+		expect(agentThread.avatar).toEqual({ shape: "circle", color: "#2563eb" });
+		expect(agentThread.job).toBe("Chase overdue invoices.");
 	});
 
 	it("Start over routes to the fresh thread", async () => {

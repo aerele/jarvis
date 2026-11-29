@@ -74,7 +74,6 @@ describe("userAgents API", () => {
 	});
 	it("binds the plain calls", async () => {
 		await api.listUserAgents();
-		await api.listPickableTools();
 		await api.startUserAgentChat("UA-1");
 		await api.resetUserAgentChat("UA-1");
 		await api.retryUserAgentSync("UA-1");
@@ -82,7 +81,6 @@ describe("userAgents API", () => {
 		expect(frappeUi.call.mock.calls.map((c) => c[0])).toEqual(
 			[
 				"list_user_agents",
-				"list_pickable_tools",
 				"start_user_agent_chat",
 				"reset_user_agent_chat",
 				"retry_user_agent_sync",

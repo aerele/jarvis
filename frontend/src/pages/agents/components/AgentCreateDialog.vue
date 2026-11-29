@@ -1,99 +1,191 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: 'New agent', size: 'sm' }"
+		:options="{ title: preparing || timedOut ? 'New agent' : TITLES[step - 1], size: 'sm' }"
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
 		<template #body-content>
-			<div class="flex flex-col gap-4">
-				<FormControl
-					type="text"
-					label="Name"
-					placeholder="e.g. Overdue invoices"
-					:modelValue="name"
-					@update:modelValue="(v) => (name = v)"
-					@keydown.enter="submit"
-				/>
-				<div class="flex items-end gap-3">
-					<AgentAvatar :avatar="{ shape, color }" size="lg" />
+			<div v-if="preparing" class="flex items-center gap-3 py-4 text-p-base text-ink-gray-7">
+				<JvSpinner />
+				<span>Getting the agent ready</span>
+			</div>
+			<div v-else-if="timedOut" class="flex flex-col gap-2 py-2 text-p-base text-ink-gray-7">
+				<span>Your agent is created, but it is not ready yet.</span>
+			</div>
+			<div v-else class="flex flex-col gap-4">
+				<p data-step-indicator class="text-p-sm text-ink-gray-5">{{ step }} of 3</p>
+
+				<template v-if="step === 1">
 					<FormControl
-						class="min-w-0 flex-1"
-						type="select"
-						label="Shape"
-						:options="AVATAR_SHAPES"
-						:modelValue="shape"
-						@update:modelValue="(v) => (shape = v)"
+						type="text"
+						label="Name"
+						placeholder="e.g. Overdue invoices"
+						:modelValue="name"
+						@update:modelValue="(v) => (name = v)"
+						@keydown.enter="next"
 					/>
+					<AgentLookFields v-model:shape="shape" v-model:color="color" />
+				</template>
+
+				<template v-else-if="step === 2">
 					<FormControl
-						class="min-w-0 flex-1"
-						type="select"
-						label="Colour"
-						:options="AVATAR_COLORS"
-						:modelValue="color"
-						@update:modelValue="(v) => (color = v)"
+						type="textarea"
+						:rows="5"
+						placeholder="Describe what this agent should do for you."
+						:modelValue="job"
+						@update:modelValue="(v) => (job = v)"
 					/>
-				</div>
+					<div class="flex flex-wrap gap-2">
+						<Button
+							v-for="s in JOB_STARTERS"
+							:key="s.label"
+							:label="s.label"
+							@click="job = s.text"
+						/>
+					</div>
+				</template>
+
+				<AgentAbilityChoice v-else v-model="ability" />
+
 				<ErrorMessage :message="error" />
 			</div>
 		</template>
 		<template #actions>
 			<div class="flex justify-end gap-2">
-				<Button label="Cancel" @click="emit('update:modelValue', false)" />
-				<Button variant="solid" label="Create" :loading="saving" @click="submit" />
+				<template v-if="preparing">
+					<Button label="Close" @click="emit('update:modelValue', false)" />
+				</template>
+				<template v-else-if="timedOut">
+					<Button label="Close" @click="emit('update:modelValue', false)" />
+					<Button variant="solid" label="Try again" @click="openThread" />
+				</template>
+				<template v-else>
+					<Button v-if="step > 1" label="Back" @click="step--" />
+					<Button v-else label="Cancel" @click="emit('update:modelValue', false)" />
+					<Button v-if="step < 3" variant="solid" label="Next" @click="next" />
+					<Button
+						v-else
+						variant="solid"
+						label="Create"
+						:loading="saving"
+						@click="create"
+					/>
+				</template>
 			</div>
 		</template>
 	</Dialog>
 </template>
 
 <script setup>
-// Create dialog: a name and the look of the avatar (tile shape and colour). Everything else happens in the chat.
-import { ref, watch } from "vue";
+// New agent: a short wizard in one Dialog. 1 of 3 name and look, 2 of 3 the job, 3 of 3 what
+// it may do. Create makes the agent and opens its own thread; while the agent is still
+// syncing the dialog says "Getting the agent ready" and asks again every 3 s.
+import { onBeforeUnmount, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
+import JvSpinner from "@/components/JvSpinner.vue";
 import * as api from "@/api/agentsFramework";
+import { startUserAgentChat } from "@/api/userAgents";
+import { DEFAULT_ABILITY, JOB_STARTERS } from "@/lib/agentAbility";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
+import { openAgentThread } from "@/lib/agentThread";
+import { waitForAgentChat } from "@/lib/agentStartLoop";
 import { errMessage } from "@/lib/errors";
-import AgentAvatar from "./AgentAvatar.vue";
+import AgentAbilityChoice from "./AgentAbilityChoice.vue";
+import AgentLookFields from "./AgentLookFields.vue";
 
 const props = defineProps({ modelValue: { type: Boolean, default: false } });
 const emit = defineEmits(["update:modelValue", "created"]);
 
+const TITLES = ["Name and look", "What is its job?", "What may it do?"];
+const router = useRouter();
+
+const step = ref(1);
 const name = ref("");
 const shape = ref(AVATAR_SHAPES[0].value);
 const color = ref(AVATAR_COLORS[0].value);
+const job = ref("");
+const ability = ref(DEFAULT_ABILITY);
 const saving = ref(false);
 const error = ref("");
+const preparing = ref(false);
+const timedOut = ref(false);
+let created = null;
+let run = 0; // a newer wait, or a closed dialog, ends the running one
 
 watch(
 	() => props.modelValue,
 	(open) => {
-		if (!open) return;
+		if (!open) {
+			run++;
+			return;
+		}
+		step.value = 1;
 		name.value = "";
 		shape.value = AVATAR_SHAPES[0].value;
 		color.value = AVATAR_COLORS[0].value;
+		job.value = "";
+		ability.value = DEFAULT_ABILITY;
 		error.value = "";
+		preparing.value = false;
+		timedOut.value = false;
+		created = null;
 	}
 );
+onBeforeUnmount(() => run++);
 
-async function submit() {
-	const agent_name = name.value.trim();
-	if (!agent_name) {
+function next() {
+	if (step.value === 1 && !name.value.trim()) {
 		error.value = "Give your agent a name.";
 		return;
 	}
+	error.value = "";
+	step.value++;
+}
+
+async function create() {
 	saving.value = true;
 	error.value = "";
 	try {
-		const agent = await api.createAgent({
-			agent_name,
+		created = await api.createAgent({
+			agent_name: name.value.trim(),
 			avatar_shape: shape.value,
 			avatar_color: color.value,
+			job: job.value.trim(),
+			ability: ability.value,
+			enabled: 1,
 		});
-		emit("created", agent);
-		emit("update:modelValue", false);
 	} catch (e) {
 		error.value = errMessage(e);
+		return;
 	} finally {
 		saving.value = false;
 	}
+	emit("created", created);
+	openThread();
+}
+
+// The agent's own thread: now, or as soon as the agent is ready.
+async function openThread() {
+	const mine = ++run;
+	timedOut.value = false;
+	preparing.value = true;
+	const opened = await waitForAgentChat(
+		async () => {
+			try {
+				const res = await startUserAgentChat(created.name);
+				if (mine !== run) return true; // the dialog was closed: stop quietly
+				openAgentThread(router, res);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		{ shouldStop: () => mine !== run }
+	);
+	if (mine !== run) return;
+	preparing.value = false;
+	if (opened) emit("update:modelValue", false);
+	else timedOut.value = true;
 }
 </script>

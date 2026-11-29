@@ -1,29 +1,26 @@
 <template>
-	<div class="flex flex-col gap-4 p-5">
-		<div>
-			<h2 class="text-lg font-medium text-ink-gray-9">Routines</h2>
-			<p class="text-p-base text-ink-gray-6">
-				Steps the agent runs on a schedule or on demand.
-			</p>
+	<section class="flex flex-col gap-2" data-section="routines">
+		<div class="flex items-center justify-between gap-2">
+			<h3 class="text-base font-medium text-ink-gray-9">Routines</h3>
+			<Button
+				v-if="thread"
+				variant="subtle"
+				iconLeft="plus"
+				label="New routine"
+				@click="emit('ask', 'Help me add a routine to this agent.')"
+			/>
 		</div>
 
-		<div v-if="loading && !routines.length" class="py-6 text-sm text-ink-gray-5">Loading…</div>
+		<div v-if="loading && !routines.length" class="text-sm text-ink-gray-5">Loading…</div>
 		<div v-else-if="error" class="flex items-center gap-3 text-sm text-ink-red-4">
 			{{ error }}
 			<Button label="Try again" @click="load" />
 		</div>
-		<div
-			v-else-if="!routines.length"
-			class="flex flex-col items-center gap-1 py-10 text-center"
-		>
-			<FeatherIcon name="repeat" class="size-7.5 text-ink-gray-5" />
-			<span class="mt-2 text-lg font-medium text-ink-gray-8">No routines yet</span>
-			<span class="text-p-base text-ink-gray-6">Ask the agent in chat to create one.</span>
-		</div>
+		<p v-else-if="!routines.length" class="text-p-sm text-ink-gray-5">No routines yet.</p>
 
 		<div v-else class="divide-y rounded-lg border">
-			<div v-for="r in routines" :key="r.name" class="flex flex-col gap-2 px-4 py-3">
-				<div class="flex items-center gap-3">
+			<div v-for="r in routines" :key="r.name" class="flex flex-col gap-2 px-3 py-2.5">
+				<div class="flex items-center gap-2">
 					<Switch
 						v-if="r.is_owner"
 						:modelValue="!!r.enabled"
@@ -36,21 +33,14 @@
 						:theme="r.enabled ? 'green' : 'gray'"
 						:label="r.enabled ? 'On' : 'Paused'"
 					/>
-					<span class="min-w-0 flex-1 truncate text-base font-medium text-ink-gray-9">
-						{{ r.title }}
-					</span>
-					<Button
-						v-if="r.last_run && !r.is_template"
-						variant="ghost"
-						:data-last-run="r.last_run.name"
-						@click="openRun(r.last_run.name)"
-					>
-						<Badge
-							variant="subtle"
-							:theme="runStatusTheme(r.last_run.status)"
-							:label="runStatusLabel(r.last_run.status)"
-						/>
-					</Button>
+					<div class="min-w-0 flex-1">
+						<div class="truncate text-base font-medium text-ink-gray-9">
+							{{ r.title }}
+						</div>
+						<div class="truncate text-p-sm text-ink-gray-5">{{ routineWhen(r) }}</div>
+					</div>
+				</div>
+				<div class="flex items-center gap-2">
 					<Button
 						v-if="r.is_template"
 						label="Copy to my routines"
@@ -70,12 +60,6 @@
 						@click="deleting = r"
 					/>
 				</div>
-				<ol
-					v-if="r.steps && r.steps.length"
-					class="list-inside list-decimal text-sm text-ink-gray-6"
-				>
-					<li v-for="s in r.steps" :key="s.step_no">{{ s.label || s.step }}</li>
-				</ol>
 			</div>
 		</div>
 
@@ -92,22 +76,28 @@
 			@retried="load"
 			@changed="changed"
 		/>
-	</div>
+	</section>
 </template>
 
 <script setup>
-// Routines tab: each own routine with its Switch, last run, Run now and its steps in
-// plain words, and Delete (asks first). A template (the owner's routine) only offers Copy
-// to my routines. A run opens in RoutineRunDrawer.
+// Routines section of the Activity column: each own routine with its title, when it runs, its
+// Switch, Run now and Delete (asks first). A template (the owner's routine) only offers Copy
+// to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
+// composer of this agent's thread ("ask"); it never sends it.
 import { onMounted, ref, watch } from "vue";
-import { Badge, Button, FeatherIcon, Switch, toast } from "frappe-ui";
+import { Badge, Button, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml, errMessage } from "@/lib/errors";
-import { runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
+import { routineWhen } from "@/lib/agentRoutineWhen";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
-const props = defineProps({ agent: { type: Object, required: true } });
+const props = defineProps({
+	agent: { type: Object, required: true },
+	// false where no chat is open (the /agents fallback): there is no composer to fill
+	thread: { type: Boolean, default: true },
+});
+const emit = defineEmits(["ask"]);
 
 const routines = ref([]);
 const loading = ref(false);
@@ -190,15 +180,6 @@ function changed(fresh) {
 watch(drawerOpen, (open) => {
 	if (!open) load();
 });
-
-async function openRun(name) {
-	try {
-		drawerRun.value = await api.getRun(name);
-		drawerOpen.value = true;
-	} catch (e) {
-		toast.error(errHtml(e));
-	}
-}
 
 onMounted(load);
 watch(() => props.agent.name, load);

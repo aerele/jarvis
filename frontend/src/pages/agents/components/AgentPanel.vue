@@ -19,37 +19,48 @@
 				iconLeft="users"
 				@click="accessOpen = true"
 			/>
-			<Dropdown :options="menuOptions" align="end">
-				<Button icon="more-horizontal" variant="ghost" label="Agent actions" />
-			</Dropdown>
+			<!-- Everyone gets the gear: a shared person reads the same settings, read only. -->
+			<Button
+				variant="ghost"
+				icon="settings"
+				label="Agent settings"
+				@click="settingsOpen = true"
+			/>
 		</div>
 
-		<!-- Five tabs in the 380px column: a tighter gap and side padding, and a scroll as the fallback. -->
-		<TabBar
-			class="shrink-0 overflow-x-auto !gap-3.5 !px-4"
-			:tabs="tabs"
-			:model-value="tab"
-			@update:model-value="(v) => (tab = v)"
+		<!-- One column, no tabs: what is waiting, the routines, the latest runs, the apps. -->
+		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
+			<h2 class="sr-only">Activity</h2>
+			<div class="flex flex-col gap-6 p-5">
+				<AgentRunsSection
+					v-if="agent.is_owner"
+					:key="'runs-' + agent.name"
+					:agent="agent"
+				/>
+				<AgentRoutinesSection
+					:key="'routines-' + agent.name"
+					:agent="agent"
+					:thread="thread"
+					@ask="(text) => emit('ask', text)"
+				/>
+				<AgentAppsSection />
+				<AgentTelegramSection
+					v-if="agent.is_owner"
+					:key="'telegram-' + agent.name"
+					:agent="agent"
+					@updated="(a) => emit('updated', a)"
+				/>
+			</div>
+		</div>
+
+		<AgentSettingsDialog
+			v-model="settingsOpen"
+			:agent="agent"
+			:thread="thread"
+			@updated="(a) => emit('updated', a)"
+			@restart="askRestart"
+			@delete="askDelete"
 		/>
-
-		<div class="min-h-0 flex-1 overflow-y-auto">
-			<AgentBriefTab
-				v-if="tab === 'brief'"
-				:key="agent.name"
-				:agent="agent"
-				@updated="(a) => emit('updated', a)"
-			/>
-			<AgentRoutinesTab v-else-if="tab === 'routines'" :key="agent.name" :agent="agent" />
-			<AgentIntegrationsTab
-				v-else-if="tab === 'integrations'"
-				:key="agent.name"
-				:agent="agent"
-				@updated="(a) => emit('updated', a)"
-			/>
-			<AgentMemoryTab v-else-if="tab === 'memories'" :key="agent.name" :agent="agent" />
-			<AgentRunsTab v-else-if="tab === 'runs'" :key="agent.name" :agent="agent" />
-		</div>
-
 		<AgentConfirmDialog
 			v-model="restartOpen"
 			:title="`Start over with ${agent.agent_name}?`"
@@ -75,20 +86,21 @@
 </template>
 
 <script setup>
-// The selected agent as a column beside its chat: header (avatar, name, Share, a menu with
-// Start over and Delete agent) and the five tabs. The chat itself is the page.
-import { computed, ref, watch } from "vue";
-import { Badge, Button, Dropdown, toast } from "frappe-ui";
-import TabBar from "@/components/list/TabBar.vue";
+// The selected agent as a column beside its chat: a header (avatar, name, Share, the gear for
+// its settings) and one scrollable Activity column: Waiting for you, Routines, Recent runs,
+// Apps and, for the owner, Telegram. The settings Dialog holds the rest (name, look, brief,
+// what it may do, model, memory, Enabled, Start over, Delete). The chat itself is the page.
+import { ref } from "vue";
+import { Badge, Button, toast } from "frappe-ui";
 import { deleteAgent } from "@/api/agentsFramework";
 import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 import AgentAvatar from "./AgentAvatar.vue";
-import AgentBriefTab from "./AgentBriefTab.vue";
-import AgentRoutinesTab from "./AgentRoutinesTab.vue";
-import AgentIntegrationsTab from "./AgentIntegrationsTab.vue";
-import AgentMemoryTab from "./AgentMemoryTab.vue";
-import AgentRunsTab from "./AgentRunsTab.vue";
+import AgentAppsSection from "./AgentAppsSection.vue";
+import AgentRoutinesSection from "./AgentRoutinesSection.vue";
+import AgentRunsSection from "./AgentRunsSection.vue";
+import AgentTelegramSection from "./AgentTelegramSection.vue";
+import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 
@@ -97,41 +109,24 @@ const props = defineProps({
 	agent: { type: Object, required: true },
 	thread: { type: Boolean, default: true },
 });
-const emit = defineEmits(["updated", "deleted", "restarted"]);
+const emit = defineEmits(["updated", "deleted", "restarted", "ask"]);
 
-const tab = ref("brief");
+const settingsOpen = ref(false);
 const accessOpen = ref(false);
 const restartOpen = ref(false);
 const restarting = ref(false);
 const deleteOpen = ref(false);
 const deleting = ref(false);
 
-const tabs = computed(() => [
-	{ label: "Brief", value: "brief" },
-	{ label: "Routines", value: "routines" },
-	{ label: "Integrations", value: "integrations" },
-	{ label: "Memories", value: "memories" },
-	...(props.agent.is_owner ? [{ label: "Runs", value: "runs" }] : []),
-]);
-watch(tabs, (t) => {
-	if (!t.some((x) => x.value === tab.value)) tab.value = "brief";
-});
-
-const menuOptions = computed(() => [
-	...(props.thread
-		? [{ label: "Start over", icon: "rotate-ccw", onClick: () => (restartOpen.value = true) }]
-		: []),
-	...(props.agent.is_owner
-		? [
-				{
-					label: "Delete agent",
-					icon: "trash-2",
-					theme: "red",
-					onClick: () => (deleteOpen.value = true),
-				},
-		  ]
-		: []),
-]);
+// The settings close first: two Dialogs on top of each other fight over focus.
+function askRestart() {
+	settingsOpen.value = false;
+	restartOpen.value = true;
+}
+function askDelete() {
+	settingsOpen.value = false;
+	deleteOpen.value = true;
+}
 
 // A fresh thread; the old one is archived by the server. The frame routes to the new one.
 async function restart() {

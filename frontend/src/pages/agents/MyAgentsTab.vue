@@ -34,8 +34,7 @@
 				<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
 				<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
 				<span class="text-p-base text-ink-gray-6">
-					Build an agent with its own instructions and tools, then chat with it or let it
-					run on a schedule.
+					Create an agent, give it a job, then chat with it or let it run on a schedule.
 				</span>
 				<Button class="mt-3" variant="solid" label="New agent" @click="openNew" />
 			</div>
@@ -159,13 +158,6 @@
 									:tooltip="runReason(row)"
 									@click="runNow(row)"
 								/>
-								<Button
-									variant="ghost"
-									icon="edit-2"
-									label="Edit"
-									tooltip="Edit"
-									@click="openEdit(row)"
-								/>
 								<Dropdown :options="menuOptions(row)">
 									<Button
 										icon="more-horizontal"
@@ -180,20 +172,15 @@
 			</ListView>
 		</div>
 
-		<UserAgentDialog
-			v-model="dialogOpen"
-			:agent="editingAgent"
-			:browser="browser"
-			@update:modelValue="(open) => !open && (editingName = '')"
-			@saved="onSaved"
-		/>
+		<!-- New agent is the same wizard as on the Agents page. It opens the agent's own thread. -->
+		<AgentCreateDialog v-model="dialogOpen" />
 	</div>
 </template>
 
 <script setup>
 // My agents tab of the Agents page: the signed-in user's own agents (user agents v1).
 // One row per agent with its state, schedule and last run; Chat and Run now open the
-// conversation the server returns, Edit opens the dialog, and turn on/off and Delete
+// conversation the server returns, and turn on/off and Delete
 // are here too. The list and its polling live in useUserAgents (the host owns them,
 // the tab only draws and acts); this file owns the row actions.
 import { computed, ref } from "vue";
@@ -213,7 +200,7 @@ import {
 	toast,
 } from "frappe-ui";
 import PlainRows from "@/components/list/PlainRows.vue";
-import UserAgentDialog from "./UserAgentDialog.vue";
+import AgentCreateDialog from "./components/AgentCreateDialog.vue";
 import * as userAgentsApi from "@/api/userAgents";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
@@ -223,8 +210,6 @@ import { canRetrySync, lastRun, scheduleSummary, stateBadge, syncMessage } from 
 const props = defineProps({
 	agents: { type: Array, default: () => [] },
 	maxAgents: { type: Number, default: 5 },
-	// The workspace's web browser option: {enabled, max, inUse}.
-	browser: { type: Object, default: () => ({ enabled: false, max: 3, inUse: 0 }) },
 	loading: { type: Boolean, default: false },
 	error: { type: String, default: "" },
 });
@@ -243,26 +228,12 @@ const COLUMNS = [
 
 const atCap = computed(() => props.agents.length >= props.maxAgents);
 
-// ── create / edit ────────────────────────────────────────────────────────────
+// ── create ───────────────────────────────────────────────────────────────────
+// Editing an agent happens on its own page (the gear of its panel), not here.
 const dialogOpen = ref(false);
-const editingName = ref("");
-// The live row, so the dialog shows a sync failure as soon as the list learns of it.
-const editingAgent = computed(
-	() => props.agents.find((a) => a.name === editingName.value) || null
-);
 
 function openNew() {
-	editingName.value = "";
 	dialogOpen.value = true;
-}
-function openEdit(row) {
-	editingName.value = row.name;
-	dialogOpen.value = true;
-}
-// After a create the dialog stays on the new agent: a second Save edits it.
-function onSaved(agent) {
-	emit("upsert", agent);
-	if (dialogOpen.value) editingName.value = agent.name;
 }
 
 // ── row actions ──────────────────────────────────────────────────────────────

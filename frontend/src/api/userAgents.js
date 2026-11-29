@@ -10,9 +10,6 @@ const UA = "jarvis.chat.user_agents_api.";
 
 export const listUserAgents = () => call(UA + "list_user_agents");
 
-// -> {max_tools, groups: [{app, label, tools: [{id, label, kind: "read"|"write"}]}]}
-export const listPickableTools = () => call(UA + "list_pickable_tools");
-
 // The browser fields, only when the caller has them (the site offers a browser).
 function browserArgs(p) {
 	if (p.allow_browser === undefined) return {};
