@@ -71,7 +71,13 @@ class TestHarvestFindsTheNewShape(unittest.TestCase):
 		settings = frappe._dict(agent_url="http://gw")
 		with (
 			patch("jarvis.chat.agent_session_pool.checkout", pool.checkout),
-			patch.object(turn_handler.frappe.db, "get_value", return_value="jarvis-chat-u-1"),
+			patch.object(
+				turn_handler.frappe.db,
+				"get_value",
+				side_effect=lambda dt, name, field=None, *a, **k: ""
+				if field == "error"
+				else "jarvis-chat-u-1",
+			),
 			patch.object(turn_handler.frappe, "get_single", return_value=settings),
 			patch.object(turn_handler.time, "sleep"),
 			patch("jarvis.chat.generated_media.detect_media_paths", return_value=[]),
@@ -247,7 +253,13 @@ class TestJob(unittest.TestCase):
 			patch.object(turn_handler, "_turn_window", return_value=(None, None, None)),
 			patch.object(turn_handler, "ASYNC_MEDIA_SLICE_S", 0),
 			patch("jarvis.chat.agent_session_pool.checkout", pool.checkout),
-			patch.object(turn_handler.frappe.db, "get_value", return_value="jarvis-chat-u-1"),
+			patch.object(
+				turn_handler.frappe.db,
+				"get_value",
+				side_effect=lambda dt, name, field=None, *a, **k: ""
+				if field == "error"
+				else "jarvis-chat-u-1",
+			),
 			patch.object(turn_handler.frappe.db, "set_value") as set_value,
 			patch.object(turn_handler.frappe, "get_single", return_value=frappe._dict(agent_url="http://gw")),
 			patch.object(turn_handler.time, "sleep"),
@@ -289,9 +301,17 @@ class TestJob(unittest.TestCase):
 		self.assertEqual(nxt.call_args.kwargs["slice_no"], 3)
 
 	def test_the_bound_closes_the_row_instead_of_enqueueing_again(self):
-		seed, set_value, _, nxt = self._run([_history(with_image=False)], deadline_ms=1)
+		seed, set_value, publish, nxt = self._run([_history(with_image=False)], deadline_ms=1)
 		nxt.assert_not_called()
-		self.assertEqual(set_value.call_args.args[2]["tool_status"], "completed")
+		# Nothing delivered by the bound: the row ends failed and the message says so (once).
+		statuses = [
+			c.args[2].get("tool_status") for c in set_value.call_args_list if "tool_status" in c.args[2]
+		]
+		self.assertEqual(statuses, ["failed"])
+		kinds = [c.args[1]["kind"] for c in publish.call_args_list]
+		self.assertIn("run:error", kinds)
+		err = next(c.args[1] for c in publish.call_args_list if c.args[1]["kind"] == "run:error")
+		self.assertEqual(err["error"], turn_handler.MEDIA_FAILED_TEXT)
 
 	def test_a_failed_fetch_is_retried_in_a_later_slice_but_only_a_few_times(self):
 		# The image is in the transcript, but the seeder could not save it (nothing on the canvas).
@@ -418,6 +438,36 @@ class TestWhoseImageIsIt(unittest.TestCase):
 		import inspect
 
 		self.assertNotIn("until_ms=until_ms", inspect.getsource(turn_handler.persist_async_media))
+
+
+class TestMediaFailureWording(unittest.TestCase):
+	def test_known_causes_get_the_apps_wording_and_unknown_the_generic_one(self):
+		self.assertEqual(
+			turn_handler.media_failure_text("HTTP 429 usage_limit_reached"),
+			turn_handler.MEDIA_FAILED_LIMIT_TEXT,
+		)
+		self.assertEqual(turn_handler.media_failure_text("rate_limit"), turn_handler.MEDIA_FAILED_LIMIT_TEXT)
+		self.assertEqual(turn_handler.media_failure_text(None), turn_handler.MEDIA_FAILED_TEXT)
+		for t in (turn_handler.MEDIA_FAILED_TEXT, turn_handler.MEDIA_FAILED_LIMIT_TEXT):
+			self.assertNotIn("openai", t.lower())
+
+	def test_a_late_image_clears_only_our_failure_text(self):
+		for err, cleared in ((turn_handler.MEDIA_FAILED_TEXT, True), ("Something else", False)):
+			with (
+				patch.object(turn_handler.frappe.db, "get_value", return_value=err),
+				patch.object(turn_handler.frappe.db, "set_value") as sv,
+			):
+				turn_handler._clear_media_failure("M")
+			self.assertEqual(sv.called, cleared)
+
+	def test_an_existing_error_is_not_overwritten_or_republished(self):
+		with (
+			patch.object(turn_handler.frappe.db, "get_value", return_value="already"),
+			patch.object(turn_handler.frappe.db, "set_value"),
+			patch.object(turn_handler, "_publish_to_user") as pub,
+		):
+			turn_handler._fail_undelivered_media("M", "C", "u", "r", [])
+		pub.assert_not_called()
 
 
 class TestFetchAcceptsWhatTheGatewayServes(unittest.TestCase):

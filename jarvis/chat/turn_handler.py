@@ -634,6 +634,8 @@ def persist_async_media(
 				assistant_msg_name, conversation_id, user, run_id, media_rels, media_urls, settings
 			)
 			have = generated_media._existing_media_sources(assistant_msg_name)
+			if have:
+				_clear_media_failure(assistant_msg_name)
 			ids = [generated_media._media_dedup_key(r) for r in media_rels] + [
 				generated_media._media_url_id(u["url"]) for u in media_urls
 			]
@@ -641,7 +643,10 @@ def persist_async_media(
 				done = True
 		if done or seed_attempts >= ASYNC_MEDIA_SEED_ATTEMPTS or int(time.time() * 1000) >= deadline_ms:
 			done = True
-			_close_media_tool_rows(rows, conversation_id, user, run_id)
+			if generated_media._existing_media_sources(assistant_msg_name):
+				_close_media_tool_rows(rows, conversation_id, user, run_id)
+			else:
+				_fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows)
 	except Exception:
 		seed_attempts += 1
 		frappe.log_error(title="chat worker: async media persist failed", message=frappe.get_traceback())
@@ -764,9 +769,71 @@ def _continue_or_close(
 				seed_attempts=seed_attempts,
 			)
 		else:
-			_close_media_tool_rows(rows, conversation_id, user, run_id)
+			_fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows)
 	except Exception:
 		frappe.log_error(title="chat worker: async media continuation failed", message=frappe.get_traceback())
+
+
+MEDIA_FAILED_TEXT = "The image could not be generated."
+MEDIA_FAILED_LIMIT_TEXT = (
+	"The image could not be generated: the image model's usage limit is reached. Try again later."
+)
+
+
+def media_failure_text(reason: str | None = None) -> str:
+	"""The user's wording for a generation that never delivered. Known causes (a usage or rate limit)
+	get their own sentence; anything else, and an unknown cause, the generic one. No runtime ids."""
+	r = (reason or "").lower()
+	if "usage_limit" in r or "rate_limit" in r or "429" in r or "usage limit" in r:
+		return MEDIA_FAILED_LIMIT_TEXT
+	return MEDIA_FAILED_TEXT
+
+
+def _fail_undelivered_media(assistant_msg_name, conversation_id, user, run_id, rows, reason=None) -> None:
+	"""The wait for a detached media task ended with nothing attached: say so on the message (the
+	runtime records no failure entry in the transcript, so the missing delivery is the signal), and end
+	the tool rows as failed, not completed. A late delivery still seeds the image and clears this text
+	(``_clear_media_failure``). Never raises."""
+	try:
+		text = media_failure_text(reason)
+		if not (frappe.db.get_value(MSG, assistant_msg_name, "error") or "").strip():
+			frappe.db.set_value(MSG, assistant_msg_name, {"error": text}, update_modified=False)
+			_publish_to_user(
+				user,
+				{
+					"kind": "run:error",
+					"conversation_id": conversation_id,
+					"message_id": assistant_msg_name,
+					"run_id": run_id,
+					"error": text,
+					"code": "media_failed",
+				},
+			)
+		for r in rows:
+			frappe.db.set_value(MSG, r["name"], {"tool_status": "failed", "streaming": 0})
+			_publish_to_user(
+				user,
+				{
+					"kind": "tool:end",
+					"conversation_id": conversation_id,
+					"message_id": r["name"],
+					"tool_name": r.get("tool_name"),
+					"tool_call_id": r.get("tool_call_id"),
+					"status": "failed",
+					"run_id": run_id,
+				},
+			)
+	except Exception:
+		frappe.log_error(
+			title="chat worker: async media failure notice failed", message=frappe.get_traceback()
+		)
+
+
+def _clear_media_failure(assistant_msg_name: str) -> None:
+	"""An image arrived after the failure text: drop the text (only ours)."""
+	err = (frappe.db.get_value(MSG, assistant_msg_name, "error") or "").strip()
+	if err in (MEDIA_FAILED_TEXT, MEDIA_FAILED_LIMIT_TEXT):
+		frappe.db.set_value(MSG, assistant_msg_name, {"error": ""}, update_modified=False)
 
 
 def _close_media_tool_rows(rows: list[dict], conversation_id: str, user: str, run_id: str) -> None:
