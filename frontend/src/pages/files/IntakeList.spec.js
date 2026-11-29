@@ -334,15 +334,11 @@ describe("IntakeList", () => {
 		w = null;
 	});
 
-	it("does not repeat the draft in the summary, and keeps what follows it", async () => {
-		w = await mountList([
-			row({ summary: "Draft ready: Purchase Invoice PINV-0001" }),
-			row({ name: "A2", summary: "Draft ready: Purchase Invoice PINV-0001. Answered: yes" }),
-		]);
-		const rows = w.findAll(".row");
-		expect(rows[0].text().match(/PINV-0001/g)).toHaveLength(1);
-		expect(rows[1].text()).toContain("Answered: yes");
-		expect(rows[1].text().match(/PINV-0001/g)).toHaveLength(1);
+	it("shows the summary of a row that made a draft, and the full draft name on the link", async () => {
+		w = await mountList([row({ summary: "Draft ready: Purchase Invoice PINV-0001" })]);
+		const cell = w.find(".line-clamp-2");
+		expect(cell.text()).toBe("Draft ready: Purchase Invoice PINV-0001");
+		expect(w.find("a[href^='/app/']").attributes("title")).toBe("Purchase Invoice PINV-0001");
 	});
 
 	it("lets a long summary wrap to two lines with the full text in the title", async () => {
