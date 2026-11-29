@@ -50,8 +50,8 @@
 					/>
 					<IntakeDraftLink :row="row" />
 				</div>
-				<div v-if="summaryText(row)" class="break-words text-sm text-ink-gray-7">
-					{{ summaryText(row) }}
+				<div v-if="row.summary" class="break-words text-sm text-ink-gray-7">
+					{{ row.summary }}
 				</div>
 				<div class="break-words text-sm text-ink-gray-7">{{ row.source_label }}</div>
 			</div>
@@ -90,7 +90,7 @@
 
 		<template #cell-summary="{ row }">
 			<div class="line-clamp-2 break-words text-base text-ink-gray-7" :title="row.summary">
-				{{ summaryText(row) }}
+				{{ row.summary }}
 			</div>
 		</template>
 
@@ -136,19 +136,11 @@ import {
 
 const detailRoute = (row) => ({ name: "IntakeDetail", params: { activity: row.name } });
 
-// The Draft link already names the draft, so "Draft ready: ToDo X" is not said twice;
-// anything after it (an answered question) stays.
-function summaryText(row) {
-	const said = `Draft ready: ${row.draft_doctype} ${row.draft_name}`;
-	if (!row.draft_name || !(row.summary || "").startsWith(said)) return row.summary;
-	return row.summary.slice(said.length).replace(/^\.\s*/, "");
-}
-
 const ALL_COLUMNS = [
 	{ label: "File", key: "file", width: 3 },
 	{ label: "Source", key: "source", width: 2 },
 	{ label: "Status", key: "status", width: "9rem" },
-	{ label: "Draft", key: "draft", width: 2 },
+	{ label: "Draft", key: "draft", width: 3 },
 	{ label: "Summary", key: "summary", width: 3 },
 	{ label: "", key: "_retry", width: "5rem", align: "right" },
 ];
