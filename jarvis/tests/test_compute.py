@@ -2584,6 +2584,57 @@ class TestReview6(ComputeTestCase):
 			with self.subTest(code=code):
 				self.assertGreaterEqual(_run(code)["result"], 1)
 
+	def test_child_filter_takes_each_parent_once(self):
+		# A second matching item on CT-SINV-0001: Frappe's join for the filter returns that
+		# invoice twice, which doubled its count and its total.
+		_raw(
+			{
+				"doctype": "Sales Invoice Item",
+				"name": "CT-SINV-0001-ITEM-2",
+				"parent": "CT-SINV-0001",
+				"parenttype": "Sales Invoice",
+				"parentfield": "items",
+				"idx": 2,
+				"item_code": "CT-ITEM",
+				"qty": 1,
+				"rate": 1,
+				"amount": 1,
+				"base_amount": 1,
+				"docstatus": 1,
+			}
+		)
+		by_item = "{'items.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%']}"
+		inr = f"{{'items.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%'], 'company': '{CO_INR}', 'currency': 'INR'}}"
+		for code, expected in (
+			(f"result = count('Sales Invoice', {by_item})", 2),
+			(f"result = len(get_list('Sales Invoice', filters={by_item}, pluck='name'))", 2),
+			(
+				"result = count('Sales Invoice', [['Sales Invoice Item', 'item_code', '=', 'CT-ITEM'], "
+				"['name', 'like', 'CT-SINV-%']])",
+				2,
+			),
+			(
+				"result = len(get_list('Sales Invoice', filters={'name': ['like', 'CT-SINV-%']}, "
+				"or_filters={'items.item_code': 'CT-ITEM', 'customer': 'nobody'}, pluck='name'))",
+				2,
+			),
+			(
+				f"result = sum(r['grand_total'] for r in get_list('Sales Invoice', filters={inr}, fields=['name', 'grand_total']))",
+				1000,
+			),
+			(
+				f"result = get_list('Sales Invoice', filters={inr}, fields=[{{'SUM': 'grand_total', 'as': 't'}}])[0]['t']",
+				1000,
+			),
+			# Fields of the child table: one row per item, on purpose.
+			(
+				"result = len(get_list('Sales Invoice', filters={'name': 'CT-SINV-0001'}, fields=['name', 'items.amount']))",
+				2,
+			),
+		):
+			with self.subTest(code=code):
+				self.assertEqual(_run(code)["result"], expected)
+
 	# 2. map, filter and key callables ----------------------------------------------------
 
 	def test_map_filter_and_keys_check_time(self):
