@@ -213,27 +213,36 @@ def ability_view(row, tools: list[str]) -> dict:
 	``ability_label``, ``can_change`` and ``abilities``, a short list of plain lines for
 	display. ``tools`` is the agent's effective list without the memory pair."""
 	level = user_agents.level_of(row)
-	have = set(tools)
 	if level == user_agents.LEVEL_CUSTOM:
 		count = len(tools)
 		lines = [f"A custom set of {count} tool{'' if count == 1 else 's'}"]
 		can_change = any(not user_agents.is_pure_read(t) for t in tools)
 	else:
 		can_change = level == user_agents.LEVEL_CHANGE
-		lines = ["Read your ERP data"]
-		if have.intersection(_FILE_LINE[1]):
-			lines.append(_FILE_LINE[0])
-		lines += [line for line, grants in _ABILITY_LINES if have.intersection(grants)]
-		if user_agents.CONNECTOR_CALL in have:
-			lines.append("Use your connected apps" if can_change else "Look things up in your connected apps")
-		if can_change:
-			lines.append("Asks you before it changes or sends anything")
+		lines = level_lines(level, tools)
 	return {
 		"ability": user_agents.level_word(row),
 		"ability_label": level,
 		"can_change": can_change,
 		"abilities": lines,
 	}
+
+
+def level_lines(level: str, tools: list[str] | None = None) -> list[str]:
+	"""The plain lines of what a level lets an agent do. The one source: the AgentDTO's
+	``abilities`` and the create-agent confirm card both use it, so they cannot drift.
+	``tools`` is the level's tool list (derived from the level when not given)."""
+	have = set(user_agents.level_tools(level) if tools is None else tools)
+	can_change = level == user_agents.LEVEL_CHANGE
+	lines = ["Read your ERP data"]
+	if have.intersection(_FILE_LINE[1]):
+		lines.append(_FILE_LINE[0])
+	lines += [line for line, grants in _ABILITY_LINES if have.intersection(grants)]
+	if user_agents.CONNECTOR_CALL in have:
+		lines.append("Use your connected apps" if can_change else "Look things up in your connected apps")
+	if can_change:
+		lines.append("Asks you before it changes or sends anything")
+	return lines
 
 
 def skill_list(raw) -> list[str]:
