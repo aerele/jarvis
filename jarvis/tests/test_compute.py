@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -2810,3 +2811,117 @@ class TestReview6(ComputeTestCase):
 			"result = [len(d.items), d.items[0].item_code, 'items' in dict(d.items()), d['items'][0]['item_code']]"
 		)
 		self.assertEqual(out["result"], [1, "CT-ITEM", True, "CT-ITEM"])
+
+
+class TestFrappe15Paths(ComputeTestCase):
+	"""The version-15 backport's two code paths, run here by switching the capability
+	checks off: filters without dotted keys (Frappe 15's db_query), and the deadline
+	without sys.monitoring (Python < 3.12)."""
+
+	def test_child_filters_become_four_value_conditions(self):
+		with patch.object(sandbox, "_DOTTED_FILTER_KEYS", False):
+			for code in (
+				"result = count('Sales Invoice', {'items.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%']})",
+				"result = count('Sales Invoice', {'`tabSales Invoice Item`.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%']})",
+				"result = count('Sales Invoice', [['Sales Invoice Item', 'item_code', '=', 'CT-ITEM'], ['name', 'like', 'CT-SINV-%']])",
+				"result = len(get_list('Sales Invoice', filters={'name': ['like', 'CT-SINV-%']}, "
+				"or_filters={'items.item_code': 'CT-ITEM', 'customer': 'nobody'}, pluck='name'))",
+			):
+				with self.subTest(code=code):
+					self.assertEqual(_run(code)["result"], 2)
+			tables = __import__("jarvis.tools._compute_fields", fromlist=["Tables"]).Tables(
+				"Sales Invoice", frappe.get_meta("Sales Invoice"), None
+			)
+			self.assertEqual(
+				sandbox._plain_filters(tables, {"items.item_code": "X", "docstatus": 1}, "filters"),
+				[["Sales Invoice Item", "item_code", "=", "X"], ["Sales Invoice", "docstatus", "=", 1]],
+			)
+			plain = {"docstatus": 1, "name": ["like", "CT-%"]}
+			self.assertIs(sandbox._plain_filters(tables, plain, "filters"), plain)
+			with self.assertRaisesRegex(ComputeCodeError, "follows a link, which this Frappe version cannot"):
+				_run(f"result = count('Sales Invoice', {{'customer.customer_name': ['!=', '{CUST_A}']}})")
+			# The allowlist and the credential checks still come first.
+			with self.assertRaisesRegex(PermissionDeniedError, "hold credentials"):
+				_run("result = count('ToDo', {'assigned_by.reset_password_key': ['is', 'set']})")
+
+	def test_filters_give_the_same_answers_without_dotted_keys(self):
+		for code in (
+			f"result = count('Sales Invoice', {{'customer.customer_name': '{CUST_A}', 'name': ['like', 'CT-SINV-%']}})",
+			"result = count('Sales Invoice', {'customer.customer_name': ['like', 'CT Cust%'], 'name': ['like', 'CT-SINV-%']})",
+			"result = count('Sales Invoice', {'items.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%']})",
+			"result = count('ToDo', {'assigned_by.full_name': ['is', 'set']})",
+			"result = sorted(get_list('Sales Invoice', filters={'items.item_code': 'CT-ITEM', 'name': ['like', 'CT-SINV-%']}, pluck='name'))",
+			"result = get_list('Sales Invoice', filters={'customer.customer_name': ['in', ['CT Cust A', 'CT Cust B']], "
+			"'name': ['like', 'CT-SINV-%'], 'company': 'CT Rupee Co'}, fields=[{'SUM': 'base_grand_total', 'as': 't'}])[0].t",
+			"result = count('Sales Invoice', [['Sales Invoice Item', 'item_code', '=', 'CT-ITEM'], ['name', 'like', 'CT-SINV-%']])",
+		):
+			with self.subTest(code=code):
+				dotted = _run(code)["result"]
+				with patch.object(sandbox, "_DOTTED_FILTER_KEYS", False):
+					self.assertEqual(_run(code)["result"], dotted)
+
+	def _without_monitoring(self):
+		return patch.object(sandbox._Watch, "start", return_value=False)
+
+	def test_the_deadline_without_monitoring_is_cheap(self):
+		code = "l = list(range(100000))\nt = 0\nfor i in range(300):\n    t += max(x for x in l)\nresult = t"
+		with self._without_monitoring():
+			started = time.monotonic()
+			self.assertGreater(_run(code)["result"], 0)
+			elapsed = time.monotonic() - started
+		self.assertIsNone(sys.gettrace())
+		self.assertLess(elapsed, 15)
+
+	def test_the_deadline_without_monitoring_still_stops(self):
+		with self._without_monitoring(), patch.object(sandbox, "WALL_CLOCK_S", 1):
+			for code in (
+				"while True:\n    pass",
+				"result = sum(x for x in range(1000000) for y in range(100))",
+				"t = [chr(0x1F600) * 99999] * 199999\nresult = all(map(str.isprintable, t))",
+				"t = [chr(0x1F600) * 99999] * 199999\nresult = len(sorted(t, key=str.isupper))",
+			):
+				with self.subTest(code=code), self.assertRaisesRegex(ComputeCodeError, "more than 1 seconds"):
+					started = time.monotonic()
+					try:
+						_run(code)
+					finally:
+						self.assertLess(time.monotonic() - started, 4)
+
+	def test_a_slow_report_without_monitoring_stops_and_nothing_leaks(self):
+		name = "CT Compute Slow Report 15"
+		if not frappe.db.exists("Report", name):
+			frappe.get_doc(
+				{
+					"doctype": "Report",
+					"report_name": name,
+					"ref_doctype": "Sales Invoice",
+					"report_type": "Query Report",
+					"is_standard": "No",
+					"query": "select name from `tabSales Invoice` where name like 'CT-SINV-%%'",
+				}
+			).insert(ignore_permissions=True)
+
+		def slow(*args, **kwargs):
+			end = time.monotonic() + 30
+			n = 0
+			while time.monotonic() < end:
+				n += 1  # plain Python, no calls into the script: only the async stop ends it
+			return {"columns": [], "result": []}
+
+		started = time.monotonic()
+		with (
+			self._without_monitoring(),
+			patch.object(sandbox, "WALL_CLOCK_S", 0.5),
+			patch.object(sandbox, "GRACE_S", 0.2),
+			patch("jarvis.tools.run_report.frappe_run_report", slow),
+		):
+			with self.assertRaisesRegex(ComputeCodeError, "did not finish within .* Narrow its filters"):
+				_run(f"result = len(run_report('{name}').rows)")
+		self.assertLess(time.monotonic() - started, 5)
+		# Nothing pending afterwards: a second of ordinary Python on this thread, and the
+		# next compute call, run undisturbed.
+		end = time.monotonic() + 1
+		while time.monotonic() < end:
+			pass
+		self.assertEqual(_run("result = 1")["result"], 1)
+		self.assertEqual(threading.active_count() < 50, True)

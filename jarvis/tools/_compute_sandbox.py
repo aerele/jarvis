@@ -263,6 +263,8 @@ class _Run:
 		self.last_receipt: dict = {}
 		# Currencies of the amounts read record by record (get_doc / get_value), per doctype.
 		self.record_units: dict[str, set] = {}
+		# The deadline's stop for code beneath the script on Python < 3.12 (_AsyncStop).
+		self.watch = None
 
 	def note_record_units(self, doctype: str, units: set):
 		"""Warn once when amounts read record by record from ``doctype`` are in more than one
@@ -320,13 +322,16 @@ class _Run:
 	def check_time(self, grace: float = 0):
 		if time.monotonic() <= self.deadline + grace:
 			return
+		self.fail(self.time_message())
+
+	def time_message(self) -> str:
 		if self.activity:
-			self.fail(
+			return (
 				f"{self.activity} did not finish within the {self.wall_clock_s:g} seconds compute has "
 				"and was stopped. Narrow its filters (a shorter date range, one company or party) and "
 				"run it again."
 			)
-		self.fail(
+		return (
 			f"The code ran for more than {self.wall_clock_s:g} seconds and was stopped. Read less "
 			"(filter by date or status, ask only for the fields you need), let the database total "
 			'with group_by and {"SUM": ...} fields, and avoid loops inside loops.'
@@ -1297,6 +1302,97 @@ def _dict_aggregates_supported() -> bool:
 _DICT_AGGREGATES = _dict_aggregates_supported()
 
 
+def _dotted_filter_keys_supported() -> bool:
+	"""Frappe 16's get_list (frappe.model.qb_query) takes a dotted filter key
+	(``items.item_code``, ``customer.territory``); Frappe 15's db_query takes only
+	``[doctype, field, op, value]`` with a plain field, and reads a dotted key as one
+	column name ("Unknown column 'tabSales Invoice.items.item_code'")."""
+	import importlib.util
+
+	try:
+		return importlib.util.find_spec("frappe.model.qb_query") is not None
+	except (ImportError, ValueError):  # pragma: no cover
+		return False
+
+
+_DOTTED_FILTER_KEYS = _dotted_filter_keys_supported()
+
+
+# Operators a link-following filter is translated for on Frappe 15. A negative one
+# (!=, not in, is not set ...) would also have to match records whose link is empty, as
+# Frappe 16's join does, which a list of names cannot express.
+_LINK_OPERATORS = frozenset({"=", "like", "in", "between", "<", ">", "<=", ">=", "timespan"})
+
+
+def _plain_filters(tables, filters, what: str):
+	"""``filters`` for a query engine without dotted keys (Frappe 15): when any key
+	names a child table, is qualified or follows a link, every condition becomes
+	``[doctype, field, op, value]`` (the child doctype for a child table's field). A key
+	that follows links is resolved the way Frappe 16's join would: the names of the
+	linked records that match, read with the user's permissions, become an ``in``
+	condition on the first link field. The keys were already accepted by the allowlist."""
+	from jarvis.tools import _compute_fields as cf
+
+	try:
+		conds = cf.parse_filters(tables, filters)
+	except cf.FieldRefused as e:  # pragma: no cover - parsed once already
+		raise SandboxUsageError(str(e)) from None
+	plain = all(
+		c.spec.table == tables.doctype and not c.spec.linked and c.spec.original == c.spec.field
+		for c in conds
+	)
+	if plain:
+		return filters
+	out = []
+	for cond in conds:
+		spec = cond.spec
+		if spec.linked:
+			out.append(_link_condition(tables, cond, what))
+		else:
+			out.append([spec.table, spec.field, cond.op, cond.value])
+	return out
+
+
+def _link_condition(tables, cond, what: str) -> list:
+	"""``[doctype, link_field, "in", names]`` for a condition whose key follows link
+	fields (``customer.territory``, ``customer.account_manager.full_name``)."""
+	from jarvis.tools import _compute_fields as cf
+
+	spec = cond.spec
+	is_set = cond.op == "is" and str(cond.value).strip().casefold() == "set"
+	if cond.op not in _LINK_OPERATORS and not is_set:
+		first = str(spec.original).split(".", 1)[0].strip("`")
+		raise SandboxUsageError(
+			f"{what} key {str(spec.original)[:60]!r} with {cond.op!r} follows a link, which this Frappe "
+			f"version cannot filter on. Read the matching {spec.linked[0]} names first "
+			f"(get_list('{spec.linked[0]}', filters=..., pluck='name')) and filter with ['{first}', 'in', names]."
+		)
+	parts = cf._segments(str(spec.original).strip())
+	table = tables.resolve(parts[0])
+	if table is None:  # the first segment is a link field of the queried doctype
+		table, hops = tables.doctype, parts[:-1]
+	else:
+		hops = parts[1:-1]
+	path = []  # (doctype holding the link field, link field, target doctype)
+	for hop in hops:
+		target = cf._link_target(tables, table, hop)
+		path.append((table, hop, target))
+		table = target
+	condition = [[spec.field, cond.op, cond.value]]
+	for holder, link_field, target in reversed(path):
+		names = frappe.get_list(
+			target, filters=condition, pluck="name", limit=MAX_ROWS_PER_READ + 1, ignore_permissions=False
+		)
+		if len(names) > MAX_ROWS_PER_READ:
+			raise SandboxUsageError(
+				f"{what} key {str(spec.original)[:60]!r} matches more than {MAX_ROWS_PER_READ:,} {target} "
+				"records. Narrow it."
+			)
+		condition = [[link_field, "in", names or ["\x00"]]]
+		last = (holder, link_field)
+	return [last[0], last[1], "in", condition[0][2]]
+
+
 # Core doctypes that hold sign-in tokens and keys, or whole mails, request payloads,
 # deleted records and tracebacks (where tokens, keys and password-reset links end up).
 # (Every doctype of the jarvis app is refused by rule, see _is_private_doctype.)
@@ -1789,6 +1885,10 @@ def make_reads(run: _Run) -> dict:
 		assert_child_query_fields_readable(doctype, parent_doctype, fields, filters, kwargs.get("order_by"))
 		_check_linked_access(conds)
 		_check_field_access(doctype, parent_doctype, specs, groups, orders, keys)
+		if not _DOTTED_FILTER_KEYS:
+			filters = _plain_filters(tables, filters, "filters")
+			if kwargs.get("or_filters"):
+				kwargs = {**kwargs, "or_filters": _plain_filters(tables, kwargs["or_filters"], "or_filters")}
 
 		limit = None
 		for key in ("limit", "limit_page_length", "page_length"):
@@ -2137,7 +2237,24 @@ def make_reads(run: _Run) -> dict:
 			return default_company()
 		return frappe.defaults.get_user_default(key)
 
-	return {
+	def beneath(fn):
+		"""A read helper: on Python < 3.12 the region where code beneath the script (Frappe,
+		a report's own Python) may be stopped by _AsyncStop at the deadline."""
+
+		def call(*args, **kwargs):
+			watch = run.watch
+			if watch is None:
+				return fn(*args, **kwargs)
+			watch.enter()
+			try:
+				return fn(*args, **kwargs)
+			finally:
+				watch.leave()
+
+		call.__name__ = fn.__name__
+		return call
+
+	reads = {
 		"get_list": get_list,
 		"get_doc": get_doc,
 		"get_value": get_value,
@@ -2149,6 +2266,7 @@ def make_reads(run: _Run) -> dict:
 		"default_company": default_company,
 		"get_user_default": get_user_default,
 	}
+	return {name: beneath(fn) for name, fn in reads.items()}
 
 
 # Defaults a script may read: ordinary working defaults, nothing else.
@@ -2693,7 +2811,14 @@ def _no_writes(run: _Run):
 				"writes when it runs: call run_report directly instead of from compute.",
 				kind="write",
 			)
-		return real(query, *args, **kwargs)
+		watch = run.watch
+		if watch is None:
+			return real(query, *args, **kwargs)
+		watch.sql_enter()  # never stopped inside a database round trip (it has its own limit)
+		try:
+			return real(query, *args, **kwargs)
+		finally:
+			watch.sql_leave()
 
 	db.sql = sql
 	try:
@@ -2786,12 +2911,108 @@ def _rearm_at_deadline(run: _Run, done: threading.Event):
 			return
 
 
+def _set_async_exc(thread_id: int, exc) -> None:
+	"""Raise ``exc`` (a class) in another thread at its next Python instruction, or with
+	None clear one not yet raised. CPython's PyThreadState_SetAsyncExc."""
+	import ctypes
+
+	ctypes.pythonapi.PyThreadState_SetAsyncExc(
+		ctypes.c_ulong(thread_id), ctypes.py_object(exc) if exc is not None else None
+	)
+
+
+def _async_exc_available() -> bool:
+	try:
+		import ctypes
+
+		return hasattr(ctypes.pythonapi, "PyThreadState_SetAsyncExc")
+	except Exception:  # pragma: no cover - not CPython
+		return False
+
+
+class _AsyncStop:
+	"""The deadline for code beneath the script on Python < 3.12, where there is no
+	``sys.monitoring`` and a trace function would run on every call and every generator
+	resume (ten times the run time of a loop over a generator).
+
+	The script's own code needs nothing here: its ticks (every statement, loop item,
+	lambda call, genexp item, map / filter item and key= item) stop it at the deadline.
+	What has no ticks is Python beneath it: Frappe and a report's own code inside a read
+	helper (``beneath`` marks that region). A timer thread waits until the deadline plus
+	GRACE_S, then, under ``lock``, raises ``_Stop`` in the worker thread with
+	PyThreadState_SetAsyncExc, only while the worker is inside a read helper and not inside
+	a database round trip (``in_sql``: the statement time limit bounds that, and a stop
+	mid-protocol would leave the connection unusable). It fires at most once.
+
+	It cannot escape the call: leaving a read helper takes the lock, so the timer cannot
+	fire after that; it clears an exception set but not yet raised, and raises ``_Stop``
+	itself, so the run still stops. ``end`` (after the script, before any clean-up)
+	stops the timer and clears anything pending, and the timer never fires outside a read
+	helper, so nothing reaches the sandbox's restore logic or the next request on the
+	thread."""
+
+	def __init__(self, run: _Run):
+		self.run = run
+		self.thread_id = threading.get_ident()
+		self.lock = threading.Lock()
+		self.depth = 0
+		self.in_sql = 0
+		self.fired = False
+		self.done = threading.Event()
+		threading.Thread(target=self._wait, daemon=True).start()
+
+	def _wait(self):
+		if self.done.wait(max(self.run.deadline + GRACE_S - time.monotonic(), 0)):
+			return
+		while True:
+			with self.lock:
+				if self.done.is_set() or self.fired:
+					return
+				if self.depth > 0 and self.in_sql == 0:
+					if self.run.failure is None:
+						self.run.failure = self.run.time_message()
+						self.run.failure_kind = "limit"
+					self.fired = True
+					_set_async_exc(self.thread_id, _Stop)
+					return
+			if self.done.wait(WATCH_REARM_S):
+				return
+
+	def enter(self):
+		with self.lock:
+			self.depth += 1
+
+	def leave(self):
+		with self.lock:
+			self.depth -= 1
+			fired = self.fired
+			if fired:
+				_set_async_exc(self.thread_id, None)  # not raised yet: raised below instead
+		if fired:
+			raise _Stop(self.run.failure or self.run.time_message())
+
+	def sql_enter(self):
+		with self.lock:
+			self.in_sql += 1
+
+	def sql_leave(self):
+		with self.lock:
+			self.in_sql -= 1
+
+	def end(self):
+		with self.lock:
+			self.done.set()
+			if self.fired:
+				_set_async_exc(self.thread_id, None)
+
+
 def _start_deadline(run: _Run):
 	"""Start the second line behind the compiled-in ticks: any call into the script's own
 	code or the guards stops the run at the deadline (a function the script passes to a C
 	builtin, a guard called from map), and any call beneath it (a report's own Python
-	loop) GRACE_S after. See ``_Watch``. Without ``sys.monitoring`` or a free tool id it
-	falls back to a trace function (slower, same effect).
+	loop) GRACE_S after. See ``_Watch``. Without ``sys.monitoring`` (Python < 3.12) or a
+	free tool id: ``_AsyncStop`` for the code beneath, the script's ticks for its own code;
+	without that either, a trace function (slower, same effect).
 
 	Returns the function that ends it. The caller first drops the run from
 	``_Watch.runs`` with C calls only (``_Watch.runs.pop(threading.get_ident(), None)``):
@@ -2809,6 +3030,16 @@ def _start_deadline(run: _Run):
 			_Watch.stop()
 
 		return end
+
+	if _async_exc_available():
+		watch = _AsyncStop(run)
+		run.watch = watch
+
+		def end_async():
+			watch.end()
+			run.watch = None
+
+		return end_async
 
 	def tracer(frame, event, arg):
 		if event == "call" and threading.get_ident() in _Watch.runs:

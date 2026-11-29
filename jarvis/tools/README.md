@@ -183,7 +183,8 @@ sentence, shown in the chat step; the stored tool call keeps it with the code.
   `COUNT(DISTINCT ...)`). `group_by` and `order_by` take fields (and, for `order_by`, the
   aliases) only. Every filter key (`filters`, `or_filters`, JSON text, `[doctype, field,
   op, value]`, and the filters of `get_value` / `exists` / `count`) goes through the same
-  allowlist: a field, a qualified or child-table field, or up to two link fields followed
+  allowlist (on Frappe 15, whose `db_query` takes no dotted keys, the keys are rewritten
+  to `[doctype, field, op, value]`, and a key that follows a link to the matching names): a field, a qualified or child-table field, or up to two link fields followed
   to their target (`customer.territory`), with the user's read permission on every target;
   operators are Frappe's own. Private doctypes and credential fields are refused on
   every table any entry reaches (a child table, a link target). Two entries returning
@@ -243,7 +244,10 @@ sentence, shown in the chat step; the stored tool call keeps it with the code.
   guard. Time and memory are checked before every statement, at every lambda call, for
   every loop item, after every read and after every big operation; a `sys.monitoring`
   watch also stops any call into the code or the guards at the deadline (and code
-  beneath, such as a report's own Python, 2 s later). A single operation that
+  beneath, such as a report's own Python, 2 s later). On Python < 3.12 (no
+  `sys.monitoring`) the ticks stop the code itself and a timer raises in the worker
+  thread 2 s after the deadline, only while it is inside a read helper and not inside a
+  database round trip (no trace function on every call). A single operation that
   could grow a value or do a lot of work in one C call is checked first: arithmetic
   (int size, `//` and `%` included), %-formatting and f-string specs, `pow`, `round`,
   `sum`, `divmod`, `str.join` and the padding / replace methods, `list` / `tuple` /
