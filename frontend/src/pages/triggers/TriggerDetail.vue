@@ -1125,7 +1125,7 @@ async function save() {
 			// contract: update returns the full detail; reconcile defensively
 			if (full && full.name) seed(full);
 			else seed((await apiTriggers.getTrigger(props.id)) || {});
-			toast.success("Saved");
+			toast.success("Trigger saved");
 		}
 	} catch (e) {
 		toast.error(errHtml(e));

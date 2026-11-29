@@ -948,18 +948,21 @@ def _write_back(row, trigger, status: str, draft_name: str | None) -> None:
 	if trigger.get("intake_source") != "Record" or not row.target_docname:
 		return
 	record_doctype = trigger.get("intake_record_doctype")
-	if not record_doctype:
-		return
+	status_field = trigger.get("intake_status_field")
+	link_field = trigger.get("intake_link_field")
+	if not record_doctype or not (status_field or link_field):
+		return  # nothing configured to write: not even a look at the record
 	if cint(frappe.db.get_value(record_doctype, row.target_docname, "docstatus")) in (1, 2):
-		frappe.log_error(
-			title="Jarvis intake: write-back skipped",
-			message=f"{record_doctype} {row.target_docname} is submitted or cancelled; its status field was not changed.",
-		)
+		# Expected for a rule on submitted records: the books' documents stay as they are.
+		# One manager-facing line on the row (never over a failure reason already there).
+		if not row.get("detail"):
+			row.db_set(
+				"detail",
+				f"Status not written back: {record_doctype} {row.target_docname} is submitted or cancelled.",
+			)
 		return
 	meta = frappe.get_meta(record_doctype)
 	updates = {}
-	status_field = trigger.get("intake_status_field")
-	link_field = trigger.get("intake_link_field")
 	if status_field and meta.has_field(status_field):
 		updates[status_field] = status
 	if link_field and draft_name and meta.has_field(link_field):
