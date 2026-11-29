@@ -244,6 +244,41 @@ describe("RoutineRunDrawer", () => {
 		expect(w.emitted("changed")[0][0].status).toBe("stopped");
 	});
 
+	it("shows the DocType labels for the items to approve, a readable key without one", async () => {
+		const approval = gate();
+		approval.items = [{ item_code: "A-1", actual_qty: 3 }];
+		approval.labels = { item_code: "Item Code" };
+		const w = mount(RoutineRunDrawer, {
+			props: { modelValue: true, run: run("waiting_approval", { approval }) },
+		});
+		const fields = w.findAll("[data-gate-field]");
+		expect(fields[0].text()).toContain("Item Code");
+		expect(fields[0].text()).not.toContain("item_code");
+		expect(fields[1].text()).toContain("Actual qty");
+		expect(fields[1].attributes("data-gate-field")).toBe("actual_qty");
+	});
+
+	it("a poll that was in flight when Stop was pressed cannot undo the stopped run", async () => {
+		vi.useFakeTimers();
+		try {
+			let answerPoll;
+			api.getRun.mockReturnValue(new Promise((r) => (answerPoll = r)));
+			api.stopRun.mockResolvedValue(run("stopped"));
+			const w = mount(RoutineRunDrawer, {
+				props: { modelValue: true, run: run("running") },
+			});
+			await vi.advanceTimersByTimeAsync(3000); // a poll is now waiting for its answer
+			await w.find("[data-label='Stop']").trigger("click");
+			await flushPromises();
+			answerPoll(run("running")); // the stale answer arrives after the stop
+			await flushPromises();
+			const seen = w.emitted("changed").map((c) => c[0].status);
+			expect(seen).toEqual(["stopped"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	describe("polling", () => {
 		beforeEach(() => vi.useFakeTimers());
 		afterEach(() => vi.useRealTimers());

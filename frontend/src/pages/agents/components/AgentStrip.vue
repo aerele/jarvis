@@ -19,10 +19,14 @@
 							<span
 								v-if="unread.includes(a.name)"
 								data-unread
-								class="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-blue-500 ring-2 ring-surface-white"
-							>
-								<span class="sr-only">Unread reply</span>
-							</span>
+								role="img"
+								aria-label="New reply"
+								class="absolute -right-0.5 -top-0.5 size-2 rounded-full ring-2 ring-surface-white"
+								:class="dotAccent(a) ? '' : 'bg-ink-gray-5'"
+								:style="
+									dotAccent(a) ? { backgroundColor: dotAccent(a) } : undefined
+								"
+							/>
 						</span>
 					</template>
 					<span data-agent-label class="block max-w-[10rem] truncate">{{
@@ -48,7 +52,11 @@
 // The agents of the Agents page as one horizontal strip under the page header: a pill
 // per agent and New agent at the end. The app sidebar stays the only side navigation.
 import { Button, Tooltip } from "frappe-ui";
+import { agentAccent } from "@/lib/agentTheme";
 import AgentAvatar from "./AgentAvatar.vue";
+
+// The dot wears the agent's own accent; an agent with no preset colour gets a neutral dot.
+const dotAccent = (a) => agentAccent(a.avatar && a.avatar.color);
 
 defineProps({
 	agents: { type: Array, default: () => [] },

@@ -234,8 +234,20 @@ class TestStartChat(UserAgentCase):
 				with self.assertRaises(user_agents.UserAgentUnavailableError):
 					call()
 		frappe.db.set_value(DOCTYPE, row.name, "sync_status", "Failed")
-		with _as(OWNER), self.assertRaises(user_agents.UserAgentUnavailableError):
+		with _as(OWNER), self.assertRaises(user_agents.UserAgentUnavailableError) as failed:
 			user_agents_api.start_user_agent_chat(row.name)
+		# A failed sync does not mend itself: no "keep asking" code.
+		self.assertNotIsInstance(failed.exception, user_agents.UserAgentNotReadyError)
+
+	def test_a_syncing_agent_is_refused_with_the_stable_not_ready_code(self):
+		pending = self.make_agent(synced=False)
+		off = self.make_agent(agent_name="Off2", enabled=0)
+		with _as(OWNER):
+			with self.assertRaises(user_agents.UserAgentNotReadyError):
+				user_agents_api.start_user_agent_chat(pending.name)
+			with self.assertRaises(user_agents.UserAgentUnavailableError) as raised:
+				user_agents_api.start_user_agent_chat(off.name)
+		self.assertNotIsInstance(raised.exception, user_agents.UserAgentNotReadyError)
 
 	def test_a_reminted_session_still_addresses_the_agent(self):
 		row = self.make_agent()
@@ -372,7 +384,8 @@ class TestSync(UserAgentCase):
 		self.assertIs(entry["sandbox"], True)
 		self.assertTrue(60 <= entry["timeout_s"] <= 5400)
 		self.assertIn("List overdue Sales Invoices", entry["body"])
-		self.assertIn("Ask before you create", entry["body"])
+		self.assertNotIn("Ask before", entry["body"])
+		self.assertIn("Never change anything", entry["body"])
 		self.assertLessEqual(len(entry["body"]), 20000)
 
 	def test_success_marks_rows_synced(self):

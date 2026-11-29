@@ -1197,8 +1197,8 @@ What an agent says about its limits:
   the synced instructions when the body is built (`body_for`), before the owner's instructions,
   so an agent saved earlier gets it on its next sync with no data patch. Read only says it can
   only read and that the person can switch it to Can make changes in its settings. Can make
-  changes lists what it can do, that it always asks first, and that it cannot create or change
-  agents. Custom gets a neutral line with no settings hint. All say: never mention tool names.
+  changes lists what it can do, that it acts right away without asking in words (Jarvis shows the
+  confirm card before anything is written), and that it cannot create or change agents. Custom gets a neutral line with no settings hint. All say: never mention tool names.
 - `tool_refusal` for a tool outside a level: Read only "This agent can only read. The person can
   switch it to Can make changes in its settings."; Can make changes "This agent cannot do that.
   The person can ask for it in the main Jarvis chat." Custom keeps "This agent is not allowed to
@@ -1206,3 +1206,22 @@ What an agent says about its limits:
 - On a channel key (Telegram), any tool that is not a pure read or a memory tool gets "Open
   Jarvis to make changes. On Telegram this agent can only read." first, whatever the agent's
   picks (it used to lose to the Custom per-tool sentence).
+
+## Amendments 16 (labels in the run view)
+
+- `RunDTO.approval` gains `labels`: `{fieldname: label}` for every key the approved `items`
+  show, so the run view reads like the form. The label is the field label of the DocType of the
+  fetch step that produced the items (found through `input_from` and any `check.rule` steps);
+  `name` is the DocType's own name; a key the DocType does not have (or no known DocType) gets
+  its name made readable (underscores to spaces, first letter upper case). `items` keeps its
+  keys and values exactly as the gate stored them: the approved snapshot does not change, the
+  labels only sit beside it. The SPA falls back to the same readable form when `labels` has no
+  entry.
+- A refusal of `start_user_agent_chat` (and the other uses of `refuse_unusable`) for an agent
+  that is on but still syncing (Pending) is raised as `UserAgentNotReadyError`, a subclass of
+  `UserAgentUnavailableError`. Its class name is the stable `exc_type` the SPA reads to keep
+  asking every 3 s for up to 2 minutes and open the thread by itself. Switched off, Failed and
+  deleted keep `UserAgentUnavailableError`: they do not mend by themselves.
+- Agent wording: the brief `create_agent` writes and the synced brief no longer tell the agent to
+  ask before it changes anything. A change is asked for by the person, done right away, and
+  confirmed on the card.

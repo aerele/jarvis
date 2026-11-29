@@ -52,7 +52,7 @@ const withReply = () => {
 	publishAgents([row("2026-11-02 10:00:00")]);
 	fw.listAgents.mockResolvedValue([row("2026-11-02 11:00:00")]);
 };
-const dot = (w) => w.find("[aria-label='Unread agent replies']");
+const dot = (w) => w.find("[aria-label='New agent replies']");
 
 beforeEach(() => {
 	localStorage.clear();
@@ -76,10 +76,10 @@ describe("Sidebar dot on Agents", () => {
 		const w = mount(Sidebar);
 		await flushPromises();
 		const agents = w.find(".link[data-label='Agents']");
-		expect(agents.find("[aria-label='Unread agent replies']").exists()).toBe(true);
+		expect(agents.find("[aria-label='New agent replies']").exists()).toBe(true);
 		expect(agents.text()).toBe("Agents");
 		// the other items stay quiet
-		expect(w.findAll("[aria-label='Unread agent replies']")).toHaveLength(1);
+		expect(w.findAll("[aria-label='New agent replies']")).toHaveLength(1);
 	});
 
 	it("follows the live signal of the shell store and goes when the thread is opened", async () => {
@@ -100,7 +100,7 @@ describe("Sidebar dot on Agents", () => {
 		withReply();
 		const w = mount(Sidebar);
 		await flushPromises();
-		expect(w.find("div.absolute[aria-label='Unread agent replies']").exists()).toBe(true);
+		expect(w.find("div.absolute[aria-label='New agent replies']").exists()).toBe(true);
 	});
 
 	it("reads the agents once on mount so the dot is right before Agents is opened", async () => {

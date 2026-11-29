@@ -408,7 +408,7 @@ class TestCreateInTheUi(AbilityCase):
 		brief = dto["instructions"]
 		self.assertIn("Follow up on open quotes.", brief)
 		for rule in (
-			"Ask before you change or send anything.",
+			"do it right away",
 			"Answer only from data you read.",
 			"Say plainly when you cannot do something",
 		):

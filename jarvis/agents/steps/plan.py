@@ -123,6 +123,52 @@ def _fetch_doctype(state: dict, ref: str) -> str | None:
 	return None
 
 
+def items_doctype(state: dict, gate_no: int) -> str | None:
+	"""The DocType of the records the gate at ``gate_no`` approves: the fetch step its
+	``input_from`` comes from, through any ``check.rule`` steps. None when unknown."""
+	rows = state.get(STEPS_KEY) or []
+	gate = next((r for r in rows if int(r.get("step_no") or 0) == int(gate_no or 0)), None)
+	ref = _params(gate).get("input_from") if gate else None
+	for _hop in range(len(rows) + 1):
+		head = (ref or "").partition(".")[0]
+		producer = next(
+			(
+				r
+				for r in rows
+				if (r.get("out") or "").strip() == head and int(r.get("step_no") or 0) < int(gate_no or 0)
+			),
+			None,
+		)
+		if not producer:
+			return None
+		if producer.get("step") in FETCH_STEPS:
+			return _params(producer).get("doctype")
+		if producer.get("step") != "check.rule":
+			return None
+		ref = _params(producer).get("input_from")
+	return None
+
+
+def field_labels(doctype: str | None, keys) -> dict:
+	"""``{fieldname: label}`` for the keys of an approved item, so the run view reads like
+	the form. A field the DocType does not have gets its name made readable; ``name`` is
+	the DocType's own name. Display only: the item keys themselves never change."""
+	meta = frappe.get_meta(doctype) if doctype and frappe.db.exists("DocType", doctype) else None
+	out = {}
+	for key in keys:
+		if key == "name":
+			out[key] = doctype or "Name"
+			continue
+		df = meta.get_field(key) if meta else None
+		out[key] = (df.label if df and df.label else None) or _humanise(key)
+	return out
+
+
+def _humanise(key: str) -> str:
+	text = (key or "").replace("_", " ").strip()
+	return text[:1].upper() + text[1:]
+
+
 def _origin(ctx: StepContext, pointers: list, metas: dict) -> tuple[set, set]:
 	"""(record names, addresses) of the fetched records ``pointers`` point at. ``metas``
 	caches the DocType meta per ref across items."""

@@ -97,7 +97,7 @@ import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
-import { waitForAgentChat } from "@/lib/agentStartLoop";
+import { isNotReady, waitForAgentChat } from "@/lib/agentStartLoop";
 import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread";
 import { isAgentUnread } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
@@ -160,7 +160,10 @@ async function open(name, { quiet = false } = {}) {
 		return true;
 	} catch (e) {
 		lastStartError = errMessage(e);
-		if (!quiet) startError.value = lastStartError;
+		if (!quiet) {
+			startError.value = lastStartError;
+			if (isNotReady(e)) getReady(name); // still syncing: keep asking, then open by itself
+		}
 		return false;
 	}
 }
@@ -214,6 +217,7 @@ async function resolve() {
 		selected.value = pick;
 		startError.value = refused.message;
 		loading.value = false;
+		if (refused.notReady) getReady(pick); // the strip met a still-syncing agent
 		return;
 	}
 	// On success the route is replaced: keep the loading page until the chat takes over.

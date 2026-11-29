@@ -379,10 +379,11 @@ def _run_dtos(rows: list) -> list[dict]:
 
 
 def _gates(rows: list) -> dict:
-	"""``{run name: {name, status, can_act, items, will}}`` for the runs waiting at their
+	"""``{run name: {name, status, can_act, items, labels, will}}`` for the runs waiting at their
 	gate. ``items`` are the exact values the gate stored for approval (the same snapshot
 	the write steps replay, in full, at most ``MAX_GATE_ITEMS``); ``will`` is the plain
-	words of what approving does."""
+	words of what approving does; ``labels`` maps each item key to the DocType's field label
+	(display only, beside the snapshot)."""
 	waiting = {
 		r.approval_request: r.name for r in rows if r.status == "waiting_approval" and r.approval_request
 	}
@@ -401,14 +402,27 @@ def _gates(rows: list) -> dict:
 	out = {}
 	for g in found:
 		snapshot = _snapshot(g.state_json, g.current_step, g.name)
+		items = [e.get("shown") or {} for e in snapshot.get("items") or []][:MAX_GATE_ITEMS]
 		out[waiting[g.name]] = {
 			"name": g.name,
 			"status": g.status,
 			"can_act": 1,  # the run person is the routine owner: _own_runs only returns their runs
-			"items": [e.get("shown") or {} for e in snapshot.get("items") or []][:MAX_GATE_ITEMS],
+			"items": items,
+			"labels": _labels(g.state_json, g.current_step, items),
 			"will": list(snapshot.get("will") or []),
 		}
 	return out
+
+
+def _labels(state_json, gate_no, items: list) -> dict:
+	"""Field labels for the keys the approved items show (see ``plan.field_labels``)."""
+	from jarvis.agents.steps import plan
+
+	keys = list(dict.fromkeys(k for item in items if isinstance(item, dict) for k in item))
+	if not keys:
+		return {}
+	doctype = plan.items_doctype(_loads(state_json) or {}, cint(gate_no))
+	return plan.field_labels(doctype, keys)
 
 
 def _snapshot(state_json, gate_no, request: str) -> dict:

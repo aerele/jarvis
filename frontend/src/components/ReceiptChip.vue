@@ -205,6 +205,7 @@ import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Button } from "frappe-ui";
 import { __ } from "@/lib/i18n";
+import { formatDate } from "@/utils/datetime";
 import { receiptView } from "@/lib/actionSummary";
 import FailureReference from "./FailureReference.vue";
 
@@ -328,9 +329,14 @@ const teaser = computed(() => {
 const ts = computed(() => {
 	const c = props.message.creation;
 	if (!c) return "";
-	const d = new Date(String(c).replace(" ", "T"));
-	if (isNaN(d.getTime())) return "";
-	return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+	// `creation` is a naive SITE-zone string. It goes through the same helper and format as
+	// the message bubbles (ChatView msgTime) so one thread shows one clock; parsing it with
+	// new Date() read it as the browser's zone and put receipts hours off.
+	try {
+		return formatDate(c, "h:mm A");
+	} catch {
+		return "";
+	}
 });
 </script>
 

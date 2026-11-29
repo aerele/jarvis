@@ -70,7 +70,30 @@ describe("AgentStrip unread mark", () => {
 		});
 		expect(w.find("[data-agent='b'] [data-unread]").exists()).toBe(true);
 		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(false);
-		expect(w.find("[data-agent='b'] [data-unread]").text()).toBe("Unread reply");
+		expect(w.find("[data-agent='b'] [data-unread]").attributes("aria-label")).toBe(
+			"New reply"
+		);
+	});
+
+	it("the dot wears the agent's accent, neutral when it has no preset colour", () => {
+		const free = {
+			name: "f",
+			agent_name: "Free",
+			avatar: { shape: "circle", color: "#123456" },
+		};
+		const none = { name: "n", agent_name: "None", avatar: { shape: "circle", color: "" } };
+		const green = { ...agent("g"), avatar: { shape: "circle", color: "#16a34a" } };
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), green, free, none], unread: ["a", "g", "f", "n"] },
+		});
+		const dot = (n) => w.find(`[data-agent='${n}'] [data-unread]`);
+		expect(dot("a").attributes("style")).toContain("rgb(37, 99, 235)");
+		expect(dot("g").attributes("style")).toContain("rgb(18, 134, 61)");
+		for (const n of ["f", "n"]) {
+			expect(dot(n).attributes("style") || "").not.toContain("background");
+			expect(dot(n).classes()).toContain("bg-ink-gray-5");
+		}
+		expect(dot("a").classes()).not.toContain("bg-blue-500");
 	});
 
 	it("shows no dot by default", () => {

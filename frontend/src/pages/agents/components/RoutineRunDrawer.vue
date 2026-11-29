@@ -48,7 +48,7 @@
 								:key="field"
 								:data-gate-field="field"
 							>
-								<div class="text-xs text-ink-gray-5">{{ field }}</div>
+								<div class="text-xs text-ink-gray-5">{{ labelOf(field) }}</div>
 								<div
 									data-gate-value
 									class="whitespace-pre-wrap break-words text-ink-gray-8"
@@ -162,6 +162,14 @@ function shown(value) {
 	return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+// The DocType's field label from the server; without one, the key made readable.
+function labelOf(field) {
+	const label = gate.value && gate.value.labels && gate.value.labels[field];
+	if (label) return label;
+	const text = String(field).replace(/_/g, " ").trim();
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 async function reload() {
 	emit("changed", await api.getRun(props.run.name));
 }
@@ -175,11 +183,16 @@ function stopPolling() {
 	clearInterval(timer);
 	timer = null;
 }
+// Bumped when the person acts (Stop): an answer to a poll that began before it is stale and
+// must not undo what the action just showed.
+let acted = 0;
 async function poll() {
 	const name = props.run && props.run.name;
 	if (!name || !props.modelValue) return;
+	const seen = acted;
 	try {
 		const fresh = await api.getRun(name);
+		if (seen !== acted) return;
 		if (props.modelValue && props.run && props.run.name === name) emit("changed", fresh);
 	} catch {
 		// the next tick tries again
@@ -214,8 +227,11 @@ async function decide(approve) {
 
 async function stop() {
 	busy.value = "stop";
+	acted++;
 	try {
-		emit("changed", await api.stopRun(props.run.name));
+		const stopped = await api.stopRun(props.run.name);
+		acted++;
+		emit("changed", stopped); // shown at once, not at the next poll
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

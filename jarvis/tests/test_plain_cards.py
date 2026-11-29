@@ -279,6 +279,17 @@ class TestAboutYouBlock(AbilityCase):
 		self.assertIn(user_agent_sync.ABOUT_YOU[CHANGE], body)
 		self.assertIn("Agents screen", body)
 
+	def test_a_can_make_changes_agent_acts_without_a_prose_confirm(self):
+		text = user_agent_sync.ABOUT_YOU[CHANGE]
+		self.assertIn("do it right away", text)
+		self.assertIn("Do not ask them to confirm in words", text)
+		self.assertIn("card", text)
+		self.assertNotIn("always ask", text)
+
+	def test_no_level_tells_the_agent_to_ask_first(self):
+		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
+		self.assertNotIn("Ask before", body)
+
 	def test_a_custom_agent_gets_a_neutral_line_with_no_settings_hint(self):
 		body = self.body(tools_json='["get_list"]', ability_level=CUSTOM, enabled=1)
 		self.assertIn(user_agent_sync.ABOUT_YOU[CUSTOM], body)

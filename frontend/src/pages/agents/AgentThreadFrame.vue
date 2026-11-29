@@ -112,6 +112,7 @@ import { waitForAgentSync } from "@/lib/agentSync";
 import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
+import { isNotReady } from "@/lib/agentStartLoop";
 import { useShellStore } from "@/stores/shell";
 import AgentAvatar from "./components/AgentAvatar.vue";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
@@ -309,7 +310,7 @@ async function pick(row) {
 	try {
 		openAgentThread(router, await startUserAgentChat(row));
 	} catch (e) {
-		refuseAgentStart(row, errMessage(e)); // /agents shows it; no second start call
+		refuseAgentStart(row, errMessage(e), isNotReady(e)); // /agents shows it; no second start call
 		router.push({ name: "AgentsList", query: { agent: row } });
 	}
 }

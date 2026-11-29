@@ -249,6 +249,24 @@ class TestRunnerGaps(_Base):
 			[f"{self.marker} source 1", f"{self.marker} source 2"],
 		)
 
+	def test_run_dto_labels_the_item_keys_beside_the_unchanged_snapshot(self):
+		_routine, run, _request = self.parked()
+		with _as(OWNER):
+			approval = api_routines.get_run(run)["data"]["approval"]
+		self.assertEqual(approval["labels"], {"description": "Description"})
+		# The approved keys are untouched.
+		self.assertTrue(all(set(i) == {"description"} for i in approval["items"]))
+
+	def test_field_labels_use_the_meta_then_a_readable_name(self):
+		from jarvis.agents.steps import plan
+
+		labels = plan.field_labels("ToDo", ["description", "name", "priority", "no_such_field"])
+		self.assertEqual(labels["description"], "Description")
+		self.assertEqual(labels["priority"], "Priority")
+		self.assertEqual(labels["name"], "ToDo")
+		self.assertEqual(labels["no_such_field"], "No such field")
+		self.assertEqual(plan.field_labels(None, ["actual_qty"]), {"actual_qty": "Actual qty"})
+
 	def test_run_dto_approval_is_null_when_not_waiting(self):
 		_routine, run = self.finished_run()
 		with _as(OWNER):

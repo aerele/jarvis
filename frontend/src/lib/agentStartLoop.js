@@ -17,3 +17,8 @@ export async function waitForAgentChat(
 	}
 	return false;
 }
+
+// The server's stable code (the error's exc_type) for "on, but still syncing". Only this
+// refusal is worth waiting out; switched off or not shared never mends by itself.
+export const NOT_READY_CODE = "UserAgentNotReadyError";
+export const isNotReady = (e) => !!e && e.exc_type === NOT_READY_CODE;

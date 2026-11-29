@@ -259,6 +259,66 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 		}
 	});
 
+	const notReady = (msg = "This agent is not ready yet.") =>
+		Object.assign(new Error(msg), { exc_type: "UserAgentNotReadyError" });
+
+	it("a still-syncing agent: getting ready starts by itself and opens the thread when ready", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 1 }]);
+			route.query = { agent: "a" };
+			ua.startUserAgentChat.mockRejectedValue(notReady());
+			const w = await mountHome();
+			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).not.toContain("not ready yet");
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(router.replace).not.toHaveBeenCalled();
+			ua.startUserAgentChat.mockResolvedValue(thread("C9", "a"));
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(router.replace).toHaveBeenCalledWith("/c/C9");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a switched-off agent does not start the loop", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 0 }]);
+			ua.startUserAgentChat.mockRejectedValue(
+				Object.assign(new Error("This agent is switched off."), {
+					exc_type: "UserAgentUnavailableError",
+				})
+			);
+			const w = await mountHome();
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(ua.startUserAgentChat).toHaveBeenCalledTimes(1);
+			expect(w.text()).toContain("This agent is switched off.");
+			expect(w.text()).not.toContain("Getting the agent ready");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a not-ready refusal the strip got starts the loop without a second call first", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([agent("a"), agent("b")]);
+			route.query = { agent: "b" };
+			refuseAgentStart("b", "This agent is not ready yet.", true);
+			ua.startUserAgentChat
+				.mockRejectedValueOnce(notReady())
+				.mockResolvedValue(thread("C4", "b"));
+			const w = await mountHome();
+			expect(w.text()).toContain("Getting the agent ready");
+			expect(router.replace).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(router.replace).toHaveBeenCalledWith("/c/C4");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("gives up after 2 minutes and offers Retry (U3)", async () => {
 		vi.useFakeTimers();
 		try {

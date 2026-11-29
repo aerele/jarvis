@@ -151,6 +151,11 @@ class UserAgentUnavailableError(frappe.ValidationError):
 	"""The agent cannot be used right now; the message says why and what to do."""
 
 
+class UserAgentNotReadyError(UserAgentUnavailableError):
+	"""The agent is on but still syncing (Pending). Its class name is the stable code the
+	SPA reads (``exc_type``) to keep asking until the agent is ready."""
+
+
 def is_enabled() -> bool:
 	"""The site flag, read fresh (a switch-off applies to the next call). False on
 	any read failure (a site that has not migrated yet)."""
@@ -431,9 +436,11 @@ def refuse_unusable(row) -> None:
 	if not cint(row.enabled):
 		frappe.throw(_("This agent is switched off. Turn it on to use it."), UserAgentUnavailableError)
 	if not is_ready(row):
+		# Only a Pending agent will become ready by itself; a Failed one needs Retry sync.
+		pending = row.get("sync_status") == "Pending"
 		frappe.throw(
 			_("This agent is not ready yet. Wait for its sync to finish, or use Retry sync."),
-			UserAgentUnavailableError,
+			UserAgentNotReadyError if pending else UserAgentUnavailableError,
 		)
 
 

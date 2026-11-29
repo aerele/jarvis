@@ -132,8 +132,8 @@ export function markAgentUnavailable() {
 // An agent that refused to start (off, not synced yet) from the strip: /agents shows the
 // refusal without asking the server a second time.
 let refusedStart = null;
-export function refuseAgentStart(row, message) {
-	refusedStart = { row, message };
+export function refuseAgentStart(row, message, notReady = false) {
+	refusedStart = { row, message, notReady };
 }
 export function takeRefusedStart(row) {
 	const r = refusedStart && refusedStart.row === row ? refusedStart : null;

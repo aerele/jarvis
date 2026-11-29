@@ -76,7 +76,7 @@
 							role="img"
 							:aria-label="
 								link.badge === 'agents'
-									? __('Unread agent replies')
+									? __('New agent replies')
 									: __('Unseen shared chats')
 							"
 						/><Badge v-else :label="badgeLabel(link)" theme="red" variant="subtle" />
@@ -96,7 +96,7 @@
 						link.badge === 'shared'
 							? __('Unseen shared chats')
 							: link.badge === 'agents'
-							? __('Unread agent replies')
+							? __('New agent replies')
 							: undefined
 					"
 				/>
