@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import {
 	buildSrcdoc,
 	parseSourcesBlock,
@@ -494,7 +495,7 @@ test("ECharts default theme: no-op without echarts or a theme", () => {
 // Pull asRows out of the runtime text and run it (the runtime itself needs a
 // browser, so there is no harness that executes all of RUNTIME_JS).
 function loadAsRows() {
-	const m = RUNTIME_JS.match(/function asRows\(r\) \{[\s\S]*?\n\t\}/);
+	const m = RUNTIME_JS.match(/function asRows\([^)]*\) \{[\s\S]*?\n\t\}/);
 	assert.ok(m, "asRows is in the runtime");
 	return new Function(`${m[0]}; return asRows;`)();
 }
@@ -522,5 +523,141 @@ test("asRows: query/get_list arrays and non-report values are unchanged", () => 
 });
 
 test("RUNTIME_JS: data:result resolves through asRows", () => {
-	assert.ok(RUNTIME_JS.includes("p.resolve(asRows(d.rows))"));
+	assert.ok(RUNTIME_JS.includes("p.resolve(asRows(d.rows, d.complete))"));
+});
+
+// The canvas posts the reply with postMessage; structuredClone is the same
+// algorithm, and it drops non-index array properties, so `complete` rides on
+// the message and asRows re-attaches it.
+function receive(reply) {
+	const msg = structuredClone({ jarvis: 1, type: "data:result", id: "1", ok: true, ...reply });
+	return loadAsRows()(msg.rows, msg.complete);
+}
+
+for (const complete of [false, true]) {
+	test(`asRows: a query/get_list array gets complete=${complete} (hidden) and no .columns`, () => {
+		const out = receive({ rows: [{ a: 1 }], complete });
+		assert.equal(out.complete, complete);
+		assert.deepEqual(Object.keys(out), ["0"]);
+		assert.equal(JSON.stringify(out), '[{"a":1}]');
+		assert.equal(out.columns, undefined);
+		assert.ok(!("rows" in out));
+	});
+}
+
+test("asRows: an array whose message carries no complete leaves it undefined", () => {
+	const out = receive({ rows: [{ a: 1 }] });
+	assert.equal(out.complete, undefined);
+	assert.ok(!("complete" in out));
+});
+
+test("asRows: a run_report payload keeps .rows/.columns and gets complete (hidden)", () => {
+	const out = receive({
+		rows: { columns: [{ fieldname: "a" }], rows: [{ a: 1 }] },
+		complete: false,
+	});
+	assert.equal(out.complete, false);
+	assert.equal(out.rows, out);
+	assert.deepEqual(out.columns, [{ fieldname: "a" }]);
+	assert.deepEqual(Object.keys(out), ["0"]);
+	assert.equal(JSON.stringify(out), '[{"a":1}]');
+	assert.equal(receive({ rows: { columns: [], rows: [] }, complete: true }).complete, true);
+});
+
+test("asRows: a run_report payload without complete leaves it undefined", () => {
+	const out = receive({ rows: { columns: [], rows: [] } });
+	assert.ok(!("complete" in out));
+});
+
+// ── jarvis.filters(): the applied filter values, written into the srcdoc ──────
+// The runtime needs a browser, so run the inlined <script> blocks of a real
+// buildSrcdoc output in a bare vm context with just enough window/document.
+function bootSrcdoc(doc) {
+	const posted = [];
+	const sandbox = {
+		document: {
+			readyState: "loading",
+			addEventListener() {},
+			getElementById: () => null,
+		},
+		setTimeout,
+		clearTimeout,
+	};
+	sandbox.window = sandbox;
+	sandbox.parent = { postMessage: (m) => posted.push(m) };
+	sandbox.addEventListener = () => {};
+	vm.createContext(sandbox);
+	const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	for (const code of scripts) vm.runInContext(code, sandbox);
+	return { jarvis: sandbox.jarvis, posted, scripts, win: sandbox };
+}
+
+// The vm realm has its own Object.prototype; compare through a JSON round trip.
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+const COMPANY = { company: { value: "Acme Ltd", label: "Acme Limited" } };
+
+test("filters: the applied values and labels are written into the srcdoc as JSON", () => {
+	const doc = buildSrcdoc("<div>x</div>", { filters: COMPANY });
+	assert.ok(doc.includes(JSON.stringify(COMPANY)));
+});
+
+test("filters: `<` is escaped so no value can close the script tag", () => {
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: "A<B", label: "A<B" } },
+	});
+	assert.ok(doc.includes("A\\u003cB"));
+	assert.ok(!doc.includes("A<B"));
+});
+
+test("filters: U+2028 and U+2029 are escaped", () => {
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: "a\u2028b\u2029c", label: "x" } },
+	});
+	assert.ok(!doc.includes("\u2028") && !doc.includes("\u2029"));
+	assert.equal(bootSrcdoc(doc).jarvis.filters().company.value, "a\u2028b\u2029c");
+});
+
+test("SECURITY: a value that closes the script tag cannot break out and is read back as text", () => {
+	const evil = "</script><img src=x onerror=alert(1)>";
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: evil, label: evil } },
+	});
+	assert.ok(!doc.includes("<img"));
+	const opens = doc.match(/<script/g).length;
+	assert.equal(doc.match(/<\/script>/g).length, opens);
+	const { jarvis } = bootSrcdoc(doc);
+	assert.equal(jarvis.filters().company.value, evil);
+	assert.equal(jarvis.filters().company.label, evil);
+});
+
+test("filters: jarvis.filters() answers at boot, before any data message", () => {
+	const { jarvis, posted } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	assert.deepEqual(plain(jarvis.filters()), COMPANY);
+	assert.deepEqual(posted, []);
+});
+
+test("filters: jarvis.filters() returns a fresh copy each call", () => {
+	const { jarvis } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	const first = jarvis.filters();
+	first.company.value = "Other";
+	first.extra = { value: "1", label: "1" };
+	assert.deepEqual(plain(jarvis.filters()), COMPANY);
+	assert.notEqual(jarvis.filters(), jarvis.filters());
+});
+
+test("filters: jarvis.filters() is {} without declared filters", () => {
+	assert.deepEqual(plain(bootSrcdoc(buildSrcdoc("<div>x</div>")).jarvis.filters()), {});
+	assert.deepEqual(
+		plain(bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: {} })).jarvis.filters()),
+		{}
+	);
+});
+
+test("filters: the author cannot reach the values through a window global", () => {
+	const { win } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	assert.equal(
+		Object.keys(win).some((k) => /filter/i.test(k)),
+		false
+	);
 });

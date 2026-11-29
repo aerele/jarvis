@@ -27,9 +27,18 @@ export const CSP_META =
 //                              with the rows array too, which also carries
 //                              non-enumerable `.rows` (itself) and `.columns`,
 //                              so `.filter/.map` and `const {rows, columns} =
-//                              await jarvis.data(n)` both work. Rejections carry .code
+//                              await jarvis.data(n)` both work. Either shape also
+//                              carries non-enumerable `.complete` (true: every
+//                              row is here; false: cut at the limit); undefined
+//                              when the server did not say. Rejections carry .code
 //                              ("PermissionError"|"NotFound"|"Timeout"
 //                              |"FilterRequired"|...).
+//   jarvis.filters()         → a fresh copy of the applied filter values,
+//                              {fieldname: {value, label}}; synchronous at boot,
+//                              {} for a dashboard that declares no filters. A
+//                              filter change remounts the frame, so there is no
+//                              change event. Values may come from the URL: treat
+//                              them as untrusted text (textContent, never innerHTML).
 //   jarvis.ready()           → tells the parent boot finished (auto-posted on
 //                              DOMContentLoaded too).
 //   jarvis.renderError(el,e) → quiet inline per-widget error block.
@@ -37,7 +46,7 @@ export const CSP_META =
 //   |"export:result"|"link", ...}  ("link" = {href}: a clicked <a href>, which
 //   the sandbox cannot navigate itself; the parent decides whether to open it)
 // Frames IN (validated e.source === window.parent && d.jarvis === 1):
-//   {type:"data:result", id, ok, rows|error} · {type:"theme", dark} ·
+//   {type:"data:result", id, ok, rows|error, complete?} · {type:"theme", dark} ·
 //   {type:"export", id, format:"png"|"slides", lib, pixelRatio}
 // Make the active theme's palette ECharts' default: a config that sets no `color`
 // would otherwise get ECharts' built-in colours. A non-empty explicit theme arg still wins.
@@ -58,6 +67,14 @@ export const RUNTIME_JS = `(function () {
 	"use strict";
 	${ECHARTS_THEME_JS}
 	var sources = {}; // name -> {tool, spec}
+	// Applied filter values, written by the parent before this script. Taken
+	// into the closure and removed from window so page code cannot rewrite them.
+	var filterValues = window.JARVIS_FILTER_VALUES || {};
+	try {
+		delete window.JARVIS_FILTER_VALUES;
+	} catch (e) {
+		/* a non-configurable global stays; the closure copy is the one served */
+	}
 	var pending = {}; // data request id -> {resolve, reject, timer}
 	var seq = 0;
 	var exportLibInjected = false;
@@ -139,6 +156,9 @@ export const RUNTIME_JS = `(function () {
 					post({ type: "data", id: id, name: name, tool: src.tool, spec: src.spec });
 				});
 			});
+		},
+		filters: function () {
+			return JSON.parse(JSON.stringify(filterValues));
 		},
 		ready: function () {
 			post({ type: "ready" });
@@ -321,11 +341,17 @@ export const RUNTIME_JS = `(function () {
 
 	// A run_report source arrives as {columns, rows}; hand it back as the rows
 	// array (so .filter/.map work) that also answers to .rows and .columns.
-	function asRows(r) {
-		if (!r || Array.isArray(r) || !Array.isArray(r.rows)) return r;
-		var a = r.rows;
-		Object.defineProperty(a, "rows", { value: a });
-		Object.defineProperty(a, "columns", { value: r.columns || [] });
+	// complete comes from the message (clone drops array props); hidden like
+	// the rest, and absent unless the server sent it.
+	function asRows(r, complete) {
+		var a = r;
+		if (r && !Array.isArray(r) && Array.isArray(r.rows)) {
+			a = r.rows;
+			Object.defineProperty(a, "rows", { value: a });
+			Object.defineProperty(a, "columns", { value: r.columns || [] });
+		}
+		if (Array.isArray(a) && typeof complete === "boolean")
+			Object.defineProperty(a, "complete", { value: complete });
 		return a;
 	}
 
@@ -338,7 +364,7 @@ export const RUNTIME_JS = `(function () {
 			if (!p) return;
 			delete pending[d.id];
 			clearTimeout(p.timer);
-			if (d.ok) p.resolve(asRows(d.rows));
+			if (d.ok) p.resolve(asRows(d.rows, d.complete));
 			else {
 				var err = new Error((d.error && d.error.message) || "Couldn't load this data");
 				err.code = (d.error && d.error.code) || "InternalError";
@@ -394,6 +420,22 @@ function escInline(js) {
 	return String(js || "").replace(/<\/script/gi, "<\\/script");
 }
 
+// JSON that is safe inside a <script> block: `<` can never close the tag or open
+// a comment, and the two line separators never end a JS string early.
+function jsonForScript(value) {
+	return JSON.stringify(value)
+		.replace(/</g, "\\u003c")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+}
+
+// The applied filter values as a script that runs before the runtime; nothing for
+// a dashboard with no declared filters.
+function filterValuesBlock(filters) {
+	if (!filters || !Object.keys(filters).length) return "";
+	return `<script>window.JARVIS_FILTER_VALUES=${jsonForScript(filters)}<\/script>`;
+}
+
 // Split author HTML into (headInner, bodyInner). We NEVER re-emit the author's
 // own <html>/<head>/<body> tags or anything before them — see buildSrcdoc for
 // why (CSP-ordering: markup before <head> would execute pre-CSP). Anything
@@ -417,7 +459,9 @@ function splitAuthorHtml(src) {
 	return { headInner: "", bodyInner: body };
 }
 
-// buildSrcdoc(html, {dark, echartsSource, theme}) → the full srcdoc string.
+// buildSrcdoc(html, {dark, echartsSource, theme, filters}) → the full srcdoc string.
+// `filters` is {fieldname: {value, label}} - the resolved values the frame boots
+// with (never a `$user_default` token), served by jarvis.filters().
 // Sync + pure: the caller dynamic-imports echarts.min.js?raw only when the
 // html references echarts, so the 1MB source never rides the main chunk.
 //
@@ -432,7 +476,7 @@ function splitAuthorHtml(src) {
 // bridged data. Wrapping guarantees nothing author-supplied precedes the CSP.)
 export function buildSrcdoc(
 	html,
-	{ dark = false, echartsSource = "", theme: themeSpec = null } = {}
+	{ dark = false, echartsSource = "", theme: themeSpec = null, filters = null } = {}
 ) {
 	// A named dashboard theme (from lib/dashboardThemes) owns the canvas look
 	// when provided: its --jd-* variables + named component classes are emitted
@@ -466,6 +510,7 @@ export function buildSrcdoc(
 		: "";
 	const scripts =
 		themeBlock +
+		filterValuesBlock(filters) +
 		(echartsSource ? `<script>${escInline(echartsSource)}<\/script>` : "") +
 		`<script>${escInline(RUNTIME_JS)}<\/script>`;
 
@@ -808,16 +853,19 @@ export function parseSourcesBlock(html) {
 	}
 }
 
+// The #jarvis-filters block as (open tag)(json body)(close tag); one regex for
+// the parser here and the token rewrite in dashboardFilterDefaults.
+export const FILTERS_BLOCK_RE =
+	/(<script[^>]*\bid\s*=\s*["']jarvis-filters["'][^>]*>)([\s\S]*?)(<\/script>)/i;
+
 // Declared filters: <script type="application/json" id="jarvis-filters">
 // {"filters":[{fieldname,label,fieldtype,options,default?,reqd?}]}</script>.
 // Malformed -> [] here; the server rejects the block on save.
 export function parseFiltersBlock(html) {
-	const m = /<script[^>]*\bid\s*=\s*["']jarvis-filters["'][^>]*>([\s\S]*?)<\/script>/i.exec(
-		String(html || "")
-	);
+	const m = FILTERS_BLOCK_RE.exec(String(html || ""));
 	if (!m) return [];
 	try {
-		const parsed = JSON.parse(m[1]);
+		const parsed = JSON.parse(m[2]);
 		const list = (parsed && parsed.filters) || [];
 		return list
 			.filter((f) => f && f.fieldname)
