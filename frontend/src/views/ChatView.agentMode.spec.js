@@ -59,6 +59,37 @@ describe("ChatView agent mode", () => {
 		expect(source.slice(at, at + 1400)).toContain("markAgentUnavailable()");
 	});
 
+	it("U1: the root chat takes a prefill handed over while it is already mounted", () => {
+		const at = source.indexOf('name !== "Chat" || id || !prefill?.text || booting.value');
+		expect(at).toBeGreaterThan(0);
+		const block = source.slice(at - 300, at + 700);
+		expect(block).toContain("pendingChatPrefill.value");
+		expect(block).toContain("takeChatPrefill()");
+		expect(block.indexOf("await newChat()")).toBeLessThan(block.indexOf("await send()"));
+	});
+
+	it("U7: the business notes nudge stays out of agent threads", () => {
+		expect(template).toContain('v-if="bizGreeting.show && !agentMode"');
+	});
+
+	it("U8: an agent thread without an agent row is read only", () => {
+		expect(source).toContain("agentMode.value && !agentThread.agentRow");
+		expect(template).toContain("|| agentLocked");
+		expect(source).toContain('"You can no longer use this agent."');
+	});
+
+	it("U2: leaving an agent thread mid-turn re-reads it on return until the reply attaches", () => {
+		const sel = source.slice(source.indexOf("async function selectConversation(id)"));
+		expect(sel.slice(0, 700)).toContain("noteLeftBusy()");
+		expect(source).toContain("if (agentMode.value && busy.value) _leftBusy.set(");
+		expect(sel).toContain("if (loaded) reattachLeftRun(id)");
+		const at = source.indexOf("async function reattachLeftRun(id)");
+		const block = source.slice(at, at + 1800);
+		expect(block).toContain("loadConversation(id)");
+		expect(block).toContain("_lastLoadResumed");
+		expect(block).toContain("REATTACH_MAX_MS");
+	});
+
 	it("root chat boot drops an agent thread it restored", () => {
 		expect(boot).toMatch(/isRootAgentThread\(route\.name, first\)/);
 		const at = boot.indexOf("isRootAgentThread(route.name, first)");

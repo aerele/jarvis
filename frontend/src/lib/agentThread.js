@@ -59,7 +59,8 @@ export function syncAgentThread(id, conv) {
 		agentThread: true,
 		agentRow: conv.user_agent_row || "",
 		agentId: conv.user_agent || "",
-		agentName: conv.user_agent_name || "",
+		// An agent the caller lost has no name for them: the thread's own title is the name.
+		agentName: conv.user_agent_name || (conv.user_agent_row ? "" : conv.title || ""),
 	});
 	rememberAgent(agentThread.agentRow);
 	// An agent thread is never the root chat's "last conversation".
@@ -85,6 +86,18 @@ export function seedAgentThread(res) {
 // A refused send said the agent is gone: the panel goes, the thread stays readable.
 export function markAgentUnavailable() {
 	agentThread.agentRow = "";
+}
+
+// An agent that refused to start (off, not synced yet) from the strip: /agents shows the
+// refusal without asking the server a second time.
+let refusedStart = null;
+export function refuseAgentStart(row, message) {
+	refusedStart = { row, message };
+}
+export function takeRefusedStart(row) {
+	const r = refusedStart && refusedStart.row === row ? refusedStart : null;
+	refusedStart = null;
+	return r;
 }
 
 // Seed, then route to the one thread. {replace: true} for a redirect, push for a click.

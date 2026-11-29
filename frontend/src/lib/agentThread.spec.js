@@ -26,6 +26,17 @@ beforeEach(() => {
 	localStorage.clear();
 });
 
+describe("an agent the caller lost", () => {
+	it("keeps the thread titled with the agent name, from the conversation title", () => {
+		syncAgentThread("C1", conv({ user_agent_row: "", user_agent_name: "", title: "E2E Two" }));
+		expect(agentThread).toMatchObject({
+			agentThread: true,
+			agentRow: "",
+			agentName: "E2E Two",
+		});
+	});
+});
+
 describe("agentThread state", () => {
 	it("starts as an ordinary chat", () => {
 		expect(agentThread.agentThread).toBe(false);

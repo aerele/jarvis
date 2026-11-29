@@ -107,6 +107,8 @@ function harness(initial = "A") {
 		promptRows: (_recent, messages) => messages,
 		ensureCanvas: noop,
 		tearDownActivityIfSettled: noop,
+		noteLeftBusy: noop,
+		reattachLeftRun: noop,
 		_checkPulseOnce: noop,
 		scrollBottom: noop,
 		armOlderNextFrame: noop,

@@ -49,9 +49,15 @@ describe("AgentStrip", () => {
 		expect(w.emitted("create")).toBeFalsy();
 	});
 
+	it("pins New agent outside the scrolling pills", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.find("[data-agent-scroll] [data-label='New agent']").exists()).toBe(false);
+		expect(w.find("[data-label='New agent']").exists()).toBe(true);
+	});
+
 	it("is one horizontal strip that scrolls sideways, not a second column", () => {
 		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
-		expect(w.classes()).toContain("overflow-x-auto");
+		expect(w.find("[data-agent-scroll]").classes()).toContain("overflow-x-auto");
 		expect(w.classes()).not.toContain("flex-col");
 		expect(stripSource).not.toMatch(/AppSidebar|w-16|border-r/);
 	});

@@ -421,7 +421,7 @@ describe("maintenance hold banner + send gate", () => {
 		const end = chatSrc.indexOf(">", c);
 		// (also while a suggested reply is ticked: SuggestedReplies, Send it or untick it)
 		expect(chatSrc.slice(c, end)).toContain(
-			':disabled="holdActive || booting || !!chosenSuggestion"'
+			':disabled="holdActive || booting || !!chosenSuggestion || agentLocked"'
 		);
 	});
 

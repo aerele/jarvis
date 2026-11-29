@@ -512,7 +512,7 @@
 			     client-side for this chat - the cadence itself is the snooze, so it comes
 			     back on the next multiple-of-three chat with no follow-up question. "Don't
 			     ask again" is the durable, permanent, server-side dismiss. -->
-			<div v-if="bizGreeting.show" class="jv-greeting-banner">
+			<div v-if="bizGreeting.show && !agentMode" class="jv-greeting-banner">
 				<div class="jv-nudge" style="margin: 0">
 					<div class="jv-nudge-head">
 						<div class="jv-nudge-q">
@@ -2803,7 +2803,7 @@
 						v-model="input"
 						:attachments="composerAttachments"
 						:busy="busy"
-						:disabled="holdActive || booting || !!chosenSuggestion"
+						:disabled="holdActive || booting || !!chosenSuggestion || agentLocked"
 						:canSend="canSend"
 						:sendTitle="voiceSendBlockReason"
 						:placeholder="composerPlaceholder"
@@ -4326,7 +4326,7 @@ import {
 	LIVE_FRAGMENT_GRACE_MS,
 } from "@/utils/voiceAudioMirror";
 import { setMacroPrefill } from "@/composables/macroPrefill";
-import { takeChatPrefill } from "@/composables/chatPrefill";
+import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
 import { setDashboardPrefill } from "@/composables/dashboardPrefill";
 import { useConfirm } from "@/composables/useConfirm";
 import { promptSupportCopy } from "@/composables/useSupportCopyPrompt";
@@ -6580,6 +6580,8 @@ const currentUserAgentName = computed(
 // An agent thread (the caller's one chat with an agent): the Agents frame adds the strip and
 // the panel, and the controls that would leave the thread are hidden. Normal chats: false.
 const agentMode = computed(() => isAgentThreadOn(currentId.value));
+// An agent thread whose agent the caller can no longer use (unshared): readable, not writable.
+const agentLocked = computed(() => agentMode.value && !agentThread.agentRow);
 const currentTitle = computed(
 	() =>
 		store.conversations.find((c) => c.name === currentId.value)?.title ||
@@ -7307,7 +7309,9 @@ const triggerMode = ref(false);
 // "Ask Jarvis" style) instead of a chip list, and a small marker sits above it.
 const TRIGGER_PLACEHOLDER = "e.g. Warn me when a Sales Invoice over 1 lakh is submitted";
 const composerPlaceholder = computed(() =>
-	chosenSuggestion.value
+	agentLocked.value
+		? "You can no longer use this agent."
+		: chosenSuggestion.value
 		? "Send the chosen follow-up, or untick it to type"
 		: booting.value
 		? "Loading conversation…"
@@ -11412,6 +11416,7 @@ function swapDraft(toId) {
 }
 async function selectConversation(id) {
 	if (id === currentId.value) return;
+	noteLeftBusy(); // an agent thread left mid-turn (see reattachLeftRun)
 	swapDraft(id);
 	resetRunState();
 	// Don't let the macro banner leak across conversations — clear it unless we're
@@ -11424,8 +11429,46 @@ async function selectConversation(id) {
 	// No-op when the route watcher initiated this call (params already match).
 	if (route.params.id !== id) router.replace("/c/" + id);
 	const loaded = await loadConversation(view.conversation);
+	if (loaded) reattachLeftRun(id);
 	await nextTick();
 	if (loaded && _recoveryViewActive && chatViewIsCurrent(view)) composerRef.value?.focusInput();
+}
+// Agent threads: a thread left while its turn was running is re-read every 3 s on return until
+// the live reply attaches (the load resumes a streaming row) or the turn has ended. One read
+// can land in a gap between two tool calls, where no streaming row exists: it then showed a
+// frozen partial reply without Stop until a reload.
+const _leftBusy = new Map();
+function noteLeftBusy() {
+	if (agentMode.value && busy.value) _leftBusy.set(currentId.value, Date.now());
+}
+const REATTACH_EVERY_MS = 3000;
+const REATTACH_MAX_MS = 2 * 60 * 1000;
+async function reattachLeftRun(id) {
+	const leftAt = _leftBusy.get(id);
+	_leftBusy.delete(id);
+	if (!leftAt || _lastLoadResumed) return;
+	const view = captureChatView();
+	const sig = () =>
+		messages.value
+			.map((m) => m.name + (m.streaming ? "*" : "") + (m.content || "").length)
+			.join("|");
+	let last = sig();
+	let same = 0;
+	while (chatViewIsCurrent(view) && Date.now() - leftAt < REATTACH_MAX_MS) {
+		await new Promise((r) => setTimeout(r, REATTACH_EVERY_MS));
+		if (!chatViewIsCurrent(view)) return;
+		try {
+			await loadConversation(id);
+		} catch (_e) {
+			return;
+		}
+		if (!chatViewIsCurrent(view) || _lastLoadResumed) return; // the normal resume owns it now
+		const now = sig();
+		same = now === last ? same + 1 : 0;
+		last = now;
+		const tail = [...messages.value].reverse().find((m) => m.role !== "tool");
+		if (same >= 5 && tail?.role === "assistant" && !tail.streaming) return;
+	}
 }
 // Surface a failed action (new chat, send, …) as an error toast. String()-coerces
 // the extracted reason so a non-string Frappe error payload can't throw inside the
@@ -14565,6 +14608,22 @@ watch(
 	() => route.params.id,
 	(id) => {
 		if (id && id !== currentId.value) selectConversation(id);
+	}
+);
+// An agent thread's New agent hands off to the root chat ("/") with a prefilled setup message.
+// "/" and "/c/:id" share this component, so no mount runs: start the fresh chat here, which also
+// clears the agent state, and send the message the way the mount path does.
+watch(
+	() => [route.name, route.params.id, pendingChatPrefill.value],
+	async ([name, id, prefill]) => {
+		if (name !== "Chat" || id || !prefill?.text || booting.value) return;
+		takeChatPrefill();
+		await newChat();
+		input.value = prefill.text;
+		_prefillSendRevision++;
+		_prefillSendContext = prefill.context || null;
+		await nextTick();
+		if (prefill.autoSend) await send();
 	}
 );
 // External archive (deleted from the sidebar): fall back to the empty

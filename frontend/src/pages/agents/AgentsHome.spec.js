@@ -21,9 +21,9 @@ vi.mock("./components/AgentPanel.vue", () => ({
 	default: {
 		name: "AgentPanel",
 		props: ["agent", "thread"],
-		emits: ["deleted"],
+		emits: ["deleted", "updated"],
 		template:
-			"<div class='panel' :data-agent='agent.name' :data-thread='String(thread)'><button class='gone' @click=\"$emit('deleted', agent.name)\" /></div>",
+			"<div class='panel' :data-agent='agent.name' :data-thread='String(thread)'><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='enable' @click=\"$emit('updated', { ...agent, enabled: 1 })\" /></div>",
 	},
 }));
 vi.mock("./components/AgentCreateDialog.vue", () => ({
@@ -35,7 +35,12 @@ vi.mock("./components/AgentCreateDialog.vue", () => ({
 	},
 }));
 
-import { clearAgentThread, isAgentThreadOn, rememberAgent } from "@/lib/agentThread";
+import {
+	clearAgentThread,
+	isAgentThreadOn,
+	refuseAgentStart,
+	rememberAgent,
+} from "@/lib/agentThread";
 import AgentsHome from "./AgentsHome.vue";
 
 const agent = (name) => ({
@@ -218,6 +223,75 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 		await flushPromises();
 		expect(ua.startUserAgentChat).toHaveBeenLastCalledWith("b");
 		expect(router.replace).toHaveBeenCalledWith("/c/C5");
+	});
+
+	it("a refusal the strip already got is shown without a second start call (U4)", async () => {
+		api.listAgents.mockResolvedValue([agent("a"), agent("b")]);
+		route.query = { agent: "b" };
+		refuseAgentStart("b", "This agent is switched off.");
+		const w = await mountHome();
+		expect(ua.startUserAgentChat).not.toHaveBeenCalled();
+		expect(w.text()).toContain("This agent is switched off.");
+		expect(w.find(".panel").attributes("data-agent")).toBe("b");
+	});
+
+	it("enabling it says it is getting ready, asks every 3 s and opens the thread (U3)", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 0 }]);
+			ua.startUserAgentChat.mockRejectedValue(new Error("This agent is switched off."));
+			const w = await mountHome();
+			expect(w.text()).toContain("This agent is switched off.");
+			await w.find(".enable").trigger("click");
+			await flushPromises();
+			expect(w.text()).toContain("Getting the agent ready");
+			expect(w.text()).not.toContain("This agent is switched off.");
+			ua.startUserAgentChat.mockRejectedValue(new Error("not ready"));
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(w.text()).toContain("Getting the agent ready");
+			ua.startUserAgentChat.mockResolvedValue(thread("C7", "a"));
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(router.replace).toHaveBeenCalledWith("/c/C7");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives up after 2 minutes and offers Retry (U3)", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 0 }]);
+			ua.startUserAgentChat.mockRejectedValue(new Error("Still syncing."));
+			const w = await mountHome();
+			await w.find(".enable").trigger("click");
+			await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + 4000);
+			expect(w.text()).not.toContain("Getting the agent ready");
+			expect(w.text()).toContain("Still syncing.");
+			expect(w.find("[data-label='Retry']").exists()).toBe(true);
+			ua.startUserAgentChat.mockResolvedValue(thread("C8", "a"));
+			await w.find("[data-label='Retry']").trigger("click");
+			await flushPromises();
+			expect(router.replace).toHaveBeenCalledWith("/c/C8");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("stops asking when the page goes away (U3)", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([{ ...agent("a"), enabled: 0 }]);
+			ua.startUserAgentChat.mockRejectedValue(new Error("off"));
+			const w = await mountHome();
+			await w.find(".enable").trigger("click");
+			await flushPromises();
+			w.unmount();
+			const n = ua.startUserAgentChat.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(10000);
+			expect(ua.startUserAgentChat.mock.calls.length).toBe(n);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("deleting it selects another agent, the last one gives the empty state", async () => {

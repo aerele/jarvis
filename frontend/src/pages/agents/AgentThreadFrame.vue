@@ -62,7 +62,12 @@ import { Button, Dialog, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
 import { startUserAgentChat } from "@/api/userAgents";
 import { setChatPrefill } from "@/composables/chatPrefill";
-import { agentThread, isAgentThreadOn, openAgentThread } from "@/lib/agentThread";
+import {
+	agentThread,
+	isAgentThreadOn,
+	openAgentThread,
+	refuseAgentStart,
+} from "@/lib/agentThread";
 import { errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRoster } from "./useAgentRoster";
@@ -128,7 +133,8 @@ async function pick(row) {
 	if (row === agentThread.agentRow) return;
 	try {
 		openAgentThread(router, await startUserAgentChat(row));
-	} catch {
+	} catch (e) {
+		refuseAgentStart(row, errMessage(e)); // /agents shows it; no second start call
 		router.push({ name: "AgentsList", query: { agent: row } });
 	}
 }

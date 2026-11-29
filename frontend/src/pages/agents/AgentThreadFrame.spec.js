@@ -144,7 +144,9 @@ describe("AgentThreadFrame, an agent thread", () => {
 	it("has no vertical rail: the strip is the only navigation it adds", async () => {
 		thread();
 		const w = await mountFrame();
-		expect(w.find("[data-agent-strip]").classes()).toContain("overflow-x-auto");
+		expect(w.find("[data-agent-strip] [data-agent-scroll]").classes()).toContain(
+			"overflow-x-auto"
+		);
 	});
 
 	it("hides the panel when the caller can no longer use the agent, and keeps the strip", async () => {

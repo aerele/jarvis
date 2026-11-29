@@ -61,10 +61,24 @@
 				@select="open"
 				@create="createOpen = true"
 			/>
-			<p class="shrink-0 border-b px-5 py-3 text-p-base text-ink-gray-7">
-				{{ startError }}
-			</p>
-			<AgentPanel :agent="current" :thread="false" @updated="upsert" @deleted="onDeleted" />
+			<div
+				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"
+			>
+				<template v-if="preparing">
+					<JvSpinner />
+					<span>Getting the agent ready</span>
+				</template>
+				<template v-else>
+					<span class="min-w-0 flex-1">{{ startError }}</span>
+					<Button v-if="current.enabled" label="Retry" @click="getReady(current.name)" />
+				</template>
+			</div>
+			<AgentPanel
+				:agent="current"
+				:thread="false"
+				@updated="onUpdated"
+				@deleted="onDeleted"
+			/>
 		</div>
 
 		<AgentCreateDialog v-model="createOpen" @created="onCreated" />
@@ -76,14 +90,14 @@
 // the first), asks for the caller's thread with it and replaces the route with /c/:id, where
 // the Agents frame adds the strip and the panel. The marketplace lives at /agents/marketplace;
 // the legacy hashes on /agents forward there.
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
 import { setChatPrefill } from "@/composables/chatPrefill";
-import { lastAgent, openAgentThread } from "@/lib/agentThread";
+import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread";
 import { errMessage } from "@/lib/errors";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
@@ -99,6 +113,7 @@ const error = ref("");
 const createOpen = ref(false);
 const selected = ref("");
 const startError = ref("");
+const preparing = ref(false);
 
 const current = computed(() => agents.value.find((a) => a.name === selected.value) || null);
 
@@ -119,15 +134,53 @@ function forwardMarketplaceHash() {
 }
 
 // The agent's thread (true), or (when the server refuses) its panel with the refusal (false).
-async function open(name) {
+// `quiet` keeps the message on screen while a retry loop asks again.
+async function open(name, { quiet = false } = {}) {
 	selected.value = name;
-	startError.value = "";
+	if (!quiet) {
+		startError.value = "";
+		readyRun++; // another pick ends a running retry loop
+		preparing.value = false;
+	}
 	try {
 		openAgentThread(router, await startUserAgentChat(name), { replace: true });
 		return true;
 	} catch (e) {
-		startError.value = errMessage(e);
+		lastStartError = errMessage(e);
+		if (!quiet) startError.value = lastStartError;
 		return false;
+	}
+}
+
+// An agent that was off or not synced: ask again every 3 s for up to 2 minutes, then open the
+// thread by itself. It stops when the page goes or another agent is picked.
+const READY_EVERY_MS = 3000;
+const READY_FOR_MS = 2 * 60 * 1000;
+let lastStartError = "";
+let gone = false;
+let readyRun = 0;
+async function getReady(name) {
+	const run = ++readyRun;
+	const until = Date.now() + READY_FOR_MS;
+	preparing.value = true;
+	while (!gone && run === readyRun && Date.now() < until) {
+		if (await open(name, { quiet: true })) return;
+		await new Promise((r) => setTimeout(r, READY_EVERY_MS));
+	}
+	if (run !== readyRun) return;
+	preparing.value = false;
+	startError.value = lastStartError || startError.value;
+}
+onBeforeUnmount(() => {
+	gone = true;
+});
+
+// The Enabled switch saved: an agent that could not start tries again.
+function onUpdated(agent) {
+	const wasOff = current.value && !current.value.enabled;
+	upsert(agent);
+	if (wasOff && agent.enabled && startError.value && agent.name === selected.value) {
+		getReady(agent.name);
 	}
 }
 
@@ -143,6 +196,14 @@ async function resolve() {
 	}
 	const has = (n) => agents.value.some((a) => a.name === n);
 	const pick = [route.query?.agent, lastAgent()].find(has) || agents.value[0]?.name;
+	// The strip already asked and was refused: show that, do not ask again.
+	const refused = takeRefusedStart(pick);
+	if (limits.value.feature_enabled && refused) {
+		selected.value = pick;
+		startError.value = refused.message;
+		loading.value = false;
+		return;
+	}
 	// On success the route is replaced: keep the loading page until the chat takes over.
 	if (limits.value.feature_enabled && pick && (await open(pick))) return;
 	loading.value = false;

@@ -24,8 +24,9 @@
 			</Dropdown>
 		</div>
 
+		<!-- Five tabs in the 380px column: a tighter gap and side padding, and a scroll as the fallback. -->
 		<TabBar
-			class="shrink-0"
+			class="shrink-0 overflow-x-auto !gap-3.5 !px-4"
 			:tabs="tabs"
 			:model-value="tab"
 			@update:model-value="(v) => (tab = v)"
