@@ -17,6 +17,7 @@ from jarvis import api
 from jarvis.agents import api_agents, builder, card, step_registry
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
+from jarvis.exceptions import PermissionDeniedError
 from jarvis.patches import v2_33_user_agent_ability_custom
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_builder import SALES_ARGS, CardCase
@@ -115,7 +116,7 @@ class TestAbilityLevels(AbilityCase):
 				self.assertIn(tool, api._GATED_WRITES)
 		for tool in ("delete_doc", "share_doc", "unshare_doc", "run_import", "run_method", "cancel_doc"):
 			self.assertNotIn(tool, user_agents.level_tools(CHANGE), tool)
-		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.BUILDER_TOOLS))
+		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.AGENT_BUILDER_TOOLS))
 
 	def test_a_blank_or_missing_level_is_custom(self):
 		for row in ({}, {"ability_level": ""}, {"ability_level": None}, {"ability_level": "Root"}):
@@ -482,3 +483,146 @@ class TestBuilderLevels(CardCase):
 
 
 __all__ = ["data"]
+
+
+OTHER_AGENT_SENTENCE = "I can only add routines to myself. Open the other agent to change it."
+
+
+class TestRoutinesFromTheAgentThread(CardCase):
+	"""The agent's own web thread may propose and save routines on ITSELF only, owned by
+	the person, through the full confirm card, saved off. Never another agent, never
+	``save_agent``, never on Telegram or in a routine run, never without the card."""
+
+	def agent(self, level=CHANGE, owner=OWNER, **values):
+		return self.make_agent(owner, tools_json="[]", ability_level=level, enabled=1, **values)
+
+	def thread(self, agent, user=OWNER):
+		"""Open ``user``'s chat with ``agent`` and act in its web session."""
+		with _as(user):
+			conv = user_agents.open_conversation(frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True))
+		_agent_run_ctx.set_session_key(frappe.db.get_value("Jarvis Conversation", conv, "session_key"))
+		return conv
+
+	def park_in(self, conv, tool, args, user=OWNER):
+		patcher, captured = _spy_mint()
+		with _as(user), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool(tool, dict(args), conversation=conv)
+		self.assertFalse(disp.called, "the save ran before the person confirmed")
+		kwargs = captured.get("kwargs") or {}
+		return r, (kwargs.get("preview") or {}).get("card"), kwargs.get("args"), captured.get("token")
+
+	def test_level_agents_get_the_routine_tools_but_never_the_agent_tools(self):
+		for level in (READ, CHANGE):
+			tools = set(user_agents.level_tools(level))
+			self.assertTrue({"propose_routine", "save_routine"} <= tools, level)
+			self.assertFalse({"propose_agent", "save_agent"} & tools, level)
+		self.assertLessEqual(
+			len(user_agents.level_tools(CHANGE)) + len(user_agents.MEMORY_TOOLS), user_agents.MAX_TOOLS
+		)
+		pickable = user_agents.pickable_tools()
+		self.assertTrue({"propose_routine", "save_routine"} <= set(pickable))
+		self.assertFalse({"propose_agent", "save_agent"} & set(pickable))
+
+	def test_agent_thread_proposes_a_routine_on_itself(self):
+		agent = self.agent()
+		self.thread(agent)
+		out = self.tool("propose_routine", **SALES_ARGS)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["agent"], agent.name)
+
+	def test_agent_thread_cannot_save_a_routine_on_another_agent(self):
+		agent, other = self.agent(), self.agent(agent_name="Other agent")
+		conv = self.thread(agent)
+		out = self.tool("propose_routine", agent=other.name, **SALES_ARGS)
+		self.assertEqual(out["problems"], [OTHER_AGENT_SENTENCE])
+		r, _card, _sealed, token = self.park_in(conv, "save_routine", {"agent": other.name, **SALES_ARGS})
+		self.assertFalse(r["ok"], r)
+		self.assertIn(OTHER_AGENT_SENTENCE, r["error"]["message"])
+		self.assertIsNone(token)
+		self.assertEqual(self.routines(), 0)
+
+	def test_agent_thread_save_parks_the_full_card_and_saves_off_after_the_confirm(self):
+		agent = self.agent()
+		conv = self.thread(agent)
+		r, card_, sealed, token = self.park_in(conv, "save_routine", SALES_ARGS)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertEqual((card_["kind"], card_["agent"], card_["enabled"]), ("routine", agent.name, False))
+		self.assertEqual(len(card_["steps"]), 4)
+		self.assertEqual(sealed["agent"], agent.name)
+		self.assertEqual(self.routines(), 0)
+		# The confirm runs from the browser, with no agent session.
+		_agent_run_ctx.clear_session_key()
+		with _as(OWNER):
+			done = api.dispatch_confirmed("save_routine", sealed, allow_risky=True)
+		self.assertTrue(done["ok"], done)
+		row = frappe.db.get_value("Jarvis Routine", done["data"]["name"], "*", as_dict=True)
+		self.assertEqual((row.agent, row.routine_owner, row.enabled), (agent.name, OWNER, 0))
+
+	def test_save_without_the_card_is_impossible(self):
+		agent = self.agent()
+		conv = self.thread(agent)
+		with self.assertRaises(PermissionDeniedError):
+			self.tool("save_routine", **SALES_ARGS)
+		frappe.db.set_value("Jarvis Conversation", conv, "auto_mode", 1)
+		r, _card, _sealed, token = self.park_in(conv, "save_routine", SALES_ARGS)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertIsNotNone(token)
+		self.assertEqual(self.routines(), 0)
+
+	def test_agent_thread_cannot_call_save_agent(self):
+		agent = self.agent()
+		self.thread(agent)
+		key = _agent_run_ctx.get_session_key()
+		frappe.db.set_value(DOCTYPE, agent.name, "tools_json", '["propose_agent", "save_agent"]')
+		for name in ("propose_agent", "save_agent"):
+			self.assertIn("cannot build or change agents", user_agents.tool_refusal(key, OWNER, name))
+			with self.assertRaises(PermissionDeniedError):
+				self.tool(name, agent_name="Child")
+		self.assertEqual(self.agents(), 1)
+
+	def test_telegram_key_refused(self):
+		agent = self.agent()
+		key = TELEGRAM_KEY.format(agent.agent_id)
+		with patch("jarvis.agents.channels.link_refusal", return_value=None):
+			for name in ("propose_routine", "save_routine"):
+				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name), name)
+		_agent_run_ctx.set_session_key(key)
+		for name in ("propose_routine", "save_routine"):
+			with self.assertRaises(PermissionDeniedError):
+				self.tool(name, agent=agent.name, **SALES_ARGS)
+
+	def test_routine_run_refused(self):
+		agent = self.agent()
+		frappe.flags.in_agent_routine = True
+		frappe.flags.agent_routine_agent = agent.name
+		for name in ("propose_routine", "save_routine"):
+			with self.assertRaises(PermissionDeniedError):
+				self.tool(name, agent=agent.name, **SALES_ARGS)
+
+	def test_shared_user_gets_a_routine_owned_by_them(self):
+		agent = self.agent(visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}])
+		conv = self.thread(agent, user=OTHER)
+		r, _card, sealed, _token = self.park_in(conv, "save_routine", SALES_ARGS, user=OTHER)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		_agent_run_ctx.clear_session_key()
+		with _as(OTHER):
+			done = api.dispatch_confirmed("save_routine", sealed, allow_risky=True)
+		self.assertTrue(done["ok"], done)
+		owner = frappe.db.get_value("Jarvis Routine", done["data"]["name"], "routine_owner")
+		self.assertEqual(owner, OTHER)
+
+	def test_a_write_routine_from_a_read_only_agents_thread_gets_the_level_sentence(self):
+		agent = self.agent(READ)
+		self.thread(agent)
+		out = self.tool("propose_routine", **SALES_ARGS)
+		self.assertEqual(
+			out["problems"],
+			["This routine changes or sends things. Set the agent to Can make changes first."],
+		)
+
+	def test_a_custom_agent_gets_the_routine_tools_only_if_listed(self):
+		bare = self.make_agent(tools_json='["get_list"]', enabled=1)
+		key = WEB_KEY.format(bare.agent_id)
+		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
+		listed = self.make_agent(tools_json='["get_list", "save_routine"]', enabled=1, agent_name="Listed")
+		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(listed.agent_id), OWNER, "save_routine"))
