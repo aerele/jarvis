@@ -6,7 +6,7 @@ from unittest import mock
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.intake import draft, guards, notify, spec
+from jarvis.intake import draft, guards, notify, reader, spec
 from jarvis.intake import spec as intake_spec_module
 
 PARENT = "Intake Test Order"
@@ -66,6 +66,34 @@ def _user(email, roles):
 	).insert(ignore_permissions=True)
 
 
+class _FakeTaxDoc:
+	"""Stands in for an ERPNext document: only the surface ``_fill_taxes`` touches."""
+
+	def __init__(self, **values):
+		self.values = {"taxes": [], **values}
+		self.meta = frappe._dict(
+			get_field=lambda name: {
+				"taxes_and_charges": frappe._dict(options="Purchase Taxes and Charges Template"),
+				"taxes": frappe._dict(options="Purchase Taxes and Charges"),
+			}.get(name)
+		)
+		self.append_taxes_from_master = mock.Mock()
+
+	def get(self, key, default=None):
+		return self.values.get(key, default)
+
+	def __getattr__(self, key):
+		if key == "values":
+			raise AttributeError(key)
+		return self.values.get(key)
+
+	def __setattr__(self, key, value):
+		if key in ("values", "meta", "append_taxes_from_master"):
+			object.__setattr__(self, key, value)
+		else:
+			self.values[key] = value
+
+
 class TestIntakeDraft(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -99,6 +127,7 @@ class TestIntakeDraft(FrappeTestCase):
 				_field("notes", "Small Text"),
 				_field("priority", "Select", options="Low\nHigh"),
 				_field("urgency", "Select", options="Low\nMedium\nHigh", default="Medium"),
+				_field("grand_total", "Currency"),
 				_field("items", "Table", options=CHILD),
 			],
 			[
@@ -1020,3 +1049,89 @@ class TestIntakeDraft(FrappeTestCase):
 		row = self._row(rule, uploader=MAKER)
 		draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(PARENT, self._state(row).draft_name, "owner"), MAKER)
+
+	def _reading_row(self, reading):
+		rule = self._rule(
+			{"fields": ["title", "grand_total"], "table": None, "match": []},
+		)
+		return self._row(rule, reading_json=json.dumps(reading))
+
+	# ---- taxes -----------------------------------------------------------------
+	def test_taxes_come_from_the_template_without_the_accounts_setting(self):
+		doc = _FakeTaxDoc(taxes_and_charges="Input GST In-state - NPM")
+		with mock.patch("frappe.get_single_value") as setting:
+			draft._fill_taxes(doc)
+		doc.append_taxes_from_master.assert_called_once_with("Purchase Taxes and Charges Template")
+		setting.assert_not_called()
+
+	def test_default_template_is_resolved_before_the_rows_are_appended(self):
+		doc = _FakeTaxDoc(company="NPM")
+		with mock.patch("frappe.get_list", return_value=["Default GST"]) as lookup:
+			draft._fill_taxes(doc)
+		self.assertEqual(lookup.call_args.kwargs["filters"], {"is_default": 1, "company": "NPM"})
+		self.assertEqual(doc.taxes_and_charges, "Default GST")
+		doc.append_taxes_from_master.assert_called_once()
+
+	def test_taxes_left_alone_when_rows_exist_or_no_template_or_not_erpnext(self):
+		rows = _FakeTaxDoc(taxes_and_charges="T", taxes=[{"account_head": "x"}])
+		pos = _FakeTaxDoc(taxes_and_charges="T", is_pos=1)
+		bare = _FakeTaxDoc()
+		for doc in (rows, pos, bare):
+			draft._fill_taxes(doc)
+			doc.append_taxes_from_master.assert_not_called()
+		# A target without ERPNext's helper (this site's own test doctype) is untouched.
+		plain = frappe.get_doc({"doctype": PARENT, "title": "T"})
+		draft._fill_taxes(plain)
+		self.assertFalse(plain.get("notes"))
+
+	def test_insert_fills_taxes_before_it_saves(self):
+		row = self._reading_row({"title": "T"})
+
+		def fill(doc):
+			doc.notes = "filled before insert"
+
+		with mock.patch("jarvis.intake.draft._fill_taxes", side_effect=fill):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		self.assertEqual(
+			frappe.db.get_value(PARENT, self._state(row).draft_name, "notes"), "filled before insert"
+		)
+
+	# ---- total check -----------------------------------------------------------
+	def _finish_with_total(self, made, read):
+		row = self._reading_row({"title": "T", "grand_total": made, "_document_total": read})
+		draft.finish(row, {"title": "T", "grand_total": made})
+		return row
+
+	def test_total_mismatch_needs_review_and_says_so_in_summary_and_comment(self):
+		row = self._finish_with_total(6716.10, 7925.00)
+		state = self._state(row)
+		self.assertEqual(state.status, "Needs Review")
+		self.assertEqual(
+			state.summary,
+			f"Draft ready: {PARENT} {state.draft_name}. Total differs: invoice 7,925.00, draft 6,716.10",
+		)
+		self.assertFalse(state.approval_request)
+		comment = frappe.db.get_value(
+			"Comment", {"reference_doctype": PARENT, "reference_name": state.draft_name}, "content"
+		)
+		self.assertIn("Total differs: invoice 7,925.00, draft 6,716.10", comment)
+
+	def test_total_within_tolerance_or_unread_leaves_the_row_successful(self):
+		# 0.5 % of 7,925.00 is 39.63: a rounding-sized gap is not a mismatch.
+		self.assertEqual(self._state(self._finish_with_total(7900.00, 7925.00)).status, "Success")
+		self.assertEqual(self._state(self._finish_with_total(100.00, None)).status, "Success")
+		# Small totals use the 1.00 floor.
+		self.assertEqual(self._state(self._finish_with_total(10.00, 10.90)).status, "Success")
+		self.assertEqual(self._state(self._finish_with_total(10.00, 11.50)).status, "Needs Review")
+
+	# ---- reader schema and prompt ------------------------------------------------
+	def test_total_is_asked_only_for_a_target_with_grand_total(self):
+		with_total = self._spec()
+		without = spec.IntakeSpec(target=CUSTOMER, fields=["title"], table=None, match=[], defaults={})
+		for s, asked in ((with_total, True), (without, False)):
+			data = next(b for b in spec.build_schema(s)["anyOf"] if "error" not in b["properties"])
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["properties"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["required"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in reader.build_prompt(s), asked)
+		# Never a field the admin picks: the merged values ignore it.
+		self.assertNotIn(spec.DOCUMENT_TOTAL, draft.merge_values(with_total, {spec.DOCUMENT_TOTAL: 5}))

@@ -702,11 +702,17 @@ def create(
 			# instead of inserting a second one.
 			row.db_set({"draft_doctype": doc.doctype, "draft_name": doc.name})
 		lines = _ignored_blanks(s, values, missing, unresolved)
+		field_count = len(lines)
+		mismatch = _total_mismatch(row, doc)
+		if mismatch:
+			lines.append(mismatch)
 		_attach_and_comment(row, doc, lines, resumed, note)
-	status = "Needs Review" if missing else "Success"
+	status = "Needs Review" if missing or mismatch else "Success"
 	summary = f"Draft ready: {doc.doctype} {doc.name}"
-	if lines:
-		summary += f" ({len(lines)} field(s) to check)"
+	if field_count:
+		summary += f" ({field_count} field(s) to check)"
+	if mismatch:
+		summary += f". {mismatch}"
 	row.db_set(
 		{
 			"status": status,
@@ -716,8 +722,22 @@ def create(
 		}
 	)
 	_guarded(_write_back, row, trigger, status, doc.name)
-	notify.notify(uploader, _with_note(f"Draft ready: {doc.doctype} {doc.name}", note), doc)
+	bell = f"Draft ready: {doc.doctype} {doc.name}" + (f". {mismatch}" if mismatch else "")
+	notify.notify(uploader, _with_note(bell, note), doc)
 	return doc.doctype, doc.name
+
+
+def _total_mismatch(row, doc) -> str:
+	"""A plain sentence when the file's printed grand total and the draft's differ by more
+	than the tolerance (the larger of 1.00 and 0.5 % of the printed total); else ``""``.
+	Nothing is said when no total was read or the target has no ``grand_total``."""
+	read = frappe.parse_json(row.get("reading_json") or "{}").get(intake_spec.DOCUMENT_TOTAL)
+	if isinstance(read, bool) or not isinstance(read, (int, float)) or not doc.meta.get_field("grand_total"):
+		return ""
+	made = doc.get("grand_total") or 0
+	if abs(made - read) <= max(1.0, 0.005 * abs(read)):
+		return ""
+	return f"Total differs: invoice {read:,.2f}, draft {made:,.2f}"
 
 
 def existing_draft(row) -> tuple[str, str] | None:
@@ -781,6 +801,25 @@ def _attach_and_comment(row, doc, lines: list[str], resumed: bool, note: str = "
 		_guarded(doc.add_comment, "Comment", "<br>".join(escape_html(line) for line in lines + extra))
 
 
+def _fill_taxes(doc) -> None:
+	"""Fill the taxes table from the tax template the way the form does when a template is
+	picked. A server-side insert only does it when Accounts Settings has "Add Taxes from
+	Taxes and Charges Template" on, and ERPNext picks a default template only for a new
+	form, so without this an ERPNext draft keeps a template and no tax rows. Does nothing
+	for a target without ERPNext's helper, with tax rows already read, or without a template."""
+	df = doc.meta.get_field("taxes_and_charges")
+	if not (df and df.options and doc.meta.get_field("taxes") and hasattr(doc, "append_taxes_from_master")):
+		return
+	if doc.get("taxes") or doc.get("is_pos"):
+		return
+	if not doc.get("taxes_and_charges") and doc.get("company"):
+		defaults = frappe.get_list(
+			df.options, filters={"is_default": 1, "company": doc.company}, pluck="name", limit=1
+		)
+		doc.taxes_and_charges = defaults[0] if defaults else None
+	doc.append_taxes_from_master(df.options)
+
+
 def _insert(
 	row, trigger, s, values: dict, allow_missing: bool, keep: bool = False, tell_uploader: bool = True
 ):
@@ -796,7 +835,9 @@ def _insert(
 	savepoint = "jarvis_intake_draft"
 	frappe.db.savepoint(savepoint)
 	try:
-		doc = frappe.get_doc(payload).insert(ignore_mandatory=allow_missing)
+		doc = frappe.get_doc(payload)
+		_fill_taxes(doc)
+		doc.insert(ignore_mandatory=allow_missing)
 	except frappe.PermissionError:
 		frappe.db.rollback(save_point=savepoint)
 		_fail(row, trigger, guards.create_refusal_text(s.target), tell_uploader=tell_uploader, keep=keep)
