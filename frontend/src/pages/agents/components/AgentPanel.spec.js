@@ -62,8 +62,8 @@ describe("AgentPanel as an Activity column", () => {
 		expect(w.find("h2.sr-only").text()).toBe("Activity");
 	});
 
-	it("shows runs (with the routines in between), apps and Telegram to the owner", () => {
-		expect(sections(mountPanel())).toEqual(["runs", "routines", "apps", "telegram"]);
+	it("shows runs (with the routines and the computer in between), apps and Telegram to the owner", () => {
+		expect(sections(mountPanel())).toEqual(["runs", "routines", "computer", "apps", "telegram"]);
 		expect(mountPanel().find("[data-section='runs'] [data-section='routines']").exists()).toBe(
 			true
 		);
@@ -71,18 +71,49 @@ describe("AgentPanel as an Activity column", () => {
 
 	it("keeps runs for a shared person: they run their own copies and may approve a waiting one", () => {
 		const w = mountPanel({ agent: agent({ is_owner: false, can_edit: false }) });
-		expect(sections(w)).toEqual(["runs", "routines", "apps"]);
+		expect(sections(w)).toEqual(["runs", "routines", "computer", "apps"]);
 	});
 
-	it("adds no placeholder sections", () => {
+	it("adds the Computer placeholder directly below Routines and no other placeholder", () => {
 		const w = mountPanel();
-		expect(w.text()).not.toMatch(/Library|Computer|Suggested/);
+		const runs = w.find("[data-section='runs']");
+		const inner = runs.findAll("[data-section]").map((s) => s.attributes("data-section"));
+		expect(inner).toEqual(["routines", "computer"]);
+		expect(w.text()).not.toMatch(/Library|Voice|Suggested/);
 	});
 
 	it("passes a sentence from New routine up to the frame", async () => {
 		const w = mountPanel();
 		await w.find(".ask").trigger("click");
 		expect(w.emitted("ask")[0]).toEqual(["Help me add a routine to this agent."]);
+	});
+});
+
+describe("AgentPanel head", () => {
+	it("centres a large avatar with the name under it, at the top of the panel", () => {
+		const w = mountPanel();
+		const head = w.find("[data-panel-head]");
+		expect(head.classes()).toContain("flex-col");
+		expect(head.classes()).toContain("items-center");
+		expect(head.find(".agent-avatar").classes()).toContain("size-[72px]");
+		expect(head.text()).toContain("Sales bot");
+		expect(head.html().indexOf("agent-avatar")).toBeLessThan(head.html().indexOf("Sales bot"));
+	});
+
+	it("keeps the gear and the hide control as icon buttons with tooltips, the hide one only in a thread column", async () => {
+		const w = mountPanel();
+		expect(w.find(".tooltip[data-text='Agent settings'] [data-icon='settings']").exists()).toBe(true);
+		expect(w.find("[data-label='Hide panel']").exists()).toBe(false);
+		const col = mountPanel({ collapsible: true });
+		expect(col.find(".tooltip[data-text='Hide panel'] [data-icon='chevrons-right']").exists()).toBe(true);
+		await col.find("[data-label='Hide panel']").trigger("click");
+		expect(col.emitted("collapse")).toHaveLength(1);
+	});
+
+	it("keeps Share visible to the owner under the name", () => {
+		const w = mountPanel();
+		const html = w.find("[data-panel-head]").html();
+		expect(html.indexOf("Sales bot")).toBeLessThan(html.indexOf("data-label=\"Share\""));
 	});
 });
 

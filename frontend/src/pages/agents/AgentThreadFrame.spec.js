@@ -1,10 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import frameSource from "./AgentThreadFrame.vue?raw";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const fw = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
 const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
 const composer = vi.hoisted(() => ({ fillAgentComposer: vi.fn() }));
-const shell = vi.hoisted(() => ({ mobile: false }));
+const shell = vi.hoisted(() => ({
+	mobile: false,
+	setSpaciousView: vi.fn(),
+	unreadConvs: new Set(),
+	clearUnread: vi.fn(),
+}));
 vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("@/api/userAgents", () => ua);
 vi.mock("@/composables/agentComposer", () => composer);
@@ -17,15 +23,15 @@ vi.mock("frappe-ui", async () => (await import("./components/frappeUiStubs.js"))
 vi.mock("@/views/ChatView.vue", () => ({
 	default: {
 		template:
-			"<div class='chat'><header /><slot name='agent-strip' /><main /><slot name='agent-panel' /></div>",
+			"<div class='chat'><header><slot name='agent-title' /></header><slot name='agent-strip' /><main /><slot name='agent-panel' /></div>",
 	},
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
 	__esModule: true,
 	default: {
 		name: "AgentPanel",
-		props: ["agent", "thread"],
-		emits: ["deleted", "restarted", "ask"],
+		props: { agent: Object, thread: { default: true }, collapsible: Boolean },
+		emits: ["deleted", "restarted", "ask", "collapse"],
 		template:
 			"<div class='panel' :data-agent='agent.name'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
 	},
@@ -46,6 +52,8 @@ import {
 	seedAgentThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
+import { resetAgentUnread } from "@/lib/agentUnread";
+import { resetAgentsScreen } from "@/lib/agentsScreen";
 import AgentThreadFrame from "./AgentThreadFrame.vue";
 
 const agent = (name, extra = {}) => ({
@@ -67,6 +75,7 @@ const thread = (id = "C1", row = "a") => {
 };
 const mountFrame = async () => {
 	const w = mount(AgentThreadFrame, { attachTo: document.body });
+	mounted.push(w);
 	// the strip, panel and create dialog are async components
 	await vi.dynamicImportSettled();
 	await flushPromises();
@@ -75,8 +84,19 @@ const mountFrame = async () => {
 	return w;
 };
 
+const mounted = [];
+afterEach(() => {
+	vi.useRealTimers();
+	mounted.splice(0).forEach((w) => w.unmount());
+});
+
 beforeEach(() => {
 	clearAgentThread();
+	resetAgentsScreen();
+	shell.setSpaciousView.mockReset();
+	shell.unreadConvs = new Set();
+	localStorage.clear();
+	resetAgentUnread();
 	route.params = {};
 	route.name = "Conversation";
 	shell.mobile = false;
@@ -309,5 +329,149 @@ describe("AgentThreadFrame, an agent thread", () => {
 		await w.find(".gone").trigger("click");
 		await flushPromises();
 		expect(router.replace).toHaveBeenCalledWith("/agents");
+	});
+});
+
+
+describe("AgentThreadFrame, the composer and the header", () => {
+	it("colours the composer edge with the accent, drops the brand ring, and rings on focus", () => {
+		const css = frameSource.slice(frameSource.indexOf("<style>"));
+		expect(css).toMatch(
+			/\.jv-root\.agent-themed \.jv-composer \{[^}]*border-color: var\(--agent-accent\) !important/
+		);
+		expect(css).toMatch(/\.jv-root\.agent-themed \.jv-composer::after \{[^}]*display: none/);
+		expect(css).toMatch(
+			/\.jv-root\.agent-themed \.jv-composer:focus-within \{[^}]*0 0 0 3px color-mix\(in srgb, var\(--agent-accent\)/
+		);
+		// nothing here touches a normal chat: every composer rule sits behind the themed class
+		expect(css.match(/\.jv-composer/g).length).toBe(
+			css.match(/\.jv-root\.agent-themed \.jv-composer/g).length
+		);
+	});
+
+	it("puts the agent's small avatar in the page header, only in an agent thread", async () => {
+		thread("C1", "b");
+		const w = await mountFrame();
+		expect(w.find("header [data-header-avatar]").exists()).toBe(true);
+		expect(w.find("header [data-header-avatar]").classes()).toContain("size-5");
+		w.unmount();
+		route.params = { id: "C1" };
+		syncAgentThread("C1", { agent_thread: false });
+		const plain = await mountFrame();
+		expect(plain.find("[data-header-avatar]").exists()).toBe(false);
+	});
+
+	it("hides the panel from the panel's own control, and keeps the strip control to open it", async () => {
+		thread("C1", "b");
+		const w = await mountFrame();
+		expect(w.find("[data-label='Agent panel']").exists()).toBe(true);
+		const panel = w.findComponent({ name: "AgentPanel" });
+		expect(panel.props("collapsible")).toBe(true);
+		panel.vm.$emit("collapse");
+		await flushPromises();
+		expect(w.find(".panel").exists()).toBe(false);
+		expect(w.find("[data-label='Agent panel']").exists()).toBe(true);
+	});
+});
+
+describe("AgentThreadFrame, the unread mark", () => {
+	it("marks another agent's pill when its last reply is newer than the one seen", async () => {
+		localStorage.setItem("jarvis-agent-seen", JSON.stringify({ a: "2026-11-01 10:00:00", b: "" }));
+		resetAgentUnread();
+		fw.listAgents.mockResolvedValue([
+			agent("a", { thread: "CA", last_reply_at: "2026-11-02 10:00:00" }),
+			agent("b", { thread: "CB", last_reply_at: null }),
+		]);
+		thread("C1", "b");
+		const w = await mountFrame();
+		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(true);
+		expect(w.find("[data-agent='b'] [data-unread]").exists()).toBe(false);
+	});
+
+	it("shows a dot after a reply lands while the person is in another thread, and clears it on opening that thread", async () => {
+		vi.useFakeTimers();
+		fw.listAgents.mockResolvedValue([
+			agent("a", { thread: "CA", last_reply_at: "2026-11-02 10:00:00" }),
+			agent("b", { thread: "CB", last_reply_at: null }),
+		]);
+		thread("C1", "b");
+		const w = await mountFrame();
+		// the first read is the baseline: nothing is unread yet
+		expect(w.find("[data-unread]").exists()).toBe(false);
+		fw.listAgents.mockResolvedValue([
+			agent("a", { thread: "CA", last_reply_at: "2026-11-02 11:30:00" }),
+			agent("b", { thread: "CB", last_reply_at: null }),
+		]);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(true);
+		expect(w.find("[data-agent='b'] [data-unread]").exists()).toBe(false);
+		thread("C2", "a");
+		await vi.advanceTimersByTimeAsync(10);
+		await flushPromises();
+		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(false);
+	});
+
+	it("reads the agents again every 60 s while an agent thread is open", async () => {
+		vi.useFakeTimers();
+		thread("C1", "a");
+		await mountFrame();
+		fw.listAgents.mockClear();
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(fw.listAgents).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect(fw.listAgents).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not poll on a normal chat", async () => {
+		vi.useFakeTimers();
+		route.params = { id: "C1" };
+		syncAgentThread("C1", { agent_thread: false });
+		await mountFrame();
+		await vi.advanceTimersByTimeAsync(120000);
+		expect(fw.listAgents).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentThreadFrame, the app sidebar", () => {
+	it("asks for a clean view on an agent thread and gives it back on unmount", async () => {
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(shell.setSpaciousView).toHaveBeenCalledWith(true);
+		w.unmount();
+		expect(shell.setSpaciousView).toHaveBeenLastCalledWith(false);
+	});
+
+	it("asks for nothing on a normal chat", async () => {
+		route.params = { id: "C1" };
+		syncAgentThread("C1", { agent_thread: false });
+		const w = await mountFrame();
+		w.unmount();
+		expect(shell.setSpaciousView).not.toHaveBeenCalled();
+	});
+
+	it("keeps the request across a switch from one agent to the next", async () => {
+		vi.useFakeTimers();
+		thread("C1", "a");
+		await mountFrame();
+		shell.setSpaciousView.mockClear();
+		// the seed lands before the route does: for a moment the thread is not on screen
+		agentThread.conversation = "elsewhere";
+		await flushPromises();
+		expect(shell.setSpaciousView).not.toHaveBeenCalled();
+		agentThread.conversation = "C1";
+		await flushPromises();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(shell.setSpaciousView).not.toHaveBeenCalledWith(false);
+	});
+
+	it("gives the sidebar back soon after the person goes to another chat", async () => {
+		vi.useFakeTimers();
+		thread("C1", "a");
+		await mountFrame();
+		syncAgentThread("C9", { agent_thread: false });
+		await flushPromises();
+		expect(shell.setSpaciousView).not.toHaveBeenCalledWith(false);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(shell.setSpaciousView).toHaveBeenLastCalledWith(false);
 	});
 });

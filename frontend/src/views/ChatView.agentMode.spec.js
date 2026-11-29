@@ -34,6 +34,27 @@ describe("ChatView agent mode", () => {
 		expect(template).not.toContain("{{ currentTitle }}</span");
 	});
 
+	it("offers a title slot for the agent's avatar, before the title, in the header only", () => {
+		const slot = template.indexOf('<slot name="agent-title" />');
+		expect(slot).toBeGreaterThan(template.indexOf("<header"));
+		expect(slot).toBeLessThan(template.indexOf("{{ headerTitle }}"));
+		expect(slot).toBeLessThan(template.indexOf("</header>"));
+	});
+
+	it("words the composer placeholder 'Message <agent>' in an agent thread, after the special states", () => {
+		const at = source.indexOf("const composerPlaceholder = computed(");
+		const body = source.slice(at, source.indexOf("function onCreateMacro"));
+		expect(body).toContain("`Message ${agentThread.agentName}`");
+		expect(body).toMatch(/agentMode\.value && agentThread\.agentName/);
+		// locked, chosen follow-up, booting, compacting and trigger building keep priority
+		const msg = body.indexOf("`Message ${agentThread.agentName}`");
+		for (const early of ["agentLocked.value", "chosenSuggestion.value", "booting.value", "compacting.value", "triggerMode.value"]) {
+			expect(body.indexOf(early)).toBeLessThan(msg);
+		}
+		// a normal chat keeps the brand placeholder
+		expect(body).toContain("`Ask ${brand.agentName}");
+	});
+
 	it("hides Share chat in agent mode", () => {
 		const share = template.slice(
 			template.indexOf('data-create-item="share"') - 700,

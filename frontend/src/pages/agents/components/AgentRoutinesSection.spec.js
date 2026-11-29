@@ -43,13 +43,57 @@ beforeEach(() => {
 	api.listRoutines.mockResolvedValue([routine("r1"), routine("r2", { last_run: null })]);
 });
 
+// Run now and Delete sit in the small "More" menu of a row.
+const menu = async (w, row = 0) => {
+	await w.findAll(".dropdown-trigger")[row].trigger("click");
+	return {
+		runNow: () => w.find("[data-option='Run now']"),
+		del: () => w.find("[data-option='Delete']"),
+	};
+};
+
 describe("AgentRoutinesSection", () => {
 	it("loads the routines of the agent and shows steps in words", async () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalledWith("a1");
 		expect(w.text()).toContain("Routine r1");
+		// a switched-off routine says Paused, a switched-on one says when it runs
+		expect(w.text()).toContain("Paused");
+		expect(w.text()).not.toContain("When you run it");
+	});
+
+	it("an enabled routine says when it runs", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { enabled: true })]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
 		expect(w.text()).toContain("When you run it");
+		expect(w.text()).not.toContain("Paused");
+	});
+
+	it("a row is a clock, the title, a muted line, the Switch and a More menu, as a soft card", async () => {
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		expect(w.find("h3").text()).toBe("Routines");
+		const card = w.find(".rounded-xl");
+		expect(card.classes()).toContain("bg-surface-gray-1");
+		expect(card.classes()).not.toContain("border");
+		const row = card.findAll(":scope > div")[0];
+		expect(row.find("i").exists()).toBe(true); // the clock
+		expect(row.text()).toContain("Routine r1");
+		expect(row.find("input.toggle").exists()).toBe(true);
+		expect(row.find(".dropdown [data-label='More'][data-icon='more-horizontal']").exists()).toBe(true);
+		// the row itself shows no Run now or Delete
+		expect(row.find("[data-label='Run now']").exists()).toBe(false);
+		expect(row.find("[data-label='Delete']").exists()).toBe(false);
+	});
+
+	it("the More menu offers Run now and Delete", async () => {
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		await flushPromises();
+		const m = await menu(w);
+		expect(m.runNow().exists()).toBe(true);
+		expect(m.del().exists()).toBe(true);
 	});
 
 	it("shows no steps list and no step ids: a routine is its title and when it runs", async () => {
@@ -62,7 +106,7 @@ describe("AgentRoutinesSection", () => {
 
 	it("says when a scheduled routine runs", async () => {
 		api.listRoutines.mockResolvedValue([
-			routine("r1", { trigger: { type: "schedule", cron: "30 9 * * 1-5" } }),
+			routine("r1", { enabled: true, trigger: { type: "schedule", cron: "30 9 * * 1-5" } }),
 		]);
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
@@ -102,7 +146,7 @@ describe("AgentRoutinesSection", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
 		await flushPromises();
 		expect(w.findAll("input.toggle")).toHaveLength(1);
-		expect(w.findAll("[data-label='Run now']")).toHaveLength(1);
+		expect(w.findAll(".dropdown")).toHaveLength(1); // only the own routine has the menu
 		const copy = w.findAll("[data-label='Copy to my routines']");
 		expect(copy).toHaveLength(1);
 		await copy[0].trigger("click");
@@ -115,7 +159,7 @@ describe("AgentRoutinesSection", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(true);
-		expect(w.find("[data-label='Run now']").exists()).toBe(true);
+		expect((await menu(w)).runNow().exists()).toBe(true);
 	});
 
 	it("a row you do not own and that is no template has no controls", async () => {
@@ -123,6 +167,7 @@ describe("AgentRoutinesSection", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(false);
+		expect(w.find(".dropdown").exists()).toBe(false);
 		expect(w.find("[data-label='Run now']").exists()).toBe(false);
 	});
 
@@ -130,7 +175,7 @@ describe("AgentRoutinesSection", () => {
 		api.runRoutineNow.mockResolvedValue({ name: "run9", status: "queued", steps: [] });
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
-		await w.find("[data-label='Run now']").trigger("click");
+		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();
 		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
 	});
@@ -150,9 +195,9 @@ describe("AgentRoutinesSection", () => {
 		api.deleteRoutine.mockResolvedValue({ name: "r1" });
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
-		expect(w.findAll("[data-label='Delete']")).toHaveLength(1);
+		expect(w.findAll(".dropdown")).toHaveLength(1);
 		confirmCalls.length = 0;
-		await w.find("[data-label='Delete']").trigger("click");
+		await (await menu(w)).del().trigger("click");
 		expect(api.deleteRoutine).not.toHaveBeenCalled();
 		expect(w.find(".dialog").text()).toContain("Delete Routine r1?");
 		api.listRoutines.mockClear();
@@ -168,7 +213,7 @@ describe("AgentRoutinesSection", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
 		expect(w.text()).toContain("Routine r1");
-		await w.find("[data-label='Delete']").trigger("click");
+		await (await menu(w)).del().trigger("click");
 		const done = w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(w.find(".dialog").exists()).toBe(false);
@@ -185,7 +230,7 @@ describe("AgentRoutinesSection", () => {
 		api.deleteRoutine.mockRejectedValue(new Error("This routine has a run in progress."));
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
-		await w.find("[data-label='Delete']").trigger("click");
+		await (await menu(w)).del().trigger("click");
 		await w.find(".dialog [data-label='Delete']").trigger("click");
 		await flushPromises();
 		expect(err).toHaveBeenCalled();
@@ -195,7 +240,7 @@ describe("AgentRoutinesSection", () => {
 	it("Cancel on the delete dialog deletes nothing", async () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
-		await w.find("[data-label='Delete']").trigger("click");
+		await (await menu(w)).del().trigger("click");
 		await w.find(".dialog [data-label='Cancel']").trigger("click");
 		expect(w.find(".dialog").exists()).toBe(false);
 		expect(api.deleteRoutine).not.toHaveBeenCalled();
@@ -205,7 +250,7 @@ describe("AgentRoutinesSection", () => {
 		api.runRoutineNow.mockResolvedValue({ name: "run1", status: "queued", steps: [] });
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
 		await flushPromises();
-		await w.find("[data-label='Run now']").trigger("click");
+		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();
 		api.listRoutines.mockClear();
 		const drawer = w.findComponent({ name: "RoutineRunDrawer" });

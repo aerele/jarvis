@@ -1,8 +1,28 @@
 <template>
 	<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-		<div class="flex shrink-0 items-center gap-3 border-b px-5 py-3">
-			<AgentAvatar :avatar="agent.avatar" size="lg" />
-			<div class="flex min-w-0 flex-1 items-center gap-2">
+		<!-- The agent: a large avatar and its name centred, the gear and the collapse control at the
+		     top right, Share under the name for the owner. -->
+		<div data-panel-head class="relative flex shrink-0 flex-col items-center gap-2 px-5 pb-3 pt-6">
+			<div class="absolute right-3 top-3 flex items-center gap-1">
+				<Tooltip text="Agent settings">
+					<Button
+						variant="ghost"
+						icon="settings"
+						label="Agent settings"
+						@click="settingsOpen = true"
+					/>
+				</Tooltip>
+				<Tooltip v-if="collapsible" text="Hide panel">
+					<Button
+						variant="ghost"
+						icon="chevrons-right"
+						label="Hide panel"
+						@click="emit('collapse')"
+					/>
+				</Tooltip>
+			</div>
+			<AgentAvatar :avatar="agent.avatar" size="xl" />
+			<div class="flex max-w-full min-w-0 items-center justify-center gap-2">
 				<span class="truncate text-lg font-medium text-ink-gray-9">{{
 					agent.agent_name
 				}}</span>
@@ -19,19 +39,12 @@
 				iconLeft="users"
 				@click="accessOpen = true"
 			/>
-			<!-- Everyone gets the gear: a shared person reads the same settings, read only. -->
-			<Button
-				variant="ghost"
-				icon="settings"
-				label="Agent settings"
-				@click="settingsOpen = true"
-			/>
 		</div>
 
 		<!-- One column, no tabs: what is waiting, the routines, the latest runs, the apps. -->
 		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
 			<h2 class="sr-only">Activity</h2>
-			<div class="flex flex-col gap-6 p-5">
+			<div class="flex flex-col gap-6 px-5 pb-6 pt-3">
 				<!-- A shared person has runs too (their own copies of routines): the run view with
 				     its Approve and Reject must stay reachable for them. -->
 				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent">
@@ -42,6 +55,8 @@
 							:thread="thread"
 							@ask="(text) => emit('ask', text)"
 						/>
+						<!-- The one placeholder: where the agent's own browser will live. -->
+						<AgentComputerSection :agent="agent" />
 					</template>
 				</AgentRunsSection>
 				<AgentAppsSection />
@@ -87,17 +102,18 @@
 </template>
 
 <script setup>
-// The selected agent as a column beside its chat: a header (avatar, name, Share, the gear for
-// its settings) and one scrollable Activity column: Waiting for you, Routines, Recent runs,
+// The selected agent as a column beside its chat: a head (large avatar, name, Share, the gear for
+// its settings, a hide control) and one scrollable Activity column: Waiting for you, Routines, Recent runs,
 // Apps and, for the owner, Telegram. The settings Dialog holds the rest (name, look, brief,
 // what it may do, model, memory, Enabled, Start over, Delete). The chat itself is the page.
 import { ref } from "vue";
-import { Badge, Button, toast } from "frappe-ui";
+import { Badge, Button, Tooltip, toast } from "frappe-ui";
 import { deleteAgent } from "@/api/agentsFramework";
 import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentAppsSection from "./AgentAppsSection.vue";
+import AgentComputerSection from "./AgentComputerSection.vue";
 import AgentRoutinesSection from "./AgentRoutinesSection.vue";
 import AgentRunsSection from "./AgentRunsSection.vue";
 import AgentTelegramSection from "./AgentTelegramSection.vue";
@@ -109,8 +125,10 @@ import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 const props = defineProps({
 	agent: { type: Object, required: true },
 	thread: { type: Boolean, default: true },
+	// the side column of a thread: it offers a control to hide itself
+	collapsible: { type: Boolean, default: false },
 });
-const emit = defineEmits(["updated", "deleted", "restarted", "ask"]);
+const emit = defineEmits(["updated", "deleted", "restarted", "ask", "collapse"]);
 
 const settingsOpen = ref(false);
 const accessOpen = ref(false);

@@ -33,3 +33,12 @@ describe("AgentAvatar", () => {
 		expect(w.attributes("style")).toContain("#4b5563");
 	});
 });
+
+describe("AgentAvatar sizes", () => {
+	it("has an xs size for the page header and a 72px size for the panel head", () => {
+		expect(tile({ shape: "circle", color: "#16a34a" }, { size: "xs" }).classes()).toContain("size-5");
+		expect(tile({ shape: "circle", color: "#16a34a" }, { size: "xl" }).classes()).toContain(
+			"size-[72px]"
+		);
+	});
+});

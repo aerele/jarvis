@@ -33,6 +33,10 @@ vi.mock("./components/AgentCreateDialog.vue", () => ({
 	},
 }));
 
+const screen = vi.hoisted(() => ({ enterAgentsScreen: vi.fn(), leaveAgentsScreen: vi.fn() }));
+vi.mock("@/lib/agentsScreen", () => screen);
+
+import { resetAgentUnread } from "@/lib/agentUnread";
 import {
 	clearAgentThread,
 	isAgentThreadOn,
@@ -63,6 +67,9 @@ const limits = (extra = {}) => ({
 beforeEach(() => {
 	clearAgentThread();
 	localStorage.clear();
+	resetAgentUnread();
+	screen.enterAgentsScreen.mockReset();
+	screen.leaveAgentsScreen.mockReset();
 	for (const m of [api.listAgents, api.getAgentLimits, ua.startUserAgentChat]) m.mockReset();
 	api.getAgentLimits.mockResolvedValue(limits());
 	router.push.mockReset();
@@ -297,5 +304,47 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 		await w.find(".gone").trigger("click");
 		await flushPromises();
 		expect(w.text()).toContain("No agents yet");
+	});
+});
+
+describe("AgentsHome, a clean view and the unread mark", () => {
+	it("asks for the clean view on entering and lets go at once on leaving", async () => {
+		api.listAgents.mockResolvedValue([agent("a")]);
+		ua.startUserAgentChat.mockResolvedValue(thread("C1", "a"));
+		const w = await mountHome();
+		expect(screen.enterAgentsScreen).toHaveBeenCalledTimes(1);
+		w.unmount();
+		expect(screen.leaveAgentsScreen).toHaveBeenCalledWith({ immediate: true });
+	});
+
+	it("asks for nothing when it only forwards to the marketplace", async () => {
+		route.hash = "#featured";
+		api.listAgents.mockResolvedValue([agent("a")]);
+		const w = await mountHome();
+		w.unmount();
+		expect(screen.enterAgentsScreen).not.toHaveBeenCalled();
+		expect(screen.leaveAgentsScreen).not.toHaveBeenCalled();
+	});
+
+	it("marks the pill of an agent whose reply has not been looked at, and reads again every 60 s", async () => {
+		vi.useFakeTimers();
+		try {
+			api.listAgents.mockResolvedValue([
+				{ ...agent("a"), thread: "CA", last_reply_at: "2026-11-02 10:00:00" },
+				{ ...agent("b"), thread: "CB", last_reply_at: null },
+			]);
+			ua.startUserAgentChat.mockRejectedValue(new Error("This agent is switched off."));
+			const w = await mountHome();
+			expect(w.find("[data-unread]").exists()).toBe(false);
+			api.listAgents.mockResolvedValue([
+				{ ...agent("a"), thread: "CA", last_reply_at: "2026-11-02 12:00:00" },
+				{ ...agent("b"), thread: "CB", last_reply_at: null },
+			]);
+			await vi.advanceTimersByTimeAsync(60000);
+			expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(true);
+			w.unmount();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

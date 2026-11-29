@@ -1,13 +1,15 @@
 <template>
 	<div class="flex flex-col gap-6" data-section="runs">
 		<section v-if="waiting.length" class="flex flex-col gap-2" data-section="waiting">
-			<h3 class="text-base font-medium text-ink-gray-9">Waiting for you</h3>
-			<div class="divide-y rounded-lg border">
-				<div
-					v-for="r in waiting"
-					:key="r.name"
-					class="flex items-center gap-2 px-3 py-2.5"
-				>
+			<h3 class="px-1 text-sm text-ink-gray-5">Waiting for you</h3>
+			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+				<div v-for="r in waiting" :key="r.name" class="flex items-center gap-3 px-4 py-3">
+					<!-- The agent's accent; the panel can sit outside the themed chat, so it has a fallback. -->
+					<span
+						data-accent-dot
+						class="size-2 shrink-0 rounded-full"
+						:style="{ background: 'var(--agent-accent, #4b5563)' }"
+					/>
 					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">
 						{{ r.routine_title || "Routine" }}
 					</span>
@@ -22,8 +24,8 @@
 		<slot name="routines" />
 
 		<section class="flex flex-col gap-2" data-section="recent">
-			<div class="flex items-center justify-between gap-2">
-				<h3 class="text-base font-medium text-ink-gray-9">Recent runs</h3>
+			<div class="flex items-center justify-between gap-2 px-1">
+				<h3 class="text-sm text-ink-gray-5">Recent runs</h3>
 				<Button
 					v-if="runs.length > RECENT"
 					variant="ghost"
@@ -31,14 +33,14 @@
 					@click="allOpen = true"
 				/>
 			</div>
-			<div v-if="loading && !runs.length" class="text-sm text-ink-gray-5">Loading…</div>
-			<div v-else-if="error" class="flex items-center gap-3 text-sm text-ink-red-4">
+			<div v-if="loading && !runs.length" class="px-1 text-sm text-ink-gray-5">Loading…</div>
+			<div v-else-if="error" class="flex items-center gap-3 px-1 text-sm text-ink-red-4">
 				{{ error }}
 				<Button label="Try again" @click="load" />
 			</div>
-			<p v-else-if="!runs.length" class="text-p-sm text-ink-gray-5">No runs yet.</p>
-			<div v-else class="divide-y rounded-lg border">
-				<div v-for="r in recent" :key="r.name" class="flex items-center gap-2 px-3 py-2.5">
+			<p v-else-if="!runs.length" class="px-1 text-p-sm text-ink-gray-5">No runs yet.</p>
+			<div v-else class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+				<div v-for="r in recent" :key="r.name" class="flex items-center gap-3 px-4 py-3">
 					<div class="min-w-0 flex-1">
 						<div class="truncate text-base text-ink-gray-9">
 							{{ r.routine_title || "Routine" }}

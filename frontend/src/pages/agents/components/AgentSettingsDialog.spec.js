@@ -110,7 +110,7 @@ describe("AgentSettingsDialog saving", () => {
 		await w.find("textarea.fc").setValue("New brief.");
 		await w.find("[data-ability='change']").trigger("click");
 		await w.find("input.toggle").setValue(false);
-		await w.findAll("select.fc")[1].setValue("#16a34a");
+		await w.find("[data-color='#16a34a']").trigger("click");
 		await w.find("select.select").setValue("a/two");
 		await save(w).trigger("click");
 		await flushPromises();

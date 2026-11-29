@@ -74,6 +74,8 @@
 						<path d="M3 6h18M3 12h18M3 18h18" />
 					</svg>
 				</button>
+				<!-- Agents frame: the agent's small avatar before its name in the title (agent thread only). -->
+				<slot name="agent-title" />
 				<div
 					style="display: flex; flex-direction: column; line-height: 1.15; min-width: 0"
 				>
@@ -7342,6 +7344,8 @@ const composerPlaceholder = computed(() =>
 		? "Compacting this chat, try again in a moment"
 		: triggerMode.value
 		? TRIGGER_PLACEHOLDER
+		: agentMode.value && agentThread.agentName
+		? `Message ${agentThread.agentName}` // agent thread: the agent's name, not the brand
 		: `Ask ${brand.agentName}…   @ to mention a user, / for a doctype or tool`
 );
 function onCreateMacro() {

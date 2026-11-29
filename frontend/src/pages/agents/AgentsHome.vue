@@ -56,6 +56,7 @@
 			<AgentStrip
 				:agents="agents"
 				:selected="current.name"
+				:unread="unreadRows"
 				:disabled="!limits.can_create"
 				:disabled-reason="limitReason"
 				@select="open"
@@ -98,15 +99,17 @@ import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
 import { waitForAgentChat } from "@/lib/agentStartLoop";
 import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread";
+import { isAgentUnread } from "@/lib/agentUnread";
+import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentCreateDialog from "./components/AgentCreateDialog.vue";
-import { useAgentRoster } from "./useAgentRoster";
+import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
 const router = useRouter();
-const { agents, limits, limitReason, load, upsert, remove } = useAgentRoster();
+const { agents, limits, limitReason, load, refresh, upsert, remove } = useAgentRoster();
 
 const loading = ref(true);
 const error = ref("");
@@ -116,6 +119,14 @@ const startError = ref("");
 const preparing = ref(false);
 
 const current = computed(() => agents.value.find((a) => a.name === selected.value) || null);
+// Agents with a reply the person has not looked at yet: a dot on their pill.
+const unreadRows = computed(() => agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name));
+// The marks stay fresh while this screen is open: every 60 s and when the page regains focus.
+useAgentRefresh(refresh);
+
+// A clean view like an agent thread: the app sidebar collapses while this screen is open and
+// comes back as it was after (lib/agentsScreen).
+let held = false;
 
 // Hashes the marketplace used to own: #marketplace and its four tabs.
 const MARKETPLACE_HASHES = [
@@ -170,6 +181,8 @@ async function getReady(name) {
 }
 onBeforeUnmount(() => {
 	gone = true;
+	if (held) leaveAgentsScreen({ immediate: true });
+	held = false;
 });
 
 // The Enabled switch saved: an agent that could not start tries again.
@@ -220,7 +233,10 @@ function onCreated(agent) {
 }
 
 onMounted(() => {
-	if (!forwardMarketplaceHash()) resolve();
+	if (forwardMarketplaceHash()) return; // the marketplace is another page: no clean view
+	enterAgentsScreen();
+	held = true;
+	resolve();
 });
 watch(
 	() => route.hash,

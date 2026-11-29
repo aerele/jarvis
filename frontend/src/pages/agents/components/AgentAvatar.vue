@@ -22,5 +22,6 @@ defineProps({
 	size: { type: String, default: "md" },
 });
 
-const SIZE = { sm: "size-6", md: "size-9", lg: "size-12" };
+// xs: the page header; xl: the panel head and the create dialog preview (72px).
+const SIZE = { xs: "size-5", sm: "size-6", md: "size-9", lg: "size-12", xl: "size-[72px]" };
 </script>

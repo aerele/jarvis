@@ -1,65 +1,53 @@
 <template>
 	<section class="flex flex-col gap-2" data-section="routines">
-		<div class="flex items-center justify-between gap-2">
-			<h3 class="text-base font-medium text-ink-gray-9">Routines</h3>
+		<div class="flex items-center justify-between gap-2 px-1">
+			<h3 class="text-sm text-ink-gray-5">Routines</h3>
 			<Button
 				v-if="thread"
-				variant="subtle"
+				variant="ghost"
 				iconLeft="plus"
 				label="New routine"
 				@click="emit('ask', 'Help me add a routine to this agent.')"
 			/>
 		</div>
 
-		<div v-if="loading && !routines.length" class="text-sm text-ink-gray-5">Loading…</div>
-		<div v-else-if="error" class="flex items-center gap-3 text-sm text-ink-red-4">
+		<div v-if="loading && !routines.length" class="px-1 text-sm text-ink-gray-5">Loading…</div>
+		<div v-else-if="error" class="flex items-center gap-3 px-1 text-sm text-ink-red-4">
 			{{ error }}
 			<Button label="Try again" @click="load" />
 		</div>
-		<p v-else-if="!routines.length" class="text-p-sm text-ink-gray-5">No routines yet.</p>
+		<p v-else-if="!routines.length" class="px-1 text-p-sm text-ink-gray-5">No routines yet.</p>
 
-		<div v-else class="divide-y rounded-lg border">
-			<div v-for="r in routines" :key="r.name" class="flex flex-col gap-2 px-3 py-2.5">
-				<div class="flex items-center gap-2">
-					<Switch
-						v-if="r.is_owner"
-						:modelValue="!!r.enabled"
-						:disabled="busy === r.name"
-						@update:modelValue="(v) => toggle(r, v)"
-					/>
-					<Badge
-						v-else-if="!r.is_template"
-						variant="subtle"
-						:theme="r.enabled ? 'green' : 'gray'"
-						:label="r.enabled ? 'On' : 'Paused'"
-					/>
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-base font-medium text-ink-gray-9">
-							{{ r.title }}
-						</div>
-						<div class="truncate text-p-sm text-ink-gray-5">{{ routineWhen(r) }}</div>
+		<div v-else class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+			<div v-for="r in routines" :key="r.name" class="flex items-center gap-3 px-4 py-3">
+				<FeatherIcon name="clock" class="size-4 shrink-0 text-ink-gray-5" />
+				<div class="min-w-0 flex-1">
+					<div class="truncate text-base text-ink-gray-9">
+						{{ r.title }}
 					</div>
+					<div class="truncate text-p-sm text-ink-gray-5">{{ statusLine(r) }}</div>
 				</div>
-				<div class="flex items-center gap-2">
+				<Button
+					v-if="r.is_template"
+					label="Copy to my routines"
+					:loading="busy === r.name + ':copy'"
+					@click="copy(r)"
+				/>
+				<Switch
+					v-if="r.is_owner"
+					:modelValue="!!r.enabled"
+					:disabled="busy === r.name"
+					@update:modelValue="(v) => toggle(r, v)"
+				/>
+				<!-- Run now and Delete live in a small menu so the row stays calm. -->
+				<Dropdown v-if="r.is_owner" placement="right" :options="menu(r)">
 					<Button
-						v-if="r.is_template"
-						label="Copy to my routines"
-						:loading="busy === r.name + ':copy'"
-						@click="copy(r)"
-					/>
-					<Button
-						v-if="r.is_owner"
-						label="Run now"
-						:loading="busy === r.name + ':run'"
-						@click="runNow(r)"
-					/>
-					<Button
-						v-if="r.is_owner"
 						variant="ghost"
-						label="Delete"
-						@click="deleting = r"
+						icon="more-horizontal"
+						label="More"
+						:loading="busy === r.name + ':run'"
 					/>
-				</div>
+				</Dropdown>
 			</div>
 		</div>
 
@@ -80,12 +68,12 @@
 </template>
 
 <script setup>
-// Routines section of the Activity column: each own routine with its title, when it runs, its
-// Switch, Run now and Delete (asks first). A template (the owner's routine) only offers Copy
+// Routines section of the Activity column: each own routine with a clock, its title, a muted
+// line (Paused, or when it runs), its Switch and a small menu with Run now and Delete (asks first). A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
 import { onMounted, ref, watch } from "vue";
-import { Badge, Button, Switch, toast } from "frappe-ui";
+import { Button, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml, errMessage } from "@/lib/errors";
 import { routineWhen } from "@/lib/agentRoutineWhen";
@@ -170,6 +158,19 @@ async function confirmDelete() {
 		routines.value = before;
 		toast.error(errHtml(e));
 	}
+}
+
+// The muted line under the title: Paused, or when it runs. A template is the owner's routine:
+// it says when it runs, since the switch is not the viewer's.
+function statusLine(r) {
+	return r.enabled || r.is_template ? routineWhen(r) : "Paused";
+}
+
+function menu(r) {
+	return [
+		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
+		{ label: "Delete", icon: "trash-2", theme: "red", onClick: () => (deleting.value = r) },
+	];
 }
 
 function changed(fresh) {

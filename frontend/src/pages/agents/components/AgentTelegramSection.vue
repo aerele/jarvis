@@ -1,7 +1,7 @@
 <template>
 	<section class="flex flex-col gap-2" data-section="telegram">
-		<h3 class="text-base font-medium text-ink-gray-9">Telegram</h3>
-		<div class="flex items-center gap-3">
+		<h3 class="px-1 text-sm text-ink-gray-5">Telegram</h3>
+		<div class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3">
 			<Badge
 				variant="subtle"
 				:theme="linked ? 'green' : 'gray'"
@@ -15,7 +15,7 @@
 			/>
 			<Button v-else label="Link Telegram" :loading="busy === 'link'" @click="link" />
 		</div>
-		<p v-if="linkInfo" class="text-p-base text-ink-gray-8">
+		<p v-if="linkInfo" class="px-1 text-p-base text-ink-gray-8">
 			Send <b>/link {{ linkInfo.code }}</b> to @{{ linkInfo.bot_username }} on Telegram.
 		</p>
 	</section>

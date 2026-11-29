@@ -6,19 +6,21 @@
 					class="min-w-0 flex-1 !border-b-0"
 					:agents="roster.agents.value"
 					:selected="agentThread.agentRow"
+					:unread="unreadRows"
 					:disabled="!roster.limits.value.can_create"
 					:disabled-reason="roster.limitReason.value"
 					@select="pick"
 					@create="createOpen = true"
 				/>
-				<Button
-					v-if="current"
-					class="mx-3 shrink-0"
-					variant="ghost"
-					icon="sidebar"
-					label="Agent panel"
-					@click="togglePanel"
-				/>
+				<Tooltip v-if="current" text="Agent panel">
+					<Button
+						class="mx-3 shrink-0"
+						variant="ghost"
+						icon="sidebar"
+						label="Agent panel"
+						@click="togglePanel"
+					/>
+				</Tooltip>
 			</div>
 			<AgentCreateDialog v-model="createOpen" @created="onCreated" />
 			<Dialog
@@ -39,10 +41,16 @@
 				</template>
 			</Dialog>
 		</template>
+		<!-- The agent's small avatar before its name in the page header. -->
+		<template v-if="active && current" #agent-title>
+			<AgentAvatar data-header-avatar :avatar="current.avatar" size="xs" />
+		</template>
 		<template v-if="active && current && !shell.mobile && panelOpen" #agent-panel>
 			<aside data-agent-panel class="flex h-full w-[380px] shrink-0 flex-col border-l">
 				<AgentPanel
 					:agent="current"
+					collapsible
+					@collapse="togglePanel"
 					@updated="roster.upsert"
 					@deleted="onDeleted"
 					@restarted="onRestarted"
@@ -58,9 +66,9 @@
 // it adds the Agents chrome around the chat: strip above, panel on the right (a Dialog on a
 // narrow screen). ChatView keeps its own route handling; it only tells this frame which agent
 // the loaded conversation belongs to, through lib/agentThread.
-import { computed, defineAsyncComponent, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Button, Dialog, toast } from "frappe-ui";
+import { Button, Dialog, Tooltip, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
 import { startUserAgentChat } from "@/api/userAgents";
 import { fillAgentComposer } from "@/composables/agentComposer";
@@ -72,9 +80,12 @@ import {
 	refuseAgentStart,
 } from "@/lib/agentThread";
 import { agentThemeVars } from "@/lib/agentTheme";
+import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
+import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
-import { useAgentRoster } from "./useAgentRoster";
+import AgentAvatar from "./components/AgentAvatar.vue";
+import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 // The Agents chrome stays out of the main chunk: it loads the first time an agent thread opens.
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
@@ -104,6 +115,42 @@ const themeVars = computed(() =>
 	active.value && current.value ? agentThemeVars(current.value.avatar?.color) : null
 );
 const themed = computed(() => !!themeVars.value);
+
+// Agents with a reply the person has not looked at yet: a dot on their pill.
+const unreadRows = computed(() => roster.agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name));
+
+// A clean view: the app sidebar collapses while an agent thread is open and comes back as it
+// was when the person leaves (lib/agentsScreen). A switch from one agent to the next lets go
+// and asks again within a moment, so a sidebar the person opened by hand stays open.
+let held = false;
+watch(
+	active,
+	(on) => {
+		if (on && !held) enterAgentsScreen();
+		else if (!on && held) leaveAgentsScreen();
+		held = on;
+	},
+	{ immediate: true }
+);
+
+// The thread on screen is seen. A reply that came while it was open also counts as seen, so the
+// list is read once more when the person leaves it, before its mark is cleared.
+watch(
+	() => (active.value ? agentThread.agentRow : ""),
+	async (row, was) => {
+		if (was) await roster.refresh();
+		setOpenAgent(row);
+	},
+	{ immediate: true }
+);
+// The marks stay fresh while an agent thread is open: every 60 s and when the page regains focus.
+useAgentRefresh(() => active.value && roster.refresh());
+onBeforeUnmount(() => {
+	if (held) leaveAgentsScreen({ immediate: true });
+	held = false;
+	if (active.value) roster.refresh().finally(() => setOpenAgent(""));
+	else setOpenAgent("");
+});
 
 let reloadedFor = "";
 async function ensureRoster() {
@@ -206,6 +253,18 @@ async function onDeleted(name) {
    extra class: the chat sets these colours inline and in scoped rules of its own. */
 .jv-root.agent-themed .jv-chat-header {
 	border-top: 2px solid var(--agent-accent);
+}
+/* The composer: a 1px edge in the agent's colour and a slightly stronger ring on focus. The
+   chat draws an always-on brand ring over the edge (a masked ::after), which would hide the
+   colour: it is off here. The border and shadow are inline, so they need !important. */
+.jv-root.agent-themed .jv-composer {
+	border-color: var(--agent-accent) !important;
+}
+.jv-root.agent-themed .jv-composer::after {
+	display: none;
+}
+.jv-root.agent-themed .jv-composer:focus-within {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-accent) 28%, transparent) !important;
 }
 .jv-root.agent-themed [data-agent][aria-pressed="true"] {
 	background: var(--agent-accent-soft) !important;

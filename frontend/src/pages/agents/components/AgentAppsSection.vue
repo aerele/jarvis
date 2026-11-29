@@ -1,15 +1,17 @@
 <template>
 	<section class="flex flex-col gap-2" data-section="apps">
-		<div class="flex items-center justify-between gap-2">
-			<h3 class="text-base font-medium text-ink-gray-9">Apps</h3>
-			<Button variant="subtle" label="Connect apps" @click="connect" />
+		<div class="flex items-center justify-between gap-2 px-1">
+			<h3 class="text-sm text-ink-gray-5">Apps</h3>
+			<Button variant="ghost" label="Connect apps" @click="connect" />
 		</div>
-		<p class="text-p-sm text-ink-gray-5">Connect an app once. All your agents can use it.</p>
-		<div v-if="connected.length" class="divide-y rounded-lg border">
+		<div
+			v-if="connected.length"
+			class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
+		>
 			<div
 				v-for="a in connected"
 				:key="a.connector"
-				class="flex items-center gap-2 px-3 py-2.5"
+				class="flex items-center gap-3 px-4 py-3"
 			>
 				<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
 					a.label
@@ -17,6 +19,7 @@
 				<Badge variant="subtle" theme="green" label="Connected" />
 			</div>
 		</div>
+		<p class="px-1 text-p-sm text-ink-gray-5">Connect an app once. All your agents can use it.</p>
 	</section>
 </template>
 

@@ -14,7 +14,17 @@
 				@click="emit('select', a.name)"
 			>
 				<template #prefix>
-					<AgentAvatar :avatar="a.avatar" size="sm" />
+					<span class="relative inline-flex">
+						<AgentAvatar :avatar="a.avatar" size="sm" />
+						<!-- A reply the person has not looked at yet. -->
+						<span
+							v-if="unread.includes(a.name)"
+							data-unread
+							class="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-blue-500 ring-2 ring-surface-white"
+						>
+							<span class="sr-only">Unread reply</span>
+						</span>
+					</span>
 				</template>
 			</Button>
 		</div>
@@ -40,6 +50,8 @@ import AgentAvatar from "./AgentAvatar.vue";
 defineProps({
 	agents: { type: Array, default: () => [] },
 	selected: { type: String, default: "" },
+	// row names of the agents with a reply the person has not looked at
+	unread: { type: Array, default: () => [] },
 	disabled: { type: Boolean, default: false },
 	disabledReason: { type: String, default: "" },
 });

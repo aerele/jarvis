@@ -62,3 +62,19 @@ describe("AgentStrip", () => {
 		expect(stripSource).not.toMatch(/AppSidebar|w-16|border-r/);
 	});
 });
+
+describe("AgentStrip unread mark", () => {
+	it("puts a small dot on the pills named in unread, and only those", () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], unread: ["b"] },
+		});
+		expect(w.find("[data-agent='b'] [data-unread]").exists()).toBe(true);
+		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(false);
+		expect(w.find("[data-agent='b'] [data-unread]").text()).toBe("Unread reply");
+	});
+
+	it("shows no dot by default", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.find("[data-unread]").exists()).toBe(false);
+	});
+});

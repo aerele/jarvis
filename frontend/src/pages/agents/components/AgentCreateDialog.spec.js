@@ -22,16 +22,43 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("AgentCreateDialog wizard", () => {
-	it("starts on step 1 of 3 with the name and the look", () => {
+	it("starts on step 1 with the preview, the name, four shape tiles and eight swatches", () => {
 		const w = mountWizard();
-		expect(w.find("[data-step-indicator]").text()).toBe("1 of 3");
 		expect(w.find("h2").text()).toBe("Name and look");
-		const labels = w.findAll("[data-label]").map((n) => n.attributes("data-label"));
-		expect(labels.filter((l) => ["Name", "Shape", "Colour"].includes(l))).toEqual([
-			"Name",
-			"Shape",
-			"Colour",
-		]);
+		expect(w.find("[data-label='Name']").exists()).toBe(true);
+		expect(w.findAll("[data-shape]")).toHaveLength(4);
+		expect(w.findAll("[data-color]")).toHaveLength(8);
+		expect(w.find("select").exists()).toBe(false);
+		const html = w.html();
+		expect(html.indexOf("data-look-preview")).toBeLessThan(html.indexOf('data-label="Name"'));
+		expect(html.indexOf('data-label="Name"')).toBeLessThan(html.indexOf("data-shapes"));
+	});
+
+	it("shows no step counter on any step", async () => {
+		const w = mountWizard();
+		await w.find("input.fc").setValue("Sales bot");
+		for (let i = 0; i < 3; i++) {
+			expect(w.text()).not.toMatch(/\d of 3/);
+			expect(w.find("[data-step-indicator]").exists()).toBe(false);
+			if (i < 2) await click(w, "Next");
+		}
+	});
+
+	it("the picks change the look that Create sends", async () => {
+		api.createAgent.mockResolvedValue({ name: "UA-1" });
+		ua.startUserAgentChat.mockResolvedValue({ conversation: "C9", agent: "UA-1" });
+		const w = mountWizard();
+		await w.find("input.fc").setValue("Sales bot");
+		await w.find("[data-shape='hexagon']").trigger("click");
+		await w.find("[data-color='#db2777']").trigger("click");
+		expect(w.find("[data-look-preview]").attributes("style")).toContain("#db2777");
+		await click(w, "Next");
+		await click(w, "Next");
+		await click(w, "Create");
+		await flushPromises();
+		expect(api.createAgent).toHaveBeenCalledWith(
+			expect.objectContaining({ avatar_shape: "hexagon", avatar_color: "#db2777" })
+		);
 	});
 
 	it("keeps Back, Next and Create in the real Dialog actions slot", async () => {
@@ -48,7 +75,7 @@ describe("AgentCreateDialog wizard", () => {
 	it("does not leave step 1 without a name", async () => {
 		const w = mountWizard();
 		await click(w, "Next");
-		expect(w.find("[data-step-indicator]").text()).toBe("1 of 3");
+		expect(w.find("h2").text()).toBe("Name and look");
 		expect(w.find(".err").text()).toBe("Give your agent a name.");
 	});
 
@@ -56,7 +83,6 @@ describe("AgentCreateDialog wizard", () => {
 		const w = mountWizard();
 		await w.find("input.fc").setValue("Stock bot");
 		await click(w, "Next");
-		expect(w.find("[data-step-indicator]").text()).toBe("2 of 3");
 		expect(w.find("h2").text()).toBe("What is its job?");
 		const picks = [
 			"Follow up with customers",
@@ -76,7 +102,7 @@ describe("AgentCreateDialog wizard", () => {
 		await w.find("input.fc").setValue("Stock bot");
 		await click(w, "Next");
 		await click(w, "Next");
-		expect(w.find("[data-step-indicator]").text()).toBe("3 of 3");
+		expect(w.find("h2").text()).toBe("What may it do?");
 		expect(w.find("[data-ability='read']").attributes("aria-pressed")).toBe("true");
 		expect(w.find("[data-ability='change']").attributes("aria-pressed")).toBe("false");
 	});

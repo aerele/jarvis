@@ -1,7 +1,8 @@
 // The agents a person can open, and the limits on creating one. Shared by the Agents
 // frame (strip + panel around a thread) and /agents (which opens a thread).
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { getAgentLimits, listAgents } from "@/api/agentsFramework";
+import { publishAgents } from "@/lib/agentUnread";
 
 export function useAgentRoster() {
 	const agents = ref([]);
@@ -20,12 +21,24 @@ export function useAgentRoster() {
 		agents.value = list || [];
 		if (lim) limits.value = lim;
 		loaded.value = true;
+		publishAgents(agents.value);
+	}
+
+	// A quiet re-read of the agents only (the unread marks): a failure keeps what is on screen.
+	async function refresh() {
+		try {
+			agents.value = (await listAgents()) || [];
+			publishAgents(agents.value);
+		} catch {
+			// the next tick asks again
+		}
 	}
 
 	function upsert(agent) {
 		const i = agents.value.findIndex((a) => a.name === agent.name);
 		if (i >= 0) agents.value.splice(i, 1, agent);
 		else agents.value.push(agent);
+		publishAgents(agents.value);
 	}
 
 	// The limits are read again after a delete; the old ones stay if that fails.
@@ -38,5 +51,19 @@ export function useAgentRoster() {
 		}
 	}
 
-	return { agents, limits, loaded, limitReason, load, upsert, remove };
+	return { agents, limits, loaded, limitReason, load, refresh, upsert, remove };
+}
+
+// The unread marks stay fresh while the Agents screen is open: a quiet re-read every 60 s and
+// whenever the page comes back into view. Call it from setup; it stops with the component.
+export function useAgentRefresh(refresh, { intervalMs = 60000 } = {}) {
+	const tick = () => !document.hidden && refresh();
+	const timer = setInterval(tick, intervalMs);
+	document.addEventListener("visibilitychange", tick);
+	window.addEventListener("focus", tick);
+	onBeforeUnmount(() => {
+		clearInterval(timer);
+		document.removeEventListener("visibilitychange", tick);
+		window.removeEventListener("focus", tick);
+	});
 }

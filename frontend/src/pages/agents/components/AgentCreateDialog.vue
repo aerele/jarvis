@@ -13,9 +13,7 @@
 				<span>Your agent is created, but it is not ready yet.</span>
 			</div>
 			<div v-else class="flex flex-col gap-4">
-				<p data-step-indicator class="text-p-sm text-ink-gray-5">{{ step }} of 3</p>
-
-				<template v-if="step === 1">
+				<AgentLookFields v-if="step === 1" v-model:shape="shape" v-model:color="color">
 					<FormControl
 						type="text"
 						label="Name"
@@ -24,8 +22,7 @@
 						@update:modelValue="(v) => (name = v)"
 						@keydown.enter="next"
 					/>
-					<AgentLookFields v-model:shape="shape" v-model:color="color" />
-				</template>
+				</AgentLookFields>
 
 				<template v-else-if="step === 2">
 					<FormControl
@@ -77,8 +74,8 @@
 </template>
 
 <script setup>
-// New agent: a short wizard in one Dialog. 1 of 3 name and look, 2 of 3 the job, 3 of 3 what
-// it may do. Create makes the agent and opens its own thread; while the agent is still
+// New agent: a short wizard in one Dialog. Step 1 name and look (a live preview, shape tiles,
+// colour swatches), step 2 the job, step 3 what it may do. There is no step counter. Create makes the agent and opens its own thread; while the agent is still
 // syncing the dialog says "Getting the agent ready" and asks again every 3 s.
 import { onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";

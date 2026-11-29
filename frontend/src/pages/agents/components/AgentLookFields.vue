@@ -1,32 +1,55 @@
 <template>
-	<div class="flex items-end gap-3">
-		<AgentAvatar :avatar="{ shape: shapeValue, color: colorValue }" size="lg" />
-		<FormControl
-			class="min-w-0 flex-1"
-			type="select"
-			label="Shape"
-			:disabled="disabled"
-			:options="AVATAR_SHAPES"
-			:modelValue="shapeValue"
-			@update:modelValue="(v) => emit('update:shape', v)"
-		/>
-		<FormControl
-			class="min-w-0 flex-1"
-			type="select"
-			label="Colour"
-			:disabled="disabled"
-			:options="AVATAR_COLORS"
-			:modelValue="colorValue"
-			@update:modelValue="(v) => emit('update:color', v)"
-		/>
+	<div class="flex flex-col items-center gap-4">
+		<AgentAvatar data-look-preview :avatar="{ shape: shapeValue, color: colorValue }" size="xl" />
+		<!-- The caller's own field (the name in the create wizard), right under the preview. -->
+		<div v-if="$slots.default" class="w-full"><slot /></div>
+		<div role="group" aria-label="Shape" data-shapes class="flex items-center gap-2">
+			<Button
+				v-for="s in AVATAR_SHAPES"
+				:key="s.value"
+				class="!size-12 !p-0"
+				:variant="s.value === shapeValue ? 'outline' : 'ghost'"
+				:disabled="disabled"
+				:aria-label="s.label"
+				:aria-pressed="s.value === shapeValue ? 'true' : 'false'"
+				:data-shape="s.value"
+				@click="emit('update:shape', s.value)"
+			>
+				<AgentAvatar :avatar="{ shape: s.value, color: colorValue }" size="md" />
+			</Button>
+		</div>
+		<div
+			role="group"
+			aria-label="Colour"
+			data-colors
+			class="flex flex-wrap items-center justify-center gap-3"
+		>
+			<Button
+				v-for="c in AVATAR_COLORS"
+				:key="c.value"
+				class="!size-7 !min-w-0 !rounded-full !p-0 hover:!opacity-90"
+				:class="
+					c.value === colorValue ? 'ring-2 ring-ink-gray-7 ring-offset-2 ring-offset-surface-white' : ''
+				"
+				:style="{ backgroundColor: c.value }"
+				variant="ghost"
+				:disabled="disabled"
+				:aria-label="c.label"
+				:aria-pressed="c.value === colorValue ? 'true' : 'false'"
+				:data-color="c.value"
+				@click="emit('update:color', c.value)"
+			/>
+		</div>
 	</div>
 </template>
 
 <script setup>
-// The look of an agent: a live avatar preview, the tile shape and the colour (8 presets).
-// Shared by the create wizard and the agent settings.
+// The look of an agent: a large live avatar preview, four shape tiles and the 8 preset colours
+// as round swatches, all direct choices (no dropdown). The default slot sits between the
+// preview and the choices (the create wizard puts the name there). Shared by the create wizard
+// and the agent settings; `disabled` is the read-only view of a shared person.
 import { computed } from "vue";
-import { FormControl } from "frappe-ui";
+import { Button } from "frappe-ui";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import AgentAvatar from "./AgentAvatar.vue";
 
