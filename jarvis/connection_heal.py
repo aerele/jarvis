@@ -34,6 +34,8 @@ PREFIX = "jarvis:connection_heal:"
 LATCH_KEY = PREFIX + "latch"
 LATCH_S = 60
 NO_PROGRESS_S = 600
+# Keys written with an expiry are read with ``get_value(..., expires=True)``: without it Frappe 15
+# keeps the first answer (even "none") in the request-local cache and never sees a later write.
 PULL_TIMEOUT_S = 15
 # A redis_lock key is raw (no site prefix), so the site goes in the name: sites on one bench
 # must never block each other's heal. Longer than a worst-case heal.
@@ -67,19 +69,14 @@ def llm_digest(settings) -> str:
 
 def _held() -> tuple:
 	"""(generation, handle, agent_url) this site holds now."""
-	row = (
-		frappe.db.get_value(
-			"Jarvis Settings",
-			"Jarvis Settings",
-			[tenant_authority.GEN_FIELD, tenant_authority.HANDLE_FIELD, "agent_url"],
-			as_dict=True,
-		)
-		or {}
-	)
+
+	def single(field):
+		return frappe.db.get_single_value("Jarvis Settings", field)
+
 	return (
-		row.get(tenant_authority.GEN_FIELD),
-		row.get(tenant_authority.HANDLE_FIELD) or None,
-		(row.get("agent_url") or "").strip(),
+		single(tenant_authority.GEN_FIELD),
+		single(tenant_authority.HANDLE_FIELD) or None,
+		(single("agent_url") or "").strip(),
 	)
 
 
@@ -197,7 +194,7 @@ def heal(trigger: str, *, manual: bool = False) -> dict:
 		if data.get("chat_readiness") != "Ready":
 			return _done(trigger, "not_ready")
 		key = PREFIX + "no_progress:" + _payload_key(data)
-		if not manual and frappe.cache().get_value(key):
+		if not manual and frappe.cache().get_value(key, expires=True):
 			return _done(trigger, "backoff")
 		try:
 			outcome = write_connection(data) or "no_url"
@@ -304,10 +301,10 @@ def site_report() -> dict:
 	held_gen, _handle, held_url = _held()
 	settings = frappe.get_cached_doc("Jarvis Settings")
 	health = {"paired": bool(device.has_paired_token(settings)), "llm_digest": llm_digest(settings)}
-	pulled = frappe.cache().get_value(ADMIN_PULLED_KEY)
+	pulled = frappe.cache().get_value(ADMIN_PULLED_KEY, expires=True)
 	if pulled:
 		health["admin_pulled_at"] = str(pulled)[:19]
-	container = frappe.cache().get_value(CONTAINER_KEY)
+	container = frappe.cache().get_value(CONTAINER_KEY, expires=True)
 	if isinstance(container, dict):
 		entry = {"ok": bool(container.get("ok")), "at": str(container.get("at") or "")[:19]}
 		if container.get("error"):
