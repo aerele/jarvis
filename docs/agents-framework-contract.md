@@ -1129,3 +1129,29 @@ read and write as before (a level change counts as a tools change). The intervie
 `ability_levels`. The save results add `spa_route`: `/agents?agent=<agent row name>` for
 `save_agent` (plus `ability`) and for `save_routine` (the routine's agent; plus `agent`). The
 tool result reaches the receipt as `result.data.spa_route`.
+
+## Amendments 14 (unread mark)
+
+Nothing above is renamed or removed. The strip marks an agent whose reply the person has not
+looked at yet, and the app sidebar marks Agents when any agent has one.
+
+The server keeps no "seen" marker for a person's own thread (`seen_marker` exists only on a
+conversation share, and a thread cannot be shared), and the unread mark needs none: the page
+keeps a seen-at per agent in the browser. So `list_agents` does not return an `unread` flag.
+AgentDTO adds two read-only keys, the CALLER's own, in no extra query per agent:
+
+- `thread`: the name of the caller's thread with the agent (`user_agents.thread_query`'s
+  pick), or `""` when they have none.
+- `last_reply_at`: when that thread's latest finished assistant message was last written
+  (`Jarvis Chat Message.modified`, `role` assistant, not hidden, not streaming), or `null`.
+
+`card._threads` reads both for all agents of the list with ONE query (conversation left
+joined to its assistant messages, grouped by conversation). No schema change.
+
+Client rule (`lib/agentUnread.js`): an agent is unread when its thread is not on screen and
+either the shell store marked that conversation unread (the global notifier does it when a run
+ends off-screen; opening the thread clears it) or `last_reply_at` is later than the seen-at kept
+for the agent in localStorage. An agent with no seen-at yet is treated as seen (a new browser
+shows no dots). The Agents screen refreshes `list_agents` when the page regains focus and every
+60 s while it is open.
+

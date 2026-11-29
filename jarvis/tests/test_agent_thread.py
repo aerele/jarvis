@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import frappe
 
+from jarvis.agents import api_agents, card
 from jarvis.chat import api as chat_api
 from jarvis.chat import sharing, user_agents, user_agents_api
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
@@ -265,3 +266,85 @@ class TestReset(ThreadCase):
 			user_agents_api.reset_user_agent_chat(self.row.name)
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
 			user_agents_api.reset_user_agent_chat(self.row.name)
+
+
+class TestUnreadFields(ThreadCase):
+	"""AgentDTO ``thread`` and ``last_reply_at`` (Amendments 14): what the strip needs to mark
+	an unread reply. The server keeps no seen marker for an own thread, so the page does."""
+
+	def reply(self, conversation, seq, **values):
+		return (
+			frappe.get_doc(
+				{
+					"doctype": "Jarvis Chat Message",
+					"conversation": conversation,
+					"seq": seq,
+					"role": "assistant",
+					"content": "done",
+					**values,
+				}
+			)
+			.insert(ignore_permissions=True)
+			.name
+		)
+
+	def dto(self, user=OWNER):
+		with _as(user):
+			rows = api_agents.list_agents()["data"]
+		return next(r for r in rows if r["name"] == self.row.name)
+
+	def test_an_agent_without_a_thread_has_none(self):
+		out = self.dto()
+		self.assertEqual(out["thread"], "")
+		self.assertIsNone(out["last_reply_at"])
+
+	def test_a_thread_with_no_reply_has_no_reply_time(self):
+		thread = self.start()["conversation"]
+		self.say(thread)
+		out = self.dto()
+		self.assertEqual(out["thread"], thread)
+		self.assertIsNone(out["last_reply_at"])
+
+	def test_the_reply_time_is_the_latest_finished_assistant_message(self):
+		thread = self.start()["conversation"]
+		self.say(thread)
+		first = self.reply(thread, 2)
+		second = self.reply(thread, 3)
+		frappe.db.set_value(
+			"Jarvis Chat Message", first, "modified", "2026-11-01 10:00:00", update_modified=False
+		)
+		frappe.db.set_value(
+			"Jarvis Chat Message", second, "modified", "2026-11-02 10:00:00", update_modified=False
+		)
+		self.assertEqual(str(self.dto()["last_reply_at"]), "2026-11-02 10:00:00")
+
+	def test_a_streaming_or_hidden_reply_does_not_count(self):
+		thread = self.start()["conversation"]
+		self.say(thread)
+		self.reply(thread, 2, streaming=1)
+		self.reply(thread, 3, hidden=1)
+		self.assertIsNone(self.dto()["last_reply_at"])
+
+	def test_a_run_chat_is_not_the_thread(self):
+		run = self.initiated()
+		self.reply(run, 2)
+		out = self.dto()
+		self.assertNotEqual(out["thread"], run)
+		self.assertIsNone(out["last_reply_at"])
+
+	def test_each_person_sees_only_their_own_thread(self):
+		self.share_with_other()
+		mine = self.start()["conversation"]
+		self.say(mine)
+		self.reply(mine, 2)
+		self.assertIsNone(self.dto(OTHER)["last_reply_at"])
+		self.assertEqual(self.dto(OTHER)["thread"], "")
+		self.assertIsNotNone(self.dto(OWNER)["last_reply_at"])
+
+	def test_many_agents_cost_one_query(self):
+		self.make_agent(agent_name="Second")
+		self.make_agent(agent_name="Third")
+		rows = frappe.get_all(DOCTYPE, filters={"owner": OWNER}, pluck="agent_id")
+		with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+			card._threads(rows, OWNER)
+		self.assertEqual(sql.call_count, 1)

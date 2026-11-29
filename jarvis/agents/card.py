@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.query_builder.functions import Count
+from frappe.query_builder.functions import Count, Max
 from frappe.utils import cint
 
 from jarvis.agents import access
@@ -192,6 +192,9 @@ def _build(row, user: str, extras: dict) -> dict:
 			"is_owner": is_owner,
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
+			# The caller's own thread with the agent and when it last replied (Amendments 14).
+			"thread": extras["threads"].get(row.agent_id, {}).get("thread", ""),
+			"last_reply_at": extras["threads"].get(row.agent_id, {}).get("last_reply_at"),
 			**ability_view(row, dto["tools"]),
 		}
 	)
@@ -256,7 +259,44 @@ def _extras(rows: list, user: str) -> dict:
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
+		"threads": _threads(ids, user),
 	}
+
+
+def _threads(agent_ids: list[str], user: str) -> dict[str, dict]:
+	"""``{agent_id: {thread, last_reply_at}}`` for the CALLER's own thread of each agent, in
+	ONE query (Amendments 14). The thread is picked like ``user_agents.thread_query``: the
+	most recently active Active conversation bound to the agent and not made by a run.
+	``last_reply_at`` is when its latest finished assistant message was last written."""
+	if not agent_ids:
+		return {}
+	conv = frappe.qb.DocType(user_agents.CONV)
+	msg = frappe.qb.DocType("Jarvis Chat Message")
+	rows = (
+		frappe.qb.from_(conv)
+		.left_join(msg)
+		.on(
+			(msg.conversation == conv.name)
+			& (msg.role == "assistant")
+			& (msg.hidden == 0)
+			& (msg.streaming == 0)
+		)
+		.select(
+			conv.name, conv.user_agent, conv.last_active_at, conv.creation, Max(msg.modified).as_("reply")
+		)
+		.where(conv.owner == user)
+		.where(conv.user_agent.isin(agent_ids))
+		.where(conv.agent_initiated == 0)
+		.where(conv.status == "Active")
+		.groupby(conv.name)
+		.run(as_dict=True)
+	)
+	best: dict[str, dict] = {}
+	for r in rows:
+		key = (str(r.last_active_at or ""), str(r.creation))
+		if r.user_agent not in best or key > best[r.user_agent]["key"]:
+			best[r.user_agent] = {"key": key, "thread": r.name, "last_reply_at": r.reply}
+	return {a: {"thread": v["thread"], "last_reply_at": v["last_reply_at"]} for a, v in best.items()}
 
 
 def _access_item(row) -> dict:
