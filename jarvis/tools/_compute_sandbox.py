@@ -1817,20 +1817,9 @@ def make_reads(run: _Run) -> dict:
 			call["parent_doctype"] = parent_doctype
 		if offset:
 			call["offset" if _DICT_AGGREGATES else "limit_start"] = offset
-		try:
-			rows = frappe.get_list(doctype, **call)
-		except frappe.PermissionError:
-			raise
-		except frappe.ValidationError as e:
-			raise SandboxUsageError(f"get_list('{doctype}'): {_clean(e)}") from None
-		except Exception as e:
-			if not _missing_column(e):
-				raise
-			raise SandboxUsageError(
-				f"get_list('{doctype}'): a field here is not a column of this query ({_clean(e)}). A child "
-				"table's field is read from the child doctype with parent_doctype, e.g. get_list('Sales "
-				"Invoice Item', parent_doctype='Sales Invoice', fields=[...])."
-			) from None
+		if _compute_fields.filters_repeat_parents(tables, specs, groups, orders, conds):
+			call = _each_parent_once(doctype, call, cap)
+		rows = _frappe_list(doctype, call)
 		if capped and len(rows) > cap:
 			if cap < MAX_ROWS_PER_READ:
 				run.take_rows(len(rows), f"get_list('{doctype}')")
@@ -1876,6 +1865,41 @@ def make_reads(run: _Run) -> dict:
 		if pluck is not None:
 			return [row.get(pluck) for row in rows]
 		return _rows_in_place(rows)
+
+	def _frappe_list(doctype, call: dict):
+		try:
+			return frappe.get_list(doctype, **call)
+		except frappe.PermissionError:
+			raise
+		except frappe.ValidationError as e:
+			raise SandboxUsageError(f"get_list('{doctype}'): {_clean(e)}") from None
+		except Exception as e:
+			if not _missing_column(e):
+				raise
+			raise SandboxUsageError(
+				f"get_list('{doctype}'): a field here is not a column of this query ({_clean(e)}). A child "
+				"table's field is read from the child doctype with parent_doctype, e.g. get_list('Sales "
+				"Invoice Item', parent_doctype='Sales Invoice', fields=[...])."
+			) from None
+
+	def _each_parent_once(doctype, call: dict, cap: int) -> dict:
+		"""A child-table filter makes Frappe's join return a parent once per matching child
+		row (see filters_repeat_parents). Find the matching parents once, with the same
+		filters and the user's permissions, then read only those by name, so every count,
+		row and total takes each parent once."""
+		find = {"filters": call["filters"], "fields": ["name"], "distinct": True, "limit": cap + 1}
+		if call.get("or_filters") is not None:
+			find["or_filters"] = call["or_filters"]
+		names = [row.name for row in _frappe_list(doctype, {**find, "ignore_permissions": False})]
+		run.check_time()
+		if len(names) > cap:
+			run.fail(
+				f"get_list('{doctype}') matched more than {cap:,} records, the most one read may return "
+				"here. Filter it (a date range, a status) and run it again."
+			)
+		once = {k: v for k, v in call.items() if k != "or_filters"}
+		once["filters"] = [["name", "in", names or [""]]]
+		return once
 
 	def get_doc(doctype, name=None):
 		run.check_time()
