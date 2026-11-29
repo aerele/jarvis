@@ -1106,7 +1106,7 @@ class TestIntakeDraft(FrappeTestCase):
 		self.assertNotIn("Total differs", self._summary(7925.00, "7,925.00"))
 
 	def test_rounded_total_within_tolerance_counts_as_a_match(self):
-		meta = frappe._dict(get_field=lambda name: frappe._dict())
+		meta = frappe._dict(get_field=lambda name: frappe._dict(fieldname=name))
 		# Read 1,002.00, tolerance 5.01: grand_total 1,010.00 alone would differ, the rounded
 		# total 1,000.00 matches, so there is no warning; once neither matches there is one.
 		values = {"grand_total": 1010.00, "rounded_total": 1000.00}
