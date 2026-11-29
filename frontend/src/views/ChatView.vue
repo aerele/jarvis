@@ -86,7 +86,7 @@
 							overflow: hidden;
 							text-overflow: ellipsis;
 						"
-						>{{ currentTitle }}</span
+						>{{ headerTitle }}</span
 					>
 					<span style="font-size: 11.5px; color: var(--text-3)">{{ headerSub }}</span>
 				</div>
@@ -256,8 +256,10 @@
 										>
 									</span>
 								</button>
+								<!-- an agent thread is the caller's own, never shared as a chat -->
 								<button
 									v-if="
+										!agentMode &&
 										store.conversations.some(
 											(c) =>
 												c.name === currentId &&
@@ -501,6 +503,8 @@
 					</button>
 				</div>
 			</header>
+			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the agent strip, only for an agent thread. -->
+			<slot name="agent-strip" />
 
 			<!-- recurring every-third-new-chat business-note banner. Lives at the top of
 			     the chat area (booting/welcome/thread all render below it) so it never
@@ -3590,7 +3594,9 @@
 								@compact="openCompactDialog('')"
 							/>
 							<UsagePill :usage="myUsage" />
+							<!-- an agent with its own model decides the model: no per-chat pick -->
 							<ModelEffortPicker
+								v-if="!(agentMode && agentThread.modelRef)"
 								:model-override="modelOverride"
 								:default-model="ui.llm_model || ''"
 								:thinking-override="thinkingOverride"
@@ -3609,6 +3615,8 @@
 				</div>
 			</div>
 		</main>
+		<!-- Agents frame: the agent panel column, only for an agent thread. -->
+		<slot name="agent-panel" />
 
 		<!-- ============ PROACTIVE MESSAGE TOAST (Jarvis started a chat) ============ -->
 		<transition name="jv-fade">
@@ -4568,6 +4576,14 @@ import {
 import { useShellStore } from "@/stores/shell";
 import { useJarvisTheme } from "@/theme";
 import { displayName } from "@/lib/user";
+import {
+	agentThread,
+	clearAgentThread,
+	isAgentThreadOn,
+	isRootAgentThread,
+	markAgentUnavailable,
+	syncAgentThread,
+} from "@/lib/agentThread";
 import {
 	summarize,
 	batchFromPreview,
@@ -6561,11 +6577,20 @@ const currentUserAgentName = computed(
 		loadedUserAgentName.value ||
 		""
 );
+// An agent thread (the caller's one chat with an agent): the Agents frame adds the strip and
+// the panel, and the controls that would leave the thread are hidden. Normal chats: false.
+const agentMode = computed(() => isAgentThreadOn(currentId.value));
 const currentTitle = computed(
 	() =>
 		store.conversations.find((c) => c.name === currentId.value)?.title ||
 		loadedConvTitle.value ||
 		"New chat"
+);
+// The page title: "Agents / <name>" for an agent thread, the chat's title otherwise.
+const headerTitle = computed(() =>
+	agentMode.value && agentThread.agentName
+		? "Agents / " + agentThread.agentName
+		: currentTitle.value
 );
 // An EXISTING conversation (e.g. routed to from an agent run's "Open chat")
 // that has a real persisted title - as opposed to a brand-new chat, which is
@@ -10846,6 +10871,7 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		histDraft.value = "";
 		loadedConvTitle.value = "";
 		loadedUserAgentName.value = "";
+		clearAgentThread(); // leaving any agent thread
 		contextInfo.value = null;
 		return;
 	}
@@ -10961,6 +10987,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 	// recent list omits) is recognised as existing, not rendered as a new chat.
 	loadedConvTitle.value = d?.conversation?.title || "";
 	loadedUserAgentName.value = d?.conversation?.user_agent_name || "";
+	// Agent thread flag + agent row for the Agents frame (also forgets it as the root "last chat").
+	syncAgentThread(id, d?.conversation);
 	// The origin and the conversation it was read for, written as a pair — the
 	// gate compares the second against currentId, so neither is ever trusted
 	// alone. Nothing above blanks them: a refresh of the conversation already on
@@ -11477,6 +11505,7 @@ async function newChat() {
 	// suppresses the welcome screen on the fresh chat.
 	loadedConvTitle.value = "";
 	loadedUserAgentName.value = "";
+	clearAgentThread(); // a new chat is never an agent thread
 	// loadConversation is the only other writer and the route watcher no-ops here
 	// (currentId already equals this id), so without this the previous chat's
 	// origin survives onto a brand-new one — and the first html the agent draws
@@ -12281,6 +12310,7 @@ async function send(textArg, resendAck) {
 			// An agent that is no longer shared: its sentence stays in the thread on the kept
 			// message (the inline error row), and the draft is also back in the composer.
 			const _agentGone = r.reason === "agent_unavailable";
+			if (_agentGone) markAgentUnavailable(); // the Agents panel goes; the thread stays readable
 			if (_plan.keepBubble || _agentGone) {
 				// Keep the complete request (including files and any voice token) retryable.
 				// A text-only composer fallback cannot represent it. Store it in its
@@ -14768,6 +14798,20 @@ onMounted(async () => {
 				currentId.value = first;
 				try {
 					await bootStep(loadConversation(first));
+					// The root chat never lands in an agent thread (a stored id from an
+					// earlier visit): drop it and fall back to a normal chat or a new one.
+					if (isRootAgentThread(route.name, first)) {
+						try {
+							localStorage.removeItem("jarvis-last-conv");
+						} catch (_e) {}
+						const alt = store.conversations.find((c) => c.name !== first)?.name;
+						if (alt) {
+							currentId.value = alt;
+							await bootStep(loadConversation(alt));
+						} else {
+							await bootStep(newChat());
+						}
+					}
 				} catch (e) {
 					// The URL/stored conversation is gone (a reaped empty, a cleared or
 					// externally-deleted chat) — don't let the unhandled rejection abort

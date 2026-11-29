@@ -60,6 +60,7 @@ vi.mock("./UserAgentDialog.vue", () => ({
 }));
 
 import { toast, confirmDialog } from "frappe-ui";
+import { isAgentThreadOn } from "@/lib/agentThread";
 import MyAgentsTab from "./MyAgentsTab.vue";
 
 const agent = (name, extra = {}) => ({
@@ -216,6 +217,21 @@ describe("MyAgentsTab: actions", () => {
 		await flushPromises();
 		expect(api.startUserAgentChat).toHaveBeenCalledWith("a");
 		expect(router.push).toHaveBeenCalledWith("/c/CONV-1");
+	});
+
+	it("opens the agent's one thread and tells the chat which agent it is", async () => {
+		api.startUserAgentChat.mockResolvedValue({
+			conversation: "CONV-3",
+			agent: "a",
+			agent_id: "x",
+			agent_name: "Agent a",
+			created: false,
+		});
+		const w = mountTab({ agents: [agent("a")] });
+		await btn(row(w, "a"), "Chat").trigger("click");
+		await flushPromises();
+		expect(router.push).toHaveBeenCalledWith("/c/CONV-3");
+		expect(isAgentThreadOn("CONV-3")).toBe(true);
 	});
 
 	it("runs now and opens the conversation", async () => {

@@ -217,6 +217,7 @@ import UserAgentDialog from "./UserAgentDialog.vue";
 import * as userAgentsApi from "@/api/userAgents";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
+import { openAgentThread } from "@/lib/agentThread";
 import { canRetrySync, lastRun, scheduleSummary, stateBadge, syncMessage } from "@/lib/userAgents";
 
 const props = defineProps({
@@ -284,8 +285,8 @@ async function chat(row) {
 	if (busy.value) return;
 	busy.value = row.name + ":chat";
 	try {
-		const res = (await userAgentsApi.startUserAgentChat(row.name)) || {};
-		if (res.conversation) router.push("/c/" + res.conversation);
+		// The agent's one thread (get-or-create), the same chat the Agents page opens.
+		openAgentThread(router, (await userAgentsApi.startUserAgentChat(row.name)) || {});
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

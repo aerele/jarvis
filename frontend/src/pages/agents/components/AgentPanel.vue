@@ -19,14 +19,9 @@
 				iconLeft="users"
 				@click="accessOpen = true"
 			/>
-			<Button
-				variant="solid"
-				label="Chat"
-				iconLeft="message-circle"
-				:loading="chatting"
-				:disabled="!agent.enabled"
-				@click="chat"
-			/>
+			<Dropdown :options="menuOptions" align="end">
+				<Button icon="more-horizontal" variant="ghost" label="Agent actions" />
+			</Dropdown>
 		</div>
 
 		<TabBar
@@ -42,7 +37,6 @@
 				:key="agent.name"
 				:agent="agent"
 				@updated="(a) => emit('updated', a)"
-				@deleted="(n) => emit('deleted', n)"
 			/>
 			<AgentRoutinesTab v-else-if="tab === 'routines'" :key="agent.name" :agent="agent" />
 			<AgentIntegrationsTab
@@ -55,6 +49,21 @@
 			<AgentRunsTab v-else-if="tab === 'runs'" :key="agent.name" :agent="agent" />
 		</div>
 
+		<AgentConfirmDialog
+			v-model="restartOpen"
+			:title="`Start over with ${agent.agent_name}?`"
+			:message="`This starts a fresh chat with ${agent.agent_name}. The old chat is archived.`"
+			confirm-label="Start over"
+			:loading="restarting"
+			@confirm="restart"
+		/>
+		<AgentConfirmDialog
+			v-model="deleteOpen"
+			:title="`Delete ${agent.agent_name}?`"
+			message="Deletes the agent, its routines and their run history. This can't be undone."
+			:loading="deleting"
+			@confirm="confirmDelete"
+		/>
 		<AgentAccessDialog
 			v-if="agent.is_owner"
 			v-model="accessOpen"
@@ -65,12 +74,13 @@
 </template>
 
 <script setup>
-// The selected agent: header (avatar, name, Share, Chat) and the five tabs.
+// The selected agent as a column beside its chat: header (avatar, name, Share, a menu with
+// Start over and Delete agent) and the five tabs. The chat itself is the page.
 import { computed, ref, watch } from "vue";
-import { useRouter } from "vue-router";
-import { Badge, Button, toast } from "frappe-ui";
+import { Badge, Button, Dropdown, toast } from "frappe-ui";
 import TabBar from "@/components/list/TabBar.vue";
-import { startUserAgentChat } from "@/api/userAgents";
+import { deleteAgent } from "@/api/agentsFramework";
+import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentBriefTab from "./AgentBriefTab.vue";
@@ -79,14 +89,21 @@ import AgentIntegrationsTab from "./AgentIntegrationsTab.vue";
 import AgentMemoryTab from "./AgentMemoryTab.vue";
 import AgentRunsTab from "./AgentRunsTab.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
+import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 
-const props = defineProps({ agent: { type: Object, required: true } });
-const emit = defineEmits(["updated", "deleted"]);
-const router = useRouter();
+// `thread` is false where no chat is open (the /agents fallback), so there is nothing to start over.
+const props = defineProps({
+	agent: { type: Object, required: true },
+	thread: { type: Boolean, default: true },
+});
+const emit = defineEmits(["updated", "deleted", "restarted"]);
 
 const tab = ref("brief");
 const accessOpen = ref(false);
-const chatting = ref(false);
+const restartOpen = ref(false);
+const restarting = ref(false);
+const deleteOpen = ref(false);
+const deleting = ref(false);
 
 const tabs = computed(() => [
 	{ label: "Brief", value: "brief" },
@@ -99,15 +116,46 @@ watch(tabs, (t) => {
 	if (!t.some((x) => x.value === tab.value)) tab.value = "brief";
 });
 
-async function chat() {
-	chatting.value = true;
+const menuOptions = computed(() => [
+	...(props.thread
+		? [{ label: "Start over", icon: "rotate-ccw", onClick: () => (restartOpen.value = true) }]
+		: []),
+	...(props.agent.is_owner
+		? [
+				{
+					label: "Delete agent",
+					icon: "trash-2",
+					theme: "red",
+					onClick: () => (deleteOpen.value = true),
+				},
+		  ]
+		: []),
+]);
+
+// A fresh thread; the old one is archived by the server. The frame routes to the new one.
+async function restart() {
+	restarting.value = true;
 	try {
-		const res = (await startUserAgentChat(props.agent.name)) || {};
-		if (res.conversation) router.push("/c/" + res.conversation);
+		const res = await resetUserAgentChat(props.agent.name);
+		restartOpen.value = false;
+		emit("restarted", res);
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
-		chatting.value = false;
+		restarting.value = false;
+	}
+}
+
+async function confirmDelete() {
+	deleting.value = true;
+	try {
+		await deleteAgent(props.agent.name);
+		deleteOpen.value = false;
+		emit("deleted", props.agent.name);
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		deleting.value = false;
 	}
 }
 </script>

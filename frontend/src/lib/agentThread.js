@@ -1,0 +1,97 @@
+// Which agent the open conversation belongs to. ChatView writes it where it loads a
+// conversation; the Agents frame (pages/agents/AgentThreadFrame.vue) and the sidebar read
+// it. It is keyed by conversation id, so a stale value never shows agent chrome on another
+// chat: every reader asks isAgentThreadOn(<the id on screen>).
+// Kept free of heavy imports: it ships in the main chunk with ChatView.
+import { reactive } from "vue";
+
+const LAST_CONV_KEY = "jarvis-last-conv";
+const LAST_AGENT_KEY = "jarvis-last-agent";
+
+export const agentThread = reactive({
+	conversation: "", // the conversation this was read for
+	agentThread: false, // it is the caller's one thread with an agent
+	agentRow: "", // Jarvis User Agent row name, "" when the caller can no longer use the agent
+	agentId: "",
+	agentName: "",
+	modelRef: "", // the agent's own model, set by the Agents frame once it has the agent row
+});
+
+export function clearAgentThread() {
+	Object.assign(agentThread, {
+		conversation: "",
+		agentThread: false,
+		agentRow: "",
+		agentId: "",
+		agentName: "",
+		modelRef: "",
+	});
+}
+
+export const isAgentThreadOn = (id) =>
+	!!id && agentThread.agentThread && agentThread.conversation === id;
+
+// The root chat ("/", route name "Chat") must never sit on an agent thread.
+export const isRootAgentThread = (routeName, id) => routeName === "Chat" && isAgentThreadOn(id);
+
+export function lastAgent() {
+	try {
+		return localStorage.getItem(LAST_AGENT_KEY) || "";
+	} catch {
+		return "";
+	}
+}
+
+export function rememberAgent(row) {
+	if (!row) return;
+	try {
+		localStorage.setItem(LAST_AGENT_KEY, row);
+	} catch {
+		// storage can be blocked
+	}
+}
+
+// From get_conversation's `conversation`: the server is the authority.
+export function syncAgentThread(id, conv) {
+	if (!conv?.agent_thread) return clearAgentThread();
+	Object.assign(agentThread, {
+		conversation: id,
+		agentThread: true,
+		agentRow: conv.user_agent_row || "",
+		agentId: conv.user_agent || "",
+		agentName: conv.user_agent_name || "",
+	});
+	rememberAgent(agentThread.agentRow);
+	// An agent thread is never the root chat's "last conversation".
+	try {
+		if (localStorage.getItem(LAST_CONV_KEY) === id) localStorage.removeItem(LAST_CONV_KEY);
+	} catch {
+		// storage can be blocked
+	}
+}
+
+// From a start / reset answer, before the route changes, so the chrome does not blink.
+export function seedAgentThread(res) {
+	Object.assign(agentThread, {
+		conversation: res.conversation,
+		agentThread: true,
+		agentRow: res.agent || "",
+		agentId: res.agent_id || "",
+		agentName: res.agent_name || "",
+	});
+	rememberAgent(agentThread.agentRow);
+}
+
+// A refused send said the agent is gone: the panel goes, the thread stays readable.
+export function markAgentUnavailable() {
+	agentThread.agentRow = "";
+}
+
+// Seed, then route to the one thread. {replace: true} for a redirect, push for a click.
+export function openAgentThread(router, res, { replace = false } = {}) {
+	if (!res?.conversation) return;
+	seedAgentThread(res);
+	const to = "/c/" + res.conversation;
+	if (replace) router.replace(to);
+	else router.push(to);
+}

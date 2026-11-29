@@ -346,6 +346,7 @@ import SidebarLink from "./SidebarLink.vue";
 import ConversationRow from "./ConversationRow.vue";
 import SharedConversationRow from "./SharedConversationRow.vue";
 import { __ } from "@/lib/i18n";
+import { isAgentThreadOn } from "@/lib/agentThread";
 
 const store = useShellStore();
 const route = useRoute();
@@ -437,7 +438,8 @@ const TOP_DEFS = [
 		label: "Agents",
 		icon: "cpu",
 		to: { name: "AgentsList" },
-		isActive: () => route.path.startsWith("/agents"),
+		// An agent thread lives at /c/:id: Agents stays highlighted while it is open.
+		isActive: () => route.path.startsWith("/agents") || isAgentThreadOn(route.params?.id),
 	},
 
 	{

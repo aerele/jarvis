@@ -5,6 +5,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // doesn't pull in that entire graph. Every other page route is a dynamic
 // `() => import(...)`, so it never executes just from importing this module.
 vi.mock("@/views/ChatView.vue", () => ({ default: { name: "ChatView", template: "<div/>" } }));
+// The chat routes render the Agents frame around ChatView; it pulls frappe-ui, so it is stubbed too.
+vi.mock("@/pages/agents/AgentThreadFrame.vue", () => ({
+	default: { name: "AgentThreadFrame", template: "<div/>" },
+}));
 vi.mock("@/onboarding/readiness.js", () => ({ isWorkspaceReady: vi.fn(async () => true) }));
 
 import { supportGuard } from "@/router/index.js";

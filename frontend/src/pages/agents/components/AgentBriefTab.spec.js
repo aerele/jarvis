@@ -6,7 +6,6 @@ vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import { confirmCalls } from "./frappeUiStubs.js";
-import { toast } from "frappe-ui";
 import AgentBriefTab from "./AgentBriefTab.vue";
 
 const agent = (extra = {}) => ({
@@ -84,42 +83,9 @@ describe("AgentBriefTab", () => {
 		expect(w.text()).toContain("Answer sales questions.");
 	});
 
-	it("the owner deletes the agent after a confirmation", async () => {
-		fw.deleteAgent.mockResolvedValue({ name: "a1" });
+	it("has no Delete agent button: the panel header owns it", () => {
 		const w = mount(AgentBriefTab, { props: { agent: agent() } });
-		await w.find("[data-label='Delete agent']").trigger("click");
-		expect(fw.deleteAgent).not.toHaveBeenCalled();
-		expect(w.find(".dialog").text()).toContain("Delete Sales bot?");
-		await w.find(".dialog [data-confirm], .dialog [data-label='Delete']").trigger("click");
-		await flushPromises();
-		expect(fw.deleteAgent).toHaveBeenCalledWith("a1");
-		expect(w.find(".dialog").exists()).toBe(false);
-		expect(w.emitted("deleted")[0]).toEqual(["a1"]);
-	});
-
-	it("shows the server's refusal in a toast and keeps the agent", async () => {
-		const err = vi.spyOn(toast, "error");
-		fw.deleteAgent.mockRejectedValue(new Error("Other people have routines on this agent."));
-		const w = mount(AgentBriefTab, { props: { agent: agent() } });
-		await w.find("[data-label='Delete agent']").trigger("click");
-		await w.find(".dialog [data-label='Delete']").trigger("click");
-		await flushPromises();
-		expect(err).toHaveBeenCalled();
-		expect(w.emitted("deleted")).toBeFalsy();
-	});
-
-	it("Cancel closes the delete dialog and deletes nothing", async () => {
-		const w = mount(AgentBriefTab, { props: { agent: agent() } });
-		await w.find("[data-label='Delete agent']").trigger("click");
-		await w.find(".dialog [data-label='Cancel']").trigger("click");
-		expect(w.find(".dialog").exists()).toBe(false);
-		expect(fw.deleteAgent).not.toHaveBeenCalled();
-	});
-
-	it("a person the agent is shared with cannot delete it", () => {
-		const w = mount(AgentBriefTab, {
-			props: { agent: agent({ is_owner: false, can_edit: false }) },
-		});
 		expect(w.find("[data-label='Delete agent']").exists()).toBe(false);
+		expect(w.find(".dialog").exists()).toBe(false);
 	});
 });

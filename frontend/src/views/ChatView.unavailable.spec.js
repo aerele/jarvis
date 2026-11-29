@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { nextTick, ref, watch } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAgentThread, syncAgentThread } from "@/lib/agentThread";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { heldNewestSeq, mergeNewestPage, refreshNames } from "@/lib/historyPaging";
 import { createPendingSends, injectPendingBubbles } from "@/utils/voiceSendGlue";
@@ -59,6 +60,8 @@ function harness(initial = "A") {
 	Object.assign(state, {
 		watch,
 		nextTick,
+		clearAgentThread,
+		syncAgentThread,
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,
