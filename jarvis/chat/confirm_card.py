@@ -1130,7 +1130,9 @@ def _plain(value, limit: int = _MAX_LABEL) -> str:
 	and zero-width marks), spaces collapsed, capped."""
 	text = "" if value is None else str(value)
 	text = "".join(
-		" " if ch.isspace() else ch for ch in text if ch.isspace() or not unicodedata.category(ch).startswith("C")
+		" " if ch.isspace() else ch
+		for ch in text
+		if ch.isspace() or not unicodedata.category(ch).startswith("C")
 	)
 	return " ".join(text.split())[:limit]
 
@@ -1193,7 +1195,9 @@ def _change_card(tool: str, args: dict, bulk_key, bulk_items) -> dict | None:
 	targets = [t for t in (_plain(n) for n in (bulk_items or [args.get("name")])) if t]
 	count = len(bulk_items) if bulk_items else 1
 	where = (
-		f"{count} {_plural(doctype, count)}" if bulk_items else " ".join(p for p in (doctype, *targets[:1]) if p)
+		f"{count} {_plural(doctype, count)}"
+		if bulk_items
+		else " ".join(p for p in (doctype, *targets[:1]) if p)
 	)
 	rows = []
 	text = None

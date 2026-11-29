@@ -55,9 +55,7 @@ class TestPlainWriteCards(FrappeTestCase):
 		self.assertNotRegex(card_["headline"], RAW_ID, "the headline shows a tool id")
 
 	def test_add_comment_says_what_it_does_and_shows_the_whole_text(self):
-		c = _card(
-			"add_comment", {"doctype": "Sales Order", "name": "SAL-ORD-2026-00005", "content": LONG}
-		)
+		c = _card("add_comment", {"doctype": "Sales Order", "name": "SAL-ORD-2026-00005", "content": LONG})
 		self.assertEqual(c["kind"], "change")
 		self.assertEqual(c["headline"], "Add a comment on Sales Order SAL-ORD-2026-00005")
 		self.assertEqual(c["text"], {"label": "Comment", "body": LONG})
@@ -108,7 +106,11 @@ class TestPlainWriteCards(FrappeTestCase):
 	def test_attach_to_doc_names_the_file_and_the_record(self):
 		c = _card(
 			"attach_to_doc",
-			{"file_url": "/private/files/Invoice 7.pdf", "target_doctype": "Sales Invoice", "target_name": "SI-7"},
+			{
+				"file_url": "/private/files/Invoice 7.pdf",
+				"target_doctype": "Sales Invoice",
+				"target_name": "SI-7",
+			},
 		)
 		self.assertEqual(c["headline"], "Attach Invoice 7.pdf to Sales Invoice SI-7")
 		self.assertEqual(c["targets"], ["SI-7"])
@@ -119,7 +121,9 @@ class TestPlainWriteCards(FrappeTestCase):
 			"assign_to",
 			{"doctype": "ToDo", "name": "T-1", "user": "a@example.com", "description": "Please call back"},
 		)
-		self.assertEqual((c["kind"], c["assignee"], c["description"]), ("assign", "a@example.com", "Please call back"))
+		self.assertEqual(
+			(c["kind"], c["assignee"], c["description"]), ("assign", "a@example.com", "Please call back")
+		)
 		c = _card("submit_doc", {"doctype": "Sales Order", "name": "SO-1"})
 		self.assertEqual(c["kind"], "verb")
 		self.assertIn("locks the document", c["consequence"])
@@ -137,9 +141,7 @@ class TestPlainWriteCards(FrappeTestCase):
 		self.assertIn("buy milk", [r["value"] for r in c["rows"]])
 
 	def test_labels_lose_control_characters_and_the_text_shows_hidden_ones(self):
-		c = _card(
-			"add_tag", {"doctype": "Customer", "name": "Ac‮me\x00", "tag": "v\nip​"}
-		)
+		c = _card("add_tag", {"doctype": "Customer", "name": "Ac‮me\x00", "tag": "v\nip​"})
 		self.assertNotRegex(c["headline"], "[‮\x00​\n]")
 		c = _card("add_comment", {"doctype": "ToDo", "name": "T-1", "content": "a‮b"})
 		self.assertNotIn("‮", c["text"]["body"], "a hidden character is shown as a marker")
@@ -150,7 +152,9 @@ class TestPlainWriteCards(FrappeTestCase):
 	def test_the_fallback_headline_reads_a_plain_label(self):
 		# The one-line summary the gate stores for a tool with no card keeps the key
 		# fields; the SPA turns the tool id into its label (actionSummary.plainSummary).
-		self.assertTrue(api._describe_call("add_comment", {"doctype": "ToDo", "name": "T-1"}).startswith("add_comment"))
+		self.assertTrue(
+			api._describe_call("add_comment", {"doctype": "ToDo", "name": "T-1"}).startswith("add_comment")
+		)
 
 
 class TestParkedWriteCards(FrappeTestCase):
@@ -207,7 +211,14 @@ class TestChangeCardSeal(PendingActionTestMixin, FrappeTestCase):
 class TestLevelSaveCard(CardCase):
 	def assert_no_tool_names(self, card_: dict):
 		text = json.dumps(card_)
-		for tool in ("add_comment", "call_connector", "save_routine", "propose_routine", "download_pdf", "get_list"):
+		for tool in (
+			"add_comment",
+			"call_connector",
+			"save_routine",
+			"propose_routine",
+			"download_pdf",
+			"get_list",
+		):
 			self.assertNotIn(tool, text)
 
 	def test_a_level_save_shows_the_level_and_the_same_plain_lines_as_the_agent_card(self):
@@ -218,7 +229,8 @@ class TestLevelSaveCard(CardCase):
 				self.assertEqual(c["ability_label"], level)
 				self.assertEqual(c["ability_lines"], lines)
 				self.assertEqual(
-					lines, card.ability_view({"ability_level": level}, user_agents.level_tools(level))["abilities"]
+					lines,
+					card.ability_view({"ability_level": level}, user_agents.level_tools(level))["abilities"],
 				)
 				self.assertEqual((c["tools"]["read"], c["tools"]["write"]), ([], []))
 				self.assertEqual(c["tools"]["count"], len(user_agents.level_tools(level)))
