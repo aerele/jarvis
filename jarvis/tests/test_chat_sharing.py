@@ -374,7 +374,10 @@ class TestShareReads(SharingCase):
 					"auto_mode",
 					"file_box",
 					"origin_page",
+					"user_agent",
+					"user_agent_row",
 					"user_agent_name",
+					"agent_thread",
 				}
 			)
 			self.assertTrue(set(body.get("paging", {})) <= PAGING_KEYS | {"limit"})

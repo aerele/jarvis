@@ -972,8 +972,10 @@ with `user_agent` set and `agent_initiated` = 0), so the root chat never lists o
 is created on the next start), the dashboards list (other origin), `list_shared_with_me`
 (a thread cannot be shared).
 
-Protection. `archive_conversation` and `rename_conversation` of the thread, and adding a share
-to it, are refused with: "This is your chat with <agent name>. It stays with the agent. Delete
-the agent to remove it." Star is allowed. An older extra chat that is not the thread behaves
-like a normal chat. Deleting the agent (`Jarvis User Agent.on_trash`) archives every Active
-non-agent-initiated conversation bound to it, so none sits orphaned in the root list.
+Protection. `archive_conversation` and `rename_conversation` of the thread are refused with:
+"This is your chat with <agent name>. It stays with the agent. Delete the agent to remove it."
+Star is allowed. Sharing was already refused for every agent chat (`sharing._set_shares`:
+"Chats with your own agents cannot be shared yet."), so nothing changed there. An older extra
+chat that is not the thread behaves like a normal chat. Deleting the agent
+(`Jarvis User Agent.on_trash`) archives every Active non-agent-initiated conversation bound
+to it, so none sits orphaned in the root list.

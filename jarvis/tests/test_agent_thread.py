@@ -222,11 +222,13 @@ class TestProtection(ThreadCase):
 			for call in (
 				lambda: chat_api.archive_conversation(thread),
 				lambda: chat_api.rename_conversation(thread, "Other"),
-				lambda: sharing._set_shares(thread, {OTHER}),
 			):
 				with self.assertRaises(frappe.ValidationError) as raised:
 					call()
 				self.assertEqual(str(raised.exception), sentence)
+			# Sharing was already refused for every agent chat (sharing._set_shares).
+			with self.assertRaises(frappe.PermissionError):
+				sharing._set_shares(thread, {OTHER})
 		self.assertEqual(frappe.db.get_value(CONV, thread, "status"), "Active")
 
 	def test_star_is_allowed(self):
