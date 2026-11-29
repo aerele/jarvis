@@ -210,8 +210,7 @@ class TestOwnersCase(AbilityCase):
 		refusal = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "add_comment")
 		self.assertEqual(
 			refusal,
-			"This agent can only read, so it cannot use the add_comment tool. "
-			"Its owner can set it to Can make changes on the Agents page.",
+			"This agent can only read. The person can switch it to Can make changes in its settings.",
 		)
 		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "get_list"))
 
@@ -476,12 +475,12 @@ class TestRoutineCopy(AbilityCase):
 
 
 class TestBuilderLevels(CardCase):
-	def test_the_card_shows_the_level_and_its_grouped_tools(self):
+	def test_the_card_shows_the_level_and_its_plain_lines_not_tool_names(self):
 		card_, sealed, _token = self.parked("save_agent", {"agent_name": "Changer", "ability": "change"})
 		self.assertEqual((card_["ability"], card_["ability_label"]), ("change", CHANGE))
 		self.assertEqual(card_["tools"]["count"], len(user_agents.level_tools(CHANGE)))
-		self.assertIn("add_comment", card_["tools"]["write"])
-		self.assertIn("get_list", card_["tools"]["read"])
+		self.assertEqual(card_["ability_lines"], card.level_lines(CHANGE))
+		self.assertEqual((card_["tools"]["read"], card_["tools"]["write"]), ([], []))
 		self.assertEqual(sealed["ability"], "change")
 		self.assertNotIn("tools", sealed)
 		with _as(OWNER):

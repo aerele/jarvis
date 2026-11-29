@@ -70,7 +70,10 @@ shipped.
 from __future__ import annotations
 
 import json
+import re
 import secrets
+import unicodedata
+from html import unescape
 
 import frappe
 
@@ -234,6 +237,8 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 		return _share_card(args, bulk_items if bulk_key == "names" else None)
 	if tool == "assign_to":
 		return _assign_card(args, bulk_items if bulk_key == "names" else None)
+	if tool in _CHANGE_TOOLS:
+		return _change_card(tool, args, bulk_key, bulk_items)
 	if tool == "send_email":
 		if args.get("messages") is not None:
 			# Key off `is not None`, exactly as the tool does (send_email.py:54):
@@ -1109,6 +1114,152 @@ def _assign_card(args: dict, bulk_items) -> dict:
 		"count": total,
 		"records": _verb_records(doctype, targets),
 		"extra": max(0, total - len(targets)),
+	}
+
+
+# The everyday writes of the "Can make changes" level that say what they do in plain
+# words and show the exact content of the sealed call (kind "change", Amendments 15).
+_CHANGE_TOOLS = frozenset(
+	{"add_comment", "update_comment", "add_tag", "remove_tag", "unassign_from", "attach_to_doc"}
+)
+_MAX_LABEL = 140
+
+
+def _plain(value, limit: int = _MAX_LABEL) -> str:
+	"""A label from the call: control and format characters removed (line breaks, bidi
+	and zero-width marks), spaces collapsed, capped."""
+	text = "" if value is None else str(value)
+	text = "".join(
+		" " if ch.isspace() else ch
+		for ch in text
+		if ch.isspace() or not unicodedata.category(ch).startswith("C")
+	)
+	return " ".join(text.split())[:limit]
+
+
+def _plural(doctype: str, count: int) -> str:
+	if count == 1 or not doctype:
+		return doctype
+	return doctype[:-1] + "ies" if re.search(r"[^aeiou]y$", doctype, re.I) else doctype + "s"
+
+
+def _text_block(label: str, body) -> dict:
+	"""A long text shown whole: never clipped (the card scrolls it), hidden characters
+	shown as markers."""
+	return {"label": label, "body": visible("" if body is None else str(body))}
+
+
+def _comment_before(name) -> dict | None:
+	"""The stored text and record of Comment ``name``, or None when the caller may not
+	read it (the card then shows the new text alone)."""
+	if not name or not isinstance(name, str):
+		return None
+	try:
+		if not frappe.has_permission("Comment", "read", doc=name):
+			return None
+		row = frappe.db.get_value(
+			"Comment", name, ["content", "reference_doctype", "reference_name"], as_dict=True
+		)
+	except Exception:
+		frappe.clear_messages()
+		return None
+	if not row:
+		return None
+	return {
+		"content": _html_to_text(row.content or ""),
+		"doctype": row.reference_doctype or "",
+		"name": row.reference_name or "",
+	}
+
+
+def _html_to_text(html: str) -> str:
+	"""A Comment's stored HTML as the plain text the agent wrote (``<br>`` is a line
+	break, other tags are dropped, entities are decoded)."""
+	text = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", html)
+	return unescape(re.sub(r"<[^>]*>", "", text)).strip()
+
+
+def _change_card(tool: str, args: dict, bulk_key, bulk_items) -> dict | None:
+	"""add_comment, update_comment, add_tag, remove_tag, unassign_from, attach_to_doc: a
+	plain headline, the records, and the exact text or tag the sealed call carries (it
+	is built from the call the gate seals and Confirm runs, never from a tool id).
+	None when the tool would refuse the call (the SPA then falls back)."""
+	if tool == "update_comment":
+		return _update_comment_card(args)
+	if tool == "attach_to_doc":
+		return _attach_card(args)
+	names = args.get("names")
+	if names is not None and not bulk_items:
+		return None  # a batch the tool refuses
+	doctype = _plain(args.get("doctype"))
+	targets = [t for t in (_plain(n) for n in (bulk_items or [args.get("name")])) if t]
+	count = len(bulk_items) if bulk_items else 1
+	where = (
+		f"{count} {_plural(doctype, count)}"
+		if bulk_items
+		else " ".join(p for p in (doctype, *targets[:1]) if p)
+	)
+	rows = []
+	text = None
+	if tool == "add_comment":
+		headline = f"Add a comment on {where}"
+		text = _text_block("Comment", args.get("content"))
+	elif tool == "add_tag":
+		tag = _plain(args.get("tag"))
+		headline = f"Add the tag {tag} to {where}"
+		rows = [{"label": "Tag", "value": tag}]
+	elif tool == "remove_tag":
+		tag = _plain(args.get("tag"))
+		headline = f"Remove the tag {tag} from {where}"
+		rows = [{"label": "Tag", "value": tag}]
+	else:  # unassign_from
+		user = _plain(args.get("user"))
+		headline = f"Take {user} off {where}"
+		rows = [{"label": "Person", "value": user}]
+	card = {
+		"kind": "change",
+		"headline": headline,
+		"doctype": doctype,
+		"count": count,
+		"targets": targets if bulk_items else targets[:1],
+		"extra": 0,
+		"rows": rows,
+	}
+	if text:
+		card["text"] = text
+	return card
+
+
+def _update_comment_card(args: dict) -> dict | None:
+	before = _comment_before(args.get("name"))
+	where = " ".join(p for p in (_plain(before["doctype"]), _plain(before["name"])) if p) if before else ""
+	card = {
+		"kind": "change",
+		"headline": f"Change a comment on {where}" if where else "Change a comment",
+		"doctype": _plain(before["doctype"]) if before else "",
+		"count": 1,
+		"targets": [_plain(before["name"])] if before and before["name"] else [],
+		"extra": 0,
+		"rows": [],
+		"text": _text_block("New text", args.get("content")),
+	}
+	if before and before["content"]:
+		card["old_text"] = _text_block("Current text", before["content"])
+	return card
+
+
+def _attach_card(args: dict) -> dict:
+	doctype = _plain(args.get("target_doctype"))
+	name = _plain(args.get("target_name"))
+	file_name = _plain(str(args.get("file_url") or "").rsplit("/", 1)[-1]) or "a file"
+	return {
+		"kind": "change",
+		"headline": f"Attach {file_name} to {' '.join(p for p in (doctype, name) if p)}",
+		"doctype": doctype,
+		"count": 1,
+		"targets": [name] if name else [],
+		"extra": 0,
+		"rows": [{"label": "File", "value": file_name}],
 	}
 
 

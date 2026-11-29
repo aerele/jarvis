@@ -686,6 +686,10 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	# (``effective_tools``) still hands the model the tool only while memory is on.
 	name = normalize_tool(tool)
 	if name != "recall" and name not in set(effective_tools(row)):
+		if not web and name not in MEMORY_TOOLS and not is_pure_read(name):
+			# On a channel the Telegram sentence wins: whatever the picks, nothing that
+			# changes, sends or makes a file runs there.
+			return TELEGRAM_READ_ONLY
 		return _not_allowed(row, name)
 	if not web:
 		# A channel key (Telegram): the sender must still be linked to this user (fresh
@@ -700,13 +704,12 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 
 
 def _not_allowed(row, tool: str) -> str:
-	"""Why an agent may not use ``tool``, in the words of its level."""
+	"""Why an agent may not use ``tool``, in the words of its level. A level agent never
+	hears a tool name: the model repeats what it is told, so the sentence speaks the
+	product's words (Amendments 15). Custom keeps the per-tool sentence."""
 	level = level_of(row)
 	if level == LEVEL_CUSTOM:
 		return f"This agent is not allowed to use the {tool} tool. Its owner can add the tool on the Agents page."
-	if level == LEVEL_READ and tool in CURATED_WRITES:
-		return (
-			f"This agent can only read, so it cannot use the {tool} tool. "
-			"Its owner can set it to Can make changes on the Agents page."
-		)
-	return f"This agent cannot use the {tool} tool."
+	if level == LEVEL_READ:
+		return "This agent can only read. The person can switch it to Can make changes in its settings."
+	return "This agent cannot do that. The person can ask for it in the main Jarvis chat."

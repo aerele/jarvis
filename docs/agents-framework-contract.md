@@ -1155,3 +1155,54 @@ for the agent in localStorage. An agent with no seen-at yet is treated as seen (
 shows no dots). The Agents screen refreshes `list_agents` when the page regains focus and every
 60 s while it is open.
 
+
+## Amendments 15 (plain confirm cards)
+
+Nothing above is renamed or removed. A real-browser test found cards and refusals that spoke in
+tool language. Three fixes, all in the product's words.
+
+Confirm cards of everyday writes (`confirm_card._change_card`, kind `change`, added to
+`CARD_KINDS` and rendered by both PendingCards):
+
+- Tools: `add_comment`, `update_comment`, `add_tag`, `remove_tag`, `unassign_from`,
+  `attach_to_doc`. `assign_to` keeps kind `assign` (assignee, note, records), `submit_doc` keeps
+  kind `verb` (with its consequence line), `create_doc` and `update_doc` keep `create` and
+  `update`, `send_email` keeps `email`. A tool with no card keeps the one-line fallback; its
+  headline is the tool's plain label (`actionSummary.plainSummary`), not the raw id.
+- Payload: `{kind: "change", headline, doctype, count, targets, extra, rows: [{label, value}],
+  text?: {label, body}, old_text?: {label, body}}`. `headline` is a plain sentence ("Add a
+  comment on Sales Order SAL-ORD-2026-00005", "Add the tag vip to 3 Customers"). `targets` lists
+  every record of a batch (`names`); `extra` is 0. `text.body` is the exact text of the sealed
+  call, whole (the card scrolls it), hidden characters shown as markers. `old_text` is an edited
+  comment's stored text, only when the caller may read that comment. Labels from the call have
+  control and format characters removed, spaces collapsed, and are capped at 140 characters.
+- The card is built from the very `args` the gate seals and Confirm runs. The seal's card hash
+  covers it: an edited card is `tampered`.
+
+The create-agent card (Amendments 9 and 13 `agent` card, additive keys):
+
+- A level save (`ability` of `read` or `change`) shows `ability_label` and `ability_lines`, the
+  same lines as `AgentDTO.abilities` (both come from `card.level_lines`), and NO tool names:
+  `tools.read`, `tools.write`, `tools.files` and `tools.routines` are empty and `tools.count` is
+  the level's tool count. The server derives the tools from the level, so the level fully
+  determines them, and the sealed call carries the level, never a tool list: what is shown is
+  what is saved.
+- A Custom save (explicit `tools`) has `ability_lines: []` and lists names in four groups:
+  `read` ("Can read"), `files` ("Makes files": the PDF and Excel tools), `routines` ("Adds
+  routines to itself": `propose_routine`, `save_routine`) and `write` ("Can change or send").
+
+What an agent says about its limits:
+
+- `user_agent_sync.ABOUT_YOU` (one block per level, under 500 characters, no dashes) is added to
+  the synced instructions when the body is built (`body_for`), before the owner's instructions,
+  so an agent saved earlier gets it on its next sync with no data patch. Read only says it can
+  only read and that the person can switch it to Can make changes in its settings. Can make
+  changes lists what it can do, that it always asks first, and that it cannot create or change
+  agents. Custom gets a neutral line with no settings hint. All say: never mention tool names.
+- `tool_refusal` for a tool outside a level: Read only "This agent can only read. The person can
+  switch it to Can make changes in its settings."; Can make changes "This agent cannot do that.
+  The person can ask for it in the main Jarvis chat." Custom keeps "This agent is not allowed to
+  use the X tool. Its owner can add the tool on the Agents page."
+- On a channel key (Telegram), any tool that is not a pure read or a memory tool gets "Open
+  Jarvis to make changes. On Telegram this agent can only read." first, whatever the agent's
+  picks (it used to lose to the Custom per-tool sentence).

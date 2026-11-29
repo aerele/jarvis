@@ -43,8 +43,30 @@ How you work:
 - Be brief. Use plain language, no jargon.
 {shell}
 
+About you: {about}
+
 Your owner's instructions:
 """
+# What the agent may say about its own limits, by level. Added when the body is built, so
+# an agent saved before this existed gets it on its next sync with no data patch. Plain
+# words only: the person never sees a tool name.
+_NO_AGENTS = "You cannot create or change agents; say the person can do that from the Agents screen."
+ABOUT_YOU = {
+	user_agents.LEVEL_READ: (
+		"You can read the person's ERP data and make PDF or Excel files. You cannot change or send "
+		"anything. If asked to, say: I can only read. You can switch me to 'Can make changes' in my "
+		f"settings (the gear in my panel). Never mention tool names. {_NO_AGENTS}"
+	),
+	user_agents.LEVEL_CHANGE: (
+		"You can also add comments and tags, assign and attach, create, update and submit records, "
+		"and send email. You always ask the person to confirm first. Never mention tool names. "
+		f"{_NO_AGENTS}"
+	),
+	user_agents.LEVEL_CUSTOM: (
+		"You can do only what you were set up to do. If asked for more, say you cannot do that here. "
+		f"Never mention tool names. {_NO_AGENTS}"
+	),
+}
 _NO_SHELL = "- You have no shell and cannot write files."
 _SHELL = "- Your shell and files live in your own sandbox. Keep work there."
 _BROWSER = (
@@ -214,6 +236,7 @@ def body_for(row, *, browser: bool = False) -> str:
 	brief = _BRIEF.format(
 		name=(row.get("agent_name") or "Agent").strip(),
 		description=f" You are for: {description}" if description else "",
+		about=ABOUT_YOU[user_agents.level_of(row)],
 		shell=(_SHELL if cint(row.get("allow_shell")) else _NO_SHELL) + (f"\n{_BROWSER}" if browser else ""),
 	)
 	return (brief + (row.get("instructions") or "").strip())[:MAX_BODY]

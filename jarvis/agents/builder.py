@@ -28,7 +28,7 @@ from frappe import _
 from frappe.permissions import AUTOMATIC_ROLES
 from frappe.utils import cint, get_system_timezone, now_datetime
 
-from jarvis.agents import access, api_agents, routine_store, step_registry, templates, triggers
+from jarvis.agents import access, api_agents, card, routine_store, step_registry, templates, triggers
 from jarvis.chat import user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -701,8 +701,14 @@ def _agent_card(user: str, call: dict) -> dict:
 		return before is None or (named and after[key] != before[key])
 
 	tools = after["tools"]
-	reads = sorted(t for t in tools if not _changes_or_sends(t))
-	writes = sorted(t for t in tools if _changes_or_sends(t))
+	level = user_agents.level_of(doc)
+	# A level fully determines its tools (the server derives them from the level, see
+	# ``user_agents.level_tools``), and the sealed call carries the level, never a tool
+	# list. So the card shows the level and its plain lines, the same ones the AgentDTO
+	# gives (``card.level_lines``), and no tool names: what is shown is what is saved.
+	# Only a Custom save lists names (Amendments 15).
+	by_level = level != user_agents.LEVEL_CUSTOM
+	groups = {} if by_level else _tool_groups(tools)
 	return {
 		"kind": "agent",
 		"action": "update" if name else "create",
@@ -712,12 +718,20 @@ def _agent_card(user: str, call: dict) -> dict:
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
 		"ability": after["ability"],
-		"ability_label": user_agents.level_of(doc),
+		"ability_label": level,
+		"ability_lines": card.level_lines(level) if by_level else [],
 		"ability_changed": before is None or after["ability"] != before["ability"],
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
 		"model_changed": changed("model_ref"),
 		"memory": bool(cint(doc.memory_enabled)),
-		"tools": _section(changed("tools"), len(tools), read=reads, write=writes),
+		"tools": _section(
+			changed("tools"),
+			len(tools),
+			read=groups.get("read", []),
+			write=groups.get("write", []),
+			files=groups.get("files", []),
+			routines=groups.get("routines", []),
+		),
 		"connector_actions": _section(
 			changed("connector_actions"),
 			len(after["connector_actions"]),
@@ -738,6 +752,22 @@ def _section(is_changed: bool, count: int, **lists) -> dict:
 		"count": count,
 		**{k: (v if is_changed else []) for k, v in lists.items()},
 	}
+
+
+def _tool_groups(tools: list[str]) -> dict[str, list[str]]:
+	"""A Custom card's tools by their true nature: reads, files made (PDF, Excel),
+	routines the agent adds to itself, and everything that changes or sends."""
+	groups: dict[str, list[str]] = {"read": [], "write": [], "files": [], "routines": []}
+	for tool in sorted(tools):
+		if tool in user_agents.EXPORT_TOOLS:
+			groups["files"].append(tool)
+		elif tool in user_agents.ROUTINE_TOOLS:
+			groups["routines"].append(tool)
+		elif _changes_or_sends(tool):
+			groups["write"].append(tool)
+		else:
+			groups["read"].append(tool)
+	return groups
 
 
 def _changes_or_sends(tool: str) -> bool:

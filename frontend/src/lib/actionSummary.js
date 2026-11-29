@@ -132,6 +132,9 @@ const CARD_KINDS = new Set([
 	"wiki",
 	"import",
 	"schedule",
+	// The everyday writes of "Can make changes" (Amendments 15): a plain headline and
+	// the exact text, jarvis.chat.confirm_card._change_card.
+	"change",
 	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
 	"agent",
 	"routine",
@@ -143,6 +146,50 @@ export function pendingCardOf(pa) {
 	const card = pa && pa.preview && pa.preview.card;
 	if (!card || typeof card !== "object" || !CARD_KINDS.has(card.kind)) return null;
 	return card;
+}
+
+// The plain label of a tool for a card that has no structured kind: the fallback
+// headline reads "Add a comment", never "add_comment". A tool with no label here reads
+// as its id with spaces and a capital ("Run method").
+const TOOL_LABEL = {
+	add_comment: "Add a comment",
+	update_comment: "Change a comment",
+	add_tag: "Add a tag",
+	remove_tag: "Remove a tag",
+	assign_to: "Assign to someone",
+	unassign_from: "Take someone off",
+	attach_to_doc: "Attach a file",
+	create_doc: "Create a record",
+	update_doc: "Update a record",
+	submit_doc: "Submit a record",
+	cancel_doc: "Cancel a record",
+	delete_doc: "Delete a record",
+	amend_doc: "Amend a record",
+	send_email: "Send an email",
+	share_doc: "Share a record",
+	apply_workflow_action: "Apply a workflow action",
+	run_import: "Import records",
+	schedule_run: "Schedule a run",
+};
+
+export function plainToolLabel(tool) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (TOOL_LABEL[id]) return TOOL_LABEL[id];
+	const words = id.replace(/_/g, " ").trim();
+	return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+// The one-line summary of a parked write with the tool id replaced by its plain label
+// and the identity keys dropped: "add_comment doctype=Sales Order name=SO-1" reads
+// "Add a comment: Sales Order SO-1". Anything that does not lead with the tool id is
+// returned as it is.
+const IDENTITY_KEYS = /\b(doctype|name|docname|target_doctype|target_name)=/g;
+export function plainSummary(summary, tool) {
+	const text = String(summary || "");
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (!id || !(text === id || text.startsWith(id + " "))) return text || plainToolLabel(tool);
+	const rest = text.slice(id.length).trim().replace(IDENTITY_KEYS, "");
+	return rest ? `${plainToolLabel(id)}: ${rest}` : plainToolLabel(id);
 }
 
 // One-line sentence for a verb card (submit/cancel/delete/amend/apply): "Will

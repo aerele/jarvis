@@ -2,7 +2,8 @@
 // Renders the server-built "what will change" summary (F9) for a parked write's
 // approval sheet - replacing the raw-JSON dump. The structured card comes from
 // jarvis/chat/confirm_card.py (kind = create | update | bulk_update | verb | email |
-// bulk_email | share | assign | skill | wiki | method | batch_create | import),
+// bulk_email | share | assign | skill | wiki | method | batch_create | import |
+// change | agent | routine),
 // already perm-filtered + size-capped + secret-masked server-side. Logic
 // (verbSentence) is the SAME helper the desktop uses (@shared). All values render
 // as escaped text; the raw dry-run JSON stays behind a Details expander.
@@ -484,6 +485,34 @@ function tableNote(t) {
 			</details>
 		</template>
 
+		<!-- everyday writes (Amendments 15): a plain headline, the records, and the exact
+		     text or tag that will be written, whole. Escaped text only, never v-html. -->
+		<template v-else-if="card.kind === 'change'">
+			<div class="jv-pc-head">{{ card.headline }}</div>
+			<div v-if="card.count > 1" class="jv-pc-kv">
+				<span>Records</span><b>{{ card.count }}</b>
+			</div>
+			<ul v-if="card.count > 1" class="jv-pc-list">
+				<li v-for="(t, i) in card.targets" :key="'ct' + i">{{ t }}</li>
+			</ul>
+			<div v-for="(r, i) in card.rows || []" :key="'cr' + i" class="jv-pc-kv">
+				<span>{{ r.label }}</span
+				><b>{{ r.value }}</b>
+			</div>
+			<template v-if="card.old_text">
+				<div class="jv-pc-kv">
+					<span>{{ card.old_text.label }}</span>
+				</div>
+				<pre class="jv-pc-body">{{ card.old_text.body }}</pre>
+			</template>
+			<template v-if="card.text">
+				<div class="jv-pc-kv">
+					<span>{{ card.text.label }}</span>
+				</div>
+				<pre class="jv-pc-body">{{ card.text.body }}</pre>
+			</template>
+		</template>
+
 		<!-- save_agent (Amendments 9): exactly what is saved. A new agent shows every
 		     setting; an update shows what changes and the counts of what stays. -->
 		<template v-else-if="card.kind === 'agent'">
@@ -517,29 +546,67 @@ function tableNote(t) {
 				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
 			</div>
 			<template v-if="card.tools.changed">
-				<div v-if="!card.tools.count" class="jv-pc-kv"><span>Tools</span><b>None</b></div>
-				<template v-if="card.tools.read.length">
+				<!-- A level (Amendments 15): its label and plain lines, never tool names.
+				     The level fully determines the tools, and the call carries the level. -->
+				<template v-if="card.ability_lines?.length">
 					<div class="jv-pc-kv">
-						<span>Can read</span><b>{{ card.tools.read.length }}</b>
-					</div>
-					<ul class="jv-pc-list">
-						<li v-for="t in card.tools.read" :key="'r' + t">{{ t }}</li>
-					</ul>
-				</template>
-				<template v-if="card.tools.write.length">
-					<div class="jv-pc-kv">
-						<span
+						<span>Can do</span>
+						<b
 							><Badge
-								label="Can change or send"
-								theme="orange"
+								:label="card.ability_label"
+								theme="blue"
 								variant="subtle"
 								size="sm"
-						/></span>
-						<b>{{ card.tools.write.length }}</b>
+						/></b>
 					</div>
 					<ul class="jv-pc-list">
-						<li v-for="t in card.tools.write" :key="'w' + t">{{ t }}</li>
+						<li v-for="l in card.ability_lines" :key="'al' + l">{{ l }}</li>
 					</ul>
+				</template>
+				<template v-else>
+					<div v-if="!card.tools.count" class="jv-pc-kv">
+						<span>Tools</span><b>None</b>
+					</div>
+					<template v-if="card.tools.read.length">
+						<div class="jv-pc-kv">
+							<span>Can read</span><b>{{ card.tools.read.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.read" :key="'r' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.write.length">
+						<div class="jv-pc-kv">
+							<span
+								><Badge
+									label="Can change or send"
+									theme="orange"
+									variant="subtle"
+									size="sm"
+							/></span>
+							<b>{{ card.tools.write.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.write" :key="'w' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.files?.length">
+						<div class="jv-pc-kv">
+							<span>Makes files</span><b>{{ card.tools.files.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.files" :key="'f' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.routines?.length">
+						<div class="jv-pc-kv">
+							<span>Adds routines to itself</span
+							><b>{{ card.tools.routines.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.routines" :key="'o' + t">{{ t }}</li>
+						</ul>
+					</template>
 				</template>
 			</template>
 			<div v-else class="jv-pc-kv">
