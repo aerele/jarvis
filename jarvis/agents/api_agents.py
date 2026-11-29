@@ -324,7 +324,7 @@ def create_card(
 			"doctype": DOCTYPE,
 			"agent_name": name,
 			"instructions": DEFAULT_BRIEF.format(name=name),
-			"tools_json": "[]",
+			# No tool list: the controller makes the agent "Read only" (Amendments 13).
 			"enabled": 0,
 			"visibility": "Private",
 			"avatar_shape": avatar_shape or "",

@@ -292,7 +292,6 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 		{
 			"agent_name": agent_name,
 			"instructions": api_agents.DEFAULT_BRIEF.format(name=agent_name),
-			"tools_json": "[]",
 			"enabled": 0,
 			"visibility": "Private",
 			"owner": user,
@@ -852,7 +851,7 @@ def describe_save(tool: str, args: dict) -> str:
 		picked = a.get("tools")
 		if isinstance(picked, list) and picked:
 			line += f" with {len(picked)} tools"
-		elif user_agents.ABILITY_LEVELS.get(a.get("ability")):
+		elif isinstance(a.get("ability"), str) and a["ability"] in user_agents.ABILITY_LEVELS:
 			line += f", {user_agents.ABILITY_LEVELS[a['ability']]}"
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"

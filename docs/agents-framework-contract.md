@@ -979,3 +979,123 @@ Star is allowed. Sharing was already refused for every agent chat (`sharing._set
 chat that is not the thread behaves like a normal chat. Deleting the agent
 (`Jarvis User Agent.on_trash`) archives every Active non-agent-initiated conversation bound
 to it, so none sits orphaned in the root list.
+
+## Amendments 13 (ability levels, apps, create in the UI)
+
+Nothing above is renamed or removed. A person picks what an agent can do, never single
+tools. An explicit tool list stays as the level "Custom".
+
+Field and migration:
+
+- `Jarvis User Agent.ability_level` (Select: Read only, Can make changes, Custom; no
+  default). Blank, missing or unknown reads as Custom (`user_agents.level_of`), so a row read
+  without the field never gains a tool. `ability_level` is a sync field.
+- Patch `v2_33_user_agent_ability_custom` sets every blank row to Custom. `tools_json` is
+  not touched: no existing agent gains a tool.
+- On insert with no level: Custom when `tools_json` is given (even an empty list, so a
+  Desk or REST insert with an explicit list keeps exactly it), else Read only
+  (`create_card` and the builder give no list). On a save
+  of an existing agent that changes the tool list but not the level: Custom. An explicit tool
+  list always means Custom, on every path (the Agents API, the builder, the prototype
+  `user_agents_api`, Desk, REST). The prototype `create_user_agent` always saves Custom.
+
+The derived tool set (`user_agents.effective_tools`, the one place; `ability_tools` is the same
+list without the memory pair):
+
+- Read only: every pickable pure read (catalogue kind `read`, in neither `api._WRITE_TOOLS` nor
+  `api._GATED_WRITES`) plus `call_connector`, which the broker limits to safe reads at this
+  level.
+- Can make changes: Read only plus the curated writes `add_comment`, `update_comment`,
+  `add_tag`, `remove_tag`, `assign_to`, `unassign_from`, `attach_to_doc`, `create_doc`,
+  `update_doc`, `submit_doc`, `send_email`. Every one is pickable and in `_GATED_WRITES`
+  (parks a confirm card).
+- Custom: `tools_json`, as before.
+- `recall` and `remember` are added while `memory_enabled` is on. The derived set must fit
+  `MAX_TOOLS` with memory on (`TestAbilityLevels` fails when a new tool breaks it). On the
+  test site: 38 pure reads, Read only 39 tools, Can make changes 50 (52 with memory).
+- The runtime allowlist (sync `tools_allow`), `tool_refusal`, the builder card and
+  `step_registry.check_steps` / `refused_tool` all read `effective_tools`.
+- ASSUMED (left out of Can make changes on purpose; Custom can still pick the pickable ones):
+  `delete_doc`, `share_doc`, `unshare_doc`, `cancel_doc`, `amend_doc`,
+  `apply_workflow_action`, `run_import`, `run_method`, `follow_document`,
+  `unfollow_document`, the export and download tools (`download_pdf`, `export_excel`,
+  `export_query`, `report_pdf`, `export_document`: audited file writes, so not pure reads, so
+  not in Read only either), and the never-pickable `update_wiki`, `create_custom_skill`,
+  `create_dashboard`, `create_dashboard_chart`, `stage_*`, the four builder tools and every
+  `_BRAKE` tool except `call_connector`.
+- "Asks you first" holds on the web: every write of the level parks a card in an agent's
+  web session. It does not hold where the person chose an uncarded mode for that chat (per
+  chat auto mode, a typed "confirm all"), as in any of their chats (the accepted risk above).
+
+Channels (Telegram): a gated write in a session with no conversation parks a conversation-less
+token (15 minute Redis token bound to the person, pushed to their open browser), which the
+Telegram sender never sees, and whose confirm skips the agent re-check (`confirm_denial` needs
+a conversation). So in every channel session `tool_refusal` refuses any tool that is not a pure
+read or a memory tool with "Open Jarvis to make changes. On Telegram this agent can only
+read." This applies to Custom agents too; `call_connector` is refused there.
+
+Refusal copy in `tool_refusal`: Custom keeps "This agent is not allowed to use the X tool. Its
+owner can add the tool on the Agents page."; a Read only agent asking for a curated write gets
+"This agent can only read, so it cannot use the X tool. Its owner can set it to Can make
+changes on the Agents page."; any other tool outside a level: "This agent cannot use the X
+tool."
+
+Routines: `check_steps` on a level agent: a routine needing a write on a Read only agent is
+refused with "This routine changes or sends things. Set the agent to Can make changes first."
+(Custom keeps "Step N needs the X tool. Add it to the agent first."). The runner's per-execute
+check uses the same words (`step_registry.missing_tools_sentence`).
+
+Connected apps (`connectors/broker._agent_action_denial`, used by `call`, `precheck` and
+`confirm_denial`):
+
+- The connector row is the one `_resolve_row` resolves for the calling PERSON: their own
+  Personal row, else a Shared one. Another person's Personal row is never resolved, so a shared
+  user of an agent uses their own connections, never the owner's.
+- Custom (or blank): unchanged, the action must be on the agent's `connector_actions` for that
+  row.
+- Read only and Can make changes: no per-agent picking. A safe read (`broker.is_safe_read`:
+  the child row is allowed, `read_only` and not `destructive`; the same predicate
+  `api._connector_call_is_safe_read` uses) is allowed at both levels. Any other action is
+  allowed only at Can make changes in a web session, where `call_connector` parks a card
+  (`_BRAKE`); refused with `action_needs_change_level` at Read only, `action_not_in_routine` in
+  a routine run (no card there) and `action_needs_web` in a channel session.
+- The connector's own allow bit (`policy.action_decision`) is checked first, so an action
+  switched off on the connector stays refused at every level. A missing agent fails closed.
+- `confirm_denial` applies the level as it is at confirm time (a level lowered after the park
+  refuses the confirm).
+
+Endpoints (`jarvis.agents.api_agents`):
+
+- `create_agent(agent_name, avatar_shape, avatar_color, job="", ability="read", enabled=1)`
+  -> AgentDTO. `ability` is `read` or `change` (anything else refused). `job` is cleaned like a
+  label (control and format characters removed, spaces collapsed, no `<` or `>`), at most
+  2000 characters. The brief is `api_agents.JOB_BRIEF` around the job (rules: ask before you
+  change or send anything; answer only from data you read; say plainly when you cannot do
+  something), or `DEFAULT_BRIEF` when the job is empty. `enabled=1` switches it on at once
+  (the controller's runnable checks and caps apply). Supersedes the Task 0 signature.
+- `update_agent` also accepts `ability` (`read` or `change`). Passing `tools` sets Custom,
+  whatever `ability` says.
+- `list_my_apps()` -> `{apps: [{connector, label, connected: true}], catalogue_route}`: the
+  caller's connectors a call would resolve (`list_connector_actions._resolve_connectors`) that
+  are ready (`connectors.readiness`: passing test, an allowed action, the caller's own sign-in
+  for a sign-in app). `catalogue_route` is `/?settings=connectors` (router relative): the
+  connector catalogue is the Settings pane opened by its deep link, not a router path.
+  SKIPPED (read) in `activity_actions`; listed unrelated in the share endpoint manifest.
+
+AgentDTO adds: `ability` (`read`, `change`, `custom`), `ability_label` (Read only, Can make
+changes, Custom), `can_change` (the level is Can make changes; for Custom: its tools include a
+write), `abilities` (plain lines: "Read your ERP data", then "Add comments and tags", "Assign
+records and attach files", "Create, update and submit records", "Send email" each only when
+its tools are in the set, "Look things up in your connected apps" or "Use your connected apps",
+and "Asks you before it changes or sends anything" at Can make changes; Custom: "A custom set
+of N tools"). `tools` is the effective list without the memory pair (also in the prototype
+`_shape`).
+
+Builder (`save_agent`, `propose_agent`): both take `ability`. The final form of a new agent
+names `ability` and no `tools`, or for Custom `tools` and no `ability`; an update names
+`ability` only when it is given without `tools`. The `save_agent` card adds `ability`,
+`ability_label` and `ability_changed`; its `tools` section lists the effective tools grouped
+read and write as before (a level change counts as a tools change). The interview answer adds
+`ability_levels`. The save results add `spa_route`: `/agents?agent=<agent row name>` for
+`save_agent` (plus `ability`) and for `save_routine` (the routine's agent; plus `agent`). The
+tool result reaches the receipt as `result.data.spa_route`.

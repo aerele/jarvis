@@ -64,8 +64,8 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_owner()
 		self._validate_caps()
 		self._validate_text()
-		self._validate_tools()
 		self._settle_level()
+		self._validate_tools()
 		self._validate_browser()
 		self._validate_runnable()
 		self._validate_card()
@@ -200,18 +200,21 @@ class JarvisUserAgent(NotRenamable, Document):
 
 	def _settle_level(self):
 		"""The ability level (Amendments 13). A new agent with no level given is Custom when
-		it names tools, else Read only. A saved agent whose tool list changes while its
-		level does not becomes Custom: an explicit tool list always means Custom, on every
-		save path (Desk, REST, the prototype endpoints)."""
+		it was given a tool list (even an empty one), else Read only. A saved agent whose
+		tool list changes while its level does not becomes Custom: an explicit tool list
+		always means Custom, on every save path (Desk, REST, the prototype endpoints).
+		Runs before ``_validate_tools`` normalises the list."""
 		if self.is_new():
 			if not self.ability_level:
-				picked = user_agents.picked_tools(self.tools_json)
-				self.ability_level = user_agents.LEVEL_CUSTOM if picked else user_agents.LEVEL_READ
+				given = self.tools_json is not None and str(self.tools_json).strip() != ""
+				self.ability_level = user_agents.LEVEL_CUSTOM if given else user_agents.LEVEL_READ
 			return
 		before = self.get_doc_before_save()
 		if before is None or self._changed("ability_level"):
 			return
-		if user_agents.picked_tools(before.tools_json) != user_agents.picked_tools(self.tools_json):
+		if sorted(set(user_agents.picked_tools(before.tools_json))) != sorted(
+			set(user_agents.picked_tools(self.tools_json))
+		):
 			self.ability_level = user_agents.LEVEL_CUSTOM
 
 	def _validate_browser(self):
