@@ -2,8 +2,10 @@ import { createRouter, createWebHistory } from "vue-router";
 import { isWorkspaceReady } from "@/onboarding/readiness.js";
 import { createPreloadErrorHandler } from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
-// home, D33); every other page is a route-level dynamic import.
-import ChatView from "@/views/ChatView.vue";
+// home, D33); every other page is a route-level dynamic import. The chat routes render
+// the Agents frame, which renders ChatView and adds the agent strip and panel only for an
+// agent thread (the Agents chrome itself loads on demand).
+import AgentThreadFrame from "@/pages/agents/AgentThreadFrame.vue";
 
 // Both flags are boot-time globals (jarvis/www/jarvis.py:90-95), frozen for the
 // page's life — so this is a plain function, not a reactive check. Exported
@@ -35,8 +37,8 @@ const routes = [
 		name: "SharedConversation",
 		component: () => import("@/views/SharedChatView.vue"),
 	},
-	{ path: "/", name: "Chat", component: ChatView, meta: { chat: true } },
-	{ path: "/c/:id", name: "Conversation", component: ChatView, meta: { chat: true } },
+	{ path: "/", name: "Chat", component: AgentThreadFrame, meta: { chat: true } },
+	{ path: "/c/:id", name: "Conversation", component: AgentThreadFrame, meta: { chat: true } },
 	// /skills renders the two-tab shell (Skills | Learning). The name stays
 	// "SkillsList" so every router.push({name:'SkillsList'}), the sidebar link,
 	// the command palette and SkillsList's own breadcrumb keep resolving here;

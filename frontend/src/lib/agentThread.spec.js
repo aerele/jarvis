@@ -1,0 +1,136 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	agentThread,
+	clearAgentThread,
+	isAgentThreadOn,
+	isRootAgentThread,
+	lastAgent,
+	markAgentUnavailable,
+	openAgentThread,
+	rememberAgent,
+	seedAgentThread,
+	syncAgentThread,
+} from "./agentThread";
+
+const LAST = "jarvis-last-conv";
+const conv = (o = {}) => ({
+	agent_thread: true,
+	user_agent: "stock",
+	user_agent_row: "UA-1",
+	user_agent_name: "Stock watcher",
+	...o,
+});
+
+beforeEach(() => {
+	clearAgentThread();
+	localStorage.clear();
+});
+
+describe("agentThread state", () => {
+	it("starts as an ordinary chat", () => {
+		expect(agentThread.agentThread).toBe(false);
+		expect(isAgentThreadOn("C1")).toBe(false);
+	});
+
+	it("is on only for the conversation it was read for", () => {
+		syncAgentThread("C1", conv());
+		expect(isAgentThreadOn("C1")).toBe(true);
+		expect(isAgentThreadOn("C2")).toBe(false);
+		expect(isAgentThreadOn("")).toBe(false);
+		expect(agentThread).toMatchObject({
+			agentRow: "UA-1",
+			agentId: "stock",
+			agentName: "Stock watcher",
+		});
+	});
+
+	it("an ordinary conversation turns it off", () => {
+		syncAgentThread("C1", conv());
+		syncAgentThread("C2", { agent_thread: false });
+		expect(isAgentThreadOn("C1")).toBe(false);
+		expect(isAgentThreadOn("C2")).toBe(false);
+	});
+
+	it("keeps an empty agent row: the caller can no longer use the agent", () => {
+		syncAgentThread("C1", conv({ user_agent_row: "" }));
+		expect(isAgentThreadOn("C1")).toBe(true);
+		expect(agentThread.agentRow).toBe("");
+	});
+
+	it("seeds from a start answer before the route changes", () => {
+		seedAgentThread({ conversation: "C9", agent: "UA-2", agent_id: "x", agent_name: "Ops" });
+		expect(isAgentThreadOn("C9")).toBe(true);
+		expect(agentThread.agentRow).toBe("UA-2");
+		expect(lastAgent()).toBe("UA-2");
+	});
+
+	it("an agent that is no longer usable empties the row only", () => {
+		syncAgentThread("C1", conv());
+		markAgentUnavailable();
+		expect(agentThread.agentRow).toBe("");
+		expect(isAgentThreadOn("C1")).toBe(true);
+	});
+
+	it("clears everything", () => {
+		syncAgentThread("C1", conv());
+		agentThread.modelRef = "m";
+		clearAgentThread();
+		expect(agentThread).toMatchObject({ agentThread: false, conversation: "", modelRef: "" });
+	});
+});
+
+describe("never the root chat's last conversation", () => {
+	it("forgets a stored id that turns out to be an agent thread", () => {
+		localStorage.setItem(LAST, "C1");
+		syncAgentThread("C1", conv());
+		expect(localStorage.getItem(LAST)).toBeNull();
+	});
+
+	it("leaves another stored id and an ordinary chat alone", () => {
+		localStorage.setItem(LAST, "C0");
+		syncAgentThread("C1", conv());
+		expect(localStorage.getItem(LAST)).toBe("C0");
+		syncAgentThread("C0", { agent_thread: false });
+		expect(localStorage.getItem(LAST)).toBe("C0");
+	});
+
+	it("survives a storage that throws", () => {
+		const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+			throw new Error("blocked");
+		});
+		expect(() => syncAgentThread("C1", conv())).not.toThrow();
+		expect(lastAgent()).toBe("");
+		get.mockRestore();
+	});
+
+	it("drops a thread only on the root route", () => {
+		syncAgentThread("C1", conv());
+		expect(isRootAgentThread("Chat", "C1")).toBe(true);
+		expect(isRootAgentThread("Conversation", "C1")).toBe(false);
+		expect(isRootAgentThread("Chat", "C2")).toBe(false);
+	});
+});
+
+describe("last agent", () => {
+	it("remembers the last agent in storage", () => {
+		rememberAgent("UA-3");
+		expect(lastAgent()).toBe("UA-3");
+	});
+});
+
+describe("openAgentThread", () => {
+	it("seeds the state and pushes the thread", () => {
+		const router = { push: vi.fn(), replace: vi.fn() };
+		openAgentThread(router, { conversation: "C5", agent: "UA-1", agent_name: "A" });
+		expect(router.push).toHaveBeenCalledWith("/c/C5");
+		expect(isAgentThreadOn("C5")).toBe(true);
+	});
+
+	it("replaces the route when asked, and ignores an answer without a conversation", () => {
+		const router = { push: vi.fn(), replace: vi.fn() };
+		openAgentThread(router, { conversation: "C5", agent: "UA-1" }, { replace: true });
+		expect(router.replace).toHaveBeenCalledWith("/c/C5");
+		openAgentThread(router, {});
+		expect(router.push).not.toHaveBeenCalled();
+	});
+});

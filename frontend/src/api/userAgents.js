@@ -64,8 +64,12 @@ export const setUserAgentSchedule = (name, p) =>
 		schedule_prompt: p.prompt || "",
 	});
 
-// -> {conversation, agent_id, agent_name}
+// The caller's ONE thread with the agent (get-or-create).
+// -> {conversation, agent_id, agent_name, agent, created}
 export const startUserAgentChat = (name) => call(UA + "start_user_agent_chat", { name });
+
+// A fresh thread; the old one is archived. -> the same shape as start
+export const resetUserAgentChat = (name) => call(UA + "reset_user_agent_chat", { name });
 
 // -> {conversation, run_id}
 export const runUserAgentNow = (name, prompt) =>

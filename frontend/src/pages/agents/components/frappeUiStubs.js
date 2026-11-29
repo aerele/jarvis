@@ -68,6 +68,24 @@ export const stubs = {
 		},
 		template: `<div v-if="modelValue" class="dialog"><slot name="body"><slot name="body-main"><slot name="body-header"><h2><slot name="body-title">{{ (options && options.title) || 'Untitled' }}</slot></h2></slot><slot name="body-content" /></slot><div v-if="$slots.actions" class="dialog-actions"><slot name="actions" :close="close" /></div></slot></div>`,
 	},
+	// Mirrors Dropdown.vue (0.1.278): the trigger is the `trigger` or default slot, the menu opens
+	// on click and lists `options` (flat, or groups with `items`); an option runs its `onClick`.
+	Dropdown: {
+		props: ["options"],
+		data: () => ({ open: false }),
+		computed: {
+			flat() {
+				return (this.options || []).flatMap((o) => (o.items ? o.items : [o]));
+			},
+		},
+		methods: {
+			pick(o) {
+				this.open = false;
+				if (o.onClick) o.onClick();
+			},
+		},
+		template: `<div class="dropdown"><span class="dropdown-trigger" @click="open = !open"><slot name="trigger" :open="open"><slot :open="open" /></slot></span><div v-if="open" class="dropdown-menu"><button v-for="o in flat" :key="o.label" class="dropdown-item" :data-option="o.label" @click="pick(o)">{{ o.label }}</button></div></div>`,
+	},
 	ListView: {
 		props: ["columns", "rows", "options"],
 		template: `<div class="list"><slot /><div v-for="row in rows" :key="row.name" class="row" :data-name="row.name" @click="options && options.onRowClick && options.onRowClick(row)"><div v-for="c in columns" :key="c.key" :class="'cell-' + c.key"><slot name="cell" :column="c" :row="row" :item="row[c.key]" /></div></div></div>`,

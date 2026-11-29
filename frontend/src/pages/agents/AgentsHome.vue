@@ -13,12 +13,13 @@
 			</template>
 		</LayoutHeader>
 
-		<div v-if="loading" class="py-10 text-center text-sm text-ink-gray-5">
-			Loading your agents…
+		<div v-if="loading" class="flex flex-1 flex-col items-center justify-center gap-2">
+			<JvSpinner />
+			<span class="text-sm text-ink-gray-5">Loading your agents…</span>
 		</div>
 		<div v-else-if="error" class="flex flex-col items-center gap-3 py-16">
 			<span class="text-sm text-ink-red-4">{{ error }}</span>
-			<Button label="Try again" @click="load" />
+			<Button label="Try again" @click="resolve" />
 		</div>
 		<div
 			v-else-if="!limits.feature_enabled"
@@ -49,16 +50,21 @@
 				/>
 			</Tooltip>
 		</div>
-		<div v-else class="flex min-h-0 flex-1 flex-col">
+		<!-- The agent could not open its chat (it is off, or not synced yet): say why and keep the
+		     panel, which holds the Enabled switch. -->
+		<div v-else-if="current" class="flex min-h-0 flex-1 flex-col">
 			<AgentStrip
 				:agents="agents"
-				:selected="current ? current.name : ''"
+				:selected="current.name"
 				:disabled="!limits.can_create"
 				:disabled-reason="limitReason"
-				@select="(n) => (selected = n)"
+				@select="open"
 				@create="createOpen = true"
 			/>
-			<AgentPanel v-if="current" :agent="current" @updated="upsert" @deleted="onDeleted" />
+			<p class="shrink-0 border-b px-5 py-3 text-p-base text-ink-gray-7">
+				{{ startError }}
+			</p>
+			<AgentPanel :agent="current" :thread="false" @updated="upsert" @deleted="onDeleted" />
 		</div>
 
 		<AgentCreateDialog v-model="createOpen" @created="onCreated" />
@@ -66,40 +72,35 @@
 </template>
 
 <script setup>
-// /agents: the agents home. A strip of agents under the header, the selected agent's
-// header and five tabs (Brief, Routines, Integrations, Memories, Runs). The old
-// marketplace lives at /agents/marketplace; the legacy hashes on /agents forward there.
+// /agents: opens the agent's one chat. It picks the agent (?agent=, else the last one used, else
+// the first), asks for the caller's thread with it and replaces the route with /c/:id, where
+// the Agents frame adds the strip and the panel. The marketplace lives at /agents/marketplace;
+// the legacy hashes on /agents forward there.
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
-import { getAgentLimits, listAgents } from "@/api/agentsFramework";
+import JvSpinner from "@/components/JvSpinner.vue";
+import { startUserAgentChat } from "@/api/userAgents";
 import { setChatPrefill } from "@/composables/chatPrefill";
+import { lastAgent, openAgentThread } from "@/lib/agentThread";
 import { errMessage } from "@/lib/errors";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
 import AgentCreateDialog from "./components/AgentCreateDialog.vue";
+import { useAgentRoster } from "./useAgentRoster";
 
 const route = useRoute();
 const router = useRouter();
+const { agents, limits, limitReason, load, upsert, remove } = useAgentRoster();
 
-const agents = ref([]);
-const selected = ref("");
 const loading = ref(true);
 const error = ref("");
 const createOpen = ref(false);
+const selected = ref("");
+const startError = ref("");
 
-// A failed limits call must not hide the page: treat it as allowed, the server refuses.
-const limits = ref({ feature_enabled: true, can_create: true, owned: 0, max_per_owner: 0 });
-const limitReason = computed(() =>
-	limits.value.max_per_owner
-		? `You have ${limits.value.owned} of ${limits.value.max_per_owner} agents. Delete one to add another.`
-		: "You cannot add another agent."
-);
-
-const current = computed(
-	() => agents.value.find((a) => a.name === selected.value) || agents.value[0] || null
-);
+const current = computed(() => agents.value.find((a) => a.name === selected.value) || null);
 
 // Hashes the marketplace used to own: #marketplace and its four tabs.
 const MARKETPLACE_HASHES = [
@@ -117,47 +118,52 @@ function forwardMarketplaceHash() {
 	return true;
 }
 
-async function load() {
+// The agent's thread (true), or (when the server refuses) its panel with the refusal (false).
+async function open(name) {
+	selected.value = name;
+	startError.value = "";
+	try {
+		openAgentThread(router, await startUserAgentChat(name), { replace: true });
+		return true;
+	} catch (e) {
+		startError.value = errMessage(e);
+		return false;
+	}
+}
+
+async function resolve() {
 	loading.value = true;
 	error.value = "";
 	try {
-		const [list, lim] = await Promise.all([listAgents(), getAgentLimits().catch(() => null)]);
-		agents.value = list || [];
-		if (lim) limits.value = lim;
+		await load();
 	} catch (e) {
 		error.value = errMessage(e);
-	} finally {
 		loading.value = false;
+		return;
 	}
+	const has = (n) => agents.value.some((a) => a.name === n);
+	const pick = [route.query?.agent, lastAgent()].find(has) || agents.value[0]?.name;
+	// On success the route is replaced: keep the loading page until the chat takes over.
+	if (limits.value.feature_enabled && pick && (await open(pick))) return;
+	loading.value = false;
 }
 
-function upsert(agent) {
-	const i = agents.value.findIndex((a) => a.name === agent.name);
-	if (i >= 0) agents.value.splice(i, 1, agent);
-	else agents.value.push(agent);
-}
-
-// The next agent (or the empty state) takes over; the limits are read again.
+// The next agent opens (or the empty state shows); the limits are read again.
 async function onDeleted(name) {
-	agents.value = agents.value.filter((a) => a.name !== name);
-	selected.value = "";
-	try {
-		limits.value = (await getAgentLimits()) || limits.value;
-	} catch {
-		// the old limits stay until the next load
-	}
+	await remove(name);
+	const next = agents.value[0];
+	if (next) await open(next.name);
 }
 
 // A new agent is set up in the root chat, not in a form.
 function onCreated(agent) {
 	upsert(agent);
-	selected.value = agent.name;
 	setChatPrefill({ text: `Help me set up my agent ${agent.agent_name}.`, autoSend: true });
 	router.push("/");
 }
 
 onMounted(() => {
-	if (!forwardMarketplaceHash()) load();
+	if (!forwardMarketplaceHash()) resolve();
 });
 watch(
 	() => route.hash,
