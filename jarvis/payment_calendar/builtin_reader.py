@@ -70,7 +70,7 @@ from pypika.terms import Function, LiteralValue
 from jarvis.payment_calendar import batch_permission, compatibility, sources
 from jarvis.payment_calendar.books import validate_obligation_books
 from jarvis.payment_calendar.compatibility import source_profile
-from jarvis.payment_calendar.eligibility import reader_ineligibility
+from jarvis.payment_calendar.eligibility import _AUDITED_SOURCE_NAMES, reader_ineligibility
 from jarvis.payment_calendar.errors import MISSING_KEY, TIMEOUTS, CalendarSourceUnavailable, ReaderFallback
 from jarvis.permission_hooks import effective_hooks
 
@@ -112,6 +112,20 @@ JOURNAL_ENTRY = "Journal Entry"
 SIDES = {
 	"Receivable": ("Sales Invoice", "debit_to"),
 	"Payable": ("Purchase Invoice", "credit_to"),
+}
+
+# The fields of upstream's `get_invoice_details` per major (pinned): the v15 read has no `is_return` field.
+_INVOICE_DETAIL_FIELDS = {
+	"15": {
+		"Sales Invoice": ["name", "due_date", "po_no", "sales_partner"],
+		"Purchase Invoice": ["name", "due_date", "bill_no", "bill_date"],
+		"Journal Entry": ["name", "due_date", "bill_no", "bill_date"],
+	},
+	"16": {
+		"Sales Invoice": ["name", "due_date", "po_no", "sales_partner", "is_return"],
+		"Purchase Invoice": ["name", "due_date", "bill_no", "bill_date", "is_return"],
+		"Journal Entry": ["name", "due_date", "bill_no", "bill_date"],
+	},
 }
 
 _INVOICE_READS = {
@@ -220,7 +234,7 @@ def require_supported_source() -> None:
 		major = source_profile().major
 	except CalendarSourceUnavailable as exc:
 		raise ReaderFallback("unsupported_major") from exc
-	if major != "16":
+	if major not in compatibility.READER_MAJORS:
 		raise ReaderFallback("unsupported_major")
 	try:
 		drift = compatibility.reader_pin_drift()
@@ -524,13 +538,19 @@ def _builtin_class():
 			with self._timed("pins"):
 				require_supported_source()
 			with self._timed("eligibility"):
+				# `require_supported_source` proved every pin of this major. A source with no pin on it (the
+				# Company Restriction functions on v15) is not audited here: a hook at its path is an unaudited hook.
 				reasons = reader_ineligibility(
-					self.filters.company, self.account_type, self.columns, audited_sources_ok=True
+					self.filters.company,
+					self.account_type,
+					self.columns,
+					audited_sources_ok=compatibility.reader_pins_cover(_AUDITED_SOURCE_NAMES),
 				)
 			if reasons:
 				raise ReaderFallback("ineligible", tuple(reasons))
 			self.get_sales_invoices_or_customers_based_on_sales_person()
-			if self.sales_person_records is not None:
+			# Frappe 15 sets `sales_person_records` only when the report has a Sales Person filter.
+			if getattr(self, "sales_person_records", None) is not None:
 				raise ReaderFallback("sales_person_scope")
 			self.get_invoices_based_on_sales_partner()
 			self.get_future_payments()
@@ -980,8 +1000,12 @@ def _builtin_class():
 			filter change cannot make the probe skip a key.
 			"""
 			against = line.against_voucher_type
+			# The Payroll Entry arm exists in ERPNext 16 only (the v15 body has no such line).
+			payroll = getattr(self, "_payroll_arm", None)
+			if payroll is None:
+				payroll = self._payroll_arm = source_profile().major == "16"
 			return (
-				against == "Payroll Entry"
+				(payroll and against == "Payroll Entry")
 				or (against == "Employee Advance" and self.filters.handle_employee_advances)
 				or (against == "Exchange Rate Revaluation" and self.filters.for_revaluation_journals)
 			)
@@ -1016,11 +1040,7 @@ def _builtin_class():
 					names[line.voucher_type].add(line.voucher_no)
 				if line.against_voucher_type in names:
 					names[line.against_voucher_type].add(line.against_voucher_no)
-			fields = {
-				"Sales Invoice": ["name", "due_date", "po_no", "sales_partner", "is_return"],
-				"Purchase Invoice": ["name", "due_date", "bill_no", "bill_date", "is_return"],
-				JOURNAL_ENTRY: ["name", "due_date", "bill_no", "bill_date"],
-			}
+			fields = _INVOICE_DETAIL_FIELDS[source_profile().major]
 			details = frappe._dict()
 			for doctype in (invoice_doctype, JOURNAL_ENTRY):
 				table = frappe.qb.DocType(doctype)
