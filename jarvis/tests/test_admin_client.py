@@ -1805,6 +1805,7 @@ class TestOnboardingClient(FrappeTestCase):
 			captured["body"],
 			{
 				"jarvis_version": __version__,
+				"client_capabilities": {"connection_heal": True},
 				"jarvis_branch": "version-16",
 				"jarvis_tag": "v16.1.0",
 			},
@@ -1827,7 +1828,14 @@ class TestOnboardingClient(FrappeTestCase):
 			patch("jarvis.source_version.source_details", return_value={"branch": None, "tag": ""}),
 		):
 			admin_client.get_connection()
-		self.assertEqual(captured["body"], {"jarvis_version": __version__, "jarvis_tag": ""})
+		self.assertEqual(
+			captured["body"],
+			{
+				"jarvis_version": __version__,
+				"client_capabilities": {"connection_heal": True},
+				"jarvis_tag": "",
+			},
+		)
 
 	def test_renew_posts_to_renew_and_unwraps_order(self):
 		_settings_for_admin(api_key="renew-key", api_secret="renew-secret")
