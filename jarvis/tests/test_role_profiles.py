@@ -110,13 +110,10 @@ class TestRoleProfiles(FrappeTestCase):
 			"jarvis__get_comments",
 			# a one-time run from chat, behind its confirmation card
 			"jarvis__schedule_run",
-<<<<<<< HEAD
 			"jarvis__call_connector",
 			"jarvis__list_connector_actions",
-=======
 			# read-only computation under the user's own permissions
 			"jarvis__compute",
->>>>>>> 7e97e1f (feat(tools): add compute, read-only Python for totals and cross-checks)
 		):
 			self.assertIn(kept, allow)
 		for dropped in (
@@ -132,17 +129,10 @@ class TestRoleProfiles(FrappeTestCase):
 		):
 			self.assertNotIn(dropped, allow)
 
-<<<<<<< HEAD
-	def test_tool_universe_is_103(self):
-		# The v16 standard tier adds query_file and query_report to its 99-tool universe,
-		# and the MCP connector backport adds call_connector / list_connector_actions (103).
-=======
 	def test_tool_universe_is_104(self):
-		# standard_tools_allow() (75) + STANDARD_DROP_TOOLS (29) must
-		# reconstruct the evidence-captured 94-tool universe plus the two MCP
-		# connector tools, the two per-user memory tools, get_comments and schedule_run and landed-cost preview added after (101),
-		# and compute after that, with no overlap and no gap.
->>>>>>> 7e97e1f (feat(tools): add compute, read-only Python for totals and cross-checks)
+		# The v16 standard tier adds query_file and query_report to its 99-tool universe,
+		# and the MCP connector backport adds call_connector / list_connector_actions (103),
+		# and compute after that (104), with no overlap and no gap.
 		allow = set(role_profiles.standard_tools_allow())
 		drop = set(role_profiles.STANDARD_DROP_TOOLS)
 		self.assertEqual(len(drop), 29)

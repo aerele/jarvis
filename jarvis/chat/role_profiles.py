@@ -183,11 +183,8 @@ def standard_tools_allow() -> list[str]:
 	added so standard-tier memory works;
 	get_comments added as the read side of add_comment;
 	schedule_run added: a standard user may set a one-time run, behind its card;
-<<<<<<< HEAD
-	the two MCP connector tools added with the connectors backport)."""
-=======
+	the two MCP connector tools added with the connectors backport;
 	compute added: a read that runs under the user's own permissions, like query)."""
->>>>>>> 7e97e1f (feat(tools): add compute, read-only Python for totals and cross-checks)
 	return list(_STANDARD_TOOLS_ALLOW)
 
 
