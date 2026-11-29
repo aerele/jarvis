@@ -109,9 +109,11 @@ def sync_outstanding(company: str) -> int:
 
 
 class CalendarFixtures:
-	def __init__(self):
+	def __init__(self, prefix: str | None = None):
+		"""`prefix` names every record of the fixture (the F1 seed passes its fixed `pcal-f1-<date>-` prefix);
+		without one a random `_JPC_` prefix is used."""
 		require_calendar_test_site()
-		self.prefix = "_JPC_" + uuid4().hex[:10]
+		self.prefix = prefix or "_JPC_" + uuid4().hex[:10]
 		clear_error_throttle()
 		self.created = []
 		self.today = nowdate()

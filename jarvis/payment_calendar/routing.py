@@ -41,7 +41,7 @@ import frappe
 from frappe.utils import nowdate
 
 from jarvis.payment_calendar import builtin_reader, read_log, sources, store
-from jarvis.payment_calendar.compatibility import source_profile
+from jarvis.payment_calendar.compatibility import READER_MAJORS, source_profile
 from jarvis.payment_calendar.errors import (
 	TIMEOUTS,
 	CalendarSourceUnavailable,
@@ -247,10 +247,10 @@ def _early_step(company, side, started) -> str | None:
 	if settings.mode != "on" or company not in settings.served:
 		return "settings"
 	try:
-		if source_profile().major != "16":
-			return "v15"
+		if source_profile().major not in READER_MAJORS:
+			return "unsupported_major"
 	except CalendarSourceUnavailable:
-		return "v15"
+		return "unsupported_major"
 	if not frappe.conf.get("encryption_key"):
 		return "no_key"
 	if monotonic() - started > JOB_BUDGET_S:
