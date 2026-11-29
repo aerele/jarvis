@@ -1210,6 +1210,7 @@ has_permission.update(
 # them the watchdog's 5-minute full clear resets the dedupe window mid-flood and wipes the 24 h
 # health counters, so the warning could never fire. All keys carry their own TTL (<= 26 h).
 persistent_cache_keys = [
+	"jarvis:connection_heal:",  # The one-heal-a-minute latch, the no-progress backoff and the health notes.
 	"jarvis:pairing_proof:",  # One-time site-proof nonces: 600 s TTL must survive watchdog clears.
 	"jarvis:key_resync:",  # The 10-minute stale-key self-heal throttle must survive the 5-minute clear.
 	"jarvis:pcal:",  # Financial snapshots retain bounded TTLs across watchdog cache clears.

@@ -599,6 +599,10 @@ def _admin_chat_gate() -> dict:
 	# be discarded and would take a row lock on Jarvis Settings for nothing. persist never raises.
 	if _write_is_durable():
 		holiday_policy.persist(conn, daily=False)
+	# Admin names a newer container (a move): heal in the background. Never raises.
+	from jarvis import connection_heal
+
+	connection_heal.consider(conn, "gate")
 	notice = conn.get("billing_notice") or {}
 	if "chat_readiness" in conn and conn["chat_readiness"] != "Ready":
 		# Authority-repair incident (review plan 04 P0-6): admin's strict resolver
