@@ -50,14 +50,27 @@ def _get_owned_conversation(conversation: str):
 
 
 def _with_user_agent_name(doc, out: dict) -> dict:
-	"""Stamp ``conversation.user_agent_name`` on the owner's history: the name of the
-	user agent the chat is bound to, "" for a normal chat or a deleted agent. Kept out
-	of ``_conversation_history`` so a share recipient never gets it."""
-	from jarvis.chat.user_agents import agent_names, bound_agent
+	"""Stamp the agent keys on the owner's history. Always present: ``user_agent`` (the
+	agent id the chat is bound to), ``user_agent_row`` (its Jarvis User Agent row name),
+	``user_agent_name`` and ``agent_thread`` (this chat is the caller's one thread with
+	the agent). Row and name are "" for a normal chat, a deleted agent, or a person who
+	can no longer reach the agent (a shared user keeps both while the share holds), so
+	nothing leaks to someone who lost access. A normal chat does no agent query. Kept
+	out of ``_conversation_history`` so a share recipient never gets it."""
+	from jarvis.chat.user_agents import bound_agent, thread_of, usable_agents
 
+	conversation = out["conversation"]
 	agent_id = bound_agent(doc)
-	names = agent_names([agent_id], doc.owner) if agent_id else {}
-	out["conversation"]["user_agent_name"] = names.get(agent_id, "")
+	agent = usable_agents([agent_id], doc.owner).get(agent_id) if agent_id else None
+	conversation["user_agent"] = agent_id or ""
+	conversation["user_agent_row"] = agent.name if agent else ""
+	conversation["user_agent_name"] = agent.agent_name if agent else ""
+	conversation["agent_thread"] = bool(
+		agent_id
+		and not frappe.utils.cint(doc.get("agent_initiated"))
+		and doc.get("status") == "Active"
+		and thread_of(agent_id, doc.owner) == doc.name
+	)
 	return out
 
 
@@ -222,7 +235,7 @@ def list_tools() -> list[str]:
 
 
 @frappe.whitelist(methods=["POST"])
-def list_conversations(refresh: bool = False) -> list[dict]:
+def list_conversations(refresh: bool = False, include_agent_threads: int = 0) -> list[dict]:
 	"""Return active, non-empty conversations owned by the current user, newest
 	first.
 
@@ -235,7 +248,9 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 	``activity`` carries unfinished run/message identities. ``refresh`` is an
 	observational sidebar reconciliation: it never queues billed prewarming.
 	``create_or_focus_empty`` queries the DB directly, so it still finds and
-	reuses the hidden empty row.
+	reuses the hidden empty row. An agent THREAD (bound to an agent, not made by a
+	run) is left out so the root chat never lists or opens it; pass
+	``include_agent_threads=1`` to list them. Agent-initiated chats stay listed.
 	"""
 	require_jarvis_access()
 	# Chat surface loaded: warm the agent prefix cache in the background
@@ -260,6 +275,7 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 		FROM `tabJarvis Conversation` c
 		WHERE c.owner = %s AND c.status = 'Active'
 		  AND COALESCE(c.origin_page, '') != 'dashboards'
+		  AND (%s = 1 OR COALESCE(c.user_agent, '') = '' OR c.agent_initiated = 1)
 		  AND EXISTS (
 		    SELECT 1 FROM `tabJarvis Chat Message` m2
 		    WHERE m2.conversation = c.name
@@ -270,7 +286,7 @@ def list_conversations(refresh: bool = False) -> list[dict]:
 		  )
 		ORDER BY c.starred DESC, c.last_active_at DESC
 		""",
-		(user,),
+		(user, 1 if frappe.utils.cint(include_agent_threads) else 0),
 		as_dict=True,
 	)
 	# The agent a chat is bound to, by name: one query for the whole list, and the raw
@@ -354,6 +370,8 @@ def search_conversations(search: str = "", start: int = 0, page_length: int = 20
 		# leak into the general chat palette. Other origin markers retain their
 		# established behavior.
 		.where(Coalesce(c.origin_page, "") != "dashboards")
+		# An agent thread belongs to the agent's page, not the root chat palette.
+		.where((Coalesce(c.user_agent, "") == "") | (c.agent_initiated == 1))
 		# Hide empty (message-less) drafts and macro run chats, mirroring
 		# list_conversations.
 		.where(ExistsCriterion(frappe.qb.from_(m).select(1).where(m.conversation == c.name)))
@@ -1601,6 +1619,9 @@ def archive_conversation(conversation: str) -> dict:
 		# above are the only things that run before this, and neither writes, so
 		# replay_is_safe() holds for the first attempt.
 		doc = _get_owned_conversation(conversation)
+		from jarvis.chat import user_agents
+
+		user_agents.refuse_thread_change(doc)
 		doc.status = "Archived"
 		doc.sync_file_box_fields()  # a live run may have stamped them since the load
 		doc.save()
@@ -1839,6 +1860,9 @@ def rename_conversation(conversation: str, title: str) -> dict:
 		# in-memory, so nothing has written in this request before the first
 		# attempt: replay_is_safe() holds.
 		doc = _get_owned_conversation(conversation)
+		from jarvis.chat import user_agents
+
+		user_agents.refuse_thread_change(doc)
 		doc.title = title
 		doc.sync_file_box_fields()
 		doc.save()

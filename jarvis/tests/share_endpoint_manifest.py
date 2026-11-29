@@ -429,6 +429,7 @@ _unrelated(
     get_user_agent
     list_pickable_tools
     list_user_agents
+    reset_user_agent_chat
     retry_user_agent_sync
     run_user_agent_now
     set_user_agent_enabled

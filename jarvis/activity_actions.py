@@ -462,6 +462,7 @@ CLASSIFICATION = {
 	"jarvis.chat.user_agents_api.get_user_agent": ("SKIPPED", "read"),
 	"jarvis.chat.user_agents_api.list_pickable_tools": ("SKIPPED", "read"),
 	"jarvis.chat.user_agents_api.list_user_agents": ("SKIPPED", "read"),
+	"jarvis.chat.user_agents_api.reset_user_agent_chat": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.chat.user_agents_api.retry_user_agent_sync": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.chat.user_agents_api.run_user_agent_now": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.chat.user_agents_api.set_user_agent_enabled": ("LOGGED", "name", "action", "Jarvis User Agent", 0),

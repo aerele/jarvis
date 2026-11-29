@@ -250,9 +250,7 @@ class TestReset(ThreadCase):
 		self.assertNotEqual(out["conversation"], first["conversation"])
 		self.assertEqual(frappe.db.get_value(CONV, first["conversation"], "status"), "Archived")
 		self.assertEqual(self.start()["conversation"], out["conversation"])
-		self.assertEqual(
-			set(out), {"conversation", "agent_id", "agent_name", "agent", "created"}
-		)
+		self.assertEqual(set(out), {"conversation", "agent_id", "agent_name", "agent", "created"})
 
 	def test_reset_without_a_thread_just_creates_one(self):
 		with _as(OWNER):

@@ -202,6 +202,14 @@ class TestStartChat(UserAgentCase):
 		)
 		self.assertEqual(frappe.db.get_value(SESSION, {"session_key": conv.session_key}, "user"), OWNER)
 
+	def test_start_chat_twice_gives_the_same_conversation(self):
+		row = self.make_agent()
+		with _as(OWNER):
+			first = user_agents_api.start_user_agent_chat(row.name)
+			second = user_agents_api.start_user_agent_chat(row.name)
+		self.assertEqual(first["conversation"], second["conversation"])
+		self.assertEqual((first["created"], second["created"]), (True, False))
+
 	def test_an_unsynced_or_disabled_agent_cannot_chat(self):
 		pending = self.make_agent(synced=False)
 		off = self.make_agent(agent_name="Off", enabled=0)
@@ -309,7 +317,7 @@ class TestChatIdentity(UserAgentCase):
 		with _as(OWNER):
 			out = chat_api.get_conversation(conversation)
 		self.assertEqual(out["conversation"]["user_agent_name"], "Overdue invoices")
-		self.assertNotIn("user_agent", out["conversation"])
+		self.assertEqual(out["conversation"]["user_agent"], row.agent_id)
 
 	def test_a_normal_chat_has_an_empty_agent_name(self):
 		from jarvis.chat import api as chat_api
@@ -336,7 +344,7 @@ class TestChatIdentity(UserAgentCase):
 		second = self.make_agent(agent_name="Stock watcher")
 		bound = [self._chat(first), self._chat(second)]
 		with _as(OWNER), patch.object(frappe, "get_list", wraps=frappe.get_list) as get_list:
-			rows = {r["name"]: r for r in chat_api.list_conversations(refresh=True)}
+			rows = {r["name"]: r for r in chat_api.list_conversations(refresh=True, include_agent_threads=1)}
 		self.assertEqual(rows[bound[0]]["user_agent_name"], "Overdue invoices")
 		self.assertEqual(rows[bound[1]]["user_agent_name"], "Stock watcher")
 		self.assertTrue(all("user_agent" not in r for r in rows.values()))

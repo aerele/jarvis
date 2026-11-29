@@ -270,20 +270,56 @@ def list_pickable_tools() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def start_user_agent_chat(name: str) -> dict:
-	"""Open a new, empty chat with the agent. The SPA routes to the conversation and
-	sends messages with the normal ``jarvis.chat.api.send_message``; the chat stays
-	bound to the agent and runs as the caller. The caller owns the agent or may use
-	it (shared). Refused while the agent is off or not yet synced.
+	"""Open the caller's chat with the agent. An agent has ONE chat thread per person:
+	this returns the caller's existing thread, or creates it on the first call (two
+	tabs at once still end with one). The SPA routes to the conversation and sends
+	messages with the normal ``jarvis.chat.api.send_message``; the chat stays bound
+	to the agent and runs as the caller. The caller owns the agent or may use it
+	(shared). Refused while the agent is off or not yet synced.
 
-	Args: ``name``. Returns ``{"conversation": str, "agent_id": str, "agent_name": str}``."""
+	Args: ``name``. Returns ``{"conversation": str, "agent_id": str, "agent_name": str,
+	"agent": str (the agent row name), "created": bool}``."""
+	row = _gated_agent(name)
+	conversation, created = user_agents.get_or_open_thread(row)
+	return _thread_reply(row, conversation, created)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def reset_user_agent_chat(name: str) -> dict:
+	"""Start over: archive the caller's current thread with the agent and open a fresh
+	one. Same gates and reply as ``start_user_agent_chat``, with ``created`` true.
+	The archived chat is kept; it is only no longer the thread."""
+	row = _gated_agent(name)
+	user = frappe.session.user
+	# Lock first, as get_or_open_thread does, so a start from another tab waits.
+	frappe.db.get_value(user_agents.DOCTYPE, row.name, "name", for_update=True)
+	old = user_agents.thread_of(row.agent_id, user)
+	if old:
+		user_agents.archive_thread(old)
+	conversation = user_agents.open_conversation(row)
+	return _thread_reply(row, conversation, True)
+
+
+def _gated_agent(name: str):
+	"""The agent row ``name`` once every gate to chat with it has passed."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	row = user_agents.get_usable(name, frappe.session.user)
 	user_agents.refuse_unusable(row)
 	# The same gates as a turn (plan, budget), without counting: each message counts.
 	door.check(row.name, frappe.session.user, kind="chat")
-	conversation = user_agents.open_conversation(row)
-	return {"conversation": conversation, "agent_id": row.agent_id, "agent_name": row.agent_name}
+	return row
+
+
+def _thread_reply(row, conversation: str, created: bool) -> dict:
+	return {
+		"conversation": conversation,
+		"agent_id": row.agent_id,
+		"agent_name": row.agent_name,
+		"agent": row.name,
+		"created": created,
+	}
 
 
 @frappe.whitelist(methods=["POST"])

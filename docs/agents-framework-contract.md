@@ -930,3 +930,50 @@ Memory and users:
   Frappe's link check). A routine with a run in progress stops the delete with a plain sentence.
   These doctypes are NOT added to `ignore_links_on_delete`: that hook is keyed on the holding
   doctype, so it would also let an agent be deleted from Desk with routines still pointing at it.
+
+## Amendments 12 (one thread per agent per person)
+
+An agent chat is one continuous conversation, not many.
+
+Definition. The THREAD of (agent, person) is the `Jarvis Conversation` that the person owns,
+with `user_agent` = the agent's `agent_id`, `agent_initiated` = 0 and status Active. If older
+extra chats of that kind exist (made before this rule), the thread is the most recently active
+one (`last_active_at`, then `creation`) and the others are left alone. Conversations made by
+the scheduler or by `run_user_agent_now` (`agent_initiated` = 1) are never the thread. Telegram
+sessions are separate and untouched. There is no new field: the thread is found by query
+(`user_agents.thread_of`).
+
+`start_user_agent_chat(name)` is get-or-create. Same gates as before (`require_enabled`,
+`get_usable`, `refuse_unusable`, `door.check`). Reply:
+
+    {"conversation": str, "agent_id": str, "agent_name": str, "agent": str, "created": bool}
+
+`agent` is the `Jarvis User Agent` row name. `created` is false when the thread already existed.
+A shared user gets their own thread, owned by them, with a session key that maps to them.
+Two calls at once (two tabs) end with one thread: the agent row is locked `FOR UPDATE` (held to
+the end of the request), the thread is read again with a locking read, and the unit runs again
+through `txn.replay_on_conflict` if snapshot isolation refuses the read. A Redis lock was not
+used: it is released before the request commits, so the second call would not see the thread.
+
+`reset_user_agent_chat(name)` (POST, same gates and same reply, `created` always true) archives
+the caller's current thread and creates a fresh one. LOGGED in `activity_actions`.
+
+`get_conversation`: `conversation` always carries `user_agent` (agent id or ""),
+`user_agent_row` (row name, or "" when the agent is gone or the caller no longer reaches it),
+`user_agent_name` (the agent's name for the owner and for a shared user while the share holds,
+"" otherwise; a switched off agent still shows both) and `agent_thread` (true only for the
+caller's thread). A normal chat gets empty strings and false and costs no extra query.
+
+`list_conversations(refresh=False, include_agent_threads=0)` leaves threads out (a conversation
+with `user_agent` set and `agent_initiated` = 0), so the root chat never lists or auto-opens one.
+`search_conversations` follows the same rule. Agent-initiated chats stay listed.
+`create_or_focus_empty` already skips agent-bound rows. Left as they were: `get_usage`
+(a usage sum), `clear_chat_history` (the account wide wipe the person asked for; a new thread
+is created on the next start), the dashboards list (other origin), `list_shared_with_me`
+(a thread cannot be shared).
+
+Protection. `archive_conversation` and `rename_conversation` of the thread, and adding a share
+to it, are refused with: "This is your chat with <agent name>. It stays with the agent. Delete
+the agent to remove it." Star is allowed. An older extra chat that is not the thread behaves
+like a normal chat. Deleting the agent (`Jarvis User Agent.on_trash`) archives every Active
+non-agent-initiated conversation bound to it, so none sits orphaned in the root list.

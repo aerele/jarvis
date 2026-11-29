@@ -404,6 +404,103 @@ def open_conversation(row, *, agent_initiated: bool = False) -> str:
 	return conv.name
 
 
+def thread_query(agent_id: str, user: str):
+	"""The query for ``user``'s thread of agent ``agent_id``: the most recently active
+	Active conversation they own, bound to the agent and not made by a run
+	(``agent_initiated`` 0). Older extra chats made before one-thread-per-agent are
+	candidates too; the newest is the thread and the rest are left alone."""
+	from frappe.query_builder import Order
+
+	c = frappe.qb.DocType(CONV)
+	return (
+		frappe.qb.from_(c)
+		.select(c.name)
+		.where(c.owner == user)
+		.where(c.user_agent == agent_id)
+		.where(c.agent_initiated == 0)
+		.where(c.status == "Active")
+		.orderby(c.last_active_at, order=Order.desc)
+		.orderby(c.creation, order=Order.desc)
+		.limit(1)
+	)
+
+
+def thread_of(agent_id: str, user: str) -> str | None:
+	"""The name of ``user``'s thread of the agent, or None. One cheap read."""
+	rows = thread_query(agent_id, user).run()
+	return rows[0][0] if rows else None
+
+
+def get_or_open_thread(row) -> tuple[str, bool]:
+	"""``(conversation, created)``: the caller's thread of agent ``row``, created when
+	they have none. The caller checked every gate.
+
+	Two tabs may call this at once. The agent row is locked (``FOR UPDATE``, held to
+	the end of the request) so the calls queue per agent, then the thread is read again
+	with a locking read, which sees what the first call committed. Under snapshot
+	isolation that locking read can lose the race with a 1020; ``txn.replay_on_conflict``
+	then runs the unit again on a fresh snapshot, which finds the thread. This is the
+	row-lock idiom of ``jarvis.api`` and ``txn``, not a Redis lock: a Redis lock is
+	released before the request commits, so the second call could not see the thread."""
+	from jarvis.chat import txn
+
+	user = frappe.session.user
+
+	def unit() -> tuple[str, bool]:
+		frappe.db.get_value(DOCTYPE, row.name, "name", for_update=True)
+		found = thread_query(row.agent_id, user).for_update().run()
+		if found:
+			return found[0][0], False
+		return open_conversation(row), True
+
+	return txn.replay_on_conflict(unit, label=f"agent thread {row.name}")
+
+
+def archive_thread(conversation: str) -> None:
+	"""Archive an agent thread (system context: the caller owns it and checked the
+	gates). Its open cards stop waiting, like an archive from the chat list."""
+	frappe.db.set_value(CONV, conversation, "status", "Archived", update_modified=False)
+	try:
+		from jarvis.chat import pending_actions
+
+		pending_actions.cancel_for_conversation(conversation, reason="archived")
+	except Exception:
+		frappe.log_error(title="jarvis.agent_thread.archive_cancel_failed", message=frappe.get_traceback())
+
+
+def refuse_thread_change(conv) -> None:
+	"""Throw when ``conv`` is the caller's agent thread: it cannot be archived, renamed
+	or shared. A normal chat costs nothing here (no agent id, no query)."""
+	agent_id = bound_agent(conv)
+	if not agent_id or cint(conv.get("agent_initiated")):
+		return
+	if thread_of(agent_id, conv.owner) != conv.name:
+		return
+	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "agent_name") or _("your agent")
+	frappe.throw(
+		_("This is your chat with {0}. It stays with the agent. Delete the agent to remove it.").format(name)
+	)
+
+
+def usable_agents(agent_ids, user: str) -> dict[str, frappe._dict]:
+	"""``{agent_id: row}`` for the agents among ``agent_ids`` that ``user`` may reach
+	(owner, or shared with them), in one read. A switched off agent still counts: the
+	person has not lost it. A gone or unshared agent is missing."""
+	from jarvis.agents import access
+
+	ids = sorted({i for i in agent_ids if isinstance(i, str) and i})
+	if not ids:
+		return {}
+	# system context: access.reaches below decides what the person may see.
+	rows = frappe.get_all(
+		DOCTYPE,
+		filters={"agent_id": ["in", ids]},
+		fields=["name", "agent_id", "agent_name", "owner", "visibility", "enabled"],
+		limit_page_length=len(ids),
+	)
+	return {r.agent_id: r for r in rows if access.reaches(r, user)}
+
+
 def bound_agent(conv) -> str | None:
 	"""The agent id a conversation is bound to, or None for a normal chat. Only a
 	non-empty string counts, so a stand-in conversation object reads as unbound."""

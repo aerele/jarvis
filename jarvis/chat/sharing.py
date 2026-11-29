@@ -74,6 +74,9 @@ def _validate_addition(doc, user: str) -> None:
 		frappe.throw(_("This chat cannot be shared."), frappe.PermissionError)
 	if user == doc.owner or not _enabled_user(user):
 		frappe.throw(_("Choose another enabled user with Jarvis access."), frappe.ValidationError)
+	from jarvis.chat import user_agents
+
+	user_agents.refuse_thread_change(doc)
 
 
 def _hidden_reason(doc, recipient: str) -> str | None:

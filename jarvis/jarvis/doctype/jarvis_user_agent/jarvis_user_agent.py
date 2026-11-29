@@ -87,6 +87,16 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Everyone's memory of this agent goes with it (it would block the delete as a link).
 		memory.delete_for_agent(self.name)
+		# The people's threads with it would sit in the root chat list with nothing to
+		# talk to. Archive them (system context: the owner deletes, the threads belong
+		# to everyone who used the agent). A run's chat is left as it was.
+		frappe.db.set_value(
+			"Jarvis Conversation",
+			{"user_agent": self.agent_id, "agent_initiated": 0, "status": "Active"},
+			"status",
+			"Archived",
+			update_modified=False,
+		)
 
 	def after_delete(self):
 		from jarvis.chat import user_agent_sync
