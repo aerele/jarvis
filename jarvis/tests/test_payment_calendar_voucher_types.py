@@ -18,7 +18,7 @@ from frappe.utils import add_days, nowdate
 from jarvis.payment_calendar import builtin_reader, sources
 from jarvis.payment_calendar.errors import ReaderFallback
 from jarvis.tests import _erpnext_masters as masters
-from jarvis.tests.payment_calendar_majors import GATE_NO_V15_READER_PINS, v16_only
+from jarvis.tests.payment_calendar_majors import IS_V15
 from jarvis.tests.test_payment_calendar_builtin_reader import (
 	INVOICE_TYPES,
 	PARTY_TYPES,
@@ -189,7 +189,6 @@ class VoucherCase(ReaderCase):
 		)
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestVoucherTypeScenarios(VoucherCase):
 	"""One test per voucher type. The `add_*` builders put one scenario into the fixture company for a side.
 
@@ -571,10 +570,16 @@ class TestVoucherTypeScenarios(VoucherCase):
 		bank journal net per employee on the payroll's key.
 		"""
 		self.both_sides(lambda side: self.add_payroll(side, with_party=True))
-		self.assertEqual(
-			self.rows("Payable", "voucher_type", "voucher_no", "remaining"),
-			[("Payroll Entry", self.fx.prefix + "PayrollWithEmployees", "200.00")],
-		)
+		if IS_V15:
+			# Frappe 15: the report has no Payroll Entry arm (get_voucher_balance), so the journals keep
+			# their own rows and no Payroll Entry row exists; the reader equals today's read (both_sides).
+			types = {voucher_type for (voucher_type,) in self.rows("Payable", "voucher_type")}
+			self.assertEqual(types, {"Journal Entry"})
+		else:
+			self.assertEqual(
+				self.rows("Payable", "voucher_type", "voucher_no", "remaining"),
+				[("Payroll Entry", self.fx.prefix + "PayrollWithEmployees", "200.00")],
+			)
 		self.assertEqual(self.rows("Receivable", "voucher_type"), [])
 
 	def test_payroll_entry_default_path_without_party(self):
@@ -790,7 +795,6 @@ class TestVoucherTypeScenarios(VoucherCase):
 				self.assertTrue(result["rows"])
 
 
-@v16_only(GATE_NO_V15_READER_PINS)
 class TestRealControllerVoucherTypes(VoucherCase):
 	"""Real Sales Invoices from ERPNext's own controller; headers and ledger come from ERPNext."""
 
@@ -941,9 +945,14 @@ class TestRealControllerVoucherTypes(VoucherCase):
 	def test_pos_return_with_its_own_outstanding(self):
 		"""A POS return that updates its own outstanding: the refund payment line is against the return itself."""
 		_, result = self.pos_return(own_outstanding=1)
+		# Frappe 15 has no `is_return` test in `update_voucher_balance`: the return's own negative line counts
+		# as paid, not as a credit note. The reader equals today's read on both majors (pos_return).
+		expected = [("100.00", "0.00", "100.00", "0.00"), ("100.00", "100.00", "0.00", "0.00")]
+		if IS_V15:
+			expected = [("100.00", "100.00", "0.00", "0.00")] * 2
 		self.assertEqual(
 			sorted((row["original"], row["paid"], row["credit"], row["remaining"]) for row in result["rows"]),
-			[("100.00", "0.00", "100.00", "0.00"), ("100.00", "100.00", "0.00", "0.00")],
+			expected,
 		)
 
 	def test_consolidated_pos_invoice(self):
