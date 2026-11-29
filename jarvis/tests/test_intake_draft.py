@@ -1163,6 +1163,13 @@ class TestIntakeDraft(FrappeTestCase):
 		values["rounded_total"] = 990.00
 		self.assertIn("Total differs", draft._total_mismatch(row, fake))
 
+	def test_filled_doc_applies_the_doctype_defaults_before_the_fill(self):
+		# ERPNext's fill needs defaults such as the company before insert(); get_doc only
+		# applies them inside insert(), so the fill stopped with "Please select a Company".
+		doc = draft._filled_doc({"doctype": PARENT, "title": "t"})
+		self.assertEqual(doc.urgency, "Medium")
+		self.assertEqual(doc.title, "t")
+
 	def test_a_failing_tax_fill_still_saves_the_draft_without_taxes(self):
 		row = self._reading_row({"title": "T"})
 

@@ -865,7 +865,11 @@ def _filled_doc(payload: dict):
 	fill can raise on a partly read payload, and a draft that used to save without taxes
 	must still save. On a failure the fill is rolled back and the Document is rebuilt from
 	the payload, since the failed call may have half-changed it."""
-	doc = frappe.get_doc(copy.deepcopy(payload))
+	# new_doc, not get_doc: it applies the doctype's and the uploader's defaults (the company
+	# first of all) the way a new form does. ERPNext's fill needs the company and would stop
+	# with "Please select a Company", because get_doc only gets those defaults inside insert().
+	doc = frappe.new_doc(payload["doctype"])
+	doc.update({k: v for k, v in copy.deepcopy(payload).items() if k != "doctype"})
 	savepoint = "jarvis_intake_fill"
 	frappe.db.savepoint(savepoint)
 	try:
