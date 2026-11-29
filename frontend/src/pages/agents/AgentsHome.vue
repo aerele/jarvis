@@ -38,7 +38,7 @@
 			<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
 			<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
 			<span class="text-p-base text-ink-gray-6">
-				Create an agent, then set it up in the chat.
+				Create an agent and tell it what to do.
 			</span>
 			<Tooltip :text="limitReason" :disabled="limits.can_create">
 				<Button
@@ -96,7 +96,7 @@ import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
-import { setChatPrefill } from "@/composables/chatPrefill";
+import { waitForAgentChat } from "@/lib/agentStartLoop";
 import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread";
 import { errMessage } from "@/lib/errors";
 import AgentStrip from "./components/AgentStrip.vue";
@@ -152,22 +152,19 @@ async function open(name, { quiet = false } = {}) {
 	}
 }
 
-// An agent that was off or not synced: ask again every 3 s for up to 2 minutes, then open the
-// thread by itself. It stops when the page goes or another agent is picked.
-const READY_EVERY_MS = 3000;
-const READY_FOR_MS = 2 * 60 * 1000;
+// An agent that was off or not synced: ask again every 3 s for up to 2 minutes (the loop is
+// shared with the create wizard), then open the thread by itself. It stops when the page goes
+// or another agent is picked.
 let lastStartError = "";
 let gone = false;
 let readyRun = 0;
 async function getReady(name) {
 	const run = ++readyRun;
-	const until = Date.now() + READY_FOR_MS;
 	preparing.value = true;
-	while (!gone && run === readyRun && Date.now() < until) {
-		if (await open(name, { quiet: true })) return;
-		await new Promise((r) => setTimeout(r, READY_EVERY_MS));
-	}
-	if (run !== readyRun) return;
+	await waitForAgentChat(() => open(name, { quiet: true }), {
+		shouldStop: () => gone || run !== readyRun,
+	});
+	if (gone || run !== readyRun) return;
 	preparing.value = false;
 	startError.value = lastStartError || startError.value;
 }
@@ -216,11 +213,10 @@ async function onDeleted(name) {
 	if (next) await open(next.name);
 }
 
-// A new agent is set up in the root chat, not in a form.
+// The wizard made the agent and opens its thread itself (with "Getting the agent ready").
 function onCreated(agent) {
 	upsert(agent);
-	setChatPrefill({ text: `Help me set up my agent ${agent.agent_name}.`, autoSend: true });
-	router.push("/");
+	selected.value = agent.name; // so the page is not blank if the wizard closes before the thread opens
 }
 
 onMounted(() => {

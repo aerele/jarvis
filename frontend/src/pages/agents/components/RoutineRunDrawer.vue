@@ -69,7 +69,7 @@
 					>
 						<div class="flex items-center gap-2">
 							<span class="text-base font-medium text-ink-gray-8">
-								{{ s.step_no }}. {{ s.label || s.step }}
+								{{ s.step_no }}. {{ s.label || `Step ${s.step_no}` }}
 							</span>
 							<Badge
 								variant="subtle"

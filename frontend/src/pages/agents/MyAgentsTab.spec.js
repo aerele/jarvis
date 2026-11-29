@@ -50,12 +50,11 @@ vi.mock("frappe-ui", () => ({
 	},
 }));
 vi.mock("@/components/list/PlainRows.vue", () => ({ default: { template: "<div />" } }));
-vi.mock("./UserAgentDialog.vue", () => ({
+vi.mock("./components/AgentCreateDialog.vue", () => ({
 	default: {
-		name: "UserAgentDialog",
-		props: ["modelValue", "agent"],
-		emits: ["update:modelValue", "saved"],
-		template: `<div v-if="modelValue" class="dialog" :data-agent="agent ? agent.name : ''" />`,
+		name: "AgentCreateDialog",
+		props: ["modelValue"],
+		template: `<div v-if="modelValue" class="wizard" />`,
 	},
 }));
 
@@ -108,7 +107,7 @@ describe("MyAgentsTab: empty and loading", () => {
 		const news = w.findAll('button[data-label="New agent"]');
 		expect(news).toHaveLength(1);
 		await news[0].trigger("click");
-		expect(w.get(".dialog").attributes("data-agent")).toBe("");
+		expect(w.find(".wizard").exists()).toBe(true);
 	});
 
 	it("says it is loading", () => {
@@ -260,7 +259,9 @@ describe("MyAgentsTab: actions", () => {
 		);
 		expect(btn(row(w, "c"), "Chat").attributes("disabled")).toBeUndefined();
 		expect(btn(row(w, "c"), "Run now").attributes("disabled")).toBeDefined();
-		expect(btn(row(w, "c"), "Run now").attributes("data-tooltip")).toContain("add a prompt");
+		expect(btn(row(w, "c"), "Run now").attributes("data-tooltip")).toContain(
+			"prompt for each run"
+		);
 	});
 
 	it("shows the server's sentence when Chat is refused", async () => {
@@ -286,10 +287,16 @@ describe("MyAgentsTab: actions", () => {
 		expect(w.emitted("upsert")[0][0]).toBe(off);
 	});
 
-	it("opens the dialog on the agent", async () => {
-		const w = mountTab({ agents: [agent("a"), agent("b")] });
-		await btn(row(w, "b"), "Edit").trigger("click");
-		expect(w.get(".dialog").attributes("data-agent")).toBe("b");
+	it("has no Edit button and no tool picker: an agent is changed on its own page", () => {
+		const w = mountTab({ agents: [agent("a")] });
+		expect(w.find('button[data-label="Edit"]').exists()).toBe(false);
+		expect(w.text()).not.toMatch(/tool/i);
+	});
+
+	it("New agent opens the create wizard, never the old editor", async () => {
+		const w = mountTab({ agents: [agent("a")] });
+		await w.get('button[data-label="New agent"]').trigger("click");
+		expect(w.find(".wizard").exists()).toBe(true);
 	});
 
 	it("asks before deleting, then deletes", async () => {

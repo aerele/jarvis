@@ -615,6 +615,19 @@
 			<!-- Scene-day layout (lib/holidayStage.js says when): a big centred mark and the
 			     greeting over the same starter cards, link and catalog, with the holiday scene's
 			     art on a layer above. Every other day takes the normal layout below. -->
+			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
+			     (Agents UX). Static; its suggestions fill the composer. -->
+			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
+				<div class="jv-welcome-col">
+					<AgentGreeting
+						:avatar="agentThread.avatar"
+						:name="agentThread.agentName"
+						:job="agentThread.job"
+						:locked="agentLocked"
+						@pick="fillInput"
+					/>
+				</div>
+			</div>
 			<HolidayStage
 				v-else-if="showWelcome && stageOn"
 				:greeting="greeting"
@@ -715,8 +728,16 @@
 					     "Open chat") whose first message hasn't landed yet - render a
 					     quiet placeholder instead of an empty scroll area, since
 					     showWelcome no longer treats this case as a fresh chat. -->
+					<AgentGreeting
+						v-if="agentMode && hasCurrentMessageSnapshot && !visibleMessages.length"
+						:avatar="agentThread.avatar"
+						:name="agentThread.agentName"
+						:job="agentThread.job"
+						:locked="agentLocked"
+						@pick="fillInput"
+					/>
 					<p
-						v-if="!visibleMessages.length"
+						v-else-if="!visibleMessages.length"
 						style="
 							margin: 0;
 							padding: 8px 0;
@@ -4327,6 +4348,8 @@ import {
 } from "@/utils/voiceAudioMirror";
 import { setMacroPrefill } from "@/composables/macroPrefill";
 import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
+import { agentComposerFill } from "@/composables/agentComposer";
+import AgentGreeting from "@/components/chat/AgentGreeting.vue";
 import { setDashboardPrefill } from "@/composables/dashboardPrefill";
 import { useConfirm } from "@/composables/useConfirm";
 import { promptSupportCopy } from "@/composables/useSupportCopyPrompt";
@@ -11583,6 +11606,11 @@ function fillInput(text) {
 		composerRef.value?.focusInput();
 	});
 }
+// The Agents panel hands a sentence to THIS agent thread's composer (New routine). It fills and
+// focuses the composer; it never sends.
+watch(agentComposerFill, (v) => {
+	if (v && agentMode.value) fillInput(v.text);
+});
 function openErpDesk() {
 	window.open("/app", "_blank");
 }

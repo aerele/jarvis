@@ -1,5 +1,5 @@
 <template>
-	<ChatView>
+	<ChatView :class="themed ? 'agent-themed' : null" :style="themeVars">
 		<template v-if="active" #agent-strip>
 			<div class="flex shrink-0 items-center border-b">
 				<AgentStrip
@@ -33,6 +33,7 @@
 							@updated="roster.upsert"
 							@deleted="onDeleted"
 							@restarted="onRestarted"
+							@ask="onAsk"
 						/>
 					</div>
 				</template>
@@ -45,6 +46,7 @@
 					@updated="roster.upsert"
 					@deleted="onDeleted"
 					@restarted="onRestarted"
+					@ask="onAsk"
 				/>
 			</aside>
 		</template>
@@ -61,13 +63,15 @@ import { useRoute, useRouter } from "vue-router";
 import { Button, Dialog, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
 import { startUserAgentChat } from "@/api/userAgents";
-import { setChatPrefill } from "@/composables/chatPrefill";
+import { fillAgentComposer } from "@/composables/agentComposer";
 import {
 	agentThread,
+	briefJob,
 	isAgentThreadOn,
 	openAgentThread,
 	refuseAgentStart,
 } from "@/lib/agentThread";
+import { agentThemeVars } from "@/lib/agentTheme";
 import { errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
 import { useAgentRoster } from "./useAgentRoster";
@@ -92,6 +96,14 @@ const active = computed(() => isAgentThreadOn(route.params.id));
 const current = computed(
 	() => roster.agents.value.find((a) => a.name === agentThread.agentRow) || null
 );
+
+// The agent's accent (never on a normal chat or an agent without a preset colour): CSS variables
+// on the chat root plus a class that scopes the rules in the style block below. The accent
+// variables of the open agent thread, or null (normal chat, no preset colour).
+const themeVars = computed(() =>
+	active.value && current.value ? agentThemeVars(current.value.avatar?.color) : null
+);
+const themed = computed(() => !!themeVars.value);
 
 let reloadedFor = "";
 async function ensureRoster() {
@@ -122,6 +134,22 @@ watch(
 	{ immediate: true }
 );
 
+// What the greeting and the empty thread need to know about the agent.
+watch(
+	() => [
+		active.value,
+		current.value?.avatar?.shape,
+		current.value?.avatar?.color,
+		current.value?.instructions,
+	],
+	([on]) => {
+		if (!on) return;
+		agentThread.avatar = current.value?.avatar || null;
+		agentThread.job = briefJob(current.value?.instructions);
+	},
+	{ immediate: true }
+);
+
 function togglePanel() {
 	if (shell.mobile) sheetOpen.value = !sheetOpen.value;
 	else panelOpen.value = !panelOpen.value;
@@ -139,11 +167,15 @@ async function pick(row) {
 	}
 }
 
-// A new agent is set up in the root chat: the builder tools are refused inside agent sessions.
+// The wizard made the agent and opens its thread itself: the frame only keeps the roster current.
 function onCreated(agent) {
 	roster.upsert(agent);
-	setChatPrefill({ text: `Help me set up my agent ${agent.agent_name}.`, autoSend: true });
-	router.push("/");
+}
+
+// A sentence from the panel goes into this thread's composer. It never sends.
+function onAsk(text) {
+	sheetOpen.value = false;
+	fillAgentComposer(text);
 }
 
 function onRestarted(res) {
@@ -164,3 +196,33 @@ async function onDeleted(name) {
 	}
 }
 </script>
+
+<style>
+/* Agent accent, scoped to the chat root of an agent that has a preset colour. ACCENT ONLY: the
+   selected pill, a 2px line on the chat header, the user's own bubble, the send button. Never a
+   background of the page or the colour of body text. --agent-accent is dark enough for a white
+   label (lib/agentTheme.js: every preset keeps 4.5:1 or more). The soft tint is mixed with the
+   theme's own surface, so the dark theme gets a dark tint. The rules need !important and the
+   extra class: the chat sets these colours inline and in scoped rules of its own. */
+.jv-root.agent-themed .jv-chat-header {
+	border-top: 2px solid var(--agent-accent);
+}
+.jv-root.agent-themed [data-agent][aria-pressed="true"] {
+	background: var(--agent-accent-soft) !important;
+}
+.jv-root.agent-themed .jv-ububble {
+	background: var(--agent-accent-soft) !important;
+}
+.jv-root.agent-themed .jv-sendbtn.ready:not(:disabled),
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
+	background: var(--agent-accent) !important;
+	border-color: var(--agent-accent) !important;
+}
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
+	filter: brightness(0.92);
+}
+.jv-root.agent-themed .jv-sendbtn.ready svg,
+.jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) svg {
+	stroke: #fff !important;
+}
+</style>

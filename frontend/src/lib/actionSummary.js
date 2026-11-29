@@ -484,6 +484,45 @@ function receiptNames(tool, args, data, outcome) {
 	return [];
 }
 
+// The two doctypes the root chat's builder saves. Everything else keeps its Desk link.
+const AGENT_DOCTYPE = "Jarvis User Agent";
+const ROUTINE_DOCTYPE = "Jarvis Routine";
+
+// {target, subject} for a saved agent or routine, or null for any other write. The route is
+// the result's `spa_route`, else /agents?agent=<row> (a routine: the agents entry).
+function savedAgentLink(tool, args, data, doctype, names) {
+	const isAgent = tool === "save_agent" || doctype === AGENT_DOCTYPE;
+	const isRoutine = tool === "save_routine" || doctype === ROUTINE_DOCTYPE;
+	if (!isAgent && !isRoutine) return null;
+	if (isAgent) {
+		const who = String(data.agent_name || args.agent_name || "").trim();
+		const row = data.agent || data.name || names[0] || args.agent || "";
+		const label = `Open ${who || "the agent"}`;
+		return {
+			subject: who ? `the agent ${who}` : "the agent",
+			target: {
+				name: label,
+				url: "",
+				to:
+					data.spa_route ||
+					(row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+				label,
+			},
+		};
+	}
+	const title = String(data.title || args.title || "").trim();
+	const row = args.agent || data.agent_row || "";
+	return {
+		subject: title ? `the routine ${title}` : "a routine",
+		target: {
+			name: "Open the agent",
+			url: "",
+			to: data.spa_route || (row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+			label: "Open the agent",
+		},
+	};
+}
+
 // The render-ready receipt: { outcome, icon, tone, title, subject, doctype,
 // action, count, targets:[{name,url}], error, reference }.
 export function receiptView(tool, args, result, outcome) {
@@ -524,8 +563,15 @@ export function receiptView(tool, args, result, outcome) {
 		targets = names.map((n) => ({ name: n, url: docUrl(doctype, n) }));
 	}
 
+	// A saved agent or routine opens on the Agents page, never the raw Desk record, and its
+	// id is never the link text (the person has a name for it).
+	const agentLink = savedAgentLink(tool, args, data, doctype, names);
+	if (agentLink) targets = ran ? [agentLink.target] : []; // nothing to open when it did not run
+
 	let subject;
-	if (tool === "schedule_run") {
+	if (agentLink) {
+		subject = agentLink.subject;
+	} else if (tool === "schedule_run") {
 		// The macro it made or scheduled, linked to its page in the app, and when.
 		const label =
 			data.macro_name || args.title || args.macro || shortPrompt(args.prompt) || "the work";

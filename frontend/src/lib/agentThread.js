@@ -15,6 +15,8 @@ export const agentThread = reactive({
 	agentId: "",
 	agentName: "",
 	modelRef: "", // the agent's own model, set by the Agents frame once it has the agent row
+	avatar: null, // {shape, color} of the agent, set by the Agents frame (greeting, theme)
+	job: "", // the first sentence of the agent's brief, set by the Agents frame (greeting)
 });
 
 export function clearAgentThread() {
@@ -25,7 +27,20 @@ export function clearAgentThread() {
 		agentId: "",
 		agentName: "",
 		modelRef: "",
+		avatar: null,
+		job: "",
 	});
+}
+
+// The first sentence of a brief, at most 140 characters, for the empty-thread greeting.
+export function briefJob(text, max = 140) {
+	const flat = String(text || "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!flat) return "";
+	const first = flat.match(/^.*?[.!?](?=\s|$)/);
+	const sentence = first ? first[0] : flat;
+	return sentence.length > max ? sentence.slice(0, max - 1).trimEnd() + "\u2026" : sentence;
 }
 
 export const isAgentThreadOn = (id) =>
