@@ -129,6 +129,11 @@ CURATED_WRITES = (
 	"submit_doc",
 	"send_email",
 )
+# The tools that make a file (PDF, Excel) for the caller. They are audited file writes
+# (``api._WRITE_TOOLS``, never gated: no card), so not pure reads, but they only turn data
+# the caller can read into a file and change nothing in the ERP: both levels get them.
+# A channel session still refuses them (not pure reads, see ``tool_refusal``).
+EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document", "report_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # Read tools in the shared policy that only a marketplace delegate run can use.
 _DELEGATE_ONLY = frozenset({"get_engagement_config", "get_bank_recon_inputs"})
@@ -332,8 +337,9 @@ def level_word(row) -> str:
 
 def level_tools(level: str) -> list[str]:
 	"""The tools a level gives on this site, sorted: every pickable pure read plus
-	``call_connector`` (the broker allows only safe reads at "Read only") and the two
-	routine tools (own web thread only, ``builder.refuse_agent_session``), and at
+	``call_connector`` (the broker allows only safe reads at "Read only"), the two
+	routine tools (own web thread only, ``builder.refuse_agent_session``), the file
+	tools (``EXPORT_TOOLS``), and at
 	"Can make changes" the curated writes too. Custom has no derived list: ``[]``."""
 	if level not in (LEVEL_READ, LEVEL_CHANGE):
 		return []
@@ -342,6 +348,7 @@ def level_tools(level: str) -> list[str]:
 	if CONNECTOR_CALL in pickable:
 		tools.add(CONNECTOR_CALL)
 	tools.update(t for t in ROUTINE_TOOLS if t in pickable)
+	tools.update(t for t in EXPORT_TOOLS if t in pickable)
 	if level == LEVEL_CHANGE:
 		tools.update(t for t in CURATED_WRITES if t in pickable)
 	return sorted(tools)

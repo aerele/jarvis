@@ -97,16 +97,39 @@ class TestAbilityLevels(AbilityCase):
 		read = user_agents.level_tools(READ)
 		change = user_agents.level_tools(CHANGE)
 		pure = sorted(t for t in pickable if user_agents.is_pure_read(t))
-		self.assertEqual(read, sorted(set(pure) | {"call_connector", *user_agents.ROUTINE_TOOLS}))
+		extras = {"call_connector", *user_agents.ROUTINE_TOOLS, *user_agents.EXPORT_TOOLS}
+		self.assertEqual(read, sorted(set(pure) | extras))
 		self.assertEqual(change, sorted(set(read) | set(user_agents.CURATED_WRITES)))
 		for tool in read:
-			if tool not in ("call_connector", *user_agents.ROUTINE_TOOLS):
+			if tool not in extras:
 				self.assertNotIn(tool, api._WRITE_TOOLS, tool)
 				self.assertNotIn(tool, api._GATED_WRITES, tool)
 		# Adding a tool later must fail here loudly, not cut the list in silence.
 		self.assertLessEqual(len(change) + len(user_agents.MEMORY_TOOLS), user_agents.MAX_TOOLS)
 		row = {"ability_level": CHANGE, "memory_enabled": 1}
 		self.assertEqual(user_agents.effective_tools(row), change + list(user_agents.MEMORY_TOOLS))
+
+	def test_both_levels_make_files_without_a_card(self):
+		export = {"download_pdf", "export_excel", "export_query", "report_pdf", "export_document"}
+		self.assertEqual(set(user_agents.EXPORT_TOOLS), export)
+		for level in (READ, CHANGE):
+			self.assertTrue(export <= set(user_agents.level_tools(level)), level)
+		for tool in export:
+			self.assertIn(tool, api._WRITE_TOOLS, tool)
+			self.assertNotIn(tool, api._GATED_WRITES, tool)
+
+	def test_a_read_only_agent_session_may_call_the_export_tools(self):
+		agent = self.level_agent(READ)
+		key = WEB_KEY.format(agent.agent_id)
+		for tool in ("export_excel", "download_pdf", "export_query", "report_pdf", "export_document"):
+			with self.subTest(tool=tool):
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
+		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "create_doc"))
+
+	def test_the_card_lists_the_file_line_at_both_levels(self):
+		for level in (READ, CHANGE):
+			lines = card.ability_view({"ability_level": level}, user_agents.level_tools(level))["abilities"]
+			self.assertIn("Make PDF and Excel files from your data", lines)
 
 	def test_every_curated_write_is_pickable_and_asks_first(self):
 		pickable = user_agents.pickable_tools()
@@ -226,6 +249,13 @@ class TestTelegramReadsOnly(AbilityCase):
 		for tool in ("get_list", "get_doc", "recall", "remember"):
 			with self.subTest(tool=tool):
 				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
+
+	def test_a_channel_session_still_refuses_the_export_tools(self):
+		agent = self.level_agent(READ)
+		key = TELEGRAM_KEY.format(agent.agent_id)
+		for tool in user_agents.EXPORT_TOOLS:
+			with self.subTest(tool=tool):
+				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), TELEGRAM_SENTENCE)
 
 	def test_a_custom_agent_on_telegram_reads_only_too(self):
 		agent = self.make_agent(tools_json='["get_list", "send_email"]', enabled=1)

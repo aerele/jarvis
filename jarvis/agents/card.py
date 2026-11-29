@@ -205,6 +205,7 @@ _ABILITY_LINES = (
 	("Create, update and submit records", ("create_doc", "update_doc", "submit_doc")),
 	("Send email", ("send_email",)),
 )
+_FILE_LINE = ("Make PDF and Excel files from your data", user_agents.EXPORT_TOOLS)
 
 
 def ability_view(row, tools: list[str]) -> dict:
@@ -220,6 +221,8 @@ def ability_view(row, tools: list[str]) -> dict:
 	else:
 		can_change = level == user_agents.LEVEL_CHANGE
 		lines = ["Read your ERP data"]
+		if have.intersection(_FILE_LINE[1]):
+			lines.append(_FILE_LINE[0])
 		lines += [line for line, grants in _ABILITY_LINES if have.intersection(grants)]
 		if user_agents.CONNECTOR_CALL in have:
 			lines.append("Use your connected apps" if can_change else "Look things up in your connected apps")
