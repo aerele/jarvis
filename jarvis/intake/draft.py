@@ -841,22 +841,15 @@ def _attach_and_comment(row, doc, lines: list[str], resumed: bool, note: str = "
 
 
 def _fill_taxes(doc) -> None:
-	"""Fill the taxes table from the tax template the way the form does when a template is
-	picked. A server-side insert only does it when Accounts Settings has "Add Taxes from
-	Taxes and Charges Template" on, and ERPNext picks a default template only for a new
-	form, so without this an ERPNext draft keeps a template and no tax rows. Does nothing
-	for a target without ERPNext's helper, with tax rows already read, or without a template."""
-	df = doc.meta.get_field("taxes_and_charges")
-	if not (df and df.options and doc.meta.get_field("taxes") and hasattr(doc, "append_taxes_from_master")):
+	"""Let an ERPNext transaction fill its own missing values (tax template and rows, party
+	details) before the insert, as ERPNext does for the documents it maps. A server-side
+	insert only runs ``set_missing_values(for_validate=True)``, which picks the template but
+	appends no rows, so a draft would keep a template and no tax rows. ERPNext fills only
+	what is empty, so read values survive. Does nothing for a target without
+	``set_missing_values`` or a ``taxes`` table, or one that already has tax rows."""
+	if not (doc.meta.get_field("taxes") and hasattr(doc, "set_missing_values")) or doc.get("taxes"):
 		return
-	if doc.get("taxes") or doc.get("is_pos"):
-		return
-	if not doc.get("taxes_and_charges") and doc.get("company"):
-		defaults = frappe.get_list(
-			df.options, filters={"is_default": 1, "company": doc.company}, pluck="name", limit=1
-		)
-		doc.taxes_and_charges = defaults[0] if defaults else None
-	doc.append_taxes_from_master(df.options)
+	doc.set_missing_values()
 
 
 def _insert(
