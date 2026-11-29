@@ -228,6 +228,54 @@ def chat_recovery_stats() -> dict:
 	}
 
 
+# What the Sync connection button tells the operator, per heal outcome (jarvis.connection_heal).
+_SYNC_MESSAGES = {
+	"changed": (True, "changed", "Picked up the container's new address. Chat uses it from now on."),
+	"unchanged": (True, "unchanged", "Already up to date: the address admin reports is the one in use."),
+	"no_url": (False, "no_address", "Admin has no container address for this site yet. Try again later."),
+	"not_ready": (
+		False,
+		"not_ready",
+		"Admin reports the container is not ready yet (it may still be starting after a move). "
+		"Try again in a minute.",
+	),
+	"rejected": (
+		False,
+		"refused",
+		"Kept the current address: admin answered with an older assignment than the one in use.",
+	),
+	"held": (
+		False,
+		"refused",
+		"Kept the current address: admin named a different container for the same assignment. "
+		"Try again in a minute; contact support if this keeps happening.",
+	),
+	"busy": (False, "busy", "A sync is already running. Try again in a minute."),
+	"unreachable": (
+		False,
+		"unreachable",
+		"Could not reach admin. Check Test Admin Connection, then try again.",
+	),
+	"error": (False, "error", "The new address could not be saved. See the Error Log."),
+}
+
+
+@frappe.whitelist(methods=["POST"])
+def sync_connection_now() -> dict:
+	"""Fetch this site's container address from admin now (the Sync connection button). Uses the
+	same heal as the automatic triggers (no site proof), ignores admin's self-heal switch and the
+	no-progress backoff. Returns ``{ok, kind, message}``, never the address."""
+	require_jarvis_admin()
+	from jarvis import connection_heal
+
+	try:
+		outcome = connection_heal.heal("button", manual=True)["outcome"]
+	except Exception as e:
+		return {"ok": False, "kind": "error", "message": f"Could not reach admin ({type(e).__name__})."}
+	ok, kind, message = _SYNC_MESSAGES.get(outcome, (False, "error", f"Unexpected result: {outcome}."))
+	return {"ok": ok, "kind": kind, "message": message}
+
+
 @frappe.whitelist(methods=["POST"])
 def reset_agent_pairing() -> dict:
 	"""Clear the cached chat-device pairing and re-pair from scratch.
