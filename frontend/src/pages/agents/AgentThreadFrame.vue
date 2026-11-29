@@ -32,6 +32,7 @@
 					<div class="flex h-[70vh] flex-col overflow-hidden">
 						<AgentPanel
 							:agent="current"
+							:refresh-key="activityKey"
 							@updated="roster.upsert"
 							@deleted="onDeleted"
 							@restarted="onRestarted"
@@ -40,6 +41,22 @@
 					</div>
 				</template>
 			</Dialog>
+		</template>
+		<!-- The agent catches up after a settings change: a slim line above the composer. -->
+		<template v-if="active && current && agentThread.sync" #agent-sync-note>
+			<div
+				data-sync-note
+				class="flex items-center gap-2 px-5 pb-2 text-p-sm text-ink-gray-6"
+			>
+				<template v-if="agentThread.sync === 'syncing'">
+					<JvSpinner />
+					<span>Updating the agent</span>
+				</template>
+				<template v-else>
+					<span>This agent is not ready yet.</span>
+					<Button v-if="current.is_owner" label="Retry sync" @click="retrySync" />
+				</template>
+			</div>
 		</template>
 		<!-- The agent's small avatar before its name in the page header. -->
 		<template v-if="active && current" #agent-title>
@@ -50,6 +67,7 @@
 				<AgentPanel
 					:agent="current"
 					collapsible
+					:refresh-key="activityKey"
 					@collapse="togglePanel"
 					@updated="roster.upsert"
 					@deleted="onDeleted"
@@ -66,20 +84,31 @@
 // it adds the Agents chrome around the chat: strip above, panel on the right (a Dialog on a
 // narrow screen). ChatView keeps its own route handling; it only tells this frame which agent
 // the loaded conversation belongs to, through lib/agentThread.
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
+import {
+	computed,
+	defineAsyncComponent,
+	inject,
+	onBeforeUnmount,
+	onMounted,
+	ref,
+	watch,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Button, Dialog, Tooltip, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
-import { startUserAgentChat } from "@/api/userAgents";
+import { getAgent } from "@/api/agentsFramework";
+import { retryUserAgentSync, startUserAgentChat } from "@/api/userAgents";
+import JvSpinner from "@/components/JvSpinner.vue";
 import { fillAgentComposer } from "@/composables/agentComposer";
 import {
+	agentJobLine,
 	agentThread,
-	briefJob,
 	isAgentThreadOn,
 	openAgentThread,
 	refuseAgentStart,
 } from "@/lib/agentThread";
 import { agentThemeVars } from "@/lib/agentTheme";
+import { waitForAgentSync } from "@/lib/agentSync";
 import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
@@ -117,7 +146,9 @@ const themeVars = computed(() =>
 const themed = computed(() => !!themeVars.value);
 
 // Agents with a reply the person has not looked at yet: a dot on their pill.
-const unreadRows = computed(() => roster.agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name));
+const unreadRows = computed(() =>
+	roster.agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name)
+);
 
 // A clean view: the app sidebar collapses while an agent thread is open and comes back as it
 // was when the person leaves (lib/agentsScreen). A switch from one agent to the next lets go
@@ -126,6 +157,8 @@ let held = false;
 watch(
 	active,
 	(on) => {
+		// The wizard never survives a swap of the page around it: no frame reopens it.
+		if (!on) createOpen.value = false;
 		if (on && !held) enterAgentsScreen();
 		else if (!on && held) leaveAgentsScreen();
 		held = on;
@@ -151,6 +184,73 @@ onBeforeUnmount(() => {
 	if (active.value) roster.refresh().finally(() => setOpenAgent(""));
 	else setOpenAgent("");
 });
+
+// A card settled in this chat (a routine saved from it, say) or a reply that ended: the panel
+// reads its routines and runs again. The panel also does it on focus and every 30 s.
+const socket = inject("$socket", null);
+const activityKey = ref(0);
+let activityTimer = null;
+function onSocketEvent(ev) {
+	if (!active.value || !ev) return;
+	const conv = ev.conversation_id || ev.conversation;
+	const mine = ev.kind === "run:end" && conv === agentThread.conversation;
+	if (ev.kind !== "action:settled" && !mine) return;
+	clearTimeout(activityTimer);
+	activityTimer = setTimeout(() => activityKey.value++, 400);
+}
+onMounted(() => socket?.on("jarvis:event", onSocketEvent));
+onBeforeUnmount(() => {
+	socket?.off("jarvis:event", onSocketEvent);
+	clearTimeout(activityTimer);
+});
+
+// After a settings change the agent syncs, and a message sent meanwhile is refused: the composer
+// waits (ChatView reads agentThread.sync) until get_agent says Synced, for up to 2 minutes, then
+// it opens again and offers Retry sync.
+let syncRun = 0;
+let syncing = "";
+async function watchSync(row) {
+	const run = ++syncRun;
+	syncing = row;
+	agentThread.sync = "syncing";
+	const res = await waitForAgentSync(() => getAgent(row), {
+		onAgent: roster.upsert,
+		shouldStop: () => run !== syncRun || !active.value || agentThread.agentRow !== row,
+	});
+	if (run !== syncRun) return;
+	syncing = "";
+	agentThread.sync = res === "timeout" || res === "failed" ? "stuck" : "";
+}
+watch(
+	() => [active.value, current.value?.name, current.value?.sync?.status],
+	([on, name, status]) => {
+		if (!on || !name) {
+			syncRun++;
+			syncing = "";
+			agentThread.sync = "";
+		} else if (status === "Pending") {
+			if (syncing !== name) watchSync(name);
+		} else if (status === "Synced" && agentThread.sync) {
+			syncRun++;
+			syncing = "";
+			agentThread.sync = "";
+		}
+	},
+	{ immediate: true }
+);
+onBeforeUnmount(() => {
+	syncRun++;
+	agentThread.sync = "";
+});
+async function retrySync() {
+	try {
+		roster.upsert(await retryUserAgentSync(current.value.name));
+	} catch (e) {
+		toast.error(errMessage(e));
+		return;
+	}
+	if (current.value?.sync?.status === "Pending") watchSync(current.value.name);
+}
 
 let reloadedFor = "";
 async function ensureRoster() {
@@ -192,7 +292,7 @@ watch(
 	([on]) => {
 		if (!on) return;
 		agentThread.avatar = current.value?.avatar || null;
-		agentThread.job = briefJob(current.value?.instructions);
+		agentThread.job = agentJobLine(current.value);
 	},
 	{ immediate: true }
 );
@@ -230,17 +330,13 @@ function onRestarted(res) {
 	openAgentThread(router, res, { replace: true });
 }
 
-// After a delete: the next agent's thread, or /agents when none is left.
+// After a delete: out of the deleted thread at once, to the next agent (or /agents when none is left).
 async function onDeleted(name) {
 	sheetOpen.value = false;
+	// Leave the deleted thread at once; /agents opens the named agent's thread, or says none is left.
+	const next = roster.agents.value.find((a) => a.name !== name);
+	router.replace(next ? { name: "AgentsList", query: { agent: next.name } } : "/agents");
 	await roster.remove(name);
-	const next = roster.agents.value[0];
-	if (!next) return router.replace("/agents");
-	try {
-		openAgentThread(router, await startUserAgentChat(next.name), { replace: true });
-	} catch {
-		router.replace("/agents");
-	}
 }
 </script>
 

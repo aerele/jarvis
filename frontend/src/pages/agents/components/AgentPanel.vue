@@ -2,7 +2,10 @@
 	<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
 		<!-- The agent: a large avatar and its name centred, the gear and the collapse control at the
 		     top right, Share under the name for the owner. -->
-		<div data-panel-head class="relative flex shrink-0 flex-col items-center gap-2 px-5 pb-3 pt-6">
+		<div
+			data-panel-head
+			class="relative flex shrink-0 flex-col items-center gap-2 px-5 pb-3 pt-6"
+		>
 			<div class="absolute right-3 top-3 flex items-center gap-1">
 				<Tooltip text="Agent settings">
 					<Button
@@ -47,12 +50,13 @@
 			<div class="flex flex-col gap-6 px-5 pb-6 pt-3">
 				<!-- A shared person has runs too (their own copies of routines): the run view with
 				     its Approve and Reject must stay reachable for them. -->
-				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent">
+				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent" :tick="tick">
 					<template #routines>
 						<AgentRoutinesSection
 							:key="'routines-' + agent.name"
 							:agent="agent"
 							:thread="thread"
+							:tick="tick"
 							@ask="(text) => emit('ask', text)"
 						/>
 						<!-- The one placeholder: where the agent's own browser will live. -->
@@ -106,11 +110,12 @@
 // its settings, a hide control) and one scrollable Activity column: Waiting for you, Routines, Recent runs,
 // Apps and, for the owner, Telegram. The settings Dialog holds the rest (name, look, brief,
 // what it may do, model, memory, Enabled, Start over, Delete). The chat itself is the page.
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { Badge, Button, Tooltip, toast } from "frappe-ui";
 import { deleteAgent } from "@/api/agentsFramework";
 import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
+import { useAgentRefresh } from "@/lib/agentRefresh";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentAppsSection from "./AgentAppsSection.vue";
 import AgentComputerSection from "./AgentComputerSection.vue";
@@ -127,8 +132,17 @@ const props = defineProps({
 	thread: { type: Boolean, default: true },
 	// the side column of a thread: it offers a control to hide itself
 	collapsible: { type: Boolean, default: false },
+	// the frame bumps this when a card in the chat was settled: the routines and runs read again
+	refreshKey: { type: Number, default: 0 },
 });
 const emit = defineEmits(["updated", "deleted", "restarted", "ask", "collapse"]);
+
+// The Activity column reads its routines and runs again on a signal from the frame, when the
+// page regains focus and every 30 s while the panel is open (a routine saved from the chat shows).
+const tick = ref(0);
+const bump = () => tick.value++;
+watch(() => props.refreshKey, bump);
+useAgentRefresh(bump, { intervalMs: 30000 });
 
 const settingsOpen = ref(false);
 const accessOpen = ref(false);

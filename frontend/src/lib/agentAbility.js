@@ -5,11 +5,19 @@ export const ABILITY_OPTIONS = [
 		value: "read",
 		label: "Read only",
 		text: "It reads your ERP data and answers.",
+		lines: ["Reads your ERP data", "Answers your questions"],
 	},
 	{
 		value: "change",
 		label: "Can make changes",
 		text: "It can also add comments, create and update records and send email. It asks you first.",
+		lines: [
+			"Reads your ERP data",
+			"Adds comments and tags",
+			"Creates and updates records",
+			"Sends email",
+			"Asks you before it changes or sends anything",
+		],
 	},
 ];
 

@@ -78,3 +78,19 @@ describe("AgentStrip unread mark", () => {
 		expect(w.find("[data-unread]").exists()).toBe(false);
 	});
 });
+
+describe("AgentStrip long names", () => {
+	it("ends a long name in an ellipsis and gives the full name in a Tooltip", () => {
+		const long = {
+			...agent("a"),
+			agent_name: "Overdue invoices follow up for the northern region",
+		};
+		const w = mount(AgentStrip, { props: { agents: [long] } });
+		const label = w.find("[data-agent='a'] [data-agent-label]");
+		expect(label.classes()).toContain("truncate");
+		expect(label.text()).toBe(long.agent_name);
+		expect(w.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
+			true
+		);
+	});
+});

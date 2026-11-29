@@ -1,8 +1,10 @@
 // The agents a person can open, and the limits on creating one. Shared by the Agents
 // frame (strip + panel around a thread) and /agents (which opens a thread).
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, ref } from "vue";
 import { getAgentLimits, listAgents } from "@/api/agentsFramework";
 import { publishAgents } from "@/lib/agentUnread";
+
+export { useAgentRefresh } from "@/lib/agentRefresh";
 
 export function useAgentRoster() {
 	const agents = ref([]);
@@ -52,18 +54,4 @@ export function useAgentRoster() {
 	}
 
 	return { agents, limits, loaded, limitReason, load, refresh, upsert, remove };
-}
-
-// The unread marks stay fresh while the Agents screen is open: a quiet re-read every 60 s and
-// whenever the page comes back into view. Call it from setup; it stops with the component.
-export function useAgentRefresh(refresh, { intervalMs = 60000 } = {}) {
-	const tick = () => !document.hidden && refresh();
-	const timer = setInterval(tick, intervalMs);
-	document.addEventListener("visibilitychange", tick);
-	window.addEventListener("focus", tick);
-	onBeforeUnmount(() => {
-		clearInterval(timer);
-		document.removeEventListener("visibilitychange", tick);
-		window.removeEventListener("focus", tick);
-	});
 }

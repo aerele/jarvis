@@ -139,7 +139,11 @@ import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
 import { timeAgo } from "@/utils/datetime";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
-const props = defineProps({ agent: { type: Object, required: true } });
+const props = defineProps({
+	agent: { type: Object, required: true },
+	// bumped by the panel to read the runs again
+	tick: { type: Number, default: 0 },
+});
 
 const RECENT = 5;
 const COLUMNS = [
@@ -192,4 +196,5 @@ watch(drawerOpen, (v) => {
 
 onMounted(load);
 watch(() => props.agent.name, load);
+watch(() => props.tick, load);
 </script>

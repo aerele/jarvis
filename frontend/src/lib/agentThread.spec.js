@@ -176,3 +176,45 @@ describe("briefJob", () => {
 		expect(agentThread.job).toBe("");
 	});
 });
+
+describe("agentJobLine", () => {
+	it("uses a job field when the agent has one", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		expect(
+			agentJobLine({ job: "Chase overdue invoices.", instructions: "You are Bot." })
+		).toBe("Chase overdue invoices.");
+	});
+
+	it("takes the person's own words from a wizard-made brief, not the boilerplate", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		const brief =
+			"You are Stock bot. Help the person who uses you with their work in Jarvis. Use only your tools.\n\n" +
+			"Your job, in the words of the person who made you:\nWatch stock and tell me early. Then more.\n\nRules:\n- Ask first.";
+		expect(agentJobLine({ instructions: brief })).toBe("Watch stock and tell me early.");
+	});
+
+	it("skips leading 'You are' sentences and takes the next one", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		expect(
+			agentJobLine({
+				instructions: "You are Sam. You are calm. Chase late payers. Be brief.",
+			})
+		).toBe("Chase late payers.");
+	});
+
+	it("omits the line when only the boilerplate is left", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		const stock =
+			"You are Sam. Help the person who uses you with their work in Jarvis. Use only your tools.";
+		expect(agentJobLine({ instructions: stock })).toBe("");
+		expect(agentJobLine({ instructions: "You are Sam." })).toBe("");
+		expect(agentJobLine({})).toBe("");
+	});
+
+	it("keeps the line to 140 characters", async () => {
+		const { agentJobLine } = await import("./agentThread");
+		expect(agentJobLine({ instructions: "Do " + "x".repeat(300) }).length).toBeLessThanOrEqual(
+			140
+		);
+	});
+});

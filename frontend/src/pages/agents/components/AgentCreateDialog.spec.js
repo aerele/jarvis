@@ -148,6 +148,31 @@ describe("AgentCreateDialog wizard", () => {
 		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
 	});
 
+	it("closes the dialog before the route is pushed, and leaves nothing open on top of the thread", async () => {
+		api.createAgent.mockResolvedValue({ name: "UA-1", agent_name: "Stock bot" });
+		ua.startUserAgentChat.mockResolvedValue({ conversation: "C9", agent: "UA-1" });
+		const w = mount(AgentCreateDialog, {
+			props: {
+				modelValue: true,
+				"onUpdate:modelValue": (v) => w.setProps({ modelValue: v }),
+			},
+		});
+		let openAtPush = null;
+		router.push.mockImplementation(
+			() => (openAtPush = w.emitted("update:modelValue")?.at(-1)?.[0])
+		);
+		await w.find("input.fc").setValue("Stock bot");
+		await click(w, "Next");
+		await click(w, "Next");
+		await click(w, "Create");
+		await flushPromises();
+		expect(router.push).toHaveBeenCalledWith("/c/C9");
+		expect(openAtPush).toBe(false);
+		expect(w.props("modelValue")).toBe(false);
+		expect(w.find(".dialog").exists()).toBe(false);
+		router.push.mockReset();
+	});
+
 	it("never hands the new agent to the root chat", async () => {
 		const src = (await import("node:fs")).readFileSync(
 			"src/pages/agents/components/AgentCreateDialog.vue",

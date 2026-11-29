@@ -22,8 +22,14 @@ describe("AgentAbilityChoice", () => {
 	});
 
 	it("explains the chosen option when the agent has no lines of its own", () => {
-		expect(mountChoice().text()).toContain("It reads your ERP data and answers.");
-		expect(mountChoice({ modelValue: "change" }).text()).toContain("It asks you first.");
+		expect(
+			mountChoice()
+				.findAll("[data-ability-lines] li")
+				.map((l) => l.text())
+		).toEqual(["Reads your ERP data", "Answers your questions"]);
+		const change = mountChoice({ modelValue: "change" }).findAll("[data-ability-lines] li");
+		expect(change.length).toBeGreaterThan(3);
+		expect(change.at(-1).text()).toBe("Asks you before it changes or sends anything");
 	});
 
 	it("shows the agent's own plain lines under the choice", () => {

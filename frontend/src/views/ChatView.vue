@@ -2813,6 +2813,8 @@
 					</template>
 				</Banner>
 
+				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
+				<slot name="agent-sync-note" />
 				<div style="max-width: 1280px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
@@ -2826,7 +2828,13 @@
 						v-model="input"
 						:attachments="composerAttachments"
 						:busy="busy"
-						:disabled="holdActive || booting || !!chosenSuggestion || agentLocked"
+						:disabled="
+							holdActive ||
+							booting ||
+							!!chosenSuggestion ||
+							agentLocked ||
+							agentThread.sync === 'syncing'
+						"
 						:canSend="canSend"
 						:sendTitle="voiceSendBlockReason"
 						:placeholder="composerPlaceholder"

@@ -19,7 +19,9 @@
 				<Badge variant="subtle" theme="green" label="Connected" />
 			</div>
 		</div>
-		<p class="px-1 text-p-sm text-ink-gray-5">Connect an app once. All your agents can use it.</p>
+		<p class="px-1 text-p-sm text-ink-gray-5">
+			Connect an app once. All your agents can use it.
+		</p>
 	</section>
 </template>
 

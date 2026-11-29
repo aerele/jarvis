@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import frameSource from "./AgentThreadFrame.vue?raw";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const fw = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn() }));
-const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
+const fw = vi.hoisted(() => ({ listAgents: vi.fn(), getAgentLimits: vi.fn(), getAgent: vi.fn() }));
+const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn(), retryUserAgentSync: vi.fn() }));
 const composer = vi.hoisted(() => ({ fillAgentComposer: vi.fn() }));
 const shell = vi.hoisted(() => ({
 	mobile: false,
@@ -23,14 +23,19 @@ vi.mock("frappe-ui", async () => (await import("./components/frappeUiStubs.js"))
 vi.mock("@/views/ChatView.vue", () => ({
 	default: {
 		template:
-			"<div class='chat'><header><slot name='agent-title' /></header><slot name='agent-strip' /><main /><slot name='agent-panel' /></div>",
+			"<div class='chat'><header><slot name='agent-title' /></header><slot name='agent-strip' /><main /><slot name='agent-sync-note' /><slot name='agent-panel' /></div>",
 	},
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
 	__esModule: true,
 	default: {
 		name: "AgentPanel",
-		props: { agent: Object, thread: { default: true }, collapsible: Boolean },
+		props: {
+			agent: Object,
+			thread: { default: true },
+			collapsible: Boolean,
+			refreshKey: Number,
+		},
 		emits: ["deleted", "restarted", "ask", "collapse"],
 		template:
 			"<div class='panel' :data-agent='agent.name'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
@@ -104,6 +109,7 @@ beforeEach(() => {
 	router.push.mockReset();
 	router.replace.mockReset();
 	composer.fillAgentComposer.mockReset();
+	fw.getAgent.mockReset();
 	fw.listAgents.mockResolvedValue([agent("a"), agent("b", { model_ref: "gpt" })]);
 	fw.getAgentLimits.mockResolvedValue({
 		feature_enabled: true,
@@ -312,14 +318,13 @@ describe("AgentThreadFrame, an agent thread", () => {
 		expect(router.replace).toHaveBeenCalledWith("/c/C-NEW");
 	});
 
-	it("deleting the agent opens the next agent's thread", async () => {
+	it("deleting the agent leaves the deleted thread at once, for the next agent", async () => {
 		thread("C1", "a");
-		ua.startUserAgentChat.mockResolvedValue({ conversation: "C8", agent: "b" });
 		const w = await mountFrame();
 		await w.find(".gone").trigger("click");
-		await flushPromises();
-		expect(ua.startUserAgentChat).toHaveBeenCalledWith("b");
-		expect(router.replace).toHaveBeenCalledWith("/c/C8");
+		// no wait for any server answer: the route has already moved
+		expect(router.replace).toHaveBeenCalledWith({ name: "AgentsList", query: { agent: "b" } });
+		expect(ua.startUserAgentChat).not.toHaveBeenCalled();
 	});
 
 	it("deleting the last agent goes to /agents", async () => {
@@ -331,7 +336,6 @@ describe("AgentThreadFrame, an agent thread", () => {
 		expect(router.replace).toHaveBeenCalledWith("/agents");
 	});
 });
-
 
 describe("AgentThreadFrame, the composer and the header", () => {
 	it("colours the composer edge with the accent, drops the brand ring, and rings on focus", () => {
@@ -374,9 +378,27 @@ describe("AgentThreadFrame, the composer and the header", () => {
 	});
 });
 
+describe("AgentThreadFrame, the create dialog", () => {
+	it("is closed when the thread page is swapped around it and is not reopened after", async () => {
+		thread("C1", "a");
+		const w = await mountFrame();
+		await w.find("[data-label='New agent']").trigger("click");
+		expect(w.find(".create").exists()).toBe(true);
+		agentThread.conversation = "elsewhere"; // the swap: the thread is not on screen for a moment
+		await flushPromises();
+		agentThread.conversation = "C1";
+		await vi.dynamicImportSettled();
+		await flushPromises();
+		expect(w.find(".create").exists()).toBe(false);
+	});
+});
+
 describe("AgentThreadFrame, the unread mark", () => {
 	it("marks another agent's pill when its last reply is newer than the one seen", async () => {
-		localStorage.setItem("jarvis-agent-seen", JSON.stringify({ a: "2026-11-01 10:00:00", b: "" }));
+		localStorage.setItem(
+			"jarvis-agent-seen",
+			JSON.stringify({ a: "2026-11-01 10:00:00", b: "" })
+		);
 		resetAgentUnread();
 		fw.listAgents.mockResolvedValue([
 			agent("a", { thread: "CA", last_reply_at: "2026-11-02 10:00:00" }),
@@ -473,5 +495,111 @@ describe("AgentThreadFrame, the app sidebar", () => {
 		expect(shell.setSpaciousView).not.toHaveBeenCalledWith(false);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(shell.setSpaciousView).toHaveBeenLastCalledWith(false);
+	});
+});
+
+describe("AgentThreadFrame, routines and runs refresh", () => {
+	const socketMock = () => {
+		const handlers = [];
+		return {
+			on: (_, fn) => handlers.push(fn),
+			off: (_, fn) => handlers.splice(handlers.indexOf(fn), 1),
+			emit: (ev) => handlers.forEach((h) => h(ev)),
+			handlers,
+		};
+	};
+	const mountWithSocket = async (socket) => {
+		const w = mount(AgentThreadFrame, {
+			attachTo: document.body,
+			global: { provide: { $socket: socket } },
+		});
+		mounted.push(w);
+		await vi.dynamicImportSettled();
+		await flushPromises();
+		await vi.dynamicImportSettled();
+		await flushPromises();
+		return w;
+	};
+
+	it("bumps the panel's refresh key when a card is settled, or a reply ends in this thread", async () => {
+		vi.useFakeTimers();
+		const socket = socketMock();
+		thread("C1", "a");
+		const w = await mountWithSocket(socket);
+		const key = () => w.findComponent({ name: "AgentPanel" }).props("refreshKey");
+		expect(key()).toBe(0);
+		socket.emit({ kind: "action:settled" });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(key()).toBe(1);
+		socket.emit({ kind: "run:end", conversation_id: "C1" });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(key()).toBe(2);
+		socket.emit({ kind: "run:end", conversation_id: "OTHER" });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(key()).toBe(2);
+	});
+
+	it("stops listening when the frame goes", async () => {
+		const socket = socketMock();
+		thread("C1", "a");
+		const w = await mountWithSocket(socket);
+		expect(socket.handlers).toHaveLength(1);
+		w.unmount();
+		expect(socket.handlers).toHaveLength(0);
+	});
+});
+
+describe("AgentThreadFrame, the agent catches up after a settings change", () => {
+	const pending = (extra = {}) =>
+		agent("a", { is_owner: true, sync: { status: "Pending" }, ...extra });
+	const synced = () => agent("a", { is_owner: true, sync: { status: "Synced" } });
+
+	it("shows Updating the agent and holds the composer until get_agent says Synced", async () => {
+		vi.useFakeTimers();
+		fw.listAgents.mockResolvedValue([pending(), agent("b")]);
+		fw.getAgent.mockResolvedValueOnce(pending()).mockResolvedValue(synced());
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(w.find("[data-sync-note]").text()).toContain("Updating the agent");
+		expect(agentThread.sync).toBe("syncing");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(agentThread.sync).toBe("syncing"); // asked once, still pending
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(agentThread.sync).toBe("");
+		expect(w.find("[data-sync-note]").exists()).toBe(false);
+		expect(fw.getAgent).toHaveBeenCalledWith("a");
+	});
+
+	it("gives up after 2 minutes, opens the composer and offers Retry sync", async () => {
+		vi.useFakeTimers();
+		fw.listAgents.mockResolvedValue([pending(), agent("b")]);
+		fw.getAgent.mockResolvedValue(pending());
+		thread("C1", "a");
+		const w = await mountFrame();
+		await vi.advanceTimersByTimeAsync(125000);
+		expect(agentThread.sync).toBe("stuck");
+		expect(w.find("[data-sync-note]").text()).toContain("not ready yet");
+		ua.retryUserAgentSync.mockResolvedValue(pending());
+		fw.getAgent.mockResolvedValue(synced());
+		await w.find("[data-sync-note] [data-label='Retry sync']").trigger("click");
+		await vi.advanceTimersByTimeAsync(3500);
+		expect(ua.retryUserAgentSync).toHaveBeenCalledWith("a");
+		expect(agentThread.sync).toBe("");
+	});
+
+	it("shows nothing for an agent that is already synced", async () => {
+		fw.listAgents.mockResolvedValue([synced(), agent("b")]);
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(w.find("[data-sync-note]").exists()).toBe(false);
+		expect(fw.getAgent).not.toHaveBeenCalled();
+	});
+
+	it("ChatView holds the composer only while syncing and offers the slot above it", async () => {
+		const src = (await import("node:fs")).readFileSync("src/views/ChatView.vue", "utf8");
+		expect(src).toContain("agentThread.sync === 'syncing'");
+		expect(src.indexOf('<slot name="agent-sync-note" />')).toBeLessThan(
+			src.indexOf("<Composer")
+		);
 	});
 });

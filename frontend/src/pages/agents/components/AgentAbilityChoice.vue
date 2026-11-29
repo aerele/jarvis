@@ -23,7 +23,13 @@
 		>
 			<li v-for="(line, i) in lines" :key="i">{{ line }}</li>
 		</ul>
-		<p v-else-if="chosen" class="text-p-sm text-ink-gray-6">{{ chosen.text }}</p>
+		<ul
+			v-else-if="chosen && chosen.lines"
+			data-ability-lines
+			class="list-inside list-disc text-p-sm text-ink-gray-6"
+		>
+			<li v-for="(line, i) in chosen.lines" :key="i">{{ line }}</li>
+		</ul>
 	</div>
 </template>
 
@@ -44,4 +50,5 @@ const emit = defineEmits(["update:modelValue"]);
 
 const chosen = computed(() => ABILITY_OPTIONS.find((o) => o.value === props.modelValue));
 const lines = computed(() => (props.abilities || []).filter(Boolean));
+// With no lines from the agent (the create wizard), the chosen option's own short list shows.
 </script>

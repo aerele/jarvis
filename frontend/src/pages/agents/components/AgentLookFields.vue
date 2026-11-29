@@ -1,6 +1,6 @@
 <template>
 	<div class="flex flex-col items-center gap-4">
-		<AgentAvatar data-look-preview :avatar="{ shape: shapeValue, color: colorValue }" size="xl" />
+		<AgentAvatar data-look-preview :avatar="{ shape: shapeValue, color }" size="xl" />
 		<!-- The caller's own field (the name in the create wizard), right under the preview. -->
 		<div v-if="$slots.default" class="w-full"><slot /></div>
 		<div role="group" aria-label="Shape" data-shapes class="flex items-center gap-2">
@@ -15,7 +15,7 @@
 				:data-shape="s.value"
 				@click="emit('update:shape', s.value)"
 			>
-				<AgentAvatar :avatar="{ shape: s.value, color: colorValue }" size="md" />
+				<AgentAvatar :avatar="{ shape: s.value, color }" size="md" />
 			</Button>
 		</div>
 		<div
@@ -29,13 +29,15 @@
 				:key="c.value"
 				class="!size-7 !min-w-0 !rounded-full !p-0 hover:!opacity-90"
 				:class="
-					c.value === colorValue ? 'ring-2 ring-ink-gray-7 ring-offset-2 ring-offset-surface-white' : ''
+					color && c.value === color
+						? 'ring-2 ring-ink-gray-7 ring-offset-2 ring-offset-surface-white'
+						: ''
 				"
 				:style="{ backgroundColor: c.value }"
 				variant="ghost"
 				:disabled="disabled"
 				:aria-label="c.label"
-				:aria-pressed="c.value === colorValue ? 'true' : 'false'"
+				:aria-pressed="color && c.value === color ? 'true' : 'false'"
 				:data-color="c.value"
 				@click="emit('update:color', c.value)"
 			/>
@@ -61,5 +63,5 @@ const props = defineProps({
 const emit = defineEmits(["update:shape", "update:color"]);
 
 const shapeValue = computed(() => props.shape || AVATAR_SHAPES[0].value);
-const colorValue = computed(() => props.color || AVATAR_COLORS[0].value);
+// No stored colour: the neutral avatar and no swatch picked (the wizard always starts with one).
 </script>

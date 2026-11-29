@@ -54,7 +54,9 @@ const menu = async (w, row = 0) => {
 
 describe("AgentRoutinesSection", () => {
 	it("loads the routines of the agent and shows steps in words", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalledWith("a1");
 		expect(w.text()).toContain("Routine r1");
@@ -65,14 +67,18 @@ describe("AgentRoutinesSection", () => {
 
 	it("an enabled routine says when it runs", async () => {
 		api.listRoutines.mockResolvedValue([routine("r1", { enabled: true })]);
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.text()).toContain("When you run it");
 		expect(w.text()).not.toContain("Paused");
 	});
 
 	it("a row is a clock, the title, a muted line, the Switch and a More menu, as a soft card", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.find("h3").text()).toBe("Routines");
 		const card = w.find(".rounded-xl");
@@ -82,14 +88,18 @@ describe("AgentRoutinesSection", () => {
 		expect(row.find("i").exists()).toBe(true); // the clock
 		expect(row.text()).toContain("Routine r1");
 		expect(row.find("input.toggle").exists()).toBe(true);
-		expect(row.find(".dropdown [data-label='More'][data-icon='more-horizontal']").exists()).toBe(true);
+		expect(
+			row.find(".dropdown [data-label='More'][data-icon='more-horizontal']").exists()
+		).toBe(true);
 		// the row itself shows no Run now or Delete
 		expect(row.find("[data-label='Run now']").exists()).toBe(false);
 		expect(row.find("[data-label='Delete']").exists()).toBe(false);
 	});
 
 	it("the More menu offers Run now and Delete", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		const m = await menu(w);
 		expect(m.runNow().exists()).toBe(true);
@@ -97,7 +107,9 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("shows no steps list and no step ids: a routine is its title and when it runs", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.find("ol").exists()).toBe(false);
 		expect(w.text()).not.toContain("Read overdue invoices");
@@ -108,13 +120,17 @@ describe("AgentRoutinesSection", () => {
 		api.listRoutines.mockResolvedValue([
 			routine("r1", { enabled: true, trigger: { type: "schedule", cron: "30 9 * * 1-5" } }),
 		]);
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.text()).toContain("Weekdays at 9:30 am");
 	});
 
 	it("New routine hands a sentence to the composer and sends nothing", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await w.find("[data-label='New routine']").trigger("click");
 		expect(w.emitted("ask")[0]).toEqual(["Help me add a routine to this agent."]);
@@ -130,7 +146,9 @@ describe("AgentRoutinesSection", () => {
 
 	it("the Switch calls set_routine_enabled", async () => {
 		api.setRoutineEnabled.mockResolvedValue(routine("r1", { enabled: true }));
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await w.find("input.toggle").setValue(true);
 		await flushPromises();
@@ -143,7 +161,9 @@ describe("AgentRoutinesSection", () => {
 			routine("r1"),
 		]);
 		api.copyRoutine.mockResolvedValue(routine("c1"));
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: false } },
+		});
 		await flushPromises();
 		expect(w.findAll("input.toggle")).toHaveLength(1);
 		expect(w.findAll(".dropdown")).toHaveLength(1); // only the own routine has the menu
@@ -156,7 +176,9 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("an own row of a shared user keeps Switch and Run now", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: false } },
+		});
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(true);
 		expect((await menu(w)).runNow().exists()).toBe(true);
@@ -164,7 +186,9 @@ describe("AgentRoutinesSection", () => {
 
 	it("a row you do not own and that is no template has no controls", async () => {
 		api.listRoutines.mockResolvedValue([routine("r1", { is_owner: false })]);
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: false } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: false } },
+		});
 		await flushPromises();
 		expect(w.find("input.toggle").exists()).toBe(false);
 		expect(w.find(".dropdown").exists()).toBe(false);
@@ -173,7 +197,9 @@ describe("AgentRoutinesSection", () => {
 
 	it("Run now calls run_routine_now", async () => {
 		api.runRoutineNow.mockResolvedValue({ name: "run9", status: "queued", steps: [] });
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();
@@ -182,7 +208,9 @@ describe("AgentRoutinesSection", () => {
 
 	it("shows an empty state with no routines", async () => {
 		api.listRoutines.mockResolvedValue([]);
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.text()).toContain("No routines yet");
 	});
@@ -193,7 +221,9 @@ describe("AgentRoutinesSection", () => {
 			routine("t1", { is_owner: false, is_template: true }),
 		]);
 		api.deleteRoutine.mockResolvedValue({ name: "r1" });
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.findAll(".dropdown")).toHaveLength(1);
 		confirmCalls.length = 0;
@@ -210,7 +240,9 @@ describe("AgentRoutinesSection", () => {
 	it("closes the dialog and drops the row at once, before the server answers", async () => {
 		let finish;
 		api.deleteRoutine.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		expect(w.text()).toContain("Routine r1");
 		await (await menu(w)).del().trigger("click");
@@ -228,7 +260,9 @@ describe("AgentRoutinesSection", () => {
 	it("shows the server's refusal in a toast and keeps the routine", async () => {
 		const err = vi.spyOn(toast, "error");
 		api.deleteRoutine.mockRejectedValue(new Error("This routine has a run in progress."));
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await (await menu(w)).del().trigger("click");
 		await w.find(".dialog [data-label='Delete']").trigger("click");
@@ -238,7 +272,9 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("Cancel on the delete dialog deletes nothing", async () => {
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await (await menu(w)).del().trigger("click");
 		await w.find(".dialog [data-label='Cancel']").trigger("click");
@@ -248,7 +284,9 @@ describe("AgentRoutinesSection", () => {
 
 	it("reloads when the run view closes", async () => {
 		api.runRoutineNow.mockResolvedValue({ name: "run1", status: "queued", steps: [] });
-		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1", can_edit: true } } });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
 		await flushPromises();
 		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();

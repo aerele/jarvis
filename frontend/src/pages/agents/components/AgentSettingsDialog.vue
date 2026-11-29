@@ -83,7 +83,8 @@
 					<AgentMemorySection :key="agent.name" :agent="agent" />
 				</section>
 
-				<section class="flex flex-col gap-2">
+				<!-- Only the owner switches an agent off: a shared person has no Enabled switch. -->
+				<section v-if="agent.is_owner" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Enabled</h3>
 					<Switch
 						:modelValue="!!draft.enabled"

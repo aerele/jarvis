@@ -172,6 +172,9 @@ async function openThread() {
 			try {
 				const res = await startUserAgentChat(created.name);
 				if (mine !== run) return true; // the dialog was closed: stop quietly
+				// Close first, then route: the thread's page swaps the frame around the dialog, and an
+				// open dialog caught in that swap comes back empty on top of the new thread.
+				emit("update:modelValue", false);
 				openAgentThread(router, res);
 				return true;
 			} catch {

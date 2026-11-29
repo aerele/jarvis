@@ -180,10 +180,14 @@ describe("AgentSettingsDialog, what it may do", () => {
 
 	it("does not show the stored lines under a choice that is not saved yet", async () => {
 		const w = await mountDialog();
+		const lines = () => w.findAll("[data-ability-lines] li").map((l) => l.text());
+		const stored = lines();
 		await w.find("[data-ability='change']").trigger("click");
-		expect(w.find("[data-ability-lines]").exists()).toBe(false);
+		// the chosen option's own short list, not the stored lines of the saved level
+		expect(lines()).not.toEqual(stored);
+		expect(lines().at(-1)).toBe("Asks you before it changes or sends anything");
 		await w.find("[data-ability='read']").trigger("click");
-		expect(w.find("[data-ability-lines]").exists()).toBe(true);
+		expect(lines()).toEqual(stored);
 	});
 
 	it("a custom set shows the Badge and is replaced only after a confirm", async () => {
@@ -222,7 +226,8 @@ describe("AgentSettingsDialog for a shared person", () => {
 		expect(w.find("[data-brief]").text()).toBe("Answer sales questions.");
 		expect(w.find("textarea.fc").exists()).toBe(false);
 		expect(save(w).exists()).toBe(false);
-		expect(w.find("input.toggle").attributes("disabled")).toBeDefined();
+		// no Enabled switch for a shared person: only the owner switches an agent off
+		expect(headings(w)).not.toContain("Enabled");
 		expect(w.find("[data-ability='change']").attributes("disabled")).toBeDefined();
 		expect(w.findAll("input.fc")[0].attributes("disabled")).toBeDefined();
 	});

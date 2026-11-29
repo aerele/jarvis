@@ -84,6 +84,8 @@ const props = defineProps({
 	agent: { type: Object, required: true },
 	// false where no chat is open (the /agents fallback): there is no composer to fill
 	thread: { type: Boolean, default: true },
+	// bumped by the panel to read the routines again (a save from the chat, focus, a timer)
+	tick: { type: Number, default: 0 },
 });
 const emit = defineEmits(["ask"]);
 
@@ -184,4 +186,5 @@ watch(drawerOpen, (open) => {
 
 onMounted(load);
 watch(() => props.agent.name, load);
+watch(() => props.tick, load);
 </script>

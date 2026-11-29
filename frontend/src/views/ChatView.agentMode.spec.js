@@ -48,7 +48,13 @@ describe("ChatView agent mode", () => {
 		expect(body).toMatch(/agentMode\.value && agentThread\.agentName/);
 		// locked, chosen follow-up, booting, compacting and trigger building keep priority
 		const msg = body.indexOf("`Message ${agentThread.agentName}`");
-		for (const early of ["agentLocked.value", "chosenSuggestion.value", "booting.value", "compacting.value", "triggerMode.value"]) {
+		for (const early of [
+			"agentLocked.value",
+			"chosenSuggestion.value",
+			"booting.value",
+			"compacting.value",
+			"triggerMode.value",
+		]) {
 			expect(body.indexOf(early)).toBeLessThan(msg);
 		}
 		// a normal chat keeps the brand placeholder
@@ -95,7 +101,7 @@ describe("ChatView agent mode", () => {
 
 	it("U8: an agent thread without an agent row is read only", () => {
 		expect(source).toContain("agentMode.value && !agentThread.agentRow");
-		expect(template).toContain("|| agentLocked");
+		expect(template).toMatch(/\|\|\s+agentLocked/);
 		expect(source).toContain('"You can no longer use this agent."');
 	});
 

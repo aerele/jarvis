@@ -17,6 +17,7 @@ export const agentThread = reactive({
 	modelRef: "", // the agent's own model, set by the Agents frame once it has the agent row
 	avatar: null, // {shape, color} of the agent, set by the Agents frame (greeting, theme)
 	job: "", // the first sentence of the agent's brief, set by the Agents frame (greeting)
+	sync: "", // "" | "syncing" | "stuck": the agent is catching up after a settings change
 });
 
 export function clearAgentThread() {
@@ -29,6 +30,7 @@ export function clearAgentThread() {
 		modelRef: "",
 		avatar: null,
 		job: "",
+		sync: "",
 	});
 }
 
@@ -41,6 +43,30 @@ export function briefJob(text, max = 140) {
 	const first = flat.match(/^.*?[.!?](?=\s|$)/);
 	const sentence = first ? first[0] : flat;
 	return sentence.length > max ? sentence.slice(0, max - 1).trimEnd() + "\u2026" : sentence;
+}
+
+// The greeting's job line: the person's own job text. The create wizard keeps it after "Your job,
+// in the words of the person who made you:" in the brief. For any other brief, the first sentence
+// that is not "You are ..." and not the stock line every brief starts with. "" when nothing is left.
+const JOB_MARK = /Your job, in the words of the person who made you:\s*/i;
+const STOCK = /^(Help the person who uses you with their work in Jarvis|Use only your tools)\.?$/i;
+export function agentJobLine(agent, max = 140) {
+	if (typeof agent?.job === "string" && agent.job.trim()) return briefJob(agent.job, max);
+	const text = String(agent?.instructions || "");
+	const mark = text.match(JOB_MARK);
+	if (mark) {
+		const after = text.slice(mark.index + mark[0].length).split(/\n\s*\nRules:/i)[0];
+		return briefJob(after, max);
+	}
+	const sentences =
+		text
+			.replace(/\s+/g, " ")
+			.trim()
+			.match(/[^.!?]+[.!?]?(?=\s|$)/g) || [];
+	const own = sentences
+		.map((s) => s.trim())
+		.filter((s) => s && !/^You are /i.test(s) && !STOCK.test(s));
+	return own.length ? briefJob(own[0], max) : "";
 }
 
 export const isAgentThreadOn = (id) =>

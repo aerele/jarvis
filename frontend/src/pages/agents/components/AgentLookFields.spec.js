@@ -27,7 +27,9 @@ describe("AgentLookFields", () => {
 			expect(tile.attributes("aria-pressed")).toBe(s.value === "hexagon" ? "true" : "false");
 			expect(tile.attributes("aria-label")).toBe(s.label);
 		}
-		expect(w.find("[data-shape='hexagon'] .agent-avatar").attributes("style")).toContain("clip-path");
+		expect(w.find("[data-shape='hexagon'] .agent-avatar").attributes("style")).toContain(
+			"clip-path"
+		);
 	});
 
 	it("rings the chosen swatch", () => {
@@ -37,10 +39,14 @@ describe("AgentLookFields", () => {
 		expect(w.find("[data-color='#16a34a']").attributes("aria-pressed")).toBe("true");
 	});
 
-	it("defaults to the first shape and colour", () => {
+	it("with no stored colour shows the neutral avatar and picks no swatch", () => {
 		const w = mountLook();
 		expect(w.find("[data-shape='circle']").attributes("aria-pressed")).toBe("true");
-		expect(w.find("[data-color='#2563eb']").attributes("aria-pressed")).toBe("true");
+		for (const c of w.findAll("[data-color]")) {
+			expect(c.attributes("aria-pressed")).toBe("false");
+			expect(c.classes()).not.toContain("ring-2");
+		}
+		expect(w.find("[data-look-preview]").attributes("style")).toContain("#4b5563");
 	});
 
 	it("emits the pick from a tile and from a swatch", async () => {
@@ -61,8 +67,8 @@ describe("AgentLookFields", () => {
 		expect(preview.classes()).toContain("rounded-md");
 		expect(preview.attributes("style")).toContain("#7c3aed");
 		const html = w.html();
-		expect(html.indexOf("data-look-preview")).toBeLessThan(html.indexOf("class=\"name\""));
-		expect(html.indexOf("class=\"name\"")).toBeLessThan(html.indexOf("data-shapes"));
+		expect(html.indexOf("data-look-preview")).toBeLessThan(html.indexOf('class="name"'));
+		expect(html.indexOf('class="name"')).toBeLessThan(html.indexOf("data-shapes"));
 	});
 
 	it("disables every choice when read only", async () => {

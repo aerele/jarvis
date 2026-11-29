@@ -5,7 +5,9 @@
 		<div class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3">
 			<FeatherIcon name="monitor" class="size-4 shrink-0 text-ink-gray-5" />
 			<div class="min-w-0 flex-1">
-				<div class="truncate text-base text-ink-gray-9">{{ agent.agent_name }}'s computer</div>
+				<div class="truncate text-base text-ink-gray-9">
+					{{ agent.agent_name }}'s computer
+				</div>
 				<div class="truncate text-p-sm text-ink-gray-5">Not set up yet</div>
 			</div>
 			<Badge variant="subtle" theme="gray" label="Coming soon" />

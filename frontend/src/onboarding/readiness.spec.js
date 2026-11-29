@@ -420,8 +420,9 @@ describe("maintenance hold banner + send gate", () => {
 		expect(c, "ChatView must render the Composer").not.toBe(-1);
 		const end = chatSrc.indexOf(">", c);
 		// (also while a suggested reply is ticked: SuggestedReplies, Send it or untick it)
-		expect(chatSrc.slice(c, end)).toContain(
-			':disabled="holdActive || booting || !!chosenSuggestion || agentLocked"'
+		// (prettier wraps the long expression: compare with the whitespace collapsed)
+		expect(chatSrc.slice(c, end).replace(/\s+/g, " ")).toContain(
+			':disabled=" holdActive || booting || !!chosenSuggestion || agentLocked ||'
 		);
 	});
 

@@ -63,7 +63,13 @@ describe("AgentPanel as an Activity column", () => {
 	});
 
 	it("shows runs (with the routines and the computer in between), apps and Telegram to the owner", () => {
-		expect(sections(mountPanel())).toEqual(["runs", "routines", "computer", "apps", "telegram"]);
+		expect(sections(mountPanel())).toEqual([
+			"runs",
+			"routines",
+			"computer",
+			"apps",
+			"telegram",
+		]);
 		expect(mountPanel().find("[data-section='runs'] [data-section='routines']").exists()).toBe(
 			true
 		);
@@ -102,10 +108,14 @@ describe("AgentPanel head", () => {
 
 	it("keeps the gear and the hide control as icon buttons with tooltips, the hide one only in a thread column", async () => {
 		const w = mountPanel();
-		expect(w.find(".tooltip[data-text='Agent settings'] [data-icon='settings']").exists()).toBe(true);
+		expect(
+			w.find(".tooltip[data-text='Agent settings'] [data-icon='settings']").exists()
+		).toBe(true);
 		expect(w.find("[data-label='Hide panel']").exists()).toBe(false);
 		const col = mountPanel({ collapsible: true });
-		expect(col.find(".tooltip[data-text='Hide panel'] [data-icon='chevrons-right']").exists()).toBe(true);
+		expect(
+			col.find(".tooltip[data-text='Hide panel'] [data-icon='chevrons-right']").exists()
+		).toBe(true);
 		await col.find("[data-label='Hide panel']").trigger("click");
 		expect(col.emitted("collapse")).toHaveLength(1);
 	});
@@ -113,7 +123,7 @@ describe("AgentPanel head", () => {
 	it("keeps Share visible to the owner under the name", () => {
 		const w = mountPanel();
 		const html = w.find("[data-panel-head]").html();
-		expect(html.indexOf("Sales bot")).toBeLessThan(html.indexOf("data-label=\"Share\""));
+		expect(html.indexOf("Sales bot")).toBeLessThan(html.indexOf('data-label="Share"'));
 	});
 });
 

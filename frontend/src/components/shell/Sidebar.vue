@@ -75,7 +75,9 @@
 							class="size-1.5 rounded-full bg-blue-500"
 							role="img"
 							:aria-label="
-								link.badge === 'agents' ? __('Unread agent replies') : __('Unseen shared chats')
+								link.badge === 'agents'
+									? __('Unread agent replies')
+									: __('Unseen shared chats')
 							"
 						/><Badge v-else :label="badgeLabel(link)" theme="red" variant="subtle" />
 					</template>
@@ -86,7 +88,9 @@
 					v-if="collapsed && badgeCount(link)"
 					class="absolute size-1.5 translate-x-6 translate-y-1 rounded-full"
 					:class="
-						link.badge === 'shared' || link.badge === 'agents' ? 'bg-blue-500' : 'bg-surface-red-5'
+						link.badge === 'shared' || link.badge === 'agents'
+							? 'bg-blue-500'
+							: 'bg-surface-red-5'
 					"
 					:aria-label="
 						link.badge === 'shared'

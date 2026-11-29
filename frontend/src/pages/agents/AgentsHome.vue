@@ -120,7 +120,9 @@ const preparing = ref(false);
 
 const current = computed(() => agents.value.find((a) => a.name === selected.value) || null);
 // Agents with a reply the person has not looked at yet: a dot on their pill.
-const unreadRows = computed(() => agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name));
+const unreadRows = computed(() =>
+	agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name)
+);
 // The marks stay fresh while this screen is open: every 60 s and when the page regains focus.
 useAgentRefresh(refresh);
 
