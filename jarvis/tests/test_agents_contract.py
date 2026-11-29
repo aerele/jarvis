@@ -36,6 +36,7 @@ FIELDS = {
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_bot_username",
+		"ability_level",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),
 	"Jarvis User Agent Connector Action": ("connector", "action"),
@@ -104,6 +105,7 @@ ENDPOINTS = {
 		"list_models",
 		"list_connector_actions_for_pick",
 		"list_skills_for_pick",
+		"list_my_apps",
 	),
 	"api_memory": ("get_my_memory", "set_my_memory", "clear_my_memory"),
 	"api_routines": (

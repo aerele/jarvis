@@ -27,6 +27,7 @@ from jarvis.tools import _agent_run_ctx
 READ = user_agents.LEVEL_READ
 CHANGE = user_agents.LEVEL_CHANGE
 CUSTOM = user_agents.LEVEL_CUSTOM
+COMMENT = {"doctype": "ToDo", "name": "x", "content": "Called the customer."}
 TELEGRAM_SENTENCE = "Open Jarvis to make changes. On Telegram this agent can only read."
 # Minimal arguments that park a card before anything is validated (test_confirm_gate).
 LIGHT_WRITES = (
@@ -51,6 +52,18 @@ class AbilityCase(AgentCardCase):
 
 	def level_agent(self, level, owner=OWNER, **values):
 		return self.make_agent(owner, tools_json="[]", ability_level=level, enabled=1, **values)
+
+	def park_in_thread(self, agent, tool, args):
+		"""``(result, captured mint, conversation)``: ``tool`` called in a new chat of the
+		agent, as the agent's web session does. Nothing may run before the confirm."""
+		with _as(OWNER):
+			conv = user_agents.open_conversation(frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True))
+		_agent_run_ctx.set_session_key(frappe.db.get_value("Jarvis Conversation", conv, "session_key"))
+		patcher, captured = _spy_mint()
+		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
+			r = api._run_tool(tool, dict(args), conversation=conv)
+		self.assertFalse(disp.called, f"{tool} ran before the person confirmed")
+		return r, captured, conv
 
 	def connector_with_flags(self, key="afapps", scope="Shared", owner=None):
 		"""A ready connector: a safe read, a write, and a read the person switched off."""
@@ -161,15 +174,10 @@ class TestOwnersCase(AbilityCase):
 		agent = self.level_agent(CHANGE)
 		key = WEB_KEY.format(agent.agent_id)
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "add_comment"))
-		_agent_run_ctx.set_session_key(key)
-		patcher, captured = _spy_mint()
-		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
-			r = api._run_tool(
-				"add_comment", {"doctype": "ToDo", "name": "x", "content": "Called the customer."}
-			)
-		self.assertFalse(disp.called, "the comment ran before the person confirmed")
+		r, captured, conv = self.park_in_thread(agent, "add_comment", COMMENT)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertIsNotNone(captured.get("token"))
+		self.assertEqual(captured["kwargs"]["conversation"], conv, "the card belongs to the agent's chat")
 
 	def test_a_read_only_agent_is_refused_in_plain_words(self):
 		agent = self.level_agent(READ)
@@ -184,15 +192,13 @@ class TestOwnersCase(AbilityCase):
 	def test_every_write_of_the_level_asks_first_in_a_web_agent_session(self):
 		agent = self.level_agent(CHANGE)
 		key = WEB_KEY.format(agent.agent_id)
-		_agent_run_ctx.set_session_key(key)
 		for tool, args in LIGHT_WRITES:
 			with self.subTest(tool=tool):
 				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
-				patcher, captured = _spy_mint()
-				with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
-					r = api._run_tool(tool, dict(args))
-				self.assertFalse(disp.called, tool)
+				# A fresh chat per tool: one live card per chat.
+				r, captured, conv = self.park_in_thread(agent, tool, args)
 				self.assertEqual(r["data"]["status"], "pending_confirmation", f"{tool}: {r}")
+				self.assertEqual(captured["kwargs"]["conversation"], conv, tool)
 		writes = [t for t in user_agents.level_tools(CHANGE) if not user_agents.is_pure_read(t)]
 		for tool in writes:
 			self.assertIn(tool, api._GATED_WRITES, f"{tool} would run without a card")
@@ -310,12 +316,16 @@ class TestConnectAppsOnce(AbilityCase):
 
 	def test_a_write_action_parks_a_card_for_a_can_make_changes_agent(self):
 		agent = self.level_agent(CHANGE)
-		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
-		patcher, captured = _spy_mint()
-		with _as(OWNER), patcher:
-			r = api._run_tool("call_connector", {"connector": "afapps", "action": "create_issue", "args": {}})
+		args = {"connector": "afapps", "action": "create_issue", "args": {}}
+		r, captured, conv = self.park_in_thread(agent, "call_connector", args)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertEqual(captured["kwargs"]["conversation"], conv)
 		self.execute.assert_not_called()
+		# A read only agent is refused before any card is parked.
+		reader = self.level_agent(READ, agent_name="Reader")
+		r, captured, _conv = self.park_in_thread(reader, "call_connector", args)
+		self.assertEqual(r["data"]["error"]["code"], "action_needs_change_level", r)
+		self.assertIsNone(captured.get("token"))
 
 	def test_list_my_apps_shows_only_the_callers_connected_apps(self):
 		self.connector_with_flags("afmine", scope="Personal", owner=OTHER)
