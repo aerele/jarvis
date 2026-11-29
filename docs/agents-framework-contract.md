@@ -1045,7 +1045,9 @@ a routine to this agent." into the agent's own web chat):
   in its own chat in Jarvis, not here."). `builder.refuse_agent_session(routine=True)` allows
   them only in an agent's own web (`:dashboard:`) session with a known agent; channel sessions
   and routine runs are refused.
-- The routine's `agent` is forced to the session's agent when none is given; any other agent is
+- `agent` is optional on both tools (the Python signatures; the plugin schema still marks it
+  required and must follow). The routine's `agent` is forced to the session's agent when none
+  is given or it names the agent by row name or `agent_id`; any other agent is
   refused with "I can only add routines to myself. Open the other agent to change it."
   (`builder._own_agent`, inside `_routine_draft`, so `propose_routine`, the park precheck and
   the card all apply it). The routine is owned by the session user (a shared user's own thread
