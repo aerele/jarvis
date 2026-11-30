@@ -777,6 +777,15 @@ class TestComputerPersona(ComputerCase):
 		self.assertIn("part of what you are set up to do", listed)
 		self.assertIn("its allowed sites", listed)
 
+	def test_the_computer_line_names_google_as_the_default_search(self):
+		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
+		by itself; the line now names Google, with a way out when Google blocks an automated browser."""
+		from jarvis.chat import user_agent_sync
+
+		line = user_agent_sync._COMPUTER
+		self.assertIn("For a web search use Google", line)
+		self.assertIn("if Google blocks the search", line)
+
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
 		browser for sites with no connected app (a connected app first), and stops for a login, a

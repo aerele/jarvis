@@ -102,7 +102,9 @@ _COMPUTER = (
 	"{sites} is part of what you are set up to do, also when your other instructions name only ERP "
 	"data. Use its command line to run code, work on data and make files such as spreadsheets, PDFs "
 	"and charts. Use its browser for websites that have no connected app; when a connected app can "
-	"do the job, use that first. Type ERP data into a website only when the person asked for it. "
+	"do the job, use that first. For a web search use Google (https://www.google.com/search?q=...), "
+	"unless the person names another search site; if Google blocks the search, use another search "
+	"site and say so. Type ERP data into a website only when the person asked for it. "
 	"{login} When asked, explain in plain words what you can do with the computer."
 )
 # The login sentences: with the operator's saved logins switch on, or off (no sign-in action).
