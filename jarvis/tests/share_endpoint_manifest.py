@@ -144,6 +144,12 @@ _unrelated(
     take_control
     hand_back
     close_computer
+    watch
+    get_preview
+    list_computer_activity
+    list_site_logins
+    save_site_login
+    delete_site_login
     """,
 )
 

@@ -3156,6 +3156,10 @@ def _describe_call(tool: str, args: dict) -> str:
 		from jarvis.agents import computer
 
 		return computer.describe(a)
+	if tool == "computer_act":
+		from jarvis.agents import computer
+
+		return computer.describe_login(a)
 	parts = [tool]
 	for key in (
 		"doctype",
@@ -4143,7 +4147,7 @@ def _build_park_card(
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
-	if tool in ("save_agent", "save_routine", "computer_open"):
+	if tool in ("save_agent", "save_routine", "computer_open", "computer_act"):
 		# The card is the only place the person sees what an agent or routine save does
 		# (Amendments 9): no card, no park, never the one-line fallback.
 		card = confirm_card.build_card(tool, args, preview)
@@ -4383,6 +4387,14 @@ def _connector_precheck_refusal(tool: str, args) -> dict | None:
 	refusal = scrub_value(refusal)
 	_record_tool_audit(tool, args, refusal)
 	return {"ok": True, "data": refusal}
+
+
+def _computer_login_request(args) -> bool:
+	"""RC23: ``computer_act`` sign-in with no saved login of the chatting person for the
+	page's host. ``computer.login_needs_request`` answers False on any doubt."""
+	from jarvis.agents import computer
+
+	return computer.login_needs_request(args)
 
 
 def _computer_reuse_ok(args) -> bool:
@@ -5073,10 +5085,15 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
 	# RC16: the computer the person already confirmed is reused without a second card.
 	_computer_reuse = tool == "computer_open" and _computer_reuse_ok(args)
+	# RC23: a sign-in with no saved login for the page parks a sign-in request card. Not in
+	# _GATED_WRITES (every other computer_act call runs at once), so no armed, skill or
+	# auto mode branch below ever runs it uncarded.
+	_login_request = tool == "computer_act" and _computer_login_request(args)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
 		or (shared_permit and tool_kind(tool) == "write")
+		or _login_request
 	) and not (_connector_safe_read or _computer_reuse):
 		from jarvis.chat import events, pending_confirm
 		from jarvis.tools._bulk import _MAX_BATCH
@@ -5576,6 +5593,19 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				frappe.clear_messages()
 				return _preview_error(e)
 			preview = _pending_preview(tool, args)
+		elif tool == "computer_act":
+			# RC23: the sign-in request in its sealed form (agent, chat and page host from the
+			# session and the pool, never the model). It carries no secret.
+			from jarvis.agents import computer
+
+			try:
+				args = computer.login_precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
+			# What the model reads: wait for the person, never ask for the password.
+			preview["note"] = computer.login_wait(args)
 		elif tool in ("save_agent", "save_routine"):
 			# No card for a save that can only fail (a sixth agent, an unknown step, the
 			# feature off): the same checks the save runs, before the person is asked.

@@ -108,39 +108,75 @@
 				</section>
 
 				<section
-					v-if="agent.is_owner && agent.computer_available"
+					v-if="agent.computer_available && (agent.is_owner || agent.logins_available)"
 					ref="computerEl"
 					data-section="computer"
 					class="flex flex-col gap-2"
 				>
 					<h3 class="text-base font-medium text-ink-gray-9">Computer</h3>
-					<div class="flex items-center gap-3">
-						<Switch
-							:modelValue="!!draft.computer"
-							:disabled="!editable || computerBusy"
-							@update:modelValue="toggleComputer"
-						/>
-						<span class="text-p-base text-ink-gray-8">Give this agent a computer</span>
-					</div>
-					<p class="text-p-sm text-ink-gray-5">
-						A private browser and command line for the person chatting. It starts empty
-						each time.
-					</p>
-					<ErrorMessage :message="computerError" />
-					<template v-if="draft.computer">
-						<FormControl
-							type="textarea"
-							label="Sites it may open"
-							placeholder="example.com"
-							:rows="4"
-							:disabled="!editable"
-							:modelValue="draft.computer_sites"
-							@update:modelValue="(v) => (draft.computer_sites = v)"
-						/>
+					<template v-if="agent.is_owner">
+						<div class="flex items-center gap-3">
+							<Switch
+								:modelValue="!!draft.computer"
+								:disabled="!editable || computerBusy"
+								@update:modelValue="toggleComputer"
+							/>
+							<span class="text-p-base text-ink-gray-8"
+								>Give this agent a computer</span
+							>
+						</div>
 						<p class="text-p-sm text-ink-gray-5">
-							Only these sites open. Use *.example.com for subdomains.
+							A private browser and command line for the person chatting. It starts
+							empty each time.
 						</p>
+						<ErrorMessage :message="computerError" />
+						<template v-if="draft.computer">
+							<div class="flex flex-col gap-2">
+								<span class="text-sm text-ink-gray-7">Sites it may open</span>
+								<div class="flex flex-wrap gap-2">
+									<Button
+										v-for="o in SITE_MODES"
+										:key="o.value"
+										:label="o.label"
+										:variant="
+											draft.computer_sites_mode === o.value
+												? 'solid'
+												: 'subtle'
+										"
+										:disabled="!editable"
+										:aria-pressed="
+											draft.computer_sites_mode === o.value
+												? 'true'
+												: 'false'
+										"
+										:data-sites-mode="o.value"
+										@click="draft.computer_sites_mode = o.value"
+									/>
+								</div>
+							</div>
+							<p
+								v-if="draft.computer_sites_mode === 'any'"
+								class="text-p-sm text-ink-gray-5"
+							>
+								The agent can open any public site. You confirm each time it opens
+								the computer.
+							</p>
+							<template v-else>
+								<FormControl
+									type="textarea"
+									placeholder="example.com"
+									:rows="4"
+									:disabled="!editable"
+									:modelValue="draft.computer_sites"
+									@update:modelValue="(v) => (draft.computer_sites = v)"
+								/>
+								<p class="text-p-sm text-ink-gray-5">
+									Only these sites open. Use *.example.com for subdomains.
+								</p>
+							</template>
+						</template>
 					</template>
+					<SavedLoginsList v-if="agent.logins_available" class="mt-2" />
 				</section>
 
 				<!-- Only the owner switches an agent off: a shared person has no Enabled switch. -->
@@ -197,6 +233,7 @@ import { errMessage } from "@/lib/errors";
 import AgentAbilityChoice from "./AgentAbilityChoice.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
+import SavedLoginsList from "./SavedLoginsList.vue";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -218,8 +255,13 @@ const FIELDS = [
 	"ability",
 	"enabled",
 	"computer",
+	"computer_sites_mode",
 	"computer_sites",
 	...EXTRAS.map((x) => x.key),
+];
+const SITE_MODES = [
+	{ value: "any", label: "Any public website" },
+	{ value: "list", label: "Only these sites" },
 ];
 
 const editable = computed(() => !!props.agent.can_edit);
@@ -234,6 +276,8 @@ function fromAgent(a) {
 		ability: a.ability || "read",
 		enabled: a.enabled ? 1 : 0,
 		computer: a.computer ? 1 : 0,
+		// the agent's real mode; anything but "any" is the list (the server fails closed)
+		computer_sites_mode: a.computer_sites_mode === "any" ? "any" : "list",
 		computer_sites: (a.computer_sites || []).join("\n"),
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
@@ -268,14 +312,14 @@ watch(
 				nextTick(() => computerEl.value?.scrollIntoView?.({ block: "center" }));
 			}
 		}
-	},
+	}
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (draft[k] === old[k]) draft[k] = fresh[k];
-	},
+	}
 );
 
 // One or zero models: nothing to choose, the row is hidden. A list that fails to load hides it too.
@@ -296,7 +340,10 @@ const changed = computed(() => {
 		if (k === "ability" && draft.ability === "custom") return false;
 		// the switch saves on its own; the sites ride Save and only while it is on
 		if (k === "computer") return false;
-		if (k === "computer_sites" && !draft.computer) return false;
+		if ((k === "computer_sites" || k === "computer_sites_mode") && !draft.computer)
+			return false;
+		// the list rides along only while "Only these sites" is chosen
+		if (k === "computer_sites" && draft.computer_sites_mode !== "list") return false;
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
 		return draft[k] !== base[k];
 	});

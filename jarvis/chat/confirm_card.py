@@ -274,6 +274,11 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 		from jarvis.agents import computer
 
 		return computer.confirm_card(args)
+	if tool == "computer_act":
+		# RC23: the sign-in request card (kind login_request), built from the sealed call.
+		from jarvis.agents import computer
+
+		return computer.login_card(args)
 	if tool in ("save_agent", "save_routine"):
 		# Built from the call in its final form (the gate's precheck), exactly as saved.
 		from jarvis.agents import builder

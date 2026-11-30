@@ -3,12 +3,22 @@ import { mount, flushPromises } from "@vue/test-utils";
 
 const api = vi.hoisted(() => ({
 	getComputer: vi.fn(),
+	getPreview: vi.fn(),
+	listComputerActivity: vi.fn(),
 	takeControl: vi.fn(),
 	handBack: vi.fn(),
 	closeComputer: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+
+vi.mock("./ComputerViewerDialog.vue", () => ({
+	default: {
+		name: "ComputerViewerDialog",
+		props: ["modelValue", "agent", "control"],
+		template: "<div class='viewer' :data-control='control' />",
+	},
+}));
 
 import AgentComputerSection from "./AgentComputerSection.vue";
 
@@ -43,6 +53,8 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	Object.values(api).forEach((f) => f.mockReset());
 	api.getComputer.mockResolvedValue(info());
+	api.getPreview.mockResolvedValue({ image: "data:image/png;base64,AAA", at: 1 });
+	api.listComputerActivity.mockResolvedValue([]);
 });
 afterEach(() => {
 	mounted.splice(0).forEach((w) => w.unmount());
@@ -82,12 +94,13 @@ describe("card states", () => {
 		expect(w.find("button").exists()).toBe(false);
 	});
 
-	it("ready, agent in control: page, badge, Take control and Close", async () => {
+	it("ready, agent in control: the picture, the badge and page, Close", async () => {
 		const w = await mountSection();
 		expect(w.find("[data-page]").text()).toBe("Example page");
 		expect(w.find(".badge").text()).toBe("Agent is working");
-		expect(labels(w)).toEqual(["Take control", "Close"]);
-		expect(w.text()).not.toContain("The agent waits");
+		expect(w.find("[data-preview] img").attributes("src")).toBe("data:image/png;base64,AAA");
+		expect(labels(w).filter(Boolean)).toEqual(["Close", "Recent activity"]);
+		expect(w.text()).not.toContain("Take control");
 	});
 
 	it("ready, no title: the address", async () => {
@@ -96,12 +109,10 @@ describe("card states", () => {
 		expect(w.find("[data-page]").text()).toBe("https://example.com/a");
 	});
 
-	it("ready, person in control: badge, Open the screen, Hand back, Close, the waiting line", async () => {
+	it("ready, person in control: the badge says so", async () => {
 		api.getComputer.mockResolvedValue(info({ control: "person" }));
 		const w = await mountSection();
 		expect(w.find(".badge").text()).toBe("You are in control");
-		expect(labels(w)).toEqual(["Open the screen", "Hand back", "Close"]);
-		expect(w.text()).toContain("The agent waits while you are in control.");
 	});
 
 	it("says nothing with a dash and shows no technical word", async () => {
@@ -111,65 +122,62 @@ describe("card states", () => {
 	});
 });
 
-describe("actions", () => {
-	it("Take control opens the returned link in a new tab and shows who is in control", async () => {
-		const win = {};
-		const open = vi.spyOn(window, "open").mockReturnValue(win);
-		api.takeControl.mockResolvedValue({ view_url: "/computer-view/abc", control: "person" });
-		api.getComputer
-			.mockResolvedValueOnce(info())
-			.mockResolvedValue(info({ control: "person" }));
+describe("the picture and the viewer window", () => {
+	it("the picture is a keyboard reachable button that opens the viewer", async () => {
 		const w = await mountSection();
-		await btn(w, "Take control").trigger("click");
-		await flushPromises();
-		expect(api.takeControl).toHaveBeenCalledWith("UA-1");
-		expect(open).toHaveBeenCalledWith("/computer-view/abc", "_blank");
-		expect(win.opener).toBeNull();
-		expect(w.find(".badge").text()).toBe("You are in control");
-		expect(w.find("[data-blocked]").exists()).toBe(false);
+		const b = w.find("button[data-preview]");
+		expect(b.attributes("aria-label")).toBe("Open the computer");
+		expect(w.find(".viewer").exists()).toBe(false);
+		await b.trigger("click");
+		expect(w.find(".viewer").exists()).toBe(true);
+		expect(w.find(".viewer").attributes("data-control")).toBe("agent");
 	});
 
-	it("a blocked pop-up leaves a button that opens the same link on the next click", async () => {
-		const open = vi.spyOn(window, "open").mockReturnValue(null);
-		api.takeControl.mockResolvedValue({ view_url: "/computer-view/abc", control: "person" });
-		api.getComputer
-			.mockResolvedValueOnce(info())
-			.mockResolvedValue(info({ control: "person" }));
-		const w = await mountSection();
-		await btn(w, "Take control").trigger("click");
-		await flushPromises();
-		expect(w.find("[data-blocked]").exists()).toBe(true);
-		open.mockReturnValue({});
-		await btn(w, "Open the screen").trigger("click");
-		await flushPromises();
-		expect(open).toHaveBeenLastCalledWith("/computer-view/abc", "_blank");
-		expect(api.takeControl).toHaveBeenCalledTimes(1);
-		expect(w.find("[data-blocked]").exists()).toBe(false);
-	});
-
-	it("Open the screen with no waiting link takes control again", async () => {
-		const open = vi.spyOn(window, "open").mockReturnValue({});
+	it("passes who is in control to the viewer", async () => {
 		api.getComputer.mockResolvedValue(info({ control: "person" }));
-		api.takeControl.mockResolvedValue({ view_url: "/v/2", control: "person" });
 		const w = await mountSection();
-		await btn(w, "Open the screen").trigger("click");
-		await flushPromises();
-		expect(api.takeControl).toHaveBeenCalledWith("UA-1");
-		expect(open).toHaveBeenCalledWith("/v/2", "_blank");
+		await w.find("button[data-preview]").trigger("click");
+		expect(w.find(".viewer").attributes("data-control")).toBe("person");
 	});
 
-	it("Hand back calls the server and reads the card again", async () => {
-		api.getComputer
-			.mockResolvedValueOnce(info({ control: "person" }))
-			.mockResolvedValue(info());
-		api.handBack.mockResolvedValue(info());
+	it("shows a neutral placeholder while there is no picture", async () => {
+		api.getPreview.mockRejectedValue({ messages: ["The computer is closed."] });
 		const w = await mountSection();
-		await btn(w, "Hand back").trigger("click");
-		await flushPromises();
-		expect(api.handBack).toHaveBeenCalledWith("UA-1");
-		expect(w.find(".badge").text()).toBe("Agent is working");
+		expect(w.find("[data-preview] img").exists()).toBe(false);
+		expect(w.find("[data-placeholder]").exists()).toBe(true);
 	});
 
+	it("says the picture is hidden while a password is on the page, and not otherwise", async () => {
+		api.getPreview.mockResolvedValue({
+			image: "data:image/png;base64,AAA",
+			at: 1,
+			masked: true,
+		});
+		let w = await mountSection();
+		expect(w.find("[data-masked]").text()).toBe("Hidden while a password is on the page.");
+		expect(w.find("[data-preview] img").exists()).toBe(true);
+		api.getPreview.mockResolvedValue({
+			image: "data:image/png;base64,AAA",
+			at: 1,
+			masked: false,
+		});
+		w = await mountSection();
+		expect(w.find("[data-masked]").exists()).toBe(false);
+	});
+
+	it("Recent activity opens the list", async () => {
+		api.listComputerActivity.mockResolvedValue([
+			{ at: "2026-11-30 10:00:00", kind: "shell", target: "ls", ok: true },
+		]);
+		const w = await mountSection();
+		await btn(w, "Recent activity").trigger("click");
+		await flushPromises();
+		expect(api.listComputerActivity).toHaveBeenCalledWith("UA-1", 20);
+		expect(w.find("[data-activity-row]").text()).toContain("Ran a command");
+	});
+});
+
+describe("actions", () => {
 	it("Close asks first, then closes", async () => {
 		api.getComputer.mockResolvedValueOnce(info()).mockResolvedValue(info({ state: "closed" }));
 		api.closeComputer.mockResolvedValue(info({ state: "closed" }));
@@ -177,7 +185,7 @@ describe("actions", () => {
 		await btn(w, "Close").trigger("click");
 		expect(w.find(".dialog").text()).toContain("Close the computer?");
 		expect(w.find(".dialog").text()).toContain(
-			"Everything on it is cleared. Files you did not save are lost.",
+			"Everything on it is cleared. Files you did not save are lost."
 		);
 		expect(api.closeComputer).not.toHaveBeenCalled();
 		await w.find(".dialog [data-confirm]").trigger("click");
@@ -194,12 +202,11 @@ describe("actions", () => {
 		expect(api.closeComputer).not.toHaveBeenCalled();
 	});
 
-	it("shows the backend's sentence inline", async () => {
-		api.takeControl.mockRejectedValue({
-			messages: ["The computer is in use right now. Try again in a few minutes."],
-		});
+	it("shows the backend's sentence inline when Close fails", async () => {
+		api.closeComputer.mockRejectedValue({ messages: ["The computer is in use right now."] });
 		const w = await mountSection();
-		await btn(w, "Take control").trigger("click");
+		await btn(w, "Close").trigger("click");
+		await w.find(".dialog [data-confirm]").trigger("click");
 		await flushPromises();
 		expect(w.find(".err").text()).toContain("The computer is in use right now.");
 	});
@@ -225,12 +232,52 @@ describe("polling", () => {
 		expect(api.getComputer).toHaveBeenCalledTimes(1);
 	});
 
+	it("reads the picture now, then every 3 s, and stops on unmount", async () => {
+		const w = await mountSection();
+		expect(api.getPreview).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(api.getPreview).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(api.getPreview).toHaveBeenCalledTimes(3);
+		w.unmount();
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(api.getPreview).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps the last picture while the next one fails or loads", async () => {
+		const w = await mountSection();
+		expect(w.find("[data-preview] img").attributes("src")).toContain("AAA");
+		api.getPreview.mockRejectedValue({ messages: ["Try again."] });
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(w.find("[data-preview] img").attributes("src")).toContain("AAA");
+		api.getPreview.mockResolvedValue({ image: "data:image/png;base64,BBB", at: 2 });
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(w.find("[data-preview] img").attributes("src")).toContain("BBB");
+	});
+
+	it("takes no picture while the computer is closed", async () => {
+		api.getComputer.mockResolvedValue(info({ state: "closed" }));
+		await mountSection();
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(api.getPreview).not.toHaveBeenCalled();
+	});
+
+	it("does not stack picture reads while one is still loading", async () => {
+		let release;
+		api.getPreview.mockReturnValue(new Promise((r) => (release = r)));
+		await mountSection();
+		await vi.advanceTimersByTimeAsync(9000);
+		expect(api.getPreview).toHaveBeenCalledTimes(1);
+		release({ image: "x", at: 1 });
+	});
+
 	it("stops while the tab is hidden and reads again when it returns", async () => {
 		await mountSection();
 		const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
 		document.dispatchEvent(new Event("visibilitychange"));
 		await vi.advanceTimersByTimeAsync(20000);
 		expect(api.getComputer).toHaveBeenCalledTimes(1);
+		expect(api.getPreview).toHaveBeenCalledTimes(1);
 		hidden.mockReturnValue(false);
 		document.dispatchEvent(new Event("visibilitychange"));
 		await flushPromises();

@@ -197,7 +197,11 @@ def _build(row, user: str, extras: dict) -> dict:
 			# Amendments 17: the agent's computer switch, and whether the site offers one.
 			"computer": bool(cint(row.get("computer"))),
 			"computer_available": extras["computer_available"],
+			# Saved logins need the computer and the operator's switch.
+			"logins_available": extras["computer_available"] and _logins_enabled(),
 			"computer_sites": _computer_sites(row),
+			# Round 2 (RC19): "any" public website, or only the "list".
+			"computer_sites_mode": _computer_sites_mode(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).
 			"thread": extras["threads"].get(row.agent_id, {}).get("thread", ""),
 			"last_reply_at": extras["threads"].get(row.agent_id, {}).get("last_reply_at"),
@@ -285,6 +289,18 @@ def _computer_sites(row) -> list[str]:
 	from jarvis.agents import computer
 
 	return computer.normalise_sites(row.get("computer_sites"))[0]
+
+
+def _computer_sites_mode(row) -> str:
+	from jarvis.agents import computer
+
+	return computer.sites_mode(row)
+
+
+def _logins_enabled() -> bool:
+	from jarvis.agents import computer
+
+	return computer.logins_enabled()
 
 
 def _computer_available(rows: list) -> bool:

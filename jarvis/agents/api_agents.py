@@ -54,6 +54,7 @@ UPDATE_KEYS = frozenset(
 		"telegram_bot_token",
 		"computer",
 		"computer_sites",
+		"computer_sites_mode",
 	}
 )
 # Keys frappe adds to a request that are not fields of the agent.
@@ -126,12 +127,16 @@ def create_agent(
 	job: str | None = "",
 	ability: str | None = "read",
 	enabled: int | str | bool | None = 1,
+	computer: int | str | bool | None = None,
 ) -> dict:
 	"""``data``: AgentDTO of the new agent, complete without the main chat (Amendments 13).
 	Private. ``ability`` is ``read`` or ``change``. ``job`` is the person's own words for
 	what the agent does (at most 2000 characters); the brief is a fixed template around
 	it, or the default brief when it is empty. ``enabled`` (default on) switches it on at
-	once, subject to the usual checks and caps."""
+	once, subject to the usual checks and caps. ``computer`` (Round 2, "no setup needed"):
+	left out, the agent gets the computer when the site offers it and its tools leave room
+	(``user_agents.computer_fits``), else none; 0 switches it off; 1 asks for it and is
+	refused in plain words when it cannot have one."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	name = (agent_name or "").strip()
@@ -140,7 +145,10 @@ def create_agent(
 		"enabled": cint(enabled),
 		"instructions": compose_brief(name, job),
 	}
-	return _ok(_dto(create_card(agent_name, avatar_shape, avatar_color, fields=fields).name))
+	if computer is not None and computer != "":
+		fields["computer"] = cint(computer)
+	doc = create_card(agent_name, avatar_shape, avatar_color, fields=fields, computer_by_default=True)
+	return _ok(_dto(doc.name))
 
 
 def compose_brief(name: str, job) -> str:
@@ -277,7 +285,9 @@ def list_skills_for_pick() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_agent_limits() -> dict:
-	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner}``."""
+	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner, computer_available,
+	logins_available}``. ``computer_available``: the site offers the computer (the create
+	wizard's switch). ``logins_available``: it also has saved logins switched on."""
 	enabled = user_agents.is_enabled()
 	owned = frappe.db.count(DOCTYPE, {"owner": frappe.session.user}) if enabled else 0
 	room = owned < user_agents.MAX_PER_OWNER and frappe.db.count(DOCTYPE) < user_agents.MAX_PER_SITE
@@ -287,8 +297,22 @@ def get_agent_limits() -> dict:
 			"can_create": bool(enabled and room),
 			"owned": owned,
 			"max_per_owner": user_agents.MAX_PER_OWNER,
+			"computer_available": bool(enabled) and _computer_available(),
+			"logins_available": bool(enabled) and _logins_available(),
 		}
 	)
+
+
+def _computer_available() -> bool:
+	from jarvis.agents import computer
+
+	return computer.available()
+
+
+def _logins_available() -> bool:
+	from jarvis.agents import computer
+
+	return computer.logins_available()
 
 
 @frappe.whitelist(methods=["POST"])
@@ -319,10 +343,14 @@ def create_card(
 	avatar_shape: str | None = None,
 	avatar_color: str | None = None,
 	fields: dict | None = None,
+	*,
+	computer_by_default: bool = False,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
 	private and "Read only" (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
-	say otherwise. The card controller enforces the caps. Callers check the feature flag."""
+	say otherwise. The card controller enforces the caps. Callers check the feature flag.
+	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
+	computer if the site offers it and the computer tools fit under the cap."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -338,6 +366,25 @@ def create_card(
 		}
 	)
 	apply_fields(doc, fields)
+	if computer_by_default and "computer" not in fields:
+		from jarvis.agents import computer
+
+		# Judged as the row will be saved: insert fills the field defaults only later.
+		memory = doc.get("memory_enabled")
+		if memory is None:
+			memory = frappe.get_meta(DOCTYPE).get_field("memory_enabled").default
+		row = frappe._dict(
+			ability_level=doc.get("ability_level"), tools_json=doc.get("tools_json"), memory_enabled=memory
+		)
+		doc.computer = 1 if computer.available() and user_agents.computer_fits(row) else 0
+	if (
+		cint(doc.get("computer"))
+		and "computer_sites_mode" not in fields
+		and not (doc.computer_sites or "").strip()
+	):
+		# RC19 (owner): a NEW agent with the computer on and no list opens any public
+		# website. Every other insert keeps the DocType default, ``list``.
+		doc.computer_sites_mode = "any"
 	doc.insert()
 	return doc
 
@@ -414,6 +461,13 @@ def apply_fields(doc, fields: dict) -> None:
 	for key, value in fields.items():
 		if key != "ability":
 			_apply(doc, key, value)
+	if (
+		"computer_sites" in fields
+		and "computer_sites_mode" not in fields
+		and (doc.computer_sites or "").strip()
+	):
+		# An owner who types a list means it: the computer opens only those sites.
+		doc.computer_sites_mode = "list"
 	if "tools" in fields:
 		doc.ability_level = user_agents.LEVEL_CUSTOM
 	elif "ability" in fields:

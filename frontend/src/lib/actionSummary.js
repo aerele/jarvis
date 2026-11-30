@@ -141,6 +141,9 @@ const CARD_KINDS = new Set([
 	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
 	"agent",
 	"routine",
+	// The agent reached a sign-in page and the person has no saved login for the site:
+	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
+	"login_request",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server

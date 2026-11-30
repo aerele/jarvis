@@ -26,6 +26,7 @@ export const createAgent = ({
 	job = "",
 	ability = "read",
 	enabled = 1,
+	computer,
 }) =>
 	post(AG + "create_agent", {
 		agent_name,
@@ -34,6 +35,8 @@ export const createAgent = ({
 		job,
 		ability,
 		enabled: enabled ? 1 : 0,
+		// only sent when the wizard offered the switch
+		...(computer === undefined ? {} : { computer: computer ? 1 : 0 }),
 	});
 // fields: the card fields to change. Pinned keys the screen sends: agent_name, instructions,
 // enabled, avatar_shape, avatar_color, model_ref, ability ("read" | "change"). Only the keys
@@ -85,10 +88,42 @@ export const unlinkChannel = (agent) => post(CH + "unlink_channel", { agent });
 
 // ── computer (the person's own, per agent; jarvis.agents.api_computer) ───────
 const CP = "jarvis.agents.api_computer.";
-// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title}
+// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title,
+//     can_watch, logins_available}
 export const getComputer = (name) => post(CP + "get_computer", { name });
-// -> {view_url, expires_at, control: "person"}
+// -> {view_url, expires_at, control: "person"} (an interactive link)
 export const takeControl = (name) => post(CP + "take_control", { name });
+// -> {view_url, expires_at, control} (a view-only link; does not change who is in control)
+export const watchComputer = (name) => post(CP + "watch", { name });
+// -> {image: "data:image/png;base64,...", at}; refused with a plain sentence when closed
+export const getPreview = (name) => post(CP + "get_preview", { name });
 // -> the getComputer shape
 export const handBack = (name) => post(CP + "hand_back", { name });
 export const closeComputer = (name) => post(CP + "close_computer", { name });
+// -> [{at, kind, target, ok}] the person's own recent computer actions, newest first
+export const listComputerActivity = (name, limit = 20) =>
+	post(CP + "list_computer_activity", { name, limit });
+
+// ── saved logins (the person's own; never read back with the password) ───────
+// -> [{name, host, username, label, last_used}]
+export const listSiteLogins = () => post(CP + "list_site_logins");
+// The password goes ONLY here. card = the id of the sign-in card it answers (optional).
+// card = the token of the waiting sign-in card (it has no id of its own); conversation = its chat.
+// -> {name, host, username, label, last_used, continued}; continued: the agent's turn goes on.
+export const saveSiteLogin = ({
+	host,
+	username,
+	password,
+	label = "",
+	card = "",
+	conversation = "",
+}) =>
+	post(CP + "save_site_login", {
+		host,
+		username,
+		password,
+		label,
+		card,
+		...(card && conversation ? { conversation } : {}),
+	});
+export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });

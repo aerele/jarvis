@@ -15,8 +15,8 @@
 // structural change) first, then ONE warning line from the trial; a verb's
 // consequence line; and on a sensitive card the record in full (a ``multiline``
 // value in its own block, an update's ``lines`` diff beside the full texts).
-import { computed } from "vue";
-import { Badge } from "frappe-ui";
+import { computed, getCurrentInstance, ref } from "vue";
+import { Badge, Button } from "frappe-ui";
 
 import {
 	cardBannerOf,
@@ -26,12 +26,29 @@ import {
 	verbSentence,
 } from "@/lib/actionSummary";
 import PlanOutline from "./PlanOutline.vue";
+import SiteLoginDialog from "@/pages/agents/components/SiteLoginDialog.vue";
 
 const props = defineProps({
 	card: { type: Object, required: true },
 	// Raw preview text (pretty JSON) for the Details expander; "" hides it.
 	details: { type: String, default: "" },
+	// the token of the pending item: a sign-in card has no id, this is what answers it
+	itemId: { type: String, default: "" },
 });
+
+// The sign-in card (login_request) carries its own two buttons and the form: the password
+// goes from the form to save_site_login and nowhere else. "Not now" asks the thread to drop
+// the card.
+const emit = defineEmits(["dismiss"]);
+// "Not now" shows only where the host listens for it (the chat thread does)
+const canDismiss = !!getCurrentInstance()?.vnode.props?.onDismiss;
+const loginOpen = ref(false);
+const loginSaved = ref(false);
+const loginContinued = ref(false);
+function onLoginSaved(res) {
+	loginSaved.value = true;
+	loginContinued.value = !!(res && res.continued);
+}
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
@@ -517,6 +534,48 @@ function tableNote(t) {
 				something, it waits for you to confirm it in that chat. To cancel or move it later,
 				open the macro from the receipt.
 			</p>
+		</template>
+
+		<!-- The agent needs a sign-in: the form opens in a Dialog, the secret never touches the chat. -->
+		<template v-else-if="card.kind === 'login_request'">
+			<div class="jv-pcard-head">Sign in to {{ card.host }}</div>
+			<p v-if="loginSaved" class="jv-pcard-caption">
+				{{ loginContinued ? "Saved. The agent is signing in." : "Saved." }}
+			</p>
+			<template v-else>
+				<div v-if="card.origin" class="jv-pcard-site" data-site-check>
+					<div class="jv-pcard-origin break-all font-mono font-semibold" data-origin>
+						{{ card.origin }}
+					</div>
+					<div class="jv-pcard-caption">Check that this is the site you expect.</div>
+					<div v-if="card.page_title_untrusted" class="jv-pcard-caption" data-page-title>
+						Page title: {{ card.page_title_untrusted }}
+					</div>
+				</div>
+				<p class="jv-pcard-caption">
+					The agent needs you to sign in. Your password is saved in your private vault,
+					not in the chat.
+				</p>
+				<div class="jv-pcard-actions">
+					<Button
+						v-if="itemId"
+						variant="solid"
+						label="Sign in"
+						@click="loginOpen = true"
+					/>
+					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
+					<Button v-if="canDismiss" label="Not now" @click="emit('dismiss')" />
+				</div>
+			</template>
+			<SiteLoginDialog
+				v-model="loginOpen"
+				:host="card.host"
+				:card="itemId"
+				:conversation="card.conversation || ''"
+				:origin="card.origin || ''"
+				:page-title="card.page_title_untrusted || ''"
+				@saved="onLoginSaved"
+			/>
 		</template>
 
 		<!-- everyday writes (Amendments 15): a plain headline, the records, and the exact
@@ -1245,6 +1304,14 @@ html[data-theme="dark"] .jv-pcard {
 	font-size: 11.5px;
 	color: var(--pc-text-3);
 	margin: 0 0 8px;
+}
+.jv-pcard-origin {
+	margin: 4px 0 2px;
+}
+.jv-pcard-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 4px;
 }
 .jv-pcard-caption--after {
 	margin-top: 8px;

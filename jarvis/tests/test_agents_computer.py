@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 import frappe
 
 from jarvis import api
-from jarvis.agents import api_agents, api_computer, computer
-from jarvis.chat import user_agent_sync, user_agents
+from jarvis.agents import api_agents, api_computer, computer, site_logins
+from jarvis.chat import actions_api, user_agent_sync, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -58,15 +58,38 @@ class FakePool:
 		self.on_acquire = None
 		self.stale_lease = None  # a box the pool still holds with an older sites list
 		self.page = None  # a forced browser answer
+		self.page_url = "https://example.com/"  # what the status call says the page is
+		self.page_title = "Example"
+		self.login_answer = None  # a forced answer to a sign-in
+		self.logins: list[dict] = []  # every sign-in body the pool got
+		self.preview_png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
+		self.previews = 0
+		self.preview_masked = False
+		self.screen_masked = False
+		self.agent_takes_control = 0  # times the agent grabs control back between the two calls
+		self.view_token_error = {}  # mode -> (status, code)
+		self.acquire_error = None  # (status, code)
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
 		"acquire": {"tenant", "person", "agent_id", "files", "allow"},
-		"browser": {"action", "url", "ref", "text", "key"},
+		"browser": {
+			"action",
+			"url",
+			"ref",
+			"text",
+			"key",
+			"host",
+			"username_ref",
+			"password_ref",
+			"username",
+			"password",
+			"submit",
+		},
 		"shell": {"cmd", "timeout_s"},
 		"file": {"op", "path", "b64"},
 		"control": {"holder"},
-		"view-token": set(),
+		"view-token": {"mode"},
 	}
 
 	def __call__(self, method, url, body, headers, timeout):
@@ -85,6 +108,8 @@ class FakePool:
 			if self.stale_lease:
 				lease, self.stale_lease = self.stale_lease, None
 				return 200, {"lease": lease, "reused": True, "allow_ignored": True}
+			if self.acquire_error:
+				return self.acquire_error[0], {"error": self.acquire_error[1]}
 			if "acquire" in self.status_for:
 				return self.status_for["acquire"], {"error": "busy"}
 			key = (body["tenant"], body["person"], body["agent_id"])
@@ -110,8 +135,8 @@ class FakePool:
 				"state": "ready",
 				"control": box["control"],
 				"idle_s": 0,
-				"url": "https://example.com/",
-				"title": "Example",
+				"url": self.page_url,
+				"title": self.page_title,
 			}
 		if method == "DELETE":
 			del self.leases[lease]
@@ -120,6 +145,15 @@ class FakePool:
 			return 423, {"error": "person_in_control"}
 		if kind == "browser":
 			action = body["action"]
+			if action == "login":
+				self.logins.append(dict(body))
+				if self.login_answer is not None:
+					return self.login_answer
+				if urlsplit(self.page_url).hostname != body["host"]:
+					return 409, {"error": "host_mismatch"}
+				if ("username_ref" in body) != ("username" in body):
+					return 400, {"error": "invalid_request"}
+				return 200, {"ok": True, "submitted": True, "url": self.page_url, "title": "Signed in"}
 			if self.page is not None and action in ("navigate", "snapshot"):
 				return 200, self.page
 			if body.get("ref") == "missing":
@@ -127,7 +161,9 @@ class FakePool:
 			if action == "snapshot":
 				return 200, {"url": "https://example.com/", "title": "Example", "text": "[e1] Sign in"}
 			if action == "screenshot":
-				return 200, {"png_b64": base64.b64encode(b"\x89PNG fake").decode()}
+				if self.screen_masked:
+					return 200, {"masked": True, "png_b64": ""}
+				return 200, {"masked": False, "png_b64": base64.b64encode(b"\x89PNG fake").decode()}
 			return 200, {"ok": True, "url": body.get("url") or "https://example.com/", "title": "Example"}
 		if kind == "shell":
 			return 200, {"exit_code": 0, "stdout": "hello", "stderr": ""}
@@ -146,8 +182,35 @@ class FakePool:
 			box["control"] = body["holder"]
 			return 200, {"control": body["holder"]}
 		if kind == "view-token":
-			return 200, {"view_token": "viewtok_" + "a" * 24, "expires_at": "2026-11-30 12:01:00"}
+			mode = (body or {}).get("mode") or "control"
+			if mode in self.view_token_error:
+				status, code = self.view_token_error[mode]
+				return status, {"error": code}
+			if mode == "control" and self.agent_takes_control > 0:
+				self.agent_takes_control -= 1
+				box["control"] = "agent"
+			if mode == "control" and box["control"] != "person":
+				return 423, {"error": "agent_in_control"}
+			return 200, {
+				"view_token": "viewtok_" + "a" * 24,
+				"expires_at": "2026-11-30 12:01:00",
+				"mode": mode,
+			}
 		return 404, {"error": "unknown"}
+
+	def fetch(self, url, headers, timeout, limit):
+		"""``computer._fetch_bytes``: the picture route answers PNG bytes."""
+		path = urlsplit(url).path
+		self.calls.append(("GET", path, None, headers, timeout))
+		if self.down:
+			raise ConnectionError("refused")
+		lease, kind = _ROUTE.match(path).groups()
+		if kind in self.status_for:
+			return self.status_for[kind], b"", False
+		if lease not in self.leases:
+			return 404, b"", False
+		self.previews += 1
+		return 200, (self.preview_png if len(self.preview_png) <= limit else None), self.preview_masked
 
 	def kinds(self) -> list[str]:
 		return [
@@ -162,15 +225,23 @@ class ComputerCase(AbilityCase):
 		_ensure_user(ADMIN, ["Jarvis User"])
 		frappe.get_doc("User", ADMIN).add_roles("System Manager")
 		# Operator values live in site config, never on Jarvis Settings.
-		self.conf = {"computer_enabled": 1, "computer_pool_url": POOL_URL, "computer_pool_token": POOL_TOKEN}
+		self.conf = {
+			"computer_enabled": 1,
+			"computer_logins_enabled": 1,
+			"computer_pool_url": POOL_URL,
+			"computer_pool_token": POOL_TOKEN,
+		}
 		self._start(patch.dict(frappe.conf, self.conf))
 		self.pool = FakePool()
 		self._start(patch("jarvis.agents.computer._transport", self.pool))
+		self._start(patch("jarvis.agents.computer._fetch_bytes", self.pool.fetch))
 		self._start(patch("frappe.enqueue", side_effect=self._run_release_now))
 		frappe.db.delete(SESSION)
 		frappe.db.delete(ACTION)
 		self.addCleanup(frappe.db.delete, SESSION)
 		self.addCleanup(frappe.db.delete, ACTION)
+		self.addCleanup(lambda: [site_logins.delete_for_person(u) for u in (OWNER, OTHER, ADMIN)])
+		frappe.cache().delete_keys("jarvis_computer_preview:")
 
 	@staticmethod
 	def _run_release_now(method, **kwargs):
@@ -187,6 +258,7 @@ class ComputerCase(AbilityCase):
 	def agent(self, level=READ, owner=OWNER, **values):
 		values.setdefault("computer", 1)
 		values.setdefault("computer_sites", "example.com\n*.example.com")
+		values.setdefault("computer_sites_mode", "list")
 		return self.level_agent(level, owner, **values)
 
 	def share(self, agent, *users):
@@ -700,8 +772,9 @@ class TestComputerPersona(ComputerCase):
 		its computer. Switching the computer on must make using it part of what the agent is for."""
 		from jarvis.chat import user_agent_sync
 
-		self.assertIn("part of what you are set up to do", user_agent_sync._COMPUTER)
-		self.assertIn("allowed sites", user_agent_sync._COMPUTER)
+		listed = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
+		self.assertIn("part of what you are set up to do", listed)
+		self.assertIn("its allowed sites", listed)
 
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
@@ -709,15 +782,21 @@ class TestComputerPersona(ComputerCase):
 		code or a payment."""
 		from jarvis.chat import user_agent_sync
 
-		line = user_agent_sync._COMPUTER
-		for words in ("command line", "connected app", "a login, a code or a payment", "plain words"):
+		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
+		for words in (
+			"command line",
+			"connected app",
+			"sign-in action",
+			"one-time code or a payment",
+			"plain words",
+		):
 			self.assertIn(words, line)
 		self.assertNotIn("password you", line)
 
 	def test_the_computer_line_only_with_the_switch(self):
 		agent = self.agent()
 		plain = self.agent(computer=0, agent_name="No computer")
-		line = user_agent_sync._COMPUTER
+		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
 		on = self.entry(agent)
 		self.assertIn(line, on["body"])
 		self.assertNotIn(user_agent_sync._NO_SHELL, on["body"])
@@ -730,7 +809,7 @@ class TestComputerPersona(ComputerCase):
 			self.assertNotIn(word, line)
 
 	def test_the_computer_line_says_to_keep_it_open_until_the_person_is_done(self):
-		line = user_agent_sync._COMPUTER
+		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
 		for phrase in ("Keep the computer open while the conversation continues", "done", "10 idle minutes"):
 			self.assertIn(phrase, line)
 		self.assertIn(line, self.entry(self.agent())["body"])
@@ -1122,7 +1201,7 @@ class TestOpeningAsksOnce(ComputerCase):
 		self.assertEqual(shown["text"]["body"], computer.CARD_RISK)
 		self.assertEqual(shown["digest"], sealed["seal"][:16])
 		empty = computer.confirm_card({**sealed, "sites": [], "files": []})
-		self.assertEqual([r["value"] for r in empty["rows"]], ["No sites", "None"])
+		self.assertEqual([r["value"] for r in empty["rows"]], ["No websites", "None"])
 		for word in ("computer_", chr(0x2014), chr(0x2013)):
 			self.assertNotIn(word, str(shown))
 
@@ -1324,3 +1403,981 @@ class TestSavedFileName(ComputerCase):
 		for saved in (first, second, third):
 			self.assertTrue(frappe.has_permission("File", "read", doc=saved["file"], user=OWNER))
 			self.assertFalse(frappe.has_permission("File", "read", doc=saved["file"], user=OTHER))
+
+
+# --------------------------------------------------------------------------- #
+# Round 2 (design section 14): watch, preview, sites mode, computer by default,
+# saved logins (RC19 to RC23)
+# --------------------------------------------------------------------------- #
+CANARY = "Canary-Pw-7f3e91!x"
+LOGIN = "Jarvis Site Login"
+
+
+class TestWatchAndPreview(ComputerCase):
+	def test_watch_any_time_and_who_is_in_control_does_not_change(self):
+		agent = self.agent()
+		self.ok(self.call("computer_open", self.thread(agent)))
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/computer-view"}):
+			view = data(api_computer.get_computer(agent.name))
+			watched = data(api_computer.watch(agent.name))
+		self.assertTrue(view["can_watch"])
+		self.assertEqual(watched["view_url"], "/computer-view/view/viewtok_" + "a" * 24 + "/")
+		self.assertEqual(watched["control"], "agent")
+		self.assertEqual(next(iter(self.pool.leases.values()))["control"], "agent")
+		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
+		self.assertEqual(tokens, [{"mode": "watch"}])
+		with _as(OWNER):
+			api_computer.take_control(agent.name)
+			self.assertEqual(data(api_computer.watch(agent.name))["control"], "person")
+		tokens = [c[2] for c in self.pool.calls if c[1].endswith("/view-token")]
+		self.assertEqual(tokens, [{"mode": "watch"}, {"mode": "control"}, {"mode": "watch"}])
+		kinds = frappe.get_all(ACTION, filters={"person": OWNER}, pluck="action")
+		self.assertIn("watch", kinds)
+
+	def test_the_preview_is_a_png_cached_for_two_seconds_and_capped(self):
+		agent = self.agent()
+		self.ok(self.call("computer_open", self.thread(agent)))
+		with _as(OWNER):
+			first = data(api_computer.get_preview(agent.name))
+			second = data(api_computer.get_preview(agent.name))
+		self.assertTrue(first["image"].startswith("data:image/png;base64,"))
+		self.assertEqual(base64.b64decode(first["image"].split(",", 1)[1]), self.pool.preview_png)
+		self.assertTrue(first["at"])
+		self.assertEqual(second, first)
+		self.assertEqual(self.pool.previews, 1)
+		frappe.cache().delete_keys("jarvis_computer_preview:")
+		self.pool.preview_png = b"\x89PNG\r\n\x1a\n" + b"x" * (computer.MAX_PREVIEW_BYTES + 1)
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as caught:
+			api_computer.get_preview(agent.name)
+		self.assertIn(computer.PREVIEW_TOO_BIG, str(caught.exception))
+		self.pool.preview_png = b"<html>not a picture</html>"
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			api_computer.get_preview(agent.name)
+
+	def test_closed_or_not_theirs_is_refused_without_a_pool_call(self):
+		agent = self.agent()
+		with _as(OWNER):
+			self.assertFalse(data(api_computer.get_computer(agent.name))["can_watch"])
+			for fn in (api_computer.watch, api_computer.get_preview):
+				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.ValidationError) as caught:
+					fn(agent.name)
+				self.assertIn(computer.NOT_OPEN_FOR_YOU, str(caught.exception))
+		self.ok(self.call("computer_open", self.thread(agent)))
+		before = len(self.pool.calls)
+		for fn in (api_computer.watch, api_computer.get_preview):
+			with self.subTest(stranger=fn.__name__), _as(OTHER), self.assertRaises(frappe.PermissionError):
+				fn(agent.name)
+		self.share(agent, OTHER)
+		with _as(OTHER):
+			self.assertFalse(data(api_computer.get_computer(agent.name))["can_watch"])
+			for fn in (api_computer.watch, api_computer.get_preview):
+				with self.subTest(shared=fn.__name__), self.assertRaises(frappe.ValidationError):
+					fn(agent.name)
+		self.assertEqual(self.pool.calls[before:], [])
+		self.assertEqual(self.pool.previews, 0)
+		self.switch(False)
+		with _as(OWNER):
+			self.assertFalse(data(api_computer.get_computer(agent.name))["can_watch"])
+
+
+class TestSitesMode(ComputerCase):
+	def test_any_mode_opens_public_sites_and_keeps_every_other_refusal(self):
+		key = self.thread(self.agent(computer_sites="", computer_sites_mode="any"))
+		self.ok(self.call("computer_open", key))
+		self.assertEqual(self.pool.calls[0][2]["allow"], ["*"])
+		for url in ("https://www.wikipedia.org/", "https://news.example.org/a"):
+			with self.subTest(url=url):
+				self.ok(self.call("computer_browse", key, url=url))
+		for url in (
+			"http://10.0.0.1/",
+			"http://169.254.169.254/latest",
+			"http://localhost/",
+			"https://intranet.local/",
+			f"https://{frappe.local.site}/app",
+			"https://example.com:8080/",
+			"https://example.com\\@evil.com/",
+			"ftp://example.com/",
+		):
+			with self.subTest(url=url):
+				self.refused(self.call("computer_browse", key, url=url))
+		self.assertEqual(len([c for c in self.pool.calls if c[1].endswith("/browser")]), 2)
+
+	def test_the_owner_sets_the_mode_and_a_typed_list_locks_it(self):
+		agent = self.agent(computer_sites="")
+		with _as(OWNER):
+			self.assertEqual(data(api_agents.get_agent(agent.name))["computer_sites_mode"], "list")
+			self.assertEqual(
+				data(api_agents.update_agent(agent.name, computer_sites_mode="any"))["computer_sites_mode"],
+				"any",
+			)
+			with self.assertRaises(frappe.ValidationError):
+				api_agents.update_agent(agent.name, computer_sites_mode="everything")
+			# A list typed without a mode means the list.
+			dto = data(api_agents.update_agent(agent.name, computer_sites=["example.com"]))
+			self.assertEqual((dto["computer_sites_mode"], dto["computer_sites"]), ("list", ["example.com"]))
+			# Both in one call: the owner's mode wins.
+			dto = data(
+				api_agents.update_agent(
+					agent.name, computer_sites=["a.example.com"], computer_sites_mode="any"
+				)
+			)
+			self.assertEqual(dto["computer_sites_mode"], "any")
+		self.assertEqual(computer.sites_mode(frappe._dict(computer_sites_mode="ANY")), "list")
+		self.assertEqual(computer.sites_mode(frappe._dict()), "list")
+
+	def test_an_agent_inserted_by_any_other_path_is_list(self):
+		self.assertEqual(frappe.get_meta(DOCTYPE).get_field("computer_sites_mode").default, "list")
+		plain = self.level_agent(READ, computer=1, computer_sites="")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, plain.name, "computer_sites_mode"), "list")
+		key = self.thread(plain)
+		self.ok(self.call("computer_open", key))
+		self.refused(
+			self.call("computer_browse", key, url="https://www.wikipedia.org/"), computer.SITE_NOT_LISTED
+		)
+
+	def test_the_card_says_any_public_website_and_the_seal_covers_the_mode(self):
+		agent = self.agent(computer_sites="", computer_sites_mode="any")
+		key = self.thread(agent)
+		from jarvis.chat import confirm_card as cards
+
+		with patch.object(cards, "build_card", wraps=cards.build_card) as built:
+			parked = self.call("computer_open", key, confirm=False)
+		self.assertTrue(_parked(parked))
+		sealed = next(c.args for c in built.call_args_list if c.args[0] == "computer_open")[1]
+		self.assertEqual(sealed["sites"], ["*"])
+		shown = computer.confirm_card(sealed)
+		self.assertEqual(shown["rows"][0], {"label": "This agent can open:", "value": "Any public website"})
+		self.assertEqual(shown["text"]["body"], computer.CARD_RISK_ANY)
+		self.assertEqual(shown["sites_mode"], "any")
+		token = self.last_token
+		# The owner locks the agent to a list before the person confirms: asked again.
+		with _as(OWNER):
+			api_agents.update_agent(agent.name, computer_sites_mode="list")
+		out = self.confirm(token, OWNER)
+		self.assertFalse(out["ok"])
+		self.assertIn(computer.SITES_CHANGED, str(out))
+		self.assertEqual(self.pool.calls, [])
+
+	def test_changing_the_mode_closes_the_open_computer(self):
+		agent = self.agent()
+		self.ok(self.call("computer_open", self.thread(agent)))
+		lease = next(iter(self.pool.leases))
+		with _as(OWNER):
+			api_agents.update_agent(agent.name, computer_sites_mode="any")
+		self.assertIn(lease, self.deletes())
+		self.assertEqual(self.live_rows(agent), [])
+
+	def test_the_persona_line_follows_the_mode(self):
+		listed = self.agent(agent_name="Listed")
+		anywhere = self.agent(agent_name="Anywhere", computer_sites="", computer_sites_mode="any")
+		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
+			entries = {e["id"]: e["body"] for e in user_agent_sync.build_payload()}
+		self.assertIn("its allowed sites", entries[listed.agent_id])
+		self.assertNotIn("public websites", entries[listed.agent_id])
+		self.assertIn("public websites", entries[anywhere.agent_id])
+		self.assertNotIn("its allowed sites", entries[anywhere.agent_id])
+		for body in entries.values():
+			self.assertNotIn(chr(0x2014), body)
+
+	def test_the_patch_widens_no_agent_and_runs_twice(self):
+		from jarvis.patches import v2_34_computer_sites_mode
+
+		with_list = self.agent(agent_name="Has a list", computer_sites="example.com")
+		empty = self.agent(agent_name="No list", computer_sites="")
+		chose_any = self.agent(agent_name="Chose any", computer_sites="", computer_sites_mode="any")
+		for agent in (with_list, empty):
+			frappe.db.set_value(DOCTYPE, agent.name, "computer_sites_mode", "", update_modified=False)
+		for _run in range(2):
+			v2_34_computer_sites_mode.execute()
+			self.assertEqual(frappe.db.get_value(DOCTYPE, with_list.name, "computer_sites_mode"), "list")
+			self.assertEqual(frappe.db.get_value(DOCTYPE, empty.name, "computer_sites_mode"), "list")
+			self.assertEqual(frappe.db.get_value(DOCTYPE, chose_any.name, "computer_sites_mode"), "any")
+		# The old agent with an empty list still opens no site.
+		key = self.thread(empty)
+		self.ok(self.call("computer_open", key))
+		for url in ("https://example.com/", "https://www.wikipedia.org/"):
+			self.refused(self.call("computer_browse", key, url=url), computer.SITE_NOT_LISTED)
+
+	def test_the_person_sees_their_own_computer_activity_only(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		key = self.thread(agent)
+		self.ok(self.call("computer_open", key))
+		self.ok(self.call("computer_browse", key, url="https://example.com/a"))
+		self.ok(self.call("computer_act", key, action="type", ref="e1", text="typed secret words"))
+		self.ok(self.call("computer_shell", key, command="cat /work/secret-plan.txt"))
+		self.ok(self.call("computer_screenshot", key))
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+			api_computer.watch(agent.name)
+			rows = data(api_computer.list_computer_activity(agent.name, 10))
+		self.assertEqual([r["kind"] for r in rows], ["look", "shell", "act", "browse", "open"])
+		self.assertEqual([r["target"] for r in rows], ["", "", "", "example.com", ""])
+		self.assertEqual(set(rows[0]), {"at", "kind", "target", "ok"})
+		self.assertNotIn("secret", str(rows))
+		with _as(OTHER):
+			self.assertEqual(data(api_computer.list_computer_activity(agent.name, 10)), [])
+		with _as(ADMIN), self.assertRaises(frappe.PermissionError):
+			api_computer.list_computer_activity(agent.name, 10)
+
+
+class TestComputerByDefault(ComputerCase):
+	def create(self, **kw):
+		with _as(OWNER):
+			return data(api_agents.create_agent(agent_name=kw.pop("agent_name", "New one"), enabled=0, **kw))
+
+	def test_a_new_read_only_agent_gets_the_computer_on_any_site_and_a_change_agent_does_not(self):
+		reader = self.create(agent_name="Reader", ability="read")
+		self.assertEqual((reader["computer"], reader["computer_sites_mode"]), (True, "any"))
+		changer = self.create(agent_name="Changer", ability="change")
+		self.assertEqual((changer["computer"], changer["computer_sites_mode"]), (False, "list"))
+		with _as(OWNER), self.assertRaises(frappe.ValidationError):
+			api_agents.create_agent(agent_name="Changer 2", ability="change", computer=1, enabled=0)
+		with _as(OWNER):
+			self.assertTrue(data(api_agents.get_agent_limits())["computer_available"])
+		self.switch(False)
+		with _as(OWNER):
+			self.assertFalse(data(api_agents.get_agent_limits())["computer_available"])
+
+	def test_the_wizard_can_switch_it_off_and_a_site_without_it_gives_none(self):
+		off = self.create(agent_name="Off", ability="read", computer=0)
+		self.assertEqual((off["computer"], off["computer_sites_mode"]), (False, "list"))
+		self.switch(False)
+		self.assertFalse(self.create(agent_name="No site", ability="read")["computer"])
+		existing = self.agent(computer=0, agent_name="Old one")
+		self.switch(True)
+		self.create(agent_name="Another", ability="read")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, existing.name, "computer"), 0)
+
+
+class TestSavedLoginsAreServerState(ComputerCase):
+	def save(self, user=OWNER, host="https://Example.com/login", username="alice", password=CANARY, **kw):
+		with _as(user):
+			return data(api_computer.save_site_login(host=host, username=username, password=password, **kw))
+
+	def doors(self, name) -> list:
+		"""What every generic read door gives the caller for a login row (an answer, or the
+		refusal's text)."""
+		from frappe import client
+		from frappe.api import v1
+		from frappe.desk.form import load
+
+		seen = []
+		for door in (
+			lambda: client.get(LOGIN, name),
+			lambda: client.get_list(LOGIN, fields=["*"]),
+			lambda: client.get_value(LOGIN, ["host", "secret"], {"name": name}),
+			lambda: v1.read_doc(LOGIN, name),
+			lambda: (load.getdoc(LOGIN, name), frappe.response.get("docs")),
+			lambda: client.get_password(LOGIN, name, "secret"),
+		):
+			frappe.local.form_dict = frappe._dict()
+			try:
+				seen.append(door())
+			except (frappe.PermissionError, frappe.DoesNotExistError) as exc:
+				seen.append(f"refused {type(exc).__name__}")
+		return seen
+
+	def test_the_password_is_stored_encrypted_and_never_read_back(self):
+		from frappe.utils.password import get_decrypted_password
+
+		saved = self.save()
+		name = saved["name"]
+		self.assertEqual((saved["host"], saved["username"]), ("example.com", "alice"))
+		self.assertNotIn(CANARY, str(saved))
+		# Positive control: the store has it, the column has only the mask.
+		self.assertEqual(get_decrypted_password(LOGIN, name, "secret"), CANARY)
+		self.assertEqual(frappe.db.get_value(LOGIN, name, "secret"), site_logins.MASK)
+		with _as(OWNER):
+			mine = self.doors(name) + [data(api_computer.list_site_logins())]
+		self.assertNotIn(CANARY, str(mine))
+		self.assertIn("alice", str(mine[-1]))
+		self.assertEqual(set(mine[-1][0]), {"name", "host", "username", "label", "last_used"})
+		with _as(ADMIN):
+			theirs = self.doors(name)
+			self.assertEqual(frappe.get_list(LOGIN, pluck="name"), [])
+		self.assertNotIn(CANARY, str(theirs))
+		self.assertNotIn("alice", str(theirs))
+		self.assertFalse(frappe.has_permission(LOGIN, "read", doc=name, user=ADMIN))
+		for ptype in ("write", "delete", "create", "export"):
+			self.assertFalse(frappe.has_permission(LOGIN, ptype, doc=name, user=OWNER))
+
+	def test_a_system_manager_reads_only_the_mask_of_their_own_login(self):
+		from frappe import client
+
+		name = self.save(user=ADMIN)["name"]
+		with _as(ADMIN):
+			own = self.doors(name)
+			self.assertEqual(client.get(LOGIN, name)["secret"], site_logins.MASK)
+			with self.assertRaises(frappe.PermissionError):
+				client.get_password(LOGIN, name, "secret")
+		self.assertNotIn(CANARY, str(own))
+
+	def test_generic_doors_cannot_write_a_login(self):
+		from frappe import client
+
+		name = self.save()["name"]
+		for user in (OWNER, ADMIN):
+			with _as(user):
+				for door in (
+					lambda: client.insert(
+						{
+							"doctype": LOGIN,
+							"person": user,
+							"host": "example.com",
+							"username": "x",
+							"secret": "y",
+						}
+					),
+					lambda: client.set_value(LOGIN, name, "host", "evil.test"),
+					lambda: client.delete(LOGIN, name),
+				):
+					with self.subTest(user=user), self.assertRaises(frappe.PermissionError):
+						door()
+		self.assertEqual(frappe.db.get_value(LOGIN, name, "host"), "example.com")
+
+	def test_hosts_are_checked_like_browser_addresses_and_https_only(self):
+		for bad in ("http://example.com/login", "10.0.0.1", "localhost", "intranet.local", "example", ""):
+			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError) as caught:
+				self.save(host=bad)
+			self.assertNotIn(CANARY, str(caught.exception))
+		self.assertEqual(self.save(host="EXAMPLE.com.")["host"], "example.com")
+		with self.assertRaises(frappe.ValidationError):
+			self.save(password="p" * (site_logins.MAX_PASSWORD + 1))
+
+	def test_saving_again_replaces_the_password_and_delete_removes_it(self):
+		from frappe.utils.password import get_decrypted_password
+
+		first = self.save()
+		second = self.save(host="example.com", password="another-one", label="Work")
+		self.assertEqual(first["name"], second["name"])
+		self.assertEqual(second["label"], "Work")
+		self.assertEqual(frappe.db.count(LOGIN, {"person": OWNER}), 1)
+		self.assertEqual(get_decrypted_password(LOGIN, first["name"], "secret"), "another-one")
+		with _as(OTHER):
+			self.assertEqual(data(api_computer.list_site_logins()), [])
+			with self.assertRaises(frappe.DoesNotExistError):
+				api_computer.delete_site_login(first["name"])
+		with _as(OWNER):
+			api_computer.delete_site_login(first["name"])
+		self.assertFalse(frappe.db.exists(LOGIN, first["name"]))
+		self.assertIsNone(get_decrypted_password(LOGIN, first["name"], "secret", raise_exception=False))
+
+	def test_deleting_the_person_deletes_their_logins_and_passwords(self):
+		from frappe.utils.password import get_decrypted_password
+
+		from jarvis.agents import lifecycle
+
+		gone = TestComputerAccountChanges.GONE_USER
+		_ensure_user(gone, ["Jarvis User"])
+		name = self.save(user=gone)["name"]
+		lifecycle.on_user_trash(frappe._dict(name=gone))
+		self.assertFalse(frappe.db.exists(LOGIN, {"person": gone}))
+		self.assertIsNone(get_decrypted_password(LOGIN, name, "secret", raise_exception=False))
+
+	def test_saving_logs_nothing_of_the_password(self):
+		with patch("frappe.logger") as logger, patch("frappe.log_error") as log_error:
+			self.save()
+			with self.assertRaises(frappe.ValidationError):
+				self.save(host="http://example.com/")
+		self.assertNotIn(CANARY, str(logger.mock_calls) + str(log_error.mock_calls))
+
+
+class TestSavedLoginsSwitch(ComputerCase):
+	"""The operator's ``computer_logins_enabled`` (off by default): with it off the agent
+	cannot sign in, the person cannot save a login, and nothing reaches the pool."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.conv = frappe.db.get_value("Jarvis Conversation", {"session_key": self.key}, "name")
+
+	def logins(self, on: bool):
+		frappe.conf["computer_logins_enabled"] = 1 if on else 0
+
+	def sign_in(self, **extra):
+		args = {"action": "login", "username_ref": "e1", "password_ref": "e2", **extra}
+		return self.call("computer_act", self.key, **args)
+
+	def test_the_default_is_off(self):
+		frappe.conf.pop("computer_logins_enabled", None)
+		self.assertFalse(computer.logins_enabled())
+		self.assertFalse(computer.logins_available())
+		self.logins(True)
+		self.assertTrue(computer.logins_available())
+		self.switch(False)
+		self.assertFalse(computer.logins_available())
+
+	def test_with_it_off_a_sign_in_is_refused_before_the_pool_and_parks_nothing(self):
+		site_logins.save(OWNER, "example.com", "alice", CANARY)
+		self.logins(False)
+		calls = list(self.pool.calls)
+		pending = frappe.db.count("Jarvis Pending Action")
+		for extra in ({}, {"seal": "x", "host": "example.com"}):
+			result = self.sign_in(**extra)
+			self.assertEqual(self.ok(result)["message"], computer.LOGINS_OFF)
+			self.assertFalse(self.ok(result)["done"])
+		self.assertEqual(
+			computer.LOGINS_OFF,
+			"Signing in for the person is not switched on here. Ask the person to take control of "
+			"the computer and sign in themselves.",
+		)
+		self.assertEqual(self.pool.calls, calls)
+		self.assertEqual(frappe.db.count("Jarvis Pending Action"), pending)
+		self.assertNotIn(CANARY, str(frappe.get_all(ACTION, fields=["*"])))
+
+	def test_with_it_on_a_sign_in_without_a_login_still_parks_a_card(self):
+		self.logins(True)
+		self.assertTrue(_parked(self.sign_in()))
+
+	def test_with_it_off_the_person_cannot_save_and_sees_no_logins_but_can_delete(self):
+		saved = site_logins.save(OWNER, "example.com", "alice", CANARY)
+		with _as(OWNER):
+			self.assertEqual(len(data(api_computer.list_site_logins())), 1)
+		self.logins(False)
+		with _as(OWNER):
+			self.assertEqual(data(api_computer.list_site_logins()), [])
+			with self.assertRaises(frappe.PermissionError):
+				api_computer.save_site_login(host="example.com", username="bob", password=CANARY)
+			data(api_computer.delete_site_login(saved["name"]))
+		self.assertFalse(frappe.db.exists("Jarvis Site Login", saved["name"]))
+		self.assertEqual(frappe.db.count("Jarvis Site Login", {"username": "bob"}), 0)
+
+	def test_the_limits_agent_and_computer_say_whether_logins_are_available(self):
+		agent = self.agent(computer_sites="example.com", agent_name="Another")
+		for on in (True, False):
+			self.logins(on)
+			with _as(OWNER):
+				self.assertEqual(data(api_agents.get_agent_limits())["logins_available"], on)
+				self.assertEqual(data(api_agents.get_agent(agent.name))["logins_available"], on)
+				self.assertEqual(data(api_computer.get_computer(agent.name))["logins_available"], on)
+		self.logins(True)
+		self.switch(False)
+		with _as(OWNER):
+			self.assertFalse(data(api_agents.get_agent_limits())["logins_available"])
+			self.assertFalse(data(api_computer.get_computer(agent.name))["logins_available"])
+
+	def test_the_persona_names_the_sign_in_action_only_with_it_on(self):
+		agent = self.agent(agent_name="Persona")
+		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
+			bodies = {}
+			for on in (True, False):
+				self.logins(on)
+				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)[
+					"body"
+				]
+		self.assertIn("use the sign-in action", bodies[True])
+		self.assertNotIn("sign-in action", bodies[False])
+		self.assertIn(
+			"When a site needs a login, a code or a payment, stop and ask the person to take control.",
+			bodies[False],
+		)
+		self.assertNotEqual(bodies[True], bodies[False])
+
+	def test_the_open_note_follows_the_switch(self):
+		self.logins(False)
+		self.assertNotIn("sign-in action", computer._opened(False, [])["note"])
+		self.logins(True)
+		self.assertIn("sign-in action", computer._opened(False, [])["note"])
+
+	def test_flipping_the_key_needs_the_resync_function_to_queue_a_push(self):
+		frappe.db.set_value(DOCTYPE, self.agent_row.name, "sync_status", "Synced")
+		self.logins(False)
+		user_agent_sync.on_computer_switch_changed()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent_row.name, "sync_status"), "Pending")
+
+
+class TestPoolRoundTwo(ComputerCase):
+	"""The pool's round 2 answers, each mapped to one plain sentence (never the pool's own words)."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.save = site_logins.save(OWNER, "example.com", "alice", CANARY)
+
+	def sign_in(self, **extra):
+		args = {"action": "login", "username_ref": "e1", "password_ref": "e2", **extra}
+		return self.call("computer_act", self.key, **args)
+
+	def calm(self):
+		computer.reset_login_failures(self.agent_row.name, OWNER, "example.com")
+
+	def test_a_sign_in_answer_with_submitted_true_is_plain(self):
+		out = self.ok(self.sign_in())
+		self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+		self.assertNotIn("submitted", out)
+		self.assertNotIn("note", out)
+
+	def test_a_typed_but_not_submitted_login_says_to_press_the_button(self):
+		self.pool.login_answer = (
+			200,
+			{"ok": True, "submitted": False, "url": "https://example.com/", "title": "x"},
+		)
+		out = self.ok(self.sign_in())
+		self.assertTrue(out["ok"])
+		self.assertIs(out["submitted"], False)
+		self.assertIn("I typed the login. Press the sign-in button on the page.", out["note"])
+		self.assertNotIn(CANARY, str(out))
+
+	def test_the_new_failure_codes_read_as_the_existing_sentences_and_keep_the_pause(self):
+		for status, code, sentence in (
+			(409, "not_a_post_form", computer.LOGIN_REFUSED),
+			(502, "login_failed", computer.LOGIN_FAILED),
+		):
+			with self.subTest(code=code):
+				self.calm()
+				self.pool.login_answer = (status, {"error": code, "detail": "the page said " + CANARY})
+				out = self.ok(self.sign_in())
+				self.assertEqual((out["done"], out["message"]), (False, sentence))
+				self.assertNotIn(code, str(out))
+				self.assertNotIn(CANARY, str(out))
+				# a second try inside the pause never reaches the pool
+				seen = len(self.pool.logins)
+				self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
+				self.assertEqual(len(self.pool.logins), seen)
+		codes = {
+			t.split()[-1]
+			for t in frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="target")
+		}
+		self.assertTrue({"not_a_post_form", "login_failed"} <= codes)
+
+	def test_three_failures_of_the_new_codes_still_park_a_request(self):
+		self.pool.login_answer = (502, {"error": "login_failed"})
+		for _ in range(computer.LOGIN_MAX_FAILURES):
+			self.calm_pause_only()
+			self.ok(self.sign_in())
+		self.assertTrue(_parked(self.sign_in()))
+
+	def calm_pause_only(self):
+		frappe.cache().delete_value(
+			f"jarvis_computer_login_pause:{computer.live_key(self.agent_row.name, OWNER)}:example.com"
+		)
+
+	def test_a_password_only_step_sends_no_user_name(self):
+		self.ok(self.call("computer_act", self.key, action="login", password_ref="e2"))
+		body = self.pool.logins[-1]
+		self.assertNotIn("username_ref", body)
+		self.assertNotIn("username", body)
+		self.assertEqual(body["password_ref"], "e2")
+
+	def test_the_user_name_goes_with_its_ref(self):
+		self.ok(self.sign_in())
+		body = self.pool.logins[-1]
+		self.assertEqual((body["username_ref"], body["username"]), ("e1", "alice"))
+
+	def test_a_masked_screenshot_sends_no_image_and_says_why(self):
+		self.pool.screen_masked = True
+		out = self.ok(self.call("computer_screenshot", self.key))
+		self.assertTrue(out["masked"])
+		self.assertNotIn("pages", out)
+		self.assertNotIn("kind", out)
+		self.assertIn("hidden because the page holds a password", out["note"])
+		self.pool.screen_masked = False
+		self.assertEqual(self.ok(self.call("computer_screenshot", self.key))["kind"], "file_pages")
+
+	def test_the_preview_carries_the_masked_flag_and_caches_it(self):
+		with _as(OWNER):
+			self.assertIs(data(api_computer.get_preview(self.agent_row.name))["masked"], False)
+		frappe.cache().delete_keys("jarvis_computer_preview:")
+		self.pool.preview_masked = True
+		with _as(OWNER):
+			first = data(api_computer.get_preview(self.agent_row.name))
+			second = data(api_computer.get_preview(self.agent_row.name))
+		self.assertIs(first["masked"], True)
+		self.assertEqual(second, first)
+		self.assertTrue(first["image"].startswith("data:image/png;base64,"))
+
+	def test_taking_control_retries_once_when_the_agent_grabs_it_back(self):
+		self.pool.agent_takes_control = 1
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+			taken = data(api_computer.take_control(self.agent_row.name))
+		self.assertEqual(taken["control"], "person")
+		holders = [c[2] for c in self.pool.calls if c[1].endswith("/control")]
+		self.assertEqual(holders, [{"holder": "person"}] * 2)
+
+	def test_taking_control_gives_a_plain_error_when_it_keeps_failing(self):
+		self.pool.agent_takes_control = 5
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as caught:
+			api_computer.take_control(self.agent_row.name)
+		self.assertIn(computer.AGENT_WORKING, str(caught.exception))
+		self.assertNotIn("agent_in_control", str(caught.exception))
+		holders = [c[2] for c in self.pool.calls if c[1].endswith("/control")]
+		self.assertEqual(len(holders), 2)
+
+	def test_too_many_watchers_is_one_plain_sentence(self):
+		self.pool.view_token_error["watch"] = (429, "too_many_viewers")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as caught:
+			api_computer.watch(self.agent_row.name)
+		self.assertIn(
+			"Too many windows are watching this computer. Close one and try again.",
+			str(caught.exception),
+		)
+		self.assertNotIn("too_many_viewers", str(caught.exception))
+
+	def test_watching_does_not_keep_the_computer_alive(self):
+		name = self.live_rows(self.agent_row)[0]
+		old = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-9)
+		frappe.db.set_value(SESSION, name, "last_used_at", old, update_modified=False)
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+			api_computer.watch(self.agent_row.name)
+		self.assertEqual(frappe.db.get_value(SESSION, name, "last_used_at"), old)
+
+	def test_any_public_disabled_fails_the_open_with_the_plain_sentence(self):
+		other = self.agent(computer_sites_mode="any", agent_name="Any one")
+		key = self.thread(other)
+		self.pool.acquire_error = (400, "any_public_disabled")
+		answer = self.ok(self.call("computer_open", key))
+		self.assertFalse(answer["done"])
+		self.assertEqual(
+			answer["message"],
+			"Opening any public website is not switched on here. Ask your admin, or choose "
+			"'Only these sites' for this agent.",
+		)
+		self.assertIn("Do not open it again now", answer["instruction"])
+		self.assertNotIn("any_public_disabled", str(answer))
+		self.assertEqual(self.live_rows(other), [])
+
+	def test_any_public_disabled_reaches_the_person_on_the_card_outcome(self):
+		other = self.agent(computer_sites_mode="any", agent_name="Any two")
+		key = self.thread(other)
+		self.pool.acquire_error = (400, "any_public_disabled")
+		self.assertTrue(_parked(self.call("computer_open", key, confirm=False)))
+		with _as(OWNER):
+			done = confirm_tool(self.last_token)
+		self.assertEqual(done.get("outcome"), "failed", done)
+		self.assertEqual(done["error"]["message"], computer.ANY_PUBLIC_OFF)
+
+
+class TestSignIn(ComputerCase):
+	"""RC23: the agent signs in with the chatting person's saved login; the model, the chat,
+	the audit and the logs never get the password."""
+
+	def setUp(self):
+		super().setUp()
+		self.started = frappe.utils.now_datetime()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.conv = frappe.db.get_value("Jarvis Conversation", {"session_key": self.key}, "name")
+
+	def save_login(self, person=OWNER, username="alice", host="example.com"):
+		return site_logins.save(person, host, username, CANARY)
+
+	def sign_in(self, key=None, persist=False, **extra):
+		args = {"action": "login", "username_ref": "e1", "password_ref": "e2", **extra}
+		return self.call("computer_act", key or self.key, persist=persist, **args)
+
+	def calm(self, host="example.com", agent=None, person=OWNER):
+		"""End the pause and the failure count of a host (as a person's new Sign in does)."""
+		computer.reset_login_failures((agent or self.agent_row).name, person, host)
+
+	def everything_stored(self) -> str:
+		rows = [
+			frappe.get_all("Jarvis Chat Message", filters={"conversation": self.conv}, fields=["*"]),
+			frappe.get_all(ACTION, fields=["*"]),
+			frappe.get_all(SESSION, fields=["*"]),
+			frappe.get_all("Jarvis Pending Action", fields=["*"]),
+			frappe.get_all("Error Log", filters={"creation": [">=", self.started]}, fields=["*"]),
+		]
+		return str(rows)
+
+	def park(self, key=None):
+		from jarvis.chat import confirm_card as cards
+
+		with patch.object(cards, "build_card", wraps=cards.build_card) as built:
+			parked = self.sign_in(key=key)
+		self.assertTrue(_parked(parked), parked)
+		sealed = next(c.args for c in built.call_args_list if c.args[0] == "computer_act")[1]
+		return self.last_token, sealed, parked
+
+	def save_with_card(self, token, user=OWNER, **kw):
+		kw.setdefault("username", "alice")
+		kw.setdefault("password", CANARY)
+		with _as(user):
+			return data(api_computer.save_site_login(card=token, **kw))
+
+	def test_a_saved_login_is_typed_once_and_the_model_gets_the_user_name(self):
+		saved = self.save_login()
+		with patch("frappe.logger") as logger, patch("frappe.log_error") as log_error:
+			result = self.sign_in(persist=True)
+		out = self.ok(result)
+		self.assertEqual(out, {"ok": True, "signed_in_as": "alice", "host": "example.com"})
+		# Positive control: the pool got the password, once, under "password", for the host.
+		self.assertEqual(len(self.pool.logins), 1)
+		sent = self.pool.logins[0]
+		self.assertEqual(
+			(sent["password"], sent["username"], sent["host"], sent["username_ref"], sent["password_ref"]),
+			(CANARY, "alice", "example.com", "e1", "e2"),
+		)
+		self.assertNotIn(CANARY, str(result))
+		self.assertNotIn(CANARY, self.everything_stored())
+		self.assertNotIn(CANARY, str(logger.mock_calls) + str(log_error.mock_calls))
+		audit = frappe.get_all(ACTION, filters={"action": "login"}, fields=["target", "ok"])
+		self.assertEqual([(a.target, a.ok) for a in audit], [("example.com", 1)])
+		self.assertTrue(frappe.db.get_value(LOGIN, saved["name"], "last_used"))
+
+	def test_several_logins_use_the_most_recent_and_say_which(self):
+		first = self.save_login(username="alice")
+		self.save_login(username="bob")
+		site_logins.touch(first["name"])
+		out = self.ok(self.sign_in())
+		self.assertEqual(out["signed_in_as"], "alice")
+		self.assertIn("alice", out["note"])
+
+	def test_no_login_parks_a_sealed_request_and_saving_continues_the_turn(self):
+		self.pool.page_url = "https://example.com/login"
+		self.pool.page_title = "Sign in\x07 to Example‮" + "x" * 300
+		token, sealed, parked = self.park()
+		self.assertEqual(self.pool.logins, [])
+		self.assertEqual(parked["data"]["preview"]["note"], computer.LOGIN_WAIT.format(host="example.com"))
+		card = computer.login_card(sealed)
+		self.assertEqual(card["kind"], "login_request")
+		self.assertEqual(
+			(card["host"], card["origin"], card["agent"], card["conversation"]),
+			("example.com", "https://example.com", self.agent_row.name, self.conv),
+		)
+		self.assertTrue(card["page_title_untrusted"].startswith("Sign in to Example"))
+		self.assertLessEqual(len(card["page_title_untrusted"]), computer.MAX_PAGE_TITLE)
+		self.assertNotIn("\x07", card["page_title_untrusted"])
+		self.assertNotIn("‮", card["page_title_untrusted"])
+		answer = self.save_with_card(token, conversation=self.conv)
+		self.assertEqual(
+			(answer["host"], answer["username"], answer["continued"]), ("example.com", "alice", True)
+		)
+		self.assertEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Executed")
+		self.assertIn(computer.LOGIN_SAVED.format(host="example.com"), self.everything_stored())
+		self.assertEqual(self.pool.logins, [])
+		self.assertNotIn(CANARY, str(answer) + self.everything_stored())
+		# The answered card cannot be used again.
+		with self.assertRaises(frappe.PermissionError):
+			self.save_with_card(token, username="bob")
+		self.assertFalse(frappe.db.exists(LOGIN, {"person": OWNER, "username": "bob"}))
+		self.assertEqual(self.ok(self.sign_in())["signed_in_as"], "alice")
+		self.assertEqual(len(self.pool.logins), 1)
+
+	def test_the_card_host_cannot_be_changed_or_used_by_someone_else(self):
+		token, _sealed, _parked_result = self.park()
+		with self.assertRaises(frappe.PermissionError):
+			self.save_with_card(token, host="evil.test")
+		with self.assertRaises(frappe.PermissionError):
+			self.save_with_card(token, user=OTHER, username="mallory")
+		with self.assertRaises(frappe.PermissionError):
+			self.save_with_card(token, conversation="another-chat")
+		self.assertFalse(frappe.db.exists(LOGIN, {"username": ["in", ["alice", "mallory"]]}))
+		# The same host typed in another form is the same host.
+		self.assertEqual(self.save_with_card(token, host="https://EXAMPLE.com/x")["host"], "example.com")
+
+	def test_a_confirm_a_typed_yes_or_a_batch_runs_nothing_and_the_card_stays(self):
+		from jarvis.chat import pending_actions
+		from jarvis.chat.actions_api import _confirm_core, confirm_tool, dismiss_tool
+
+		token, _sealed, _parked_result = self.park()
+		with _as(OWNER):
+			for run in (
+				lambda: confirm_tool(token),
+				lambda: _confirm_core(token, self.conv),
+				lambda: _confirm_core(token, self.conv, batch=True, batch_id="b1"),
+				lambda: pending_actions.execute(token, conversation=self.conv),
+			):
+				done = run()
+				self.assertFalse(done.get("ok"), done)
+				self.assertIn(computer.LOGIN_USE_BUTTON, str(done))
+				self.assertEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Pending")
+			dismiss_tool(token)
+		self.assertNotEqual(frappe.db.get_value("Jarvis Pending Action", token, "status"), "Pending")
+		self.assertEqual(self.pool.logins, [])
+
+	def test_a_host_from_the_model_is_never_used(self):
+		self.save_login(host="example.com")
+		self.refused(
+			self.sign_in(host="evil.test", agent=self.agent_row.name, conversation=self.conv, seal="0" * 64)
+		)
+		self.assertEqual(self.pool.logins, [])
+		out = self.ok(self.sign_in(host="evil.test"))
+		self.assertEqual((self.pool.logins[-1]["host"], out["host"]), ("example.com", "example.com"))
+
+	def test_look_alike_and_sub_hosts_never_get_the_saved_login(self):
+		agent = self.agent(agent_name="Anywhere", computer_sites="", computer_sites_mode="any")
+		key = self.thread(agent)
+		self.ok(self.call("computer_open", key))
+		self.save_login(host="example.com")
+		for page in ("https://examp1e.com/", "https://example.com.evil.net/", "https://sub.example.com/"):
+			with self.subTest(page=page):
+				self.pool.page_url = page
+				token, sealed, _parked_result = self.park(key)
+				self.assertEqual(sealed["host"], urlsplit(page).hostname)
+				with _as(OWNER):
+					from jarvis.chat.actions_api import dismiss_tool
+
+					dismiss_tool(token)
+		self.assertEqual(self.pool.logins, [])
+
+	def test_list_mode_signs_in_only_on_its_sites(self):
+		self.save_login(host="other.org")
+		self.pool.page_url = "https://other.org/login"
+		self.assertEqual(self.ok(self.sign_in())["message"], computer.SITE_NOT_LISTED)
+		self.assertEqual(self.pool.logins, [])
+		self.assertFalse(
+			frappe.db.exists(
+				"Jarvis Pending Action",
+				{"tool": "computer_act", "status": "Pending", "conversation": self.conv},
+			)
+		)
+
+	def test_requests_cannot_be_spammed(self):
+		from jarvis.chat.actions_api import dismiss_tool
+
+		agent = self.agent(agent_name="Anywhere", computer_sites="", computer_sites_mode="any")
+		key = self.thread(agent)
+		self.ok(self.call("computer_open", key))
+		self.pool.page_url = "https://one.example.org/"
+		token = self.park(key)[0]
+		# One waiting request per person, agent and host, across their chats with the agent.
+		other_chat = self.thread(agent)
+		self.ok(self.call("computer_open", other_chat))
+		self.assertIn("already being asked", str(self.sign_in(key=other_chat)))
+		with _as(OWNER):
+			dismiss_tool(token)
+		for host in ("two.example.org", "three.example.org"):
+			self.pool.page_url = f"https://{host}/"
+			token = self.park(key)[0]
+			with _as(OWNER):
+				dismiss_tool(token)
+		self.pool.page_url = "https://four.example.org/"
+		self.assertIn(computer.LOGIN_TOO_MANY, str(self.sign_in(key=key)))
+		self.assertEqual(self.pool.logins, [])
+
+	def test_a_refused_field_pauses_and_three_failures_ask_the_person_again(self):
+		self.save_login()
+		self.pool.login_answer = (400, {"error": "not_a_password_field"})
+		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_REFUSED)
+		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
+		self.assertEqual(len(self.pool.logins), 1)
+		for _n in range(2):
+			self.calm_pause_only()
+			self.sign_in()
+		self.assertEqual(len(self.pool.logins), 3)
+		self.calm_pause_only()
+		token = self.park()[0]
+		self.assertEqual(len(self.pool.logins), 3)
+		audit = frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="target")
+		self.assertIn("example.com not_a_password_field", audit)
+		# The person presses Sign in again: the count starts over.
+		self.pool.login_answer = None
+		self.save_with_card(token)
+		self.assertEqual(self.ok(self.sign_in())["signed_in_as"], "alice")
+
+	def test_three_failures_hold_even_when_the_gate_lets_the_call_through(self):
+		self.save_login()
+		self.pool.login_answer = (400, {"error": "cross_origin_form"})
+		for _n in range(3):
+			self.calm_pause_only()
+			self.sign_in()
+		self.assertEqual(len(self.pool.logins), 3)
+		self.calm_pause_only()
+		with patch.object(computer, "login_needs_request", return_value=False):
+			self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
+		self.assertEqual(len(self.pool.logins), 3)
+
+	def test_the_agent_is_told_to_sign_in_now(self):
+		token = self.park()[0]
+		with patch(
+			"jarvis.chat.actions_api.enqueue_continuation", wraps=actions_api.enqueue_continuation
+		) as cont:
+			self.save_with_card(token, conversation=self.conv)
+		receipts = " ".join(str(c.args[1]) for c in cont.call_args_list)
+		self.assertIn(computer.LOGIN_SAVED.format(host="example.com"), receipts)
+		self.assertNotIn(CANARY, receipts)
+
+	def calm_pause_only(self):
+		ctx = frappe._dict(agent=self.agent_row.name, person=OWNER)
+		frappe.cache().delete_value(computer._login_key("pause", ctx, "example.com"))
+
+	def test_the_pool_answers_never_reach_the_model(self):
+		self.save_login()
+		cases = (
+			((409, {"error": "host_mismatch"}), computer.HOST_CHANGED),
+			((400, {"error": "cross_origin_form"}), computer.LOGIN_REFUSED),
+			((400, {"error": "fields_not_in_one_form"}), computer.LOGIN_REFUSED),
+			((400, {"error": "not_a_username_field"}), computer.LOGIN_REFUSED),
+			(
+				(200, {"ok": False, "error": f"typed {CANARY}", "url": f"https://example.com/?p={CANARY}"}),
+				computer.LOGIN_FAILED,
+			),
+			((500, {"error": CANARY, "message": CANARY}), computer.UNREACHABLE),
+		)
+		with patch("frappe.logger") as logger, patch("frappe.log_error") as log_error:
+			for answer, sentence in cases:
+				with self.subTest(status=answer[0], answer=str(answer[1])[:30]):
+					self.calm()
+					self.pool.login_answer = answer
+					result = self.sign_in(persist=True)
+					self.assertEqual(self.ok(result)["message"], sentence)
+					self.assertNotIn(CANARY, str(result))
+			self.calm()
+			self.pool.login_answer = (
+				200,
+				{"ok": True, "url": f"https://example.com/?p={CANARY}", "title": CANARY},
+			)
+			result = self.sign_in(persist=True)
+			self.assertEqual(self.ok(result), {"ok": True, "signed_in_as": "alice", "host": "example.com"})
+			self.pool.login_answer = None
+			self.pool.down = True
+			self.assertNotIn(CANARY, str(self.sign_in(persist=True)))
+		self.assertNotIn(CANARY, str(logger.mock_calls) + str(log_error.mock_calls))
+		self.assertNotIn(CANARY, self.everything_stored())
+		self.assertEqual(len(self.pool.logins), len(cases) + 1)
+
+	def test_look_right_after_a_sign_in_shows_no_typed_value(self):
+		self.save_login()
+		self.ok(self.sign_in())
+		self.pool.page = {
+			"url": "https://example.com/home",
+			"title": "Home",
+			"text": f'[e1] textbox "User" value="alice" [e2] password value={CANARY} [e3] Welcome',
+		}
+		out = self.ok(self.call("computer_look", self.key))
+		self.assertNotIn(CANARY, str(out))
+		self.assertNotIn('value="alice"', out["text"])
+		self.assertIn("[e3] Welcome", out["text"])
+		# The user name is not a secret: plain page text keeps it.
+		self.assertIn('"User"', out["text"])
+		# A click or a page load in the same seconds is cleaned the same way.
+		self.pool.login_answer = None
+		self.pool.page = {"url": f"https://example.com/?p={CANARY}", "title": f"Hi {CANARY}", "text": ""}
+		self.assertNotIn(CANARY, str(self.call("computer_browse", self.key, url="https://example.com/next")))
+
+	def test_a_page_without_https_is_refused(self):
+		self.save_login()
+		self.pool.page_url = "http://example.com/login"
+		self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_NOT_SECURE)
+		self.assertEqual(self.pool.logins, [])
+
+	def test_a_shared_person_is_asked_and_never_gets_the_owners_login(self):
+		self.save_login(person=OWNER)
+		self.share(self.agent_row, OTHER)
+		theirs = self.thread(self.agent_row, OTHER)
+		self.ok(self.call("computer_open", theirs))
+		self.assertTrue(_parked(self.sign_in(key=theirs)))
+		self.assertEqual(self.pool.logins, [])
+
+	def test_a_crash_after_typing_leaves_no_password_in_the_trace(self):
+		self.save_login()
+		_agent_run_ctx.set_session_key(self.key)
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		trace = ""
+		with (
+			patch.dict(frappe.conf, {"developer_mode": 1}),
+			patch.object(site_logins, "touch", side_effect=RuntimeError("boom")),
+			_as(OWNER),
+		):
+			try:
+				computer.login("e1", "e2")
+			except RuntimeError:
+				trace = frappe.get_traceback(with_context=True)
+		self.assertIn("boom", trace)
+		self.assertEqual(self.pool.logins[-1]["password"], CANARY)
+		self.assertNotIn(CANARY, trace)

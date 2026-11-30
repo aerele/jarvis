@@ -112,3 +112,13 @@ export function stepLabel(tool) {
 	const id = String(tool || "").replace(/^jarvis__/, "");
 	return Object.prototype.hasOwnProperty.call(STEP_LABELS, id) ? STEP_LABELS[id] : GENERIC_STEP;
 }
+
+// The label of a finished tool row, which may read its arguments: a computer_act row with
+// action "login" is the sign-in step. Every other row keeps its table label.
+export function stepLabelFor(tool, args) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (id === "computer_act" && args && typeof args === "object" && args.action === "login") {
+		return "Signing in";
+	}
+	return stepLabel(tool);
+}

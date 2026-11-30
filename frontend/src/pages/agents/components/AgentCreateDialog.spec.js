@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ createAgent: vi.fn() }));
+const api = vi.hoisted(() => ({ createAgent: vi.fn(), getAgentLimits: vi.fn() }));
 const ua = vi.hoisted(() => ({ startUserAgentChat: vi.fn() }));
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
@@ -16,6 +16,8 @@ const click = (w, label) => w.find(`[data-label='${label}']`).trigger("click");
 
 beforeEach(() => {
 	api.createAgent.mockReset();
+	api.getAgentLimits.mockReset();
+	api.getAgentLimits.mockResolvedValue({});
 	ua.startUserAgentChat.mockReset();
 	router.push.mockReset();
 });
@@ -228,5 +230,68 @@ describe("AgentCreateDialog wizard", () => {
 		expect(w.find(".err").text()).toContain("5 of 5");
 		expect(w.emitted("created")).toBeUndefined();
 		expect(ua.startUserAgentChat).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentCreateDialog computer switch", () => {
+	const withOffer = (offered) => {
+		api.getAgentLimits.mockResolvedValue({ computer_available: offered });
+	};
+	const toLastStep = async (w) => {
+		await w.find("input.fc").setValue("Sales bot");
+		await click(w, "Next");
+		await click(w, "Next");
+	};
+
+	it("is on by default in the last step where the site offers a computer, and is sent", async () => {
+		withOffer(true);
+		api.createAgent.mockResolvedValue({ name: "UA-1" });
+		ua.startUserAgentChat.mockResolvedValue({ conversation: "C9", agent: "UA-1" });
+		const w = mountWizard();
+		await flushPromises();
+		await toLastStep(w);
+		expect(w.text()).toContain("Give this agent a computer");
+		expect(w.find("[data-computer-switch] .toggle").element.checked).toBe(true);
+		await click(w, "Create");
+		await flushPromises();
+		expect(api.createAgent).toHaveBeenCalledWith(expect.objectContaining({ computer: true }));
+	});
+
+	it("can be switched off and then sends false", async () => {
+		withOffer(true);
+		api.createAgent.mockResolvedValue({ name: "UA-1" });
+		ua.startUserAgentChat.mockResolvedValue({ conversation: "C9", agent: "UA-1" });
+		const w = mountWizard();
+		await flushPromises();
+		await toLastStep(w);
+		await w.find("[data-computer-switch] .toggle").setValue(false);
+		await click(w, "Create");
+		await flushPromises();
+		expect(api.createAgent).toHaveBeenCalledWith(expect.objectContaining({ computer: false }));
+	});
+
+	it("is not shown, and not sent, where the site has no computer", async () => {
+		withOffer(false);
+		api.createAgent.mockResolvedValue({ name: "UA-1" });
+		ua.startUserAgentChat.mockResolvedValue({ conversation: "C9", agent: "UA-1" });
+		const w = mountWizard();
+		await flushPromises();
+		await toLastStep(w);
+		expect(w.find("[data-computer-switch]").exists()).toBe(false);
+		await click(w, "Create");
+		await flushPromises();
+		expect(api.createAgent.mock.calls[0][0]).not.toHaveProperty("computer");
+	});
+
+	it("shows the backend's plain refusal and stays on the step", async () => {
+		withOffer(true);
+		api.createAgent.mockRejectedValue({ messages: ["The computer needs a Read only agent."] });
+		const w = mountWizard();
+		await flushPromises();
+		await toLastStep(w);
+		await click(w, "Create");
+		await flushPromises();
+		expect(w.find(".err").text()).toContain("The computer needs a Read only agent.");
+		expect(w.find("[data-label='Create']").exists()).toBe(true);
 	});
 });

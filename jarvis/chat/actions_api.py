@@ -1871,6 +1871,16 @@ def _confirm_core(
 		record = pending_confirm.peek(token, strict=True)
 		if not record and not pending_confirm.is_pending_action(token):
 			return _INVALID_CONFIRM
+		if record and record.get("tool") == "computer_act":
+			# RC23: a sign-in request card is answered only by saving a login in the popup
+			# (api_computer.save_site_login). Any other approval runs nothing.
+			from jarvis.agents import computer
+
+			if not computer.login_card_allowed("computer_act", token):
+				return {
+					"ok": False,
+					"error": {"type": "InvalidConfirmation", "message": computer.LOGIN_USE_BUTTON},
+				}
 		if not record or record.get("pending_action"):
 			# execute() refuses an armed macro run under the row lock itself.
 			return _confirm_pending_action(
@@ -2145,6 +2155,10 @@ def _confirm_receipt_text(record: dict, result, limit: int = CONNECTOR_RECEIPT_C
 			)
 			return f"{desc} succeeded (return value could not be serialized for the receipt)."
 		return f"{desc} succeeded. Returned: {payload}"
+	if tool == "computer_act" and isinstance(data, dict) and data.get("saved"):
+		# RC23: the person saved a login through the sign-in request card. The agent is told
+		# to sign in now (computer.LOGIN_SAVED, a fixed sentence: only the host varies).
+		return str(data.get("message") or "")
 	note = ""
 	args = record.get("args") if isinstance(record.get("args"), dict) else {}
 	if record.get("tool") in ("create_doc", "update_doc") and args.get("doctype") == _TRIGGER_DOCTYPE:
