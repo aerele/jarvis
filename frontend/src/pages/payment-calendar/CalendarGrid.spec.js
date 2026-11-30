@@ -144,7 +144,7 @@ describe("Payment Calendar toolbar and month grid", () => {
 		it("labels the date button with the full date and both server amounts", () => {
 			render();
 			expect(trigger("2026-11-11").attributes("aria-label")).toBe(
-				"Wednesday, 11 Nov, payable ₹42,048.00, receivable ₹86,250.00"
+				"Wednesday, 11 Nov, supplier status partial, payable ₹42,048.00, receivable ₹86,250.00, net +₹44,202.00"
 			);
 			expect(trigger("2026-11-11").attributes("aria-pressed")).toBe("true");
 			expect(trigger("2026-11-12").attributes("aria-pressed")).toBe("false");
@@ -152,7 +152,7 @@ describe("Payment Calendar toolbar and month grid", () => {
 		it("says data unavailable on a date without data", () => {
 			render();
 			expect(trigger("2026-12-01").attributes("aria-label")).toBe(
-				"Tuesday, 1 Dec, data unavailable"
+				"Tuesday, 1 Dec, supplier status not in the loaded month, data unavailable"
 			);
 		});
 		it("marks today from the snapshot anchor only", () => {
@@ -204,7 +204,7 @@ describe("Payment Calendar toolbar and month grid", () => {
 				"PINV-2026-0207: ₹1,02,236.00 · 100% of this date's supplier dues"
 			);
 			expect(trigger("2026-11-19").attributes("aria-label")).toBe(
-				"Thursday, 19 Nov, payable ₹1,02,236.00, receivable ₹0.00, one invoice exceeds half of supplier dues"
+				"Thursday, 19 Nov, supplier status unpaid, payable ₹1,02,236.00, receivable ₹0.00, net \u2212₹1,02,236.00, one invoice exceeds half of supplier dues"
 			);
 		});
 		it("places the star before the status inside the markers", () => {

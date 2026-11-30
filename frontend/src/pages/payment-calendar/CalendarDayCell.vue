@@ -21,7 +21,14 @@
 					>★</span
 				><span v-if="showStatus" class="status" :class="view.status.kind"
 					><i v-if="view.status.kind !== 'neutral'"></i>{{ view.status.text }}</span
-				></span
+				><i v-if="view.mark" class="mark" :class="view.mark" aria-hidden="true"></i></span
+			><span
+				v-if="view.netShort"
+				class="net-short"
+				:class="view.netShortSign"
+				aria-hidden="true"
+				><span class="value">{{ view.netShort }}</span
+				><span class="cap">{{ view.netCap }}</span></span
 			>
 		</button>
 		<template v-if="view.selectable">
