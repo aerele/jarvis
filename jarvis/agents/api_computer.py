@@ -15,6 +15,7 @@ from jarvis.exceptions import JarvisError
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 _FIELDS = ["name", "agent_id", "owner", "enabled", "visibility", "computer"]
+LOGINS_OFF_SAVE = "Saved logins are not switched on for this workspace."
 _NOT_FOUND = "This agent was not found, or it is not shared with you."
 _OFF = {
 	"available": False,
@@ -24,6 +25,7 @@ _OFF = {
 	"url": "",
 	"title": "",
 	"can_watch": False,
+	"logins_available": False,
 }
 
 
@@ -31,7 +33,7 @@ _OFF = {
 @require_jarvis_user
 def get_computer(name: str) -> dict:
 	"""``data``: ``{available, enabled, state: off | closed | ready, control: agent | person,
-	url, title, can_watch}``. ``off`` while the site or the agent has no computer.
+	url, title, can_watch, logins_available}``. ``off`` while the site or the agent has no computer.
 	``can_watch``: the caller's own computer is open, so ``watch`` and ``get_preview`` work."""
 	if not user_agents.is_enabled():
 		return _ok(dict(_OFF))
@@ -119,8 +121,10 @@ def list_computer_activity(name: str, limit: int | None = 50) -> dict:
 @require_jarvis_user
 def list_site_logins() -> dict:
 	"""``data``: ``[{name, host, username, label, last_used}]``, the caller's own saved
-	logins. Never the password."""
+	logins. Never the password. An empty list while the operator has saved logins off."""
 	refuse_in_tool_dispatch()
+	if not computer.logins_enabled():
+		return _ok([])
 	return _ok(site_logins.list_for(frappe.session.user))
 
 
@@ -148,6 +152,8 @@ def save_site_login(
 	user_agents.require_enabled()
 	if not computer.available():
 		frappe.throw(_(computer.SITE_OFF), computer.ComputerUnavailable)
+	if not computer.logins_enabled():
+		frappe.throw(_(LOGINS_OFF_SAVE), frappe.PermissionError)
 	user = frappe.session.user
 	request = _login_request(card, user, conversation) if card else None
 	try:

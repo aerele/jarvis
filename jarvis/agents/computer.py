@@ -39,6 +39,8 @@ ACTION = "Jarvis Computer Action"
 AGENT = user_agents.DOCTYPE
 # Site config keys (operator values, never DocType fields).
 FLAG_CONF = "computer_enabled"
+# Saved logins (RC23) are off until the operator switches them on, per site.
+LOGINS_CONF = "computer_logins_enabled"
 URL_CONF = "computer_pool_url"
 TOKEN_CONF = "computer_pool_token"
 VIEW_BASE_CONF = "computer_view_base"
@@ -77,6 +79,15 @@ OPEN_NOTE = (
 	"The browser starts logged out. When a site needs a login, use the sign-in action; never "
 	"ask for a password in the chat and never type one yourself. A one-time code or a payment "
 	"needs the person to take control."
+)
+# The same note while saved logins are off: no sign-in action is offered.
+OPEN_NOTE_NO_LOGIN = (
+	"The browser starts logged out. When a site needs a login, a code or a payment, stop and ask "
+	"the person to take control; never ask for a password in the chat and never type one yourself."
+)
+LOGINS_OFF = (
+	"Signing in for the person is not switched on here. Ask the person to take control of the "
+	"computer and sign in themselves."
 )
 KEEP_OPEN = (
 	"Keep the computer open while the conversation continues. Close it only when the person says "
@@ -175,6 +186,20 @@ def available() -> bool:
 	except Exception:
 		return False
 	return bool(url and token)
+
+
+def logins_enabled() -> bool:
+	"""The operator's switch for saved logins (site config ``computer_logins_enabled``,
+	off by default). False on any read failure."""
+	try:
+		return bool(cint(frappe.conf.get(LOGINS_CONF)))
+	except Exception:
+		return False
+
+
+def logins_available() -> bool:
+	"""The site offers the computer and the operator switched saved logins on."""
+	return logins_enabled() and available()
 
 
 def _transport(method: str, url: str, body: dict | None, headers: dict, timeout: int) -> tuple[int, object]:
@@ -714,7 +739,7 @@ def _opened(reused: bool, names: list[str]) -> dict:
 		"reused": reused,
 		"files": names,
 		"work_folder": "/work",
-		"note": f"{OPEN_NOTE} {KEEP_OPEN}",
+		"note": f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}",
 	}
 
 
@@ -779,6 +804,9 @@ def act(
 	and ``seal`` are the sealed sign-in request the gate parked (``login_precheck``); a
 	value the model sends for them is only ever checked against the seal."""
 	if action == "login":
+		if not logins_enabled():
+			# Before any pool call: nothing is parked, typed or sent.
+			return {"done": False, "message": LOGINS_OFF}
 		if seal is not None:
 			return login_saved(host, agent, conversation, seal)
 		return login(username_ref, password_ref, submit)
@@ -1032,6 +1060,8 @@ def login_needs_request(args) -> bool:
 	try:
 		if not isinstance(args, dict) or args.get("action") != "login" or args.get("seal") is not None:
 			return False
+		if not logins_enabled():
+			return False  # the call runs and answers LOGINS_OFF; no card is parked
 		from jarvis.agents import site_logins
 
 		ctx = _context()
@@ -1061,6 +1091,8 @@ def login_precheck(args: dict) -> dict:
 	types the login into the app's own popup. Refused (no card) while a request for the
 	same person, agent and host waits, or after ``LOGIN_REQUESTS_PER_CHAT`` requests in
 	this chat within ``LOGIN_REQUESTS_WINDOW_S``."""
+	if not logins_enabled():
+		raise InvalidArgumentError(LOGINS_OFF)
 	ctx = _context()
 	refs = _login_refs((args or {}).get("username_ref"), (args or {}).get("password_ref"))
 	row = _live(ctx.agent, ctx.person)
@@ -1349,6 +1381,7 @@ def view(agent_row, person: str) -> dict:
 		"url": "",
 		"title": "",
 		"can_watch": False,
+		"logins_available": logins_available(),
 	}
 	if not (out["available"] and out["enabled"]):
 		return out

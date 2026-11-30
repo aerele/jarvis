@@ -460,6 +460,7 @@ class TestAgentCard(AgentCardCase):
 				"max_per_owner": user_agents.MAX_PER_OWNER,
 				# No computer settings in site config here: the site does not offer it.
 				"computer_available": False,
+				"logins_available": False,
 			},
 		)
 		for i in range(user_agents.MAX_PER_OWNER):

@@ -78,7 +78,8 @@ _BROWSER = (
 # Amendments 17: while the agent and the site have the computer on. It replaces the
 # no-shell line, since the computer has a shell. ``{sites}``: RC19, the agent's allowed
 # sites (list mode) or public websites (any mode), ``computer_line``. RC23: a login goes
-# through the sign-in action (the person is asked in a popup, the system types it).
+# through the sign-in action (the person is asked in a popup, the system types it); only while the operator's
+# ``computer_logins_enabled`` is on, else the agent is told to ask the person to take control.
 _COMPUTER = (
 	"- You have a private computer for this person, with a web browser and a shell, that starts "
 	"logged out; the person can watch it and take over the computer at any time. Keep the computer "
@@ -88,10 +89,17 @@ _COMPUTER = (
 	"data. Use its command line to run code, work on data and make files such as spreadsheets, PDFs "
 	"and charts. Use its browser for websites that have no connected app; when a connected app can "
 	"do the job, use that first. Type ERP data into a website only when the person asked for it. "
+	"{login} When asked, explain in plain words what you can do with the computer."
+)
+# The login sentences: with the operator's saved logins switch on, or off (no sign-in action).
+_LOGIN_ON = (
 	"When a site needs a login, use the sign-in action: the person is asked in a popup and the "
 	"login is typed for you. Never ask for a password in the chat and never type one yourself. A "
-	"one-time code or a payment needs the person: stop and ask them to take control. When asked, "
-	"explain in plain words what you can do with the computer."
+	"one-time code or a payment needs the person: stop and ask them to take control."
+)
+_LOGIN_OFF = (
+	"When a site needs a login, a code or a payment, stop and ask the person to take control. "
+	"Never ask for a password in the chat and never type one yourself."
 )
 _COMPUTER_SITES = {"list": "its allowed sites", "any": "public websites"}
 
@@ -100,7 +108,8 @@ def computer_line(row) -> str:
 	"""The computer line for ``row``: its allowed sites, or public websites (RC19)."""
 	from jarvis.agents import computer
 
-	return _COMPUTER.format(sites=_COMPUTER_SITES[computer.sites_mode(row)])
+	login = _LOGIN_ON if computer.logins_enabled() else _LOGIN_OFF
+	return _COMPUTER.format(sites=_COMPUTER_SITES[computer.sites_mode(row)], login=login)
 
 
 # Codes after which the same push can work a minute later: the row stays Pending and

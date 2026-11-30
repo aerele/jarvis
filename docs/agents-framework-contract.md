@@ -1559,6 +1559,26 @@ controller refuses `get_password` for everyone, so `frappe.client.get_password` 
   batch approval or a direct execute refuse with "Use the Sign in button to add your login." and run
   nothing; the card stays. Discard is the usual dismiss. Only `save_site_login(card=...)` answers it.
 
+**Operator switch: saved logins are OFF by default.** Site config key `computer_logins_enabled`
+(1 to switch on; missing or 0 is off; read by `computer.logins_enabled()`, and
+`computer.logins_available()` also needs `computer.available()`). While it is off:
+
+- `computer_act` with `action: "login"` answers `{done: false, message}` with "Signing in for the
+  person is not switched on here. Ask the person to take control of the computer and sign in
+  themselves." before any pool call; no card is parked, nothing is typed. `login_needs_request` is
+  false, so no request card can exist.
+- `save_site_login` is refused ("Saved logins are not switched on for this workspace.");
+  `list_site_logins` returns `[]`; `delete_site_login` still works.
+- `get_agent_limits()`, the AgentDTO and `get_computer` carry `logins_available: bool` (switch on and
+  the site offers the computer). The SPA hides "Saved logins" and "Add a login" and never opens a
+  sign-in dialog when it is false.
+- Persona: the sign-in sentences are replaced by "When a site needs a login, a code or a payment,
+  stop and ask the person to take control. Never ask for a password in the chat and never type one
+  yourself." The `computer_open` note drops the sign-in action too.
+- After flipping the key run `jarvis.chat.user_agent_sync.on_computer_switch_changed` once (like the
+  other computer keys): it marks every agent with the computer Pending and queues one push, which
+  re-renders the persona line.
+
 Plugin (the plugin repo owns it): `computer_act` schema adds `"login"` to `action` and the optional
 string args `username_ref`, `password_ref` and boolean `submit`; it never declares `username`,
 `password`, `host`, `agent`, `conversation`, `seal` or `page_title`. Description sentence: "To sign in

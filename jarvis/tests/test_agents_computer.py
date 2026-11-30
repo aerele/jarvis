@@ -207,7 +207,12 @@ class ComputerCase(AbilityCase):
 		_ensure_user(ADMIN, ["Jarvis User"])
 		frappe.get_doc("User", ADMIN).add_roles("System Manager")
 		# Operator values live in site config, never on Jarvis Settings.
-		self.conf = {"computer_enabled": 1, "computer_pool_url": POOL_URL, "computer_pool_token": POOL_TOKEN}
+		self.conf = {
+			"computer_enabled": 1,
+			"computer_logins_enabled": 1,
+			"computer_pool_url": POOL_URL,
+			"computer_pool_token": POOL_TOKEN,
+		}
 		self._start(patch.dict(frappe.conf, self.conf))
 		self.pool = FakePool()
 		self._start(patch("jarvis.agents.computer._transport", self.pool))
@@ -1747,6 +1752,110 @@ class TestSavedLoginsAreServerState(ComputerCase):
 			with self.assertRaises(frappe.ValidationError):
 				self.save(host="http://example.com/")
 		self.assertNotIn(CANARY, str(logger.mock_calls) + str(log_error.mock_calls))
+
+
+class TestSavedLoginsSwitch(ComputerCase):
+	"""The operator's ``computer_logins_enabled`` (off by default): with it off the agent
+	cannot sign in, the person cannot save a login, and nothing reaches the pool."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.conv = frappe.db.get_value("Jarvis Conversation", {"session_key": self.key}, "name")
+
+	def logins(self, on: bool):
+		frappe.conf["computer_logins_enabled"] = 1 if on else 0
+
+	def sign_in(self, **extra):
+		args = {"action": "login", "username_ref": "e1", "password_ref": "e2", **extra}
+		return self.call("computer_act", self.key, **args)
+
+	def test_the_default_is_off(self):
+		frappe.conf.pop("computer_logins_enabled", None)
+		self.assertFalse(computer.logins_enabled())
+		self.assertFalse(computer.logins_available())
+		self.logins(True)
+		self.assertTrue(computer.logins_available())
+		self.switch(False)
+		self.assertFalse(computer.logins_available())
+
+	def test_with_it_off_a_sign_in_is_refused_before_the_pool_and_parks_nothing(self):
+		site_logins.save(OWNER, "example.com", "alice", CANARY)
+		self.logins(False)
+		calls = list(self.pool.calls)
+		pending = frappe.db.count("Jarvis Pending Action")
+		for extra in ({}, {"seal": "x", "host": "example.com"}):
+			result = self.sign_in(**extra)
+			self.assertEqual(self.ok(result)["message"], computer.LOGINS_OFF)
+			self.assertFalse(self.ok(result)["done"])
+		self.assertEqual(
+			computer.LOGINS_OFF,
+			"Signing in for the person is not switched on here. Ask the person to take control of "
+			"the computer and sign in themselves.",
+		)
+		self.assertEqual(self.pool.calls, calls)
+		self.assertEqual(frappe.db.count("Jarvis Pending Action"), pending)
+		self.assertNotIn(CANARY, str(frappe.get_all(ACTION, fields=["*"])))
+
+	def test_with_it_on_a_sign_in_without_a_login_still_parks_a_card(self):
+		self.logins(True)
+		self.assertTrue(_parked(self.sign_in()))
+
+	def test_with_it_off_the_person_cannot_save_and_sees_no_logins_but_can_delete(self):
+		saved = site_logins.save(OWNER, "example.com", "alice", CANARY)
+		with _as(OWNER):
+			self.assertEqual(len(data(api_computer.list_site_logins())), 1)
+		self.logins(False)
+		with _as(OWNER):
+			self.assertEqual(data(api_computer.list_site_logins()), [])
+			with self.assertRaises(frappe.PermissionError):
+				api_computer.save_site_login(host="example.com", username="bob", password=CANARY)
+			data(api_computer.delete_site_login(saved["name"]))
+		self.assertFalse(frappe.db.exists("Jarvis Site Login", saved["name"]))
+		self.assertEqual(frappe.db.count("Jarvis Site Login", {"username": "bob"}), 0)
+
+	def test_the_limits_agent_and_computer_say_whether_logins_are_available(self):
+		agent = self.agent(computer_sites="example.com", agent_name="Another")
+		for on in (True, False):
+			self.logins(on)
+			with _as(OWNER):
+				self.assertEqual(data(api_agents.get_agent_limits())["logins_available"], on)
+				self.assertEqual(data(api_agents.get_agent(agent.name))["logins_available"], on)
+				self.assertEqual(data(api_computer.get_computer(agent.name))["logins_available"], on)
+		self.logins(True)
+		self.switch(False)
+		with _as(OWNER):
+			self.assertFalse(data(api_agents.get_agent_limits())["logins_available"])
+			self.assertFalse(data(api_computer.get_computer(agent.name))["logins_available"])
+
+	def test_the_persona_names_the_sign_in_action_only_with_it_on(self):
+		agent = self.agent(agent_name="Persona")
+		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
+			bodies = {}
+			for on in (True, False):
+				self.logins(on)
+				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)["body"]
+		self.assertIn("use the sign-in action", bodies[True])
+		self.assertNotIn("sign-in action", bodies[False])
+		self.assertIn(
+			"When a site needs a login, a code or a payment, stop and ask the person to take control.",
+			bodies[False],
+		)
+		self.assertNotEqual(bodies[True], bodies[False])
+
+	def test_the_open_note_follows_the_switch(self):
+		self.logins(False)
+		self.assertNotIn("sign-in action", computer._opened(False, [])["note"])
+		self.logins(True)
+		self.assertIn("sign-in action", computer._opened(False, [])["note"])
+
+	def test_flipping_the_key_needs_the_resync_function_to_queue_a_push(self):
+		frappe.db.set_value(DOCTYPE, self.agent_row.name, "sync_status", "Synced")
+		self.logins(False)
+		user_agent_sync.on_computer_switch_changed()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent_row.name, "sync_status"), "Pending")
 
 
 class TestSignIn(ComputerCase):

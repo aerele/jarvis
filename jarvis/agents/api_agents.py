@@ -282,8 +282,9 @@ def list_skills_for_pick() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_agent_limits() -> dict:
-	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner, computer_available}``.
-	``computer_available``: the site offers the computer (the create wizard's switch)."""
+	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner, computer_available,
+	logins_available}``. ``computer_available``: the site offers the computer (the create
+	wizard's switch). ``logins_available``: it also has saved logins switched on."""
 	enabled = user_agents.is_enabled()
 	owned = frappe.db.count(DOCTYPE, {"owner": frappe.session.user}) if enabled else 0
 	room = owned < user_agents.MAX_PER_OWNER and frappe.db.count(DOCTYPE) < user_agents.MAX_PER_SITE
@@ -294,6 +295,7 @@ def get_agent_limits() -> dict:
 			"owned": owned,
 			"max_per_owner": user_agents.MAX_PER_OWNER,
 			"computer_available": bool(enabled) and _computer_available(),
+			"logins_available": bool(enabled) and _logins_available(),
 		}
 	)
 
@@ -302,6 +304,12 @@ def _computer_available() -> bool:
 	from jarvis.agents import computer
 
 	return computer.available()
+
+
+def _logins_available() -> bool:
+	from jarvis.agents import computer
+
+	return computer.logins_available()
 
 
 @frappe.whitelist(methods=["POST"])
