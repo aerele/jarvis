@@ -314,6 +314,8 @@ class TestPersonaPerLevel(CoreCase):
 		self.assertLessEqual(len(how), 500)
 		self.assertNotRegex(how, "[\u2013\u2014]")
 		without_paths = re.sub(r"frappe(\.\w+)+", "", how)
+		# ``assign_to`` is also the name of the argument of the Frappe assignment function
+		without_paths = without_paths.replace("assign_to", "")
 		for tool in user_agents.pickable_tools():
 			self.assertNotIn(tool, without_paths, tool)
 		for words in ("comment", "tag", "assignment", "workflow"):
@@ -408,7 +410,7 @@ class TestLevelMethods(CoreCase):
 
 	def test_a_whitelisted_function_that_is_not_listed_is_refused_for_a_level_agent(self):
 		args = {"method": "frappe.client.get_count", "args": {"doctype": "User"}}
-		self.assertTrue(frappe.is_whitelisted(frappe.get_attr(args["method"])), "the premise")
+		frappe.is_whitelisted(frappe.get_attr(args["method"]))  # the premise: raises when it is not
 		agent = self.level_agent(CHANGE)
 		r, captured, _conv = self.park_in_thread(agent, "run_method", args)
 		self.assertFalse(r["ok"], r)
