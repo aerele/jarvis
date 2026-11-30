@@ -54,7 +54,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, think
+from jarvis.agents.steps import erp, flow, plan, think
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
@@ -553,16 +553,19 @@ def retry(run: str, by: str) -> str:
 	routine = _routine_row(row.routine)
 	if not routine or routine.routine_owner != by:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	_lock_routine(row.routine)
+	_refuse_if_busy(row.routine)
 	_count_start(row.routine)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
 	receipt = door.admit(routine.agent, by, kind="routine")
 	failed_no = cint(row.current_step)
+	start_no = _retry_start(row, old, failed_no)
 	before = {
 		(r.get("out") or "").strip()
 		for r in rows
-		if cint(r.get("step_no")) < failed_no and (r.get("out") or "").strip()
+		if cint(r.get("step_no")) < start_no and (r.get("out") or "").strip()
 	}
 	state = {k: v for k, v in old.items() if k in before or k == S.CONTEXT}
 	state.update(
@@ -571,26 +574,44 @@ def retry(run: str, by: str) -> str:
 			S.COMMITTED_KEY: list(old.get(S.COMMITTED_KEY) or []),
 			S.LIMITS_KEY: old.get(S.LIMITS_KEY) or {},
 			S.ORIGIN_KEY: old.get(S.ORIGIN_KEY) or run,
-			# the approved snapshots of the gates before the failed step, and the lineage
-			# of the outputs kept
-			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < failed_no},
+			# the approved snapshots of the gates before the first step to run, and the
+			# lineage of the outputs kept
+			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < start_no},
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
 		}
 	)
-	if old.get(S.APPROVER_KEY) == by:
-		state[S.APPROVER_KEY] = by
+	if start_no == failed_no and old.get(S.APPROVER_KEY) == by:
+		state[S.APPROVER_KEY] = by  # a gate that asks again sets its own approver
 	values = {
 		"routine": row.routine,
 		"routine_version": cint(row.routine_version),
 		"run_user": by,
 		"trigger": row.trigger,
-		"current_step": failed_no,
+		"current_step": start_no,
 		# a run stopped for its model budget never retries into a fresh budget
 		"model_calls": cint(row.model_calls),
 	}
 	return _insert_run(values, state, key, receipt)
+
+
+def _retry_start(row, old: dict, failed_no: int) -> int:
+	"""The step a retry starts at: the failed step, unless its approval may not be used
+	again. A stopped run never reuses its gate (the person pressed Stop in the middle of
+	the writes), and an approval older than 24 hours is not used either: the retry
+	starts at that gate, which asks again. Items already written stay in the committed
+	keys, so they are not written twice."""
+	gate_no = plan.gate_before(old, failed_no)
+	if gate_no is None:
+		return failed_no
+	if row.status != "stopped":
+		request = ((old.get(S.GATE_KEY) or {}).get(str(gate_no)) or {}).get("request")
+		if not request:
+			return failed_no  # the gate had nothing to approve, so there is no approval to age
+		if plan.approval_fresh(frappe.db.get_value(APPROVAL, request, "decided_at")):
+			return failed_no
+	return gate_no
 
 
 # Stop
