@@ -66,6 +66,30 @@
 					</div>
 				</section>
 
+				<section
+					v-if="draft.ability !== 'custom'"
+					data-section="extras"
+					class="flex flex-col gap-2"
+				>
+					<h3 class="text-base font-medium text-ink-gray-9">Extras</h3>
+					<div
+						v-for="x in EXTRAS"
+						:key="x.key"
+						class="flex flex-col gap-1"
+						:data-extra="x.key"
+					>
+						<div class="flex items-center gap-3">
+							<Switch
+								:modelValue="!!draft[x.key]"
+								:disabled="!editable"
+								@update:modelValue="(v) => (draft[x.key] = v ? 1 : 0)"
+							/>
+							<span class="text-p-base text-ink-gray-8">{{ x.label }}</span>
+						</div>
+						<p class="text-p-sm text-ink-gray-5">{{ x.help }}</p>
+					</div>
+				</section>
+
 				<section v-if="models.length > 1" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Model</h3>
 					<Select
@@ -156,7 +180,7 @@
 				</section>
 
 				<!-- Only the owner switches an agent off: a shared person has no Enabled switch. -->
-				<section v-if="agent.is_owner" class="flex flex-col gap-2">
+				<section v-if="agent.is_owner" data-section="enabled" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Enabled</h3>
 					<Switch
 						:modelValue="!!draft.enabled"
@@ -204,6 +228,7 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, FormControl, Select, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
+import { EXTRAS } from "@/lib/agentAbility";
 import { errMessage } from "@/lib/errors";
 import AgentAbilityChoice from "./AgentAbilityChoice.vue";
 import AgentLookFields from "./AgentLookFields.vue";
@@ -232,6 +257,7 @@ const FIELDS = [
 	"computer",
 	"computer_sites_mode",
 	"computer_sites",
+	...EXTRAS.map((x) => x.key),
 ];
 const SITE_MODES = [
 	{ value: "any", label: "Any public website" },
@@ -253,6 +279,8 @@ function fromAgent(a) {
 		// the agent's real mode; anything but "any" is the list (the server fails closed)
 		computer_sites_mode: a.computer_sites_mode === "any" ? "any" : "list",
 		computer_sites: (a.computer_sites || []).join("\n"),
+		// a stored agent without the key (an older server) shows the defaults
+		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
 }
 const draft = reactive(fromAgent(props.agent));

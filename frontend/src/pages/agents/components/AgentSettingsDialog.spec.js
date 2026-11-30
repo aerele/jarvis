@@ -28,7 +28,10 @@ const agent = (extra = {}) => ({
 	ability: "read",
 	ability_label: "Read only",
 	can_change: false,
-	abilities: ["Reads your ERP data"],
+	abilities: ["Reads records and runs reports"],
+	routines_enabled: true,
+	apps_enabled: true,
+	files_enabled: false,
 	...extra,
 });
 const models = [
@@ -61,6 +64,7 @@ describe("AgentSettingsDialog sections", () => {
 			"Look",
 			"What it does",
 			"What it may do",
+			"Extras",
 			"Model",
 			"What it remembers about you",
 			"Enabled",
@@ -117,7 +121,7 @@ describe("AgentSettingsDialog saving", () => {
 		await w.findAll("input.fc")[0].setValue("Bot 2");
 		await w.find("textarea.fc").setValue("New brief.");
 		await w.find("[data-ability='change']").trigger("click");
-		await w.find("input.toggle").setValue(false);
+		await w.find("[data-section='enabled'] input.toggle").setValue(false);
 		await w.find("[data-color='#16a34a']").trigger("click");
 		await w.find("select.select").setValue("a/two");
 		await save(w).trigger("click");
@@ -148,7 +152,7 @@ describe("AgentSettingsDialog saving", () => {
 		await w.find("textarea.fc").setValue("Half typed brief");
 		await w.setProps({ agent: agent({ enabled: 0 }) });
 		expect(w.find("textarea.fc").element.value).toBe("Half typed brief");
-		expect(w.find("input.toggle").element.checked).toBe(false);
+		expect(w.find("[data-section='enabled'] input.toggle").element.checked).toBe(false);
 		expect(save(w).attributes("disabled")).toBeUndefined();
 	});
 
@@ -183,7 +187,7 @@ describe("AgentSettingsDialog saving", () => {
 describe("AgentSettingsDialog, what it may do", () => {
 	it("shows the agent's plain lines", async () => {
 		const w = await mountDialog();
-		expect(w.find("[data-ability-lines]").text()).toContain("Reads your ERP data");
+		expect(w.find("[data-ability-lines]").text()).toContain("Reads records and runs reports");
 	});
 
 	it("does not show the stored lines under a choice that is not saved yet", async () => {
@@ -193,7 +197,7 @@ describe("AgentSettingsDialog, what it may do", () => {
 		await w.find("[data-ability='change']").trigger("click");
 		// the chosen option's own short list, not the stored lines of the saved level
 		expect(lines()).not.toEqual(stored);
-		expect(lines().at(-1)).toBe("Asks you before it changes or sends anything");
+		expect(lines().at(-1)).toBe("Asks you before it changes anything");
 		await w.find("[data-ability='read']").trigger("click");
 		expect(lines()).toEqual(stored);
 	});
@@ -425,5 +429,67 @@ describe("AgentSettingsDialog computer section", () => {
 		await w.setProps({ modelValue: true });
 		await flushPromises();
 		expect(scroll).toHaveBeenCalled();
+	});
+});
+
+describe("AgentSettingsDialog extras", () => {
+	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
+
+	it("shows the three extras under one heading, each with a line of help", async () => {
+		const w = await mountDialog();
+		const section = w.find("[data-section='extras']");
+		expect(section.find("h3").text()).toBe("Extras");
+		const text = section.text();
+		for (const label of ["Routines", "Connected apps", "Files and exports"]) {
+			expect(text).toContain(label);
+		}
+		expect(text).toContain("It can set up routines for itself in its own chat.");
+		expect(text).toContain("It can use the apps you have connected.");
+		expect(text).toContain("It can read uploaded files and make Excel and PDF files.");
+		expect(section.findAll(".toggle")).toHaveLength(3);
+		expect(text).not.toMatch(/[_\u2013\u2014]/);
+	});
+
+	it("reflects what the agent has, with the defaults for an older server", async () => {
+		let w = await mountDialog({
+			agent: agent({ routines_enabled: false, apps_enabled: true, files_enabled: true }),
+		});
+		expect(extra(w, "routines_enabled").element.checked).toBe(false);
+		expect(extra(w, "apps_enabled").element.checked).toBe(true);
+		expect(extra(w, "files_enabled").element.checked).toBe(true);
+		const bare = agent();
+		delete bare.routines_enabled;
+		delete bare.apps_enabled;
+		delete bare.files_enabled;
+		w = await mountDialog({ agent: bare });
+		expect(extra(w, "routines_enabled").element.checked).toBe(true);
+		expect(extra(w, "apps_enabled").element.checked).toBe(true);
+		expect(extra(w, "files_enabled").element.checked).toBe(false);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("saves a flipped switch with the other changes in ONE update_agent call", async () => {
+		api.updateAgent.mockResolvedValue(agent({ files_enabled: true }));
+		const w = await mountDialog();
+		await extra(w, "files_enabled").setValue(true);
+		await extra(w, "routines_enabled").setValue(false);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledTimes(1);
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			routines_enabled: 0,
+			files_enabled: 1,
+		});
+	});
+
+	it("is hidden for a custom set and locked for a person who cannot edit", async () => {
+		let w = await mountDialog({
+			agent: agent({ ability: "custom", ability_label: "Custom" }),
+		});
+		expect(w.find("[data-section='extras']").exists()).toBe(false);
+		w = await mountDialog({ agent: agent({ can_edit: false, is_owner: false }) });
+		expect(
+			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled")
+		).toBeDefined();
 	});
 });

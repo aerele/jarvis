@@ -26,6 +26,9 @@
   "connector_actions",
   "skills_json",
   "memory_enabled",
+  "routines_enabled",
+  "apps_enabled",
+  "files_enabled",
   "telegram_section",
   "telegram_enabled",
   "telegram_bot_token",
@@ -191,6 +194,27 @@
    "label": "Remember each person",
    "default": "1",
    "description": "On: the agent keeps a separate memory for each person who uses it."
+  },
+  {
+   "fieldname": "routines_enabled",
+   "fieldtype": "Check",
+   "label": "Can add routines to itself",
+   "default": "1",
+   "description": "On: in its own chat the agent can draft and save routines for itself. Read only and Can make changes agents only."
+  },
+  {
+   "fieldname": "apps_enabled",
+   "fieldtype": "Check",
+   "label": "Can use connected apps",
+   "default": "1",
+   "description": "On: the agent can use the apps the person has connected, when the site has any. Read only and Can make changes agents only."
+  },
+  {
+   "fieldname": "files_enabled",
+   "fieldtype": "Check",
+   "label": "Can read and make files",
+   "default": "0",
+   "description": "On: the agent can read uploaded files and make Excel and PDF files. Read only and Can make changes agents only."
   },
   {
    "fieldname": "telegram_section",

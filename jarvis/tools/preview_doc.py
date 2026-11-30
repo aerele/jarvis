@@ -12,7 +12,7 @@ from jarvis import _failure_kind
 from jarvis.exceptions import PreviewSandboxLost
 from jarvis.tools._preview_sandbox import preview_sandbox
 from jarvis.tools._write_risk import check
-from jarvis.tools.create_doc import _validate_create_args, build_doc
+from jarvis.tools.create_doc import _validate_create_args, build_doc, is_comment
 
 # Header fieldtypes worth echoing back (child tables + layout/HTML excluded).
 _HEADER_TYPES = {
@@ -84,6 +84,18 @@ def preview_doc(doctype: str, values: dict) -> dict:
 	# Desk, and its trial would only reach Frappe's implicit-commit refusal.
 	check("create_doc", {"doctype": doctype, "values": values})
 	_validate_create_args(doctype, values)
+
+	if is_comment(doctype):
+		# Nothing to insert: a comment is made through the record's own read permission.
+		return {
+			"valid": True,
+			"resolved": {k: v for k, v in values.items() if k != "comment_type"},
+			"server_filled": [],
+			"empty_fields": [],
+			"items_count": None,
+			"totals": {},
+			"note": "dry run only - nothing was persisted; use create_doc to add the comment.",
+		}
 
 	doc = build_doc(doctype, values)  # same type check + numeric cast as create_doc
 

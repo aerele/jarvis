@@ -719,7 +719,7 @@ def _agent_card(user: str, call: dict) -> dict:
 		"enabled": bool(after["enabled"]),
 		"ability": after["ability"],
 		"ability_label": level,
-		"ability_lines": card.level_lines(level) if by_level else [],
+		"ability_lines": card.level_lines(level, tools) if by_level else [],
 		"ability_changed": before is None or after["ability"] != before["ability"],
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
 		"model_changed": changed("model_ref"),

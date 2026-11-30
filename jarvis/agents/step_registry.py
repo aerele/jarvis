@@ -314,8 +314,8 @@ def missing_tools_sentence(level: str, missing: list[str], step_no: int | None =
 	if level != user_agents.LEVEL_CUSTOM:
 		if level == user_agents.LEVEL_READ and any(not user_agents.is_pure_read(t) for t in missing):
 			return _("This routine changes or sends things. Set the agent to Can make changes first.")
-		return _("This routine needs the {0} tool, which agents at this level do not have.").format(
-			", ".join(missing)
+		return _(
+			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
 		)
 	if step_no is None:
 		return _("This routine needs the {0} tool, which the agent no longer has.").format(", ".join(missing))
@@ -327,7 +327,10 @@ def _agent_level_and_tools(agent: str) -> tuple[str, set[str]]:
 
 	row = (
 		frappe.db.get_value(
-			user_agents.DOCTYPE, agent, ["tools_json", "ability_level", "memory_enabled"], as_dict=True
+			user_agents.DOCTYPE,
+			agent,
+			["tools_json", "ability_level", "memory_enabled", *user_agents.ADDON_DEFAULTS],
+			as_dict=True,
 		)
 		if agent
 		else None

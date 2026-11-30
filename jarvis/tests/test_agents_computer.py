@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import re
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -461,8 +462,18 @@ class TestComputerGates(ComputerCase):
 		self.assertEqual(self.pool.calls, [])
 
 	def test_the_computer_switches_on_only_where_it_fits_and_is_offered(self):
+		# Amendments 20: the core is small, so a level agent fits. A Custom agent with 56 picks,
+		# memory and the 9 computer tools is over the runtime cap.
 		with self.assertRaises(frappe.ValidationError):
-			self.agent(CHANGE)  # 57 tools + memory + 9 is over the runtime cap
+			self.make_agent(
+				ability_level=user_agents.LEVEL_CUSTOM,
+				tools_json=json.dumps(sorted(user_agents.pickable_tools())[:56]),
+				enabled=1,
+				computer=1,
+				computer_sites="example.com",
+			)
+		frappe.db.delete(DOCTYPE)
+		self.assertTrue(user_agents.computer_fits({"ability_level": CHANGE, "memory_enabled": 1}))
 		agent = self.agent(computer=0)
 		self.switch(False)
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):

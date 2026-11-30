@@ -104,7 +104,7 @@ class TestAgentCard(AgentCardCase):
 		self.assertTrue(dto["enabled"])
 		self.assertEqual(dto["visibility"], "Private")
 		self.assertEqual(dto["ability"], "read")
-		self.assertEqual(dto["tools"], user_agents.level_tools(user_agents.LEVEL_READ))
+		self.assertEqual(dto["tools"], user_agents.ability_tools({"ability_level": user_agents.LEVEL_READ}))
 		self.assertEqual(dto["avatar"], {"shape": "star", "color": "#112233"})
 		self.assertEqual(
 			dto["instructions"],

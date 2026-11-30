@@ -112,28 +112,30 @@ LEVEL_CHANGE = "Can make changes"
 LEVEL_CUSTOM = "Custom"
 ABILITY_LEVELS = {"read": LEVEL_READ, "change": LEVEL_CHANGE}
 _LEVEL_WORDS = {LEVEL_READ: "read", LEVEL_CHANGE: "change", LEVEL_CUSTOM: "custom"}
-# The writes a "Can make changes" agent gets: everyday work, and every one of them parks
-# a confirm card (``jarvis.api._GATED_WRITES``). Left out on purpose: deletes, shares,
-# imports, run_method, wiki, skill and dashboard writers, staging tools, the builder
-# tools and anything in ``_BRAKE`` (``call_connector`` is added per action by the broker).
-CURATED_WRITES = (
-	"add_comment",
-	"update_comment",
-	"add_tag",
-	"remove_tag",
-	"assign_to",
-	"unassign_from",
-	"attach_to_doc",
-	"create_doc",
-	"update_doc",
-	"submit_doc",
-	"send_email",
-)
+# The core tools (Amendments 20). "Read only" gets the six reading tools; "Can make changes"
+# gets those six and the six changing tools, each of which parks a confirm card
+# (``jarvis.api._GATED_WRITES``). Everything else a level agent can do is an add-on
+# (``ADDON_TOOLS``), switched per agent. One source of truth: ``level_tools`` reads these.
+CORE_READ = ("get_schema", "get_list", "get_doc", "query", "run_report", "get_report_filters")
+CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method")
+# The per-agent switches (Amendments 20): the Jarvis User Agent field, the tools it adds
+# to a level agent, and whether it is on for an agent made before the field existed or
+# without it. A Custom agent never gets add-ons: its owner's picks are its list. ``memory``
+# and ``computer`` have their own switches and blocks (``MEMORY_TOOLS``, ``COMPUTER_TOOLS``).
+ADDON_ROUTINES = "routines_enabled"
+ADDON_APPS = "apps_enabled"
+ADDON_FILES = "files_enabled"
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: True, ADDON_FILES: False}
+# Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
+DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
 # (``api._WRITE_TOOLS``, never gated: no card), so not pure reads, but they only turn data
 # the caller can read into a file and change nothing in the ERP: both levels get them.
 # A channel session still refuses them (not pure reads, see ``tool_refusal``).
 EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document", "report_pdf")
+# What the "files" add-on gives a level agent (Amendments 20): read an uploaded file, and make
+# an Excel or PDF file. Off by default.
+FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
 # one per agent and person. The tools follow the agent's ``computer`` switch and the site
@@ -379,30 +381,57 @@ def level_word(row) -> str:
 
 
 def level_tools(level: str) -> list[str]:
-	"""The tools a level gives on this site, sorted: every pickable pure read plus
-	``call_connector`` (the broker allows only safe reads at "Read only"), the two
-	routine tools (own web thread only, ``builder.refuse_agent_session``), the file
-	tools (``EXPORT_TOOLS``), and at
-	"Can make changes" the curated writes too. Custom has no derived list: ``[]``."""
+	"""The core tools a level gives, sorted: ``CORE_READ`` at "Read only", ``CORE_CHANGE`` at
+	"Can make changes" (Amendments 20), the ones registered on this site. Add-ons are not
+	here (``addon_tools``). Custom has no derived list: ``[]``."""
 	if level not in (LEVEL_READ, LEVEL_CHANGE):
 		return []
+	core = CORE_READ if level == LEVEL_READ else CORE_CHANGE
 	pickable = pickable_tools()
-	tools = {t for t in pickable if is_pure_read(t)}
-	if CONNECTOR_CALL in pickable:
-		tools.add(CONNECTOR_CALL)
-	tools.update(t for t in ROUTINE_TOOLS if t in pickable)
-	tools.update(t for t in EXPORT_TOOLS if t in pickable)
-	if level == LEVEL_CHANGE:
-		tools.update(t for t in CURATED_WRITES if t in pickable)
+	return sorted(t for t in core if t in pickable)
+
+
+def addon_on(row, field: str) -> bool:
+	"""Whether the add-on switch ``field`` is on for ``row``. A row read without the field
+	(or a stand-in dict) gets the default, so a default-on switch never reads as off."""
+	value = row.get(field) if row is not None else None
+	return ADDON_DEFAULTS[field] if value is None else bool(cint(value))
+
+
+def connectors_available() -> bool:
+	"""The site has at least one enabled connector. The agent's allowlist is built from the
+	agent row and the site, never from the person who chats (the sync pushes one list per
+	agent), so this is the site side of "connected apps". The broker still checks, per
+	call, which apps the chatting person has connected."""
+	return bool(frappe.db.exists("Jarvis Connector", {"enabled": 1}))
+
+
+def addon_tools(row) -> list[str]:
+	"""The tools the add-on switches give a level agent, sorted: the routine tools
+	(``routines_enabled``), the connected-app tools (``apps_enabled`` and a connector on
+	the site) and the file tools (``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
+	Custom: ``[]``. ``recall``, ``remember`` and the computer tools follow their own
+	switches in ``effective_tools``."""
+	if level_of(row) == LEVEL_CUSTOM:
+		return []
+	pickable = pickable_tools()
+	tools: set[str] = set()
+	if addon_on(row, ADDON_ROUTINES):
+		tools.update(t for t in ROUTINE_TOOLS if t in pickable)
+	if addon_on(row, ADDON_APPS) and connectors_available():
+		tools.update(t for t in _CONNECTOR_TOOLS if t in pickable)
+	if addon_on(row, ADDON_FILES):
+		tools.update(t for t in FILES_TOOLS if t in pickable)
+	tools.update(t for t in DOMAIN_TOOLS.get(row.get("domain") or "", ()) if t in pickable)
 	return sorted(tools)
 
 
 def ability_tools(row) -> list[str]:
-	"""The agent's tools without the memory pair: the level's list, or for Custom the
-	owner's picks. What the card shows as ``tools``."""
+	"""The agent's tools without the memory pair and the computer: the level's core tools
+	plus its add-ons, or for Custom the owner's picks. What the card shows as ``tools``."""
 	level = level_of(row)
 	if level != LEVEL_CUSTOM:
-		return level_tools(level)
+		return sorted({*level_tools(level), *addon_tools(row)})
 	return [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + AGENT_BUILDER_TOOLS]
 
 
@@ -791,6 +820,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			"visibility",
 			"tools_json",
 			"memory_enabled",
+			*ADDON_DEFAULTS,
 			"ability_level",
 			"computer",
 		],
@@ -841,13 +871,24 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	return None
 
 
+# Said when an agent is asked for something it has no tool for (Amendments 20, T3). It never
+# names a tool, and it points the person to the main Jarvis chat or the agent's settings.
+NOT_SET_UP = (
+	"This agent is not set up for that. The person can ask the main Jarvis chat, or change "
+	"what this agent can do in its settings."
+)
+READ_ONLY_SENTENCE = "This agent can only read. The person can switch it to Can make changes in its settings."
+
+
 def _not_allowed(row, tool: str) -> str:
 	"""Why an agent may not use ``tool``, in the words of its level. A level agent never
 	hears a tool name: the model repeats what it is told, so the sentence speaks the
-	product's words (Amendments 15). Custom keeps the per-tool sentence."""
+	product's words (Amendments 15). "Can only read" is said only when the tool is one a
+	"Can make changes" agent has; anything else the level lacks, and an add-on that is
+	switched off, gets ``NOT_SET_UP``. Custom keeps the per-tool sentence."""
 	level = level_of(row)
 	if level == LEVEL_CUSTOM:
 		return f"This agent is not allowed to use the {tool} tool. Its owner can add the tool on the Agents page."
-	if level == LEVEL_READ:
-		return "This agent can only read. The person can switch it to Can make changes in its settings."
-	return "This agent cannot do that. The person can ask for it in the main Jarvis chat."
+	if level == LEVEL_READ and tool in CORE_CHANGE:
+		return READ_ONLY_SENTENCE
+	return NOT_SET_UP

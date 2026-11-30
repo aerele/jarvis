@@ -184,6 +184,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"connector_actions": extras["actions"].get(row.name, []),
 			"skills": skill_list(row.skills_json),
 			"memory_enabled": bool(cint(row.memory_enabled)),
+			# Amendments 20: the add-on switches. A row without the field gets the default.
+			**{key: user_agents.addon_on(row, key) for key in user_agents.ADDON_DEFAULTS},
 			"telegram": {
 				"enabled": bool(cint(row.telegram_enabled)),
 				"bot_username": row.telegram_bot_username or "",
@@ -209,14 +211,20 @@ def _build(row, user: str, extras: dict) -> dict:
 	return dto
 
 
-# The plain lines a level's tools allow, in display order: (line, tools that grant it).
-_ABILITY_LINES = (
-	("Add comments and tags", ("add_comment", "update_comment", "add_tag", "remove_tag")),
-	("Assign records and attach files", ("assign_to", "unassign_from", "attach_to_doc")),
-	("Create, update and submit records", ("create_doc", "update_doc", "submit_doc")),
-	("Send email", ("send_email",)),
+# The plain lines of the core tools and the add-ons, in display order (Amendments 20):
+# (line, tools that grant it). A line shows when the agent has ANY of its tools.
+_CORE_LINES = (("Read records and run reports", user_agents.CORE_READ),)
+_CHANGE_LINES = (
+	(
+		"Create, update, delete, submit and cancel records, and run record actions",
+		("create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method"),
+	),
 )
-_FILE_LINE = ("Make PDF and Excel files from your data", user_agents.EXPORT_TOOLS)
+_ADDON_LINES = (
+	("Add routines to itself in its own chat", user_agents.ROUTINE_TOOLS),
+	("Use your connected apps", tuple(sorted(user_agents._CONNECTOR_TOOLS))),
+	("Read uploaded files and make Excel and PDF files", user_agents.FILES_TOOLS),
+)
 
 
 def ability_view(row, tools: list[str]) -> dict:
@@ -242,17 +250,13 @@ def ability_view(row, tools: list[str]) -> dict:
 def level_lines(level: str, tools: list[str] | None = None) -> list[str]:
 	"""The plain lines of what a level lets an agent do. The one source: the AgentDTO's
 	``abilities`` and the create-agent confirm card both use it, so they cannot drift.
-	``tools`` is the level's tool list (derived from the level when not given)."""
+	``tools`` is the agent's tool list (the level's core tools when not given), so an
+	add-on that is switched on adds its line and one that is off adds none."""
 	have = set(user_agents.level_tools(level) if tools is None else tools)
-	can_change = level == user_agents.LEVEL_CHANGE
-	lines = ["Read your ERP data"]
-	if have.intersection(_FILE_LINE[1]):
-		lines.append(_FILE_LINE[0])
-	lines += [line for line, grants in _ABILITY_LINES if have.intersection(grants)]
-	if user_agents.CONNECTOR_CALL in have:
-		lines.append("Use your connected apps" if can_change else "Look things up in your connected apps")
-	if can_change:
-		lines.append("Asks you before it changes or sends anything")
+	groups = _CORE_LINES + (_CHANGE_LINES if level == user_agents.LEVEL_CHANGE else ()) + _ADDON_LINES
+	lines = [line for line, grants in groups if have.intersection(grants)]
+	if level == user_agents.LEVEL_CHANGE:
+		lines.append("Asks you before it changes anything")
 	return lines
 
 

@@ -26,10 +26,13 @@ describe("AgentAbilityChoice", () => {
 			mountChoice()
 				.findAll("[data-ability-lines] li")
 				.map((l) => l.text())
-		).toEqual(["Reads your ERP data", "Answers your questions"]);
+		).toEqual(["Reads records and runs reports"]);
 		const change = mountChoice({ modelValue: "change" }).findAll("[data-ability-lines] li");
-		expect(change.length).toBeGreaterThan(3);
-		expect(change.at(-1).text()).toBe("Asks you before it changes or sends anything");
+		expect(change.length).toBe(3);
+		expect(change.at(-1).text()).toBe("Asks you before it changes anything");
+		expect(change.map((l) => l.text())).toContain(
+			"Creates, updates, deletes, submits and cancels records"
+		);
 	});
 
 	it("shows the agent's own plain lines under the choice", () => {

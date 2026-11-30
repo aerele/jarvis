@@ -225,15 +225,13 @@ class TestLevelSaveCard(CardCase):
 		for word, level in (("read", READ), ("change", CHANGE)):
 			with self.subTest(level=level):
 				c, sealed, _t = self.parked("save_agent", {"agent_name": f"L {word}", "ability": word})
-				lines = card.level_lines(level)
+				tools = user_agents.ability_tools({"ability_level": level})
+				lines = card.level_lines(level, tools)
 				self.assertEqual(c["ability_label"], level)
 				self.assertEqual(c["ability_lines"], lines)
-				self.assertEqual(
-					lines,
-					card.ability_view({"ability_level": level}, user_agents.level_tools(level))["abilities"],
-				)
+				self.assertEqual(lines, card.ability_view({"ability_level": level}, tools)["abilities"])
 				self.assertEqual((c["tools"]["read"], c["tools"]["write"]), ([], []))
-				self.assertEqual(c["tools"]["count"], len(user_agents.level_tools(level)))
+				self.assertEqual(c["tools"]["count"], len(tools))
 				self.assert_no_tool_names(c)
 				# The sealed call carries the level, never a tool list.
 				self.assertEqual(sealed["ability"], word)
@@ -241,8 +239,10 @@ class TestLevelSaveCard(CardCase):
 
 	def test_a_read_only_card_does_not_offer_to_change_or_send(self):
 		c, _s, _t = self.parked("save_agent", {"agent_name": "Plain", "ability": "read"})
-		self.assertNotIn("Asks you before it changes or sends anything", c["ability_lines"])
-		self.assertNotIn("Add comments and tags", c["ability_lines"])
+		self.assertNotIn("Asks you before it changes anything", c["ability_lines"])
+		self.assertNotIn(
+			"Create, update, delete, submit and cancel records, and run record actions", c["ability_lines"]
+		)
 
 	def test_a_custom_save_lists_names_in_true_groups(self):
 		tools = ["get_list", "send_email", "download_pdf", "export_excel", "propose_routine", "save_routine"]
@@ -273,16 +273,18 @@ class TestAboutYouBlock(AbilityCase):
 		self.assertIn(user_agent_sync.ABOUT_YOU[READ], body)
 		self.assertIn("settings", body)
 		self.assertIn("Can make changes", body)
+		self.assertIn("You can read records and run reports.", body)
 
 	def test_a_can_make_changes_agent_may_not_build_agents(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn(user_agent_sync.ABOUT_YOU[CHANGE], body)
 		self.assertIn("Agents screen", body)
+		self.assertIn(user_agent_sync.HOW_TO, body)
 
 	def test_a_can_make_changes_agent_acts_without_a_prose_confirm(self):
 		text = user_agent_sync.ABOUT_YOU[CHANGE]
-		self.assertIn("do it right away", text)
-		self.assertIn("Do not ask them to confirm in words", text)
+		self.assertIn("Do it right away", text)
+		self.assertIn("do not ask them to confirm in words", text)
 		self.assertIn("card", text)
 		self.assertNotIn("always ask", text)
 
@@ -299,7 +301,7 @@ class TestAboutYouBlock(AbilityCase):
 	def test_the_blocks_are_short_plain_and_free_of_dashes(self):
 		for level, text in user_agent_sync.ABOUT_YOU.items():
 			with self.subTest(level=level):
-				self.assertLess(len(text), 500)
+				self.assertLess(len(text), 650)
 				self.assertNotRegex(text, "[–—]")
 				self.assertIn("Never mention tool names", text)
 
@@ -313,14 +315,16 @@ class TestPlainRefusals(AbilityCase):
 		agent = self.level_agent(READ)
 		key = WEB_KEY.format(agent.agent_id)
 		want = "This agent can only read. The person can switch it to Can make changes in its settings."
-		for tool in ("add_comment", "create_doc", "delete_doc"):
+		for tool in ("create_doc", "delete_doc", "run_method"):
 			with self.subTest(tool=tool):
 				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), want)
+		# A tool no level has is "not set up", with no tool name (Amendments 20).
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "add_comment"), user_agents.NOT_SET_UP)
 
 	def test_a_can_make_changes_agent_refuses_without_a_tool_name(self):
 		agent = self.level_agent(CHANGE)
-		out = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "delete_doc")
-		self.assertNotIn("delete_doc", out)
+		out = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "send_email")
+		self.assertNotIn("send_email", out)
 		self.assertNotIn("tool", out)
 
 	def test_a_custom_agent_keeps_the_per_tool_sentence(self):

@@ -47,6 +47,9 @@ UPDATE_KEYS = frozenset(
 		"connector_actions",
 		"skills",
 		"memory_enabled",
+		"routines_enabled",
+		"apps_enabled",
+		"files_enabled",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"computer",
@@ -489,7 +492,7 @@ def _apply(doc, key: str, value) -> None:
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
 		doc.set("connector_actions", [_action_row(i) for i in _as_list(value, "connector_actions")])
-	elif key in ("enabled", "memory_enabled", "telegram_enabled", "computer"):
+	elif key in ("enabled", "memory_enabled", "telegram_enabled", "computer", *user_agents.ADDON_DEFAULTS):
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)
