@@ -6,6 +6,19 @@
 	>
 		<template #body-content>
 			<form class="flex flex-col gap-3" autocomplete="off" @submit.prevent="submit">
+				<div v-if="origin" class="flex flex-col gap-1" data-site-check>
+					<span
+						class="break-all font-mono text-base font-semibold text-ink-gray-9"
+						data-origin
+						>{{ origin }}</span
+					>
+					<span class="text-p-sm text-ink-gray-6"
+						>Check that this is the site you expect.</span
+					>
+					<span v-if="pageTitle" class="text-p-xs text-ink-gray-5" data-page-title
+						>Page title: {{ pageTitle }}</span
+					>
+				</div>
 				<FormControl
 					v-if="!host"
 					type="text"
@@ -66,8 +79,12 @@ const props = defineProps({
 	modelValue: { type: Boolean, default: false },
 	// the site of the sign-in card; empty = the person types it
 	host: { type: String, default: "" },
-	// the id of the sign-in card this answers
+	// the token of the sign-in card this answers, and the chat it is in
 	card: { type: String, default: "" },
+	conversation: { type: String, default: "" },
+	// the full address of the site as the card reports it, and the page's own title (text only)
+	origin: { type: String, default: "" },
+	pageTitle: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue", "saved"]);
 
@@ -110,8 +127,9 @@ async function submit() {
 			password: secret,
 			label: label.value.trim(),
 			card: props.card,
+			conversation: props.conversation,
 		});
-		toast.success(props.card ? "Saved. The agent is signing in." : "Saved.");
+		toast.success(res && res.continued ? "Saved. The agent is signing in." : "Saved.");
 		emit("saved", res);
 		emit("update:modelValue", false);
 	} catch (e) {

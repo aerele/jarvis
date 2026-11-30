@@ -88,11 +88,12 @@ export const unlinkChannel = (agent) => post(CH + "unlink_channel", { agent });
 
 // ── computer (the person's own, per agent; jarvis.agents.api_computer) ───────
 const CP = "jarvis.agents.api_computer.";
-// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title}
+// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title,
+//     can_watch, logins_available}
 export const getComputer = (name) => post(CP + "get_computer", { name });
-// -> {view_url, control: "person"} (an interactive link)
+// -> {view_url, expires_at, control: "person"} (an interactive link)
 export const takeControl = (name) => post(CP + "take_control", { name });
-// -> {view_url, control} (a view-only link; does not change who is in control)
+// -> {view_url, expires_at, control} (a view-only link; does not change who is in control)
 export const watchComputer = (name) => post(CP + "watch", { name });
 // -> {image: "data:image/png;base64,...", at}; refused with a plain sentence when closed
 export const getPreview = (name) => post(CP + "get_preview", { name });
@@ -107,7 +108,22 @@ export const listComputerActivity = (name, limit = 20) =>
 // -> [{name, host, username, label, last_used}]
 export const listSiteLogins = () => post(CP + "list_site_logins");
 // The password goes ONLY here. card = the id of the sign-in card it answers (optional).
-// -> {name, host, username}
-export const saveSiteLogin = ({ host, username, password, label = "", card = "" }) =>
-	post(CP + "save_site_login", { host, username, password, label, card });
+// card = the token of the waiting sign-in card (it has no id of its own); conversation = its chat.
+// -> {name, host, username, label, last_used, continued}; continued: the agent's turn goes on.
+export const saveSiteLogin = ({
+	host,
+	username,
+	password,
+	label = "",
+	card = "",
+	conversation = "",
+}) =>
+	post(CP + "save_site_login", {
+		host,
+		username,
+		password,
+		label,
+		card,
+		...(card && conversation ? { conversation } : {}),
+	});
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });

@@ -32,6 +32,9 @@ describe("activity wording", () => {
 	});
 
 	it("an unknown kind never shows its key", () => {
+		// only browse and login carry a site; any other target is not shown
+		expect(activityLine({ kind: "act", target: "click e1", ok: true })).toBe("Used a page");
+		expect(activityLine({ kind: "look", target: "x", ok: true })).toBe("Looked at a page");
 		expect(activityLine({ kind: "zzz_key", target: "", ok: true })).toBe("Used the computer");
 	});
 });

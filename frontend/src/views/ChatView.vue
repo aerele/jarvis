@@ -2398,6 +2398,7 @@
 										v-if="pendingCardOf(pa)"
 										:card="pendingCardOf(pa)"
 										:details="pendingDetailsOf(pa)"
+										:item-id="pa.token"
 										@dismiss="discardPending(pa)"
 									/>
 									<template v-else>
@@ -4626,7 +4627,7 @@ import {
 	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
-import { STEP_LABELS, stepLabel } from "@/lib/toolLabels";
+import { STEP_LABELS, stepLabel, stepLabelFor } from "@/lib/toolLabels";
 import {
 	summarize,
 	batchFromPreview,
@@ -6976,7 +6977,7 @@ function toolCallLabel(t) {
 		const label = (args && args.label) || (known && known.label) || key || "connector";
 		return action ? `${label} - ${action}` : label;
 	}
-	return stepLabel(bare);
+	return stepLabelFor(bare, _connectorRowArgs(t));
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
 // for every other tool, or one whose connector this device can't resolve.

@@ -249,7 +249,13 @@ describe("AgentSettingsDialog for a shared person", () => {
 
 describe("AgentSettingsDialog computer section", () => {
 	const withComputer = (extra = {}) =>
-		agent({ computer_available: true, computer: false, computer_sites: [], ...extra });
+		agent({
+			computer_available: true,
+			logins_available: true,
+			computer: false,
+			computer_sites: [],
+			...extra,
+		});
 	const sw = (w) => w.find("[data-section='computer'] .toggle");
 
 	it("is hidden when the site has no computer", async () => {
@@ -265,13 +271,54 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(s.find("[data-sites-mode]").exists()).toBe(false);
 	});
 
+	it("a person who is not the owner sees no Computer section when logins are off", async () => {
+		const w = await mountDialog({
+			agent: withComputer({ is_owner: false, computer: true, logins_available: false }),
+		});
+		expect(w.find("[data-section='computer']").exists()).toBe(false);
+	});
+
+	it("hides Saved logins and Add a login while the operator has logins off", async () => {
+		const w = await mountDialog({
+			agent: withComputer({ logins_available: false, computer: true }),
+		});
+		expect(w.find("[data-section='computer']").exists()).toBe(true);
+		expect(w.find("[data-saved-logins]").exists()).toBe(false);
+		expect(w.find("[data-add-login]").exists()).toBe(false);
+		expect(w.text()).not.toContain("Saved logins");
+		expect(api.listSiteLogins).not.toHaveBeenCalled();
+	});
+
+	it("shows the agent's real sites mode and never assumes any", async () => {
+		for (const [mode, sites] of [
+			["list", []],
+			[undefined, []],
+			["list", ["a.com"]],
+		]) {
+			const w = await mountDialog({
+				agent: withComputer({
+					computer: true,
+					computer_sites_mode: mode,
+					computer_sites: sites,
+				}),
+			});
+			const pressed = (m) => w.find(`[data-sites-mode='${m}']`).attributes("aria-pressed");
+			expect(pressed("list")).toBe("true");
+			expect(pressed("any")).toBe("false");
+		}
+		const any = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
+		});
+		expect(any.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
+	});
+
 	it("shows the switch and its help, and the sites field only while it is on", async () => {
 		let w = await mountDialog({ agent: withComputer() });
 		const s = w.find("[data-section='computer']");
 		expect(s.find("h3").text()).toBe("Computer");
 		expect(s.text()).toContain("Give this agent a computer");
 		expect(s.text()).toContain(
-			"A private browser and command line for the person chatting. It starts empty each time.",
+			"A private browser and command line for the person chatting. It starts empty each time."
 		);
 		expect(s.find("textarea").exists()).toBe(false);
 		w = await mountDialog({
@@ -280,7 +327,7 @@ describe("AgentSettingsDialog computer section", () => {
 		const area = w.find("[data-section='computer'] textarea");
 		expect(area.element.value).toBe("a.com\nb.com");
 		expect(w.find("[data-section='computer']").text()).toContain(
-			"Only these sites open. Use *.example.com for subdomains.",
+			"Only these sites open. Use *.example.com for subdomains."
 		);
 	});
 
@@ -291,8 +338,9 @@ describe("AgentSettingsDialog computer section", () => {
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer: 1 });
 		expect(w.emitted("updated")).toHaveLength(1);
-		expect(w.find("[data-sites-mode='any']").exists()).toBe(true);
-		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
+		// the server default is the list: the settings show it, never Any public website
+		expect(w.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("true");
+		expect(w.find("[data-section='computer'] textarea").exists()).toBe(true);
 	});
 
 	it("shows the refusal under the switch and puts the switch back", async () => {
@@ -303,7 +351,7 @@ describe("AgentSettingsDialog computer section", () => {
 		await sw(w).setValue(true);
 		await flushPromises();
 		expect(w.find("[data-section='computer'] .err").text()).toContain(
-			"The computer needs a Read only agent.",
+			"The computer needs a Read only agent."
 		);
 		expect(sw(w).element.checked).toBe(false);
 		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
@@ -322,21 +370,25 @@ describe("AgentSettingsDialog computer section", () => {
 		});
 	});
 
-	it("Any public website is the default, with its help line, and shows no list", async () => {
-		const w = await mountDialog({ agent: withComputer({ computer: true }) });
+	it("Any public website shows its help line and no list", async () => {
+		const w = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
+		});
 		const s = w.find("[data-section='computer']");
 		expect(s.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
 		expect(s.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("false");
 		expect(s.text()).toContain("Any public website");
 		expect(s.text()).toContain(
-			"The agent can open any public site. You confirm each time it opens the computer.",
+			"The agent can open any public site. You confirm each time it opens the computer."
 		);
 		expect(s.find("textarea").exists()).toBe(false);
 	});
 
 	it("Only these sites shows the list and Save sends the mode and the sites", async () => {
 		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
-		const w = await mountDialog({ agent: withComputer({ computer: true }) });
+		const w = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
+		});
 		await w.find("[data-sites-mode='list']").trigger("click");
 		await w.find("[data-section='computer'] textarea").setValue("a.com\n*.b.com");
 		await save(w).trigger("click");
@@ -350,7 +402,11 @@ describe("AgentSettingsDialog computer section", () => {
 	it("going back to Any public website sends only the mode", async () => {
 		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
 		const w = await mountDialog({
-			agent: withComputer({ computer: true, computer_sites_mode: "list", computer_sites: ["a.com"] }),
+			agent: withComputer({
+				computer: true,
+				computer_sites_mode: "list",
+				computer_sites: ["a.com"],
+			}),
 		});
 		await w.find("[data-sites-mode='any']").trigger("click");
 		await save(w).trigger("click");

@@ -142,7 +142,7 @@ const CARD_KINDS = new Set([
 	"agent",
 	"routine",
 	// The agent reached a sign-in page and the person has no saved login for the site:
-	// {kind, host, agent, id}. It never carries a secret; PendingCard asks in a Dialog.
+	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
 	"login_request",
 ]);
 

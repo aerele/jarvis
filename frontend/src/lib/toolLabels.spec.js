@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { GENERIC_STEP, STEP_LABELS, stepLabel } from "./toolLabels";
+import { GENERIC_STEP, STEP_LABELS, stepLabel, stepLabelFor } from "./toolLabels";
 import { plainToolLabel, receiptView } from "./actionSummary";
 
 // The contract file is the tool list of the whole product: a new tool lands here by itself.
@@ -49,7 +49,9 @@ describe("tool labels", () => {
 	});
 
 	it("the computer and memory tools have their own words", () => {
-		for (const tool of TOOLS.filter((t) => t.startsWith("computer_") || ["recall", "remember"].includes(t))) {
+		for (const tool of TOOLS.filter(
+			(t) => t.startsWith("computer_") || ["recall", "remember"].includes(t)
+		)) {
 			expect(STEP_LABELS[tool], tool).toBeTruthy();
 			expect(stepLabel(tool), tool).not.toBe(GENERIC_STEP);
 		}
@@ -76,8 +78,28 @@ describe("the open-computer receipt", () => {
 	});
 
 	it("a failed open shows the plain sentence from the pool", () => {
-		const result = { ok: false, error: { message: "The computer is in use right now. Try again in a few minutes." } };
+		const result = {
+			ok: false,
+			error: { message: "The computer is in use right now. Try again in a few minutes." },
+		};
 		const view = receiptView("computer_open", {}, result, "failed");
 		expect(view.error).toBe("The computer is in use right now. Try again in a few minutes.");
+	});
+});
+
+describe("stepLabelFor reads the arguments of a finished row", () => {
+	it("a computer_act sign-in reads Signing in, any other act keeps its table label", () => {
+		expect(stepLabelFor("computer_act", { action: "login" })).toBe("Signing in");
+		expect(stepLabelFor("jarvis__computer_act", { action: "login", submit: true })).toBe(
+			"Signing in"
+		);
+		expect(stepLabelFor("computer_act", { action: "click", ref: "e1" })).toBe(
+			stepLabel("computer_act")
+		);
+		expect(stepLabelFor("computer_act", null)).toBe(stepLabel("computer_act"));
+		expect(stepLabelFor("computer_look", { action: "login" })).toBe(
+			stepLabel("computer_look")
+		);
+		expect(stepLabel("computer_act")).not.toBe("Signing in");
 	});
 });

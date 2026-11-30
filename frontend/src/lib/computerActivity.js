@@ -12,11 +12,11 @@ const WORDS = {
 	open: "Opened the computer",
 	close: "Closed the computer",
 };
-// A command's own text is not shown: only the sites and pages are worth a second part.
-const NO_TARGET = new Set(["shell", "file", "save", "open", "close"]);
+// The server sends a target only for browse and login (the site). Show it for those only.
+const SHOWS_TARGET = new Set(["browse", "login"]);
 
 export function activityLine(row) {
 	const word = WORDS[row && row.kind] || "Used the computer";
-	const target = row && row.target && !NO_TARGET.has(row.kind) ? ` · ${row.target}` : "";
+	const target = row && row.target && SHOWS_TARGET.has(row.kind) ? ` · ${row.target}` : "";
 	return `${word}${target}${row && row.ok === false ? " · did not work" : ""}`;
 }

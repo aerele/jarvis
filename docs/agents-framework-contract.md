@@ -1584,7 +1584,21 @@ string args `username_ref`, `password_ref` and boolean `submit`; it never declar
 `password`, `host`, `agent`, `conversation`, `seal` or `page_title`. Description sentence: "To sign in
 on a page, use action login with the refs of the user name and password fields; the person's saved
 login is typed for you. Never ask for a password in the chat and never type one yourself. A one-time
-code or a payment needs the person to take control."
+code or a payment needs the person to take control. If it says signing in is not switched on, ask
+the person to take control." It also declares `additionalProperties: false`.
+
+**Pool round 2 (ERP side).** Sign-in answer `{ok, submitted, url, title}`: `submitted: false` adds the
+note "I typed the login. Press the sign-in button on the page."; `username_ref` is optional (the user
+name is sent only with its ref); `not_a_post_form` reads as "I could not sign in on this page. I did
+not type the password." and `login_failed` as "The sign-in did not work. Look at the page to see why.",
+both with the 60 s pause and the three failure rule. A screenshot answer `{masked: true}` returns no
+image, only `{masked: true, note}`. `get_preview` returns `{image, at, masked}` (pool header
+`X-Masked`). `take_control` sets control and asks for the link again once on 423 `agent_in_control`,
+then answers "The agent is working on the computer right now. Try again in a moment."; `watch` on 429
+`too_many_viewers` answers "Too many windows are watching this computer. Close one and try again.";
+`watch` no longer extends the computer's idle time. Acquire 400 `any_public_disabled` answers "Opening
+any public website is not switched on here. Ask your admin, or choose 'Only these sites' for this
+agent." (and the usual could-not-open instruction for the model).
 
 ## Amendments 18 (send refusal codes)
 

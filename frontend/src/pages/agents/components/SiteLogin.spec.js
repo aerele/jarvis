@@ -16,7 +16,15 @@ import PendingCard from "@/components/PendingCard.vue";
 
 const SECRET = "hunter2-very-secret";
 const field = (w, label) => w.find(`.dialog [data-label='${label}']`);
-const card = { kind: "login_request", host: "example.com", agent: "UA-1", id: "LR-1" };
+const card = {
+	kind: "login_request",
+	host: "example.com",
+	origin: "https://example.com",
+	page_title_untrusted: "<b>Log in</b> to Example",
+	agent: "UA-1",
+	conversation: "CONV-1",
+};
+const TOKEN = "TOKEN-1";
 
 beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());
@@ -26,8 +34,55 @@ beforeEach(() => {
 });
 
 describe("the sign-in card", () => {
+	it("shows the full site on its own line, the check line, and the page title as plain text", () => {
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN } });
+		expect(w.find("[data-origin]").text()).toBe("https://example.com");
+		expect(w.text()).toContain("Check that this is the site you expect.");
+		const t = w.find("[data-page-title]");
+		expect(t.text()).toBe("Page title: <b>Log in</b> to Example");
+		expect(t.find("b").exists()).toBe(false);
+		expect(t.find("a").exists()).toBe(false);
+	});
+
+	it("says Saved only, not that the agent is signing in, when the turn did not continue", async () => {
+		api.saveSiteLogin.mockResolvedValue({ name: "SL-1", continued: false });
+		const toast = vi.spyOn(stubs.toast, "success");
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN } });
+		await w.find("[data-label='Sign in']").trigger("click");
+		await field(w, "User name").setValue("ann");
+		await field(w, "Password").setValue(SECRET);
+		await w.find(".dialog [data-label='Save']").trigger("click");
+		await flushPromises();
+		expect(toast).toHaveBeenCalledWith("Saved.");
+		expect(w.text()).toContain("Saved.");
+		expect(w.text()).not.toContain("The agent is signing in.");
+	});
+
+	it("the dialog shows the origin and page title, and the title stays Sign in to the host", async () => {
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN } });
+		await w.find("[data-label='Sign in']").trigger("click");
+		expect(w.find(".dialog h2").text()).toBe("Sign in to example.com");
+		expect(w.find(".dialog [data-origin]").text()).toBe("https://example.com");
+		expect(w.find(".dialog").text()).toContain("Check that this is the site you expect.");
+		expect(w.find(".dialog [data-page-title]").text()).toBe(
+			"Page title: <b>Log in</b> to Example"
+		);
+		expect(w.find(".dialog [data-page-title] b").exists()).toBe(false);
+	});
+
+	it("without the pending item there is no Sign in button, only a pointer to the chat", () => {
+		const w = mount(PendingCard, { props: { card } });
+		expect(w.find("[data-label='Sign in']").exists()).toBe(false);
+		expect(w.text()).toContain("Sign in from the chat.");
+	});
+
+	it("the Add a login form has no site check lines", async () => {
+		const w = mount(SiteLoginDialog, { props: { modelValue: true } });
+		expect(w.find("[data-site-check]").exists()).toBe(false);
+	});
+
 	it("reads Sign in to the site, with the vault line, Sign in and Not now", () => {
-		const w = mount(PendingCard, { props: { card, onDismiss: () => {} } });
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN, onDismiss: () => {} } });
 		expect(w.text()).toContain("Sign in to example.com");
 		expect(w.text()).toContain(
 			"The agent needs you to sign in. Your password is saved in your private vault, not in the chat."
@@ -39,13 +94,13 @@ describe("the sign-in card", () => {
 
 	it("Not now asks the thread to drop the card", async () => {
 		const onDismiss = vi.fn();
-		const w = mount(PendingCard, { props: { card, onDismiss } });
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN, onDismiss } });
 		await w.find("[data-label='Not now']").trigger("click");
 		expect(onDismiss).toHaveBeenCalledTimes(1);
 	});
 
 	it("where nothing listens there is no Not now", () => {
-		const w = mount(PendingCard, { props: { card } });
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN } });
 		expect(w.find("[data-label='Sign in']").exists()).toBe(true);
 		expect(w.find("[data-label='Not now']").exists()).toBe(false);
 	});
@@ -55,9 +110,10 @@ describe("the sign-in card", () => {
 			name: "SL-1",
 			host: "example.com",
 			username: "ann",
+			continued: true,
 		});
 		const toast = vi.spyOn(stubs.toast, "success");
-		const w = mount(PendingCard, { props: { card } });
+		const w = mount(PendingCard, { props: { card, itemId: TOKEN } });
 		await w.find("[data-label='Sign in']").trigger("click");
 		expect(w.find(".dialog h2").text()).toBe("Sign in to example.com");
 		await field(w, "User name").setValue("ann");
@@ -71,7 +127,8 @@ describe("the sign-in card", () => {
 			username: "ann",
 			password: SECRET,
 			label: "Work",
-			card: "LR-1",
+			card: TOKEN,
+			conversation: "CONV-1",
 		});
 		expect(toast).toHaveBeenCalledWith("Saved. The agent is signing in.");
 		// the dialog closed, the card says so, and no part of the component holds the secret
@@ -185,6 +242,7 @@ describe("saved logins", () => {
 			password: SECRET,
 			label: "",
 			card: "",
+			conversation: "",
 		});
 		expect(api.listSiteLogins).toHaveBeenCalledTimes(2);
 	});

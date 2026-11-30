@@ -85,6 +85,14 @@ OPEN_NOTE_NO_LOGIN = (
 	"The browser starts logged out. When a site needs a login, a code or a payment, stop and ask "
 	"the person to take control; never ask for a password in the chat and never type one yourself."
 )
+LOGIN_NOT_SUBMITTED = "I typed the login. Press the sign-in button on the page."
+ANY_PUBLIC_OFF = (
+	"Opening any public website is not switched on here. Ask your admin, or choose 'Only these sites' "
+	"for this agent."
+)
+TOO_MANY_VIEWERS = "Too many windows are watching this computer. Close one and try again."
+AGENT_WORKING = "The agent is working on the computer right now. Try again in a moment."
+SCREEN_HIDDEN = "The picture is hidden because the page holds a password. Use computer_look to read the page."
 LOGINS_OFF = (
 	"Signing in for the person is not switched on here. Ask the person to take control of the "
 	"computer and sign in themselves."
@@ -214,9 +222,10 @@ def _transport(method: str, url: str, body: dict | None, headers: dict, timeout:
 	return resp.status_code, data
 
 
-def _fetch_bytes(url: str, headers: dict, timeout: int, limit: int) -> tuple[int, bytes | None]:
-	"""One GET that answers bytes: ``(status, body)``, body None when it is larger than
-	``limit`` (read no further). Tests replace this function."""
+def _fetch_bytes(url: str, headers: dict, timeout: int, limit: int) -> tuple[int, bytes | None, bool]:
+	"""One GET that answers bytes: ``(status, body, masked)``, body None when it is larger
+	than ``limit`` (read no further). ``masked``: the pool's ``X-Masked: 1`` header. Tests
+	replace this function."""
 	import requests
 
 	with requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True) as resp:
@@ -224,20 +233,20 @@ def _fetch_bytes(url: str, headers: dict, timeout: int, limit: int) -> tuple[int
 		for chunk in resp.iter_content(chunk_size=65536):
 			size += len(chunk)
 			if size > limit:
-				return resp.status_code, None
+				return resp.status_code, None, False
 			chunks.append(chunk)
-		return resp.status_code, b"".join(chunks)
+		return resp.status_code, b"".join(chunks), resp.headers.get("X-Masked") == "1"
 
 
-def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> bytes:
-	"""GET a pool route that answers bytes (the desktop picture). Raises ``ComputerError``
-	like ``pool_call``; an answer over ``limit`` is ``PREVIEW_TOO_BIG``."""
+def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> tuple[bytes, bool]:
+	"""GET a pool route that answers bytes (the desktop picture): ``(bytes, masked)``.
+	Raises ``ComputerError`` like ``pool_call``; an answer over ``limit`` is ``PREVIEW_TOO_BIG``."""
 	url, token = _config()
 	if not url or not token:
 		raise ComputerError(UNREACHABLE)
 	headers = {"Authorization": f"Bearer {token}"}
 	try:
-		status, blob = _fetch_bytes(url.rstrip("/") + path, headers, timeout, limit)
+		status, blob, masked = _fetch_bytes(url.rstrip("/") + path, headers, timeout, limit)
 	except Exception as exc:
 		frappe.logger("jarvis.computer").warning(
 			"computer pool unreachable: GET %s (%s)", _route(path), type(exc).__name__
@@ -246,7 +255,7 @@ def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> byt
 	if status == 200 and blob is None:
 		raise ComputerError(PREVIEW_TOO_BIG, status=413)
 	if status == 200:
-		return blob
+		return blob, masked
 	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status)
 
 
@@ -603,7 +612,7 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
-	if kind == "open" and str(exc) in (BUSY, UNREACHABLE):
+	if kind == "open" and str(exc) in (BUSY, UNREACHABLE, ANY_PUBLIC_OFF):
 		out["instruction"] = f"The computer could not be opened. {NOT_NOW}"
 		_note_open_refusal(ctx, str(exc))
 	return out
@@ -723,6 +732,8 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 			pool_call("DELETE", f"/v1/computer/{data['lease']}", timeout=STATUS_TIMEOUT_S)
 			data = pool_call("POST", "/v1/computer/acquire", body, timeout=ACQUIRE_TIMEOUT_S)
 	except ComputerError as exc:
+		if exc.code == "any_public_disabled":
+			exc = ComputerError(ANY_PUBLIC_OFF, exc.status, exc.code)
 		return _failed(ctx, None, "open", ", ".join(names), started, exc)
 	lease = data.get("lease")
 	if not isinstance(lease, str) or not _LEASE_RE.match(lease):
@@ -872,6 +883,8 @@ LOGIN_POOL_CODES = {
 	"not_a_username_field": LOGIN_REFUSED,
 	"fields_not_in_one_form": LOGIN_REFUSED,
 	"cross_origin_form": LOGIN_REFUSED,
+	"not_a_post_form": LOGIN_REFUSED,
+	"login_failed": LOGIN_FAILED,
 }
 LOGIN_PAUSE_S = 60  # no second try with the password on that site after a failure
 LOGIN_MAX_FAILURES = 3  # then the person must press Sign in again (a new request card)
@@ -927,7 +940,8 @@ def login(username_ref, password_ref, submit=None) -> dict:
 				"action": "login",
 				"host": host,
 				**refs,
-				"username": saved.username,
+				# the user name goes with its ref, or neither (a password only step)
+				**({"username": saved.username} if "username_ref" in refs else {}),
 				"password": password,
 				"submit": bool(cint(submit)) if submit is not None else True,
 			},
@@ -955,8 +969,15 @@ def login(username_ref, password_ref, submit=None) -> dict:
 	_touch(row.name)
 	_audit(ctx, row.name, "login", host, started, ok=True)
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
+	notes = []
+	if answer.get("submitted") is False:
+		# Typed, but the page has no form element to send: a normal click finishes it.
+		out["submitted"] = False
+		notes.append(LOGIN_NOT_SUBMITTED)
 	if count > 1:
-		out["note"] = LOGIN_SEVERAL.format(count=count, host=host, username=saved.username)
+		notes.append(LOGIN_SEVERAL.format(count=count, host=host, username=saved.username))
+	if notes:
+		out["note"] = " ".join(notes)
 	return out
 
 
@@ -1016,10 +1037,11 @@ def _hide_typed_login(ctx, data: dict) -> dict:
 
 
 def _login_refs(username_ref, password_ref) -> dict:
-	return {
-		"username_ref": _short(username_ref, "username_ref", 64),
-		"password_ref": _short(password_ref, "password_ref", 64),
-	}
+	"""The refs of a sign-in. ``username_ref`` is optional (a page with only a password step)."""
+	refs = {"password_ref": _short(password_ref, "password_ref", 64)}
+	if username_ref not in (None, ""):
+		refs["username_ref"] = _short(username_ref, "username_ref", 64)
+	return refs
 
 
 def _page_host(row, sites) -> tuple[str, str]:
@@ -1227,6 +1249,9 @@ def screenshot() -> dict:
 	data, failed = _act("screenshot", "browser", {"action": "screenshot"}, "")
 	if failed:
 		return failed
+	if data.get("masked") is True:
+		# A page with a password on it: no image block, only the plain note.
+		return {"masked": True, "note": SCREEN_HIDDEN}
 	png = data.get("png_b64")
 	if not isinstance(png, str) or not png:
 		return {"done": False, "message": UNREACHABLE}
@@ -1413,16 +1438,29 @@ def take_control(agent_row, person: str) -> dict:
 	ctx = frappe._dict(agent=agent_row.name, person=person)
 	started = time.monotonic()
 	try:
-		pool_call("POST", f"/v1/computer/{row.lease}/control", {"holder": "person"}, timeout=STATUS_TIMEOUT_S)
-		data = pool_call(
-			"POST", f"/v1/computer/{row.lease}/view-token", {"mode": "control"}, timeout=STATUS_TIMEOUT_S
-		)
+		data = _control_link(row.lease)
 	except ComputerError as exc:
-		frappe.throw(str(exc), ComputerUnavailable)
+		frappe.throw(AGENT_WORKING if exc.code == "agent_in_control" else str(exc), ComputerUnavailable)
 	view_url = _view_url(data)
 	_touch(row.name, control="person")
 	_audit(ctx, row.name, "take_control", "", started, ok=True)
 	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": "person"}
+
+
+def _control_link(lease: str) -> dict:
+	"""Give the person control, then ask for the interactive link. The pool answers 423
+	``agent_in_control`` when the agent took control again between the two calls: set it
+	again and ask once more, then give up."""
+	for attempt in (1, 2):
+		pool_call("POST", f"/v1/computer/{lease}/control", {"holder": "person"}, timeout=STATUS_TIMEOUT_S)
+		try:
+			return pool_call(
+				"POST", f"/v1/computer/{lease}/view-token", {"mode": "control"}, timeout=STATUS_TIMEOUT_S
+			)
+		except ComputerError as exc:
+			if exc.code != "agent_in_control" or attempt == 2:
+				raise
+	raise ComputerError(AGENT_WORKING)  # unreachable
 
 
 def watch(agent_row, person: str) -> dict:
@@ -1439,9 +1477,9 @@ def watch(agent_row, person: str) -> dict:
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_row(row.name, "gone")
-		frappe.throw(str(exc), ComputerUnavailable)
+		frappe.throw(TOO_MANY_VIEWERS if exc.code == "too_many_viewers" else str(exc), ComputerUnavailable)
 	view_url = _view_url(data)
-	_touch(row.name)
+	# Watching does not keep the computer alive (the pool does not count it), so no touch.
 	_audit(ctx, row.name, "watch", "", started, ok=True)
 	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": row.control or "agent"}
 
@@ -1456,16 +1494,16 @@ def _view_url(data: dict) -> str:
 
 
 def preview(agent_row, person: str) -> dict:
-	"""RC22: a small picture of the person's own open computer, ``{image, at}`` (a PNG data
-	URL). At most one pool call per ``PREVIEW_CACHE_S`` per person and agent: a polling
+	"""RC22: a small picture of the person's own open computer, ``{image, at, masked}`` (a PNG
+	data URL; ``masked``: the pool hid the page because it holds a password). At most one pool call per ``PREVIEW_CACHE_S`` per person and agent: a polling
 	page gets the cached picture. Not audited (a page polls it); never stored."""
 	row = _require_live(agent_row, person)
 	key = _preview_key(agent_row.name, person)
 	cached = frappe.cache().get_value(key)
 	if isinstance(cached, dict) and cached.get("lease") == row.lease:
-		return {"image": cached["image"], "at": cached["at"]}
+		return {"image": cached["image"], "at": cached["at"], "masked": bool(cached.get("masked"))}
 	try:
-		blob = pool_bytes(f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
+		blob, masked = pool_bytes(f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_row(row.name, "gone")
@@ -1475,6 +1513,7 @@ def preview(agent_row, person: str) -> dict:
 	out = {
 		"image": "data:image/png;base64," + base64.b64encode(blob).decode("ascii"),
 		"at": str(now_datetime()),
+		"masked": bool(masked),
 	}
 	frappe.cache().set_value(key, {**out, "lease": row.lease}, expires_in_sec=PREVIEW_CACHE_S)
 	return out

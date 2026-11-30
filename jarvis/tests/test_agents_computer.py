@@ -63,6 +63,11 @@ class FakePool:
 		self.logins: list[dict] = []  # every sign-in body the pool got
 		self.preview_png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
 		self.previews = 0
+		self.preview_masked = False
+		self.screen_masked = False
+		self.agent_takes_control = 0  # times the agent grabs control back between the two calls
+		self.view_token_error = {}  # mode -> (status, code)
+		self.acquire_error = None  # (status, code)
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
@@ -102,6 +107,8 @@ class FakePool:
 			if self.stale_lease:
 				lease, self.stale_lease = self.stale_lease, None
 				return 200, {"lease": lease, "reused": True, "allow_ignored": True}
+			if self.acquire_error:
+				return self.acquire_error[0], {"error": self.acquire_error[1]}
 			if "acquire" in self.status_for:
 				return self.status_for["acquire"], {"error": "busy"}
 			key = (body["tenant"], body["person"], body["agent_id"])
@@ -143,7 +150,9 @@ class FakePool:
 					return self.login_answer
 				if urlsplit(self.page_url).hostname != body["host"]:
 					return 409, {"error": "host_mismatch"}
-				return 200, {"ok": True, "url": self.page_url, "title": "Signed in"}
+				if ("username_ref" in body) != ("username" in body):
+					return 400, {"error": "invalid_request"}
+				return 200, {"ok": True, "submitted": True, "url": self.page_url, "title": "Signed in"}
 			if self.page is not None and action in ("navigate", "snapshot"):
 				return 200, self.page
 			if body.get("ref") == "missing":
@@ -151,7 +160,9 @@ class FakePool:
 			if action == "snapshot":
 				return 200, {"url": "https://example.com/", "title": "Example", "text": "[e1] Sign in"}
 			if action == "screenshot":
-				return 200, {"png_b64": base64.b64encode(b"\x89PNG fake").decode()}
+				if self.screen_masked:
+					return 200, {"masked": True, "png_b64": ""}
+				return 200, {"masked": False, "png_b64": base64.b64encode(b"\x89PNG fake").decode()}
 			return 200, {"ok": True, "url": body.get("url") or "https://example.com/", "title": "Example"}
 		if kind == "shell":
 			return 200, {"exit_code": 0, "stdout": "hello", "stderr": ""}
@@ -171,8 +182,14 @@ class FakePool:
 			return 200, {"control": body["holder"]}
 		if kind == "view-token":
 			mode = (body or {}).get("mode") or "control"
+			if mode in self.view_token_error:
+				status, code = self.view_token_error[mode]
+				return status, {"error": code}
+			if mode == "control" and self.agent_takes_control > 0:
+				self.agent_takes_control -= 1
+				box["control"] = "agent"
 			if mode == "control" and box["control"] != "person":
-				return 423, {"error": "person_not_in_control"}
+				return 423, {"error": "agent_in_control"}
 			return 200, {
 				"view_token": "viewtok_" + "a" * 24,
 				"expires_at": "2026-11-30 12:01:00",
@@ -188,11 +205,11 @@ class FakePool:
 			raise ConnectionError("refused")
 		lease, kind = _ROUTE.match(path).groups()
 		if kind in self.status_for:
-			return self.status_for[kind], b""
+			return self.status_for[kind], b"", False
 		if lease not in self.leases:
-			return 404, b""
+			return 404, b"", False
 		self.previews += 1
-		return 200, (self.preview_png if len(self.preview_png) <= limit else None)
+		return 200, (self.preview_png if len(self.preview_png) <= limit else None), self.preview_masked
 
 	def kinds(self) -> list[str]:
 		return [
@@ -1836,7 +1853,9 @@ class TestSavedLoginsSwitch(ComputerCase):
 			bodies = {}
 			for on in (True, False):
 				self.logins(on)
-				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)["body"]
+				bodies[on] = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)[
+					"body"
+				]
 		self.assertIn("use the sign-in action", bodies[True])
 		self.assertNotIn("sign-in action", bodies[False])
 		self.assertIn(
@@ -1856,6 +1875,168 @@ class TestSavedLoginsSwitch(ComputerCase):
 		self.logins(False)
 		user_agent_sync.on_computer_switch_changed()
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent_row.name, "sync_status"), "Pending")
+
+
+class TestPoolRoundTwo(ComputerCase):
+	"""The pool's round 2 answers, each mapped to one plain sentence (never the pool's own words)."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.save = site_logins.save(OWNER, "example.com", "alice", CANARY)
+
+	def sign_in(self, **extra):
+		args = {"action": "login", "username_ref": "e1", "password_ref": "e2", **extra}
+		return self.call("computer_act", self.key, **args)
+
+	def calm(self):
+		computer.reset_login_failures(self.agent_row.name, OWNER, "example.com")
+
+	def test_a_sign_in_answer_with_submitted_true_is_plain(self):
+		out = self.ok(self.sign_in())
+		self.assertEqual((out["ok"], out["signed_in_as"]), (True, "alice"))
+		self.assertNotIn("submitted", out)
+		self.assertNotIn("note", out)
+
+	def test_a_typed_but_not_submitted_login_says_to_press_the_button(self):
+		self.pool.login_answer = (
+			200,
+			{"ok": True, "submitted": False, "url": "https://example.com/", "title": "x"},
+		)
+		out = self.ok(self.sign_in())
+		self.assertTrue(out["ok"])
+		self.assertIs(out["submitted"], False)
+		self.assertIn("I typed the login. Press the sign-in button on the page.", out["note"])
+		self.assertNotIn(CANARY, str(out))
+
+	def test_the_new_failure_codes_read_as_the_existing_sentences_and_keep_the_pause(self):
+		for status, code, sentence in (
+			(409, "not_a_post_form", computer.LOGIN_REFUSED),
+			(502, "login_failed", computer.LOGIN_FAILED),
+		):
+			with self.subTest(code=code):
+				self.calm()
+				self.pool.login_answer = (status, {"error": code, "detail": "the page said " + CANARY})
+				out = self.ok(self.sign_in())
+				self.assertEqual((out["done"], out["message"]), (False, sentence))
+				self.assertNotIn(code, str(out))
+				self.assertNotIn(CANARY, str(out))
+				# a second try inside the pause never reaches the pool
+				seen = len(self.pool.logins)
+				self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
+				self.assertEqual(len(self.pool.logins), seen)
+		self.assertEqual(
+			frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="target")[-1].split()[-1],
+			"login_failed",
+		)
+
+	def test_three_failures_of_the_new_codes_still_park_a_request(self):
+		self.pool.login_answer = (502, {"error": "login_failed"})
+		for _ in range(computer.LOGIN_MAX_FAILURES):
+			self.calm_pause_only()
+			self.ok(self.sign_in())
+		self.assertTrue(_parked(self.sign_in()))
+
+	def calm_pause_only(self):
+		frappe.cache().delete_value(
+			f"jarvis_computer_login_pause:{computer.live_key(self.agent_row.name, OWNER)}:example.com"
+		)
+
+	def test_a_password_only_step_sends_no_user_name(self):
+		self.ok(self.call("computer_act", self.key, action="login", password_ref="e2"))
+		body = self.pool.logins[-1]
+		self.assertNotIn("username_ref", body)
+		self.assertNotIn("username", body)
+		self.assertEqual(body["password_ref"], "e2")
+
+	def test_the_user_name_goes_with_its_ref(self):
+		self.ok(self.sign_in())
+		body = self.pool.logins[-1]
+		self.assertEqual((body["username_ref"], body["username"]), ("e1", "alice"))
+
+	def test_a_masked_screenshot_sends_no_image_and_says_why(self):
+		self.pool.screen_masked = True
+		out = self.ok(self.call("computer_screenshot", self.key))
+		self.assertTrue(out["masked"])
+		self.assertNotIn("pages", out)
+		self.assertNotIn("kind", out)
+		self.assertIn("hidden because the page holds a password", out["note"])
+		self.pool.screen_masked = False
+		self.assertEqual(self.ok(self.call("computer_screenshot", self.key))["kind"], "file_pages")
+
+	def test_the_preview_carries_the_masked_flag_and_caches_it(self):
+		with _as(OWNER):
+			self.assertIs(data(api_computer.get_preview(self.agent_row.name))["masked"], False)
+		frappe.cache().delete_keys("jarvis_computer_preview:")
+		self.pool.preview_masked = True
+		with _as(OWNER):
+			first = data(api_computer.get_preview(self.agent_row.name))
+			second = data(api_computer.get_preview(self.agent_row.name))
+		self.assertIs(first["masked"], True)
+		self.assertEqual(second, first)
+		self.assertTrue(first["image"].startswith("data:image/png;base64,"))
+
+	def test_taking_control_retries_once_when_the_agent_grabs_it_back(self):
+		self.pool.agent_takes_control = 1
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+			taken = data(api_computer.take_control(self.agent_row.name))
+		self.assertEqual(taken["control"], "person")
+		holders = [c[2] for c in self.pool.calls if c[1].endswith("/control")]
+		self.assertEqual(holders, [{"holder": "person"}] * 2)
+
+	def test_taking_control_gives_a_plain_error_when_it_keeps_failing(self):
+		self.pool.agent_takes_control = 5
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as caught:
+			api_computer.take_control(self.agent_row.name)
+		self.assertIn(computer.AGENT_WORKING, str(caught.exception))
+		self.assertNotIn("agent_in_control", str(caught.exception))
+		holders = [c[2] for c in self.pool.calls if c[1].endswith("/control")]
+		self.assertEqual(len(holders), 2)
+
+	def test_too_many_watchers_is_one_plain_sentence(self):
+		self.pool.view_token_error["watch"] = (429, "too_many_viewers")
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as caught:
+			api_computer.watch(self.agent_row.name)
+		self.assertIn(
+			"Too many windows are watching this computer. Close one and try again.",
+			str(caught.exception),
+		)
+		self.assertNotIn("too_many_viewers", str(caught.exception))
+
+	def test_watching_does_not_keep_the_computer_alive(self):
+		name = self.live_rows(self.agent_row)[0]
+		old = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-9)
+		frappe.db.set_value(SESSION, name, "last_used_at", old, update_modified=False)
+		with _as(OWNER), patch.dict(frappe.conf, {"computer_view_base": "/v"}):
+			api_computer.watch(self.agent_row.name)
+		self.assertEqual(frappe.db.get_value(SESSION, name, "last_used_at"), old)
+
+	def test_any_public_disabled_fails_the_open_with_the_plain_sentence(self):
+		other = self.agent(computer_sites_mode="any", agent_name="Any one")
+		key = self.thread(other)
+		self.pool.acquire_error = (400, "any_public_disabled")
+		answer = self.ok(self.call("computer_open", key))
+		self.assertFalse(answer["done"])
+		self.assertEqual(
+			answer["message"],
+			"Opening any public website is not switched on here. Ask your admin, or choose "
+			"'Only these sites' for this agent.",
+		)
+		self.assertIn("Do not open it again now", answer["instruction"])
+		self.assertNotIn("any_public_disabled", str(answer))
+		self.assertEqual(self.live_rows(other), [])
+
+	def test_any_public_disabled_reaches_the_person_on_the_card_outcome(self):
+		other = self.agent(computer_sites_mode="any", agent_name="Any two")
+		key = self.thread(other)
+		self.pool.acquire_error = (400, "any_public_disabled")
+		self.assertTrue(_parked(self.call("computer_open", key, confirm=False)))
+		with _as(OWNER):
+			done = confirm_tool(self.last_token)
+		self.assertEqual(done.get("outcome"), "failed", done)
+		self.assertEqual(done["error"]["message"], computer.ANY_PUBLIC_OFF)
 
 
 class TestSignIn(ComputerCase):

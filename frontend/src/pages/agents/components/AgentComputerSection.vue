@@ -51,10 +51,17 @@
 					@click="viewerOpen = true"
 				>
 					<img v-if="picture" :src="picture" alt="" class="size-full object-cover" />
-					<span v-else data-placeholder class="flex size-full items-center justify-center">
+					<span
+						v-else
+						data-placeholder
+						class="flex size-full items-center justify-center"
+					>
 						<FeatherIcon name="monitor" class="size-6 text-ink-gray-4" />
 					</span>
 				</button>
+				<p v-if="masked" data-masked class="text-p-sm text-ink-gray-5">
+					Hidden while a password is on the page.
+				</p>
 				<div class="flex items-center gap-2" :data-state="'ready-' + info.control">
 					<Badge
 						v-if="inControl"
@@ -128,6 +135,7 @@ const viewerOpen = ref(false);
 const activityOpen = ref(false);
 // the last picture of the desktop: kept while the next one loads or fails
 const picture = ref("");
+const masked = ref(false);
 let timer = null;
 let previewTimer = null;
 let previewBusy = false;
@@ -156,7 +164,10 @@ async function loadPreview() {
 	previewBusy = true;
 	try {
 		const res = await api.getPreview(props.agent.name);
-		if (res && res.image) picture.value = res.image;
+		if (res && res.image) {
+			picture.value = res.image;
+			masked.value = !!res.masked;
+		}
 	} catch {
 		// the last picture stays; the next read tries again
 	} finally {
@@ -202,7 +213,7 @@ watch(
 		picture.value = "";
 		viewerOpen.value = false;
 		load();
-	},
+	}
 );
 onMounted(() => {
 	document.addEventListener("visibilitychange", onVisibility);

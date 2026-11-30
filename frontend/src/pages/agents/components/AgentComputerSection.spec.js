@@ -147,6 +147,24 @@ describe("the picture and the viewer window", () => {
 		expect(w.find("[data-placeholder]").exists()).toBe(true);
 	});
 
+	it("says the picture is hidden while a password is on the page, and not otherwise", async () => {
+		api.getPreview.mockResolvedValue({
+			image: "data:image/png;base64,AAA",
+			at: 1,
+			masked: true,
+		});
+		let w = await mountSection();
+		expect(w.find("[data-masked]").text()).toBe("Hidden while a password is on the page.");
+		expect(w.find("[data-preview] img").exists()).toBe(true);
+		api.getPreview.mockResolvedValue({
+			image: "data:image/png;base64,AAA",
+			at: 1,
+			masked: false,
+		});
+		w = await mountSection();
+		expect(w.find("[data-masked]").exists()).toBe(false);
+	});
+
 	it("Recent activity opens the list", async () => {
 		api.listComputerActivity.mockResolvedValue([
 			{ at: "2026-11-30 10:00:00", kind: "shell", target: "ls", ok: true },
@@ -167,7 +185,7 @@ describe("actions", () => {
 		await btn(w, "Close").trigger("click");
 		expect(w.find(".dialog").text()).toContain("Close the computer?");
 		expect(w.find(".dialog").text()).toContain(
-			"Everything on it is cleared. Files you did not save are lost.",
+			"Everything on it is cleared. Files you did not save are lost."
 		);
 		expect(api.closeComputer).not.toHaveBeenCalled();
 		await w.find(".dialog [data-confirm]").trigger("click");
