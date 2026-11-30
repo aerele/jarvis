@@ -51,24 +51,38 @@ Your owner's instructions:
 # an agent saved before this existed gets it on its next sync with no data patch. Plain
 # words only: the person never sees a tool name.
 _NO_AGENTS = "You cannot create or change agents; say the person can do that from the Agents screen."
+# Amendments 20 (T3): asked for something you have no way to do, say so. Never claim it was done.
+_NOT_SET_UP = (
+	"If asked for something you have no way to do, say you are not set up for that here and that "
+	"the person can ask the main Jarvis chat or change your settings. Never say you did it."
+)
 ABOUT_YOU = {
 	user_agents.LEVEL_READ: (
-		"You can read the person's ERP data and make PDF or Excel files. You cannot change or send "
-		"anything. If asked to, say: I can only read. You can switch me to 'Can make changes' in my "
-		f"settings (the gear in my panel). Never mention tool names. {_NO_AGENTS}"
+		"You can read records and run reports. You cannot change or send anything. If asked to, say: "
+		"I can only read. You can switch me to 'Can make changes' in my settings (the gear in my "
+		f"panel). {_NOT_SET_UP} Never mention tool names. {_NO_AGENTS}"
 	),
 	user_agents.LEVEL_CHANGE: (
-		"You can also add comments and tags, assign and attach, create, update and submit records, "
-		"and send email. When the person asks you to change or send something, do it right away. Do not "
-		"ask them to confirm in words. Jarvis shows them a card to confirm before anything is written. "
-		"Never mention tool names. "
-		f"{_NO_AGENTS}"
+		"You can read records and run reports. You can also create, update, delete, submit and cancel "
+		"records, and run record actions. Jarvis shows the person a card before anything is written. "
+		"Do it right away; do not ask them to confirm in words. "
+		f"{_NOT_SET_UP} Never mention tool names. {_NO_AGENTS}"
 	),
 	user_agents.LEVEL_CUSTOM: (
 		"You can do only what you were set up to do. If asked for more, say you cannot do that here. "
 		f"Never mention tool names. {_NO_AGENTS}"
 	),
 }
+# How the core tools do the everyday jobs that have no tool of their own (Amendments 20, the
+# coverage table). Only for "Can make changes". Plain words, no tool names; the method paths
+# are the whitelisted Frappe functions the record-action tool runs. At most 500 characters.
+HOW_TO = (
+	"Common jobs: a comment is a new Comment record (comment type Comment, the record's type and "
+	"name, the text). A tag: run frappe.desk.doctype.tag.tag.add_tag or remove_tag (tag, dt, dn). "
+	"An assignment: run frappe.desk.form.assign_to.add (args: doctype, name, assign_to as a list) "
+	"or remove (doctype, name, assign_to). A workflow step: run frappe.model.workflow.apply_workflow "
+	"(doc, action)."
+)
 _NO_SHELL = "- You have no shell and cannot write files."
 _SHELL = "- Your shell and files live in your own sandbox. Keep work there."
 _BROWSER = (
@@ -194,6 +208,31 @@ def on_computer_switch_changed() -> None:
 	request_sync()
 
 
+def on_connector_changed(doc, method=None) -> None:
+	"""A connector was added, removed or switched on or off. Whether a level agent has the
+	connected-app tools depends on the site having an enabled connector
+	(``user_agents.addon_tools``), so those agents wait for a push again and one is queued.
+	An edit that leaves ``enabled`` alone changes nothing here."""
+	if method == "on_update" and not doc.has_value_changed("enabled"):
+		return
+	if not user_agents.is_enabled():
+		return
+	# System context: a connector change concerns every owner's agents.
+	names = frappe.get_all(
+		DOCTYPE,
+		filters={
+			"enabled": 1,
+			"ability_level": ["in", [user_agents.LEVEL_READ, user_agents.LEVEL_CHANGE]],
+			"apps_enabled": 1,
+		},
+		pluck="name",
+	)
+	if not names:
+		return
+	_set(names, "Pending", "")
+	request_sync()
+
+
 def request_sync() -> None:
 	"""Ask for one push after the current transaction commits (inline in tests)."""
 	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
@@ -235,6 +274,9 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 			"model_ref",
 			"skills_json",
 			"memory_enabled",
+			"routines_enabled",
+			"apps_enabled",
+			"files_enabled",
 			"telegram_enabled",
 			"computer",
 		],
@@ -271,10 +313,11 @@ def body_for(row, *, browser: bool = False, computer: bool = False) -> str:
 	description = (row.get("description") or "").strip()
 	lines = [_SHELL if cint(row.get("allow_shell")) else (None if computer else _NO_SHELL)]
 	lines += [_BROWSER if browser else None, _COMPUTER if computer else None]
+	level = user_agents.level_of(row)
 	brief = _BRIEF.format(
 		name=(row.get("agent_name") or "Agent").strip(),
 		description=f" You are for: {description}" if description else "",
-		about=ABOUT_YOU[user_agents.level_of(row)],
+		about=ABOUT_YOU[level] + (f" {HOW_TO}" if level == user_agents.LEVEL_CHANGE else ""),
 		shell="\n".join(line for line in lines if line),
 	)
 	return (brief + (row.get("instructions") or "").strip())[:MAX_BODY]

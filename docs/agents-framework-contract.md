@@ -1520,3 +1520,99 @@ an older server keeps working. The mapping is `door.refusal_code`; the SPA side 
   (was 50), so a few strangers cannot lock out a person holding a valid code. The refusal says
   when to try again: "Too many tries. Try again in N minutes, then get a new code in Jarvis."
   (`channels.TOO_MANY` is now a template; N is the time left on the counter that blocked).
+
+## Amendments 20 (core tools and extras)
+
+Owner decision of 2026-11-30 (`plans/2026-11-29-agents-architecture-proposal.md`, section 10).
+"The lesser tools the more accuracy": the two broad levels (46 and 57 tools) become a small core
+plus per-agent extras. Supersedes the tool lists of Amendments 13 (`CURATED_WRITES` is gone).
+
+**The core** (one source: `user_agents.CORE_READ`, `CORE_CHANGE`; `level_tools` returns them):
+
+| Level | Tools |
+|---|---|
+| Read only (6) | `get_schema`, `get_list`, `get_doc`, `query`, `run_report`, `get_report_filters` |
+| Can make changes (12) | the 6, and `create_doc`, `update_doc`, `delete_doc`, `submit_doc`, `cancel_doc`, `run_method` |
+| Custom | the owner's picks, unchanged. No extra applies to a Custom agent |
+
+Every change tool is in `api._GATED_WRITES`: each call stops at the confirm card. The six reads
+are pure reads, so Telegram keeps them and refuses the six changes with the existing sentence.
+
+**Extras** (`ability_tools(row)` = core + `addon_tools(row)`; `effective_tools` adds memory and
+the computer as before). Level agents only. Stored as Check fields on `Jarvis User Agent`,
+saved by `update_agent` (`UPDATE_KEYS`), shown in the AgentDTO and in `SYNC_FIELDS`:
+
+| Extra | Field | Tools | Default |
+|---|---|---|---|
+| Memory | `memory_enabled` | `recall`, `remember` | on (unchanged) |
+| Computer | `computer` | the nine `computer_*` tools | off (unchanged, its logic is not touched) |
+| Routines | `routines_enabled` | `propose_routine`, `save_routine` (own web thread only) | on |
+| Connected apps | `apps_enabled` | `list_connector_actions`, `call_connector` | on, and given only while the site has an enabled connector (`user_agents.connectors_available`) |
+| Files and exports | `files_enabled` | `read_file`, `export_excel`, `download_pdf` | off |
+
+The allowlist is built from the agent row and the site, never from the person chatting (one list
+per agent is pushed). The broker still decides per call which apps the person has connected, and
+it still keeps writes to Can make changes. A connector added, removed or switched on or off sends
+the level agents with the apps switch back to Pending and queues one push
+(`user_agent_sync.on_connector_changed`, `doc_events`). A row read without a switch field gets the
+default (`addon_on`). `DOMAIN_TOOLS` is an empty hook for role-domain packs (`{domain: (tools)}`),
+used only when a row names a `domain`; no domain is built yet. No data patch: the new Check fields
+have their defaults on every existing row.
+
+**Existing agents.** The feature is unreleased. Agents at Read only and Can make changes get the
+new lists at their next sync, and no row is moved to Custom. Custom agents are untouched. A saved
+routine that uses a tool its agent no longer has (for example an e-mail step) stops at the next
+check with the plain sentence for the level.
+
+**Coverage with the core** (decision T2: no dedicated tools for comments, tags, assignments).
+Each row was run as a person without the System Manager role.
+
+| Job | How the core does it | Allowed? |
+|---|---|---|
+| Add a comment | `create_doc` on `Comment` with `reference_doctype`, `reference_name`, `content` (and `comment_type` "Comment") | Yes. A Comment is create-restricted to System Manager by its DocPerm, so `create_doc` takes a narrow path: only those four keys, type "Comment" only, and READ on the record (what `add_comment` checked). The author is the session user, never a value from the call |
+| Edit a comment | `run_method` `frappe.desk.form.utils.update_comment` (name, content) | Not usable: the agent cannot read comments (`get_list` on Comment needs System Manager), so it cannot find the name. Future add-on `get_comments` |
+| Read comments | none | No. Add-on later: `get_comments` |
+| Add or remove a tag | `run_method` `frappe.desk.doctype.tag.tag.add_tag` / `remove_tag` (tag, dt, dn) | Yes. Frappe checks WRITE on the record inside the tag helper |
+| Assign | `run_method` `frappe.desk.form.assign_to.add` (`args`: doctype, name, assign_to list, description) | Yes. Checks READ, shares with the assignee, notifies. `create_doc` on `ToDo` with a reference also works as a plain task: it now needs READ on the record it points at, and does not share or notify |
+| Unassign | `run_method` `frappe.desk.form.assign_to.remove` (doctype, name, assign_to) | Yes |
+| Attach a file to a record | none safe: a `File` create does not check write on the target | No. Add-on later: `attach_to_doc` (with the files extra) |
+| Send an e-mail | none | Not in the core. Future add-on `send_email`. `run_method` can technically reach `frappe.core.doctype.communication.email.make`; the persona says the agent is not set up for it, and the confirm card shows the call. See the open question in the report |
+| Apply a workflow action | `run_method` `frappe.model.workflow.apply_workflow` (doc, action) | Yes. `_workflow_edit` passes it on purpose; Frappe checks the transition, role and self-approval |
+| Amend | none: `create_doc` refuses `amended_from` | No. Future add-on `amend_doc` |
+
+**`run_method`** may call: a whitelisted controller method on a document (`doctype` + `name`), a
+Server Script API method, or any `@frappe.whitelist()` function by dotted path, except the
+`_DENIED` paths (Jarvis's own gate, chat and approval endpoints, resets, report exports), anything
+the site's `run_method_blocklist` names, and `frappe.client.delete`-style calls that need the brake
+(`needs_brake`). Its guards, its confirm card and its always-ask rule are unchanged.
+
+**Confirm cards stay plain.** `confirm_card._core_shape_card` recognises exact shapes only (any
+extra key keeps the generic card): `create_doc` Comment: "Add a comment to Sales Order SO-1" with
+the text; `create_doc` ToDo with a reference, or `assign_to.add`: "Assign Customer Acme to
+ann@example.com"; `assign_to.remove`: "Take ann@example.com off Customer Acme"; `add_tag` and
+`remove_tag`: "Add the tag vip to Customer Acme"; `apply_workflow`: "Approve Leave Application
+HR-LAP-1". The method is matched on what the site resolves (`_call_paths`), not on the typed text.
+
+**Persona** (`user_agent_sync.ABOUT_YOU`): Read only "You can read records and run reports."
+Can make changes: "You can also create, update, delete, submit and cancel records, and run record
+actions. Jarvis shows the person a card before anything is written. Do it right away; do not ask
+them to confirm in words." plus `HOW_TO`, one block of at most 500 characters for Can make changes
+only (comments, tags, assignments, workflow steps, by record type and method, no tool names). The
+tool descriptions live in the plugin repository, so the block carries the shapes itself. Both
+levels keep "Never mention tool names" and "You cannot create or change agents".
+
+**Decisions.** T1 core 12 as listed (OWNER). T2 comments, tags and assignments through
+create/update/run_method (OWNER). T3 (ASSUMED): a tool the agent does not have, or an extra that
+is off, answers "This agent is not set up for that. The person can ask the main Jarvis chat, or
+change what this agent can do in its settings." (`user_agents.NOT_SET_UP`); Read only keeps "can
+only read, switch to Can make changes" for the six change tools. The persona gives the same rule:
+say it is not set up, point to the main chat or the settings, never claim it was done. T4
+(ASSUMED): defaults as in the table. T5: the nine computer tools stay separate; with the core the
+64 cap is not reached by a level agent, so it stays as a guard for Custom.
+
+**UI.** Settings dialog: the ability control reads "Reads records and runs reports." and "Also
+creates, updates, deletes, submits and cancels records."; an "Extras" section with three switches
+(Routines, Connected apps, Files and exports) and one line of help each, saved with the other
+fields in one `update_agent` call, hidden for Custom. The wizard keeps its steps; defaults apply.
+`card.level_lines` (the AgentDTO `abilities` and the create-agent card) uses plain action words and
+adds one line per extra that is on.

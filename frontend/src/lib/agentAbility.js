@@ -4,24 +4,45 @@ export const ABILITY_OPTIONS = [
 	{
 		value: "read",
 		label: "Read only",
-		text: "It reads your ERP data and answers.",
-		lines: ["Reads your ERP data", "Answers your questions"],
+		text: "Reads records and runs reports.",
+		lines: ["Reads records and runs reports"],
 	},
 	{
 		value: "change",
 		label: "Can make changes",
-		text: "It can also add comments, create and update records and send email. It asks you first.",
+		text: "Also creates, updates, deletes, submits and cancels records.",
 		lines: [
-			"Reads your ERP data",
-			"Adds comments and tags",
-			"Creates and updates records",
-			"Sends email",
-			"Asks you before it changes or sends anything",
+			"Reads records and runs reports",
+			"Creates, updates, deletes, submits and cancels records",
+			"Asks you before it changes anything",
 		],
 	},
 ];
 
 export const DEFAULT_ABILITY = "read";
+
+// The extras of a Read only or Can make changes agent: a switch each, saved with the agent.
+// `key` is the field of update_agent and the AgentDTO; `on` is the default. A custom agent has none.
+export const EXTRAS = [
+	{
+		key: "routines_enabled",
+		label: "Routines",
+		on: true,
+		help: "It can set up routines for itself in its own chat.",
+	},
+	{
+		key: "apps_enabled",
+		label: "Connected apps",
+		on: true,
+		help: "It can use the apps you have connected.",
+	},
+	{
+		key: "files_enabled",
+		label: "Files and exports",
+		on: false,
+		help: "It can read uploaded files and make Excel and PDF files.",
+	},
+];
 
 // The job sentences the create wizard offers. Each fills the textarea and stays editable.
 export const JOB_STARTERS = [

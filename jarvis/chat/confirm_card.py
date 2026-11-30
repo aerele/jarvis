@@ -215,6 +215,10 @@ def _add_warning(card: dict, preview) -> None:
 
 def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None:
 	would = preview.get("would") if isinstance(preview, dict) else None
+	if tool in ("create_doc", "run_method"):
+		plain = _core_shape_card(tool, args)
+		if plain is not None:
+			return plain
 	full = _is_sensitive(preview)
 	if tool in ("create_doc", "update_doc"):
 		# Every value the card reads from the call is read as the write stores it.
@@ -1233,6 +1237,153 @@ def _change_card(tool: str, args: dict, bulk_key, bulk_items) -> dict | None:
 	if text:
 		card["text"] = text
 	return card
+
+
+# The everyday jobs the core tools do without a tool of their own (Amendments 20). Each is
+# recognised by its EXACT shape: any extra key, or a value that is not what the shape says,
+# leaves the generic card, so a plain headline never hides part of the sealed call. A
+# ``run_method`` shape is matched on the method as the site resolves it, not on the typed text.
+_TODO_KEYS = frozenset(
+	{"allocated_to", "reference_type", "reference_name", "description", "priority", "date"}
+)
+_TAG_ADD = "frappe.desk.doctype.tag.tag.add_tag"
+_TAG_REMOVE = "frappe.desk.doctype.tag.tag.remove_tag"
+_ASSIGN_ADD = "frappe.desk.form.assign_to.add"
+_ASSIGN_REMOVE = "frappe.desk.form.assign_to.remove"
+_WORKFLOW = "frappe.model.workflow.apply_workflow"
+_ASSIGN_KEYS = frozenset({"doctype", "name", "assign_to", "description", "priority", "date", "notify"})
+
+
+def _core_shape_card(tool: str, args: dict) -> dict | None:
+	try:
+		if tool == "create_doc":
+			return _create_shape_card(args)
+		return _method_shape_card(args)
+	except Exception:
+		frappe.clear_messages()
+		return None
+
+
+def _strs(args: dict, *keys) -> list | None:
+	"""The values of ``keys`` when each is a non-blank string, else None."""
+	values = [args.get(k) for k in keys]
+	return values if all(isinstance(v, str) and v.strip() for v in values) else None
+
+
+def _create_shape_card(args: dict) -> dict | None:
+	from jarvis.tools.create_doc import comment_parts, is_comment
+
+	values = args.get("values")
+	if set(args) - {"doctype", "values"} or not isinstance(values, dict):
+		return None
+	doctype = args.get("doctype")
+	if is_comment(doctype):
+		reference_doctype, reference_name, content = comment_parts(values)
+		card = _change_card(
+			"add_comment",
+			{"doctype": reference_doctype, "name": reference_name, "content": content},
+			None,
+			None,
+		)
+		if card:
+			card["headline"] = card["headline"].replace("Add a comment on ", "Add a comment to ", 1)
+		return card
+	if isinstance(doctype, str) and doctype.strip().lower() == "todo":
+		found = _strs(values, "allocated_to", "reference_type", "reference_name")
+		if set(values) - _TODO_KEYS or not found:
+			return None
+		person, kind, name = found
+		return _assign_change_card(kind, name, person, values)
+	return None
+
+
+def _assign_change_card(doctype: str, name: str, person: str, extra: dict) -> dict:
+	"""``Assign <doctype> <name> to <person>``: a plain headline, the person, and what the
+	task says (the text is mailed to them)."""
+	kind, target, who = _plain(doctype), _plain(name), _plain(person)
+	rows = [{"label": "Person", "value": who}]
+	for key, label in (("priority", "Priority"), ("date", "Due date")):
+		if extra.get(key):
+			rows.append({"label": label, "value": _plain(extra[key])})
+	card = {
+		"kind": "change",
+		"headline": f"Assign {kind} {target} to {who}",
+		"doctype": kind,
+		"count": 1,
+		"targets": [target],
+		"extra": 0,
+		"rows": rows,
+	}
+	if extra.get("description"):
+		card["text"] = _text_block("Task", extra["description"])
+	return card
+
+
+def _method_shape_card(args: dict) -> dict | None:
+	from jarvis.tools.run_method import _call_paths
+
+	method, inner = args.get("method"), args.get("args")
+	if args.get("doctype") or set(args) - {"method", "args"} or not isinstance(method, str):
+		return None
+	paths = _call_paths(method)
+	if not isinstance(inner, dict):
+		return None
+	if _TAG_ADD in paths or _TAG_REMOVE in paths:
+		found = _strs(inner, "tag", "dt", "dn")
+		if set(inner) - {"tag", "dt", "dn"} or not found:
+			return None
+		tag, doctype, name = found
+		tool = "add_tag" if _TAG_ADD in paths else "remove_tag"
+		return _change_card(tool, {"doctype": doctype, "name": name, "tag": tag}, None, None)
+	if _ASSIGN_REMOVE in paths:
+		found = _strs(inner, "doctype", "name", "assign_to")
+		if set(inner) - {"doctype", "name", "assign_to"} or not found:
+			return None
+		doctype, name, user = found
+		return _change_card("unassign_from", {"doctype": doctype, "name": name, "user": user}, None, None)
+	if _ASSIGN_ADD in paths:
+		return _assign_add_card(inner.get("args"), inner)
+	if _WORKFLOW in paths:
+		return _workflow_shape_card(inner)
+	return None
+
+
+def _assign_add_card(call, outer: dict) -> dict | None:
+	if set(outer) != {"args"} or not isinstance(call, dict):
+		return None
+	if set(call) - _ASSIGN_KEYS:
+		return None
+	users = call.get("assign_to")
+	if isinstance(users, list) and len(users) == 1:
+		users = users[0]
+	found = _strs(
+		{"doctype": call.get("doctype"), "name": call.get("name"), "user": users}, "doctype", "name", "user"
+	)
+	if not found:
+		return None
+	return _assign_change_card(found[0], found[1], found[2], call)
+
+
+def _workflow_shape_card(inner: dict) -> dict | None:
+	doc = inner.get("doc")
+	if isinstance(doc, str):
+		doc = frappe.parse_json(doc)
+	if set(inner) != {"doc", "action"} or not isinstance(doc, dict) or not _strs(inner, "action"):
+		return None
+	found = _strs(doc, "doctype", "name")
+	if not found:
+		return None
+	doctype, name = (_plain(v) for v in found)
+	action = _plain(inner["action"])
+	return {
+		"kind": "change",
+		"headline": f"{action} {doctype} {name}",
+		"doctype": doctype,
+		"count": 1,
+		"targets": [name],
+		"extra": 0,
+		"rows": [{"label": "Step", "value": action}],
+	}
 
 
 def _update_comment_card(args: dict) -> dict | None:

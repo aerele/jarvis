@@ -63,6 +63,61 @@ def refused_field_names(keys, protected=PROTECTED_FIELDS) -> list[str]:
 	return sorted(k for k in keys if k in protected or k == "amended_from" or str(k).startswith("_"))
 
 
+# A Comment is made the way ``add_comment`` makes one (Amendments 20): the person needs READ on
+# the record it is on, not create on the Comment doctype (which only a System Manager has). Only
+# these keys are accepted, so nobody sets the author, the e-mail or a publish flag.
+COMMENT_KEYS = frozenset({"comment_type", "reference_doctype", "reference_name", "content"})
+
+
+def canonical_name(doctype) -> str:
+	return doctype.strip().lower() if isinstance(doctype, str) else ""
+
+
+def is_comment(doctype) -> bool:
+	return isinstance(doctype, str) and doctype.strip().lower() == "comment"
+
+
+def comment_parts(values: dict) -> tuple[str, str, str]:
+	"""``(reference_doctype, reference_name, content)`` of a Comment create, or a refusal
+	that says what a comment takes. The exact shape ``confirm_card`` recognises."""
+	extra = sorted(set(values) - COMMENT_KEYS)
+	if extra:
+		raise InvalidArgumentError(
+			f"a comment takes only comment_type, reference_doctype, reference_name and content, not: {', '.join(extra)}"
+		)
+	if values.get("comment_type", "Comment") != "Comment":
+		raise InvalidArgumentError('only comment_type "Comment" can be created here')
+	parts = [values.get(k) for k in ("reference_doctype", "reference_name", "content")]
+	if not all(isinstance(p, str) and p.strip() for p in parts):
+		raise InvalidArgumentError("a comment needs reference_doctype, reference_name and content")
+	return parts[0].strip(), parts[1].strip(), parts[2]
+
+
+def _validate_comment(values: dict) -> None:
+	reference_doctype, reference_name, _content = comment_parts(values)
+	frappe.has_permission(reference_doctype, "read", doc=reference_name, throw=True)
+
+
+def _insert_comment(values: dict):
+	"""The Comment, made as ``add_comment`` makes it (read permission on the record, the
+	author is the session user). Returns the Comment document."""
+	from jarvis._text import plaintext_to_html
+
+	reference_doctype, reference_name, content = comment_parts(values)
+	frappe.has_permission(reference_doctype, "read", doc=reference_name, throw=True)
+
+	from frappe.desk.form.utils import add_comment
+
+	user = frappe.session.user
+	return add_comment(
+		reference_doctype=reference_doctype,
+		reference_name=reference_name,
+		content=plaintext_to_html(content),
+		comment_email=user,
+		comment_by=frappe.db.get_value("User", user, "full_name") or user,
+	)
+
+
 def _validate_create_args(doctype: str, values: dict) -> None:
 	"""Shared guards for create-shaped payloads (create_doc + preview_doc):
 	non-empty args, no protected fields, create permission."""
@@ -81,8 +136,17 @@ def _validate_create_args(doctype: str, values: dict) -> None:
 	# create is structurally a draft (docstatus is a refused protected field).
 	enforce_create(doctype)
 
+	if is_comment(doctype):
+		return _validate_comment(values)
+
 	if not frappe.has_permission(doctype, ptype="create"):
 		raise PermissionDeniedError(f"no create permission on {doctype}")
+	# A task that points at a record needs READ on that record, as an assignment does
+	# (``assign_to``): a bare ToDo insert checks nothing about what it points at.
+	if canonical_name(doctype) == "todo":
+		kind, target = values.get("reference_type"), values.get("reference_name")
+		if kind and target:
+			frappe.has_permission(kind, "read", doc=target, throw=True)
 
 
 def _insert_one(
@@ -93,6 +157,8 @@ def _insert_one(
 	``ignore_mandatory``: the held-write classifier's sandbox (collect mode).
 	The field type check runs first (``_field_values``): a value Frappe would store
 	as 0 or the database would refuse is rejected naming the field (R2-3)."""
+	if is_comment(doctype):
+		return _insert_comment(values)
 	doc = build_doc(doctype, values)
 	if ignore_mandatory:
 		doc.flags.ignore_mandatory = True

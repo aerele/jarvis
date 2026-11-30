@@ -688,6 +688,14 @@ after_request.append("jarvis.activity_actions.record_request")
 # handler filters to Org scope itself and no-ops when the tenant is
 # unreachable — it never raises into the save path).
 _WIKI_MIRROR_SYNC = "jarvis.chat.wiki_mirror.on_wiki_page_change"
+# A connector added, removed or switched changes which agents get the connected-app tools.
+_CONNECTOR_SYNC = "jarvis.chat.user_agent_sync.on_connector_changed"
+doc_events["Jarvis Connector"] = {
+	"after_insert": _CONNECTOR_SYNC,
+	"on_update": _CONNECTOR_SYNC,
+	"on_trash": _CONNECTOR_SYNC,
+}
+
 doc_events["Jarvis Wiki Page"] = {
 	"after_insert": _WIKI_MIRROR_SYNC,
 	"on_update": _WIKI_MIRROR_SYNC,

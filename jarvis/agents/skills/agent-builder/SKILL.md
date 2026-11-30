@@ -36,11 +36,12 @@ long.
    person's roles, the tools an agent may be given, the starter routines that suit them,
    the questions, their limit of 5 agents, and the agents they already have.
 2. Ask the questions one at a time, in plain words. Do not ask for tool names.
-   Pick what the agent can do from the job: `ability="read"` (Read only: every
-   read tool and look-ups in the person's connected apps) or `ability="change"`
-   (Can make changes: also comments, tags, assignments, attachments, creating,
-   updating and submitting records and sending email, each of which asks the
-   person first). Start with `read`. Pass `tools=[...]` only when the person
+   Pick what the agent can do from the job: `ability="read"` (Read only: reads
+   records and runs reports) or `ability="change"` (Can make changes: also
+   creates, updates, deletes, submits and cancels records, and runs record
+   actions such as comments, tags and assignments; each change asks the person
+   first). Sending email is not part of either: say it is not set up. Start
+   with `read`. Pass `tools=[...]` only when the person
    asks for an exact list: that makes the agent Custom.
 3. Call `jarvis__propose_agent(agent_name=..., instructions=..., ability=...)`.
    Show the person the `preview` lines. If `problems` is not empty, fix them and
