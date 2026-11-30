@@ -692,6 +692,17 @@ class TestComputerPersona(ComputerCase):
 		self.assertIn("part of what you are set up to do", user_agent_sync._COMPUTER)
 		self.assertIn("allowed sites", user_agent_sync._COMPUTER)
 
+	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
+		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
+		browser for sites with no connected app (a connected app first), and stops for a login, a
+		code or a payment."""
+		from jarvis.chat import user_agent_sync
+
+		line = user_agent_sync._COMPUTER
+		for words in ("command line", "connected app", "a login, a code or a payment", "plain words"):
+			self.assertIn(words, line)
+		self.assertNotIn("password you", line)
+
 	def test_the_computer_line_only_with_the_switch(self):
 		agent = self.agent()
 		plain = self.agent(computer=0, agent_name="No computer")

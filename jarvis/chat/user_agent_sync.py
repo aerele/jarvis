@@ -83,7 +83,11 @@ _COMPUTER = (
 	"computer at any time. Keep the computer open while the conversation continues. Close it only "
 	"when the person says they are done or asks you to close it; it also closes by itself after "
 	"10 idle minutes. Using this computer on its allowed sites is part of what you are set up to "
-	"do, also when your other instructions name only ERP data."
+	"do, also when your other instructions name only ERP data. Use its command line to run code, "
+	"work on data and make files such as spreadsheets, PDFs and charts. Use its browser for "
+	"websites that have no connected app; when a connected app can do the job, use that first. "
+	"When a site needs a login, a code or a payment, stop and ask the person to take control. "
+	"When asked, explain in plain words what you can do with the computer."
 )
 
 # Codes after which the same push can work a minute later: the row stays Pending and
