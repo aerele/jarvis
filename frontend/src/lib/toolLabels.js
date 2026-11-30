@@ -99,6 +99,8 @@ const OTHER_STEP_LABELS = {
 	save_routine: "Saving the routine",
 	update_wiki: "Updating the notes",
 	validate_script: "Checking a script",
+	// the sign-in step of the computer (RC23); the nine computer tools keep their own table
+	computer_login: "Signing in",
 };
 
 export const STEP_LABELS = {

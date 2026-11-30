@@ -42,7 +42,20 @@
 					</div>
 				</template>
 
-				<AgentAbilityChoice v-else v-model="ability" />
+				<template v-else>
+					<AgentAbilityChoice v-model="ability" />
+					<div
+						v-if="computerOffered"
+						class="flex items-center gap-3"
+						data-computer-switch
+					>
+						<Switch
+							:modelValue="computer"
+							@update:modelValue="(v) => (computer = !!v)"
+						/>
+						<span class="text-p-base text-ink-gray-8">Give this agent a computer</span>
+					</div>
+				</template>
 
 				<ErrorMessage :message="error" />
 			</div>
@@ -79,7 +92,7 @@
 // syncing the dialog says "Getting the agent ready" and asks again every 3 s.
 import { onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { Button, Dialog, ErrorMessage, FormControl } from "frappe-ui";
+import { Button, Dialog, ErrorMessage, FormControl, Switch } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import * as api from "@/api/agentsFramework";
 import { startUserAgentChat } from "@/api/userAgents";
@@ -103,6 +116,9 @@ const shape = ref(AVATAR_SHAPES[0].value);
 const color = ref(AVATAR_COLORS[0].value);
 const job = ref("");
 const ability = ref(DEFAULT_ABILITY);
+const computer = ref(true);
+// the site offers a computer (get_agent_limits.computer_available); the switch shows only then
+const computerOffered = ref(false);
 const saving = ref(false);
 const error = ref("");
 const preparing = ref(false);
@@ -123,6 +139,8 @@ watch(
 		color.value = AVATAR_COLORS[0].value;
 		job.value = "";
 		ability.value = DEFAULT_ABILITY;
+		computer.value = true;
+		loadOffer();
 		error.value = "";
 		preparing.value = false;
 		timedOut.value = false;
@@ -130,6 +148,16 @@ watch(
 	}
 );
 onBeforeUnmount(() => run++);
+
+async function loadOffer() {
+	try {
+		const lim = await api.getAgentLimits();
+		computerOffered.value = !!(lim && lim.computer_available);
+	} catch {
+		computerOffered.value = false;
+	}
+}
+if (props.modelValue) loadOffer();
 
 function next() {
 	if (step.value === 1 && !name.value.trim()) {
@@ -151,6 +179,8 @@ async function create() {
 			job: job.value.trim(),
 			ability: ability.value,
 			enabled: 1,
+			// the switch is only sent where the site offers a computer
+			...(computerOffered.value ? { computer: computer.value } : {}),
 		});
 	} catch (e) {
 		error.value = errMessage(e);

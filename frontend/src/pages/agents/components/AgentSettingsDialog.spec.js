@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ updateAgent: vi.fn(), listModels: vi.fn() }));
+const api = vi.hoisted(() => ({
+	updateAgent: vi.fn(),
+	listModels: vi.fn(),
+	listSiteLogins: vi.fn(),
+	deleteSiteLogin: vi.fn(),
+	saveSiteLogin: vi.fn(),
+}));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 vi.mock("./AgentMemorySection.vue", () => ({
@@ -42,6 +48,8 @@ const save = (w) => w.find(".dialog-actions [data-label='Save']");
 beforeEach(() => {
 	api.updateAgent.mockReset();
 	api.listModels.mockReset();
+	api.listSiteLogins.mockReset();
+	api.listSiteLogins.mockResolvedValue([]);
 	api.listModels.mockResolvedValue(models);
 });
 
@@ -244,11 +252,17 @@ describe("AgentSettingsDialog computer section", () => {
 		agent({ computer_available: true, computer: false, computer_sites: [], ...extra });
 	const sw = (w) => w.find("[data-section='computer'] .toggle");
 
-	it("is hidden when the site has no computer and for a person who is not the owner", async () => {
-		let w = await mountDialog({ agent: agent({ computer_available: false }) });
+	it("is hidden when the site has no computer", async () => {
+		const w = await mountDialog({ agent: agent({ computer_available: false }) });
 		expect(w.find("[data-section='computer']").exists()).toBe(false);
-		w = await mountDialog({ agent: withComputer({ is_owner: false }) });
-		expect(w.find("[data-section='computer']").exists()).toBe(false);
+	});
+
+	it("a person who is not the owner sees only their saved logins, no switch and no sites", async () => {
+		const w = await mountDialog({ agent: withComputer({ is_owner: false, computer: true }) });
+		const s = w.find("[data-section='computer']");
+		expect(s.find("[data-saved-logins]").exists()).toBe(true);
+		expect(s.find(".toggle").exists()).toBe(false);
+		expect(s.find("[data-sites-mode]").exists()).toBe(false);
 	});
 
 	it("shows the switch and its help, and the sites field only while it is on", async () => {
@@ -277,7 +291,8 @@ describe("AgentSettingsDialog computer section", () => {
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer: 1 });
 		expect(w.emitted("updated")).toHaveLength(1);
-		expect(w.find("[data-section='computer'] textarea").exists()).toBe(true);
+		expect(w.find("[data-sites-mode='any']").exists()).toBe(true);
+		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
 	});
 
 	it("shows the refusal under the switch and puts the switch back", async () => {
@@ -305,6 +320,42 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
 			computer_sites: ["a.com", "*.b.com"],
 		});
+	});
+
+	it("Any public website is the default, with its help line, and shows no list", async () => {
+		const w = await mountDialog({ agent: withComputer({ computer: true }) });
+		const s = w.find("[data-section='computer']");
+		expect(s.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
+		expect(s.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("false");
+		expect(s.text()).toContain("Any public website");
+		expect(s.text()).toContain(
+			"The agent can open any public site. You confirm each time it opens the computer.",
+		);
+		expect(s.find("textarea").exists()).toBe(false);
+	});
+
+	it("Only these sites shows the list and Save sends the mode and the sites", async () => {
+		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
+		const w = await mountDialog({ agent: withComputer({ computer: true }) });
+		await w.find("[data-sites-mode='list']").trigger("click");
+		await w.find("[data-section='computer'] textarea").setValue("a.com\n*.b.com");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			computer_sites_mode: "list",
+			computer_sites: ["a.com", "*.b.com"],
+		});
+	});
+
+	it("going back to Any public website sends only the mode", async () => {
+		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
+		const w = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites_mode: "list", computer_sites: ["a.com"] }),
+		});
+		await w.find("[data-sites-mode='any']").trigger("click");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer_sites_mode: "any" });
 	});
 
 	it("scrolls to the section when opened from the card", async () => {

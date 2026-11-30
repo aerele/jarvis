@@ -2361,7 +2361,11 @@
 									/>
 									<path d="M12 9v4M12 17h.01" />
 								</svg>
-								<span class="jv-action-title">Confirm before this runs</span>
+								<span class="jv-action-title">{{
+									pendingCardOf(pa)?.kind === "login_request"
+										? "Sign in needed"
+										: "Confirm before this runs"
+								}}</span>
 								<!-- Parked before the user's latest message: a bare "yes"/"no"
 							     no longer binds it, only its number or its buttons. -->
 								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier"
@@ -2394,6 +2398,7 @@
 										v-if="pendingCardOf(pa)"
 										:card="pendingCardOf(pa)"
 										:details="pendingDetailsOf(pa)"
+										@dismiss="discardPending(pa)"
 									/>
 									<template v-else>
 										<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
@@ -2443,7 +2448,10 @@
 								Approve &amp; run runs the rest of this request without asking.
 								Delete, cancel and amend still ask.
 							</p>
-							<div class="jv-action-foot">
+							<div
+								v-if="pendingCardOf(pa)?.kind !== 'login_request'"
+								class="jv-action-foot"
+							>
 								<template v-if="pendingCardOf(pa)?.approve_run">
 									<!-- Step-by-step stays THIS card's plain confirm - the
 								     low-friction default, first in tab order, so a plain
