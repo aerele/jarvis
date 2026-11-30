@@ -50,9 +50,10 @@ CODE_LEN = 8
 CODE_TTL_MIN = 10
 MAX_TRIES = 5
 TRIES_TTL_SEC = 3600
-# Failed claims per bot (account) per hour: defence in depth against a code guessed from
-# many sender accounts. Past it every claim on that bot is refused for the rest of the hour.
-MAX_ACCOUNT_TRIES = 50
+# Failed claims per bot (account) per hour: a flood guard only, far above what real people
+# do (each sender has its own limit of MAX_TRIES). Past it every claim on that bot is
+# refused for the rest of the hour, so a few strangers can never reach it by themselves.
+MAX_ACCOUNT_TRIES = 500
 MAX_HINT = 200
 LINK_CACHE_TTL_SEC = 300
 # The link lookup may be cleared at any time (the table is the truth). The try counter
@@ -77,7 +78,7 @@ HINT = (
 	"and send the code here."
 )
 BAD_CODE = "This code is not valid or has expired. In Jarvis, choose Link Telegram again to get a new code."
-TOO_MANY = "Too many tries. Wait one hour, then get a new code in Jarvis."
+TOO_MANY = "Too many tries. Try again in {0} minutes, then get a new code in Jarvis."
 LINKED = "Your Telegram is linked to Jarvis. Send your message again."
 NOT_LINKED = (
 	"This Telegram account is not linked to Jarvis now, so this agent cannot act. Link it again in Jarvis."
@@ -177,8 +178,10 @@ def channel_link_claim(code: str, channel: str, account: str, sender_id: str) ->
 	is shown to the sender. The try is counted before any compare."""
 	if not _ids_ok(channel, account, sender_id):
 		return {"ok": False, "message": BAD_CODE}
-	if _account_blocked(channel, account) or _count_try(channel, account, sender_id) > MAX_TRIES:
-		return {"ok": False, "message": TOO_MANY}
+	if _account_blocked(channel, account):
+		return {"ok": False, "message": _too_many(account_tries_key(channel, account))}
+	if _count_try(channel, account, sender_id) > MAX_TRIES:
+		return {"ok": False, "message": _too_many(tries_key(channel, account, sender_id))}
 	out = _claim(code, channel, account, sender_id)
 	if not out["ok"] and out["message"] == BAD_CODE:
 		_count_account_failure(channel, account)
@@ -424,13 +427,25 @@ def _count_try(channel, account, sender_id) -> int:
 
 
 def _account_blocked(channel, account) -> bool:
-	"""True once this bot has had ``MAX_ACCOUNT_TRIES`` failed claims in the hour."""
+	"""True once this bot has had ``MAX_ACCOUNT_TRIES`` failed claims in the hour (the flood
+	guard; one sender is limited by its own counter, ``MAX_TRIES``)."""
 	try:
 		raw = frappe.cache.get(account_tries_key(channel, account))
 		raw = raw.decode() if isinstance(raw, bytes) else raw
 		return cint(raw) >= MAX_ACCOUNT_TRIES
 	except RedisError:
 		return True
+
+
+def _too_many(key: str) -> str:
+	"""The refusal sentence, with the minutes left on the counter ``key`` (a full hour
+	when Redis cannot say)."""
+	try:
+		left = cint(frappe.cache.ttl(key))
+	except RedisError:
+		left = 0
+	minutes = -(-left // 60) if left > 0 else TRIES_TTL_SEC // 60
+	return _(TOO_MANY).format(minutes)
 
 
 def _count_account_failure(channel, account) -> None:

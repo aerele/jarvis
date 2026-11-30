@@ -1244,3 +1244,36 @@ budget. It now answers one code per cause, with the plain sentence of the refusa
 The old `agent_unavailable` is no longer sent. The SPA still treats it as `agent_deleted`, so
 an older server keeps working. The mapping is `door.refusal_code`; the SPA side is
 `refusalLocksThread` in `lib/agentThread.js`.
+
+## Amendments 19 (reliability fixes: one run at a time, approval age, budget on scheduled runs, access re-check, link limits)
+
+- **One run of a routine at a time (R6).** `runner.start` refuses a new run while the routine
+  has a run in `queued`, `running` or `waiting_approval`, for every trigger, and `retry` does the
+  same. The routine row is locked (`for_update`) before the check and the run row is inserted in
+  the same transaction, so two starts in parallel cannot both pass. A refusal raises
+  `runner.RoutineBusy` (a `ValidationError`) with "This routine is already running. Wait for it
+  to finish, or stop it first." "Run now" shows it. A schedule or document-event start that hits
+  it is skipped (`triggers._start`): one log line, no notice, no Error Log row. The dedupe key
+  check still comes first, so a repeated slot returns its first run. The never-twice key stays
+  `<step_no>:<index>` inside one run lineage (retries copy it); making it hold across separate
+  runs needs a stored per-routine key and is not part of this change.
+- **An approval has an age (R7).** `steps.plan.APPROVAL_MAX_AGE` is 24 hours from the approval's
+  `decided_at`. A write step refuses an older approval ("This approval is more than 24 hours old.
+  Approve again."). `retry` of a `stopped` run never reuses a gate snapshot, and neither does a
+  retry whose approval is older than 24 hours: it starts again at the gate, which asks again
+  (outputs from the gate on are dropped, committed keys are kept, so nothing is written twice).
+  A retry of a `failed` run within 24 hours is unchanged.
+- **Scheduled agent runs use the daily budget (R9).** The schedule sweep calls
+  `door.admit(agent, owner, kind="routine")` before `start_run`, and `door.refund` when the run
+  does not start. At the limit the run is skipped: the card shows code `budget_used`, a log line is
+  written and the owner gets the usual notice ("Scheduled run skipped: this agent has used all its
+  runs for today. It will run again at its next scheduled time.").
+- **Access is checked before every routine step (R10).** `runner._drive` calls `access.may_use`
+  for the run person before each step, not only at the start. Unshared, disabled agent or disabled
+  person: the run fails with "The run person cannot use this agent now, so the run stopped." and
+  no later step runs.
+- **Telegram link limits (R11).** Each sender keeps its limit of 5 tries per hour. The bot-wide
+  counter of failed claims is now a flood guard only: `channels.MAX_ACCOUNT_TRIES` is 500 per hour
+  (was 50), so a few strangers cannot lock out a person holding a valid code. The refusal says
+  when to try again: "Too many tries. Try again in N minutes, then get a new code in Jarvis."
+  (`channels.TOO_MANY` is now a template; N is the time left on the counter that blocked).

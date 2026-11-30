@@ -178,6 +178,10 @@ def _start(routine: str, trigger: str, run_user: str, context: dict) -> bool:
 	try:
 		runner.start(routine, trigger=trigger, run_user=run_user, context=context)
 		return True
+	except runner.RoutineBusy:
+		# The routine is still running its last start: skip this one, no notice to anyone.
+		frappe.db.rollback(save_point="agent_trigger_start")
+		frappe.logger("jarvis.agents").info(f"Routine {routine} is busy: {trigger} start skipped")
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		frappe.db.rollback(save_point="agent_trigger_start")
 		note_skipped(routine, run_user, _plain(e))

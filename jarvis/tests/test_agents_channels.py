@@ -376,19 +376,52 @@ class TestChannelLink(UserAgentCase):
 		self.assertNotIn(old_used, left)
 		self.assertNotIn(old_expired, left)
 
-	def test_bot_wide_failed_claims_are_limited(self):
+	def test_bot_wide_flood_ceiling_still_blocks_every_sender(self):
 		with patch.object(channels, "MAX_ACCOUNT_TRIES", 3):
 			for sender in (SENDER, SENDER, OTHER_SENDER):
 				out = channels.channel_link_claim("ZZZZZZZZ", "telegram", self.account, sender)
 				self.assertEqual(out["message"], channels.BAD_CODE)
-			# Another sender with a good code is refused for the rest of the hour.
+			# Another sender with a good code is refused once the flood ceiling is hit.
 			code = self.code_for()
 			out = channels.channel_link_claim(code, "telegram", self.account, "5550003")
 			self.assertFalse(out["ok"])
-			self.assertEqual(out["message"], channels.TOO_MANY)
+			self.assertIn("Too many", out["message"])
 			self.assertFalse(frappe.db.exists(LINK, {"sender_id": "5550003"}))
 		ttl = frappe.cache.ttl(channels.account_tries_key("telegram", self.account))
 		self.assertTrue(0 < ttl <= channels.TRIES_TTL_SEC)
+
+	def test_the_flood_ceiling_is_far_above_the_per_sender_limit(self):
+		self.assertGreaterEqual(channels.MAX_ACCOUNT_TRIES, 500)
+
+	def strangers_fail(self, count):
+		"""``count`` different senders each fail one claim on this bot."""
+		keys = []
+		for i in range(count):
+			sender = str(7000000 + i)
+			keys.append(channels.tries_key(channels.CHANNEL, self.account, sender))
+			channels.channel_link_claim("ZZZZZZZZ", "telegram", self.account, sender)
+		self.addCleanup(lambda: frappe.cache.delete(*keys))
+
+	def test_strangers_failures_do_not_block_another_sender_with_a_valid_code(self):
+		self.strangers_fail(60)  # more than the old bot-wide limit of 50
+		code = self.code_for()
+		out = channels.channel_link_claim(code, "telegram", self.account, OTHER_SENDER)
+		self.assertTrue(out["ok"], out)
+		self.assertTrue(frappe.db.exists(LINK, {"sender_id": OTHER_SENDER, "status": "active"}))
+
+	def test_the_noisy_sender_stays_blocked_and_is_told_when_to_retry(self):
+		self.strangers_fail(60)
+		for _ in range(50):
+			channels.channel_link_claim("ZZZZZZZZ", "telegram", self.account, SENDER)
+		code = self.code_for()
+		out = channels.channel_link_claim(code, "telegram", self.account, SENDER)
+		self.assertFalse(out["ok"])
+		self.assertRegex(out["message"], r"Try again in (\d+) minutes?")
+		self.assertNotIn("Wait one hour", out["message"])
+		self.assertFalse(frappe.db.exists(LINK, {"sender_id": SENDER}))
+		# and the other sender with a valid code still links
+		out = channels.channel_link_claim(code, "telegram", self.account, OTHER_SENDER)
+		self.assertTrue(out["ok"], out)
 
 	def test_good_claims_do_not_count_against_the_bot(self):
 		with patch.object(channels, "MAX_ACCOUNT_TRIES", 1):

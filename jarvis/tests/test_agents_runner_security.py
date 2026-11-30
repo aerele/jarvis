@@ -536,10 +536,12 @@ class TestRunnerSecurity(_Base):
 		self.addCleanup(lambda: frappe.cache.delete(key))
 		frappe.cache.delete(key)
 		with patch("jarvis.agents.runner.MAX_STARTS_PER_HOUR", 2):
-			runner.start(routine, trigger="manual", run_user=OWNER)
-			runner.start(routine, trigger="manual", run_user=OWNER)
-			with self.assertRaises(frappe.ValidationError):
+			for _i in range(2):
+				first = runner.start(routine, trigger="manual", run_user=OWNER)
+				frappe.db.set_value(RUN, first, "status", "completed")  # one run at a time
+			with self.assertRaises(frappe.ValidationError) as ctx:
 				runner.start(routine, trigger="manual", run_user=OWNER)
+			self.assertEqual(str(ctx.exception), runner.TOO_OFTEN)
 		self.assertEqual(door.runs_today(self.agent.name, OWNER), 2)  # the refused start used no budget
 
 	def test_document_event_skipped_while_a_run_is_active(self):
