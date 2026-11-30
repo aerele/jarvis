@@ -104,6 +104,13 @@ KEEP_OPEN = (
 # The owner's own chat opens the computer without a card; the model says so in one line.
 SAY_OPENING = "Tell the person in one short line that you are opening your computer."
 CARD_TITLE = "Open the computer?"
+# RC26b (Amendments 21): copying the person's files into the box always asks, also for the owner
+# and also into a computer that is already open.
+COPY_TITLE = "Copy these files to the computer?"
+FILES_WAIT = (
+	"The person is being asked to confirm copying these files to the computer. Wait for their "
+	"answer; do not open the computer or copy anything yourself."
+)
 CARD_SITES = "This agent can open:"
 CARD_ANY_SITE = "Any public website"
 CARD_FILES = "Files that will be copied to the computer:"
@@ -485,12 +492,20 @@ def precheck(args: dict) -> dict:
 
 
 def opens_directly(args=None) -> bool:
-	"""The gate runs ``computer_open`` without a card: the chatting person owns the agent and
-	has not asked to be asked first (``computer_ask_first``). Fails closed."""
+	"""The gate runs ``computer_open`` without a card: the chatting person owns the agent, has
+	not asked to be asked first (``computer_ask_first``) and the call copies no files (RC26b:
+	files always ask). Fails closed."""
 	try:
+		if isinstance(args, dict) and args.get("files") not in (None, "", []):
+			return False
 		return bool(_context().direct)
 	except Exception:
 		return False
+
+
+def files_wait(args: dict) -> str | None:
+	"""What the model reads when a file copy is parked on its card, else None."""
+	return FILES_WAIT if isinstance(args, dict) and args.get("files") else None
 
 
 def reuse_without_card(args) -> bool:
@@ -514,20 +529,21 @@ def confirm_card(args: dict) -> dict:
 	for name in files:
 		names.append(frappe.db.get_value("File", name, "file_name") or name)
 	anywhere = any_site(sites)
+	sites_row = {
+		"label": CARD_SITES,
+		"value": CARD_ANY_SITE if anywhere else ("\n".join(sites) or "No websites"),
+	}
+	files_row = {"label": CARD_FILES, "value": "\n".join(names) or "None"}
+	copying = bool(files)
 	return {
 		"kind": "change",
-		"headline": CARD_TITLE,
+		"headline": COPY_TITLE if copying else CARD_TITLE,
 		"doctype": "",
 		"count": 1,
 		"targets": [],
 		"extra": 0,
-		"rows": [
-			{
-				"label": CARD_SITES,
-				"value": CARD_ANY_SITE if anywhere else ("\n".join(sites) or "No websites"),
-			},
-			{"label": CARD_FILES, "value": "\n".join(names) or "None"},
-		],
+		# RC26b: a file copy leads with the files, then where the agent can go
+		"rows": [files_row, sites_row] if copying else [sites_row, files_row],
 		"text": {"label": "Before you confirm", "body": CARD_RISK_ANY if anywhere else CARD_RISK},
 		"sites_mode": MODE_ANY if anywhere else MODE_LIST,
 		"sites": [] if anywhere else sites,
@@ -775,14 +791,14 @@ def open_computer(files=None, agent=None, conversation=None, sites=None, seal=No
 	call without a card only to reuse the live computer the person already confirmed."""
 	if seal is None:
 		ctx = _context()
-		if ctx.direct:
+		if ctx.direct and files in (None, "", []):
 			# Amendments 21 (F): the owner's own chat opens at once. The files are checked as
 			# the person, the sites mode applies, and the pause after a busy or unreachable
 			# pool still holds (a live computer is reused whatever the pause).
 			paused = None if _live(ctx.agent, ctx.person) else open_refusal(ctx.agent, ctx.person)
 			if paused:
 				return {"done": False, "message": f"{paused} {NOT_NOW}"}
-			return _open(ctx, _hydrate(_file_names(files, ctx.person), ctx.person), may_acquire=True)
+			return _open(ctx, [], may_acquire=True)
 		if files not in (None, "", []):
 			raise PermissionDeniedError(CONFIRM_AGAIN)
 		return _open(ctx, [], may_acquire=False)

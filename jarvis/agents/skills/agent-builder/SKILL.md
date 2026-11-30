@@ -69,12 +69,13 @@ The step library (exact names):
 | `erp.create_draft` | Create draft records after approval |
 | `erp.update` | Update records after approval |
 | `erp.send_email` | Send emails after approval |
-| `notify.owner` | Tell the person the result |
+| `notify.owner` | Tell the person who made the routine (`template`, and/or `body_from`: the text of an earlier step as `out.key`). No approval needed |
 
 Rules I follow:
 
-- Every step that changes data or sends something comes after a `gate.approval`,
-  and writes only what the gate showed.
+- Every step that changes data or sends email comes after a `gate.approval`,
+  and writes only what the gate showed. Telling the person (`notify.owner`) does
+  not need one.
 - A step may use only tools the agent has. A routine that sends email
   needs an agent that can send email.
 - Each step can name its result (`out`) and later steps read it (`input_from`).
@@ -82,7 +83,7 @@ Rules I follow:
   validator `names_and_numbers_from_input`.
 
 Starter routines (call `jarvis__propose_agent()` to see which suit the person):
-`sales_quotation_followup`, `overdue_invoice_reminder`, `low_stock_alert`. Start
+`sales_quotation_followup`, `overdue_invoice_reminder`, `low_stock_alert`, `daily_summary`. Start
 from one when it fits: `jarvis__propose_routine(agent=..., template="low_stock_alert",
 answers={"threshold": 10})`. I can also write the steps myself with `steps=[...]`.
 

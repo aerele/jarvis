@@ -1199,14 +1199,16 @@ class TestOpeningAsksOnce(ComputerCase):
 		self.assertEqual(sealed["files"], [doc.name])
 		self.assertEqual((sealed["agent"], sealed["conversation"] is not None), (self.agent_row.name, True))
 		shown = computer.confirm_card(sealed)
-		self.assertEqual(shown["headline"], "Open the computer?")
+		# RC26b (Amendments 21): a file copy is its own question, files first, then the sites.
+		self.assertEqual(shown["headline"], "Copy these files to the computer?")
+		self.assertEqual(shown["rows"][0], {"label": computer.CARD_FILES, "value": "brief.txt"})
 		self.assertEqual(
-			shown["rows"][0], {"label": computer.CARD_SITES, "value": "example.com\n*.example.com"}
+			shown["rows"][1], {"label": computer.CARD_SITES, "value": "example.com\n*.example.com"}
 		)
-		self.assertEqual(shown["rows"][1], {"label": computer.CARD_FILES, "value": "brief.txt"})
 		self.assertEqual(shown["text"]["body"], computer.CARD_RISK)
 		self.assertEqual(shown["digest"], sealed["seal"][:16])
 		empty = computer.confirm_card({**sealed, "sites": [], "files": []})
+		self.assertEqual(empty["headline"], "Open the computer?")
 		self.assertEqual([r["value"] for r in empty["rows"]], ["No websites", "None"])
 		for word in ("computer_", chr(0x2014), chr(0x2013)):
 			self.assertNotIn(word, str(shown))

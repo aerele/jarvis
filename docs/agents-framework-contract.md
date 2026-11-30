@@ -1795,3 +1795,144 @@ creates, updates, deletes, submits and cancels records."; an "Extras" section wi
 fields in one `update_agent` call, hidden for Custom. The wizard keeps its steps; defaults apply.
 `card.level_lines` (the AgentDTO `abilities` and the create-agent card) uses plain action words and
 adds one line per extra that is on.
+
+## Amendments 21 (the agent knows itself; one level)
+
+Owner decisions of 2026-11-30 after a live chat in which an agent said it could not set up a
+routine or message the person on Telegram, spoke in internal words and showed a raw error.
+Supersedes the level parts of Amendments 13, 15 and 20 (the tool lists of Amendments 20 stay).
+Nothing is renamed or removed from the DTOs; `ability` is accepted and ignored.
+
+**One level (A).** Every agent has the core 12 tools (`CORE_READ` + `CORE_CHANGE`) plus its extras.
+`user_agents.level_of` reads a stored "Read only" as "Can make changes", so existing level rows get
+the core 12 at their next sync with no patch. `ability_level` stays a stored field; new rows are
+stored "Can make changes". A row with a tool list stays Custom (a legacy agent: its picks, and the
+routines switch). ASSUMED: the owner moves the three Custom test agents by hand; the Custom code
+path keeps working until then. `create_agent` and `update_agent` accept `ability` and ignore it;
+`propose_agent` and `save_agent` too. The settings dialog and the create wizard have no level control
+(the wizard lists what every agent does); the AgentDTO keeps `ability` ("change" or "custom"),
+`ability_label` ("Standard" or "Custom"), `can_change` and `abilities`. The level-change save card
+is gone (`ability_changed` only when a Custom agent becomes standard).
+
+**Every change asks, in every mode (B).** `api._AGENT_ALWAYS_CARD` (`create_doc`, `update_doc`,
+`delete_doc`, `submit_doc`, `cancel_doc`, `run_method`) joins `_must_card` in `_run_tool` whenever
+the call is in a user agent's session (`user_agents.agent_context`, not a routine run): auto mode,
+"confirm all", an armed macro and an approved skill run all fall through to the card, single and
+batch. A routine run is not a session: its writes still wait on the routine's `gate.approval`.
+Telegram keeps the six reading tools only (`TELEGRAM_READ_ONLY`). Proof:
+`test_agents_self_knowledge.TestEveryChangeAsksInAnAgentChat`.
+
+**One composer, one budget (D).** `chat/agent_persona.py` builds the body: `frame`, `style`,
+`trust`, `self`, `jobs`, `computer` (or the shell and browser lines), `rules`, then
+"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is 2,400 characters for the
+framework part; the tests check every combination of the switches. "Your owner's own permissions"
+is now "the permissions of the person you are talking to"; "say you cannot do that here" is gone
+(the `self` section says what the agent cannot do and where the owner switches it on).
+
+- `style` (C) is the only style block: lead with the answer, one to three short sentences, no
+  notes, caveats or offers unless they change what the person does next, never repeat the request
+  or list the steps, one line after an action, a table or list only when asked, no headings or bold
+  in short answers.
+- `self` is built from the effective tools and the row, never per agent by hand: what it can do now
+  (read and report; create, update, delete, submit, cancel with a card; comments; tags, assignments
+  and workflow steps; email only for a legacy Custom agent that has it; memory; the computer;
+  routines; connected apps; files and exports); what it cannot, and for the extras the owner can
+  switch on where ("settings (the gear)": Extras for routines, connected apps, files and exports;
+  Computer for the computer; a legacy Custom agent: the main Jarvis chat); its Telegram bot (read
+  only there); how routines tell the person; "You cannot create or change agents".
+- `jobs`: the card rule ("Jarvis shows the person a card before any change is saved: do it right
+  away, never ask them to confirm in words") for any agent with a gated write tool, and the
+  recipe of the everyday jobs by the tools it has (comment: `create_doc`; tag, assignment and
+  workflow step: `run_method`), so a Custom agent with `create_doc` also learns the Comment shape.
+- `rules` is the one sentence that names the words an agent must not say (tool, API, Control UI,
+  scheduler, cron, doctype, an error name, a login id), asks for "record type", forbids sending the
+  owner to an admin for what the settings do and suggesting ERP permission changes unless asked, and
+  explains the bracket line. The word scan of the tests skips exactly this sentence and the recipe of
+  `jobs`; it never skips tool names.
+- No section is person-specific: the persona is shared by everyone who uses a shared agent.
+
+**Who is chatting.** `agent_notes.read(conv)` adds one live note for a conversation bound to a user
+agent (`agent_persona.agent_self_notes`), folded by the turn builder into the trusted `[Context:
+...; notes: ...]` bracket, fresh every turn, never stored (`agent_notes.clear` ignores its id
+`agent-self`). The owner: "you are talking to your owner, who can change your settings with the gear
+in your panel". A shared person: their display name, "who cannot change your settings; your owner
+<display name> can". Display names only: a name that is empty or looks like an e-mail address, and
+any bracket, quote or colon in a name, never reach the line. With a Telegram bot it adds "their
+Telegram is linked" or "not linked" (per person). A Telegram session has no bracket; there the agent
+only reads.
+
+**Routines for every agent.** `routines_enabled` (default on) applies to a Custom agent too:
+`addon_tools` gives it the two routine tools, put after its picks (the switch decides them, a pick
+of them is ignored), and the settings dialog shows the Routines switch for it. A Custom agent whose
+picks leave no room under the 64 cap (`user_agents.routines_fit`) starts with the switch off and
+cannot switch it on ("too many other things"); `tool_refusal` says `ROUTINES_NO_ROOM`. The routine
+tools stay refused on Telegram and in a routine run. Custom agents get the tools at their next sync.
+`propose_routine` called with neither a template nor steps returns `how_to` (`builder.routine_guide`:
+trigger shapes, the step library, the rules, the templates with their answers), because an agent in
+its own chat cannot reach the builder guide.
+
+**Tell me every day (4).** `notify.owner` is no longer gated: it needs no `gate.approval`, because it
+only tells the run's own person, with escaped, capped text. Params: `template` (`{title}`,
+`{count}`) and/or `body_from` (`out.key` of an earlier text, e.g. a `think.json` output). The text is
+plain (markup stripped, line breaks kept, control characters dropped) and at most 1,500 characters
+(`flow.notice_text`). The person is always `run_user`, never a value from a model or a param
+(`to` is refused by the schema). Delivery (`runner._notify`): a Notification Log (the bell) and, when
+the agent has a Telegram bot on and the person linked it, `channels.send` to that person's own chat
+only (`subject\ntext`, 4,096 characters). A step with `body_from` that resolved to no text fails with
+"The summary step did not give any text to send." when there is no template. Starter template
+`daily_summary` ("Daily summary to me"): `erp.list` of a record type (questions: `doctype`,
+`fields`, `filters`), `think.json` into `{text}`, `notify.owner` with `body_from: summary.text`; the
+trigger is `0 9 * * *` and the caller replaces it. The summary is not checked against the records by
+`names_and_numbers_from_input` (it has no name fields to match): it goes to the person who owns the
+routine only.
+
+**Plain errors (5).** For a user agent's session `api.call_tool` runs a failed answer through
+`agent_errors.plain` last, after the real code was recorded for the admin feed. The model gets a
+stable code (`not_allowed`, `invalid_request`, `try_again`, `too_slow`, `too_large`,
+`email_not_set_up`, `switched_off`, else `failed`) and one plain sentence: "You do not have permission
+to <action> <record type> records in the ERP." for a permission error; for any other text the class
+name, the person's login id and the word doctype are removed; `hint` and `detail` are dropped. Other
+sessions are untouched. A Custom agent's refusal says "This agent is not set up for that. Its owner
+can ask the main Jarvis chat to change what it can do." (`CUSTOM_NOT_SET_UP`): no tool name. The
+routines switch has its own sentence (`ROUTINES_OFF`).
+
+**The continuation prompt (6).** After a confirmed card the continuation quotes only the user
+messages of the CURRENT request, at most 3 (`_REQUESTS_LIMIT`): the messages typed after the settled
+card, the message that started the card's turn (the newest before it) and, when that one is only an
+acknowledgement, the substantive one before it. The lead-in says anything not listed was already
+answered and must not be listed or redone. A conversation with no settled card keeps its newest 3.
+Applies to every chat, root chat included.
+
+**The computer opens without a card for its owner (F).** `computer_open` still sits in
+`_GATED_WRITES` and `_BRAKE`, but the gate runs it at once (like the reuse of a live computer) when
+`computer.opens_directly()`: the chatting person owns the agent and its new switch
+`computer_ask_first` (Check, default 0, in `update_agent`, the AgentDTO and the Computer section of
+the settings, "Ask before opening the computer") is off. The files are still read as the person,
+the sites mode applies, the audit row is written, the busy or unreachable sentence and the 60 second
+pause hold, and the call is web chat only (not Telegram, not a routine). The result carries `say`:
+"Tell the person in one short line that you are opening your computer." (not when a live computer is
+reused). ASSUMED safety exception: when the chatting person is NOT the owner (a shared agent), the
+card still shows once per computer session, because the owner chose the site list and the person
+brings their own ERP access. Switching `computer_ask_first` on brings the card back for the owner
+(sealed digest and lists as before).
+
+ASSUMED (RC26b, the coordinator's security review): only an open with NO files is direct. A call
+that copies the person's files into the box always asks, also for the owner and also into a computer
+that is already open (`computer.opens_directly` is false when `files` is not empty). The card is
+sealed to the exact file list as before; its headline is "Copy these files to the computer?" and its
+rows are the file names (`CARD_FILES`) and "This agent can open:" with the sites mode or list
+(`CARD_SITES`); the usual "Open the computer?" card (sites row first) stays for a shared person or an
+agent that asks first, when no files are named. Once confirmed the computer opens, if it is not open,
+and the files are copied. The model reads that the person is being asked to confirm the files and
+must wait (`computer.FILES_WAIT`).
+
+**The computer for all agents (G).** With one level the tool cap is not reached by a standard agent
+(12 + routines 2 + memory 2 + computer 9). A new agent gets the computer when the site offers it
+(unchanged). `jarvis.agents.computer.enable_for_all()` (an operator's one-off, not a patch:
+`bench --site <site> execute jarvis.agents.computer.enable_for_all`) switches it on for every
+enabled agent that has it off and whose tools fit, setting "any public website" where the list was
+empty, and returns `{"changed": [names], "skipped": {name: reason}}`.
+
+**A new agent's model (E).** `create_agent` sets `anthropic/claude-sonnet-5` as the model when
+`card.models_offered()` lists it, unless the caller passes `model_ref`; nothing changes when it is
+not offered or the pool cannot be read.

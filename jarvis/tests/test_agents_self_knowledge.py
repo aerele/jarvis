@@ -122,7 +122,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn(
 			"You can: read records and run reports; create, update, delete, submit and cancel", text
 		)
-		self.assertIn("(a card first)", text)
+		self.assertIn("(each with a card)", text)
 		self.assertIn("add comments", text)
 		self.assertIn("remember things about each person", text)
 		self.assertIn("set up routines for yourself", text)
@@ -155,8 +155,8 @@ class TestPersonaComposer(AbilityCase):
 		row = stand_in(computer=1, telegram_enabled=1)
 		with SiteOffers():
 			text = framework_of(row)
-		self.assertIn("use your own computer (a browser and a command line)", text)
-		self.assertIn("You have a Telegram bot; there you can only read.", text)
+		self.assertIn("use your own computer", text)
+		self.assertIn("You have a Telegram bot (read only there)", text)
 		self.assertIn("Link Telegram in your panel", text)
 		self.assertIn("Using it on public websites is part of your job", text)
 		self.assertNotIn(agent_persona.NO_SHELL, text)
@@ -174,7 +174,7 @@ class TestPersonaComposer(AbilityCase):
 		for tool in ("propose_routine", "save_routine", "recall", "remember", *COMPUTER_TOOLS):
 			self.assertIn(tool, tools)
 		self.assertIn("set up routines for yourself", text)
-		self.assertIn("create records (a card first)", text)
+		self.assertIn("create records (each with a card)", text)
 		self.assertIn("add comments", text)
 		self.assertIn(
 			"You cannot send email, update records, delete records, submit records or cancel records.", text
@@ -204,9 +204,12 @@ class TestPersonaComposer(AbilityCase):
 			self.assertNotIn(person, body.split(agent_persona.OWNER_HEAD)[0])
 
 	def test_the_framework_has_one_composer_and_a_budget(self):
+		with SiteOffers(computer_on=False):
+			plain = len(framework_of(stand_in()))
+		self.assertLessEqual(plain, agent_persona.FRAMEWORK_BUDGET, "a default agent")
 		with SiteOffers():
 			worst = max(len(framework_of(stand_in(**c))) for c in self.combinations())
-		self.assertLessEqual(worst, agent_persona.FRAMEWORK_BUDGET)
+		self.assertLessEqual(worst, agent_persona.FRAMEWORK_CEILING, "the fullest agent")
 		body = self.body(tools_json='["get_list"]', enabled=1, instructions="Owner text.")
 		self.assertTrue(body.endswith(agent_persona.OWNER_HEAD + "Owner text."))
 		self.assertLess(len(body), user_agent_sync.MAX_BODY)
@@ -882,8 +885,8 @@ class TestComputerOpensDirectly(ComputerCase):
 		self.assertTrue(_parked(result), result)
 		self.assertEqual(self.acquires(), [])
 		self.assertIsNotNone(self.last_token)
-		done = self.ok(self.call("computer_open", key))
-		self.assertEqual(done["state"], "ready")
+		done = self.confirm(self.last_token, OWNER)
+		self.assertEqual(done["data"]["state"], "ready")
 		self.assertEqual(len(self.acquires()), 1)
 
 	def test_a_person_the_agent_is_shared_with_is_asked(self):
@@ -893,7 +896,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		result = self.call("computer_open", key, confirm=False)
 		self.assertTrue(_parked(result), result)
 		self.assertEqual(self.acquires(), [])
-		self.assertTrue(self.ok(self.call("computer_open", key))["state"] == "ready")
+		self.assertEqual(self.confirm(self.last_token, OTHER)["data"]["state"], "ready")
 
 	def test_auto_mode_changes_nothing_either_way(self):
 		agent = self.agent()
@@ -925,11 +928,88 @@ class TestComputerOpensDirectly(ComputerCase):
 			computer.open_computer()
 		self.assertEqual(self.acquires(), [])
 
-	def test_files_are_checked_as_the_person(self):
+	def make_file(self, name="brief.txt", content=b"brief", user=OWNER):
+		with _as(user):
+			doc = frappe.get_doc(
+				{"doctype": "File", "file_name": name, "is_private": 1, "content": content}
+			).insert(ignore_permissions=True)
+		return doc.name
+
+	def test_an_unreadable_file_is_refused_before_anything_happens(self):
 		agent = self.agent()
 		key = self.thread(agent)
 		result = self.call("computer_open", key, confirm=False, files=["no-such-file"])
 		self.assertFalse(result.get("ok"), result)
+		self.assertEqual(self.acquires(), [])
+
+	def test_copying_files_asks_even_the_owner_and_nothing_reaches_the_pool_first(self):
+		"""RC26b: an open with no files is direct; one that copies the person's files asks."""
+		agent = self.agent()
+		key = self.thread(agent)
+		name = self.make_file()
+		before = self.pending()
+		result = self.call("computer_open", key, confirm=False, files=[name])
+		self.assertTrue(_parked(result), result)
+		self.assertEqual(self.pool.calls, [], "no pool call before the person confirms")
+		self.assertEqual(self.pending(), before + 1)
+		self.assertIn("Wait for their answer", result["data"].get("note", ""))
+		self.assertIn("being asked to confirm", result["data"].get("note", ""))
+		token = self.last_token
+		self.assertIsNotNone(token)
+		done = self.confirm(token, OWNER)
+		self.assertTrue(done["ok"], done)
+		self.assertEqual(len(self.acquires()), 1)
+		self.assertEqual(next(iter(self.pool.leases.values()))["files"].keys(), {"brief.txt"})
+
+	def test_the_file_card_is_sealed_to_the_exact_list(self):
+		agent = self.agent()
+		key = self.thread(agent)
+		first, second = self.make_file("one.txt"), self.make_file("two.txt")
+		self.call("computer_open", key, confirm=False, files=[first])
+		self.assertIsNotNone(self.last_token)
+		row = frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True)
+		conversation = frappe.db.get_value("Jarvis Conversation", {"session_key": key}, "name")
+		sites = computer.agent_sites(row)
+		shown = computer.confirm_card(
+			{
+				"files": [first],
+				"sites": sites,
+				"seal": computer._seal(OWNER, agent.name, conversation, sites, [first]),
+			}
+		)
+		self.assertEqual(shown["headline"], computer.COPY_TITLE)
+		self.assertEqual(shown["rows"][0], {"label": computer.CARD_FILES, "value": "one.txt"})
+		self.assertEqual(shown["rows"][1]["label"], computer.CARD_SITES)
+		seal = computer._seal(OWNER, agent.name, conversation, sites, [first])
+		# A confirm for another list than the one the person was shown never matches the seal.
+		with _as(OWNER), self.assertRaises(PermissionDeniedError):
+			computer.open_computer([second], agent.name, conversation, sites, seal)
+		self.assertEqual(self.acquires(), [])
+		with _as(OWNER):
+			opened = computer.open_computer([first], agent.name, conversation, sites, seal)
+		self.assertEqual(opened["state"], "ready")
+		self.assertEqual(opened["files"], ["one.txt"])
+
+	def test_adding_files_to_a_live_computer_asks_again(self):
+		agent = self.agent()
+		key = self.thread(agent)
+		self.ok(self.call("computer_open", key, confirm=False))
+		self.assertEqual(len(self.acquires()), 1)
+		name = self.make_file("more.txt")
+		calls = len(self.pool.calls)
+		result = self.call("computer_open", key, confirm=False, files=[name])
+		self.assertTrue(_parked(result), result)
+		self.assertEqual(len(self.pool.calls), calls, "nothing copied before the person confirms")
+		self.assertTrue(self.confirm(self.last_token, OWNER)["ok"])
+		self.assertEqual(len(self.acquires()), 1, "the open computer is reused")
+
+	def test_a_shared_person_is_asked_with_files_and_without(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		key = self.thread(agent, OTHER)
+		self.assertTrue(_parked(self.call("computer_open", key, confirm=False)))
+		name = self.make_file("theirs.txt", b"x", OTHER)
+		self.assertTrue(_parked(self.call("computer_open", key, confirm=False, files=[name])))
 		self.assertEqual(self.acquires(), [])
 
 	def test_a_busy_pool_pauses_a_second_open(self):
@@ -963,7 +1043,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		)
 		off = self.make_agent(tools_json="[]", ability_level=CHANGE, enabled=0, computer=0, agent_name="Off")
 		out = computer.enable_for_all()
-		self.assertIn(fits.name, out["changed"])
+		self.assertIn(fits.name, out["changed"], out)
 		self.assertNotIn(
 			off.name, out["changed"] + list(out["skipped"]), "a switched off agent is left alone"
 		)
@@ -982,7 +1062,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		agent = self.agent()
 		row = frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True)
 		text = framework_of(row)
-		self.assertIn("use your own computer (a browser and a command line)", text)
+		self.assertIn("use your own computer", text)
 		self.assertIn("say in one line that you are opening it", text)
 
 

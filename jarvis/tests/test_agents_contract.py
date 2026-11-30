@@ -38,6 +38,7 @@ FIELDS = {
 		"telegram_bot_username",
 		"ability_level",
 		"computer",
+		"computer_ask_first",
 		"computer_sites_mode",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),

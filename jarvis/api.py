@@ -5634,6 +5634,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				frappe.clear_messages()
 				return _preview_error(e)
 			preview = _pending_preview(tool, args)
+			if note := computer.files_wait(args):
+				# What the model reads: the person is asked, wait (RC26b).
+				preview["note"] = note
 		elif tool == "computer_act":
 			# RC23: the sign-in request in its sealed form (agent, chat and page host from the
 			# session and the pool, never the model). It carries no secret.
