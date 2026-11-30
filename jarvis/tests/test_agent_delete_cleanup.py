@@ -27,6 +27,8 @@ class CleanupCase(UserAgentCase):
 		self._start(patch.object(frappe.db, "commit"))
 		self._start(patch.object(frappe.db, "rollback"))
 		self.keys: list[str] = []
+		# A run that was cut short may have left fixed-key rows behind.
+		frappe.db.delete(SESSION, {"session_key": ["like", "agent:%jarvis-chat-%-1"]})
 		self.addCleanup(self._wipe)
 
 	def tearDown(self):
