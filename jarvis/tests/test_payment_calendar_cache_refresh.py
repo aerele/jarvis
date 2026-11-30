@@ -746,20 +746,50 @@ def json_list(text):
 
 
 class TestStaticChecks(TestCase):
+	company = "PCAL-B4-Company"
+
 	def test_a_transaction_deletion_that_is_queued_or_running_blocks(self):
-		with patch.object(frappe.db, "exists", return_value="TDR-1") as exists:
-			self.assertTrue(cache_refresh._tdr_running())
+		# With the To Delete table: one statement that binds the company. The helper is patched, so a cold
+		# table cache of Frappe cannot feed `table_exists` from the `frappe.db.sql` mock.
+		with (
+			patch.object(cache_store, "_has_to_delete_table", return_value=True),
+			patch.object(frappe.db, "sql", return_value=((1,),)) as sql,
+		):
+			self.assertTrue(cache_refresh._tdr_running(self.company))
+		self.assertEqual(sql.call_args.args[1], {"company": self.company})
+		with (
+			patch.object(cache_store, "_has_to_delete_table", return_value=True),
+			patch.object(frappe.db, "sql", return_value=()),
+		):
+			self.assertFalse(cache_refresh._tdr_running(self.company))
+
+	def test_without_the_to_delete_table_the_site_wide_check_stays(self):
+		with (
+			patch.object(cache_store, "_has_to_delete_table", return_value=False),
+			patch.object(frappe.db, "exists", return_value="TDR-1") as exists,
+		):
+			self.assertTrue(cache_refresh._tdr_running(self.company))
 		self.assertEqual(
 			exists.call_args.args, ("Transaction Deletion Record", {"status": ["in", ["Queued", "Running"]]})
 		)
-		with patch.object(frappe.db, "exists", return_value=None):
-			self.assertFalse(cache_refresh._tdr_running())
+		with (
+			patch.object(cache_store, "_has_to_delete_table", return_value=False),
+			patch.object(frappe.db, "exists", return_value=None),
+		):
+			self.assertFalse(cache_refresh._tdr_running(self.company))
 
 	def test_an_unreadable_deletion_state_blocks_and_a_deadline_passes_through(self):
-		with patch.object(frappe.db, "exists", side_effect=RuntimeError):
-			self.assertTrue(cache_refresh._tdr_running())
-		with patch.object(frappe.db, "exists", side_effect=TimeoutError), self.assertRaises(TimeoutError):
-			cache_refresh._tdr_running()
+		for table in (True, False):
+			with (
+				self.subTest(table=table),
+				patch.object(cache_store, "_has_to_delete_table", return_value=table),
+			):
+				failing = patch.object(frappe.db, "sql" if table else "exists", side_effect=RuntimeError)
+				with failing:
+					self.assertTrue(cache_refresh._tdr_running(self.company))
+				timing = patch.object(frappe.db, "sql" if table else "exists", side_effect=TimeoutError)
+				with timing, self.assertRaises(TimeoutError):
+					cache_refresh._tdr_running(self.company)
 
 	def test_the_scheduler_state_is_frappes_without_its_printing(self):
 		with patch("frappe.utils.scheduler.is_scheduler_inactive", return_value=True) as inactive:
