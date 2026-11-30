@@ -446,7 +446,7 @@ class TestLevelMethods(CoreCase):
 		note = self.note()
 		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
 		self.addCleanup(_agent_run_ctx.clear_session_key)
-		out = self.run_core(
+		self.run_core(
 			"run_method",
 			{
 				"method": ".FRAPPE.desk.doctype.tag.tag.add_tag",
