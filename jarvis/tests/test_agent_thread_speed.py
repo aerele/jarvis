@@ -161,7 +161,7 @@ class TestModelPatchSkippedWhenAlreadySet(_PipelineCase):
 	def setUp(self):
 		super().setUp()
 		self.conv = self._mk_conv()
-		self.key = f"agent:{AGENT}:web:speed-{frappe.generate_hash(length=6)}"
+		self.key = f"agent:main:dashboard:speed-{frappe.generate_hash(length=6)}"
 		frappe.db.set_value(CONV, self.conv, "session_key", self.key, update_modified=False)
 		frappe.db.commit()
 		self.addCleanup(session_model_memo.forget, self.key)
