@@ -58,6 +58,39 @@ frappe.ui.form.on("Jarvis Settings", {
 			__("Diagnostics")
 		);
 
+		// Fetch the container address from admin now: after a move to another host the address
+		// changes, and this site otherwise picks it up by itself or with the daily sync.
+		frm.add_custom_button(
+			__("Sync connection"),
+			() => {
+				frappe
+					.call({
+						method: "jarvis.diagnostics.sync_connection_now",
+						freeze: true,
+						freeze_message: __("Fetching the container address from admin…"),
+					})
+					.then((r) => {
+						const m = r.message || {};
+						frappe.msgprint({
+							title: m.ok ? __("Connection synced") : __("Connection not changed"),
+							message: m.message || __("No answer."),
+							indicator: m.ok
+								? "green"
+								: m.kind === "busy" || m.kind === "not_ready"
+								? "orange"
+								: "red",
+						});
+						if (m.kind === "changed") frm.reload_doc();
+					});
+			},
+			__("Agent Recovery")
+		)?.attr(
+			"title",
+			__(
+				"Use when chat stopped after the container moved to another host. Fetches the current container address from admin; no container downtime."
+			)
+		);
+
 		frm.add_custom_button(
 			__("Reset Agent Pairing"),
 			() => {

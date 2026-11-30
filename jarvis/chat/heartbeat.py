@@ -233,6 +233,27 @@ def _apply_native_facts_safely(reply) -> None:
 		native_runtime.persist(reply)
 	except Exception:
 		_log_failure_throttled()
+def _add_site_connection(vector: dict) -> None:
+	"""The site's connection report (jarvis.connection_heal.site_report). A failure leaves it out;
+	the liveness heartbeat must go regardless."""
+	try:
+		from jarvis import connection_heal
+
+		vector["site_connection"] = connection_heal.site_report()
+	except Exception:
+		pass
+
+
+def _consider_connection(reply) -> None:
+	"""Admin's view in the reply (``connection``): heal when it names a newer container. Never raises."""
+	try:
+		from jarvis import connection_heal
+
+		connection_heal.consider_heartbeat(
+			(reply or {}).get("connection") if isinstance(reply, dict) else None
+		)
+	except Exception:
+		pass
 
 
 def push_bench_heartbeat() -> None:
@@ -246,6 +267,7 @@ def push_bench_heartbeat() -> None:
 		from jarvis import admin_client
 
 		vector = bench_liveness_vector()
+		_add_site_connection(vector)
 		signals = _drain_subscription_signals()
 		if signals:
 			vector["subscription_signals"] = signals
@@ -257,6 +279,7 @@ def push_bench_heartbeat() -> None:
 		_apply_max_concurrent_chats_safely(reply)
 		_apply_native_facts_safely(reply)
 		_apply_subscription_health(reply)
+		_consider_connection(reply)
 	except (AdminAuthError, AdminUnreachableError, AdminRateLimitedError, AdminValidationError):
 		# Best-effort telemetry: ANY push the backend does not accept — not onboarded, admin
 		# down, throttled, or a 4xx (INCLUDING the ingest endpoint not existing yet, before

@@ -117,9 +117,15 @@ def _surface(fn, *args, **kwargs):
 		_throw_admin_error(e)
 
 
-def write_connection(data: dict) -> None:
+def write_connection(data: dict) -> str | None:
 	"""Persist native admin credentials + container connection into Jarvis
 	Settings via db_set (no on_update creds-push retrigger during onboarding).
+
+	Returns what happened to the container address: ``"changed"`` (a new address was
+	written), ``"unchanged"`` (accepted, same address), ``"rejected"`` (an older
+	authority generation than the one held), ``"held"`` (same generation, different
+	container: kept, re-poll), or ``"no_url"`` (the payload carried no address). None
+	for a non-dict payload.
 
 	The four Password fields (jarvis_admin_api_key/_secret,
 	jarvis_admin_customer_password, agent_token) go through
@@ -130,7 +136,7 @@ def write_connection(data: dict) -> None:
 	encrypts into __Auth first, then db_sets only the mask - preserving the
 	"no on_update retrigger" property this function exists for."""
 	if not isinstance(data, dict):
-		return
+		return None
 	from jarvis._password_utils import clear_settings_password, set_settings_password
 	from jarvis.chat import runtime_profile
 
@@ -208,6 +214,8 @@ def write_connection(data: dict) -> None:
 	# fence, so a stale or foreign payload can neither set the key nor clear the
 	# stored agent_token. A payload without agent_url passes the same guard.
 	retiring = data.get("owner_key_retired") is True
+	result = "no_url"
+	wrote_url = False
 	if data.get("agent_url") or data.get("callback_key") or retiring:
 		from jarvis import tenant_authority
 
@@ -220,6 +228,7 @@ def write_connection(data: dict) -> None:
 			# ("hold + re-poll"), never downgrade onto the other container. Recorded
 			# once (deduped) so a divergence that does not clear stays visible.
 			write_conn = False
+			result = "held"
 			tenant_authority.log_invariant_once(
 				data.get(tenant_authority.GEN_FIELD),
 				s.get(tenant_authority.HANDLE_FIELD),
@@ -228,11 +237,14 @@ def write_connection(data: dict) -> None:
 		else:
 			if outcome == tenant_authority.REJECT:
 				write_conn = False
+				result = "rejected"
 				tenant_authority.log_stale_once(
 					s.get(tenant_authority.GEN_FIELD), data.get(tenant_authority.GEN_FIELD)
 				)
 		if write_conn and data.get("agent_url"):
 			runtime_profile._forget_snapshot()
+			wrote_url = True
+			result = "changed" if data["agent_url"].strip() != _old_agent_url else "unchanged"
 			s.db_set("agent_url", data["agent_url"])
 			if isinstance(data, runtime_profile.ConnectionData):
 				runtime_profile.persist(profile, s)
@@ -261,7 +273,9 @@ def write_connection(data: dict) -> None:
 	# sync that rewrites the SAME agent_url with no new principal is left alone -
 	# clearing there would eject every established customer once a day. The
 	# authority anchor is the mechanical backstop; this is the explicit intent.
-	container_change = bool(data.get("agent_url")) and data["agent_url"].strip() != _old_agent_url
+	# Only an address actually written counts: a refused or held payload leaves the workspace
+	# on its current container, so its Ready claim stands.
+	container_change = wrote_url and data["agent_url"].strip() != _old_agent_url
 	if principal_change or container_change:
 		s.db_set("chat_was_ready_at", None)
 		s.db_set("chat_ready_authority", "")
@@ -276,6 +290,7 @@ def write_connection(data: dict) -> None:
 	# key means "cleared" - which would drop a live notice. It is persisted only
 	# where a full get_connection payload is in hand: sync_connection and the
 	# chat gate.
+	return result
 
 
 def _store_agent_token(settings, token: str) -> None:
@@ -543,13 +558,19 @@ def _sync_connection(timeout_s: int | None = None, prove: bool = False) -> dict:
 	connector_catalogue.persist_from_connection(data)
 	# Same cadence: the tenant's native-pool flag and agent runtime version (jarvis.native_runtime).
 	native_runtime.persist(data)
+	# Same cadence, same rules: the operator's per-preset "Use a key instead" overrides.
+	connector_catalogue.persist_key_overrides_from_connection(data)
+	# Same cadence, same rules: the presets the operator marked "Coming soon".
+	connector_catalogue.persist_coming_soon_from_connection(data)
 	# Same cadence: mirror the operator's holiday-touch policy. This is the daily path, the
 	# only one that stamps holiday_policy_synced_at (jarvis.holiday_touch.policy). Never raises.
 	holiday_policy.persist(data, daily=True)
 	if data.get("agent_url"):
-		write_connection(data)
-		return {"synced": True, "tenant_status": data.get("tenant_status")}
-	return {"synced": False, "tenant_status": data.get("tenant_status", "pending")}
+		# ``synced`` keeps its meaning for the callers that poll it (the onboarding flow);
+		# ``outcome`` says what happened to the address (write_connection).
+		outcome = write_connection(data)
+		return {"synced": True, "tenant_status": data.get("tenant_status"), "outcome": outcome}
+	return {"synced": False, "tenant_status": data.get("tenant_status", "pending"), "outcome": "no_url"}
 
 
 @frappe.whitelist(methods=["POST"])
