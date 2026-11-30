@@ -1177,6 +1177,18 @@ def chat_worker_status() -> dict:
 # --------------------------------------------------------------------------- #
 
 
+def _already_queued(job_id: str) -> bool:
+	"""The job is queued or running. Asking Frappe to dedupe it instead writes an ERROR log line
+	each time (the pump offers a queued turn again every few hundred ms). A failing check says no:
+	the enqueue then dedupes as before."""
+	try:
+		from frappe.utils.background_jobs import is_job_enqueued
+
+		return bool(is_job_enqueued(job_id))
+	except Exception:
+		return False
+
+
 def _default_dispatch_prepare(run_id: str, relay_target_id: str) -> None:
 	"""WP-1d SEAM 1 — prepare dispatcher. Enqueue the short prepare job (D1 stages
 	#16-#26 → queued->preparing->ready). WP-1d owns the job body + an
@@ -1194,11 +1206,14 @@ def _default_dispatch_prepare(run_id: str, relay_target_id: str) -> None:
 	``short`` when a dedicated short consumer is live, else the pre-#632 rule
 	(see the block comment above)."""
 	try:
+		job_id = f"jarvis-prepare::{run_id}::a{_attempt_suffix(run_id)}"
+		if _already_queued(job_id):
+			return
 		frappe.enqueue(
 			"jarvis.chat.prepare.run_prepare",
 			queue=_control_queue(),
 			timeout=HOP_TIMEOUT_S,
-			job_id=f"jarvis-prepare::{run_id}::a{_attempt_suffix(run_id)}",
+			job_id=job_id,
 			deduplicate=True,
 			run_id=run_id,
 			relay_target_id=relay_target_id,
@@ -1219,11 +1234,14 @@ def _default_enqueue_finalize(run_id: str, relay_target_id: str) -> None:
 
 	QUEUE (F1): routed via ``_control_queue`` (same rule as prepare)."""
 	try:
+		job_id = f"jarvis-finalize::{run_id}::a{_attempt_suffix(run_id)}"
+		if _already_queued(job_id):
+			return
 		frappe.enqueue(
 			"jarvis.chat.finalize.run_finalize",
 			queue=_control_queue(),
 			timeout=HOP_TIMEOUT_S,
-			job_id=f"jarvis-finalize::{run_id}::a{_attempt_suffix(run_id)}",
+			job_id=job_id,
 			deduplicate=True,
 			run_id=run_id,
 			relay_target_id=relay_target_id,
