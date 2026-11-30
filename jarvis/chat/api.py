@@ -2701,7 +2701,7 @@ def send_message(
 		# Nothing started yet: answer like the other plain refusals instead of an
 		# exception, which the delivery receipt would report as an interrupted send.
 		frappe.clear_last_message()
-		return {"ok": False, "reason": "agent_unavailable", "message": str(refusal)}
+		return {"ok": False, "reason": door.refusal_code(refusal), "message": str(refusal)}
 
 	# Every field this send changes on the conversation row is collected here and
 	# persisted as ONE locked, targeted write (see below, right before

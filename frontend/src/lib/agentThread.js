@@ -124,6 +124,14 @@ export function seedAgentThread(res) {
 	rememberAgent(agentThread.agentRow);
 }
 
+// Reasons of a refused send that mean the person cannot use this agent any more. Every other
+// refusal (switched off, still syncing, budget used, busy) is a notice: the panel stays.
+// "agent_unavailable" is the old catch-all and still locks, as before.
+const LOCKING_REASONS = ["agent_deleted", "agent_unshared", "agent_unavailable"];
+export function refusalLocksThread(reason) {
+	return LOCKING_REASONS.includes(reason);
+}
+
 // A refused send said the agent is gone: the panel goes, the thread stays readable.
 export function markAgentUnavailable() {
 	agentThread.agentRow = "";

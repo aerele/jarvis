@@ -263,7 +263,7 @@ class TestAgentDoor(UserAgentCase):
 		with _as(OTHER), patch("jarvis.chat.api.validate_can_send", return_value=(True, "")):
 			out = chat_api.send_message(conversation, "hello")
 		self.assertFalse(out["ok"])
-		self.assertEqual(out["reason"], "agent_unavailable")
+		self.assertEqual(out["reason"], "agent_unshared")
 		self.assertEqual(out["message"], "This agent was not found, or it is not shared with you.")
 		self.assertEqual(frappe.local.message_log, [])
 		self.assertEqual(door.runs_today(self.agent.name, OTHER), 0)

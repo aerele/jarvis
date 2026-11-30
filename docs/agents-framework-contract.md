@@ -1225,3 +1225,22 @@ What an agent says about its limits:
 - Agent wording: the brief `create_agent` writes and the synced brief no longer tell the agent to
   ask before it changes anything. A change is asked for by the person, done right away, and
   confirmed on the card.
+
+## Amendments 18 (send refusal codes)
+
+Nothing above is renamed or removed. A refused `send_message` on an agent thread used to answer
+every cause with `reason: "agent_unavailable"`, which hid the Agents panel even for a used-up
+budget. It now answers one code per cause, with the plain sentence of the refusal in `message`:
+
+| `reason` | Cause | Thread |
+|---|---|---|
+| `agent_deleted` | The agent was deleted. | Locked: the panel goes, the thread stays readable. |
+| `agent_unshared` | The person can no longer use the agent (unshared, or not theirs). | Locked, as above. |
+| `agent_off` | The agent is switched off, or custom agents are off on the site. | Notice, panel stays. |
+| `agent_not_ready` | The agent is on but still syncing (`UserAgentNotReadyError`). | Notice, panel stays. |
+| `budget_used` | The person used all their runs of the agent today. | Notice, panel stays. |
+| `busy` | Any other refusal: the plan gate, the run counter unavailable, a failed sync. | Notice, panel stays. |
+
+The old `agent_unavailable` is no longer sent. The SPA still treats it as `agent_deleted`, so
+an older server keeps working. The mapping is `door.refusal_code`; the SPA side is
+`refusalLocksThread` in `lib/agentThread.js`.

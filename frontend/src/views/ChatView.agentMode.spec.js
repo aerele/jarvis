@@ -82,7 +82,8 @@ describe("ChatView agent mode", () => {
 	});
 
 	it("marks the agent unavailable on a refused send", () => {
-		const at = source.indexOf('const _agentGone = r.reason === "agent_unavailable";');
+		const at = source.indexOf("const _agentGone = refusalLocksThread(r.reason);");
+		expect(at).toBeGreaterThan(0);
 		expect(source.slice(at, at + 1400)).toContain("markAgentUnavailable()");
 	});
 

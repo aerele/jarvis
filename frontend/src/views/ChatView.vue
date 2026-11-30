@@ -4615,6 +4615,7 @@ import {
 	isAgentThreadOn,
 	isRootAgentThread,
 	markAgentUnavailable,
+	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
 import {
@@ -12394,7 +12395,7 @@ async function send(textArg, resendAck) {
 			});
 			// An agent that is no longer shared: its sentence stays in the thread on the kept
 			// message (the inline error row), and the draft is also back in the composer.
-			const _agentGone = r.reason === "agent_unavailable";
+			const _agentGone = refusalLocksThread(r.reason);
 			if (_agentGone) markAgentUnavailable(); // the Agents panel goes; the thread stays readable
 			if (_plan.keepBubble || _agentGone) {
 				// Keep the complete request (including files and any voice token) retryable.

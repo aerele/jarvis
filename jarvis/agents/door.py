@@ -45,6 +45,31 @@ RUN_SENTENCES = {
 }
 
 
+class RunBudgetUsedError(frappe.ValidationError):
+	"""The person used all their runs of the agent for today."""
+
+
+# The reason a refused chat send carries, one per cause (docs/agents-framework-contract.md,
+# Amendments 18). The thread is locked only for the first two.
+REFUSAL_CODES = (
+	(user_agents.UserAgentNotReadyError, "agent_not_ready"),
+	(user_agents.UserAgentDeletedError, "agent_deleted"),
+	(user_agents.UserAgentOffError, "agent_off"),
+	(user_agents.UserAgentsSwitchedOffError, "agent_off"),
+	(user_agents.UserAgentUnsharedError, "agent_unshared"),
+	(RunBudgetUsedError, "budget_used"),
+)
+
+
+def refusal_code(error: BaseException) -> str:
+	"""The reason code for a refused send: see ``REFUSAL_CODES``. Any other refusal
+	(the plan gate, Redis down, a failed sync) is ``busy``: say it, keep the panel."""
+	for kind, code in REFUSAL_CODES:
+		if isinstance(error, kind):
+			return code
+	return "busy"
+
+
 @dataclass(frozen=True)
 class AdmitReceipt:
 	"""What an admitted call carries into its run.
@@ -133,7 +158,8 @@ def _gate(agent_name: str, user: str, kind: str):
 	)
 	if not access.row_allows(row, user):
 		frappe.throw(
-			_("You cannot use this agent. Ask its owner to share it with you."), frappe.PermissionError
+			_("You cannot use this agent. Ask its owner to share it with you."),
+			user_agents.UserAgentUnsharedError,
 		)
 	return row
 
@@ -162,7 +188,9 @@ def _take_run(key: str, max_runs: int) -> None:
 
 
 def _refuse_budget():
-	frappe.throw(_("You have used your runs of this agent for today. Try again tomorrow."))
+	frappe.throw(
+		_("You have used your runs of this agent for today. Try again tomorrow."), RunBudgetUsedError
+	)
 
 
 def _refuse_budget_unavailable():
