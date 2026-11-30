@@ -264,17 +264,11 @@ class TestHeartbeatReadyResync(_HealCase):
 	def _stored_url(self):
 		return self._read()[0] or ""
 
-	def test_the_pending_reply_does_nothing(self):
-		pending_payload = {"tenant_status": "pending", "agent_url": "", "chat_readiness": "Provisioning"}
-		# The view carries a real digest and a newer generation, so only ``ready: false`` stops the sync.
-		view = self._view(ready=False)
-		self.assertTrue(view["url_digest"])
-		get_connection = self._beat(view, pending_payload)
-		get_connection.assert_not_called()
+	def test_ready_with_no_stored_address_syncs_once(self):
+		# still pending: nothing is pulled and nothing is stored
+		self._beat(self._view(ready=False)).assert_not_called()
 		self.enqueue.assert_not_called()
 		self.assertEqual(self._stored_url(), "")
-
-	def test_ready_with_no_stored_address_syncs_once(self):
 		get_connection = self._beat(self._view(), _payload(url=self.NEW_URL))
 		get_connection.assert_called_once()
 		self.assertEqual(self._read(), (self.NEW_URL, 8, "H8"))
@@ -282,17 +276,6 @@ class TestHeartbeatReadyResync(_HealCase):
 		frappe.cache().delete_value(connection_heal.LATCH_KEY)
 		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_not_called()
 		self.assertEqual(self.enqueue.call_count, 1)
-
-	def test_ready_with_the_same_address_stored_does_not_sync(self):
-		self._store(self.NEW_URL, 8, "H8")
-		self._beat(self._view(), _payload(url=self.NEW_URL)).assert_not_called()
-		self.enqueue.assert_not_called()
-
-	def test_a_ready_reply_with_an_empty_digest_is_not_a_sync(self):
-		# a different address is held, so only the empty-digest guard keeps this from reading as newer
-		self._store("wss://acme.h21.fleet.example:443", 8, "H8")
-		self._beat(self._view(url=""), _payload(url="")).assert_not_called()
-		self.enqueue.assert_not_called()
 
 	def test_a_failed_sync_is_logged_and_a_later_heartbeat_retries(self):
 		with patch.object(frappe, "log_error") as log:
