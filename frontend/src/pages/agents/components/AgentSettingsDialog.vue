@@ -41,39 +41,21 @@
 					</p>
 				</section>
 
-				<section class="flex flex-col gap-2">
+				<section class="flex flex-col gap-2" data-section="abilities">
 					<h3 class="text-base font-medium text-ink-gray-9">What it may do</h3>
-					<AgentAbilityChoice
-						:modelValue="draft.ability"
-						:abilities="draft.ability === agent.ability ? agent.abilities || [] : []"
-						:disabled="!editable"
-						@update:modelValue="pickAbility"
-					/>
-					<!-- Replacing a custom set asks first. Inline, inside this Dialog: a second
-					     Dialog on top of it would fight over focus. -->
-					<div
-						v-if="pendingAbility"
-						data-ability-confirm
-						class="flex flex-col gap-2 rounded-lg border p-3"
+					<ul
+						v-if="(agent.abilities || []).length"
+						data-ability-lines
+						class="list-inside list-disc text-p-sm text-ink-gray-6"
 					>
-						<p class="text-p-base text-ink-gray-8">
-							This replaces the custom set of abilities. Continue?
-						</p>
-						<div class="flex gap-2">
-							<Button label="Cancel" @click="pendingAbility = ''" />
-							<Button variant="solid" label="Replace" @click="confirmAbility" />
-						</div>
-					</div>
+						<li v-for="(line, i) in agent.abilities" :key="i">{{ line }}</li>
+					</ul>
 				</section>
 
-				<section
-					v-if="draft.ability !== 'custom'"
-					data-section="extras"
-					class="flex flex-col gap-2"
-				>
+				<section data-section="extras" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Extras</h3>
 					<div
-						v-for="x in EXTRAS"
+						v-for="x in extras"
 						:key="x.key"
 						class="flex flex-col gap-1"
 						:data-extra="x.key"
@@ -131,6 +113,22 @@
 						</p>
 						<ErrorMessage :message="computerError" />
 						<template v-if="draft.computer">
+							<div class="flex items-center gap-3" data-computer-ask>
+								<Switch
+									:modelValue="!!draft.computer_ask_first"
+									:disabled="!editable"
+									@update:modelValue="
+										(v) => (draft.computer_ask_first = v ? 1 : 0)
+									"
+								/>
+								<span class="text-p-base text-ink-gray-8"
+									>Ask before opening the computer</span
+								>
+							</div>
+							<p class="text-p-sm text-ink-gray-5">
+								Off: it opens when you ask it to use it. Anyone you share the agent
+								with is always asked.
+							</p>
 							<div class="flex flex-col gap-2">
 								<span class="text-sm text-ink-gray-7">Sites it may open</span>
 								<div class="flex flex-wrap gap-2">
@@ -158,8 +156,7 @@
 								v-if="draft.computer_sites_mode === 'any'"
 								class="text-p-sm text-ink-gray-5"
 							>
-								The agent can open any public site. You confirm each time it opens
-								the computer.
+								The agent can open any public site.
 							</p>
 							<template v-else>
 								<FormControl
@@ -230,7 +227,6 @@ import * as api from "@/api/agentsFramework";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { EXTRAS } from "@/lib/agentAbility";
 import { errMessage } from "@/lib/errors";
-import AgentAbilityChoice from "./AgentAbilityChoice.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
 import SavedLoginsList from "./SavedLoginsList.vue";
@@ -252,9 +248,9 @@ const FIELDS = [
 	"avatar_shape",
 	"avatar_color",
 	"model_ref",
-	"ability",
 	"enabled",
 	"computer",
+	"computer_ask_first",
 	"computer_sites_mode",
 	"computer_sites",
 	...EXTRAS.map((x) => x.key),
@@ -273,9 +269,9 @@ function fromAgent(a) {
 		avatar_shape: (a.avatar && a.avatar.shape) || AVATAR_SHAPES[0].value,
 		avatar_color: (a.avatar && a.avatar.color) || AVATAR_COLORS[0].value,
 		model_ref: a.model_ref || "",
-		ability: a.ability || "read",
 		enabled: a.enabled ? 1 : 0,
 		computer: a.computer ? 1 : 0,
+		computer_ask_first: a.computer_ask_first ? 1 : 0,
 		// the agent's real mode; anything but "any" is the list (the server fails closed)
 		computer_sites_mode: a.computer_sites_mode === "any" ? "any" : "list",
 		computer_sites: (a.computer_sites || []).join("\n"),
@@ -286,7 +282,6 @@ function fromAgent(a) {
 const draft = reactive(fromAgent(props.agent));
 const saving = ref(false);
 const error = ref("");
-const pendingAbility = ref("");
 const computerEl = ref(null);
 const computerBusy = ref(false);
 const computerError = ref("");
@@ -305,21 +300,20 @@ watch(
 		if (props.modelValue) {
 			Object.assign(draft, fromAgent(props.agent));
 			error.value = "";
-			pendingAbility.value = "";
 			computerError.value = "";
 			loadModels();
 			if (props.section === "computer") {
 				nextTick(() => computerEl.value?.scrollIntoView?.({ block: "center" }));
 			}
 		}
-	}
+	},
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (draft[k] === old[k]) draft[k] = fresh[k];
-	}
+	},
 );
 
 // One or zero models: nothing to choose, the row is hidden. A list that fails to load hides it too.
@@ -332,12 +326,16 @@ async function loadModels() {
 }
 if (props.modelValue) loadModels();
 
-// The fields that differ from the stored agent. `ability` counts only once it is one of the
-// two choices: a custom set is never sent back as it is.
+// A legacy custom agent has the routines switch only: its other abilities are its own picks.
+const extras = computed(() =>
+	props.agent.ability === "custom" ? EXTRAS.filter((x) => x.key === "routines_enabled") : EXTRAS,
+);
+
+// The fields that differ from the stored agent.
 const changed = computed(() => {
 	const base = fromAgent(props.agent);
 	return FIELDS.filter((k) => {
-		if (k === "ability" && draft.ability === "custom") return false;
+		if (k === "computer_ask_first" && !draft.computer) return false;
 		// the switch saves on its own; the sites ride Save and only while it is on
 		if (k === "computer") return false;
 		if ((k === "computer_sites" || k === "computer_sites_mode") && !draft.computer)
@@ -348,17 +346,6 @@ const changed = computed(() => {
 		return draft[k] !== base[k];
 	});
 });
-
-function pickAbility(value) {
-	if (draft.ability === value) return;
-	// A custom set is replaced only after a confirm.
-	if (draft.ability === "custom") pendingAbility.value = value;
-	else draft.ability = value;
-}
-function confirmAbility() {
-	draft.ability = pendingAbility.value;
-	pendingAbility.value = "";
-}
 
 const siteList = (text) =>
 	String(text || "")

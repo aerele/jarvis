@@ -17,17 +17,16 @@ from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
 DOCTYPE = user_agents.DOCTYPE
-DEFAULT_BRIEF = "You are {name}. Help the person who uses you with their work in Jarvis. Use only your tools."
+# The model a NEW agent gets from ``create_agent`` when the workspace offers it (the owner's
+# choice, Amendments 21); an agent made without it uses the workspace default.
+DEFAULT_NEW_MODEL = "anthropic/claude-sonnet-5"
+DEFAULT_BRIEF = "You are {name}. Help the person who uses you with their work in Jarvis."
 # The brief ``create_agent`` writes when the person describes the agent's job. The job
 # text is theirs; the rules around it are fixed.
 JOB_BRIEF = (
-	"You are {name}. Help the person who uses you with their work in Jarvis. Use only your tools.\n\n"
+	"You are {name}. Help the person who uses you with their work in Jarvis.\n\n"
 	"Your job, in the words of the person who made you:\n{job}\n\n"
-	"Rules:\n"
-	"- When the person asks you to change or send something, do it right away. Do not ask them to "
-	"confirm in words: Jarvis shows a card to confirm before anything is written.\n"
-	"- Answer only from data you read. Never guess names, numbers or dates.\n"
-	"- Say plainly when you cannot do something, and why."
+	"Answer only from data you read. Never guess names, numbers or dates."
 )
 MAX_JOB = 2000
 # The connector catalogue: the Settings pane, opened by its deep link (router relative,
@@ -53,6 +52,7 @@ UPDATE_KEYS = frozenset(
 		"telegram_enabled",
 		"telegram_bot_token",
 		"computer",
+		"computer_ask_first",
 		"computer_sites",
 		"computer_sites_mode",
 	}
@@ -125,12 +125,13 @@ def create_agent(
 	avatar_shape: str | None = None,
 	avatar_color: str | None = None,
 	job: str | None = "",
-	ability: str | None = "read",
+	ability: str | None = None,
 	enabled: int | str | bool | None = 1,
 	computer: int | str | bool | None = None,
+	model_ref: str | None = None,
 ) -> dict:
 	"""``data``: AgentDTO of the new agent, complete without the main chat (Amendments 13).
-	Private. ``ability`` is ``read`` or ``change``. ``job`` is the person's own words for
+	Private. ``ability`` is accepted and ignored (one level since Amendments 21). ``job`` is the person's own words for
 	what the agent does (at most 2000 characters); the brief is a fixed template around
 	it, or the default brief when it is empty. ``enabled`` (default on) switches it on at
 	once, subject to the usual checks and caps. ``computer`` (Round 2, "no setup needed"):
@@ -141,10 +142,15 @@ def create_agent(
 	user_agents.require_enabled()
 	name = (agent_name or "").strip()
 	fields = {
-		"ability": ability or "read",
 		"enabled": cint(enabled),
 		"instructions": compose_brief(name, job),
 	}
+	# Amendments 21 (E): a new agent runs on Sonnet 5 when the workspace offers it, unless the
+	# caller names a model (the controller checks that one against the pool).
+	if model_ref:
+		fields["model_ref"] = model_ref
+	elif any(m["ref"] == DEFAULT_NEW_MODEL for m in card.models_offered()):
+		fields["model_ref"] = DEFAULT_NEW_MODEL
 	if computer is not None and computer != "":
 		fields["computer"] = cint(computer)
 	doc = create_card(agent_name, avatar_shape, avatar_color, fields=fields, computer_by_default=True)
@@ -347,7 +353,7 @@ def create_card(
 	computer_by_default: bool = False,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
-	private and "Read only" (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
+	private and standard (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
 	say otherwise. The card controller enforces the caps. Callers check the feature flag.
 	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
 	computer if the site offers it and the computer tools fit under the cap."""
@@ -456,8 +462,9 @@ def _checked_fields(fields: dict) -> dict:
 
 
 def apply_fields(doc, fields: dict) -> None:
-	"""Apply checked ``fields`` to ``doc``. ``tools`` always makes the agent Custom, so a
-	call naming both ``tools`` and ``ability`` is Custom whatever the key order."""
+	"""Apply checked ``fields`` to ``doc``. ``tools`` makes the agent Custom (a legacy agent
+	with its own list). ``ability`` is accepted and ignored: there is one level
+	(Amendments 21)."""
 	for key, value in fields.items():
 		if key != "ability":
 			_apply(doc, key, value)
@@ -470,17 +477,6 @@ def apply_fields(doc, fields: dict) -> None:
 		doc.computer_sites_mode = "list"
 	if "tools" in fields:
 		doc.ability_level = user_agents.LEVEL_CUSTOM
-	elif "ability" in fields:
-		doc.ability_level = ability_level(fields["ability"])
-
-
-def ability_level(word) -> str:
-	"""The stored level for an API word: ``read`` or ``change``. Anything else is refused
-	(Custom comes from passing ``tools``)."""
-	level = user_agents.ABILITY_LEVELS.get(word) if isinstance(word, str) else None
-	if not level:
-		frappe.throw(_("Choose what the agent can do: read or change."))
-	return level
 
 
 def _apply(doc, key: str, value) -> None:
@@ -492,7 +488,14 @@ def _apply(doc, key: str, value) -> None:
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
 		doc.set("connector_actions", [_action_row(i) for i in _as_list(value, "connector_actions")])
-	elif key in ("enabled", "memory_enabled", "telegram_enabled", "computer", *user_agents.ADDON_DEFAULTS):
+	elif key in (
+		"enabled",
+		"memory_enabled",
+		"telegram_enabled",
+		"computer",
+		"computer_ask_first",
+		*user_agents.ADDON_DEFAULTS,
+	):
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)

@@ -18,7 +18,7 @@ import frappe
 
 from jarvis import api
 from jarvis.agents import api_agents, api_computer, computer, site_logins
-from jarvis.chat import actions_api, user_agent_sync, user_agents
+from jarvis.chat import actions_api, agent_persona, user_agent_sync, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -256,6 +256,9 @@ class ComputerCase(AbilityCase):
 		frappe.conf["computer_enabled"] = 1 if on else 0
 
 	def agent(self, level=READ, owner=OWNER, **values):
+		# The computer opens without a card for its owner (Amendments 21, F); these tests are about
+		# the card, so their agents ask first. ``TestComputerOpensDirectly`` has the other half.
+		values.setdefault("computer_ask_first", 1)
 		values.setdefault("computer", 1)
 		values.setdefault("computer_sites", "example.com\n*.example.com")
 		values.setdefault("computer_sites_mode", "list")
@@ -771,34 +774,27 @@ class TestComputerPersona(ComputerCase):
 	def test_the_computer_line_says_using_it_is_part_of_the_job(self):
 		"""Live test 2026-11-30: an agent whose job text says "only from ERP data" refused to open
 		its computer. Switching the computer on must make using it part of what the agent is for."""
-		from jarvis.chat import user_agent_sync
-
-		listed = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
-		self.assertIn("part of what you are set up to do", listed)
+		listed = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
+		self.assertIn("part of your job", listed)
 		self.assertIn("its allowed sites", listed)
 
 	def test_the_computer_line_names_google_as_the_default_search(self):
 		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
 		by itself; the line now names Google, with a way out when Google blocks an automated browser."""
-		from jarvis.chat import user_agent_sync
-
-		line = user_agent_sync._COMPUTER
-		self.assertIn("For a web search use Google", line)
-		self.assertIn("if Google blocks the search", line)
+		line = agent_persona.COMPUTER
+		self.assertIn("Search with https://www.google.com/search?q=", line)
+		self.assertIn("if Google blocks it", line)
 
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
 		browser for sites with no connected app (a connected app first), and stops for a login, a
 		code or a payment."""
-		from jarvis.chat import user_agent_sync
-
-		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
+		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		for words in (
-			"command line",
+			"run code, work on data, make files",
 			"connected app",
 			"sign-in action",
 			"one-time code or a payment",
-			"plain words",
 		):
 			self.assertIn(words, line)
 		self.assertNotIn("password you", line)
@@ -806,21 +802,21 @@ class TestComputerPersona(ComputerCase):
 	def test_the_computer_line_only_with_the_switch(self):
 		agent = self.agent()
 		plain = self.agent(computer=0, agent_name="No computer")
-		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
+		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		on = self.entry(agent)
 		self.assertIn(line, on["body"])
-		self.assertNotIn(user_agent_sync._NO_SHELL, on["body"])
+		self.assertNotIn(agent_persona.NO_SHELL, on["body"])
 		self.assertTrue({f"jarvis__{t}" for t in user_agents.COMPUTER_TOOLS} <= set(on["tools_allow"]))
 		self.assertNotIn(line, self.entry(plain)["body"])
-		self.assertIn(user_agent_sync._NO_SHELL, self.entry(plain)["body"])
+		self.assertIn(agent_persona.NO_SHELL, self.entry(plain)["body"])
 		self.switch(False)
 		self.assertNotIn(line, self.entry(agent)["body"])
 		for word in ("computer_", chr(0x2014), chr(0x2013)):
 			self.assertNotIn(word, line)
 
 	def test_the_computer_line_says_to_keep_it_open_until_the_person_is_done(self):
-		line = user_agent_sync.computer_line(frappe._dict(computer_sites_mode="list"))
-		for phrase in ("Keep the computer open while the conversation continues", "done", "10 idle minutes"):
+		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
+		for phrase in ("Keep it open during the conversation", "done", "10 idle minutes"):
 			self.assertIn(phrase, line)
 		self.assertIn(line, self.entry(self.agent())["body"])
 

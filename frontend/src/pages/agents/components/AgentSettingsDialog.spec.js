@@ -25,8 +25,8 @@ const agent = (extra = {}) => ({
 	is_owner: true,
 	avatar: { shape: "circle", color: "#2563eb" },
 	model_ref: "",
-	ability: "read",
-	ability_label: "Read only",
+	ability: "change",
+	ability_label: "Standard",
 	can_change: false,
 	abilities: ["Reads records and runs reports"],
 	routines_enabled: true,
@@ -120,7 +120,6 @@ describe("AgentSettingsDialog saving", () => {
 		const w = await mountDialog();
 		await w.findAll("input.fc")[0].setValue("Bot 2");
 		await w.find("textarea.fc").setValue("New brief.");
-		await w.find("[data-ability='change']").trigger("click");
 		await w.find("[data-section='enabled'] input.toggle").setValue(false);
 		await w.find("[data-color='#16a34a']").trigger("click");
 		await w.find("select.select").setValue("a/two");
@@ -132,7 +131,6 @@ describe("AgentSettingsDialog saving", () => {
 			instructions: "New brief.",
 			avatar_color: "#16a34a",
 			model_ref: "a/two",
-			ability: "change",
 			enabled: 0,
 		});
 		expect(w.emitted("updated")).toBeTruthy();
@@ -185,42 +183,15 @@ describe("AgentSettingsDialog saving", () => {
 });
 
 describe("AgentSettingsDialog, what it may do", () => {
-	it("shows the agent's plain lines", async () => {
+	it("shows the agent's plain lines and no level choice", async () => {
 		const w = await mountDialog();
 		expect(w.find("[data-ability-lines]").text()).toContain("Reads records and runs reports");
+		expect(w.find("[data-ability]").exists()).toBe(false);
+		expect(w.text()).not.toContain("Read only");
+		expect(w.text()).not.toContain("Can make changes");
 	});
 
-	it("does not show the stored lines under a choice that is not saved yet", async () => {
-		const w = await mountDialog();
-		const lines = () => w.findAll("[data-ability-lines] li").map((l) => l.text());
-		const stored = lines();
-		await w.find("[data-ability='change']").trigger("click");
-		// the chosen option's own short list, not the stored lines of the saved level
-		expect(lines()).not.toEqual(stored);
-		expect(lines().at(-1)).toBe("Asks you before it changes anything");
-		await w.find("[data-ability='read']").trigger("click");
-		expect(lines()).toEqual(stored);
-	});
-
-	it("a custom set shows the Badge and is replaced only after a confirm", async () => {
-		api.updateAgent.mockResolvedValue(agent());
-		const w = await mountDialog({
-			agent: agent({ ability: "custom", ability_label: "Custom" }),
-		});
-		expect(w.find(".badge").text()).toBe("Custom");
-		await w.find("[data-ability='read']").trigger("click");
-		expect(w.find("[data-ability-confirm]").exists()).toBe(true);
-		expect(save(w).attributes("disabled")).toBeDefined();
-		await w.find("[data-ability-confirm] [data-label='Cancel']").trigger("click");
-		expect(w.find("[data-ability-confirm]").exists()).toBe(false);
-		await w.find("[data-ability='change']").trigger("click");
-		await w.find("[data-ability-confirm] [data-label='Replace']").trigger("click");
-		await save(w).trigger("click");
-		await flushPromises();
-		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { ability: "change" });
-	});
-
-	it("never sends a custom set back", async () => {
+	it("never sends an ability, also for a legacy custom set", async () => {
 		api.updateAgent.mockResolvedValue(agent());
 		const w = await mountDialog({ agent: agent({ ability: "custom" }) });
 		await w.find("textarea.fc").setValue("x");
@@ -240,7 +211,6 @@ describe("AgentSettingsDialog for a shared person", () => {
 		expect(save(w).exists()).toBe(false);
 		// no Enabled switch for a shared person: only the owner switches an agent off
 		expect(headings(w)).not.toContain("Enabled");
-		expect(w.find("[data-ability='change']").attributes("disabled")).toBeDefined();
 		expect(w.findAll("input.fc")[0].attributes("disabled")).toBeDefined();
 	});
 
@@ -322,7 +292,7 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(s.find("h3").text()).toBe("Computer");
 		expect(s.text()).toContain("Give this agent a computer");
 		expect(s.text()).toContain(
-			"A private browser and command line for the person chatting. It starts empty each time."
+			"A private browser and command line for the person chatting. It starts empty each time.",
 		);
 		expect(s.find("textarea").exists()).toBe(false);
 		w = await mountDialog({
@@ -331,7 +301,7 @@ describe("AgentSettingsDialog computer section", () => {
 		const area = w.find("[data-section='computer'] textarea");
 		expect(area.element.value).toBe("a.com\nb.com");
 		expect(w.find("[data-section='computer']").text()).toContain(
-			"Only these sites open. Use *.example.com for subdomains."
+			"Only these sites open. Use *.example.com for subdomains.",
 		);
 	});
 
@@ -355,7 +325,7 @@ describe("AgentSettingsDialog computer section", () => {
 		await sw(w).setValue(true);
 		await flushPromises();
 		expect(w.find("[data-section='computer'] .err").text()).toContain(
-			"The computer needs a Read only agent."
+			"The computer needs a Read only agent.",
 		);
 		expect(sw(w).element.checked).toBe(false);
 		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
@@ -382,9 +352,7 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(s.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
 		expect(s.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("false");
 		expect(s.text()).toContain("Any public website");
-		expect(s.text()).toContain(
-			"The agent can open any public site. You confirm each time it opens the computer."
-		);
+		expect(s.text()).toContain("The agent can open any public site.");
 		expect(s.find("textarea").exists()).toBe(false);
 	});
 
@@ -482,14 +450,46 @@ describe("AgentSettingsDialog extras", () => {
 		});
 	});
 
-	it("is hidden for a custom set and locked for a person who cannot edit", async () => {
+	it("shows only Routines for a legacy custom set, and is locked for a person who cannot edit", async () => {
 		let w = await mountDialog({
 			agent: agent({ ability: "custom", ability_label: "Custom" }),
 		});
-		expect(w.find("[data-section='extras']").exists()).toBe(false);
+		expect(w.find("[data-extra='routines_enabled']").exists()).toBe(true);
+		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
+		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
 		w = await mountDialog({ agent: agent({ can_edit: false, is_owner: false }) });
 		expect(
-			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled")
+			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled"),
 		).toBeDefined();
+	});
+});
+
+describe("AgentSettingsDialog ask before opening the computer", () => {
+	const computerAgent = (extra = {}) =>
+		agent({
+			computer_available: true,
+			computer: true,
+			computer_ask_first: false,
+			computer_sites: [],
+			...extra,
+		});
+	const askSwitch = (w) => w.find("[data-computer-ask] .toggle");
+
+	it("is off by default and saved with Save as computer_ask_first", async () => {
+		api.updateAgent.mockResolvedValue(computerAgent({ computer_ask_first: true }));
+		const w = await mountDialog({ agent: computerAgent() });
+		expect(w.find("[data-computer-ask]").text()).toContain("Ask before opening the computer");
+		expect(askSwitch(w).element.checked).toBe(false);
+		await askSwitch(w).setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer_ask_first: 1 });
+	});
+
+	it("reflects an agent that asks first, and hides when the agent has no computer", async () => {
+		let w = await mountDialog({ agent: computerAgent({ computer_ask_first: true }) });
+		expect(askSwitch(w).element.checked).toBe(true);
+		w = await mountDialog({ agent: computerAgent({ computer: false }) });
+		expect(w.find("[data-computer-ask]").exists()).toBe(false);
 	});
 });

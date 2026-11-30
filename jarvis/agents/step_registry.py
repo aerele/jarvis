@@ -15,8 +15,9 @@ on (``Jarvis Routine._validate_steps``), and again when a run starts or is retri
 Every execute and resume re-checks only the tools (``refused_tool``) and the run
 person's access (``may_use``).
 
-Writes in v1 always wait for a person: a step that writes (``writes``) or tells the
-owner (``gated``) must come after a ``gate.approval`` step.
+Writes in v1 always wait for a person: a step that writes (``writes``) or is ``gated`` must come
+after a ``gate.approval`` step. ``notify.owner`` is not gated (Amendments 21): it only ever tells
+the run's own person, with text that is escaped and capped, so a daily summary needs no approval.
 """
 
 from __future__ import annotations
@@ -180,9 +181,8 @@ STEPS: dict[str, StepSpec] = {
 			"notify.owner",
 			"notify",
 			"Tell the owner",
-			_params(("template",), template=_STR, input_from=_STR),
+			_params((), template=_STR, input_from=_STR, body_from=_STR),
 			"object",
-			gated=True,
 		),
 	)
 }
@@ -249,7 +249,7 @@ def check_steps(rows, *, agent: str) -> None:
 		problems = checks.schema_errors(params, step.params_schema, "settings")
 		if problems:
 			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
-		_check_refs(n, params, outs)
+		_check_refs(n, params, outs, step)
 		_check_step_specifics(n, step, params)
 		if (step.writes or step.gated) and not gate_seen:
 			frappe.throw(_("Step {0} changes data, so an approval step must come before it.").format(n))
@@ -376,8 +376,10 @@ def _check_written_fields(n: int, params: dict) -> None:
 			)
 
 
-def _check_refs(n: int, params: dict, outs: set) -> None:
-	for key in REF_PARAMS:
+def _check_refs(n: int, params: dict, outs: set, step: StepSpec | None = None) -> None:
+	# ``notify.owner`` reads the text it sends from an earlier output (``out.key``).
+	refs = REF_PARAMS + (("body_from",) if step is not None and step.name == "notify.owner" else ())
+	for key in refs:
 		ref = params.get(key)
 		if ref is None:
 			continue
@@ -411,6 +413,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
 	if step.writes and step.name != "erp.send_email":
 		_check_written_fields(n, params)
+	if step.name == "notify.owner" and not (params.get("template") or params.get("body_from")):
+		frappe.throw(_("Step {0} needs the words to send, or the output that holds them.").format(n))
 	if step.name == "erp.get" and not (params.get("name") or params.get("name_from")):
 		frappe.throw(_("Step {0} needs the record name, or the output that holds it.").format(n))
 	if step.name == "think.json":

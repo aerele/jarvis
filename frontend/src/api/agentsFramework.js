@@ -17,14 +17,13 @@ const post = (path, args) => call(path, args).then(unwrap);
 // ── agents ────────────────────────────────────────────────────────────────────
 export const listAgents = () => post(AG + "list_agents");
 export const getAgent = (name) => post(AG + "get_agent", { name });
-// ability: "read" | "change". The answer carries ability, ability_label, can_change and
-// abilities (plain lines to show).
+// One level (Amendments 21): the answer carries ability_label, can_change and abilities (plain
+// lines to show). ``ability`` is no longer sent.
 export const createAgent = ({
 	agent_name,
 	avatar_shape,
 	avatar_color,
 	job = "",
-	ability = "read",
 	enabled = 1,
 	computer,
 }) =>
@@ -33,13 +32,12 @@ export const createAgent = ({
 		avatar_shape,
 		avatar_color,
 		job,
-		ability,
 		enabled: enabled ? 1 : 0,
 		// only sent when the wizard offered the switch
 		...(computer === undefined ? {} : { computer: computer ? 1 : 0 }),
 	});
 // fields: the card fields to change. Pinned keys the screen sends: agent_name, instructions,
-// enabled, avatar_shape, avatar_color, model_ref, ability ("read" | "change"). Only the keys
+// enabled, avatar_shape, avatar_color, model_ref. Only the keys
 // passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });

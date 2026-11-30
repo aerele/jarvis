@@ -247,14 +247,13 @@ def _agent_call(user: str, spec: dict):
 	if spec.get("agent"):
 		call["agent"] = spec["agent"]
 		keys = [k for k in (*CARD_KEYS, "agent_name", "enabled") if spec.get(k) is not None]
-		if spec.get("ability") is not None and spec.get("tools") is None:
-			keys.append("ability")
 	else:
-		# A new agent names every setting. Its tools are either a level (``ability``) or,
-		# for Custom, the explicit list: never both, so the form is a fixed point.
+		# A new agent names every setting. Its tools are the core ones, or, for a legacy
+		# Custom agent, the explicit list: so the form is a fixed point. ``ability`` is
+		# accepted and ignored (Amendments 21: one level).
 		custom = user_agents.level_of(doc) == user_agents.LEVEL_CUSTOM
 		keys = [k for k in CARD_KEYS if k != "tools" or custom]
-		keys += ["agent_name", "enabled"] + ([] if custom else ["ability"])
+		keys += ["agent_name", "enabled"]
 	for key in keys:
 		call[key] = _stored_value(doc, key)
 	return call, doc
@@ -287,12 +286,9 @@ def _stored_value(doc, key: str):
 
 
 def _card_fields(spec: dict) -> dict:
-	"""The card settings the caller named (only the ones that were given). ``ability``
-	counts only without ``tools``: an explicit tool list is Custom."""
-	fields = {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
-	if spec.get("ability") is not None and "tools" not in fields:
-		fields["ability"] = spec["ability"]
-	return fields
+	"""The card settings the caller named (only the ones that were given). ``ability`` is
+	accepted and ignored (Amendments 21): an explicit tool list is a legacy Custom agent."""
+	return {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
 
 
 def _draft_doc(user: str, spec: dict, fields: dict):
@@ -383,10 +379,7 @@ def _interview(user: str, role_hint) -> dict:
 		"guide": guide_text(),
 		"roles": roles[:MAX_CHOICES],
 		"tool_choices": {g["label"]: [t["id"] for t in g["tools"]] for g in user_agents.pickable_groups()},
-		"ability_levels": [
-			{"ability": word, "label": level, "tools": len(user_agents.level_tools(level))}
-			for word, level in user_agents.ABILITY_LEVELS.items()
-		],
+		"core_tools": len(user_agents.level_tools(user_agents.LEVEL_CHANGE)),
 		"routine_templates": listed,
 		"questions": questions,
 		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
@@ -414,8 +407,17 @@ def guide_text() -> str:
 # routines
 # --------------------------------------------------------------------------- #
 def propose_routine(**spec) -> dict:
-	"""Check a routine draft and describe it in plain words. Nothing is saved."""
+	"""Check a routine draft and describe it in plain words. Nothing is saved. Called with
+	neither a template nor steps it answers how to build one (``routine_guide``)."""
 	user = _begin(routine=True)
+	if spec.get("template") is None and not spec.get("steps"):
+		return {
+			"valid": False,
+			"problems": ["Give a template, or the steps of the routine."],
+			"how_to": routine_guide(),
+			"plain_steps": [],
+			"note": _NOT_SAVED,
+		}
 	try:
 		draft = _routine_draft(user, spec)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
@@ -454,6 +456,49 @@ def save_routine(**spec) -> dict:
 
 
 _NOT_SAVED = "Nothing is saved."
+# What an agent in its own chat reads to build a routine: it cannot reach the builder guide
+# (that comes from ``propose_agent``, refused there), so ``propose_routine`` with nothing to
+# check hands over the shapes (Amendments 21). Plain, no more than a few lines each.
+GUIDE_TRIGGER = (
+	"trigger: {type: manual | schedule | document_event}. schedule takes cron (for example "
+	"'0 9 * * *' is every day at 9) and timezone; document_event takes event_doctype and event."
+)
+GUIDE_STEPS = (
+	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
+	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
+	"from an earlier output; gate.approval {show, input_from} asks the person; erp.create_draft, "
+	"erp.update and erp.send_email change things and must come after gate.approval; "
+	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
+	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
+)
+GUIDE_RULES = (
+	"A routine is saved switched off; the person switches it on. Reading and telling the person "
+	"needs no approval. To send the person a summary: erp.list, then think.json with "
+	"output_schema {text: string}, then notify.owner with body_from 'summary.text' (the out of "
+	"the think step is 'summary')."
+)
+
+
+def routine_guide() -> dict:
+	"""The shapes of a routine and the starter templates, for an agent that builds one."""
+	return {
+		"trigger": GUIDE_TRIGGER,
+		"steps": GUIDE_STEPS,
+		"rules": GUIDE_RULES,
+		"templates": [
+			{
+				"template": t["key"],
+				"title": t["title"],
+				"summary": t["summary"],
+				"answers": {q["key"]: q.get("default") for q in t.get("questions") or []},
+			}
+			for t in templates.list_templates()
+		],
+		"example": (
+			"template='daily_summary', trigger={type: 'schedule', cron: '0 9 * * *'}, "
+			"answers={doctype: 'Sales Order'}"
+		),
+	}
 
 
 def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
@@ -697,8 +742,7 @@ def _agent_card(user: str, call: dict) -> dict:
 		before["tools"] = user_agents.ability_tools(stored)
 
 	def changed(key):
-		named = key in call or (key == "tools" and "ability" in call)
-		return before is None or (named and after[key] != before[key])
+		return before is None or (key in call and after[key] != before[key])
 
 	tools = after["tools"]
 	level = user_agents.level_of(doc)
@@ -718,7 +762,7 @@ def _agent_card(user: str, call: dict) -> dict:
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
 		"ability": after["ability"],
-		"ability_label": level,
+		"ability_label": "Standard" if by_level else "Custom",
 		"ability_lines": card.level_lines(level, tools) if by_level else [],
 		"ability_changed": before is None or after["ability"] != before["ability"],
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
@@ -908,8 +952,6 @@ def describe_save(tool: str, args: dict) -> str:
 		picked = a.get("tools")
 		if isinstance(picked, list) and picked:
 			line += f" with {len(picked)} tools"
-		elif isinstance(a.get("ability"), str) and a["ability"] in user_agents.ABILITY_LEVELS:
-			line += f", {user_agents.ABILITY_LEVELS[a['ability']]}"
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"
 		return line.strip()

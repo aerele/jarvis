@@ -313,6 +313,12 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	# The delegate keeps its wire result, but the server-error buffer receives
 	# only the fixed safe shape below.
 	api_errors.record_call_tool_failure(tool, _app_learning_safe_failure_result(tool, result))
+	# A user agent's model reads ``code: message`` and repeats it to the person, so its failed
+	# answers are made plain last, after the real code was recorded above (Amendments 21).
+	if isinstance(result, dict) and result.get("ok") is False and _get_header("X-Jarvis-Session"):
+		from jarvis.chat import agent_errors
+
+		result = agent_errors.plain_for_session(_get_header("X-Jarvis-Session"), result)
 	return result
 
 
@@ -2729,6 +2735,29 @@ _DOCTYPE_KEYS = ("doctype", "parenttype", "reference_doctype", "target_doctype",
 _LEARNING_ENTRY_PREFIXES = ("jarvis.chat.personalise_api.", "jarvis.chat.voice_notes_api.")
 
 
+# Amendments 21: the changing tools of a user agent's chat. In an agent session each of them
+# parks a confirm card in EVERY mode (auto mode, "confirm all", an armed macro, an approved
+# skill run), like the braked tools: ``_run_tool`` adds them to ``_must_card``. A routine run is
+# not a session (``agent_context().routine``): its writes wait on the routine's approval gate.
+_AGENT_ALWAYS_CARD = frozenset(
+	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method"}
+)
+
+
+def _agent_always_card(tool: str) -> bool:
+	"""True when ``tool`` is one of ``_AGENT_ALWAYS_CARD`` and the call is in a user agent's
+	session. Fails closed: a session that cannot be read counts as an agent's."""
+	if tool not in _AGENT_ALWAYS_CARD:
+		return False
+	from jarvis.chat import user_agents
+
+	try:
+		context = user_agents.agent_context()
+	except Exception:
+		return True
+	return context is not None and not context.routine
+
+
 def _run_method_brakes(args) -> bool:
 	"""A run_method call that deletes or cancels (``run_method.needs_brake``)."""
 	from jarvis.tools.run_method import needs_brake
@@ -4405,6 +4434,14 @@ def _computer_reuse_ok(args) -> bool:
 	return computer.reuse_without_card(args)
 
 
+def _computer_opens_directly(args) -> bool:
+	"""Amendments 21 (F): ``computer_open`` for the agent's owner in the owner's web chat runs
+	without a card unless the agent's ``computer_ask_first`` is on. Fails closed."""
+	from jarvis.agents import computer
+
+	return computer.opens_directly(args)
+
+
 def _connector_call_is_safe_read(args) -> bool:
 	"""Action-aware carve-out for ``call_connector``'s confirm-first gate: return
 	True ONLY for a connector action the CURRENT user has explicitly ALLOWED and
@@ -4974,6 +5011,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# A person's button that promises a Confirm card (propose_next_action): parks
 		# in every mode, auto mode, armed macro and autorun included.
 		or bool(frappe.flags.get("jarvis_force_card"))
+		# A user agent's chat (Amendments 21): every agent can change records, so each
+		# change asks in every mode, as ``computer_open`` does.
+		or _agent_always_card(tool)
 	)
 	# Nor does a write to a skill or a learned skill, whichever tool names it: what
 	# they say is what later chats do, so a person sees each change. Two calls are
@@ -5084,7 +5124,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# hold); only a proven safe read is exempted here.
 	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
 	# RC16: the computer the person already confirmed is reused without a second card.
-	_computer_reuse = tool == "computer_open" and _computer_reuse_ok(args)
+	# Amendments 21 (F): the agent's own owner opens it at once too, unless the agent asks first.
+	_computer_reuse = tool == "computer_open" and (_computer_reuse_ok(args) or _computer_opens_directly(args))
 	# RC23: a sign-in with no saved login for the page parks a sign-in request card. Not in
 	# _GATED_WRITES (every other computer_act call runs at once), so no armed, skill or
 	# auto mode branch below ever runs it uncarded.

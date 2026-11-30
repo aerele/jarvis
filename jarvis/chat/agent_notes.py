@@ -71,7 +71,11 @@ def read(conv) -> list:
 	"""Unlocked snapshot of the queued entries ``[{"id","text"}, ...]`` for the
 	bracket build. The caller folds the texts into the bracket and passes the ids
 	to ``clear`` after a delivered send."""
-	return _parse(getattr(conv, _FIELD, None))
+	from jarvis.chat import agent_persona
+
+	# A conversation bound to a user agent also carries one live line that says who the agent
+	# is talking to (Amendments 21). It is never stored, so ``clear`` has nothing to remove.
+	return _parse(getattr(conv, _FIELD, None)) + agent_persona.agent_self_notes(conv)
 
 
 def append(conversation: str, note: str) -> None:
@@ -88,7 +92,8 @@ def clear(conversation: str, ids) -> None:
 	since AND any a concurrent overlapping turn also delivered but this one did
 	not drain. Atomic under a row lock; called only after a delivered send, so a
 	pre-ack failure leaves the queue intact for retry."""
-	ids = set(ids or ())
+	# The live "who is chatting" line is never stored, so there is nothing to remove for it.
+	ids = set(ids or ()) - {"agent-self"}
 	if not ids:
 		return
 	entries = _locked(conversation)

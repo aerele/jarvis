@@ -112,16 +112,18 @@ LEVEL_CHANGE = "Can make changes"
 LEVEL_CUSTOM = "Custom"
 ABILITY_LEVELS = {"read": LEVEL_READ, "change": LEVEL_CHANGE}
 _LEVEL_WORDS = {LEVEL_READ: "read", LEVEL_CHANGE: "change", LEVEL_CUSTOM: "custom"}
-# The core tools (Amendments 20). "Read only" gets the six reading tools; "Can make changes"
-# gets those six and the six changing tools, each of which parks a confirm card
-# (``jarvis.api._GATED_WRITES``). Everything else a level agent can do is an add-on
-# (``ADDON_TOOLS``), switched per agent. One source of truth: ``level_tools`` reads these.
+# The core tools (Amendments 20, one level since Amendments 21): every agent gets the six reading
+# tools and the six changing tools, each of which parks a confirm card
+# (``jarvis.api._GATED_WRITES``) in every mode of an agent chat (``api._agent_always_card``).
+# Everything else an agent can do is an add-on, switched per agent. One source of truth:
+# ``level_tools`` reads these.
 CORE_READ = ("get_schema", "get_list", "get_doc", "query", "run_report", "get_report_filters")
 CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method")
 # The per-agent switches (Amendments 20): the Jarvis User Agent field, the tools it adds
 # to a level agent, and whether it is on for an agent made before the field existed or
-# without it. A Custom agent never gets add-ons: its owner's picks are its list. ``memory``
-# and ``computer`` have their own switches and blocks (``MEMORY_TOOLS``, ``COMPUTER_TOOLS``).
+# without it. A Custom agent gets only the routines switch (Amendments 21): the other add-ons are
+# not for it, its owner's picks are its list. ``memory`` and ``computer`` have their own switches
+# and blocks (``MEMORY_TOOLS``, ``COMPUTER_TOOLS``).
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
@@ -155,6 +157,10 @@ COMPUTER_TOOLS = (
 COMPUTER_WEB_ONLY = "The computer works only in your chat with this agent in Jarvis, not here."
 COMPUTER_OFF = "This agent has no computer. Its owner can turn it on in the agent's settings."
 COMPUTER_SITE_OFF = "The computer is not available on this site."
+ROUTINES_NO_ROOM = (
+	"This agent can do too many other things to also set up routines. Its owner can pick fewer "
+	"tools, or ask the main Jarvis chat to make room."
+)
 COMPUTER_NO_ROOM = (
 	"This agent can do too many other things to also have a computer. Its owner can set it to "
 	"Read only, or pick fewer tools, in the agent's settings."
@@ -369,26 +375,27 @@ def is_pure_read(tool: str) -> bool:
 
 
 def level_of(row) -> str:
-	"""The agent's ability level. Blank, missing or unknown reads as Custom, so a row read
-	without the field, or saved before levels existed, never gains a tool."""
+	"""The agent's ability level. Amendments 21: there is ONE level now (the core 12 tools), so
+	a stored "Read only" reads as "Can make changes" and nothing keeps an agent from changing
+	records but the confirm card. Blank, missing or unknown reads as Custom (a legacy agent
+	with the owner's own picks), so a row read without the field never gains a tool."""
 	value = row.get("ability_level") if row is not None else None
-	return value if value in (LEVEL_READ, LEVEL_CHANGE) else LEVEL_CUSTOM
+	return LEVEL_CHANGE if value in (LEVEL_READ, LEVEL_CHANGE) else LEVEL_CUSTOM
 
 
 def level_word(row) -> str:
-	"""``read``, ``change`` or ``custom``."""
+	"""``change`` or ``custom``."""
 	return _LEVEL_WORDS[level_of(row)]
 
 
 def level_tools(level: str) -> list[str]:
-	"""The core tools a level gives, sorted: ``CORE_READ`` at "Read only", ``CORE_CHANGE`` at
-	"Can make changes" (Amendments 20), the ones registered on this site. Add-ons are not
-	here (``addon_tools``). Custom has no derived list: ``[]``."""
+	"""The core tools of an agent, sorted: ``CORE_CHANGE`` (the 12) for any agent that is not
+	Custom, the ones registered on this site. Add-ons are not here (``addon_tools``). Custom
+	has no derived list: ``[]``."""
 	if level not in (LEVEL_READ, LEVEL_CHANGE):
 		return []
-	core = CORE_READ if level == LEVEL_READ else CORE_CHANGE
 	pickable = pickable_tools()
-	return sorted(t for t in core if t in pickable)
+	return sorted(t for t in CORE_CHANGE if t in pickable)
 
 
 def addon_on(row, field: str) -> bool:
@@ -407,17 +414,17 @@ def connectors_available() -> bool:
 
 
 def addon_tools(row) -> list[str]:
-	"""The tools the add-on switches give a level agent, sorted: the routine tools
+	"""The tools the add-on switches give an agent, sorted: the routine tools
 	(``routines_enabled``), the connected-app tools (``apps_enabled`` and a connector on
 	the site) and the file tools (``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
-	Custom: ``[]``. ``recall``, ``remember`` and the computer tools follow their own
-	switches in ``effective_tools``."""
-	if level_of(row) == LEVEL_CUSTOM:
-		return []
+	Custom: only the routine tools, while the routines switch is on (Amendments 21).
+	``recall``, ``remember`` and the computer tools follow their own switches in
+	``effective_tools``."""
 	pickable = pickable_tools()
-	tools: set[str] = set()
-	if addon_on(row, ADDON_ROUTINES):
-		tools.update(t for t in ROUTINE_TOOLS if t in pickable)
+	routines = [t for t in ROUTINE_TOOLS if t in pickable] if addon_on(row, ADDON_ROUTINES) else []
+	if level_of(row) == LEVEL_CUSTOM:
+		return sorted(routines)
+	tools: set[str] = set(routines)
 	if addon_on(row, ADDON_APPS) and connectors_available():
 		tools.update(t for t in _CONNECTOR_TOOLS if t in pickable)
 	if addon_on(row, ADDON_FILES):
@@ -428,11 +435,20 @@ def addon_tools(row) -> list[str]:
 
 def ability_tools(row) -> list[str]:
 	"""The agent's tools without the memory pair and the computer: the level's core tools
-	plus its add-ons, or for Custom the owner's picks. What the card shows as ``tools``."""
+	plus its add-ons, or for Custom the owner's picks and then the routine tools while the
+	routines switch is on (the switch decides them, not the picks). What the card shows as
+	``tools``."""
 	level = level_of(row)
 	if level != LEVEL_CUSTOM:
 		return sorted({*level_tools(level), *addon_tools(row)})
-	return [t for t in picked_tools(row.get("tools_json")) if t not in MEMORY_TOOLS + AGENT_BUILDER_TOOLS]
+	return [*custom_picks(row), *addon_tools(row)]
+
+
+def custom_picks(row) -> list[str]:
+	"""A Custom agent's picked tools, without the ones that follow a switch of their own
+	(the memory pair, the agent builders and the routine tools)."""
+	skip = MEMORY_TOOLS + AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
+	return [t for t in picked_tools(row.get("tools_json")) if t not in skip]
 
 
 def effective_tools(row) -> list[str]:
@@ -456,6 +472,17 @@ def computer_fits(row) -> bool:
 	``MAX_TOOLS`` (the runtime's cap; admin and fleet refuse more)."""
 	memory = len(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else 0
 	return len(ability_tools(row)) + memory + len(COMPUTER_TOOLS) <= MAX_TOOLS
+
+
+def routines_fit(row) -> bool:
+	"""True when a Custom agent's picks leave room for the two routine tools under
+	``MAX_TOOLS`` (with the memory pair and, when it has one, the computer block). A level
+	agent always fits (Amendments 20, T5)."""
+	if level_of(row) != LEVEL_CUSTOM:
+		return True
+	memory = len(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else 0
+	block = len(COMPUTER_TOOLS) if cint(row.get("computer")) else 0
+	return len(custom_picks(row)) + len(ROUTINE_TOOLS) + memory + block <= MAX_TOOLS
 
 
 def computer_on(row) -> bool:
@@ -838,6 +865,13 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
 	if normalize_tool(tool) in ROUTINE_TOOLS and not web:
 		return "An agent adds routines only in its own chat in Jarvis, not here."
+	if (
+		normalize_tool(tool) in ROUTINE_TOOLS
+		and level_of(row) == LEVEL_CUSTOM
+		and addon_on(row, ADDON_ROUTINES)
+		and not routines_fit(row)
+	):
+		return ROUTINES_NO_ROOM
 	if normalize_tool(tool) in COMPUTER_TOOLS:
 		# Ahead of the level sentences: the computer is its own switch, and on a channel
 		# it is refused in its own words (no confirm, no take over, nobody watching).
@@ -877,7 +911,13 @@ NOT_SET_UP = (
 	"This agent is not set up for that. The person can ask the main Jarvis chat, or change "
 	"what this agent can do in its settings."
 )
-READ_ONLY_SENTENCE = "This agent can only read. The person can switch it to Can make changes in its settings."
+# A Custom agent's owner picked its abilities one by one (Amendments 21: no tool name is said).
+CUSTOM_NOT_SET_UP = (
+	"This agent is not set up for that. Its owner can ask the main Jarvis chat to change what it can do."
+)
+ROUTINES_OFF = (
+	"Routines are switched off for this agent. Its owner can switch them on in its settings, under Extras."
+)
 
 
 def _not_allowed(row, tool: str) -> str:
@@ -885,10 +925,11 @@ def _not_allowed(row, tool: str) -> str:
 	hears a tool name: the model repeats what it is told, so the sentence speaks the
 	product's words (Amendments 15). "Can only read" is said only when the tool is one a
 	"Can make changes" agent has; anything else the level lacks, and an add-on that is
-	switched off, gets ``NOT_SET_UP``. Custom keeps the per-tool sentence."""
+	switched off, gets ``NOT_SET_UP``; the routines switch has its own sentence. A Custom
+	agent hears no tool name either (Amendments 21)."""
 	level = level_of(row)
+	if tool in ROUTINE_TOOLS and not addon_on(row, ADDON_ROUTINES):
+		return ROUTINES_OFF
 	if level == LEVEL_CUSTOM:
-		return f"This agent is not allowed to use the {tool} tool. Its owner can add the tool on the Agents page."
-	if level == LEVEL_READ and tool in CORE_CHANGE:
-		return READ_ONLY_SENTENCE
+		return CUSTOM_NOT_SET_UP
 	return NOT_SET_UP

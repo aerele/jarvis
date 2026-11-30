@@ -101,6 +101,8 @@ KEEP_OPEN = (
 	"Keep the computer open while the conversation continues. Close it only when the person says "
 	"they are done or asks you to close it; it also closes by itself after 10 idle minutes."
 )
+# The owner's own chat opens the computer without a card; the model says so in one line.
+SAY_OPENING = "Tell the person in one short line that you are opening your computer."
 CARD_TITLE = "Open the computer?"
 CARD_SITES = "This agent can open:"
 CARD_ANY_SITE = "Any public website"
@@ -194,6 +196,39 @@ def available() -> bool:
 	except Exception:
 		return False
 	return bool(url and token)
+
+
+def enable_for_all() -> dict:
+	"""A one-off helper for a site (``bench --site <site> execute
+	jarvis.agents.computer.enable_for_all``), not a patch: switch the computer on for every
+	ENABLED agent that has it off and whose tools leave room (``computer_fits``). An agent whose
+	websites list is empty gets "any public website", as a new agent does. Each agent is saved
+	through its controller, so its checks run and it is pushed again. Returns
+	``{"changed": [agent names], "skipped": {agent name: reason}}``; nothing happens, and every
+	enabled agent is skipped with the reason, when the site does not offer the computer."""
+	rows = frappe.get_all(  # system context: an operator's one-off over every owner's agents
+		AGENT, filters={"enabled": 1, "computer": 0}, pluck="name", order_by="creation asc"
+	)
+	if not available():
+		return {"changed": [], "skipped": {name: SITE_OFF for name in rows}}
+	changed: list[str] = []
+	skipped: dict[str, str] = {}
+	for name in rows:
+		doc = frappe.get_doc(AGENT, name)
+		if not user_agents.computer_fits(doc):
+			skipped[name] = user_agents.COMPUTER_NO_ROOM
+			continue
+		doc.computer = 1
+		if not (doc.get("computer_sites") or "").strip():
+			doc.computer_sites_mode = MODE_ANY
+		try:
+			doc.save(ignore_permissions=True)
+		except Exception as exc:
+			frappe.db.rollback()
+			skipped[name] = str(exc)[:200]
+			continue
+		changed.append(name)
+	return {"changed": changed, "skipped": skipped}
 
 
 def logins_enabled() -> bool:
@@ -350,6 +385,7 @@ def _check_agent(agent: str, person: str) -> frappe._dict:
 			"enabled",
 			"visibility",
 			"computer",
+			"computer_ask_first",
 			"tools_json",
 			"memory_enabled",
 			"ability_level",
@@ -387,6 +423,9 @@ def _ctx(row, person: str, conversation: str) -> frappe._dict:
 		person=person,
 		conversation=conversation,
 		sites=agent_sites(row),
+		# Amendments 21 (F): the agent's own owner opens the computer without a card, unless the
+		# owner switched "Ask before opening the computer" on. Anyone else is always asked.
+		direct=row.owner == person and not cint(row.get("computer_ask_first")),
 	)
 
 
@@ -443,6 +482,15 @@ def precheck(args: dict) -> dict:
 		"sites": ctx.sites,
 		"seal": _seal(ctx.person, ctx.agent, ctx.conversation, ctx.sites, files),
 	}
+
+
+def opens_directly(args=None) -> bool:
+	"""The gate runs ``computer_open`` without a card: the chatting person owns the agent and
+	has not asked to be asked first (``computer_ask_first``). Fails closed."""
+	try:
+		return bool(_context().direct)
+	except Exception:
+		return False
 
 
 def reuse_without_card(args) -> bool:
@@ -727,6 +775,14 @@ def open_computer(files=None, agent=None, conversation=None, sites=None, seal=No
 	call without a card only to reuse the live computer the person already confirmed."""
 	if seal is None:
 		ctx = _context()
+		if ctx.direct:
+			# Amendments 21 (F): the owner's own chat opens at once. The files are checked as
+			# the person, the sites mode applies, and the pause after a busy or unreachable
+			# pool still holds (a live computer is reused whatever the pause).
+			paused = None if _live(ctx.agent, ctx.person) else open_refusal(ctx.agent, ctx.person)
+			if paused:
+				return {"done": False, "message": f"{paused} {NOT_NOW}"}
+			return _open(ctx, _hydrate(_file_names(files, ctx.person), ctx.person), may_acquire=True)
 		if files not in (None, "", []):
 			raise PermissionDeniedError(CONFIRM_AGAIN)
 		return _open(ctx, [], may_acquire=False)
@@ -786,17 +842,22 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	name = _insert_live(ctx, lease)
 	_audit(ctx, name, "open", ", ".join(names), started, ok=True)
 	clear_open_refusal(ctx.agent, ctx.person)
-	return _opened(bool(data.get("reused")), names)
+	return _opened(bool(data.get("reused")), names, say=ctx.direct)
 
 
-def _opened(reused: bool, names: list[str]) -> dict:
-	return {
+def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
+	note = f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}"
+	out = {
 		"state": "ready",
 		"reused": reused,
 		"files": names,
 		"work_folder": "/work",
-		"note": f"{OPEN_NOTE if logins_enabled() else OPEN_NOTE_NO_LOGIN} {KEEP_OPEN}",
+		"note": note,
 	}
+	if say and not reused:
+		# No card asked first, so the model says what it is doing (Amendments 21, F).
+		out["say"] = SAY_OPENING
+	return out
 
 
 def browse(url) -> dict:
@@ -1623,9 +1684,7 @@ def hand_back(agent_row, person: str) -> dict:
 	"""The agent may work the computer again. Safe to call twice, or from two windows at
 	once: the row is read with a lock, the pool sets control idempotently, and a hand back
 	that finds the agent in control answers like the first one."""
-	txn.replay_on_conflict(
-		lambda: _hand_back(agent_row, person), label="computer.hand_back", attempts=3
-	)
+	txn.replay_on_conflict(lambda: _hand_back(agent_row, person), label="computer.hand_back", attempts=3)
 	return view(agent_row, person)
 
 

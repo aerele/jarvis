@@ -72,6 +72,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._settle_level()
 		self._validate_tools()
 		self._validate_browser()
+		self._validate_routines()
 		self._validate_computer()
 		self._validate_runnable()
 		self._validate_card()
@@ -225,15 +226,16 @@ class JarvisUserAgent(NotRenamable, Document):
 		self.tools_json = json.dumps(sorted(picked))
 
 	def _settle_level(self):
-		"""The ability level (Amendments 13). A new agent with no level given is Custom when
-		it was given a tool list (even an empty one), else Read only. A saved agent whose
+		"""The ability level (Amendments 13, one level since Amendments 21). A new agent with no
+		level given is Custom when it was given a tool list (even an empty one), else the one
+		level (stored as "Can make changes"). A saved agent whose
 		tool list changes while its level does not becomes Custom: an explicit tool list
 		always means Custom, on every save path (Desk, REST, the prototype endpoints).
 		Runs before ``_validate_tools`` normalises the list."""
 		if self.is_new():
 			if not self.ability_level:
 				given = self.tools_json is not None and str(self.tools_json).strip() != ""
-				self.ability_level = user_agents.LEVEL_CUSTOM if given else user_agents.LEVEL_READ
+				self.ability_level = user_agents.LEVEL_CUSTOM if given else user_agents.LEVEL_CHANGE
 			return
 		before = self.get_doc_before_save()
 		if before is None or self._changed("ability_level"):
@@ -425,6 +427,18 @@ class JarvisUserAgent(NotRenamable, Document):
 					"or pick fewer tools, then turn the computer on."
 				)
 			)
+
+	def _validate_routines(self):
+		"""Amendments 21: the routines switch applies to a Custom agent too. A Custom agent whose
+		picks leave no room for the two routine tools (the 64 cap) cannot switch routines on:
+		a new agent starts with the switch off, and turning it on later is refused in plain
+		words, as the computer is."""
+		if not cint(self.routines_enabled) or user_agents.routines_fit(self):
+			return
+		if self.is_new():
+			self.routines_enabled = 0
+		elif self._changed("routines_enabled"):
+			frappe.throw(_(user_agents.ROUTINES_NO_ROOM))
 
 	def _validate_runnable(self):
 		"""The runtime refuses a whole push for an agent with no tools and no shell, so

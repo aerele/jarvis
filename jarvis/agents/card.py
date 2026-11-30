@@ -196,6 +196,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.
 			"computer": bool(cint(row.get("computer"))),
+			# Amendments 21 (F): ask on a card before the owner's own chat opens it.
+			"computer_ask_first": bool(cint(row.get("computer_ask_first"))),
 			"computer_available": extras["computer_available"],
 			# Saved logins need the computer and the operator's switch.
 			"logins_available": extras["computer_available"] and _logins_enabled(),
@@ -235,13 +237,14 @@ def ability_view(row, tools: list[str]) -> dict:
 	if level == user_agents.LEVEL_CUSTOM:
 		count = len(tools)
 		lines = [f"A custom set of {count} tool{'' if count == 1 else 's'}"]
-		can_change = any(not user_agents.is_pure_read(t) for t in tools)
+		can_change = any(not user_agents.is_pure_read(t) for t in tools if t not in user_agents.ROUTINE_TOOLS)
 	else:
-		can_change = level == user_agents.LEVEL_CHANGE
+		can_change = True
 		lines = level_lines(level, tools)
 	return {
 		"ability": user_agents.level_word(row),
-		"ability_label": level,
+		# One level since Amendments 21: the label is kept for older screens, with no level word.
+		"ability_label": "Custom" if level == user_agents.LEVEL_CUSTOM else "Standard",
 		"can_change": can_change,
 		"abilities": lines,
 	}
@@ -253,9 +256,9 @@ def level_lines(level: str, tools: list[str] | None = None) -> list[str]:
 	``tools`` is the agent's tool list (the level's core tools when not given), so an
 	add-on that is switched on adds its line and one that is off adds none."""
 	have = set(user_agents.level_tools(level) if tools is None else tools)
-	groups = _CORE_LINES + (_CHANGE_LINES if level == user_agents.LEVEL_CHANGE else ()) + _ADDON_LINES
+	groups = _CORE_LINES + _CHANGE_LINES + _ADDON_LINES
 	lines = [line for line, grants in groups if have.intersection(grants)]
-	if level == user_agents.LEVEL_CHANGE:
+	if user_agents.level_of({"ability_level": level}) != user_agents.LEVEL_CUSTOM:
 		lines.append("Asks you before it changes anything")
 	return lines
 

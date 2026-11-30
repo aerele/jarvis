@@ -16,7 +16,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.api import dispatch
-from jarvis.chat import user_agent_sync, user_agents
+from jarvis.chat import agent_persona, user_agent_sync, user_agents
 from jarvis.chat.confirm_card import build_card
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -290,27 +290,29 @@ class TestCoreCards(CoreCase):
 
 
 class TestPersonaPerLevel(CoreCase):
+	"""One persona for every agent (Amendments 21): the sections of ``agent_persona``."""
+
 	def body(self, **values):
 		agent = self.make_agent(**values)
-		return next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)["body"]
+		with patch("jarvis.agents.card.models_offered", return_value=[]):
+			return next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)["body"]
 
-	def test_read_only_says_read_records_and_run_reports(self):
-		about = user_agent_sync.ABOUT_YOU[READ]
-		self.assertTrue(about.startswith("You can read records and run reports."))
-		self.assertNotIn("create, update", about)
-		self.assertNotIn(user_agent_sync.HOW_TO, self.body(tools_json="[]", ability_level=READ, enabled=1))
+	def test_an_agent_says_it_reads_records_and_runs_reports(self):
+		body = self.body(tools_json="[]", ability_level=READ, enabled=1)
+		self.assertIn("You can: read records and run reports;", body)
 
-	def test_can_make_changes_lists_the_six_changes_and_the_card_rule(self):
-		about = user_agent_sync.ABOUT_YOU[CHANGE]
+	def test_an_agent_lists_the_six_changes_and_the_card_rule(self):
+		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
+		self.assertIn("create, update, delete, submit and cancel records (a card first)", body)
 		self.assertIn(
-			"You can also create, update, delete, submit and cancel records, and run record actions.", about
+			"Jarvis shows the person a card before any change is saved: do it right away, never ask "
+			"them to confirm in words.",
+			body,
 		)
-		self.assertIn("Jarvis shows the person a card before anything is written.", about)
-		self.assertIn("Do it right away; do not ask them to confirm in words.", about)
-		self.assertNotIn("send email", about.lower())
+		self.assertNotIn("send email (a card first)", body)
 
-	def test_how_to_is_only_for_can_make_changes_short_and_free_of_tool_names(self):
-		how = user_agent_sync.HOW_TO
+	def test_how_to_follows_the_changing_tools_short_and_free_of_tool_names(self):
+		how = agent_persona.HOW_TO
 		self.assertLessEqual(len(how), 500)
 		self.assertNotRegex(how, "[\u2013\u2014]")
 		without_paths = re.sub(r"frappe(\.\w+)+", "", how)
@@ -321,21 +323,19 @@ class TestPersonaPerLevel(CoreCase):
 		for words in ("comment", "tag", "assignment", "workflow"):
 			self.assertIn(words, how.lower())
 		self.assertIn(how, self.body(tools_json="[]", ability_level=CHANGE, enabled=1))
-		self.assertNotIn(how, self.body(tools_json="[]", ability_level=READ, enabled=1, agent_name="R"))
+		# a Custom agent with no changing pick gets no recipe
 		self.assertNotIn(
-			how, self.body(tools_json='["get_list"]', ability_level=CUSTOM, enabled=1, agent_name="C")
+			"Common jobs",
+			self.body(tools_json='["get_list"]', ability_level=CUSTOM, enabled=1, agent_name="C"),
 		)
 
-	def test_both_levels_say_what_to_do_when_there_is_no_tool_for_it(self):
-		for level in (READ, CHANGE):
-			text = user_agent_sync.ABOUT_YOU[level]
-			self.assertIn("not set up for that", text)
-			self.assertIn("main Jarvis chat", text)
-			self.assertIn("change your settings", text)
-			self.assertIn("Never say you did it.", text)
-			self.assertIn("Never mention tool names.", text)
-			self.assertIn("cannot create or change agents", text)
-			self.assertNotRegex(text, "[\u2013\u2014]")
+	def test_an_agent_says_what_to_do_when_there_is_no_way_to_do_it(self):
+		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
+		self.assertIn("You cannot send email.", body)
+		self.assertIn("Your owner can switch on in your settings (the gear)", body)
+		self.assertIn("never say you did what you did not", body)
+		self.assertIn("You cannot create or change agents", body)
+		self.assertNotRegex(body, "[\u2013\u2014]")
 
 
 class TestTelegramCore(CoreCase):

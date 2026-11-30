@@ -17,7 +17,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.agents import builder, card
-from jarvis.chat import user_agent_sync, user_agents
+from jarvis.chat import agent_persona, user_agent_sync, user_agents
 from jarvis.chat.confirm_card import build_card
 from jarvis.chat.pending_actions import _seal
 from jarvis.tests._pending_action_helpers import PendingActionTestMixin
@@ -221,28 +221,24 @@ class TestLevelSaveCard(CardCase):
 		):
 			self.assertNotIn(tool, text)
 
-	def test_a_level_save_shows_the_level_and_the_same_plain_lines_as_the_agent_card(self):
-		for word, level in (("read", READ), ("change", CHANGE)):
-			with self.subTest(level=level):
-				c, sealed, _t = self.parked("save_agent", {"agent_name": f"L {word}", "ability": word})
-				tools = user_agents.ability_tools({"ability_level": level})
-				lines = card.level_lines(level, tools)
-				self.assertEqual(c["ability_label"], level)
+	def test_a_save_shows_the_same_plain_lines_as_the_agent_card_and_no_level_word(self):
+		# One level since Amendments 21: ``ability`` is accepted and ignored, so every call gives one card.
+		for spec in ({}, {"ability": "read"}, {"ability": "change"}):
+			with self.subTest(spec=spec):
+				c, sealed, _t = self.parked("save_agent", {"agent_name": "Same", **spec})
+				tools = user_agents.ability_tools({"ability_level": CHANGE})
+				lines = card.level_lines(CHANGE, tools)
+				self.assertEqual(c["ability_label"], "Standard")
 				self.assertEqual(c["ability_lines"], lines)
-				self.assertEqual(lines, card.ability_view({"ability_level": level}, tools)["abilities"])
+				self.assertEqual(lines, card.ability_view({"ability_level": CHANGE}, tools)["abilities"])
 				self.assertEqual((c["tools"]["read"], c["tools"]["write"]), ([], []))
 				self.assertEqual(c["tools"]["count"], len(tools))
 				self.assert_no_tool_names(c)
-				# The sealed call carries the level, never a tool list.
-				self.assertEqual(sealed["ability"], word)
+				for word in ("Read only", "Can make changes"):
+					self.assertNotIn(word, json.dumps(c))
+				# The sealed call carries neither a level nor a tool list.
+				self.assertNotIn("ability", sealed)
 				self.assertNotIn("tools", sealed)
-
-	def test_a_read_only_card_does_not_offer_to_change_or_send(self):
-		c, _s, _t = self.parked("save_agent", {"agent_name": "Plain", "ability": "read"})
-		self.assertNotIn("Asks you before it changes anything", c["ability_lines"])
-		self.assertNotIn(
-			"Create, update, delete, submit and cancel records, and run record actions", c["ability_lines"]
-		)
 
 	def test_a_custom_save_lists_names_in_true_groups(self):
 		tools = ["get_list", "send_email", "download_pdf", "export_excel", "propose_routine", "save_routine"]
@@ -263,63 +259,66 @@ class TestLevelSaveCard(CardCase):
 
 
 class TestAboutYouBlock(AbilityCase):
+	"""One persona for every agent (Amendments 21): the old per-level ``ABOUT_YOU`` texts are gone,
+	the self-knowledge section is built from the agent's real tools (``agent_persona``)."""
+
 	def body(self, **values):
 		agent = self.make_agent(**values)
-		entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
+		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
+			entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
 		return entry["body"]
 
-	def test_a_read_only_agent_hears_what_it_can_and_cannot_do(self):
-		body = self.body(tools_json="[]", ability_level=READ, enabled=1)
-		self.assertIn(user_agent_sync.ABOUT_YOU[READ], body)
-		self.assertIn("settings", body)
-		self.assertIn("Can make changes", body)
-		self.assertIn("You can read records and run reports.", body)
-
-	def test_a_can_make_changes_agent_may_not_build_agents(self):
+	def test_a_new_agent_hears_what_it_can_and_cannot_do(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
-		self.assertIn(user_agent_sync.ABOUT_YOU[CHANGE], body)
+		self.assertIn(
+			"You can: read records and run reports; create, update, delete, submit and cancel", body
+		)
+		self.assertIn("You cannot send email", body)
+		self.assertIn(agent_persona.NO_AGENTS, body)
 		self.assertIn("Agents screen", body)
-		self.assertIn(user_agent_sync.HOW_TO, body)
+		self.assertIn(agent_persona.HOW_TO, body)
 
-	def test_a_can_make_changes_agent_acts_without_a_prose_confirm(self):
-		text = user_agent_sync.ABOUT_YOU[CHANGE]
-		self.assertIn("Do it right away", text)
-		self.assertIn("do not ask them to confirm in words", text)
+	def test_an_agent_acts_without_a_prose_confirm(self):
+		text = agent_persona.CARD_RULE
+		self.assertIn("do it right away", text)
+		self.assertIn("never ask them to confirm in words", text)
 		self.assertIn("card", text)
 		self.assertNotIn("always ask", text)
 
-	def test_no_level_tells_the_agent_to_ask_first(self):
+	def test_no_agent_is_told_to_ask_first(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertNotIn("Ask before", body)
 
-	def test_a_custom_agent_gets_a_neutral_line_with_no_settings_hint(self):
+	def test_a_custom_agent_with_a_changing_pick_hears_the_card_rule(self):
 		body = self.body(tools_json='["get_list"]', ability_level=CUSTOM, enabled=1)
-		self.assertIn(user_agent_sync.ABOUT_YOU[CUSTOM], body)
-		self.assertNotIn("settings", user_agent_sync.ABOUT_YOU[CUSTOM])
-		self.assertNotIn("Can make changes", body)
+		self.assertNotIn(agent_persona.CARD_RULE, body)
+		body = self.body(tools_json='["create_doc"]', ability_level=CUSTOM, enabled=1, agent_name="Writer")
+		self.assertIn(agent_persona.CARD_RULE, body)
 
-	def test_the_blocks_are_short_plain_and_free_of_dashes(self):
-		for level, text in user_agent_sync.ABOUT_YOU.items():
-			with self.subTest(level=level):
-				self.assertLess(len(text), 650)
-				self.assertNotRegex(text, "[–—]")
-				self.assertIn("Never mention tool names", text)
+	def test_the_framework_is_short_plain_and_free_of_dashes(self):
+		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
+		framework = body.split(agent_persona.OWNER_HEAD)[0]
+		self.assertLessEqual(len(framework), agent_persona.FRAMEWORK_BUDGET)
+		self.assertNotRegex(framework, "[\u2013\u2014]")
 
 	def test_the_block_sits_before_the_owners_instructions(self):
 		body = self.body(tools_json="[]", ability_level=READ, enabled=1, instructions="OWNER TEXT")
-		self.assertLess(body.index(user_agent_sync.ABOUT_YOU[READ]), body.index("OWNER TEXT"))
+		self.assertLess(body.index("You can: "), body.index("OWNER TEXT"))
 
 
 class TestPlainRefusals(AbilityCase):
-	def test_a_read_only_agent_says_it_can_only_read(self):
+	def test_a_tool_the_agent_does_not_have_is_not_set_up_with_no_tool_name(self):
+		agent = self.level_agent(CHANGE)
+		key = WEB_KEY.format(agent.agent_id)
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "add_comment"), user_agents.NOT_SET_UP)
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "send_email"), user_agents.NOT_SET_UP)
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "create_doc"))
+
+	def test_a_stored_read_only_agent_is_the_one_level_and_may_change_records(self):
 		agent = self.level_agent(READ)
 		key = WEB_KEY.format(agent.agent_id)
-		want = "This agent can only read. The person can switch it to Can make changes in its settings."
-		for tool in ("create_doc", "delete_doc", "run_method"):
-			with self.subTest(tool=tool):
-				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), want)
-		# A tool no level has is "not set up", with no tool name (Amendments 20).
-		self.assertEqual(user_agents.tool_refusal(key, OWNER, "add_comment"), user_agents.NOT_SET_UP)
+		for tool in ("create_doc", "delete_doc", "run_method", "get_list"):
+			self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool), tool)
 
 	def test_a_can_make_changes_agent_refuses_without_a_tool_name(self):
 		agent = self.level_agent(CHANGE)
@@ -327,11 +326,11 @@ class TestPlainRefusals(AbilityCase):
 		self.assertNotIn("send_email", out)
 		self.assertNotIn("tool", out)
 
-	def test_a_custom_agent_keeps_the_per_tool_sentence(self):
+	def test_a_custom_agent_hears_no_tool_name_either(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
 		self.assertEqual(
 			user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "add_comment"),
-			"This agent is not allowed to use the add_comment tool. Its owner can add the tool on the Agents page.",
+			user_agents.CUSTOM_NOT_SET_UP,
 		)
 
 
@@ -357,7 +356,7 @@ class TestTelegramWinsOverTheToolSentence(AbilityCase):
 	def test_a_read_outside_the_picks_keeps_the_pick_sentence(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
 		out = user_agents.tool_refusal(TELEGRAM_KEY.format(agent.agent_id), OWNER, "get_doc")
-		self.assertIn("not allowed to use the get_doc tool", out)
+		self.assertEqual(out, user_agents.CUSTOM_NOT_SET_UP)
 
 
 __all__ = ["DOCTYPE", "TOOL_IDS", "_as", "builder"]

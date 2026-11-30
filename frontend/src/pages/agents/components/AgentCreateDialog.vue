@@ -43,7 +43,9 @@
 				</template>
 
 				<template v-else>
-					<AgentAbilityChoice v-model="ability" />
+					<ul class="list-inside list-disc text-p-sm text-ink-gray-6" data-ability-lines>
+						<li v-for="line in ABILITY_LINES" :key="line">{{ line }}</li>
+					</ul>
 					<div
 						v-if="computerOffered"
 						class="flex items-center gap-3"
@@ -96,12 +98,11 @@ import { Button, Dialog, ErrorMessage, FormControl, Switch } from "frappe-ui";
 import JvSpinner from "@/components/JvSpinner.vue";
 import * as api from "@/api/agentsFramework";
 import { startUserAgentChat } from "@/api/userAgents";
-import { DEFAULT_ABILITY, JOB_STARTERS } from "@/lib/agentAbility";
+import { ABILITY_LINES, JOB_STARTERS } from "@/lib/agentAbility";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { openAgentThread } from "@/lib/agentThread";
 import { waitForAgentChat } from "@/lib/agentStartLoop";
 import { errMessage } from "@/lib/errors";
-import AgentAbilityChoice from "./AgentAbilityChoice.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 
 const props = defineProps({ modelValue: { type: Boolean, default: false } });
@@ -115,7 +116,6 @@ const name = ref("");
 const shape = ref(AVATAR_SHAPES[0].value);
 const color = ref(AVATAR_COLORS[0].value);
 const job = ref("");
-const ability = ref(DEFAULT_ABILITY);
 const computer = ref(true);
 // the site offers a computer (get_agent_limits.computer_available); the switch shows only then
 const computerOffered = ref(false);
@@ -138,14 +138,13 @@ watch(
 		shape.value = AVATAR_SHAPES[0].value;
 		color.value = AVATAR_COLORS[0].value;
 		job.value = "";
-		ability.value = DEFAULT_ABILITY;
 		computer.value = true;
 		loadOffer();
 		error.value = "";
 		preparing.value = false;
 		timedOut.value = false;
 		created = null;
-	}
+	},
 );
 onBeforeUnmount(() => run++);
 
@@ -177,7 +176,6 @@ async function create() {
 			avatar_shape: shape.value,
 			avatar_color: color.value,
 			job: job.value.trim(),
-			ability: ability.value,
 			enabled: 1,
 			// the switch is only sent where the site offers a computer
 			...(computerOffered.value ? { computer: computer.value } : {}),
@@ -211,7 +209,7 @@ async function openThread() {
 				return false;
 			}
 		},
-		{ shouldStop: () => mine !== run }
+		{ shouldStop: () => mine !== run },
 	);
 	if (mine !== run) return;
 	preparing.value = false;

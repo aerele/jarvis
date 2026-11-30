@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import checks
-from jarvis.agents.steps import GATE_KEY, GateParked, StepContext, plan
+from jarvis.agents.steps import GATE_KEY, GateParked, StepContext, StepError, plan
 
 APPROVAL = "Jarvis Approval Request"
 MAX_GATE_ITEMS = 50
@@ -75,10 +75,34 @@ def _nothing_to_approve(set_aside: int) -> str:
 	return _("Nothing to approve. {0} items were set aside.").format(set_aside)
 
 
+MAX_NOTICE = 1500
+
+
 def notify_owner(ctx: StepContext, params: dict) -> dict:
+	"""Tell the run's own person: a notice in Jarvis and, when they linked Telegram to the
+	agent, there too (``runner._notify``). The words are the ``template`` (``{title}`` and
+	``{count}``), and/or the text an earlier step made (``body_from``, ``out.key``): plain text
+	only, at most ``MAX_NOTICE`` characters. The person is always the run's person, never a
+	value from the model."""
 	from jarvis.agents import runner
 
 	count = len(ctx.items(params["input_from"])) if params.get("input_from") else 0
-	text = params["template"].replace("{title}", ctx.title or "").replace("{count}", str(count))
-	runner._notify(ctx.run_user, ctx.agent, _("Routine {0}").format(ctx.title), text)
+	text = (params.get("template") or "").replace("{title}", ctx.title or "").replace("{count}", str(count))
+	if params.get("body_from"):
+		body = notice_text(ctx.resolve(params["body_from"]))
+		if not body and not text:
+			raise StepError("invalid_input", _("The summary step did not give any text to send."))
+		text = f"{text}\n{body}".strip() if text and body else (body or text)
+	runner._notify(ctx.run_user, ctx.agent, _("Routine {0}").format(ctx.title), text[:MAX_NOTICE])
 	return {"sent_to": ctx.run_user}
+
+
+def notice_text(value) -> str:
+	"""A text a step made as plain notice text: markup stripped, line breaks kept, no control
+	characters, at most ``MAX_NOTICE`` characters. Anything that is not text gives ""."""
+	if not isinstance(value, str):
+		return ""
+	lines = [" ".join(line.split()) for line in frappe.utils.strip_html(value).splitlines()]
+	text = "\n".join(line for line in lines if line)
+	text = "".join(c for c in text if c == "\n" or c.isprintable())
+	return text[:MAX_NOTICE].strip()

@@ -67,7 +67,7 @@ function tableNote(t) {
 	if (t.extra_columns > 0) parts.push(`+${t.extra_columns} more columns`);
 	if (t.unknown_columns > 0)
 		parts.push(
-			`${t.unknown_columns} unrecognized field${t.unknown_columns === 1 ? "" : "s"} ignored`
+			`${t.unknown_columns} unrecognized field${t.unknown_columns === 1 ? "" : "s"} ignored`,
 		);
 	return parts.join(" · ");
 }
@@ -642,7 +642,10 @@ function tableNote(t) {
 				<!-- A level (Amendments 15): its label and plain lines, never tool names.
 				     The level fully determines the tools, and the call carries the level. -->
 				<template v-if="card.ability_lines?.length">
-					<div class="jv-pcard-kv">
+					<div
+						v-if="card.ability_label && card.ability_label !== 'Standard'"
+						class="jv-pcard-kv"
+					>
 						<span>Can do</span>
 						<b
 							><Badge

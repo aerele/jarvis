@@ -36,14 +36,12 @@ long.
    person's roles, the tools an agent may be given, the starter routines that suit them,
    the questions, their limit of 5 agents, and the agents they already have.
 2. Ask the questions one at a time, in plain words. Do not ask for tool names.
-   Pick what the agent can do from the job: `ability="read"` (Read only: reads
-   records and runs reports) or `ability="change"` (Can make changes: also
-   creates, updates, deletes, submits and cancels records, and runs record
-   actions such as comments, tags and assignments; each change asks the person
-   first). Sending email is not part of either: say it is not set up. Start
-   with `read`. Pass `tools=[...]` only when the person
-   asks for an exact list: that makes the agent Custom.
-3. Call `jarvis__propose_agent(agent_name=..., instructions=..., ability=...)`.
+   Every agent can read records, run reports, and create, update, delete, submit
+   and cancel records, and run record actions such as comments, tags and
+   assignments; each change asks the person first on a card. Sending email is
+   not part of it: say it is not set up. Pass `tools=[...]` only when the person
+   asks for an exact list: that makes a legacy Custom agent.
+3. Call `jarvis__propose_agent(agent_name=..., instructions=...)`.
    Show the person the `preview` lines. If `problems` is not empty, fix them and
    check again.
 4. When the person agrees, call `jarvis__save_agent` with the same details.
@@ -77,8 +75,8 @@ Rules I follow:
 
 - Every step that changes data or sends something comes after a `gate.approval`,
   and writes only what the gate showed.
-- A step may use only tools the agent has. A routine that changes or sends
-  things needs an agent that can make changes (`ability="change"`).
+- A step may use only tools the agent has. A routine that sends email
+  needs an agent that can send email.
 - Each step can name its result (`out`) and later steps read it (`input_from`).
 - A `think.json` step copies names and amounts from its input. I always add the
   validator `names_and_numbers_from_input`.

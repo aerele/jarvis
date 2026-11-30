@@ -1,28 +1,13 @@
-// What an agent may do, in two plain choices. The backend decides the real tool set from the
-// choice (create_agent / update_agent `ability`); the screen never names a tool.
-export const ABILITY_OPTIONS = [
-	{
-		value: "read",
-		label: "Read only",
-		text: "Reads records and runs reports.",
-		lines: ["Reads records and runs reports"],
-	},
-	{
-		value: "change",
-		label: "Can make changes",
-		text: "Also creates, updates, deletes, submits and cancels records.",
-		lines: [
-			"Reads records and runs reports",
-			"Creates, updates, deletes, submits and cancels records",
-			"Asks you before it changes anything",
-		],
-	},
+// What every agent may do, in plain lines (one level: Amendments 21). The backend decides the real
+// tool set; the screen never names a tool.
+export const ABILITY_LINES = [
+	"Reads records and runs reports",
+	"Creates, updates, deletes, submits and cancels records",
+	"Asks you before it changes anything",
 ];
 
-export const DEFAULT_ABILITY = "read";
-
-// The extras of a Read only or Can make changes agent: a switch each, saved with the agent.
-// `key` is the field of update_agent and the AgentDTO; `on` is the default. A custom agent has none.
+// The extras of an agent: a switch each, saved with the agent.
+// `key` is the field of update_agent and the AgentDTO; `on` is the default. A legacy custom agent has only the routines switch.
 export const EXTRAS = [
 	{
 		key: "routines_enabled",

@@ -38,6 +38,7 @@
   "browser_mode",
   "browser_sites",
   "computer",
+  "computer_ask_first",
   "computer_sites_mode",
   "computer_sites",
   "sync_section",
@@ -277,6 +278,14 @@
    "fieldtype": "Check",
    "label": "Has a computer",
    "description": "On: the agent can open a private computer with a web browser and a shell for the person using it. Needs the computer to be set up for this site by Jarvis support."
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.computer",
+   "description": "On: opening the computer asks the person on a card first. Off (default): the owner's chat opens it right away. A person the agent is shared with is always asked.",
+   "fieldname": "computer_ask_first",
+   "fieldtype": "Check",
+   "label": "Ask before opening the computer"
   },
   {
    "default": "list",

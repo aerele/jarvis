@@ -59,7 +59,7 @@ describe("AgentCreateDialog wizard", () => {
 		await click(w, "Create");
 		await flushPromises();
 		expect(api.createAgent).toHaveBeenCalledWith(
-			expect.objectContaining({ avatar_shape: "hexagon", avatar_color: "#db2777" })
+			expect.objectContaining({ avatar_shape: "hexagon", avatar_color: "#db2777" }),
 		);
 	});
 
@@ -99,14 +99,15 @@ describe("AgentCreateDialog wizard", () => {
 		expect(w.find("textarea.fc").element.value).toBe("Watch stock and tell me early.");
 	});
 
-	it("step 3 is the two-option choice and defaults to Read only", async () => {
+	it("step 3 lists what every agent may do, with no level choice", async () => {
 		const w = mountWizard();
 		await w.find("input.fc").setValue("Stock bot");
 		await click(w, "Next");
 		await click(w, "Next");
 		expect(w.find("h2").text()).toBe("What may it do?");
-		expect(w.find("[data-ability='read']").attributes("aria-pressed")).toBe("true");
-		expect(w.find("[data-ability='change']").attributes("aria-pressed")).toBe("false");
+		expect(w.find("[data-ability-lines]").text()).toContain("Reads records and runs reports");
+		expect(w.find("[data-ability]").exists()).toBe(false);
+		expect(w.text()).not.toContain("Read only");
 	});
 
 	it("Back keeps what was typed", async () => {
@@ -120,7 +121,7 @@ describe("AgentCreateDialog wizard", () => {
 		expect(w.find("textarea.fc").element.value).toBe("My job text");
 	});
 
-	it("Create sends the name, look, job and ability, then opens the agent's own thread", async () => {
+	it("Create sends the name, look and job, then opens the agent's own thread", async () => {
 		const dto = { name: "UA-1", agent_name: "Stock bot" };
 		api.createAgent.mockResolvedValue(dto);
 		ua.startUserAgentChat.mockResolvedValue({
@@ -133,7 +134,6 @@ describe("AgentCreateDialog wizard", () => {
 		await click(w, "Next");
 		await w.find("textarea.fc").setValue("Watch stock.");
 		await click(w, "Next");
-		await w.find("[data-ability='change']").trigger("click");
 		await click(w, "Create");
 		await flushPromises();
 		expect(api.createAgent).toHaveBeenCalledWith({
@@ -141,7 +141,6 @@ describe("AgentCreateDialog wizard", () => {
 			avatar_shape: "circle",
 			avatar_color: "#2563eb",
 			job: "Watch stock.",
-			ability: "change",
 			enabled: 1,
 		});
 		expect(w.emitted("created")[0]).toEqual([dto]);
@@ -161,7 +160,7 @@ describe("AgentCreateDialog wizard", () => {
 		});
 		let openAtPush = null;
 		router.push.mockImplementation(
-			() => (openAtPush = w.emitted("update:modelValue")?.at(-1)?.[0])
+			() => (openAtPush = w.emitted("update:modelValue")?.at(-1)?.[0]),
 		);
 		await w.find("input.fc").setValue("Stock bot");
 		await click(w, "Next");
@@ -178,7 +177,7 @@ describe("AgentCreateDialog wizard", () => {
 	it("never hands the new agent to the root chat", async () => {
 		const src = (await import("node:fs")).readFileSync(
 			"src/pages/agents/components/AgentCreateDialog.vue",
-			"utf8"
+			"utf8",
 		);
 		expect(src).not.toMatch(/chatPrefill|Help me set up/);
 	});

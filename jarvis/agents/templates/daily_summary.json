@@ -1,0 +1,46 @@
+{
+	"key": "daily_summary",
+	"title": "Daily summary to me",
+	"summary": "Every day, read a list of records, write a short summary of them and tell you (in Jarvis, and on Telegram when you linked it).",
+	"roles": ["Sales User", "Sales Manager", "Stock User", "Accounts User"],
+	"tools": ["get_list"],
+	"questions": [
+		{"key": "doctype", "text": "Which record type do you want summarised?", "default": "Sales Order"},
+		{"key": "fields", "text": "Which fields of it matter?", "default": ["name", "customer", "status", "grand_total", "delivery_date"]},
+		{"key": "filters", "text": "Which records count (a filter)?", "default": {"docstatus": 1, "status": ["not in", ["Completed", "Closed", "Cancelled"]]}}
+	],
+	"trigger": {"type": "schedule", "cron": "0 9 * * *"},
+	"steps": [
+		{
+			"step": "erp.list",
+			"label": "Read the records",
+			"out": "records",
+			"params": {
+				"doctype": "@doctype",
+				"filters": "@filters",
+				"fields": "@fields",
+				"limit": 50
+			}
+		},
+		{
+			"step": "think.json",
+			"label": "Write a short summary",
+			"out": "summary",
+			"params": {
+				"prompt": "Write a short plain summary for the person of these records: how many there are, the main figures (totals, the biggest ones) and anything late or unusual. Use only what is in the input and do not invent anything. At most 900 characters, plain text, no headings.",
+				"input_from": "records",
+				"output_schema": {
+					"type": "object",
+					"required": ["text"],
+					"properties": {"text": {"type": "string", "maxLength": 1500}}
+				},
+				"validators": ["required_fields"]
+			}
+		},
+		{
+			"step": "notify.owner",
+			"label": "Tell you",
+			"params": {"template": "Your daily summary for {title}:", "body_from": "summary.text"}
+		}
+	]
+}
