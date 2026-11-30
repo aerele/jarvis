@@ -10,6 +10,7 @@ Expected outcomes set the row's final status here and return; unexpected errors 
 and the worker turns them into a Failed row.
 """
 
+import copy
 import difflib
 import math
 import re
@@ -17,6 +18,7 @@ from datetime import datetime
 
 import frappe
 from frappe import _
+from frappe.permissions import get_user_permissions
 from frappe.utils import (
 	cint,
 	escape_html,
@@ -75,9 +77,12 @@ def merge_values(s, reading: dict) -> dict:
 	return values
 
 
-def _readable_names(doctype: str, filters=None, or_filters=None, fields=None, limit=None) -> list[dict]:
+def _readable_names(
+	doctype: str, filters=None, or_filters=None, fields=None, limit=None, raise_denied: bool = False
+) -> list[dict]:
 	"""``frappe.get_list`` as the current (uploader) session. No read permission on the
-	doctype counts as no records: the value stays unresolved and nothing leaks."""
+	doctype counts as no records (the value stays unresolved and nothing leaks), unless
+	``raise_denied`` asks for the ``PermissionError`` itself."""
 	try:
 		return frappe.get_list(
 			doctype,
@@ -87,12 +92,39 @@ def _readable_names(doctype: str, filters=None, or_filters=None, fields=None, li
 			limit_page_length=limit or 0,
 		)
 	except frappe.PermissionError:
+		if raise_denied:
+			raise
 		return []
 
 
-def _find_exact(doctype: str, value: str) -> str | None:
-	rows = _readable_names(doctype, filters={"name": value}, limit=1)
+def _find_exact(doctype: str, value: str, *, unreadable_ok: bool = False) -> str | None:
+	"""The record named ``value`` that the uploader can read. With ``unreadable_ok``, a
+	doctype the uploader may not read at all (a Purchase User and UOM) falls back to
+	``_exists_exactly``; a readable doctype whose record their User Permissions hide
+	stays unresolved."""
+	try:
+		rows = _readable_names(doctype, filters={"name": value}, limit=1, raise_denied=unreadable_ok)
+	except frappe.PermissionError:
+		return _exists_exactly(doctype, value)
 	return rows[0]["name"] if rows else None
+
+
+def _exists_exactly(doctype: str, value: str) -> str | None:
+	"""``value`` when a record has exactly that name, read WITHOUT permissions on purpose.
+	The value came from the uploader's own document, and the insert (run as them) checks the
+	same existence without permissions (``get_invalid_links``). Exact names only: never a
+	guess or a candidate list, so no other record's name leaks. Never for a sensitive
+	doctype (the intake deny-list), a virtual or single one, or a name outside the
+	uploader's User Permissions on that doctype."""
+	meta = frappe.get_meta(doctype)
+	if guards.refused_by_name(doctype) or meta.issingle or meta.get("is_virtual"):
+		return None
+	allowed = get_user_permissions(frappe.session.user).get(doctype)
+	if allowed and value not in {p.get("doc") for p in allowed}:
+		return None
+	name = frappe.db.get_value(doctype, value, "name")
+	# str(): an autoincrement doctype returns an int name.
+	return value if name is not None and str(name) == value else None
 
 
 def _find_close_match(doctype: str, value: str) -> str | None:
@@ -120,7 +152,8 @@ def _candidates(doctype: str, value: str) -> list[str]:
 
 
 def _resolve_one(doctype: str, value, *, fuzzy: bool, memo: dict) -> tuple[str | None, list[str]]:
-	"""(resolved name or None, candidates). Always as the current session user. ``memo``
+	"""(resolved name or None, candidates). As the current session user, except an exact
+	name in a doctype they cannot read (``_find_exact``). ``memo``
 	lives for one ``resolve_links`` call: a sheet repeating the same value queries once."""
 	if _blank(value):
 		return None, []
@@ -132,7 +165,9 @@ def _resolve_one(doctype: str, value, *, fuzzy: bool, memo: dict) -> tuple[str |
 
 
 def _lookup(doctype: str, text: str, fuzzy: bool) -> tuple[str | None, list[str]]:
-	name = _find_exact(doctype, text)
+	# Match fields (a supplier, a customer) never fall back: a counterparty the uploader
+	# cannot read stays unresolved.
+	name = _find_exact(doctype, text, unreadable_ok=not fuzzy)
 	# The database compares names case-insensitively; a field that is not a match field
 	# keeps only a value that is the record's name exactly, never a re-cased guess.
 	if name and not fuzzy and name != text:
@@ -479,6 +514,9 @@ def missing_fields(s, values: dict, unresolved: list[dict]) -> list[dict]:
 		)
 
 	for fieldname in header:
+		# Frappe fills a fetch_from field on insert once its source link has a value.
+		if intake_spec.fetched_from_value(meta.get_field(fieldname), values):
+			continue
 		if _blank(values.get(fieldname)):
 			add(fieldname, None, _label(meta, fieldname))
 	table = (s.table or {}).get("fieldname")
@@ -503,6 +541,8 @@ def missing_fields(s, values: dict, unresolved: list[dict]) -> list[dict]:
 				if df.fieldname not in columns and intake_spec.depends_mandatory(df, row)
 			]
 			for fieldname in row_columns:
+				if intake_spec.fetched_from_value(child_meta.get_field(fieldname), row):
+					continue
 				if _blank(row.get(fieldname)):
 					add(fieldname, i, _label(child_meta, fieldname))
 	return out
@@ -702,11 +742,17 @@ def create(
 			# instead of inserting a second one.
 			row.db_set({"draft_doctype": doc.doctype, "draft_name": doc.name})
 		lines = _ignored_blanks(s, values, missing, unresolved)
+		field_count = len(lines)
+		mismatch = _total_mismatch(row, doc)
+		if mismatch:
+			lines.append(mismatch)
 		_attach_and_comment(row, doc, lines, resumed, note)
 	status = "Needs Review" if missing else "Success"
 	summary = f"Draft ready: {doc.doctype} {doc.name}"
-	if lines:
-		summary += f" ({len(lines)} field(s) to check)"
+	if field_count:
+		summary += f" ({field_count} field(s) to check)"
+	if mismatch:
+		summary += f". {mismatch}"
 	row.db_set(
 		{
 			"status": status,
@@ -716,8 +762,29 @@ def create(
 		}
 	)
 	_guarded(_write_back, row, trigger, status, doc.name)
-	notify.notify(uploader, _with_note(f"Draft ready: {doc.doctype} {doc.name}", note), doc)
+	bell = f"Draft ready: {doc.doctype} {doc.name}" + (f". {mismatch}" if mismatch else "")
+	notify.notify(uploader, _with_note(bell, note), doc)
 	return doc.doctype, doc.name
+
+
+def _total_mismatch(row, doc) -> str:
+	"""A plain sentence when the file's printed grand total and the draft's differ by more
+	than the tolerance (the larger of 1.00 and 0.5 % of the printed total); else ``""``.
+	Nothing is said when no total was read (or it is not a number), the target has no
+	``grand_total``, or the draft's total was not computed. The draft matches when its
+	grand total or its rounded total is within the tolerance."""
+	if not doc.meta.get_field("grand_total") or not doc.get("grand_total"):
+		return ""
+	raw = frappe.parse_json(row.get("reading_json") or "{}").get(intake_spec.DOCUMENT_TOTAL)
+	read = _number(raw, "Currency", _site_formats()[0])
+	if read is None:
+		return ""
+	made = doc.get("grand_total")
+	rounded = doc.get("rounded_total") if doc.meta.get_field("rounded_total") else None
+	tolerance = max(1.0, 0.005 * abs(read))
+	if any(abs(total - read) <= tolerance for total in (made, rounded) if total):
+		return ""
+	return f"Total differs: invoice {read:,.2f}, draft {made:,.2f}"
 
 
 def existing_draft(row) -> tuple[str, str] | None:
@@ -781,6 +848,40 @@ def _attach_and_comment(row, doc, lines: list[str], resumed: bool, note: str = "
 		_guarded(doc.add_comment, "Comment", "<br>".join(escape_html(line) for line in lines + extra))
 
 
+def _fill_taxes(doc) -> None:
+	"""Let an ERPNext transaction fill its own missing values (tax template and rows, party
+	details) before the insert, as ERPNext does for the documents it maps. A server-side
+	insert only runs ``set_missing_values(for_validate=True)``, which picks the template but
+	appends no rows, so a draft would keep a template and no tax rows. ERPNext fills only
+	what is empty, so read values survive. Does nothing for a target without
+	``set_missing_values`` or a ``taxes`` table, or one that already has tax rows."""
+	if not (doc.meta.get_field("taxes") and hasattr(doc, "set_missing_values")) or doc.get("taxes"):
+		return
+	doc.set_missing_values()
+
+
+def _filled_doc(payload: dict):
+	"""The Document for ``payload`` with ERPNext's missing values filled, best effort: the
+	fill can raise on a partly read payload, and a draft that used to save without taxes
+	must still save. On a failure the fill is rolled back and the Document is rebuilt from
+	the payload, since the failed call may have half-changed it."""
+	# new_doc, not get_doc: it applies the doctype's and the uploader's defaults (the company
+	# first of all) the way a new form does. ERPNext's fill needs the company and would stop
+	# with "Please select a Company", because get_doc only gets those defaults inside insert().
+	doc = frappe.new_doc(payload["doctype"])
+	doc.update({k: v for k, v in copy.deepcopy(payload).items() if k != "doctype"})
+	savepoint = "jarvis_intake_fill"
+	frappe.db.savepoint(savepoint)
+	try:
+		_fill_taxes(doc)
+	except Exception:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.log_error(title="Jarvis intake: tax fill skipped", message=frappe.get_traceback())
+		return frappe.get_doc(copy.deepcopy(payload))
+	frappe.db.release_savepoint(savepoint)
+	return doc
+
+
 def _insert(
 	row, trigger, s, values: dict, allow_missing: bool, keep: bool = False, tell_uploader: bool = True
 ):
@@ -796,7 +897,8 @@ def _insert(
 	savepoint = "jarvis_intake_draft"
 	frappe.db.savepoint(savepoint)
 	try:
-		doc = frappe.get_doc(payload).insert(ignore_mandatory=allow_missing)
+		doc = _filled_doc(payload)
+		doc.insert(ignore_mandatory=allow_missing)
 	except frappe.PermissionError:
 		frappe.db.rollback(save_point=savepoint)
 		_fail(row, trigger, guards.create_refusal_text(s.target), tell_uploader=tell_uploader, keep=keep)
@@ -846,18 +948,21 @@ def _write_back(row, trigger, status: str, draft_name: str | None) -> None:
 	if trigger.get("intake_source") != "Record" or not row.target_docname:
 		return
 	record_doctype = trigger.get("intake_record_doctype")
-	if not record_doctype:
-		return
+	status_field = trigger.get("intake_status_field")
+	link_field = trigger.get("intake_link_field")
+	if not record_doctype or not (status_field or link_field):
+		return  # nothing configured to write: not even a look at the record
 	if cint(frappe.db.get_value(record_doctype, row.target_docname, "docstatus")) in (1, 2):
-		frappe.log_error(
-			title="Jarvis intake: write-back skipped",
-			message=f"{record_doctype} {row.target_docname} is submitted or cancelled; its status field was not changed.",
-		)
+		# Expected for a rule on submitted records: the books' documents stay as they are.
+		# One manager-facing line on the row (never over a failure reason already there).
+		if not row.get("detail"):
+			row.db_set(
+				"detail",
+				f"Status not written back: {record_doctype} {row.target_docname} is submitted or cancelled.",
+			)
 		return
 	meta = frappe.get_meta(record_doctype)
 	updates = {}
-	status_field = trigger.get("intake_status_field")
-	link_field = trigger.get("intake_link_field")
 	if status_field and meta.has_field(status_field):
 		updates[status_field] = status
 	if link_field and draft_name and meta.has_field(link_field):
