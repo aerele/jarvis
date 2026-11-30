@@ -83,20 +83,92 @@ export function compactMoney(value, currency, precision, maxLength = 14) {
 	return `${prefix}${suffix}`;
 }
 
-// Compact signed net for calendar cells: +₹44.2k, −₹1.0L. The unit follows the
-// template: chosen from the unrounded value, so 99950 reads ₹100.0k, not ₹1.0L.
-export function netLabel(value, currency = "INR") {
+// Unit ladders (OD-C): the units follow the currency, in the cell, the selected-day line, the
+// legend and netLabel. INR reads k / L / Cr (no kCr or LCr); every other currency k / M / B / T.
+const INR_UNITS = [
+	{ digits: 3, suffix: "k", name: "thousand" },
+	{ digits: 5, suffix: "L", name: "lakh" },
+	{ digits: 7, suffix: "Cr", name: "crore" },
+];
+const OTHER_UNITS = [
+	{ digits: 3, suffix: "k", name: "thousand" },
+	{ digits: 6, suffix: "M", name: "million" },
+	{ digits: 9, suffix: "B", name: "billion" },
+	{ digits: 12, suffix: "T", name: "trillion" },
+];
+const unitLadder = (currency) => (currency === "INR" ? INR_UNITS : OTHER_UNITS);
+
+// The caption and legend copy of the phone month view: the currency symbol, the unit key
+// ("k thousand · L lakh · Cr crore") and the top unit (the cap glyph starts at 1,000 of it).
+export const currencySymbol = (currency) => symbol(currency).trim();
+export const unitKey = (currency) =>
+	unitLadder(currency)
+		.map(({ suffix, name }) => `${suffix} ${name}`)
+		.join(" · ");
+export const topUnit = (currency) => unitLadder(currency).at(-1).suffix;
+const MINUS = "\u2212";
+const CAP = { positive: "\u25B2", negative: "\u25BC" };
+
+// The sign (-1, 0, 1) of the value rounded to whole units: a net of 0.40 is a plain zero, so
+// it carries no sign and a neutral colour. Anything that is not a plain decimal reads as 0.
+export function compactSign(value) {
 	const parsed = decimal(value);
-	if (!parsed) return "—";
-	const units = BigInt(parsed.integer + parsed.fraction);
-	const scale = NET_SCALES.find(
-		({ digits }) => units >= 10n ** BigInt(digits + parsed.precision)
+	if (!parsed) return 0;
+	const whole = BigInt(
+		roundedQuotient(BigInt(parsed.integer + parsed.fraction), parsed.precision, 0)
 	);
-	const compact = scale
-		? roundedQuotient(units, parsed.precision + scale.digits, 1) + scale.suffix
-		: roundedQuotient(units, parsed.precision, 0);
-	const prefix = parsed.negative ? "−" : units > 0n ? "+" : "";
-	return `${prefix}${symbol(currency)}${compact}`;
+	if (whole === 0n) return 0;
+	return parsed.negative ? -1 : 1;
+}
+
+// One abbreviation rule for every compact money figure (algorithm of the plan, section 3.5).
+// Every rounding starts from the ORIGINAL value, half away from zero on the decimal string.
+// With no `maxChars` the figure always has one decimal (netLabel); with `maxChars` a try that
+// is too long gives way to fewer decimals, then the next unit, then a cap glyph (never a cut
+// string). `symbol: false` leaves the currency symbol out (the cell).
+export function compactAmount(
+	value,
+	currency = "INR",
+	{ symbol: withSymbol = true, maxChars = Infinity } = {}
+) {
+	const parsed = decimal(value);
+	if (!parsed) return "\u2014";
+	const units = BigInt(parsed.integer + parsed.fraction);
+	const whole = BigInt(roundedQuotient(units, parsed.precision, 0));
+	const unit = withSymbol ? symbol(currency) : "";
+	if (whole === 0n) return `${unit}0`;
+	const prefix = (parsed.negative ? MINUS : "+") + unit;
+	const scaled = (digits) => 10n ** BigInt(digits + parsed.precision);
+	if (units < scaled(3)) return prefix + whole;
+	const ladder = unitLadder(currency);
+	const cap = parsed.negative ? CAP.negative : CAP.positive;
+	let index = ladder.findLastIndex(({ digits }) => units >= scaled(digits));
+	for (; index < ladder.length; index++) {
+		const { digits, suffix } = ladder[index];
+		for (const places of [1, 0]) {
+			const figure = roundedQuotient(units, parsed.precision + digits, places);
+			if (BigInt(figure.split(".")[0]) >= 1000n) {
+				if (index + 1 < ladder.length) break; // the next unit holds it
+				if (maxChars !== Infinity) return cap;
+			}
+			if (!places && Number(figure) < 10) continue; // keep 2 or more significant digits
+			const text = prefix + figure + suffix;
+			if (text.length <= maxChars) return text;
+		}
+	}
+	return cap;
+}
+
+// Compact signed net: +₹44.2k, −₹1.0L, +$460.0k. The unit is chosen from the unrounded value,
+// so 99950 reads ₹100.0k, not ₹1.0L.
+export function netLabel(value, currency = "INR") {
+	return compactAmount(value, currency, { symbol: true });
+}
+
+// The figure in a phone month cell: no currency symbol (the caption names it), 6 characters at
+// most, or a cap glyph.
+export function cellNet(value, currency = "INR") {
+	return compactAmount(value, currency, { symbol: false, maxChars: 6 });
 }
 
 // Whole-unit amount with grouping; rounds half away from zero on the decimal string.
@@ -130,12 +202,6 @@ export function snapshotMoney(snapshot) {
 		signed: (value, options) => signedMoney(value, currency, precision, options),
 	};
 }
-
-const NET_SCALES = [
-	{ digits: 7, suffix: "Cr" },
-	{ digits: 5, suffix: "L" },
-	{ digits: 3, suffix: "k" },
-];
 
 // units / 10^shift as a decimal string with `places` decimals, half away from zero.
 function roundedQuotient(units, shift, places) {

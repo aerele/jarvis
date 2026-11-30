@@ -4,6 +4,7 @@
 		class="pcal-cal"
 		aria-label="Payment Calendar"
 		:aria-busy="loading"
+		@click.capture="onClickCapture"
 		@focusin="onFocusIn"
 		@focusout="onFocusOut"
 		@keydown="onKeydown"
@@ -70,22 +71,58 @@
 		<p v-if="mode === 'week'" class="week-help">
 			Select a day. Swipe the week to move forward or back.
 		</p>
-		<div v-else-if="mode === 'month'" class="grid" role="grid" :aria-label="monthLabel(month)">
-			<div class="weekdays" role="row">
-				<span v-for="name in WEEKDAYS" :key="name" role="columnheader">{{ name }}</span>
-			</div>
-			<div v-for="(week, index) in weeks" :key="index" class="week" role="row">
-				<div v-for="date in week" :key="date" role="gridcell">
-					<CalendarDayCell
-						:view="views.get(date)"
-						:selected="date === selected"
-						:tabbable="date === focusDate"
-						:trough="date === troughDate"
-						@select="onSelect"
-					/>
+		<template v-else-if="mode === 'month'">
+			<p v-if="phoneMonth" class="phone-caption">{{ caption }}</p>
+			<div class="grid" role="grid" :aria-label="monthLabel(month)">
+				<div class="weekdays" role="row">
+					<span v-for="name in WEEKDAYS" :key="name" role="columnheader">{{
+						name
+					}}</span>
+				</div>
+				<div v-for="(week, index) in weeks" :key="index" class="week" role="row">
+					<div v-for="date in week" :key="date" role="gridcell">
+						<CalendarDayCell
+							:view="views.get(date)"
+							:selected="date === selected"
+							:tabbable="date === focusDate"
+							:trough="date === troughDate"
+							@select="onSelect"
+						/>
+					</div>
 				</div>
 			</div>
-		</div>
+			<section
+				v-if="phoneMonth"
+				ref="summaryLine"
+				class="day-summary"
+				aria-label="Selected day"
+			>
+				<template v-if="selectedView">
+					<h3 class="day-summary-heading">{{ selectedView.summary.heading }}</h3>
+					<p v-if="selectedView.summary.text" class="day-summary-text">
+						{{ selectedView.summary.text }}
+					</p>
+					<template v-else>
+						<div class="day-summary-amounts">
+							<button
+								v-for="side in selectedView.summary.sides"
+								:key="side.side"
+								type="button"
+								class="amount-line"
+								:class="{ incoming: side.side === 'Receivable' }"
+								:aria-label="side.name"
+								@click="onSelect(selectedView.date, side.side)"
+							>
+								<span class="label">{{ side.label }}</span
+								><b>{{ side.amount }}</b>
+							</button>
+						</div>
+						<p class="day-summary-net">{{ selectedView.summary.net }}</p>
+					</template>
+				</template>
+				<p v-else class="day-summary-text">Select a day</p>
+			</section>
+		</template>
 		<CalendarListView
 			v-else
 			ref="listView"
@@ -98,7 +135,26 @@
 			No payment or forecast data is available for {{ monthLabel(month) }}.
 		</p>
 		<footer class="calendar-footer">
-			<div class="legend" role="group" aria-label="Supplier payment status">
+			<div
+				v-if="phoneMonth"
+				class="phone-key"
+				role="group"
+				aria-label="Key to the month cells"
+			>
+				<span><i class="mark settled"></i>Settled</span>
+				<span><i class="mark partial"></i>Partial</span>
+				<span><i class="mark unpaid"></i>Unpaid</span>
+				<span><i class="dot"></i>No dues</span>
+				<span><b aria-hidden="true">★</b>Single invoice &gt;50%</span>
+				<span>n/a net not available</span>
+				<span>&mdash; no amounts or no data</span>
+				<span><b aria-hidden="true">▲▼</b>{{ capLegend }}</span>
+				<span
+					>Net = scheduled receipts minus scheduled payments, not the closing
+					balance</span
+				>
+			</div>
+			<div v-else class="legend" role="group" aria-label="Supplier payment status">
 				<span class="legend-title">Supplier status</span>
 				<span><i class="green"></i>Settled</span>
 				<span><i class="amber"></i>Partial</span>
@@ -114,11 +170,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { addDays, isSelectable, monthGrid, monthLabel } from "@/lib/paymentCalendar/dates";
+import { currencySymbol, topUnit, unitKey } from "@/lib/paymentCalendar/format";
 import CalendarDayCell from "./CalendarDayCell.vue";
 import CalendarListView from "./CalendarListView.vue";
 import CalendarWeekStrip from "./CalendarWeekStrip.vue";
 import { DayViews } from "./calendarDay";
 import { explain } from "./messages";
+import { useFigureFit } from "./useFigureFit";
 import "./tokens.css";
 import "./CalendarGrid.css";
 
@@ -197,6 +255,24 @@ const views = computed(() => {
 	const model = new DayViews(props);
 	return new Map(grid.value.map((date) => [date, model.view(date)]));
 });
+const selectedView = computed(() => views.value.get(props.selected));
+// The phone month view: compact net cells, the selected-day line, the caption and the key.
+const phoneMonth = computed(() => narrow.value && mode.value === "month");
+const caption = computed(() => {
+	const { currency } = props.snapshot;
+	return `Net per day in ${currencySymbol(currency)} \u00B7 ${unitKey(currency)}`;
+});
+const capLegend = computed(
+	() => ` 1,000 ${topUnit(props.snapshot.currency)} or more, or does not fit; tap the day`
+);
+const summaryLine = ref(null);
+useFigureFit(root, () => phoneMonth.value, [
+	views,
+	mode,
+	narrow,
+	() => props.month,
+	() => props.selected,
+]);
 const showNoData = computed(
 	() =>
 		!props.loading &&
@@ -264,11 +340,26 @@ function browse(offset) {
 	emit("browse", offset);
 }
 
+// A pointer tap (a click with detail > 0) on a phone date button may need the selected-day line
+// scrolled into view; a keyboard Enter or Space (detail 0) never scrolls, so the focused cell
+// stays in view.
+let pointerTap = false;
+function onClickCapture(event) {
+	pointerTap = event.detail > 0 && !!event.target.closest?.(".day-trigger");
+}
+async function revealSummary() {
+	await nextTick();
+	summaryLine.value?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+}
+
 // A date button selects the date and keeps the side; an amount line also picks the side.
 function onSelect(date, side) {
 	clearTrough();
+	const reveal = pointerTap && phoneMonth.value;
+	pointerTap = false;
 	if (side) emit("select", date, side);
 	else emit("select", date);
+	if (reveal) revealSummary();
 }
 
 // Arrows move focus only. They stay inside the drawn dates and the selectable range.
