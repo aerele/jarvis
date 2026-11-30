@@ -41,7 +41,7 @@ from jarvis.tools._doc_parts import check_write_fields, refuse_fields_with_batch
 from jarvis.tools._field_values import cast_numbers, check_values
 from jarvis.tools._sandbox_attrs import check_sandbox_code
 from jarvis.tools._workflow_edit import require_no_state_move, require_workflow_edit
-from jarvis.tools.create_doc import refused_field_names
+from jarvis.tools.create_doc import reference_fields, refused_field_names, require_reference_access
 
 # Fields Frappe maintains itself or that govern DocType identity. An LLM
 # rewriting these would corrupt the row.
@@ -139,6 +139,9 @@ def _update_one(doctype: str, name: str, changes: dict) -> "frappe.model.documen
 
 		landed_cost_receipt_details(doc)
 	cast_numbers(doc)
+	if set(changes) & set(reference_fields(doctype)):
+		# The pointer moved: judge where it points as it will be stored (the merged document).
+		require_reference_access(doctype, doc)
 	if check_lcv_tax:
 		gate_lcv(doc, lock=True, previous_links=previous_links)
 	doc.save()  # runs DocType validate() and on_update hooks

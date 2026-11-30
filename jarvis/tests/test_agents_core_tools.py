@@ -8,18 +8,28 @@ read here as a person without the System Manager role (a Jarvis User) would run 
 from __future__ import annotations
 
 import json
+import re
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis import api
 from jarvis.api import dispatch
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.chat.confirm_card import build_card
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
-from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_abilities import AbilityCase
 from jarvis.tests.test_agents_card import TELEGRAM_KEY, WEB_KEY
-from jarvis.tools.create_doc import create_doc
+from jarvis.tools import _agent_run_ctx, _level_methods
+from jarvis.tools.create_doc import (
+	_validate_create_args,
+	create_doc,
+	reference_fields,
+	require_reference_access,
+)
+from jarvis.tools.update_doc import update_doc
 
 READ = user_agents.LEVEL_READ
 CHANGE = user_agents.LEVEL_CHANGE
@@ -303,8 +313,9 @@ class TestPersonaPerLevel(CoreCase):
 		how = user_agent_sync.HOW_TO
 		self.assertLessEqual(len(how), 500)
 		self.assertNotRegex(how, "[\u2013\u2014]")
+		without_paths = re.sub(r"frappe(\.\w+)+", "", how)
 		for tool in user_agents.pickable_tools():
-			self.assertNotIn(tool, how, tool)
+			self.assertNotIn(tool, without_paths, tool)
 		for words in ("comment", "tag", "assignment", "workflow"):
 			self.assertIn(words, how.lower())
 		self.assertIn(how, self.body(tools_json="[]", ability_level=CHANGE, enabled=1))
@@ -354,7 +365,7 @@ class TestCustomAgentsAreUntouched(CoreCase):
 			tools_json=json.dumps(picks), enabled=1, memory_enabled=0, files_enabled=1, apps_enabled=1
 		)
 		row = frappe.db.get_value("Jarvis User Agent", agent.name, "*", as_dict=True)
-		self.assertEqual(user_agents.effective_tools(row), picks)
+		self.assertEqual(user_agents.effective_tools(row), sorted(picks))
 		key = WEB_KEY.format(agent.agent_id)
 		for tool in picks:
 			self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool), tool)
@@ -371,4 +382,182 @@ class TestRoutineSentenceForLevels(CoreCase):
 		self.assertIn("main Jarvis chat", sentence)
 
 
-__all__ = ["FrappeTestCase"]
+class TestLevelMethods(CoreCase):
+	"""``run_method`` at a level is an explicit list, judged on the resolved target and on the
+	agent the session key names (Amendments 20)."""
+
+	def listed(self, method, doctype=None, name=None):
+		return _level_methods.refusal({"method": method, "doctype": doctype, "name": name}, CHANGE)
+
+	def test_the_list_holds_exactly_what_the_core_needs_each_with_a_reason(self):
+		self.assertEqual(
+			set(_level_methods.LEVEL_METHODS),
+			{TAG_ADD, TAG_REMOVE, ASSIGN_ADD, ASSIGN_REMOVE, WORKFLOW},
+		)
+		self.assertTrue(all(_level_methods.LEVEL_METHODS.values()))
+		for path in _level_methods.LEVEL_METHODS:
+			self.assertIsNone(self.listed(path), path)
+
+	def test_a_listed_method_reaches_the_confirm_card_for_a_level_agent(self):
+		agent = self.level_agent(CHANGE)
+		note = self.note()
+		args = {"method": TAG_ADD, "args": {"tag": "vip", "dt": "Note", "dn": note}}
+		r, captured, _conv = self.park_in_thread(agent, "run_method", args)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertIsNotNone(captured.get("token"))
+
+	def test_a_whitelisted_function_that_is_not_listed_is_refused_for_a_level_agent(self):
+		args = {"method": "frappe.client.get_count", "args": {"doctype": "User"}}
+		self.assertTrue(frappe.is_whitelisted(frappe.get_attr(args["method"])), "the premise")
+		agent = self.level_agent(CHANGE)
+		r, captured, _conv = self.park_in_thread(agent, "run_method", args)
+		self.assertFalse(r["ok"], r)
+		self.assertEqual(r["error"]["message"], user_agents.NOT_SET_UP)
+		self.assertIsNone(captured.get("token"), "no card is parked")
+
+	def test_the_same_function_still_parks_for_a_custom_agent_that_picked_run_method(self):
+		args = {"method": "frappe.client.get_count", "args": {"doctype": "User"}}
+		custom = self.make_agent(tools_json='["get_list", "run_method"]', enabled=1, agent_name="Picked")
+		r, captured, _conv = self.park_in_thread(custom, "run_method", args)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertIsNotNone(captured.get("token"))
+
+	def test_odd_casing_dots_and_spaces_decide_the_same_as_the_exact_path(self):
+		for odd in (
+			".frappe.desk.form.assign_to.add",
+			"..FRAPPE.Desk.Form.Assign_To.Add",
+			"  frappe.desk.form.assign_to.add  ",
+		):
+			with self.subTest(method=odd):
+				self.assertIsNone(self.listed(odd))
+				self.assertEqual(_level_methods.canonical(odd), ASSIGN_ADD)
+		for other in (
+			"frappe.desk.form.assign_to.add_multiple",
+			"frappe.desk.form.assign_to",
+			"frappe.desk.form.assign_to.add.extra",
+			"x.frappe.desk.form.assign_to.add",
+			"",
+		):
+			with self.subTest(method=other):
+				self.assertEqual(self.listed(other), user_agents.NOT_SET_UP)
+
+	def test_the_call_runs_under_the_canonical_path_for_a_level_agent(self):
+		agent = self.level_agent(CHANGE)
+		note = self.note()
+		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		out = self.run_core(
+			"run_method",
+			{
+				"method": ".FRAPPE.desk.doctype.tag.tag.add_tag",
+				"args": {"tag": "vip", "dt": "Note", "dn": note},
+			},
+		)
+		self.assertIn("vip", frappe.db.get_value("Note", note, "_user_tags") or "")
+		with self.assertRaises(PermissionDeniedError):
+			self.run_core("run_method", {"method": "frappe.client.get_count", "args": {"doctype": "User"}})
+
+	def test_a_replaced_method_is_not_the_listed_one(self):
+		with patch("frappe.override_whitelisted_method", return_value="frappe.client.get_count"):
+			self.assertEqual(self.listed(ASSIGN_ADD), user_agents.NOT_SET_UP)
+
+	def test_a_document_method_needs_write_on_the_record(self):
+		mine, theirs = self.note(), self.note(OTHER)
+		with _as(OWNER):
+			self.assertIsNone(self.listed("some_method", "Note", mine))
+			self.assertEqual(self.listed("some_method", "Note", theirs), user_agents.NOT_SET_UP)
+
+	def test_an_agent_that_cannot_be_found_and_read_only_get_nothing(self):
+		args = {"method": TAG_ADD}
+		self.assertEqual(_level_methods.refusal(args, None), user_agents.NOT_SET_UP)
+		self.assertEqual(_level_methods.refusal(args, READ), user_agents.NOT_SET_UP)
+		self.assertIsNone(_level_methods.refusal(args, CUSTOM))
+		self.assertEqual(_level_methods.level_of_context(), (False, None))
+
+	def test_the_level_is_read_from_the_session_agent_not_from_the_arguments(self):
+		reader = self.level_agent(READ, agent_name="Reader")
+		_agent_run_ctx.set_session_key(WEB_KEY.format(reader.agent_id))
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		self.assertEqual(_level_methods.level_of_context(), (True, READ))
+		with self.assertRaises(PermissionDeniedError):
+			self.run_core("run_method", {"method": TAG_ADD, "args": {}, "agent": "x", "level": CUSTOM})
+
+	def test_a_confirm_after_the_level_dropped_is_refused(self):
+		agent = self.level_agent(CHANGE)
+		note = self.note()
+		args = {"method": TAG_ADD, "args": {"tag": "vip", "dt": "Note", "dn": note}}
+		_r, _captured, conv = self.park_in_thread(agent, "run_method", args)
+		self.assertIsNone(api._agent_method_refusal(args, conv))
+		frappe.db.set_value(DOCTYPE, agent.name, "ability_level", READ)
+		self.assertFalse(api._agent_method_refusal(args, conv)["ok"])
+		self.assertIsNone(api._agent_method_refusal(args, None), "an ordinary chat is not judged")
+
+
+class TestReferenceParity(CoreCase):
+	def todo(self, note: str) -> str:
+		with _as(OWNER):
+			doc = frappe.get_doc(
+				{"doctype": "ToDo", "description": "Call", "reference_type": "Note", "reference_name": note}
+			).insert()
+		self.addCleanup(lambda: frappe.delete_doc("ToDo", doc.name, force=True, ignore_permissions=True))
+		return doc.name
+
+	def test_the_create_branch_runs_and_refuses_a_task_on_a_record_the_person_cannot_read(self):
+		theirs = self.note(OTHER)
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			_validate_create_args(
+				"ToDo", {"description": "x", "reference_type": "Note", "reference_name": theirs}
+			)
+			self.fail("the guard did not refuse")
+
+	def test_moving_a_tasks_reference_through_update_is_judged_on_the_stored_values(self):
+		mine, theirs = self.note(), self.note(OTHER)
+		todo = self.todo(mine)
+		with _as(OWNER):
+			with self.assertRaises(frappe.PermissionError):
+				update_doc(doctype="ToDo", name=todo, changes={"reference_name": theirs})
+			update_doc(doctype="ToDo", name=todo, changes={"description": "Call again"})
+			again = self.note()
+			update_doc(doctype="ToDo", name=todo, changes={"reference_name": again})
+		self.assertEqual(frappe.db.get_value("ToDo", todo, "reference_name"), again)
+
+	def test_changing_only_the_kind_is_judged_with_the_stored_name(self):
+		mine = self.note()
+		todo = self.todo(mine)
+		with (
+			_as(OWNER),
+			self.assertRaises((frappe.PermissionError, frappe.DoesNotExistError, frappe.ValidationError)),
+		):
+			update_doc(doctype="ToDo", name=todo, changes={"reference_type": "User"})
+
+	def test_a_bulk_update_is_judged_per_record(self):
+		mine, theirs = self.note(), self.note(OTHER)
+		first, second = self.todo(mine), self.todo(self.note())
+		frappe.db.savepoint("ref_bulk")
+		with _as(OWNER), self.assertRaises(frappe.PermissionError):
+			update_doc(
+				doctype="ToDo",
+				updates=[
+					{"name": first, "changes": {"description": "ok"}},
+					{"name": second, "changes": {"reference_name": theirs}},
+				],
+			)
+		frappe.db.rollback(save_point="ref_bulk")
+		self.assertEqual(frappe.db.get_value("ToDo", second, "reference_name") != theirs, True)
+
+	def test_a_comment_and_a_tag_link_point_only_where_the_person_may(self):
+		mine, theirs = self.note(), self.note(OTHER)
+		with _as(OWNER):
+			require_reference_access("Comment", {"reference_doctype": "Note", "reference_name": mine})
+			require_reference_access("Tag Link", {"document_type": "Note", "document_name": mine})
+			with self.assertRaises(frappe.PermissionError):
+				require_reference_access("Comment", {"reference_doctype": "Note", "reference_name": theirs})
+			with self.assertRaises(frappe.PermissionError):
+				require_reference_access("Tag Link", {"document_type": "Note", "document_name": theirs})
+			with self.assertRaises(frappe.PermissionError):
+				_validate_create_args(
+					"Tag Link", {"document_type": "Note", "document_name": theirs, "tag": "vip"}
+				)
+			_validate_create_args("Tag Link", {"document_type": "Note", "document_name": mine, "tag": "vip"})
+		self.assertEqual(reference_fields("Comment"), ("reference_doctype", "reference_name"))
+		self.assertEqual(reference_fields("Customer"), ())

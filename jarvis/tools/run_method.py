@@ -50,7 +50,7 @@ import frappe
 from frappe.core.doctype.server_script.server_script_utils import get_server_script_map
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
-from jarvis.tools import _workflow_edit, _write_risk
+from jarvis.tools import _level_methods, _workflow_edit, _write_risk
 from jarvis.tools._lcv_tool_writes import reject_generic_lcv_write, tool_scope
 
 # S6: Jarvis's own gate, turn-entry and decision endpoints are never a tool target
@@ -137,6 +137,16 @@ def run_method(
 		raise InvalidArgumentError("method is required")
 	if args is not None and not isinstance(args, dict):
 		raise InvalidArgumentError("args must be a dict")
+
+	# An agent at Read only or Can make changes may call only what its level lists
+	# (``_level_methods``, Amendments 20). The agent comes from the session key, never from
+	# an argument; a Custom agent that picked run_method keeps the checks below.
+	in_agent, level = _level_methods.level_of_context()
+	if in_agent:
+		if message := _level_methods.refusal({"method": method, "doctype": doctype, "name": name}, level):
+			raise PermissionDeniedError(message)
+		if doctype is None:
+			method = _level_methods.canonical(method) or method
 
 	# Doc-bound path: `method` is a bare controller method on `doctype`, run
 	# against the (doctype, name) document. The blocklist target is the composed

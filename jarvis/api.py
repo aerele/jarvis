@@ -3950,6 +3950,8 @@ def dispatch_confirmed(
 
 	if tool == "call_connector" and (refusal := _agent_connector_refusal(args, conversation)):
 		return {"ok": True, "data": refusal}
+	if tool == "run_method" and (refusal := _agent_method_refusal(args, conversation)):
+		return {"ok": True, "data": refusal}
 	try:
 		risk = _write_risk.check(tool, args, guarded=allow_risky)
 	except WriteRefusedError as e:
@@ -4014,6 +4016,34 @@ def dispatch_confirmed(
 			provenance=provenance,
 		)
 	return result
+
+
+def _level_method_refusal(args) -> str | None:
+	"""At park: the plain sentence when this ``run_method`` call comes from a user agent
+	whose level does not list the method (``tools._level_methods``). Not an agent: None."""
+	from jarvis.tools import _level_methods
+
+	in_agent, level = _level_methods.level_of_context()
+	return _level_methods.refusal(args, level) if in_agent else None
+
+
+def _agent_method_refusal(args, conversation: str | None) -> dict | None:
+	"""A confirmed ``run_method`` card of a chat bound to a user agent runs from the browser,
+	with no session key: ask again with the agent's level now (it may have changed since the
+	card was parked). Other chats: None."""
+	if not conversation:
+		return None
+	agent_id = frappe.db.get_value("Jarvis Conversation", conversation, "user_agent")
+	if not agent_id:
+		return None
+	from jarvis.chat import user_agents
+	from jarvis.tools import _level_methods
+
+	row = frappe.db.get_value(
+		user_agents.DOCTYPE, {"agent_id": agent_id}, ["name", "ability_level"], as_dict=True
+	)
+	message = _level_methods.refusal(args, user_agents.level_of(row) if row else None)
+	return _error("PermissionDeniedError", message) if message else None
 
 
 def _agent_connector_refusal(args, conversation: str | None) -> dict | None:
@@ -5495,6 +5525,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			else (None, None)
 		)
 		_structure_lines = None
+		if tool == "run_method" and (message := _level_method_refusal(args)):
+			return _error("PermissionDeniedError", message)
 		if tool == "run_import":
 			# run_import cannot be sandbox-run (staging + a background job), so it has its
 			# own pre-park validation: refuse a blocked / non-importable / non-admin import

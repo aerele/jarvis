@@ -69,6 +69,35 @@ def refused_field_names(keys, protected=PROTECTED_FIELDS) -> list[str]:
 COMMENT_KEYS = frozenset({"comment_type", "reference_doctype", "reference_name", "content"})
 
 
+# Records that only point at another record, and the permission on THAT record a write of the
+# pointer needs (Amendments 20): a task or an assignment needs read, as ``assign_to`` checks; a
+# tag link needs write, as ``add_tag`` checks. A bare insert or save checks nothing about what
+# it points at. (doctype, kind field, name field, permission).
+REFERENCES = {
+	"todo": ("reference_type", "reference_name", "read"),
+	"comment": ("reference_doctype", "reference_name", "read"),
+	"tag link": ("document_type", "document_name", "write"),
+}
+
+
+def reference_fields(doctype) -> tuple[str, ...]:
+	"""The pointer fields of ``doctype`` (empty for a doctype that has none)."""
+	found = REFERENCES.get(canonical_name(doctype))
+	return found[:2] if found else ()
+
+
+def require_reference_access(doctype, values) -> None:
+	"""Refuse a write whose stored ``values`` point at a record the person has no right to.
+	``values`` is a dict or a document: for an update pass the document AFTER the changes
+	are merged, so what is judged is what will be stored."""
+	found = REFERENCES.get(canonical_name(doctype))
+	if not found:
+		return
+	kind, target = values.get(found[0]), values.get(found[1])
+	if kind and target:
+		frappe.has_permission(kind, found[2], doc=target, throw=True)
+
+
 def canonical_name(doctype) -> str:
 	return doctype.strip().lower() if isinstance(doctype, str) else ""
 
@@ -141,12 +170,7 @@ def _validate_create_args(doctype: str, values: dict) -> None:
 
 	if not frappe.has_permission(doctype, ptype="create"):
 		raise PermissionDeniedError(f"no create permission on {doctype}")
-	# A task that points at a record needs READ on that record, as an assignment does
-	# (``assign_to``): a bare ToDo insert checks nothing about what it points at.
-	if canonical_name(doctype) == "todo":
-		kind, target = values.get("reference_type"), values.get("reference_name")
-		if kind and target:
-			frappe.has_permission(kind, "read", doc=target, throw=True)
+	require_reference_access(doctype, values)
 
 
 def _insert_one(

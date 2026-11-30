@@ -68,7 +68,9 @@ class AbilityCase(AgentCardCase):
 		patcher, captured = _spy_mint()
 		with _as(OWNER), patch("jarvis.api.dispatch") as disp, patcher:
 			r = api._run_tool(tool, dict(args), conversation=conv)
-		self.assertFalse(disp.called, f"{tool} ran before the person confirmed")
+		if tool not in api._DRY_RUN_ON_PARK:
+			# create_doc and update_doc run once in the rollback sandbox to build the card.
+			self.assertFalse(disp.called, f"{tool} ran before the person confirmed")
 		return r, captured, conv
 
 	def connector_with_flags(self, key="afapps", scope="Shared", owner=None):

@@ -1580,11 +1580,32 @@ Each row was run as a person without the System Manager role.
 | Apply a workflow action | `run_method` `frappe.model.workflow.apply_workflow` (doc, action) | Yes. `_workflow_edit` passes it on purpose; Frappe checks the transition, role and self-approval |
 | Amend | none: `create_doc` refuses `amended_from` | No. Future add-on `amend_doc` |
 
-**`run_method`** may call: a whitelisted controller method on a document (`doctype` + `name`), a
-Server Script API method, or any `@frappe.whitelist()` function by dotted path, except the
-`_DENIED` paths (Jarvis's own gate, chat and approval endpoints, resets, report exports), anything
-the site's `run_method_blocklist` names, and `frappe.client.delete`-style calls that need the brake
-(`needs_brake`). Its guards, its confirm card and its always-ask rule are unchanged.
+**`run_method` for a level agent** (security review, `tools/_level_methods.py`). A confirm card is
+not a guard on its own, so an agent at Can make changes may call only `LEVEL_METHODS`, judged
+inside `run_method` (and again when the card is parked and when it is confirmed, from the agent the
+conversation is bound to) against the resolved function, never the model's text. The agent comes
+from the session key (or the routine run flag), never from an argument; an agent that cannot be
+found is refused. Read only has none. Anything else gets the T3 sentence.
+
+| `LEVEL_METHODS` entry | Why it is there |
+|---|---|
+| `frappe.desk.doctype.tag.tag.add_tag`, `remove_tag` | tags; Frappe checks write on the record |
+| `frappe.desk.form.assign_to.add`, `remove` | assign and unassign; checks read, shares, notifies |
+| `frappe.model.workflow.apply_workflow` | a workflow action; transition, role and self-approval are checked |
+| a document method (`doctype` + `name`) | only when Frappe marks it whitelisted (existing check) AND the person may write the record |
+
+Casing, spaces and leading dots decide as the exact path (`canonical`), and the call then runs under
+the canonical path. A path whose site override differs, or whose function is not the listed one, is
+refused. Amend has no whitelisted Frappe function, so it is not in the list (it stays "not in the
+core"). A Custom agent that picked `run_method` keeps today's behaviour: any whitelisted function,
+the blocklist, the brake and the confirm card, unchanged. For every agent `run_method` is still
+the same tool with the same guards; only the level agents' reach is narrowed.
+
+**Pointer records** (`create_doc.REFERENCES`): a ToDo (`reference_type`/`reference_name`) and a
+Comment (`reference_doctype`/`reference_name`) need READ on the record they point at, a Tag Link
+(`document_type`/`document_name`) needs WRITE, as `assign_to`, `add_comment` and `add_tag` check.
+Checked on create (single, batch, held) and on update (single and bulk, `update_doc`) against the
+values as they will be stored after the merge, only when a pointer field is in the changes.
 
 **Confirm cards stay plain.** `confirm_card._core_shape_card` recognises exact shapes only (any
 extra key keeps the generic card): `create_doc` Comment: "Add a comment to Sales Order SO-1" with
