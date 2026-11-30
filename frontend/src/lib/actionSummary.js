@@ -4,6 +4,8 @@
 // an optional model-written headline. It imposes no opinion on which fields matter
 // or what to total - that is the model's job, since it knows the doctype.
 // Relative, not "@/": actionSummary.test.js runs under plain `node --test`.
+import { COMPUTER_STEP_LABELS } from "./computerSteps";
+
 import { checkToYesNo, isFieldMissing, removedSavedRows } from "./draftApply.js";
 
 export function proposedFields(action) {
@@ -170,6 +172,7 @@ const TOOL_LABEL = {
 	apply_workflow_action: "Apply a workflow action",
 	run_import: "Import records",
 	schedule_run: "Schedule a run",
+	...COMPUTER_STEP_LABELS,
 };
 
 export function plainToolLabel(tool) {

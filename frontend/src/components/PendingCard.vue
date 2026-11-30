@@ -531,7 +531,7 @@ function tableNote(t) {
 			</ul>
 			<div v-for="(r, i) in card.rows || []" :key="'cr' + i" class="jv-pcard-kv">
 				<span>{{ r.label }}</span
-				><b>{{ r.value }}</b>
+				><b class="jv-pcard-lines">{{ r.value }}</b>
 			</div>
 			<template v-if="card.old_text">
 				<div class="jv-pcard-kv">
@@ -1180,6 +1180,10 @@ html[data-theme="dark"] .jv-pcard {
 	font-weight: 500;
 	text-align: right;
 	overflow-wrap: anywhere;
+}
+/* a row value with several lines (the sites of a computer) reads one per line */
+.jv-pcard-kv b.jv-pcard-lines {
+	white-space: pre-line;
 }
 .jv-pcard-list {
 	margin: 4px 0 0;

@@ -83,6 +83,42 @@
 					<AgentMemorySection :key="agent.name" :agent="agent" />
 				</section>
 
+				<section
+					v-if="agent.is_owner && agent.computer_available"
+					ref="computerEl"
+					data-section="computer"
+					class="flex flex-col gap-2"
+				>
+					<h3 class="text-base font-medium text-ink-gray-9">Computer</h3>
+					<div class="flex items-center gap-3">
+						<Switch
+							:modelValue="!!draft.computer"
+							:disabled="!editable || computerBusy"
+							@update:modelValue="toggleComputer"
+						/>
+						<span class="text-p-base text-ink-gray-8">Give this agent a computer</span>
+					</div>
+					<p class="text-p-sm text-ink-gray-5">
+						A private browser and command line for the person chatting. It starts empty
+						each time.
+					</p>
+					<ErrorMessage :message="computerError" />
+					<template v-if="draft.computer">
+						<FormControl
+							type="textarea"
+							label="Sites it may open"
+							placeholder="example.com"
+							:rows="4"
+							:disabled="!editable"
+							:modelValue="draft.computer_sites"
+							@update:modelValue="(v) => (draft.computer_sites = v)"
+						/>
+						<p class="text-p-sm text-ink-gray-5">
+							Only these sites open. Use *.example.com for subdomains.
+						</p>
+					</template>
+				</section>
+
 				<!-- Only the owner switches an agent off: a shared person has no Enabled switch. -->
 				<section v-if="agent.is_owner" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Enabled</h3>
@@ -128,7 +164,7 @@
 // Save sends the changed fields in ONE update_agent call. The draft is a copy: a fresh agent
 // from the server updates only the fields the person has not touched, so a toggle never
 // discards typed text.
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, FormControl, Select, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
@@ -139,6 +175,8 @@ import AgentMemorySection from "./AgentMemorySection.vue";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
+	// the part to scroll to on open ("computer"), when the dialog opens from a card
+	section: { type: String, default: "" },
 	agent: { type: Object, required: true },
 	// false where no chat is open (nothing to start over)
 	thread: { type: Boolean, default: true },
@@ -154,6 +192,8 @@ const FIELDS = [
 	"model_ref",
 	"ability",
 	"enabled",
+	"computer",
+	"computer_sites",
 ];
 
 const editable = computed(() => !!props.agent.can_edit);
@@ -167,12 +207,17 @@ function fromAgent(a) {
 		model_ref: a.model_ref || "",
 		ability: a.ability || "read",
 		enabled: a.enabled ? 1 : 0,
+		computer: a.computer ? 1 : 0,
+		computer_sites: (a.computer_sites || []).join("\n"),
 	};
 }
 const draft = reactive(fromAgent(props.agent));
 const saving = ref(false);
 const error = ref("");
 const pendingAbility = ref("");
+const computerEl = ref(null);
+const computerBusy = ref(false);
+const computerError = ref("");
 const models = ref([]);
 
 const modelOptions = computed(() => [
@@ -189,16 +234,20 @@ watch(
 			Object.assign(draft, fromAgent(props.agent));
 			error.value = "";
 			pendingAbility.value = "";
+			computerError.value = "";
 			loadModels();
+			if (props.section === "computer") {
+				nextTick(() => computerEl.value?.scrollIntoView?.({ block: "center" }));
+			}
 		}
-	}
+	},
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (draft[k] === old[k]) draft[k] = fresh[k];
-	}
+	},
 );
 
 // One or zero models: nothing to choose, the row is hidden. A list that fails to load hides it too.
@@ -217,6 +266,9 @@ const changed = computed(() => {
 	const base = fromAgent(props.agent);
 	return FIELDS.filter((k) => {
 		if (k === "ability" && draft.ability === "custom") return false;
+		// the switch saves on its own; the sites ride Save and only while it is on
+		if (k === "computer") return false;
+		if (k === "computer_sites" && !draft.computer) return false;
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
 		return draft[k] !== base[k];
 	});
@@ -233,6 +285,29 @@ function confirmAbility() {
 	pendingAbility.value = "";
 }
 
+const siteList = (text) =>
+	String(text || "")
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+
+// The switch saves at once, so the backend's plain refusal (the computer does not fit this
+// ability level) shows right under it and the switch goes back.
+async function toggleComputer(on) {
+	computerError.value = "";
+	computerBusy.value = true;
+	draft.computer = on ? 1 : 0;
+	try {
+		const res = await api.updateAgent(props.agent.name, { computer: on ? 1 : 0 });
+		emit("updated", { ...props.agent, ...res });
+	} catch (e) {
+		draft.computer = on ? 0 : 1;
+		computerError.value = errMessage(e);
+	} finally {
+		computerBusy.value = false;
+	}
+}
+
 async function save() {
 	if (!draft.agent_name.trim()) {
 		error.value = "Give your agent a name.";
@@ -241,7 +316,9 @@ async function save() {
 	error.value = "";
 	const fields = {};
 	for (const k of changed.value) {
-		fields[k] = k === "agent_name" ? draft.agent_name.trim() : draft[k];
+		if (k === "agent_name") fields[k] = draft.agent_name.trim();
+		else if (k === "computer_sites") fields[k] = siteList(draft.computer_sites);
+		else fields[k] = draft[k];
 	}
 	saving.value = true;
 	try {

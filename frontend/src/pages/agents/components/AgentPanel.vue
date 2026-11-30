@@ -12,7 +12,7 @@
 						variant="ghost"
 						icon="settings"
 						label="Agent settings"
-						@click="settingsOpen = true"
+						@click="openSettings"
 					/>
 				</Tooltip>
 				<Tooltip v-if="collapsible" text="Hide panel">
@@ -59,8 +59,7 @@
 							:tick="tick"
 							@ask="(text) => emit('ask', text)"
 						/>
-						<!-- The one placeholder: where the agent's own browser will live. -->
-						<AgentComputerSection :agent="agent" />
+						<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
 					</template>
 				</AgentRunsSection>
 				<AgentAppsSection />
@@ -75,6 +74,7 @@
 
 		<AgentSettingsDialog
 			v-model="settingsOpen"
+			:section="settingsSection"
 			:agent="agent"
 			:thread="thread"
 			@updated="(a) => emit('updated', a)"
@@ -145,6 +145,16 @@ watch(() => props.refreshKey, bump);
 useAgentRefresh(bump, { intervalMs: 30000 });
 
 const settingsOpen = ref(false);
+// the part of the settings to scroll to when they open from a card ("computer")
+const settingsSection = ref("");
+function openSettings() {
+	settingsSection.value = "";
+	settingsOpen.value = true;
+}
+function openComputerSettings() {
+	settingsSection.value = "computer";
+	settingsOpen.value = true;
+}
 const accessOpen = ref(false);
 const restartOpen = ref(false);
 const restarting = ref(false);

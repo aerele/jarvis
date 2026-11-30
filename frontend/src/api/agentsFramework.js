@@ -82,3 +82,13 @@ export const listSteps = () => post(RT + "list_steps");
 // -> {code, expires_at, bot_username}
 export const startChannelLink = (agent) => post(CH + "start_channel_link", { agent });
 export const unlinkChannel = (agent) => post(CH + "unlink_channel", { agent });
+
+// ── computer (the person's own, per agent; jarvis.agents.api_computer) ───────
+const CP = "jarvis.agents.api_computer.";
+// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title}
+export const getComputer = (name) => post(CP + "get_computer", { name });
+// -> {view_url, expires_at, control: "person"}
+export const takeControl = (name) => post(CP + "take_control", { name });
+// -> the getComputer shape
+export const handBack = (name) => post(CP + "hand_back", { name });
+export const closeComputer = (name) => post(CP + "close_computer", { name });

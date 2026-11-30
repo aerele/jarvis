@@ -238,3 +238,85 @@ describe("AgentSettingsDialog for a shared person", () => {
 		expect(w.find(".memory").exists()).toBe(true);
 	});
 });
+
+describe("AgentSettingsDialog computer section", () => {
+	const withComputer = (extra = {}) =>
+		agent({ computer_available: true, computer: false, computer_sites: [], ...extra });
+	const sw = (w) => w.find("[data-section='computer'] .toggle");
+
+	it("is hidden when the site has no computer and for a person who is not the owner", async () => {
+		let w = await mountDialog({ agent: agent({ computer_available: false }) });
+		expect(w.find("[data-section='computer']").exists()).toBe(false);
+		w = await mountDialog({ agent: withComputer({ is_owner: false }) });
+		expect(w.find("[data-section='computer']").exists()).toBe(false);
+	});
+
+	it("shows the switch and its help, and the sites field only while it is on", async () => {
+		let w = await mountDialog({ agent: withComputer() });
+		const s = w.find("[data-section='computer']");
+		expect(s.find("h3").text()).toBe("Computer");
+		expect(s.text()).toContain("Give this agent a computer");
+		expect(s.text()).toContain(
+			"A private browser and command line for the person chatting. It starts empty each time.",
+		);
+		expect(s.find("textarea").exists()).toBe(false);
+		w = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites: ["a.com", "b.com"] }),
+		});
+		const area = w.find("[data-section='computer'] textarea");
+		expect(area.element.value).toBe("a.com\nb.com");
+		expect(w.find("[data-section='computer']").text()).toContain(
+			"Only these sites open. Use *.example.com for subdomains.",
+		);
+	});
+
+	it("the switch saves at once through update_agent", async () => {
+		api.updateAgent.mockResolvedValue({ ...withComputer({ computer: true }) });
+		const w = await mountDialog({ agent: withComputer() });
+		await sw(w).setValue(true);
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer: 1 });
+		expect(w.emitted("updated")).toHaveLength(1);
+		expect(w.find("[data-section='computer'] textarea").exists()).toBe(true);
+	});
+
+	it("shows the refusal under the switch and puts the switch back", async () => {
+		api.updateAgent.mockRejectedValue({
+			messages: ["The computer needs a Read only agent."],
+		});
+		const w = await mountDialog({ agent: withComputer() });
+		await sw(w).setValue(true);
+		await flushPromises();
+		expect(w.find("[data-section='computer'] .err").text()).toContain(
+			"The computer needs a Read only agent.",
+		);
+		expect(sw(w).element.checked).toBe(false);
+		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
+	});
+
+	it("Save sends the sites as a clean list", async () => {
+		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
+		const w = await mountDialog({
+			agent: withComputer({ computer: true, computer_sites: ["a.com"] }),
+		});
+		await w.find("[data-section='computer'] textarea").setValue(" a.com \n\n*.b.com\n");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			computer_sites: ["a.com", "*.b.com"],
+		});
+	});
+
+	it("scrolls to the section when opened from the card", async () => {
+		const scroll = vi.fn();
+		Element.prototype.scrollIntoView = scroll;
+		const w = await mountDialog({
+			agent: withComputer(),
+			modelValue: false,
+			section: "computer",
+		});
+		await w.setProps({ modelValue: true });
+		await flushPromises();
+		expect(scroll).toHaveBeenCalled();
+	});
+});
