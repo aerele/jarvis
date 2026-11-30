@@ -59,6 +59,20 @@ SIDES = ("Receivable", "Payable", "Bank")
 OPERATOR_SOURCE = "operator"
 PURGE_METHOD = "jarvis.payment_calendar.cache_store.run_purge"
 PURGE_HOOK = "pcal_cache_purge"
+TO_DELETE_TABLE = "Transaction Deletion Record To Delete"
+# The terms that make a Transaction Deletion Record (alias `t`) site-wide, to sit inside brackets in an OR with
+# `t.company = <company>`. A record deletes `WHERE <company_field> = <its company>` for each To Delete row, so it
+# stays inside its company only when EVERY row deletes by exactly `company`. An empty field deletes every row of the
+# DocType, and a Company field other than `company` (say `represents_company`) reaches the rows of other
+# companies. `Details` is rebuilt from To Delete at each run and is empty while the record is Queued.
+# A record with no company deletes an unknown set. Needs the To Delete table (see `_has_to_delete_table`).
+SITE_WIDE_TDR = (
+	"IFNULL(t.company, '') = '' "
+	f"OR EXISTS (SELECT 1 FROM `tab{TO_DELETE_TABLE}` d WHERE d.parent = t.name "
+	"AND d.parenttype = 'Transaction Deletion Record' AND IFNULL(d.company_field, '') <> 'company') "
+	"OR EXISTS (SELECT 1 FROM `tabTransaction Deletion Record Details` x WHERE x.parent = t.name "
+	"AND x.parenttype = 'Transaction Deletion Record' AND IFNULL(x.docfield_name, '') <> 'company')"
+)
 # The `kind` of a stored row that is not an open row: an FX row the reader excludes, and a bank account.
 KIND_EXCLUDED = "settled_fx"
 KIND_BANK = "bank"
@@ -495,6 +509,21 @@ def site_clock_offset_s() -> int:
 	"""
 	database_now = frappe.db.sql("SELECT NOW(6)")[0][0]
 	return round((frappe.utils.now_datetime() - database_now).total_seconds() / 900) * 900
+
+
+def _has_to_delete_table() -> bool:
+	"""True when the site has the To Delete table of a Transaction Deletion Record (ERPNext 16.4 and later).
+
+	Frappe caches the answer for each site (`table_exists`), so there is no memo here: a process serves many
+	sites, and a migrate that adds the table clears Frappe's cache. A deadline propagates. Any other error gives
+	False for this call only, which is the site-wide rule (fail closed); the next call asks Frappe again.
+	"""
+	try:
+		return bool(frappe.db.table_exists(TO_DELETE_TABLE))
+	except TIMEOUTS:
+		raise
+	except Exception:
+		return False
 
 
 def head_name(company: str, side: str) -> str:
