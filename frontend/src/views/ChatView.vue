@@ -4618,7 +4618,7 @@ import {
 	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
-import { COMPUTER_STEP_LABELS } from "@/lib/computerSteps";
+import { STEP_LABELS, stepLabel } from "@/lib/toolLabels";
 import {
 	summarize,
 	batchFromPreview,
@@ -6228,7 +6228,7 @@ const RUN_ENDED_STATES = new Set([
 // nothing is invented client-side.
 const statusPhase = ref(null); // 'model' | 'analyzing' | null
 const TOOL_PHRASES = {
-	...COMPUTER_STEP_LABELS,
+	...STEP_LABELS,
 	get_list: "Fetching {d} records",
 	get_doc: "Opening {d}",
 	get_schema: "Checking the {d} structure",
@@ -6287,7 +6287,7 @@ function toolPhrase(tool) {
 	}
 	if (detail.length > 60) detail = detail.slice(0, 57) + "…";
 	const tpl = TOOL_PHRASES[base];
-	if (!tpl) return detail ? `Using ${base} (${detail})…` : `Using ${base}…`;
+	if (!tpl) return `${stepLabel(base)}…`;
 	if (tpl.includes("{d}")) {
 		return (
 			(detail
@@ -6963,12 +6963,12 @@ function toolCallLabel(t) {
 		const args = _connectorRowArgs(t);
 		const key = args && args.connector;
 		const action = args && args.action;
-		if (!key && !action) return bare;
+		if (!key && !action) return stepLabel(bare);
 		const known = connectorOptionFor(key);
 		const label = (args && args.label) || (known && known.label) || key || "connector";
 		return action ? `${label} - ${action}` : label;
 	}
-	return bare;
+	return stepLabel(bare);
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
 // for every other tool, or one whose connector this device can't resolve.

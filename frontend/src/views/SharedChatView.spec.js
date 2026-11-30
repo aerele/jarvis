@@ -187,7 +187,7 @@ describe("shared chat read-only boundary", () => {
 		expect(mocks.detail).not.toHaveBeenCalled();
 		await w
 			.findAll("button")
-			.find((b) => b.text().includes("get_doc"))
+			.find((b) => b.text().includes("Opening a record"))
 			.trigger("click");
 		await flushPromises();
 		expect(mocks.detail).toHaveBeenCalledWith("T1");

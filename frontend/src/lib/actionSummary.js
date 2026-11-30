@@ -4,7 +4,8 @@
 // an optional model-written headline. It imposes no opinion on which fields matter
 // or what to total - that is the model's job, since it knows the doctype.
 // Relative, not "@/": actionSummary.test.js runs under plain `node --test`.
-import { COMPUTER_STEP_LABELS } from "./computerSteps";
+import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
+import { MEMORY_STEP_LABELS } from "./toolLabels.js";
 
 import { checkToYesNo, isFieldMissing, removedSavedRows } from "./draftApply.js";
 
@@ -154,6 +155,8 @@ export function pendingCardOf(pa) {
 // headline reads "Add a comment", never "add_comment". A tool with no label here reads
 // as its id with spaces and a capital ("Run method").
 const TOOL_LABEL = {
+	...COMPUTER_STEP_LABELS,
+	...MEMORY_STEP_LABELS,
 	add_comment: "Add a comment",
 	update_comment: "Change a comment",
 	add_tag: "Add a tag",
@@ -172,7 +175,6 @@ const TOOL_LABEL = {
 	apply_workflow_action: "Apply a workflow action",
 	run_import: "Import records",
 	schedule_run: "Schedule a run",
-	...COMPUTER_STEP_LABELS,
 };
 
 export function plainToolLabel(tool) {
@@ -432,6 +434,17 @@ const RECEIPT_VERB = {
 	save_agent: { past: "Saved", present: "save" },
 	propose_routine: { past: "Drafted", present: "draft" },
 	save_routine: { past: "Saved", present: "save" },
+};
+
+// A computer tool's own receipt words, so the chip never reads "Ran a record". Only the
+// outcomes named here; the others keep the generic wording.
+const COMPUTER_RECEIPT = {
+	computer_open: {
+		confirmed: "Opened the computer",
+		auto_applied: "Opened the computer",
+		failed: "Could not open the computer",
+		discarded: "Did not open the computer",
+	},
 };
 
 function pluralize(word, n) {
@@ -703,6 +716,8 @@ export function receiptView(tool, args, result, outcome) {
 		tone = "warning";
 		title = "Outcome unknown: check before retrying";
 	}
+	const own = COMPUTER_RECEIPT[tool];
+	if (own && own[icon]) title = own[icon];
 	// Only a chip whose change did not (fully) go through points at its confirmation.
 	const reference = ["failed", "partial", "unknown"].includes(icon)
 		? failureReferenceOf(result)

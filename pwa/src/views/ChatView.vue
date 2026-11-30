@@ -121,6 +121,7 @@ import Sheet from "../components/Sheet.vue";
 import SkillChips from "../components/SkillChips.vue";
 import ThinkingIndicator from "../components/ThinkingIndicator.vue";
 import VersionPill from "../components/VersionPill.vue";
+import { stepLabel } from "@shared/lib/toolLabels.js";
 // Lazy: the voice sheet pulls in the shared audio recorder, and a user who never
 // taps the mic should never pay for it.
 const VoiceSheet = defineAsyncComponent(() => import("../components/VoiceSheet.vue"));
@@ -1771,7 +1772,7 @@ function onEvent(p) {
 			if (live.value.tools.some((t) => t.id === id)) return;
 			live.value.tools.push({
 				id,
-				title: p.tool_title || p.tool_name || "Tool call",
+				title: stepLabel(p.tool_name),
 				toolName: p.tool_name,
 				status: "running",
 			});

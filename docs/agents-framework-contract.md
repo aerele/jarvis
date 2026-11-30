@@ -1430,10 +1430,44 @@ in `activity_actions`; `get_computer` is SKIPPED (read).
 Persona: while the computer tools reach the agent, the synced brief adds one line (it replaces the
 no-shell line): "You have a private computer for this person, with a web browser and a shell, that
 starts logged out; never type a password or a payment detail, and the person can take over the
-computer at any time."
+computer at any time. Keep the computer open while the conversation continues. Close it only when
+the person says they are done or asks you to close it; it also closes by itself after 10 idle
+minutes." The `computer_open` result `note` ends with the same keep-open sentences
+(`computer.KEEP_OPEN`). Agents get the new line on their next sync.
 
 AgentDTO adds `computer` (bool, the agent's switch) and `computer_available` (bool, the site offers
 the computer). `update_agent` accepts `computer`.
+
+Live-test fixes (2026-11-30). Result shapes that changed, for the plugin owner:
+
+- **A refused open fails the card.** When the pool answers busy or out of reach, `computer_open`
+  returns `{done: false, message, instruction}` as before (`instruction`: "The computer could not
+  be opened. Do not open it again now. Tell the person this in one plain sentence."). On the CONFIRM
+  path the card now settles as FAILED: `_execute` turns the `done: false` answer into the error
+  envelope `{ok: false, error: {code: "ComputerNotOpenedError", message: <the plain sentence>,
+  detail: <instruction>}}` (`computer.not_done_failure`). The person reads the sentence on the card's
+  chip ("The computer is in use right now. Try again in a few minutes."), and the model gets
+  "... FAILED. <sentence> <instruction>" in the failed-confirm continuation, which already says do
+  not retry. The audit row of the try is kept (nothing is rolled back).
+- **No second card right after.** After a busy or unreachable answer, `computer_open` for the same
+  agent and person answers at once, without parking a card, for `OPEN_PAUSE_S` (60) seconds:
+  an error envelope whose message is the same sentence plus "Do not open it again now. Tell the
+  person this in one plain sentence." A good open ends the pause (`clear_open_refusal`).
+- **`computer_save` keeps the person's name.** `file_name` is the name asked for (`date.txt`), or
+  `date (2).txt`, `date (3).txt` when the person already holds a private file of that name. Another
+  person's file of the same name does not count. The stored File's `file_name` is that name; Frappe's
+  random part stays in the path only.
+- **Step words.** Every tool name shown to a person comes from `frontend/src/lib/toolLabels.js`
+  (the finished-turn list, the live step line, the card headline, a shared chat); a tool without an
+  entry reads "Working". `recall` reads "Checking what I remember" and `remember` "Saving a note to
+  memory". The open-computer receipt chip reads "Opened the computer", "Could not open the computer"
+  or "Did not open the computer".
+- **Plugin text** (the plugin repo owns it): the `computer_open` description ends "Keep the
+  computer open while the conversation continues. If it says it could not open the computer, do not
+  try again now: tell the person in one plain sentence." The `computer_close` description reads
+  "Close the computer only when the person says they are done or asks you to close it. Do not close
+  it after a task: the next request in the conversation uses it. It also closes by itself after 10
+  idle minutes."
 
 ## Amendments 18 (send refusal codes)
 
