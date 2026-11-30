@@ -6,9 +6,12 @@ const api = vi.hoisted(() => ({
 	startUserAgentChat: vi.fn(),
 	runUserAgentNow: vi.fn(),
 	retryUserAgentSync: vi.fn(),
-	deleteUserAgent: vi.fn(),
 }));
 vi.mock("@/api/userAgents", () => api);
+
+// The agent panel's delete (clears routines, ends the agent's chat sessions).
+const framework = vi.hoisted(() => ({ deleteAgent: vi.fn() }));
+vi.mock("@/api/agentsFramework", () => framework);
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("vue-router", () => ({ useRouter: () => router }));
@@ -131,7 +134,7 @@ describe("MyAgentsTab: rows", () => {
 				agent("c", {
 					sync: syncOf(
 						"Failed",
-						"Your runtime is too old for agents. Ask your admin to update it."
+						"Your runtime is too old for agents. Ask your admin to update it.",
 					),
 				}),
 				agent("d", { enabled: false, ready: false }),
@@ -188,7 +191,7 @@ describe("MyAgentsTab: rows", () => {
 		expect(row(w, "a").text()).toContain("Weekly on Monday · 9:00 am");
 		expect(row(w, "a").text()).toContain("Failed");
 		expect(row(w, "a").get(".tooltip").attributes("data-text")).toBe(
-			"Your monthly usage limit is reached."
+			"Your monthly usage limit is reached.",
 		);
 		expect(row(w, "b").get(".cell-schedule").text()).toBe("Off");
 		expect(row(w, "b").get(".cell-last_run").text()).toBe("-");
@@ -252,15 +255,15 @@ describe("MyAgentsTab: actions", () => {
 		});
 		expect(btn(row(w, "a"), "Chat").attributes("disabled")).toBeDefined();
 		expect(btn(row(w, "a"), "Chat").attributes("data-tooltip")).toContain(
-			"once the agent has synced"
+			"once the agent has synced",
 		);
 		expect(btn(row(w, "b"), "Chat").attributes("data-tooltip")).toBe(
-			"Turn this agent on to chat with it."
+			"Turn this agent on to chat with it.",
 		);
 		expect(btn(row(w, "c"), "Chat").attributes("disabled")).toBeUndefined();
 		expect(btn(row(w, "c"), "Run now").attributes("disabled")).toBeDefined();
 		expect(btn(row(w, "c"), "Run now").attributes("data-tooltip")).toContain(
-			"prompt for each run"
+			"prompt for each run",
 		);
 	});
 
@@ -272,7 +275,7 @@ describe("MyAgentsTab: actions", () => {
 		await btn(row(w, "a"), "Chat").trigger("click");
 		await flushPromises();
 		expect(toast.error).toHaveBeenCalledWith(
-			"This agent is switched off. Turn it on to use it."
+			"This agent is switched off. Turn it on to use it.",
 		);
 		expect(router.push).not.toHaveBeenCalled();
 	});
@@ -300,24 +303,24 @@ describe("MyAgentsTab: actions", () => {
 	});
 
 	it("asks before deleting, then deletes", async () => {
-		api.deleteUserAgent.mockResolvedValue({ ok: true, name: "a" });
+		framework.deleteAgent.mockResolvedValue({ ok: true, name: "a" });
 		const w = mountTab({ agents: [agent("a")] });
 		await row(w, "a")
 			.findAll(".option")
 			.find((o) => o.text() === "Delete")
 			.trigger("click");
-		expect(api.deleteUserAgent).not.toHaveBeenCalled();
+		expect(framework.deleteAgent).not.toHaveBeenCalled();
 		const opts = confirmDialog.mock.calls[0][0];
 		expect(opts.title).toBe("Delete Agent a?");
 		const hideDialog = vi.fn();
 		await opts.onConfirm({ hideDialog });
-		expect(api.deleteUserAgent).toHaveBeenCalledWith("a");
+		expect(framework.deleteAgent).toHaveBeenCalledWith("a");
 		expect(w.emitted("remove")[0]).toEqual(["a"]);
 		expect(hideDialog).toHaveBeenCalled();
 	});
 
 	it("keeps the agent and says why when a delete fails", async () => {
-		api.deleteUserAgent.mockRejectedValue({
+		framework.deleteAgent.mockRejectedValue({
 			messages: ["Only the owner can delete this agent."],
 		});
 		const w = mountTab({ agents: [agent("a")] });

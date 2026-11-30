@@ -204,9 +204,10 @@ def update_user_agent(
 def delete_user_agent(name: str) -> dict:
 	"""Delete an agent and remove it from the runtime. Its past chats stay but
 	can no longer send. Args: ``name``. Returns ``{"ok": True, "name": str}``."""
-	refuse_in_tool_dispatch()
-	user_agents.require_enabled()
-	_owned_doc(name).delete()
+	from jarvis.agents import api_agents
+
+	# One code path with the agent panel: it clears the agent's routines first.
+	api_agents.delete_agent(name)
 	return {"ok": True, "name": name}
 
 

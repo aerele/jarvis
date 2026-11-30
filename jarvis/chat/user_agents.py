@@ -628,6 +628,56 @@ def archive_thread(conversation: str) -> None:
 		frappe.log_error(title="jarvis.agent_thread.archive_cancel_failed", message=frappe.get_traceback())
 
 
+def session_prefix(agent_id: str) -> str:
+	"""``agent:<agent_id>:``, the start of every session key of the agent (web and
+	Telegram). Ids have a fixed length, so the closing colon keeps one id from matching
+	another that starts with the same characters."""
+	if not ID_RE.fullmatch(agent_id or ""):
+		raise ValueError(f"not a user agent id: {agent_id!r}")
+	return f"agent:{agent_id}:"
+
+
+def delete_sessions_of(agent_id: str) -> int:
+	"""Delete the Chat Session rows of the agent, and only its own. Returns the count."""
+	prefix = session_prefix(agent_id)
+	rows = frappe.db.sql_list(
+		"SELECT name FROM `tabJarvis Chat Session` WHERE LEFT(session_key, %(n)s) = %(p)s",
+		{"n": len(prefix), "p": prefix},
+	)
+	for name in rows:
+		frappe.db.delete(CHAT_SESSION, {"name": name})
+	return len(rows)
+
+
+def cleanup_deleted_agent(agent_id: str) -> None:
+	"""A deleted agent leaves nothing to talk to: archive the people's threads with it
+	(open cards stop waiting) and drop its session rows. A run's chat is left as it was.
+	Each step is logged and skipped on error: the delete itself must go through. Not
+	committed here; ``archive_thread`` commits, as it does everywhere."""
+	try:
+		# system context: the owner deletes, the threads belong to everyone who used it.
+		threads = frappe.get_all(
+			CONV,
+			filters={"user_agent": agent_id, "agent_initiated": 0, "status": "Active"},
+			pluck="name",
+		)
+	except Exception:
+		frappe.log_error(title="jarvis.agent_delete.threads_failed", message=frappe.get_traceback())
+		threads = []
+	for conversation in threads:
+		try:
+			archive_thread(conversation)
+		except Exception:
+			frappe.log_error(
+				title="jarvis.agent_delete.archive_failed",
+				message=f"{conversation}\n{frappe.get_traceback()}",
+			)
+	try:
+		delete_sessions_of(agent_id)
+	except Exception:
+		frappe.log_error(title="jarvis.agent_delete.sessions_failed", message=frappe.get_traceback())
+
+
 def refuse_thread_change(conv) -> None:
 	"""Throw when ``conv`` is the caller's agent thread: it cannot be archived, renamed
 	or shared. A normal chat costs nothing here (no agent id, no query)."""

@@ -118,20 +118,13 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Every person's open computer with it closes; their computer log stays theirs.
 		computer.safely(lambda: computer.close_all_for_agent(self.name, "the agent was deleted"))
-		# The people's threads with it would sit in the root chat list with nothing to
-		# talk to. Archive them (system context: the owner deletes, the threads belong
-		# to everyone who used the agent). A run's chat is left as it was.
-		frappe.db.set_value(
-			"Jarvis Conversation",
-			{"user_agent": self.agent_id, "agent_initiated": 0, "status": "Active"},
-			"status",
-			"Archived",
-			update_modified=False,
-		)
 
 	def after_delete(self):
 		from jarvis.chat import user_agent_sync
 
+		# After the row is gone, so a refused delete (a link) leaves the threads alone.
+		# A clean-up error is logged and never blocks the delete.
+		user_agents.cleanup_deleted_agent(self.agent_id)
 		user_agent_sync.request_sync()
 
 	def _changed(self, field: str) -> bool:

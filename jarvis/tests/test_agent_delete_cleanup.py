@@ -26,6 +26,7 @@ class CleanupCase(UserAgentCase):
 		# archive_thread commits; the test transaction must survive it.
 		self._start(patch.object(frappe.db, "commit"))
 		self._start(patch.object(frappe.db, "rollback"))
+		self.keys: list[str] = []
 		self.addCleanup(self._wipe)
 
 	def tearDown(self):
@@ -34,8 +35,11 @@ class CleanupCase(UserAgentCase):
 
 	def _wipe(self):
 		frappe.db.delete(PA, {"owner_user": OWNER})
+		frappe.db.delete(SESSION, {"session_key": ["in", self.keys or [""]]})
+		frappe.db.delete(SESSION, {"user": OWNER, "session_key": ["like", "agent:agent-u-%"]})
 
 	def session_row(self, key: str):
+		self.keys.append(key)
 		frappe.get_doc(
 			{"doctype": SESSION, "session_key": key, "user": OWNER, "chat_device_id": DEVICE}
 		).insert(ignore_permissions=True)
@@ -135,9 +139,7 @@ class TestOldEndpoint(CleanupCase):
 			}
 		).insert(ignore_permissions=True)
 		with _as(OWNER):
-			self.assertEqual(
-				user_agents_api.delete_user_agent(row.name), {"ok": True, "name": row.name}
-			)
+			self.assertEqual(user_agents_api.delete_user_agent(row.name), {"ok": True, "name": row.name})
 		self.assertFalse(frappe.db.exists(DOCTYPE, row.name))
 		self.assertFalse(frappe.db.exists(ROUTINE, {"agent": row.name}))
 

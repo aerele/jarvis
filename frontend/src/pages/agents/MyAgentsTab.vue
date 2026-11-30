@@ -202,6 +202,7 @@ import {
 import PlainRows from "@/components/list/PlainRows.vue";
 import AgentCreateDialog from "./components/AgentCreateDialog.vue";
 import * as userAgentsApi from "@/api/userAgents";
+import { deleteAgent } from "@/api/agentsFramework";
 import { timeAgo } from "@/utils/datetime";
 import { errHtml, escapeHtml } from "@/lib/errors";
 import { openAgentThread } from "@/lib/agentThread";
@@ -294,7 +295,7 @@ function confirmDelete(row) {
 			"Deletes the agent and removes it from your workspace. Past chats with it stay, but you can no longer send messages in them. This can't be undone.",
 		onConfirm: async ({ hideDialog }) => {
 			try {
-				await userAgentsApi.deleteUserAgent(row.name);
+				await deleteAgent(row.name);
 				emit("remove", row.name);
 				toast.success(`Deleted “${escapeHtml(row.agent_name)}”`);
 				hideDialog();
