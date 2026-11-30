@@ -31,7 +31,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import frappe
 from frappe.utils import cint, now_datetime
 
-from jarvis.chat import user_agents
+from jarvis.chat import txn, user_agents
 from jarvis.exceptions import InvalidArgumentError, JarvisError, PermissionDeniedError
 
 SESSION = "Jarvis Computer Session"
@@ -524,7 +524,9 @@ def _sealed_context(agent, conversation, sites, files, seal) -> frappe._dict:
 # --------------------------------------------------------------------------- #
 # rows
 # --------------------------------------------------------------------------- #
-def _live(agent: str, person: str) -> frappe._dict | None:
+def _live(agent: str, person: str, *, lock: bool = False) -> frappe._dict | None:
+	"""The person's open row. ``lock``: read it with a row lock (``FOR UPDATE``), the present
+	state of the row, for a call that changes who holds control or closes the computer."""
 	# system context: the person's own row, found by its key after the access check.
 	# The key AND the agent and person of this call: a row is never trusted on its own.
 	return frappe.db.get_value(
@@ -532,6 +534,7 @@ def _live(agent: str, person: str) -> frappe._dict | None:
 		{"live_key": live_key(agent, person), "agent": agent, "person": person, "state": "ready"},
 		["name", "lease", "control", "agent", "person"],
 		as_dict=True,
+		for_update=lock,
 	)
 
 
@@ -585,6 +588,31 @@ def _touch(name: str, **values) -> None:
 	frappe.db.set_value(SESSION, name, {"last_used_at": now_datetime(), **values}, update_modified=False)
 
 
+def _pool_holder(row) -> str:
+	"""Who holds control at the pool, "agent" or "person". The row follows the answer (the
+	pool gives control back by itself when the person's window is gone). An answer that
+	cannot be read counts as the row's own value."""
+	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+	holder = status.get("control")
+	holder = holder if holder in ("agent", "person") else (row.control or "agent")
+	if holder != row.control:
+		_note_control(row, holder)
+	return holder
+
+
+def _note_control(row, holder: str) -> None:
+	"""Make the row say what the pool says about who holds control. One write on the locked
+	row; a request that lost a race for it replays on the present row, and a row closed in
+	the meantime is left alone."""
+
+	def unit():
+		fresh = _live(row.agent, row.person, lock=True)
+		if fresh and fresh.control != holder:
+			frappe.db.set_value(SESSION, fresh.name, "control", holder, update_modified=False)
+
+	txn.replay_on_conflict(unit, label="computer.control_reconcile")
+
+
 def _audit(ctx, session: str | None, kind: str, target: str, started: float, ok: bool) -> None:
 	"""One row per action: who, which agent, the kind, the host or the first 200
 	characters of the command or path, how long, and whether it worked."""
@@ -608,7 +636,12 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	a close of a computer that is gone are kept."""
 	if exc.status == 404 and row:
 		_close_row(row.name, "gone")
-	_audit(ctx, row.name if row else None, kind, target, started, ok=False)
+	if exc.status == 423 and row:
+		# The person holds control: the action never reached the page, so it is not a
+		# failure of the agent and not a row in the person's activity list.
+		_note_control(row, "person")
+	else:
+		_audit(ctx, row.name if row else None, kind, target, started, ok=False)
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
@@ -661,13 +694,13 @@ def _act(kind: str, route: str, body: dict, target: str, *, timeout: int = ACTIO
 	if not row:
 		raise InvalidArgumentError(NOT_OPEN)
 	started = time.monotonic()
-	if row.control == "person":
-		return None, _failed(ctx, row, kind, target, started, ComputerError(PERSON_IN_CONTROL, 423))
+	# The pool is the one who knows who holds control (it can give it back by itself), so it
+	# is asked every time and its 423 is the refusal; the row only follows its answer.
 	try:
 		data = pool_call("POST", f"/v1/computer/{row.lease}/{route}", body, timeout=timeout)
 	except ComputerError as exc:
 		return None, _failed(ctx, row, kind, target, started, exc)
-	_touch(row.name)
+	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
 	_audit(ctx, row.name, kind, target, started, ok=True)
 	return data, None
 
@@ -910,9 +943,9 @@ def login(username_ref, password_ref, submit=None) -> dict:
 	if not row:
 		raise InvalidArgumentError(NOT_OPEN)
 	started = time.monotonic()
-	if row.control == "person":
-		return _failed(ctx, row, "login", "", started, ComputerError(PERSON_IN_CONTROL, 423))
 	try:
+		if row.control == "person" and _pool_holder(row) == "person":
+			raise ComputerError(PERSON_IN_CONTROL, 423)
 		host, _title = _page_host(row, ctx.sites)
 	except ComputerError as exc:
 		return _failed(ctx, row, "login", "", started, exc)
@@ -949,6 +982,9 @@ def login(username_ref, password_ref, submit=None) -> dict:
 		if not isinstance(answer, dict) or answer.get("ok") is False:
 			code = "not_ok"
 	except ComputerError as exc:
+		if exc.status == 423:
+			password = None
+			return _failed(ctx, row, "login", "", started, exc)
 		code = exc.code if exc.code in LOGIN_POOL_CODES else (str(exc.status or "unreachable"))
 		answer = exc
 	finally:
@@ -966,7 +1002,7 @@ def login(username_ref, password_ref, submit=None) -> dict:
 		return {"done": False, "message": LOGIN_FAILED}
 	frappe.cache().delete_value(_login_key("failures", ctx, host))
 	site_logins.touch(saved.name)
-	_touch(row.name)
+	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
 	_audit(ctx, row.name, "login", host, started, ok=True)
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
 	notes = []
@@ -1421,6 +1457,8 @@ def view(agent_row, person: str) -> dict:
 			return {**out, "state": "closed"}
 		return {**out, "state": "ready", "control": row.control or "agent", "can_watch": True}
 	control = status.get("control") if status.get("control") in ("agent", "person") else row.control
+	if control and control != row.control:
+		_note_control(row, control)  # the pool may have given control back by itself
 	return {
 		**out,
 		"state": "ready",
@@ -1434,7 +1472,15 @@ def view(agent_row, person: str) -> dict:
 def take_control(agent_row, person: str) -> dict:
 	"""Give the person the computer: the agent's actions wait (423) until hand back. Mints
 	the one-use view token and returns ``{view_url, expires_at, control}``."""
-	row = _require_live(agent_row, person)
+	return txn.replay_on_conflict(
+		lambda: _take_control(agent_row, person), label="computer.take_control", attempts=3
+	)
+
+
+def _take_control(agent_row, person: str) -> dict:
+	"""One take-over, on the row read with a lock: two calls at once both succeed (the pool
+	sets control idempotently, and each gets its own link)."""
+	row = _require_live(agent_row, person, lock=True)
 	ctx = frappe._dict(agent=agent_row.name, person=person)
 	started = time.monotonic()
 	try:
@@ -1493,11 +1539,18 @@ def _view_url(data: dict) -> str:
 	return f"{base}/view/{token}/"
 
 
+CLOSED_PICTURE = {"image": None, "at": None, "closed": True}
+
+
 def preview(agent_row, person: str) -> dict:
 	"""RC22: a small picture of the person's own open computer, ``{image, at, masked}`` (a PNG
 	data URL; ``masked``: the pool hid the page because it holds a password). At most one pool call per ``PREVIEW_CACHE_S`` per person and agent: a polling
 	page gets the cached picture. Not audited (a page polls it); never stored."""
-	row = _require_live(agent_row, person)
+	if not available() or not cint(agent_row.get("computer")):
+		frappe.throw(SITE_OFF if not available() else user_agents.COMPUTER_OFF, ComputerUnavailable)
+	row = _live(agent_row.name, person)
+	if not row:
+		return dict(CLOSED_PICTURE)  # a late request after the close is harmless
 	key = _preview_key(agent_row.name, person)
 	cached = frappe.cache().get_value(key)
 	if isinstance(cached, dict) and cached.get("lease") == row.lease:
@@ -1507,6 +1560,7 @@ def preview(agent_row, person: str) -> dict:
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_row(row.name, "gone")
+			return dict(CLOSED_PICTURE)
 		frappe.throw(str(exc), ComputerUnavailable)
 	if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
 		frappe.throw(UNREACHABLE, ComputerUnavailable)
@@ -1554,8 +1608,17 @@ def _preview_key(agent: str, person: str) -> str:
 
 
 def hand_back(agent_row, person: str) -> dict:
-	"""The agent may work the computer again."""
-	row = _require_live(agent_row, person)
+	"""The agent may work the computer again. Safe to call twice, or from two windows at
+	once: the row is read with a lock, the pool sets control idempotently, and a hand back
+	that finds the agent in control answers like the first one."""
+	txn.replay_on_conflict(
+		lambda: _hand_back(agent_row, person), label="computer.hand_back", attempts=3
+	)
+	return view(agent_row, person)
+
+
+def _hand_back(agent_row, person: str) -> None:
+	row = _require_live(agent_row, person, lock=True)
 	ctx = frappe._dict(agent=agent_row.name, person=person)
 	started = time.monotonic()
 	try:
@@ -1563,19 +1626,24 @@ def hand_back(agent_row, person: str) -> dict:
 	except ComputerError as exc:
 		if exc.status != 404:
 			frappe.throw(str(exc), ComputerUnavailable)
-	_touch(row.name, control="agent")
-	_audit(ctx, row.name, "hand_back", "", started, ok=True)
-	return view(agent_row, person)
+	if row.control != "agent":
+		_touch(row.name, control="agent")
+		_audit(ctx, row.name, "hand_back", "", started, ok=True)
 
 
 def close_for(agent_row, person: str) -> dict:
 	"""The person closes their computer with this agent (works without a live share too)."""
-	row = _live(agent_row.name, person)
+	txn.replay_on_conflict(lambda: _close_for(agent_row, person), label="computer.close", attempts=3)
+	return view(agent_row, person)
+
+
+def _close_for(agent_row, person: str) -> None:
+	"""Close on the row read with a lock: a second close finds nothing open and is done."""
+	row = _live(agent_row.name, person, lock=True)
 	if row:
 		started = time.monotonic()
 		ok = _release(row)
 		_audit(frappe._dict(agent=agent_row.name, person=person), row.name, "close", "", started, ok=ok)
-	return view(agent_row, person)
 
 
 def close_all_for_agent(agent: str, reason: str) -> None:
@@ -1666,10 +1734,10 @@ class ComputerUnavailable(frappe.ValidationError):
 	"""The pool said no to the person's own request; the message says why."""
 
 
-def _require_live(agent_row, person: str) -> frappe._dict:
+def _require_live(agent_row, person: str, *, lock: bool = False) -> frappe._dict:
 	if not available() or not cint(agent_row.get("computer")):
 		frappe.throw(SITE_OFF if not available() else user_agents.COMPUTER_OFF, ComputerUnavailable)
-	row = _live(agent_row.name, person)
+	row = _live(agent_row.name, person, lock=lock)
 	if not row:
 		frappe.throw(NOT_OPEN_FOR_YOU, ComputerUnavailable)
 	return row

@@ -63,9 +63,10 @@ def watch(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_preview(name: str) -> dict:
-	"""RC22. ``data``: ``{image: "data:image/png;base64,...", at}``, a small picture of the
-	caller's own open computer. Polling is fine: the server asks the computer at most once
-	every 2 seconds per person and agent."""
+	"""RC22. ``data``: ``{image: "data:image/png;base64,...", at, masked}``, a small picture of
+	the caller's own open computer. Polling is fine: the server asks the computer at most once
+	every 2 seconds per person and agent. A computer that is closed (or just closed) answers
+	``{image: null, at: null, closed: true}``: a late request is not an error."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	return _ok(computer.preview(_usable(name), frappe.session.user))
