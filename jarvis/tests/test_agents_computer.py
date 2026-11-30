@@ -666,11 +666,11 @@ class TestTakeControl(ComputerCase):
 		self.assertEqual(taken["view_url"], "/computer-view/view/viewtok_" + "a" * 24 + "/")
 		self.assertEqual(taken["control"], "person")
 		before = len(self.pool.calls)
-		# While the person holds it, the agent waits, and the pool is not even asked.
+		# While the person holds it, the agent waits: the pool is asked and refuses (423).
 		self.assertEqual(
 			self.ok(self.call("computer_shell", key, command="id"))["message"], computer.PERSON_IN_CONTROL
 		)
-		self.assertEqual(len(self.pool.calls), before)
+		self.assertEqual(self.pool.kinds()[before:], ["shell"])
 		with _as(OWNER):
 			self.assertEqual(data(api_computer.hand_back(agent.name))["control"], "agent")
 		self.assertEqual(self.ok(self.call("computer_shell", key, command="id"))["exit_code"], 0)
