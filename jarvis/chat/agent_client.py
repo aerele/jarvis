@@ -1457,6 +1457,10 @@ class AgentSession:
 		NEVER call this for a key the gateway did not just report. Patching an
 		ABSENT key does not fail - agent creates the entry, mints a fresh
 		sessionId and drops the label."""
+		from jarvis.chat import session_model_memo
+
+		# Another writer of the session's model: the next turn must patch it again.
+		session_model_memo.forget(session_key)
 		res = self._request(
 			"sessions.patch",
 			{"key": session_key, "model": None},
@@ -1524,6 +1528,11 @@ class AgentSession:
 		``modelOverrideSource: "auto"`` -- and that marker is not in the sessions.patch
 		schema (the gateway rejects it with INVALID_REQUEST), so not overriding is the
 		supported way to preserve failover. See ``turn_handler._session_model_for``."""
+		from jarvis.chat import session_model_memo
+
+		# Whoever patches, the memo no longer describes the session; prepare notes the
+		# model again once its own patch returned.
+		session_model_memo.forget(session_key)
 		try:
 			self._request(
 				"sessions.patch",

@@ -191,8 +191,8 @@ def get_or_create_user_settings(user: str):
 
 
 def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: float = 1.5) -> dict | None:
-	"""Poll the gateway's ``sessions.list`` (via the already-checked-out ``sess``)
-	for a FRESH row for ``session_key``, retrying up to ``attempts`` times.
+	"""Poll the gateway (``sessions.describe``, see ``_read_session_row``; via the
+	already-checked-out ``sess``) for a FRESH row for ``session_key``, retrying up to ``attempts`` times.
 
 	Live-reproduced gap: a session's FIRST completed run can still read back
 	``totalTokensFresh=False`` (or null token fields) at the exact moment the
@@ -228,8 +228,7 @@ def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: 
 	row: dict | None = None
 	last_fresh_row: dict | None = None
 	for attempt in range(attempts):
-		rows = sess.list_sessions()
-		row = next((r for r in rows if r.get("key") == session_key), None)
+		row = _read_session_row(sess, session_key)
 		fresh = bool(
 			row
 			and row.get("totalTokensFresh")
@@ -252,6 +251,27 @@ def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: 
 		message=f"session_key={session_key!r} last row={row!r}",
 	)
 	return row
+
+
+def _read_session_row(sess, session_key: str) -> dict | None:
+	"""This session's gateway row. ``sessions.describe`` returns the same row as
+	``sessions.list`` (token counters, freshness, capacity, model) for ONE key, about
+	2.5 KB, where the list sends every session of the tenant (200 KB and more on a busy
+	one) on each poll. Falls back to the list when describe fails or gives no row (an
+	older gateway, a session it does not know, a stand-in without it); a write conflict
+	still propagates."""
+	describe = getattr(sess, "describe_session", None)
+	if callable(describe):
+		try:
+			row = describe(session_key)
+		except Exception as e:
+			if txn.is_write_conflict(e):
+				raise
+			row = None
+		if isinstance(row, dict):
+			return row
+	rows = sess.list_sessions()
+	return next((r for r in rows if r.get("key") == session_key), None)
 
 
 # CDX-6: record_turn_usage's explicit outcome, so the finalize usage effect can

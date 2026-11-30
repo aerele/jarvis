@@ -112,7 +112,12 @@ class _FakeSess:
 		self.calls.append(("describe", key))
 		if isinstance(self.describe_result, BaseException):
 			raise self.describe_result
-		return self.describe_result
+		# The gateway's describe row is the session's sessions.list row (plus repair
+		# fields): the usage poll reads its token counters from it.
+		row = next((r for r in self.list_sessions() if r.get("key") == key), None)
+		if row is None or not isinstance(self.describe_result, dict):
+			return self.describe_result
+		return {**row, **self.describe_result}
 
 	def restore_session(self, key, session_id, *, timeout_s=5):
 		self.calls.append(("restore", key, session_id))

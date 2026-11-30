@@ -37,7 +37,7 @@ import time
 import frappe
 
 from jarvis._session import impersonate
-from jarvis.chat import directive_filter, seq_watermark, txn
+from jarvis.chat import directive_filter, seq_watermark, session_model_memo, txn
 from jarvis.chat import turn_state as ts
 from jarvis.chat.filebox_source import SourceLost
 from jarvis.chat.runtime_profile import get_profile
@@ -265,13 +265,14 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	try:
 		with agent_session_pool.checkout(gateway_url) as sess:
 			session_key = conv.session_key
+			repair = None
 			if session_key:
 				# jarvis-admin-v2#753: heal an archived gateway session
 				# BEFORE the mint branch and the model patch, for a key that existed at turn
 				# start. A key minted just below is brand new and never probed. Only a
 				# TEMPORARY restore failure escapes (an AgentUnreachableError, handled as
 				# today's retryable prepare error below).
-				_repair_session(sess, conv, owner, conversation, run_id, assistant_msg)
+				repair = _repair_session(sess, conv, owner, conversation, run_id, assistant_msg)
 			else:
 				# (#22) create the session on THIS pooled connection and persist the
 				# Jarvis Chat Session row + CONV.session_key BEFORE the first tool
@@ -291,9 +292,15 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 			# (#23) model patch (stateful — agent remembers across turns). A None ref
 			# means "reset to the agent default" and MUST still be sent: it is the
 			# instruction that walks back a stale pin. See _session_model_patch.
-			if patch_session_model:
+			# Skipped while the probe found this session healthy and it already runs this
+			# model (session_model_memo); any other outcome patches and refreshes the memo.
+			if patch_session_model and not (
+				repair == Repair.HEALTHY
+				and session_model_memo.already_applied(session_key, session_model_ref)
+			):
 				try:
 					turn_handler.set_session_model_refreshing(sess, session_key, conv, session_model_ref)
+					session_model_memo.note_applied(session_key, session_model_ref)
 				except AgentUnreachableError:
 					raise
 				except Exception:

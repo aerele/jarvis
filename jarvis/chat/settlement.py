@@ -55,6 +55,27 @@ FINAL_EFFECTS = ts.EFFECT_NAMES
 TERMINAL_EFFECTS = ("terminal_publish", "file_box_sheet_seal", "macro_advance", "telemetry_flush")
 SHARED_FINAL_EFFECTS = ("terminal_publish", "enrich_cards", "chat_asks", "usage", "telemetry_flush")
 SHARED_TERMINAL_EFFECTS = ("terminal_publish", "usage", "telemetry_flush")
+# A chat bound to a user agent (the person's one thread with it, or a routine run's chat)
+# is titled with the agent's name when it is opened, and reply suggestions there would be
+# one more model call on the tenant after every answer, which the person's next message
+# waits behind. So such a reply owes neither; everything else is the same as a normal chat.
+AGENT_SKIPPED_EFFECTS = ("auto_title", "suggest_replies")
+AGENT_FINAL_EFFECTS = tuple(e for e in FINAL_EFFECTS if e not in AGENT_SKIPPED_EFFECTS)
+
+
+def is_agent_thread(conversation: str | None) -> bool:
+	"""True when ``conversation`` is bound to a user agent (``Jarvis Conversation.user_agent``
+	is set): the person's thread with the agent or a routine run's chat. One indexed read."""
+	if not conversation:
+		return False
+	return bool(frappe.db.get_value(CONV, conversation, "user_agent"))
+
+
+def final_effects_for(conversation: str, shared: bool) -> tuple[str, ...]:
+	"""The effects a successful reply in ``conversation`` owes."""
+	if shared:
+		return SHARED_FINAL_EFFECTS
+	return AGENT_FINAL_EFFECTS if is_agent_thread(conversation) else FINAL_EFFECTS
 
 
 def invoke_settlement(
@@ -87,6 +108,7 @@ def invoke_settlement(
 			c._deny()
 		require_settlement(shared_binding, run_id, "assistant")
 		owner = shared_binding.actor
+	owed_final = final_effects_for(conversation, bool(shared_binding))
 
 	def project():
 		"""The settlement transaction: projection + state advance + effects, committed as
@@ -214,9 +236,7 @@ def invoke_settlement(
 					)
 				else:
 					ts._run_cas(f"UPDATE `tab{MSG}` SET streaming=0 WHERE name=%(m)s", {"m": am})
-			won = ts.settle_finalizing(
-				run_id, v, epoch, required_effects=SHARED_FINAL_EFFECTS if shared_binding else FINAL_EFFECTS
-			)
+			won = ts.settle_finalizing(run_id, v, epoch, required_effects=owed_final)
 			# SUX-6: was_recovered tells the client a VISIBLE replacement is legitimate
 			# (the answer changed via snapshot recovery); on the normal path it is 0 and
 			# the client skips re-rendering an identical terminal.
