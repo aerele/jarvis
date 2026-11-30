@@ -1523,7 +1523,8 @@ controller refuses `get_password` for everyone, so `frappe.client.get_password` 
   browser address, https only. With `card` (the token of the caller's own WAITING `login_request`
   card): the host is the card's sealed one; a differing `host`, a card of another person, of another
   chat, or an answered card is refused; then the card is answered and the agent's turn continues
-  ("The person saved a login for <host>. Sign in now."); `continued` says so. Password at most 256.
+  ("The person saved a login for <host>. Sign in now." is the continuation's receipt line);
+  `continued` says so. Password at most 256.
 - `delete_site_login(name)` -> `{name}`; the stored password goes too; a deleted user loses all.
 - **Exact host only.** A login saved for `example.com` is used only on `example.com`: never on
   `sub.example.com`, `examp1e.com` or `example.com.evil.net`. The lookup key is the host the pool
@@ -1540,8 +1541,9 @@ controller refuses `get_password` for everyone, so `frappe.client.get_password` 
   use https, so I will not sign in on it." Never the pool's own text, never a retry. After a failure
   no second try with the password on that (person, agent, host) for 60 s ("The last sign-in on this
   site did not work a moment ago..."); after 3 failures in a row the next sign-in parks a new request
-  card. For 10 s after a sign-in, `computer_look` drops input values and masks the saved user name and
-  password. Audit row: kind `login`, target `<host>` or `<host> <pool code>`, ok.
+  card (the tool itself refuses a fourth try even if no card could be parked). For 10 s after a
+  sign-in, `computer_look`, `computer_browse` and `computer_act` drop input values from what they
+  return and mask the saved password in the text, title and address. Audit row: kind `login`, target `<host>` or `<host> <pool code>`, ok.
 - No saved login (or 3 failures): the gate parks a sign-in request (not in `_GATED_WRITES`, so no
   armed, skill or auto mode runs it). At most one waiting request per (person, agent, host) and 3 per
   chat per 10 minutes; else a plain refusal and no card. The model gets the parked result with
