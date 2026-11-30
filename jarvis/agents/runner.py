@@ -323,6 +323,10 @@ def _drive(run: str, token: str | None = None) -> None:
 			now = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 			if now.status != "running" or now.job_token != token:
 				return  # the reaper or a person ended the run, or another job owns it
+			if not access.may_use(routine.agent, row.run_user):
+				# unshared, switched off or disabled since the last step: read nothing more
+				_finish(run, "failed", _(LOST_ACCESS))
+				return
 			ctx = S.StepContext(
 				run=run,
 				routine=row.routine,

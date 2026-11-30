@@ -10,7 +10,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from jarvis.agents import door, routine_store, runner, triggers
-from jarvis.tests._user_agent_helpers import OWNER
+from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import APPROVAL, RUN
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
 
@@ -189,6 +189,47 @@ class TestRunnerReliability(_Base):
 		self.assertEqual(row.status, "failed")
 		self.assertEqual(self.todos(), 2)
 		self.assertIn("Approve again", row.error)
+
+	# R10: access is checked before every step
+
+	def two_read_routine(self):
+		self.share(OTHER)
+		return self.routine(self.list_step(), ("erp.list", self.list_step()[1], "again"), owner=OTHER)
+
+	def run_and_cut(self, cut):
+		"""Run a two step routine as OTHER; ``cut`` runs right after step 1 finishes."""
+		routine = self.two_read_routine()
+		run = runner.start(routine, trigger="manual", run_user=OTHER)
+		real = runner.HANDLERS["erp.list"]
+		calls = []
+
+		def handler(ctx, params):
+			calls.append(ctx.step_no)
+			out = real(ctx, params)
+			if len(calls) == 1:
+				cut()
+			return out
+
+		with patch.dict(runner.HANDLERS, {"erp.list": handler}):
+			runner.execute(run)
+		return run, calls
+
+	def test_unshare_between_steps_stops_before_the_next_step(self):
+		run, calls = self.run_and_cut(self.share)  # unshared
+		self.assertEqual(calls, [1])  # step 2 never ran
+		row = self.run_row(run)
+		self.assertEqual((row.status, row.error), ("failed", runner.LOST_ACCESS))
+
+	def test_a_disabled_person_stops_before_the_next_step(self):
+		self.addCleanup(lambda: frappe.db.set_value("User", OTHER, "enabled", 1))
+		run, calls = self.run_and_cut(lambda: frappe.db.set_value("User", OTHER, "enabled", 0))
+		self.assertEqual(calls, [1])
+		self.assertEqual(self.run_row(run).status, "failed")
+
+	def test_access_kept_runs_every_step(self):
+		run, calls = self.run_and_cut(lambda: None)
+		self.assertEqual(calls, [1, 2])
+		self.assertEqual(self.run_row(run).status, "completed")
 
 
 for _name in [n for n in dir(_Base) if n.startswith("test_")]:
