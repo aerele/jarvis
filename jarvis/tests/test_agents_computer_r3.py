@@ -135,7 +135,9 @@ class TestSnapshotRaces(ControlCase):
 
 		def check(out):
 			self.assertEqual(data(out)["state"], "closed")
-			self.assertEqual(frappe.db.get_value(SESSION, self.row, "state"), "closed")
+			with other_connection() as other:  # our own read may sit on the older snapshot
+				row = other.sql("SELECT state FROM `tabJarvis Computer Session` WHERE name=%s", self.row)
+			self.assertEqual(row[0][0], "closed")
 
 		self._race(
 			start="agent",
