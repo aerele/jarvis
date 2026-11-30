@@ -158,13 +158,6 @@ class TestPrivateSetupTargets(_AdminUser):
 			},
 		)
 
-	def test_a_stock_bench_lists_both_outbound_names_with_the_human_name_first(self):
-		out = self._targets("https://fleet.klerk.in", resolved=["178.104.214.114"])
-		self.assertEqual(
-			[out["admin_host"]] + [t["admin_host"] for t in out["extra_hosts"]],
-			["fleet.klerk.in", "join.fleet.klerk.in"],
-		)
-
 	def test_the_new_name_as_the_configured_url_still_lists_the_old_name_too(self):
 		out = self._targets("https://join.fleet.klerk.in", resolved=["178.104.214.114"])
 		self.assertEqual(

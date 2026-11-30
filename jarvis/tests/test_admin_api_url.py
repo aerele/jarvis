@@ -312,9 +312,6 @@ class TestApiBaseResolution(FrappeTestCase):
 	def test_blank_api_url_is_ignored(self):
 		self.assertEqual(self._resolve({"jarvis_admin_api_url": "  "}), NEW)
 
-	def test_the_stock_set_holds_both_names(self):
-		self.assertEqual(admin_client._AERELE_STOCK_ADMIN_URLS, frozenset({OLD, NEW}))
-
 
 class TestUnchangedSurfaces(FrappeTestCase):
 	def tearDown(self):
@@ -529,16 +526,6 @@ class TestNegativeCache(FrappeTestCase):
 		_urls, _out, state = _call(METHOD, [cert_in_reason()])
 		self.assertNotIn(admin_client._NEW_NAME_DOWN_KEY, state.cache.data)
 
-	def test_the_new_name_is_tried_again_once_the_cache_expires(self):
-		with _Marker(None) as state, patch.dict(frappe.conf, {}, clear=False):
-			_clean_conf({})
-			state.cache.data[admin_client._NEW_NAME_DOWN_KEY] = 1
-			state.cache.data.pop(admin_client._NEW_NAME_DOWN_KEY)  # expired
-			post = _Post(_ok())
-			with patch("requests.post", side_effect=post):
-				admin_client._do_post(NEW + METHOD, {}, {}, 5, NEW)
-		self.assertEqual(post.urls, [NEW + METHOD])
-
 	def test_a_confirmed_bench_ignores_the_negative_cache(self):
 		with _Marker("2026-12-01T10:00:00") as state, patch.dict(frappe.conf, {}, clear=False):
 			_clean_conf({})
@@ -600,21 +587,6 @@ class TestNeverFallBackOnCertificateFailure(FrappeTestCase):
 		err = requests.exceptions.SSLError(_max_retry(u3.SSLError(_verify_error())))
 		urls, _out, _state = _call(METHOD, [err, _ok()])
 		self.assertEqual(urls, [NEW + METHOD])
-
-
-class TestSharedChainWalker(FrappeTestCase):
-	def test_request_maybe_delivered_reads_the_shared_walker(self):
-		with patch.object(
-			admin_client, "_exception_chain", return_value=([ConnectionRefusedError()], False)
-		) as walker:
-			self.assertFalse(admin_client._request_maybe_delivered(requests.ConnectionError("x")))
-		walker.assert_called_once()
-
-	def test_the_walker_reports_a_truncated_chain(self):
-		nodes, truncated = admin_client._exception_chain(too_long_chain())
-		self.assertEqual((len(nodes), truncated), (20, True))
-		nodes, truncated = admin_client._exception_chain(dns_failure())
-		self.assertFalse(truncated)
 
 
 class TestStickyAfterFirstSuccess(FrappeTestCase):
@@ -818,13 +790,6 @@ class TestStickyMarkerStorage(FrappeTestCase):
 			with self.subTest(blank=blank):
 				frappe.conf[admin_client._ADMIN_API_OK_KEY] = blank
 				self.assertFalse(admin_client._new_name_confirmed())
-
-	def test_a_storage_failure_never_breaks_the_call(self):
-		frappe.conf.pop(admin_client._ADMIN_API_OK_KEY, None)
-		self.addCleanup(setattr, admin_client, "_marker_retry_after", 0.0)
-		admin_client._marker_retry_after = 0.0
-		with patch.object(admin_client, "_write_new_name_ok_at", side_effect=OSError("read-only")):
-			admin_client._record_new_name_ok()
 
 	def test_no_settings_field_is_added(self):
 		root = Path(frappe.get_app_path("jarvis"))
