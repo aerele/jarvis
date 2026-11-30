@@ -78,7 +78,7 @@ ABOUT_YOU = {
 # are the whitelisted Frappe functions the record-action tool runs. At most 500 characters.
 HOW_TO = (
 	"Common jobs: a comment is a new Comment record (comment type Comment, the record's type and "
-	"name, the text). A tag: run frappe.desk.doctype.tag.tag.add_tag or remove_tag (tag, dt, dn). "
+	"name, the text). A tag: run frappe.desk.doctype.tag.tag.add_tag or frappe.desk.doctype.tag.tag.remove_tag (tag, dt, dn). "
 	"An assignment: run frappe.desk.form.assign_to.add (args: doctype, name, assign_to as a list) "
 	"or remove (doctype, name, assign_to). A workflow step: run frappe.model.workflow.apply_workflow "
 	"(doc, action)."
