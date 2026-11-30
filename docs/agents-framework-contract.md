@@ -1651,3 +1651,27 @@ an older server keeps working. The mapping is `door.refusal_code`; the SPA side 
   (was 50), so a few strangers cannot lock out a person holding a valid code. The refusal says
   when to try again: "Too many tries. Try again in N minutes, then get a new code in Jarvis."
   (`channels.TOO_MANY` is now a template; N is the time left on the counter that blocked).
+
+### Round 3 (fixes after the round 2 browser test)
+
+Nothing above is renamed or removed.
+
+- **Concurrency.** `hand_back`, `take_control` and `close_computer` read the session row with a row
+  lock inside the request and replay once or twice on a snapshot conflict (`jarvis.chat.txn`), so two
+  calls at once both answer normally. A repeat is a success with the same answer shape: a second hand
+  back writes and audits nothing, a second close finds nothing open. The pool's `control` call is
+  idempotent. The viewer window sends one hand back per close (one call in flight, shared by the X,
+  the unmount and the late take-over) and shows "Could not hand back. Click Hand back on the Computer
+  card." when it fails.
+- **Who holds control.** The pool decides. `get_computer` makes the row follow the pool's `control`
+  (under the row lock). The agent's computer tools no longer refuse on the row: they call the pool
+  and its 423 is the refusal ("You are in control of the computer right now..."); the row then follows.
+  A refusal because the person is in control writes no activity row (it never reached the page).
+  The pool gives control back by itself: the last control window closed for `control_grace_s` (30 s,
+  a reload reconnects inside it), or no control window opened within `control_claim_s` (120 s) of the
+  take-over; it revokes the take-over links and logs `control_returned reason=viewer_gone` (or
+  `never_connected`). An open viewer in control mode falls back to watch mode with "Control went back
+  to the agent."
+- **`get_preview` after the close** answers `{ok: true, data: {image: null, at: null, closed: true}}`
+  (no error status, no pool call) for a closed computer or one the pool lost. The Computer card stops
+  its picture timer before it sends the close, and stops it when a picture answer says `closed`.
