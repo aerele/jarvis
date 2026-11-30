@@ -1919,7 +1919,10 @@ class TestSignIn(ComputerCase):
 		self.assertEqual(self.ok(self.sign_in())["message"], computer.SITE_NOT_LISTED)
 		self.assertEqual(self.pool.logins, [])
 		self.assertFalse(
-			frappe.db.exists("Jarvis Pending Action", {"tool": "computer_act", "status": "Pending"})
+			frappe.db.exists(
+				"Jarvis Pending Action",
+				{"tool": "computer_act", "status": "Pending", "conversation": self.conv},
+			)
 		)
 
 	def test_requests_cannot_be_spammed(self):
@@ -1930,8 +1933,10 @@ class TestSignIn(ComputerCase):
 		self.ok(self.call("computer_open", key))
 		self.pool.page_url = "https://one.example.org/"
 		token = self.park(key)[0]
-		# One waiting request per person, agent and host.
-		self.assertIn("already being asked", str(self.sign_in(key=key)))
+		# One waiting request per person, agent and host, across their chats with the agent.
+		other_chat = self.thread(agent)
+		self.ok(self.call("computer_open", other_chat))
+		self.assertIn("already being asked", str(self.sign_in(key=other_chat)))
 		with _as(OWNER):
 			dismiss_tool(token)
 		for host in ("two.example.org", "three.example.org"):
