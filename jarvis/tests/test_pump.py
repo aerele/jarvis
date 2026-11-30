@@ -1631,6 +1631,49 @@ class TestAttemptSuffixJobIds(_PumpTestCase):
 		self.assertEqual(captured[0], f"jarvis-prepare::{rid}::a7", "new attempt -> fresh id")
 
 
+class TestControlJobAlreadyQueued(_PumpTestCase):
+	"""The pump offers a queued turn again every few hundred ms. A job that is already
+	queued is skipped quietly: asking Frappe to dedupe it writes an ERROR log line each time."""
+
+	def test_a_queued_prepare_or_finalize_is_not_enqueued_again(self):
+		conv = self._mk_conv()
+		rid = "pmp_queued_twice"
+		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=2, reserved=1)
+		with (
+			patch("frappe.utils.background_jobs.is_job_enqueued", return_value=True) as queued,
+			patch("frappe.enqueue") as enqueue,
+		):
+			pump._default_dispatch_prepare(rid, self._target)
+			pump._default_enqueue_finalize(rid, self._target)
+		enqueue.assert_not_called()
+		self.assertEqual(
+			[c.args[0] for c in queued.call_args_list],
+			[f"jarvis-prepare::{rid}::a2", f"jarvis-finalize::{rid}::a2"],
+		)
+
+	def test_a_job_that_is_not_queued_is_enqueued(self):
+		conv = self._mk_conv()
+		rid = "pmp_not_queued"
+		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=2, reserved=1)
+		with (
+			patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False),
+			patch("frappe.enqueue") as enqueue,
+		):
+			pump._default_dispatch_prepare(rid, self._target)
+		enqueue.assert_called_once()
+
+	def test_a_failing_queue_check_still_enqueues(self):
+		conv = self._mk_conv()
+		rid = "pmp_check_fails"
+		self._mk_turn(conv, rid, self._mk_msg(conv), "queued", version=2, reserved=1)
+		with (
+			patch("frappe.utils.background_jobs.is_job_enqueued", side_effect=RuntimeError("redis")),
+			patch("frappe.enqueue") as enqueue,
+		):
+			pump._default_dispatch_prepare(rid, self._target)
+		enqueue.assert_called_once()
+
+
 # --------------------------------------------------------------------------- #
 # 12b. F1 — control-job (prepare/finalize) queue routing per bench shape
 # --------------------------------------------------------------------------- #
