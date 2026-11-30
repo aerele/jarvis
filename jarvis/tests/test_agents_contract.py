@@ -197,7 +197,12 @@ def _seed_for_user_a() -> dict[str, str]:
 		"Jarvis Channel Link Code": {"code_hash": frappe.generate_hash(length=32), "user": USER_A},
 		"Jarvis Computer Session": {"agent": agent, "person": USER_A, "state": "ready"},
 		"Jarvis Computer Action": {"agent": agent, "person": USER_A, "action": "open"},
-		"Jarvis Site Login": {"person": USER_A, "host": "example.com", "username": "a", "secret": "********"},
+		"Jarvis Site Login": {
+			"person": USER_A,
+			"host": "example.com",
+			"username": f"a-{frappe.generate_hash(length=8)}",
+			"secret": "********",
+		},
 	}
 	names = {}
 	for doctype, fields in values.items():

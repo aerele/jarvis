@@ -96,11 +96,11 @@ def close_computer(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_computer_activity(name: str, limit: int | None = 50) -> dict:
-	"""``data``: ``[{when, kind, target, ok}]``, the caller's own recent computer actions
-	with this agent, newest first (at most 200). ``kind``: open, browse, look, act, login,
-	screenshot, shell, file, save, close, watch, take_control or hand_back. ``target``: the
-	website, or the start of a command or path. A person who lost the share still sees
-	their own past actions."""
+	"""``data``: ``[{at, kind, target, ok}]``, the caller's own recent computer actions with
+	this agent, newest first (at most 200). ``kind``: open, close, browse, look, act, login,
+	shell, file or save (a picture of the screen reads as look). ``target``: the website for
+	browse and login, else empty (never a command, path or typed text). A person who lost
+	the share still sees their own past actions."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	row = frappe.db.get_value(user_agents.DOCTYPE, name, _FIELDS, as_dict=True) if name else None
@@ -135,30 +135,40 @@ def save_site_login(
 	conversation: str | None = None,
 ) -> dict:
 	"""Save the caller's login for a website (https only), or replace its password.
-	``data``: ``{login: {name, host, username, label, last_used}, card: <confirm answer> |
-	null}``. With ``card`` (a sign-in request card of the caller's), the website is the
-	card's own and the agent is told to sign in now. The password is never returned or
-	logged: Frappe hides a request value named ``password`` in its error records, and this
-	app logs no request values."""
+	``data``: ``{name, host, username, label, last_used, continued}``.
+
+	With ``card`` (the token of the caller's own waiting ``login_request`` card) the website
+	is the card's sealed one: a ``host`` that differs is refused, and so is a card of
+	another person, of another chat (``conversation``), or one already answered. Then the
+	card is answered and the agent's turn continues ("Sign in now"); ``continued`` says so.
+	Without ``card`` (the settings form) the person's ``host`` is checked like a browser
+	address. The password is never returned or logged: Frappe hides a request value named
+	``password`` in its error records, and this app logs no request values."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	if not computer.available():
 		frappe.throw(_(computer.SITE_OFF), computer.ComputerUnavailable)
 	user = frappe.session.user
-	if card:
-		host = _login_request_host(card, user)
+	request = _login_request(card, user, conversation) if card else None
 	try:
-		saved = site_logins.save(user, host, username, password, label)
+		if request and host not in (None, "") and site_logins.login_host(host) != request.host:
+			frappe.throw(_("This login is for another website than the one asking."), frappe.PermissionError)
+		saved = site_logins.save(user, request.host if request else host, username, password, label)
 	except JarvisError as exc:
 		frappe.throw(_(str(exc)))
 	finally:
 		password = None
-	answer = None
-	if card:
+	continued = False
+	if request:
 		from jarvis.chat.actions_api import _confirm_core
 
-		answer = _confirm_core(card, conversation or None)
-	return _ok({"login": saved, "card": answer})
+		frappe.flags.jarvis_login_card_save = card
+		try:
+			answer = _confirm_core(card, request.conversation)
+		finally:
+			frappe.flags.jarvis_login_card_save = None
+		continued = bool(isinstance(answer, dict) and answer.get("ok"))
+	return _ok({**saved, "continued": continued})
 
 
 @frappe.whitelist(methods=["POST"])
@@ -170,8 +180,9 @@ def delete_site_login(name: str) -> dict:
 	return _ok({"name": name})
 
 
-def _login_request_host(card: str, user: str) -> str:
-	"""The website of the caller's own pending sign-in request card, or a refusal."""
+def _login_request(card, user: str, conversation) -> frappe._dict:
+	"""The caller's own waiting sign-in request card: ``{host, conversation}`` as sealed at
+	park, or a refusal."""
 	from jarvis.chat import pending_confirm
 
 	record = pending_confirm.peek(card) if isinstance(card, str) else None
@@ -184,9 +195,10 @@ def _login_request_host(card: str, user: str) -> str:
 		or not isinstance(shown, dict)
 		or shown.get("kind") != "login_request"
 		or not shown.get("host")
+		or (conversation and conversation != record.get("conversation"))
 	):
 		frappe.throw(_("This sign-in request is no longer open."), frappe.PermissionError)
-	return str(shown["host"])
+	return frappe._dict(host=str(shown["host"]), conversation=record.get("conversation") or None)
 
 
 def _usable(name: str) -> frappe._dict:

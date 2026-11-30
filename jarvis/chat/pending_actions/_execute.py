@@ -594,6 +594,14 @@ def _execute_locked(
 		if row.status in TERMINAL and not row.settled:
 			settle(name)
 		return handled(row)
+	if row.tool == "computer_act":
+		# RC23: a sign-in request runs only from save_site_login for this card; every other
+		# approval path leaves it waiting and runs nothing.
+		from jarvis.agents import computer
+
+		if not computer.login_card_allowed(row.tool, name):
+			frappe.db.rollback()
+			return _refusal("login_request", computer.LOGIN_USE_BUTTON)
 	from jarvis.chat.agent_closure import confirmation_is_current
 
 	# Generic chat cards cannot be attributed to a closed agent after the fact.

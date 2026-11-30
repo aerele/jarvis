@@ -1469,6 +1469,87 @@ Live-test fixes (2026-11-30). Result shapes that changed, for the plugin owner:
   it after a task: the next request in the conversation uses it. It also closes by itself after 10
   idle minutes."
 
+### Round 2 (design section 14: RC19 to RC23)
+
+Nothing above is renamed or removed. Every new endpoint is POST, `@require_jarvis_user`, refused
+inside a tool call (`refuse_in_tool_dispatch`), and returns `{ok: true, data}` or throws. The person
+is always the session user; the agent is the only argument that names anything.
+
+**Watch and preview (RC20, RC22)** in `jarvis.agents.api_computer`:
+
+- `get_computer(name)`: adds `can_watch: bool` (the caller's own computer with the agent is open).
+- `watch(name)` -> `{view_url, expires_at, control: "agent" | "person"}`. A view only link (pool
+  `view-token` with `{mode: "watch"}`); who is in control does not change. Audited (kind `watch`).
+  Closed: "The computer is not open. Ask the agent to open it first."
+- `take_control(name)`: same shape as before; asks the pool for `{mode: "control"}`.
+- `get_preview(name)` -> `{image: "data:image/png;base64,...", at}` from the pool's
+  `GET /v1/computer/{lease}/preview`. One pool call per 2 s per (person, agent) (Redis cache, keyed
+  to the lease); over 600 KB or not a PNG is refused in plain words. Not audited, never stored.
+- Only the lease holder: `may_use` first, then the person's own live row; a stranger or a shared
+  person without their own open computer makes no pool call.
+
+**Websites (RC19).** Agent field `computer_sites_mode`: `any` (default) or `list`, set by the owner
+through `update_agent`, in the AgentDTO. Only the exact value `any` widens; anything else reads as
+`list`. `list` is as before (`computer_sites`, empty = no site). `any`: the early address checks all
+stay (IP literals, local and internal names, this site's own hosts, odd characters, ports other than
+80 and 443, the rebuilt address) and only the list check is skipped; acquire sends `allow: ["*"]`.
+The sealed open call carries `sites: ["*"]`, so the seal covers the mode and a mode change between
+park and confirm asks again. Changing the mode or the list closes every open computer of the agent.
+Open card: row "This agent can open:" with "Any public website" or the list; card key
+`sites_mode`; risk line "What the agent reads in the ERP can be typed into any website it opens."
+Persona: "its allowed sites" only in `list` mode, "public websites" in `any` mode. Patch
+`v2_34_computer_sites_mode`: rows with a non-empty list become `list`, others `any`.
+
+- `list_computer_activity(name, limit=50)` -> `[{when, kind, target, ok}]`, the caller's own
+  `Jarvis Computer Action` rows for the agent, newest first, at most 200. `target` is the website or
+  the start of a command or path. A person who lost the share still sees their own rows.
+
+**Computer by default.** `create_agent(..., computer=None)`: left out, a new agent gets the computer
+when the site offers it and the nine tools fit (today: Read only yes, Can make changes no); `0`
+switches it off; `1` keeps the plain refusal when it does not fit. Existing agents are unchanged.
+
+**Saved logins (RC23).** DocType `Jarvis Site Login` (person, host, username, secret, label,
+last_used), unique (person, host, username). Server state: role row System Manager read only; the row
+hook allows only `read` of a row to its person (System Manager gets no pass); every write is the
+server's. The password lives only in Frappe's encrypted store; the `secret` column holds a fixed mask
+`********`; the controller refuses `get_password` for everyone, so `frappe.client.get_password`
+cannot read it. Hosts are normalised by the same address check the browser uses; https only.
+
+- `list_site_logins()` -> `[{name, host, username, label, last_used}]`.
+- `save_site_login(host, username, password, label=None, card=None, conversation=None)` ->
+  `{login: {name, host, username, label, last_used}, card: <confirm answer> | null}`. Upsert per
+  (person, host, username); password at most 256 characters. With `card` (the caller's own pending
+  `login_request` card) the host is the card's, then the card is confirmed and the agent's turn
+  continues. Needs the site's computer switch.
+- `delete_site_login(name)` -> `{name}`; the stored password goes too. A deleted user loses every
+  login (`lifecycle.on_user_trash`).
+- `computer_act` gains `action: "login"` with `username_ref`, `password_ref`, `submit` (default
+  true). The ERP reads the page host from the pool status (https only), picks the CHATTING person's
+  most recently used login for that exact host, and sends the pool `{action: "login", host,
+  username_ref, password_ref, username, password, submit}`. Model answer: `{ok: true, signed_in_as,
+  host, note?}` (`note` when several logins exist: which user name was used), or `{done: false,
+  message}` with a fixed sentence (409: "The page changed before I could sign in. I did not type the
+  password."; `ok: false`: "The sign-in did not work. Look at the page to see why."; http page:
+  "This page does not use https, so I will not sign in on it."). Never the pool's own text. Audit row:
+  kind `login`, target the host.
+- No saved login: the gate parks a sign-in request (not in `_GATED_WRITES`, so no armed, skill or
+  auto mode ever runs it). The model gets the parked result with `preview.note`: "The person is being
+  asked to sign in to <host> in a popup. Wait for them and end your turn: do not ask for the password
+  in the chat and do not type it. You will be told when the login is saved." Card DTO:
+  `{kind: "login_request", headline: "Sign in to <host>", rows: [{label: "Website", value: host}],
+  text: {label: "Sign in", body}, host, agent, agent_name, conversation, digest, doctype: "", count:
+  1, targets: [], extra: 0}`. No secret on it. Saving through `save_site_login(card=...)` confirms it:
+  the confirmed call types nothing and answers "The person saved a login for <host>. Sign in now."
+  A bare Confirm with no login saved fails the card ("No login was saved for <host>, so I did not
+  sign in."); Discard is the usual dismiss.
+
+Plugin (the plugin repo owns it): `computer_act` schema adds `"login"` to `action` and the optional
+string args `username_ref`, `password_ref` and boolean `submit`; it never declares `username`,
+`password`, `host`, `agent`, `conversation` or `seal`. Description sentence to add: "To sign in on a
+page, use action login with the refs of the user name and password fields; the person's saved login
+is typed for you. Never ask for a password in the chat and never type one yourself. A one-time code
+or a payment needs the person to take control."
+
 ## Amendments 18 (send refusal codes)
 
 Nothing above is renamed or removed. A refused `send_message` on an agent thread used to answer

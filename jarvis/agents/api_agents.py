@@ -282,7 +282,8 @@ def list_skills_for_pick() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_agent_limits() -> dict:
-	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner}``."""
+	"""``data``: ``{feature_enabled, can_create, owned, max_per_owner, computer_available}``.
+	``computer_available``: the site offers the computer (the create wizard's switch)."""
 	enabled = user_agents.is_enabled()
 	owned = frappe.db.count(DOCTYPE, {"owner": frappe.session.user}) if enabled else 0
 	room = owned < user_agents.MAX_PER_OWNER and frappe.db.count(DOCTYPE) < user_agents.MAX_PER_SITE
@@ -292,8 +293,15 @@ def get_agent_limits() -> dict:
 			"can_create": bool(enabled and room),
 			"owned": owned,
 			"max_per_owner": user_agents.MAX_PER_OWNER,
+			"computer_available": bool(enabled) and _computer_available(),
 		}
 	)
+
+
+def _computer_available() -> bool:
+	from jarvis.agents import computer
+
+	return computer.available()
 
 
 @frappe.whitelist(methods=["POST"])
@@ -358,6 +366,14 @@ def create_card(
 			ability_level=doc.get("ability_level"), tools_json=doc.get("tools_json"), memory_enabled=memory
 		)
 		doc.computer = 1 if computer.available() and user_agents.computer_fits(row) else 0
+	if (
+		cint(doc.get("computer"))
+		and "computer_sites_mode" not in fields
+		and not (doc.computer_sites or "").strip()
+	):
+		# RC19 (owner): a NEW agent with the computer on and no list opens any public
+		# website. Every other insert keeps the DocType default, ``list``.
+		doc.computer_sites_mode = "any"
 	doc.insert()
 	return doc
 
@@ -434,6 +450,13 @@ def apply_fields(doc, fields: dict) -> None:
 	for key, value in fields.items():
 		if key != "ability":
 			_apply(doc, key, value)
+	if (
+		"computer_sites" in fields
+		and "computer_sites_mode" not in fields
+		and (doc.computer_sites or "").strip()
+	):
+		# An owner who types a list means it: the computer opens only those sites.
+		doc.computer_sites_mode = "list"
 	if "tools" in fields:
 		doc.ability_level = user_agents.LEVEL_CUSTOM
 	elif "ability" in fields:

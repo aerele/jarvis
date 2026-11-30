@@ -1871,6 +1871,16 @@ def _confirm_core(
 		record = pending_confirm.peek(token, strict=True)
 		if not record and not pending_confirm.is_pending_action(token):
 			return _INVALID_CONFIRM
+		if record and record.get("tool") == "computer_act":
+			# RC23: a sign-in request card is answered only by saving a login in the popup
+			# (api_computer.save_site_login). Any other approval runs nothing.
+			from jarvis.agents import computer
+
+			if not computer.login_card_allowed("computer_act", token):
+				return {
+					"ok": False,
+					"error": {"type": "InvalidConfirmation", "message": computer.LOGIN_USE_BUTTON},
+				}
 		if not record or record.get("pending_action"):
 			# execute() refuses an armed macro run under the row lock itself.
 			return _confirm_pending_action(

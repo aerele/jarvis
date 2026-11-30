@@ -255,13 +255,13 @@
    "description": "On: the agent can open a private computer with a web browser and a shell for the person using it. Needs the computer to be set up for this site by Jarvis support."
   },
   {
-   "default": "any",
+   "default": "list",
    "depends_on": "eval:doc.computer",
-   "description": "any: the computer may open any public website. list: only the websites listed below.",
+   "description": "list: only the websites listed below (empty: none). any: any public website.",
    "fieldname": "computer_sites_mode",
    "fieldtype": "Select",
    "label": "Websites the computer may open",
-   "options": "any\nlist"
+   "options": "list\nany"
   },
   {
    "depends_on": "eval:doc.computer && doc.computer_sites_mode == 'list'",

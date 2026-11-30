@@ -5,7 +5,8 @@ for the page's host: the model names only the refs of the user name and password
 (``username_ref``, ``password_ref``) and whether to ``submit``. The login is never an
 argument. With no saved login the gate parks a sign-in request card instead
 (``computer.login_needs_request``) and fills ``host``, ``agent``, ``conversation`` and
-``seal`` from the session (``computer.login_precheck``); the model's own values for them
+``seal`` (and the display-only ``page_title``) from the session and the pool's report of
+the page (``computer.login_precheck``); the model's own values for them
 are only ever checked against the seal. The plugin declares ``action``, ``ref``, ``text``,
 ``key``, ``username_ref``, ``password_ref`` and ``submit`` only."""
 
@@ -24,6 +25,7 @@ def computer_act(
 	agent: str | None = None,
 	conversation: str | None = None,
 	seal: str | None = None,
+	page_title: str | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -37,4 +39,5 @@ def computer_act(
 		agent=agent,
 		conversation=conversation,
 		seal=seal,
+		page_title=page_title,
 	)

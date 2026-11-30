@@ -751,6 +751,7 @@ def look() -> dict:
 		return failed
 	if problem := _page_problem(data, ctx.sites):
 		return problem
+	data = _hide_typed_login(ctx, data)
 	return {
 		"url": data.get("url") or "",
 		"title": data.get("title") or "",
@@ -771,6 +772,7 @@ def act(
 	agent=None,
 	conversation=None,
 	seal=None,
+	page_title=None,
 ) -> dict:
 	"""Click an element, type into it, press a key, or sign in (``login``, RC23). A sign-in
 	takes the refs of the user name and password fields only: the login itself comes from
@@ -809,28 +811,57 @@ def act(
 # RC23: signing in with the person's saved login
 # --------------------------------------------------------------------------- #
 LOGIN_WAIT = (
-	"The person is being asked to sign in to {host} in a popup. Wait for them and end your turn: "
-	"do not ask for the password in the chat and do not type it. You will be told when the login "
-	"is saved."
+	"The person is being asked to sign in to {host} in a popup in Jarvis on the web. Wait for "
+	"them and end your turn: do not ask for the password in the chat and do not type it. You "
+	"will be told when the login is saved."
 )
 LOGIN_SAVED = "The person saved a login for {host}. Sign in now."
 LOGIN_NOT_SAVED = "No login was saved for {host}, so I did not sign in."
 LOGIN_NONE = "No login is saved for {host}. Use the sign-in action again to ask the person."
+LOGIN_USE_BUTTON = "Use the Sign in button to add your login."
 HOST_CHANGED = "The page changed before I could sign in. I did not type the password."
+LOGIN_REFUSED = "I could not sign in on this page. I did not type the password."
 LOGIN_NOT_SECURE = "This page does not use https, so I will not sign in on it."
 LOGIN_FAILED = "The sign-in did not work. Look at the page to see why."
+LOGIN_PAUSED = (
+	"The last sign-in on this site did not work a moment ago. Do not try again now: tell the "
+	"person in one plain sentence."
+)
+LOGIN_ALREADY_ASKED = "The person is already being asked to sign in to {host}. Wait for them."
+LOGIN_TOO_MANY = (
+	"The person was asked to sign in too often just now. Do not ask again: tell the person in one "
+	"plain sentence."
+)
 LOGIN_SEVERAL = "There are {count} saved logins for {host}; I used the most recently used one, {username}."
 LOGIN_CARD_TITLE = "Sign in to {host}"
 LOGIN_CARD_BODY = (
 	"The agent needs to sign in to this website. Your login is saved privately for you, and the "
 	"agent never sees your password."
 )
+# The pool's refusals of a sign-in that typed nothing (design section 14, security review).
+# Each reads as one plain sentence; the code itself goes only to the audit row.
+LOGIN_POOL_CODES = {
+	"host_mismatch": HOST_CHANGED,
+	"not_a_password_field": LOGIN_REFUSED,
+	"not_a_username_field": LOGIN_REFUSED,
+	"fields_not_in_one_form": LOGIN_REFUSED,
+	"cross_origin_form": LOGIN_REFUSED,
+}
+LOGIN_PAUSE_S = 60  # no second try with the password on that site after a failure
+LOGIN_MAX_FAILURES = 3  # then the person must press Sign in again (a new request card)
+LOGIN_FAILURES_TTL_S = 3600
+LOGIN_HIDE_S = 10  # what ``look`` returns is cleaned this long after a sign-in
+LOGIN_REQUESTS_PER_CHAT = 3
+LOGIN_REQUESTS_WINDOW_S = 600
+MAX_PAGE_TITLE = 120
+_VALUE_ATTR = re.compile(r"""(\bvalue\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s\]\)>,]+)""", re.IGNORECASE)
 
 
 def login(username_ref, password_ref, submit=None) -> dict:
 	"""Sign in on the open page with the chatting person's saved login for the page's host.
-	The pool types the login only when the page is still on that host (409 otherwise). The
-	answer names the user name; the password never leaves this function but in the one
+	The pool types the login only when the page is still on that host and the refs are a
+	real user name and password field of one same-origin form; otherwise it types nothing.
+	The answer names the user name; the password never leaves this function but in the one
 	call to the pool."""
 	from jarvis.agents import site_logins
 
@@ -843,16 +874,23 @@ def login(username_ref, password_ref, submit=None) -> dict:
 	if row.control == "person":
 		return _failed(ctx, row, "login", "", started, ComputerError(PERSON_IN_CONTROL, 423))
 	try:
-		host = _page_host(row)
+		host, _title = _page_host(row, ctx.sites)
 	except ComputerError as exc:
 		return _failed(ctx, row, "login", "", started, exc)
+	except InvalidArgumentError as exc:
+		_audit(ctx, row.name, "login", "", started, ok=False)
+		return {"done": False, "message": str(exc)}
+	if frappe.cache().get_value(_login_key("pause", ctx, host)):
+		_audit(ctx, row.name, "login", f"{host} paused", started, ok=False)
+		return {"done": False, "message": LOGIN_PAUSED}
 	saved, count = site_logins.pick(ctx.person, host)
 	password = site_logins.secret_of(saved.name) if saved else None
 	if not password:
 		_audit(ctx, row.name, "login", host, started, ok=False)
 		return {"done": False, "message": LOGIN_NONE.format(host=host)}
+	code, answer = "", None
 	try:
-		data = pool_call(
+		answer = pool_call(
 			"POST",
 			f"/v1/computer/{row.lease}/browser",
 			{
@@ -864,23 +902,90 @@ def login(username_ref, password_ref, submit=None) -> dict:
 				"submit": bool(cint(submit)) if submit is not None else True,
 			},
 		)
+		if not isinstance(answer, dict) or answer.get("ok") is False:
+			code = "not_ok"
 	except ComputerError as exc:
-		if exc.status == 409:
-			_audit(ctx, row.name, "login", host, started, ok=False)
-			return {"done": False, "message": HOST_CHANGED}
-		return _failed(ctx, row, "login", host, started, exc)
+		code = exc.code if exc.code in LOGIN_POOL_CODES else (str(exc.status or "unreachable"))
+		answer = exc
 	finally:
 		password = None
-	if not isinstance(data, dict) or data.get("ok") is False:
+	_note_sign_in(ctx, saved.name)
+	if code:
+		_login_failed(ctx, host)
+		_audit(ctx, row.name, "login", f"{host} {code}", started, ok=False)
+		if isinstance(answer, ComputerError):
+			if answer.status == 404:
+				_close_row(row.name, "gone")
+				return {"done": False, "closed": True, "message": GONE}
+			return {"done": False, "message": LOGIN_POOL_CODES.get(answer.code) or str(answer)}
 		# Never the pool's own words here: a page error can quote what was typed.
-		_audit(ctx, row.name, "login", host, started, ok=False)
 		return {"done": False, "message": LOGIN_FAILED}
+	frappe.cache().delete_value(_login_key("failures", ctx, host))
 	site_logins.touch(saved.name)
 	_touch(row.name)
 	_audit(ctx, row.name, "login", host, started, ok=True)
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
 	if count > 1:
 		out["note"] = LOGIN_SEVERAL.format(count=count, host=host, username=saved.username)
+	return out
+
+
+def _login_key(kind: str, ctx, host: str) -> str:
+	return f"jarvis_computer_login_{kind}:{live_key(ctx.agent, ctx.person)}:{host}"
+
+
+def _login_failed(ctx, host: str) -> None:
+	"""A failed sign-in: no second try with the password for ``LOGIN_PAUSE_S``, and one more
+	failure in a row (after ``LOGIN_MAX_FAILURES`` the person must press Sign in again)."""
+	cache = frappe.cache()
+	cache.set_value(_login_key("pause", ctx, host), 1, expires_in_sec=LOGIN_PAUSE_S)
+	key = _login_key("failures", ctx, host)
+	cache.set_value(key, cint(cache.get_value(key)) + 1, expires_in_sec=LOGIN_FAILURES_TTL_S)
+
+
+def _too_many_failures(ctx, host: str) -> bool:
+	return cint(frappe.cache().get_value(_login_key("failures", ctx, host))) >= LOGIN_MAX_FAILURES
+
+
+def reset_login_failures(agent: str, person: str, host: str) -> None:
+	"""The person pressed Sign in again (saved a login through a request card)."""
+	ctx = frappe._dict(agent=agent, person=person)
+	for kind in ("failures", "pause"):
+		frappe.cache().delete_value(_login_key(kind, ctx, host))
+
+
+def _note_sign_in(ctx, login_name: str) -> None:
+	"""For ``LOGIN_HIDE_S`` after a sign-in, ``look`` cleans its answer (the login's name
+	only: never the password)."""
+	frappe.cache().set_value(
+		f"jarvis_computer_signed_in:{live_key(ctx.agent, ctx.person)}",
+		login_name,
+		expires_in_sec=LOGIN_HIDE_S,
+	)
+
+
+def _hide_typed_login(ctx, data: dict) -> dict:
+	"""``look``'s answer right after a sign-in: every input value the outline shows is
+	dropped, and the saved user name and password are masked wherever they still appear
+	(belt and braces: the pool never puts password values in an outline)."""
+	name = frappe.cache().get_value(f"jarvis_computer_signed_in:{live_key(ctx.agent, ctx.person)}")
+	if not name:
+		return data
+	from jarvis.agents import site_logins
+
+	secrets = [
+		s
+		for s in (site_logins.secret_of(name), frappe.db.get_value(site_logins.DOCTYPE, name, "username"))
+		if s
+	]
+	out = dict(data)
+	for key in ("text", "title", "url"):
+		value = str(out.get(key) or "")
+		value = _VALUE_ATTR.sub(r"\1[hidden]", value)
+		for secret in secrets:
+			value = value.replace(secret, "[hidden]")
+		out[key] = value
+	secrets = None
 	return out
 
 
@@ -891,9 +996,11 @@ def _login_refs(username_ref, password_ref) -> dict:
 	}
 
 
-def _page_host(row) -> str:
-	"""The host of the page the computer shows now, as a login is saved for it
-	(``site_logins.login_host``). Only an https page; else a ``ComputerError``."""
+def _page_host(row, sites) -> tuple[str, str]:
+	"""``(host, title)`` of the page the computer shows now, from the pool's own status,
+	never from the model: the host as a login is saved for it (``site_logins.login_host``,
+	the same address check the browser uses), https only, and on the agent's sites when
+	it is locked to a list. ``ComputerError`` or ``InvalidArgumentError`` otherwise."""
 	from jarvis.agents import site_logins
 
 	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
@@ -901,16 +1008,29 @@ def _page_host(row) -> str:
 	if urlsplit(url).scheme != "https":
 		raise ComputerError(LOGIN_NOT_SECURE)
 	try:
-		return site_logins.login_host(url)
+		host = site_logins.login_host(url)
 	except InvalidArgumentError:
 		raise ComputerError(LOGIN_NOT_SECURE) from None
+	if not any_site(sites) and not site_allowed(host, sites):
+		raise InvalidArgumentError(SITE_NOT_LISTED)
+	return host, _plain_title(status.get("title"))
+
+
+def _plain_title(raw) -> str:
+	"""A page title fit to show as plain text: control and format characters dropped,
+	spaces collapsed, at most ``MAX_PAGE_TITLE`` characters. Still page-controlled text."""
+	import unicodedata
+
+	text = "".join(c for c in str(raw or "") if unicodedata.category(c)[0] != "C")
+	return " ".join(text.split())[:MAX_PAGE_TITLE]
 
 
 def login_needs_request(args) -> bool:
 	"""The gate's question for ``computer_act``: a sign-in (not a sealed one) on an open
-	computer whose page has no saved login of the chatting person. Then the call parks a
-	sign-in request card instead of running. False on any doubt: the call then runs and
-	answers in plain words, and nothing is typed without a saved login."""
+	computer whose page has no saved login of the chatting person, or whose last
+	``LOGIN_MAX_FAILURES`` sign-ins failed. Then the call parks a sign-in request card
+	instead of running. False on any doubt: the call then runs and answers in plain words,
+	and nothing is typed without a saved login."""
 	try:
 		if not isinstance(args, dict) or args.get("action") != "login" or args.get("seal") is not None:
 			return False
@@ -920,7 +1040,8 @@ def login_needs_request(args) -> bool:
 		row = _live(ctx.agent, ctx.person)
 		if not row or row.control == "person":
 			return False
-		return not site_logins.has_login(ctx.person, _page_host(row))
+		host = _page_host(row, ctx.sites)[0]
+		return not site_logins.has_login(ctx.person, host) or _too_many_failures(ctx, host)
 	except Exception:
 		return False
 
@@ -936,30 +1057,74 @@ def _login_seal(person: str, agent: str, conversation: str, host: str) -> str:
 
 
 def login_precheck(args: dict) -> dict:
-	"""The gate's park step for a sign-in request: the call in its sealed form. The agent,
-	chat and host come from the session and the page, never from the model. No secret is
-	in it: the person types the login into the app's own popup."""
+	"""The gate's park step for a sign-in request: the call in its sealed form. The agent
+	and chat come from the session, the host and title from the pool's report of the page
+	it shows now; a host the model sends is never used. No secret is in it: the person
+	types the login into the app's own popup. Refused (no card) while a request for the
+	same person, agent and host waits, or after ``LOGIN_REQUESTS_PER_CHAT`` requests in
+	this chat within ``LOGIN_REQUESTS_WINDOW_S``."""
 	ctx = _context()
 	refs = _login_refs((args or {}).get("username_ref"), (args or {}).get("password_ref"))
 	row = _live(ctx.agent, ctx.person)
 	if not row:
 		raise InvalidArgumentError(NOT_OPEN)
-	host = _page_host(row)
+	host, title = _page_host(row, ctx.sites)
+	if _request_waiting(ctx, host):
+		raise InvalidArgumentError(LOGIN_ALREADY_ASKED.format(host=host))
+	_count_request(ctx)
 	submit = (args or {}).get("submit")
 	return {
 		"action": "login",
 		**refs,
 		"submit": bool(cint(submit)) if submit is not None else True,
 		"host": host,
+		"page_title": title,
 		"agent": ctx.agent,
 		"conversation": ctx.conversation,
 		"seal": _login_seal(ctx.person, ctx.agent, ctx.conversation, host),
 	}
 
 
+def _request_waiting(ctx, host: str) -> bool:
+	"""A sign-in request card of this person for this agent and host still waits."""
+	import json
+
+	# system context: the person's own pending cards, read by the server.
+	rows = frappe.get_all(
+		"Jarvis Pending Action",
+		filters={"kind": "chat", "status": "Pending", "tool": "computer_act", "owner_user": ctx.person},
+		fields=["preview"],
+	)
+	for r in rows:
+		try:
+			card = (json.loads(r.preview) if isinstance(r.preview, str) else r.preview or {}).get(
+				"card"
+			) or {}
+		except (TypeError, ValueError):
+			continue
+		if (
+			card.get("kind") == "login_request"
+			and card.get("host") == host
+			and card.get("agent") == ctx.agent
+		):
+			return True
+	return False
+
+
+def _count_request(ctx) -> None:
+	key = f"jarvis_computer_login_requests:{ctx.conversation}"
+	now = time.time()
+	seen = [t for t in (frappe.cache().get_value(key) or []) if now - float(t) < LOGIN_REQUESTS_WINDOW_S]
+	if len(seen) >= LOGIN_REQUESTS_PER_CHAT:
+		raise InvalidArgumentError(LOGIN_TOO_MANY)
+	frappe.cache().set_value(key, [*seen, now], expires_in_sec=LOGIN_REQUESTS_WINDOW_S)
+
+
 def login_card(args: dict) -> dict:
 	"""The sign-in request card (kind ``login_request``). It carries no secret: the app
-	shows its own popup and sends the login to ``save_site_login`` with this card."""
+	shows its own popup and sends the login to ``save_site_login`` with this card's token.
+	``origin`` comes from the pool's report of the page, never from the model;
+	``page_title_untrusted`` is the page's own title (plain text, capped)."""
 	host = str(args.get("host") or "")
 	agent = str(args.get("agent") or "")
 	return {
@@ -969,11 +1134,13 @@ def login_card(args: dict) -> dict:
 		"count": 1,
 		"targets": [],
 		"extra": 0,
-		"rows": [{"label": "Website", "value": host}],
+		"rows": [{"label": "Website", "value": f"https://{host}"}],
 		"text": {"label": "Sign in", "body": LOGIN_CARD_BODY},
 		"host": host,
+		"origin": f"https://{host}",
+		"page_title_untrusted": _plain_title(args.get("page_title")),
 		"agent": agent,
-		"agent_name": frappe.db.get_value(AGENT, agent, "agent_name") or "" if agent else "",
+		"agent_name": (frappe.db.get_value(AGENT, agent, "agent_name") or "") if agent else "",
 		"conversation": str(args.get("conversation") or ""),
 		"digest": str(args.get("seal") or "")[:16],
 	}
@@ -987,10 +1154,20 @@ def login_wait(args: dict) -> str:
 	return LOGIN_WAIT.format(host=args.get("host") or "the website")
 
 
+def login_card_allowed(tool: str, token: str) -> bool:
+	"""A sign-in request card runs only from ``save_site_login`` for that very card (the
+	person saved a login in the popup): a Confirm click, a typed "yes" or a batch approval
+	is refused with ``LOGIN_USE_BUTTON`` and runs nothing; the card stays."""
+	if tool != "computer_act":
+		return True
+	allowed = frappe.flags.get("jarvis_login_card_save")
+	return bool(allowed) and allowed == token
+
+
 def login_saved(host, agent, conversation, seal) -> dict:
-	"""The confirmed sign-in request: the person saved a login in the popup (or confirmed
-	without one). Types nothing: it tells the agent to sign in now, or that no login was
-	saved. The seal is checked against the person who confirmed."""
+	"""The confirmed sign-in request: the person saved a login in the popup. Types
+	nothing: it tells the agent to sign in now, or that no login was saved. The seal is
+	checked against the person who confirmed."""
 	import hmac
 
 	from jarvis.agents import site_logins
@@ -1010,6 +1187,7 @@ def login_saved(host, agent, conversation, seal) -> dict:
 	_check_conversation(conv, person, row)
 	if not site_logins.has_login(person, host):
 		return {"done": False, "message": LOGIN_NOT_SAVED.format(host=host)}
+	reset_login_failures(agent, person, host)
 	return {"done": True, "saved": True, "host": host, "message": LOGIN_SAVED.format(host=host)}
 
 
@@ -1276,22 +1454,29 @@ MAX_ACTIVITY = 200
 
 def activity(agent: str, person: str, limit=None) -> list[dict]:
 	"""RC19 audit: the person's own recent computer actions with an agent, newest first:
-	``[{when, kind, target, ok}]``. ``target`` is the website or the start of a command or
-	path; never page text, typed text or a password."""
+	``[{at, kind, target, ok}]``. ``kind`` is one of ``ACTIVITY_KINDS``; ``target`` is the
+	website for a browse or a sign-in, else empty: never a command, a path, page text,
+	typed text or a password."""
 	n = max(1, min(MAX_ACTIVITY, cint(limit) or 50))
 	# system context: the role row is System Manager only (server state); the filter is the
 	# session's person, so only their own rows are read.
 	rows = frappe.get_all(
 		ACTION,
-		filters={"agent": agent, "person": person},
+		filters={"agent": agent, "person": person, "action": ["in", list(_ACTIVITY_OF)]},
 		fields=["creation", "action", "target", "ok"],
 		order_by="creation desc",
 		limit_page_length=n,
 	)
-	return [
-		{"when": str(r.creation), "kind": r.action or "", "target": r.target or "", "ok": bool(cint(r.ok))}
-		for r in rows
-	]
+	out = []
+	for r in rows:
+		kind = _ACTIVITY_OF[r.action]
+		target = (r.target or "").split(" ", 1)[0] if kind in ("browse", "login") else ""
+		out.append({"at": str(r.creation), "kind": kind, "target": target, "ok": bool(cint(r.ok))})
+	return out
+
+
+ACTIVITY_KINDS = ("open", "close", "browse", "look", "act", "login", "shell", "file", "save")
+_ACTIVITY_OF = {**{k: k for k in ACTIVITY_KINDS}, "screenshot": "look"}
 
 
 def _preview_key(agent: str, person: str) -> str:
