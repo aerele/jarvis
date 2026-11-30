@@ -1271,9 +1271,13 @@ def _write_new_name_ok_at(when: str) -> None:
 	"""Set the marker in site_config.json. Under Frappe's own ``site_config`` file lock; the
 	file is replaced whole (temp file in the same directory, mode kept, ``os.replace``), so a
 	reader in another process never sees it truncated. An existing marker is kept."""
-	from frappe.config import clear_site_config_cache
 	from frappe.installer import get_site_config_path
 	from frappe.utils.synchronization import filelock
+
+	try:
+		from frappe.config import clear_site_config_cache
+	except ImportError:  # Frappe v15 has no site_config cache: every init reads the file afresh.
+		clear_site_config_cache = None
 
 	path = get_site_config_path()
 	with filelock("site_config"):
@@ -1291,7 +1295,8 @@ def _write_new_name_ok_at(when: str) -> None:
 				if os.path.exists(tmp):
 					os.unlink(tmp)
 				raise
-			clear_site_config_cache()
+			if clear_site_config_cache:
+				clear_site_config_cache()
 	frappe.local.conf[_ADMIN_API_OK_KEY] = config[_ADMIN_API_OK_KEY]
 
 
