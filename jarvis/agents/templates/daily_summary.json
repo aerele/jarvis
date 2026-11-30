@@ -2,7 +2,7 @@
 	"key": "daily_summary",
 	"title": "Daily summary to me",
 	"summary": "Every day, read a list of records, write a short summary of them and tell you (in Jarvis, and on Telegram when you linked it).",
-	"roles": ["Sales User", "Sales Manager", "Stock User", "Accounts User"],
+	"roles": ["Sales Manager", "Stock User", "Accounts User"],
 	"tools": ["get_list"],
 	"questions": [
 		{"key": "doctype", "text": "Which record type do you want summarised?", "default": "Sales Order"},

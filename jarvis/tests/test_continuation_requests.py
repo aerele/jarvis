@@ -435,7 +435,9 @@ class TestEnqueueContinuation(_Base):
 		self.assertEqual(seed.origin, "continuation")
 		self.assertIn(LEAD_IN + "`create 2 invoices`", seed.content)
 		self.assertTrue(seed.content.endswith("`go ahead`"), "the typed suffix stays last")
-		self.assertLess(seed.content.index("recent messages"), seed.content.index("approved by typing"))
+		self.assertLess(
+			seed.content.index("messages for this request"), seed.content.index("approved by typing")
+		)
 
 	def test_a_failing_helper_still_enqueues_the_continuation_without_the_suffix(self):
 		conv = self.make_conv()
@@ -509,7 +511,7 @@ class TestEnqueueContinuation(_Base):
 			+ "`Customer Acme, item X qty 1, invoice 2 item Y qty 2`",
 		)
 		self.assertIn("other records still to create and any question you said you would ask next", content)
-		self.assertIn("check the chat and the records before staging anything from them", content)
+		self.assertIn("Anything not listed here was already answered", content)
 
 
 class TestCurrentRequestOnly(_Base):

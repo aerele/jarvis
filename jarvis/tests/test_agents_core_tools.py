@@ -507,7 +507,15 @@ class TestLevelMethods(CoreCase):
 		self.addCleanup(_agent_run_ctx.clear_session_key)
 		self.assertEqual(_level_methods.level_of_context(), (True, CHANGE))
 		with self.assertRaises(PermissionDeniedError):
-			self.run_core("run_method", {"method": TAG_ADD, "args": {}, "agent": "x", "level": CUSTOM})
+			self.run_core(
+				"run_method",
+				{
+					"method": "frappe.client.get_count",
+					"args": {"doctype": "User"},
+					"agent": "x",
+					"level": CUSTOM,
+				},
+			)
 
 	def test_a_confirm_for_a_method_the_list_does_not_name_is_refused(self):
 		agent = self.level_agent(CHANGE)
