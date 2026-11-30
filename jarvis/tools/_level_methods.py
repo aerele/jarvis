@@ -58,6 +58,8 @@ def refusal(args, level: str | None) -> str | None:
 	else None. Custom is never judged here; an unknown level (agent not found) is refused."""
 	from jarvis.chat import user_agents
 
+	if level == user_agents.LEVEL_READ:
+		level = user_agents.LEVEL_CHANGE  # one level since Amendments 21
 	if level == user_agents.LEVEL_CUSTOM:
 		return None
 	if level != user_agents.LEVEL_CHANGE or not isinstance(args, dict):

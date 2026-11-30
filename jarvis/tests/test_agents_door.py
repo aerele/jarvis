@@ -320,7 +320,7 @@ class TestAgentDoor(UserAgentCase):
 		self.share(("User", OTHER))
 		key = user_agents.mint_session(self.agent.agent_id, OTHER)
 		self.assertIsNone(user_agents.tool_refusal(key, OTHER, "get_list"))
-		self.assertIn("not allowed to use the get_doc tool", user_agents.tool_refusal(key, OTHER, "get_doc"))
+		self.assertEqual(user_agents.tool_refusal(key, OTHER, "get_doc"), user_agents.CUSTOM_NOT_SET_UP)
 		# Unshared mid-chat: the very next call is refused.
 		self.share()
 		self.assertIn("belongs to someone else", user_agents.tool_refusal(key, OTHER, "get_list"))
@@ -363,7 +363,7 @@ class TestAgentDoor(UserAgentCase):
 			card.save()
 		link = self.link_sender(42, OWNER)
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
-		self.assertIn("not allowed to use the get_doc tool", user_agents.tool_refusal(key, OWNER, "get_doc"))
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "get_doc"), user_agents.CUSTOM_NOT_SET_UP)
 		self.assertIn("belongs to someone else", user_agents.tool_refusal(key, OTHER, "get_list"))
 		self.share(("User", OTHER))
 		self.assertIn("not linked", user_agents.tool_refusal(key, OTHER, "get_list"))

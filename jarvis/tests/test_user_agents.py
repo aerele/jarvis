@@ -379,13 +379,23 @@ class TestSync(UserAgentCase):
 		entry = payload[0]
 		self.assertEqual(set(entry), {"id", "body", "tools_allow", "sandbox", "timeout_s"})
 		self.assertEqual(entry["id"], on.agent_id)
-		# Memory is on by default, so its two tools follow the owner's picks.
-		self.assertEqual(entry["tools_allow"], ["jarvis__get_list", "jarvis__recall", "jarvis__remember"])
+		# The picks, then the routine tools (the routines switch is on by default, Amendments 21)
+		# and the memory pair (on by default).
+		self.assertEqual(
+			entry["tools_allow"],
+			[
+				"jarvis__get_list",
+				"jarvis__propose_routine",
+				"jarvis__save_routine",
+				"jarvis__recall",
+				"jarvis__remember",
+			],
+		)
 		self.assertIs(entry["sandbox"], True)
 		self.assertTrue(60 <= entry["timeout_s"] <= 5400)
 		self.assertIn("List overdue Sales Invoices", entry["body"])
 		self.assertNotIn("Ask before", entry["body"])
-		self.assertIn("Never change anything", entry["body"])
+		self.assertIn("You can: read records and run reports", entry["body"])
 		self.assertLessEqual(len(entry["body"]), 20000)
 
 	def test_success_marks_rows_synced(self):

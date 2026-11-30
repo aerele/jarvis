@@ -31,6 +31,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import frappe
 from frappe.utils import cint, now_datetime
 
+from jarvis._session import impersonate
 from jarvis.chat import txn, user_agents
 from jarvis.exceptions import InvalidArgumentError, JarvisError, PermissionDeniedError
 
@@ -229,7 +230,9 @@ def enable_for_all() -> dict:
 		if not (doc.get("computer_sites") or "").strip():
 			doc.computer_sites_mode = MODE_ANY
 		try:
-			doc.save(ignore_permissions=True)
+			# As the owner: the card's checks let only its owner change it.
+			with impersonate(doc.owner):
+				doc.save(ignore_permissions=True)
 		except Exception as exc:
 			frappe.db.rollback()
 			skipped[name] = str(exc)[:200]

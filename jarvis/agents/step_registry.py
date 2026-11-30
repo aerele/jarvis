@@ -312,8 +312,6 @@ def missing_tools_sentence(level: str, missing: list[str], step_no: int | None =
 	from jarvis.chat import user_agents
 
 	if level != user_agents.LEVEL_CUSTOM:
-		if level == user_agents.LEVEL_READ and any(not user_agents.is_pure_read(t) for t in missing):
-			return _("This routine changes or sends things. Set the agent to Can make changes first.")
 		return _(
 			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
 		)

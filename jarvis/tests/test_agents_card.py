@@ -242,7 +242,7 @@ class TestAgentCard(AgentCardCase):
 		self.share(agent, ("User", OTHER))
 		dto = self.api(api_agents.get_agent, OTHER, agent.name)
 		self.assertEqual(dto["instructions"], "Be brief about invoices.")
-		self.assertEqual(dto["tools"], ["get_list"])
+		self.assertEqual(dto["tools"], ["get_list", "propose_routine", "save_routine"])
 		self.assertFalse(dto["can_edit"])
 		with _as(THIRD_USER()), self.assertRaises(frappe.PermissionError):
 			api_agents.get_agent(agent.name)
@@ -338,7 +338,7 @@ class TestAgentCard(AgentCardCase):
 	def test_update_agent_sets_tools(self):
 		agent = self.make_agent()
 		out = self.api(api_agents.update_agent, OWNER, agent.name, tools=["get_list", "jarvis__get_doc"])
-		self.assertEqual(sorted(out["tools"]), ["get_doc", "get_list"])
+		self.assertEqual(sorted(out["tools"]), ["get_doc", "get_list", "propose_routine", "save_routine"])
 		with _as(OWNER), self.assertRaises(frappe.ValidationError):
 			api_agents.update_agent(agent.name, tools=["delete_doc_that_does_not_exist"])
 

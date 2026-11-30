@@ -1636,13 +1636,14 @@ class TestComputerByDefault(ComputerCase):
 		with _as(OWNER):
 			return data(api_agents.create_agent(agent_name=kw.pop("agent_name", "New one"), enabled=0, **kw))
 
-	def test_a_new_read_only_agent_gets_the_computer_on_any_site_and_a_change_agent_does_not(self):
+	def test_every_new_agent_gets_the_computer_on_any_site(self):
+		# One level since Amendments 21 (12 + routines 2 + memory 2 + computer 9 fit the cap): the
+		# ability argument is ignored and every new agent gets the computer, whatever it says.
 		reader = self.create(agent_name="Reader", ability="read")
 		self.assertEqual((reader["computer"], reader["computer_sites_mode"]), (True, "any"))
 		changer = self.create(agent_name="Changer", ability="change")
-		self.assertEqual((changer["computer"], changer["computer_sites_mode"]), (False, "list"))
-		with _as(OWNER), self.assertRaises(frappe.ValidationError):
-			api_agents.create_agent(agent_name="Changer 2", ability="change", computer=1, enabled=0)
+		self.assertEqual((changer["computer"], changer["computer_sites_mode"]), (True, "any"))
+		self.assertTrue(self.create(agent_name="Asked", ability="change", computer=1)["computer"])
 		with _as(OWNER):
 			self.assertTrue(data(api_agents.get_agent_limits())["computer_available"])
 		self.switch(False)
@@ -1881,7 +1882,7 @@ class TestSavedLoginsSwitch(ComputerCase):
 		self.assertIn("use the sign-in action", bodies[True])
 		self.assertNotIn("sign-in action", bodies[False])
 		self.assertIn(
-			"When a site needs a login, a code or a payment, stop and ask the person to take control.",
+			"For a login, code or payment, ask the person to take control.",
 			bodies[False],
 		)
 		self.assertNotEqual(bodies[True], bodies[False])

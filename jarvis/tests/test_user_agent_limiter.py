@@ -42,7 +42,8 @@ class TestUserAgentLimiter(UserAgentCase):
 
 	def assertRefused(self, result, dispatch, needle):
 		self.assertFalse(result["ok"], msg=result)
-		self.assertEqual(result["error"]["code"], "PermissionError")
+		# A user agent's model gets a stable plain code, not a class name (Amendments 21).
+		self.assertEqual(result["error"]["code"], "not_allowed")
 		self.assertIn(needle, result["error"]["message"])
 		self.assertEqual(frappe.local.response.http_status_code, 403)
 		dispatch.assert_not_called()
@@ -57,7 +58,7 @@ class TestUserAgentLimiter(UserAgentCase):
 
 	def test_a_tool_the_owner_did_not_pick_is_refused(self):
 		result, dispatch = self.call("get_doc")
-		self.assertRefused(result, dispatch, "not allowed to use the get_doc tool")
+		self.assertRefused(result, dispatch, "This agent is not set up for that")
 
 	def test_a_session_resolving_to_another_user_is_refused(self):
 		result, dispatch = self.call("get_list", user=OTHER)

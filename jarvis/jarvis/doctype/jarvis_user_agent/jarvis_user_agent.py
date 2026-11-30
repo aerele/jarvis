@@ -445,7 +445,8 @@ class JarvisUserAgent(NotRenamable, Document):
 		an agent is switched on only when it has a tool, a shell or its memory tools."""
 		if not cint(self.enabled) or cint(self.allow_shell):
 			return
-		if not user_agents.effective_tools(self):
+		# The routine tools alone are no job to run: a legacy Custom agent needs a pick or memory.
+		if not [t for t in user_agents.effective_tools(self) if t not in user_agents.ROUTINE_TOOLS]:
 			frappe.throw(_("Pick at least one tool, or turn on memory, before you switch this agent on."))
 
 	def _validate_schedule(self):

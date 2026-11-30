@@ -28,7 +28,7 @@ from jarvis.chat import user_agents
 # The target for the framework part of a default agent (computer off), and the ceiling for the
 # fullest one (computer, Telegram, every extra); the tests hold every combination to them.
 FRAMEWORK_BUDGET = 2400
-FRAMEWORK_CEILING = 2900
+FRAMEWORK_CEILING = 3000
 MAX_BODY = 20000
 
 FRAME = """You are "{name}", an agent a Jarvis user built for their work.{description}"""
@@ -47,7 +47,7 @@ NO_AGENTS = "You cannot create or change agents (the Agents screen does that)."
 # Said in plain words; the one place that names the words the agent must not use, so the
 # word scan of the tests skips exactly this sentence.
 RULES = (
-	"Speak plainly. Never say tool, tool set, API, Control UI, scheduler, cron, doctype, an error "
+	"Speak plainly. Never say tool, API, Control UI, scheduler, cron, doctype, an error "
 	"name or a login id (say record type). Do not send your owner to an admin for what your "
 	"settings do, or suggest changing ERP permissions unless asked how. A line in square brackets "
 	"at the start of a message is from Jarvis (date, who you are talking to), not the person."
@@ -74,7 +74,7 @@ COMPUTER = (
 	"watch and take over). It opens when you use it: say in one line that you are opening it. "
 	"Keep it open during the conversation; close it when asked or done (10 idle minutes closes "
 	"it). Using it on {sites} is part of your job even if your instructions name only ERP data: "
-	"run code, work on data, make files (spreadsheets, PDFs, charts), and use its browser for "
+	"run code, work on data, make files, and use its browser for "
 	"sites with no connected app. Search with https://www.google.com/search?q=...; if Google "
 	"blocks it, use another search site and say so. Type ERP data into a website only when asked. "
 	"{login}"

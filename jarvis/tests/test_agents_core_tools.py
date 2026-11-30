@@ -333,7 +333,7 @@ class TestPersonaPerLevel(CoreCase):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("You cannot send email.", body)
 		self.assertIn("Your owner can switch on in your settings (the gear)", body)
-		self.assertIn("never say you did what you did not", body)
+		self.assertIn("never claim what you did not do", body)
 		self.assertIn("You cannot create or change agents", body)
 		self.assertNotRegex(body, "[\u2013\u2014]")
 
@@ -367,10 +367,15 @@ class TestCustomAgentsAreUntouched(CoreCase):
 			tools_json=json.dumps(picks), enabled=1, memory_enabled=0, files_enabled=1, apps_enabled=1
 		)
 		row = frappe.db.get_value("Jarvis User Agent", agent.name, "*", as_dict=True)
-		self.assertEqual(user_agents.effective_tools(row), sorted(picks))
+		# its picks, and the two routine tools the routines switch (default on) gives it
+		self.assertEqual(
+			user_agents.effective_tools(row), [*sorted(picks), "propose_routine", "save_routine"]
+		)
 		key = WEB_KEY.format(agent.agent_id)
 		for tool in picks:
 			self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool), tool)
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
+		frappe.db.set_value("Jarvis User Agent", agent.name, "routines_enabled", 0)
 		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
 
 
@@ -489,10 +494,10 @@ class TestLevelMethods(CoreCase):
 				with self.subTest(method=method):
 					self.assertEqual(self.listed(method, "Note", mine), user_agents.NOT_SET_UP)
 
-	def test_an_agent_that_cannot_be_found_and_read_only_get_nothing(self):
+	def test_an_agent_that_cannot_be_found_gets_nothing_and_a_stored_read_only_is_the_one_level(self):
 		args = {"method": TAG_ADD}
 		self.assertEqual(_level_methods.refusal(args, None), user_agents.NOT_SET_UP)
-		self.assertEqual(_level_methods.refusal(args, READ), user_agents.NOT_SET_UP)
+		self.assertIsNone(_level_methods.refusal(args, READ))
 		self.assertIsNone(_level_methods.refusal(args, CUSTOM))
 		self.assertEqual(_level_methods.level_of_context(), (False, None))
 
@@ -500,18 +505,18 @@ class TestLevelMethods(CoreCase):
 		reader = self.level_agent(READ, agent_name="Reader")
 		_agent_run_ctx.set_session_key(WEB_KEY.format(reader.agent_id))
 		self.addCleanup(_agent_run_ctx.clear_session_key)
-		self.assertEqual(_level_methods.level_of_context(), (True, READ))
+		self.assertEqual(_level_methods.level_of_context(), (True, CHANGE))
 		with self.assertRaises(PermissionDeniedError):
 			self.run_core("run_method", {"method": TAG_ADD, "args": {}, "agent": "x", "level": CUSTOM})
 
-	def test_a_confirm_after_the_level_dropped_is_refused(self):
+	def test_a_confirm_for_a_method_the_list_does_not_name_is_refused(self):
 		agent = self.level_agent(CHANGE)
 		note = self.note()
 		args = {"method": TAG_ADD, "args": {"tag": "vip", "dt": "Note", "dn": note}}
 		_r, _captured, conv = self.park_in_thread(agent, "run_method", args)
 		self.assertIsNone(api._agent_method_refusal(args, conv))
-		frappe.db.set_value(DOCTYPE, agent.name, "ability_level", READ)
-		self.assertFalse(api._agent_method_refusal(args, conv)["ok"])
+		other = {"method": "frappe.client.get_count", "args": {"doctype": "User"}}
+		self.assertFalse(api._agent_method_refusal(other, conv)["ok"])
 		self.assertIsNone(api._agent_method_refusal(args, None), "an ordinary chat is not judged")
 
 

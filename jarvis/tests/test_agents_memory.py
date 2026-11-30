@@ -197,9 +197,12 @@ class TestAgentMemory(UserAgentCase):
 			agent_id = frappe.db.get_value(DOCTYPE, self.agent.name, "agent_id")
 			return next(e for e in user_agent_sync.build_payload() if e["id"] == agent_id)["tools_allow"]
 
-		self.assertEqual(tools(), ["jarvis__get_list", "jarvis__recall", "jarvis__remember"])
+		# the owner's pick, the two routine tools (the routines switch is on by default,
+		# Amendments 21), then the memory pair
+		routines = ["jarvis__propose_routine", "jarvis__save_routine"]
+		self.assertEqual(tools(), ["jarvis__get_list", *routines, "jarvis__recall", "jarvis__remember"])
 		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
-		self.assertEqual(tools(), ["jarvis__get_list"])
+		self.assertEqual(tools(), ["jarvis__get_list", *routines])
 		# Never stored in the owner's picks.
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent.name, "tools_json"), '["get_list"]')
 
@@ -210,7 +213,7 @@ class TestAgentMemory(UserAgentCase):
 			self.assertIsNone(user_agents.tool_refusal(key, OTHER, tool), tool)
 		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "get_doc"))
 		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
-		self.assertIn("not allowed", user_agents.tool_refusal(key, OWNER, "remember"))
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "remember"), user_agents.CUSTOM_NOT_SET_UP)
 		# recall is read only and answers empty, so it is never what refuses a warm-up.
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "recall"))
 		# ... but only for a person who may use the agent.

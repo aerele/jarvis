@@ -952,8 +952,9 @@ class TestComputerOpensDirectly(ComputerCase):
 		self.assertTrue(_parked(result), result)
 		self.assertEqual(self.pool.calls, [], "no pool call before the person confirms")
 		self.assertEqual(self.pending(), before + 1)
-		self.assertIn("Wait for their answer", result["data"].get("note", ""))
-		self.assertIn("being asked to confirm", result["data"].get("note", ""))
+		note = result["data"]["preview"].get("note", "")
+		self.assertIn("Wait for their answer", note)
+		self.assertIn("being asked to confirm", note)
 		token = self.last_token
 		self.assertIsNotNone(token)
 		done = self.confirm(token, OWNER)
@@ -1008,9 +1009,13 @@ class TestComputerOpensDirectly(ComputerCase):
 		self.share(agent, OTHER)
 		key = self.thread(agent, OTHER)
 		self.assertTrue(_parked(self.call("computer_open", key, confirm=False)))
-		name = self.make_file("theirs.txt", b"x", OTHER)
-		self.assertTrue(_parked(self.call("computer_open", key, confirm=False, files=[name])))
 		self.assertEqual(self.acquires(), [])
+		self.assertEqual(self.confirm(self.last_token, OTHER)["data"]["state"], "ready")
+		name = self.make_file("theirs.txt", b"x", OTHER)
+		self.assertTrue(
+			_parked(self.call("computer_open", key, confirm=False, files=[name])), "files ask again"
+		)
+		self.assertEqual(len(self.acquires()), 1, "nothing copied before the person confirms")
 
 	def test_a_busy_pool_pauses_a_second_open(self):
 		agent = self.agent()

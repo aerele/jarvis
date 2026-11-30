@@ -63,7 +63,8 @@ class TestProposeAgent(BuilderCase):
 		out = self.tool("propose_agent", user=SALES_USER)
 		by_key = {t["key"]: t for t in out["routine_templates"]}
 		self.assertEqual(
-			set(by_key), {"sales_quotation_followup", "overdue_invoice_reminder", "low_stock_alert"}
+			set(by_key),
+			{"sales_quotation_followup", "overdue_invoice_reminder", "low_stock_alert", "daily_summary"},
 		)
 		self.assertTrue(by_key["sales_quotation_followup"]["suggested"])
 		self.assertFalse(by_key["overdue_invoice_reminder"]["suggested"])
@@ -85,7 +86,8 @@ class TestProposeAgent(BuilderCase):
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["problems"], [])
 		self.assertIn("Agent: Quote helper", out["preview"])
-		self.assertIn("Tools (2): get_list, send_email", out["preview"])
+		# a Custom agent also has the two routine tools (the routines switch is on, Amendments 21)
+		self.assertIn("Tools (4): get_list, send_email, propose_routine, save_routine", out["preview"])
 		self.assertEqual(self.agents(), 0)
 		self.sync.assert_not_called()
 
@@ -407,7 +409,7 @@ class TestRoutineTools(BuilderCase):
 class TestStarterTemplates(BuilderCase):
 	def test_each_template_passes_the_step_checks_for_an_agent_with_its_tools(self):
 		found = templates.list_templates()
-		self.assertEqual(len(found), 3)
+		self.assertEqual(len(found), 4)
 		for template in found:
 			with self.subTest(template=template["key"]):
 				agent = self.make_agent(
@@ -826,7 +828,8 @@ class TestAgentSaveCard(CardCase):
 		self.assertEqual((card["kind"], card["action"]), ("agent", "create"))
 		self.assertEqual(card["tools"]["read"], ["get_doc", "get_list"])
 		self.assertEqual(card["tools"]["write"], ["create_doc", "delete_doc", "send_email"])
-		self.assertEqual(card["tools"]["count"], 5)
+		self.assertEqual(card["tools"]["count"], 7, "five picks and the two routine tools")
+		self.assertEqual(card["tools"]["routines"], ["propose_routine", "save_routine"])
 		self.assertTrue(card["tools"]["changed"])
 		self.assertEqual(sealed["tools"], ["create_doc", "delete_doc", "get_doc", "get_list", "send_email"])
 

@@ -113,7 +113,8 @@ class TestAbilityLevels(AbilityCase):
 			sorted(set(CORE_CHANGE) - set(CORE_READ)),
 			["cancel_doc", "create_doc", "delete_doc", "run_method", "submit_doc", "update_doc"],
 		)
-		self.assertEqual(user_agents.level_tools(READ), CORE_READ)
+		# One level since Amendments 21: a stored "Read only" has the same core 12 as the other.
+		self.assertEqual(user_agents.level_tools(READ), CORE_CHANGE)
 		self.assertEqual(user_agents.level_tools(CHANGE), CORE_CHANGE)
 		self.assertEqual(user_agents.level_tools(CUSTOM), [])
 		self.assertEqual((len(CORE_READ), len(CORE_CHANGE)), (6, 12))
@@ -129,13 +130,14 @@ class TestAbilityLevels(AbilityCase):
 		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.BUILDER_TOOLS))
 
 	def test_the_default_tool_counts(self):
-		"""Read only 6 + routines 2 = 8; Can make changes 12 + 2 = 14; memory adds 2."""
+		"""One level (Amendments 21): 12 + routines 2 = 14 for a stored Read only or Can make changes
+		row alike; memory adds 2."""
 		with patch.object(user_agents, "connectors_available", return_value=False):
 			read = {"ability_level": READ, "memory_enabled": 0}
 			change = {"ability_level": CHANGE, "memory_enabled": 0}
-			self.assertEqual(len(user_agents.effective_tools(read)), 8)
+			self.assertEqual(len(user_agents.effective_tools(read)), 14)
 			self.assertEqual(len(user_agents.effective_tools(change)), 14)
-			self.assertEqual(user_agents.effective_tools(read), sorted(set(CORE_READ) | set(ROUTINES)))
+			self.assertEqual(user_agents.effective_tools(read), user_agents.effective_tools(change))
 			self.assertEqual(len(user_agents.effective_tools({**change, "memory_enabled": 1})), 16)
 			self.assertEqual(
 				user_agents.effective_tools({**change, "memory_enabled": 1})[-2:],
@@ -145,7 +147,7 @@ class TestAbilityLevels(AbilityCase):
 	def test_a_row_without_the_switches_gets_their_defaults(self):
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			tools = user_agents.ability_tools({"ability_level": READ})
-		self.assertEqual(tools, sorted({*CORE_READ, *ROUTINES, "call_connector", "list_connector_actions"}))
+		self.assertEqual(tools, sorted({*CORE_CHANGE, *ROUTINES, "call_connector", "list_connector_actions"}))
 		self.assertNotIn("export_excel", tools)
 
 	def test_each_add_on_switch_on_and_off(self):
@@ -182,7 +184,7 @@ class TestAbilityLevels(AbilityCase):
 				sorted(CORE_CHANGE + ["call_connector", "list_connector_actions"]),
 			)
 
-	def test_a_custom_agent_never_gets_an_add_on(self):
+	def test_a_custom_agent_gets_only_the_routines_add_on(self):
 		row = {
 			"ability_level": CUSTOM,
 			"tools_json": '["get_list"]',
@@ -192,8 +194,9 @@ class TestAbilityLevels(AbilityCase):
 			"memory_enabled": 0,
 		}
 		with patch.object(user_agents, "connectors_available", return_value=True):
-			self.assertEqual(user_agents.effective_tools(row), ["get_list"])
-		self.assertEqual(user_agents.addon_tools(row), [])
+			self.assertEqual(user_agents.effective_tools(row), ["get_list", *ROUTINES])
+		self.assertEqual(user_agents.addon_tools(row), ROUTINES)
+		self.assertEqual(user_agents.addon_tools({**row, "routines_enabled": 0}), [])
 
 	def test_domain_packs_have_an_empty_hook(self):
 		self.assertEqual(user_agents.DOMAIN_TOOLS, {})
@@ -223,7 +226,7 @@ class TestAbilityLevels(AbilityCase):
 
 	def test_a_removed_tool_gets_the_plain_not_set_up_sentence(self):
 		change = self.level_agent(CHANGE)
-		read = self.level_agent(READ, agent_name="Reader")
+		read = self.level_agent(READ, agent_name="Reader")  # one level now: the same agent
 		for tool in ("add_comment", "send_email", "amend_doc", "get_comments", "attach_to_doc"):
 			with self.subTest(tool=tool):
 				for agent in (change, read):
@@ -232,18 +235,19 @@ class TestAbilityLevels(AbilityCase):
 					self.assertNotIn(tool, out)
 		self.assertIn("main Jarvis chat", user_agents.NOT_SET_UP)
 		self.assertIn("settings", user_agents.NOT_SET_UP)
-		# A switched-off add-on says the same.
+		# A switched-off add-on says it is switched off, and where.
 		frappe.db.set_value(DOCTYPE, change.name, "routines_enabled", 0)
 		self.assertEqual(
 			user_agents.tool_refusal(WEB_KEY.format(change.agent_id), OWNER, "save_routine"),
-			user_agents.NOT_SET_UP,
+			user_agents.ROUTINES_OFF,
 		)
 
 	def test_a_blank_or_missing_level_is_custom(self):
 		for row in ({}, {"ability_level": ""}, {"ability_level": None}, {"ability_level": "Root"}):
 			with self.subTest(row=row):
 				self.assertEqual(user_agents.level_of(row), CUSTOM)
-		self.assertEqual(user_agents.effective_tools({"tools_json": '["get_list"]'}), ["get_list"])
+		# a row without the switches has the default routines switch: on
+		self.assertEqual(user_agents.effective_tools({"tools_json": '["get_list"]'}), ["get_list", *ROUTINES])
 
 	def test_the_patch_makes_existing_agents_custom_with_their_exact_tools(self):
 		picked = self.make_agent(tools_json='["get_doc", "get_list"]')
@@ -257,13 +261,13 @@ class TestAbilityLevels(AbilityCase):
 			self.assertEqual(row.ability_level, CUSTOM)
 			self.assertEqual(row.tools_json, tools, "no migration may widen an agent")
 		stored = frappe.db.get_value(DOCTYPE, empty.name, "*", as_dict=True)
-		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), [])
+		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), ROUTINES)
 
-	def test_a_new_agent_is_read_only_unless_it_names_tools(self):
+	def test_a_new_agent_has_the_one_level_unless_it_names_tools(self):
 		with _as(OWNER):
 			bare = api_agents.create_card("Bare")
 			picked = api_agents.create_card("Picked", fields={"tools": ["get_list"]})
-		self.assertEqual(bare.ability_level, READ)
+		self.assertEqual(bare.ability_level, CHANGE)
 		self.assertEqual(picked.ability_level, CUSTOM)
 		self.assertEqual(self.make_agent(agent_name="Desk").ability_level, CUSTOM)
 
@@ -308,16 +312,6 @@ class TestOwnersCase(AbilityCase):
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertIsNotNone(captured.get("token"))
 		self.assertEqual(captured["kwargs"]["conversation"], conv, "the card belongs to the agent's chat")
-
-	def test_a_read_only_agent_is_refused_in_plain_words(self):
-		agent = self.level_agent(READ)
-		refusal = user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "create_doc")
-		self.assertEqual(refusal, user_agents.READ_ONLY_SENTENCE)
-		self.assertEqual(
-			refusal,
-			"This agent can only read. The person can switch it to Can make changes in its settings.",
-		)
-		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "get_list"))
 
 	def test_every_change_tool_of_the_level_asks_first_in_a_web_agent_session(self):
 		agent = self.level_agent(CHANGE)
@@ -385,11 +379,9 @@ class TestConnectAppsOnce(AbilityCase):
 		agent = self.level_agent(READ)
 		self.assertTrue(self.call_as(OWNER, agent, "afapps", "list_repos")["ok"])
 
-	def test_a_read_only_agent_cannot_run_a_write_action(self):
+	def test_a_stored_read_only_agent_is_the_one_level_and_may_run_a_write_action(self):
 		agent = self.level_agent(READ)
-		out = self.call_as(OWNER, agent, "afapps", "create_issue")
-		self.assertEqual(out["error"]["code"], "action_needs_change_level")
-		self.execute.assert_not_called()
+		self.assertTrue(self.call_as(OWNER, agent, "afapps", "create_issue")["ok"])
 
 	def test_a_can_make_changes_agent_may_run_a_write_action(self):
 		agent = self.level_agent(CHANGE)
@@ -449,13 +441,15 @@ class TestConnectAppsOnce(AbilityCase):
 					self.assertFalse(broker.call("afapps", "list_repos", {})["ok"], "no agent: fail closed")
 				self._clear_routine_flags()
 
-	def test_a_confirmed_card_follows_the_level_at_confirm_time(self):
+	def test_a_confirmed_card_follows_the_agent_at_confirm_time(self):
 		agent = self.level_agent(CHANGE)
 		with _as(OWNER):
 			self.assertIsNone(broker.confirm_denial(agent.name, OWNER, "afapps", "create_issue"))
-			frappe.db.set_value(DOCTYPE, agent.name, "ability_level", READ)
+			# the agent became a legacy Custom agent that never picked this action
+			frappe.db.set_value(DOCTYPE, agent.name, "ability_level", CUSTOM)
 			denied = broker.confirm_denial(agent.name, OWNER, "afapps", "create_issue")
-		self.assertEqual(denied["error"]["code"], "action_needs_change_level")
+		self.assertIsNotNone(denied)
+		self.assertFalse(denied.get("ok", False))
 
 	def test_a_write_action_parks_a_card_for_a_can_make_changes_agent(self):
 		agent = self.level_agent(CHANGE)
@@ -464,11 +458,10 @@ class TestConnectAppsOnce(AbilityCase):
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertEqual(captured["kwargs"]["conversation"], conv)
 		self.execute.assert_not_called()
-		# A read only agent is refused before any card is parked.
+		# A stored read only agent is the one level: it parks a card too.
 		reader = self.level_agent(READ, agent_name="Reader")
 		r, captured, _conv = self.park_in_thread(reader, "call_connector", args)
-		self.assertEqual(r["data"]["error"]["code"], "action_needs_change_level", r)
-		self.assertIsNone(captured.get("token"))
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 
 	def test_list_my_apps_shows_only_the_callers_connected_apps(self):
 		self.connector_with_flags("afmine", scope="Personal", owner=OTHER)
@@ -504,17 +497,16 @@ class TestCreateInTheUi(AbilityCase):
 			1,
 		)
 		self.assertTrue(dto["enabled"])
-		self.assertEqual((dto["ability"], dto["ability_label"], dto["can_change"]), ("change", CHANGE, True))
+		self.assertEqual(
+			(dto["ability"], dto["ability_label"], dto["can_change"]), ("change", "Standard", True)
+		)
 		self.assertEqual(dto["tools"], user_agents.ability_tools({"ability_level": CHANGE}))
 		self.assertTrue(set(CORE_CHANGE) <= set(dto["tools"]))
 		brief = dto["instructions"]
 		self.assertIn("Follow up on open quotes.", brief)
-		for rule in (
-			"do it right away",
-			"Answer only from data you read.",
-			"Say plainly when you cannot do something",
-		):
-			self.assertIn(rule, brief)
+		# Amendments 21: the persona carries the card rule, the brief only the owner's words.
+		self.assertIn("Answer only from data you read.", brief)
+		self.assertNotIn("do it right away", brief)
 		self.assertIn("Read records and run reports", dto["abilities"])
 		self.assertIn(
 			"Create, update, delete, submit and cancel records, and run record actions", dto["abilities"]
@@ -522,11 +514,11 @@ class TestCreateInTheUi(AbilityCase):
 		self.assertIn("Asks you before it changes anything", dto["abilities"])
 		self.assertNotIn("Send email", dto["abilities"])
 
-	def test_create_agent_defaults_read_only_on_with_the_default_brief(self):
+	def test_create_agent_defaults_to_the_one_level_on_with_the_default_brief(self):
 		dto = self.api(api_agents.create_agent, OWNER, "Reader")
 		self.assertTrue(dto["enabled"])
 		self.assertEqual(dto["instructions"], api_agents.DEFAULT_BRIEF.format(name="Reader"))
-		self.assertEqual((dto["ability"], dto["can_change"]), ("read", False))
+		self.assertEqual((dto["ability"], dto["can_change"]), ("change", True))
 		self.assertEqual(dto["abilities"][0], "Read records and run reports")
 		self.assertNotIn("Send email", dto["abilities"])
 		self.assertEqual(
@@ -535,48 +527,52 @@ class TestCreateInTheUi(AbilityCase):
 		off = self.api(api_agents.create_agent, OWNER, "Quiet", enabled=0)
 		self.assertFalse(off["enabled"])
 
-	def test_create_agent_refuses_a_bad_ability_or_a_long_job(self):
+	def test_create_agent_ignores_an_ability_and_refuses_a_long_job(self):
 		with _as(OWNER):
-			with self.assertRaises(frappe.ValidationError):
-				api_agents.create_agent("Bad", ability="custom")
+			ignored = data(api_agents.create_agent("Ignored", ability="custom", enabled=0))
+			self.assertEqual(ignored["ability"], "change")
 			with self.assertRaises(frappe.ValidationError):
 				api_agents.create_agent("Long", job="x" * 2001)
 			with self.assertRaises(frappe.ValidationError):
 				api_agents.create_agent("Tags", job="<script>")
-		self.assertEqual(frappe.db.count(DOCTYPE), 0)
+		self.assertEqual(frappe.db.count(DOCTYPE), 1)
 
-	def test_update_agent_ability_and_custom_dto(self):
+	def test_update_agent_ignores_ability_and_tools_make_it_custom(self):
 		dto = self.api(api_agents.create_agent, OWNER, "Mover")
 		out = self.api(api_agents.update_agent, OWNER, dto["name"], ability="change")
 		self.assertEqual(out["ability"], "change")
+		self.assertEqual(
+			self.api(api_agents.update_agent, OWNER, dto["name"], ability="everything")["ability"], "change"
+		)
 		custom = self.api(api_agents.update_agent, OWNER, dto["name"], tools=["get_list", "send_email"])
 		self.assertEqual((custom["ability"], custom["ability_label"]), ("custom", CUSTOM))
-		self.assertEqual(custom["tools"], ["get_list", "send_email"])
-		self.assertEqual(custom["abilities"], ["A custom set of 2 tools"])
+		# a legacy Custom agent also has the two routine tools (the routines switch is on)
+		self.assertEqual(custom["tools"], ["get_list", "send_email", *ROUTINES])
+		self.assertEqual(custom["abilities"], ["A custom set of 4 tools"])
 		self.assertTrue(custom["can_change"])
-		with _as(OWNER), self.assertRaises(frappe.ValidationError):
-			api_agents.update_agent(dto["name"], ability="everything")
 
-	def test_a_shared_user_sees_the_level_read_only(self):
+	def test_a_shared_user_sees_the_agent_read_only(self):
 		agent = self.level_agent(
 			READ, visibility="Shared", access=[{"principal_type": "User", "principal": OTHER}]
 		)
 		dto = self.api(api_agents.get_agent, OTHER, agent.name)
-		self.assertEqual((dto["ability"], dto["can_edit"]), ("read", False))
+		self.assertEqual((dto["ability"], dto["can_edit"]), ("change", False))
 		self.assertEqual(dto["tools"], user_agents.ability_tools({"ability_level": READ}))
 
 	def test_ability_view_lines_name_only_what_is_allowed(self):
 		view = card.ability_view({"ability_level": READ}, user_agents.level_tools(READ))
-		self.assertEqual(view["abilities"], ["Read records and run reports"])
+		self.assertEqual(view["abilities"][0], "Read records and run reports")
+		self.assertEqual(view["abilities"][-1], "Asks you before it changes anything")
 		self.assertFalse(any("comment" in line.lower() for line in view["abilities"]))
 
 
 class TestRoutineCopy(AbilityCase):
-	def test_a_write_routine_on_a_read_only_agent_speaks_in_levels(self):
-		self.assertEqual(
-			step_registry.missing_tools_sentence(READ, ["send_email"], 4),
-			"This routine changes or sends things. Set the agent to Can make changes first.",
-		)
+	def test_a_routine_on_a_standard_agent_speaks_without_a_level_word(self):
+		for level in (READ, CHANGE):
+			self.assertEqual(
+				step_registry.missing_tools_sentence(level, ["send_email"], 4),
+				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
+			)
 		self.assertEqual(
 			step_registry.missing_tools_sentence(CUSTOM, ["send_email"], 4),
 			"Step 4 needs the send_email tool. Add it to the agent first.",
@@ -586,19 +582,20 @@ class TestRoutineCopy(AbilityCase):
 class TestBuilderLevels(CardCase):
 	def test_the_card_shows_the_level_and_its_plain_lines_not_tool_names(self):
 		card_, sealed, _token = self.parked("save_agent", {"agent_name": "Changer", "ability": "change"})
-		self.assertEqual((card_["ability"], card_["ability_label"]), ("change", CHANGE))
+		self.assertEqual((card_["ability"], card_["ability_label"]), ("change", "Standard"))
 		tools = user_agents.ability_tools({"ability_level": CHANGE})
 		self.assertEqual(card_["tools"]["count"], len(tools))
 		self.assertEqual(card_["ability_lines"], card.level_lines(CHANGE, tools))
 		self.assertEqual((card_["tools"]["read"], card_["tools"]["write"]), ([], []))
-		self.assertEqual(sealed["ability"], "change")
+		self.assertNotIn("ability", sealed, "one level: nothing to seal")
 		self.assertNotIn("tools", sealed)
 		with _as(OWNER):
 			self.assertEqual(builder.precheck("save_agent", sealed), sealed, "the sealed form is final")
 
-	def test_a_new_agent_without_tools_is_read_only_and_explicit_tools_are_custom(self):
+	def test_a_new_agent_without_tools_is_standard_and_explicit_tools_are_custom(self):
 		card_, sealed, _token = self.parked("save_agent", {"agent_name": "Plain reader"})
-		self.assertEqual((card_["ability_label"], sealed["ability"]), (READ, "read"))
+		self.assertEqual(card_["ability_label"], "Standard")
+		self.assertNotIn("ability", sealed)
 		custom, sealed, _token = self.parked(
 			"save_agent", {"agent_name": "Exact", "ability": "change", "tools": ["get_list"]}
 		)
@@ -623,13 +620,13 @@ class TestBuilderLevels(CardCase):
 		self.assertTrue(r["ok"], r)
 		self.assertEqual(r["data"]["spa_route"], f"/agents?agent={agent.name}")
 
-	def test_a_write_routine_on_a_read_only_agent_is_refused_in_levels(self):
+	def test_a_mail_routine_on_a_standard_agent_is_refused_without_a_level_word(self):
 		reader = self.make_agent(tools_json="[]", ability_level=READ, enabled=1, agent_name="Reader")
 		out = self.tool("propose_routine", agent=reader.name, **SALES_ARGS)
 		self.assertFalse(out["valid"])
 		self.assertEqual(
 			out["problems"][0],
-			"This routine changes or sends things. Set the agent to Can make changes first.",
+			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
 		)
 
 
@@ -772,35 +769,51 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		owner = frappe.db.get_value("Jarvis Routine", done["data"]["name"], "routine_owner")
 		self.assertEqual(owner, OTHER)
 
-	def test_a_write_routine_from_a_read_only_agents_thread_gets_the_level_sentence(self):
+	def test_a_mail_routine_from_a_standard_agents_thread_gets_the_plain_sentence(self):
 		agent = self.agent(READ)
 		self.thread(agent)
 		out = self.tool("propose_routine", **SALES_ARGS)
 		self.assertEqual(
 			out["problems"],
-			["This routine changes or sends things. Set the agent to Can make changes first."],
+			[
+				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
+			],
 		)
 
-	def test_a_custom_agent_gets_the_routine_tools_only_if_listed(self):
+	def test_a_custom_agent_gets_the_routine_tools_from_the_switch(self):
 		bare = self.make_agent(tools_json='["get_list"]', enabled=1)
 		key = WEB_KEY.format(bare.agent_id)
-		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
-		listed = self.make_agent(tools_json='["get_list", "save_routine"]', enabled=1, agent_name="Listed")
-		self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(listed.agent_id), OWNER, "save_routine"))
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
+		frappe.db.set_value(DOCTYPE, bare.name, "routines_enabled", 0)
+		self.assertEqual(user_agents.tool_refusal(key, OWNER, "save_routine"), user_agents.ROUTINES_OFF)
+		listed = self.make_agent(
+			tools_json='["get_list", "save_routine"]', enabled=1, agent_name="Listed", routines_enabled=0
+		)
+		self.assertEqual(
+			user_agents.tool_refusal(WEB_KEY.format(listed.agent_id), OWNER, "save_routine"),
+			user_agents.ROUTINES_OFF,
+			"the switch decides, a pick of the tool does not",
+		)
 
 
 class TestAddOnLines(AbilityCase):
 	def test_an_add_that_is_on_adds_its_line_and_one_that_is_off_adds_none(self):
-		read = user_agents.level_tools(READ)
-		self.assertEqual(card.level_lines(READ, read), ["Read records and run reports"])
-		lines = card.level_lines(READ, read + ["save_routine", "call_connector", "export_excel"])
+		core = user_agents.level_tools(READ)
+		change_line = "Create, update, delete, submit and cancel records, and run record actions"
+		self.assertEqual(
+			card.level_lines(READ, core),
+			["Read records and run reports", change_line, "Asks you before it changes anything"],
+		)
+		lines = card.level_lines(READ, core + ["save_routine", "call_connector", "export_excel"])
 		self.assertEqual(
 			lines,
 			[
 				"Read records and run reports",
+				change_line,
 				"Add routines to itself in its own chat",
 				"Use your connected apps",
 				"Read uploaded files and make Excel and PDF files",
+				"Asks you before it changes anything",
 			],
 		)
 
