@@ -525,6 +525,7 @@
   "jarvis.tests.test_payroll_deposit_private_inputs": 1.2,
   "jarvis.tests.test_payroll_deposit_private_recovery": 2.9,
   "jarvis.tests.test_payroll_deposit_scope": 0.0,
+  "jarvis.tests.test_pcal_probe_st": 1800,
   "jarvis.tests.test_pdf_templates": 0.6,
   "jarvis.tests.test_pending_action": 11.0,
   "jarvis.tests.test_pending_action_board": 2.5,

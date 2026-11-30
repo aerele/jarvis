@@ -311,7 +311,22 @@ def _public(record: dict) -> dict:
 	"""The router's record without anything that could carry a name."""
 	return {
 		key: record.get(key)
-		for key in ("side", "path", "outcome", "step", "fallback", "today_ms", "reader_ms", "counts")
+		for key in (
+			"side",
+			"path",
+			"outcome",
+			"step",
+			"fallback",
+			"fallback_detail",
+			"cause",
+			"reader_exception",
+			"reader_refused",
+			"probe_error",
+			"timings_ms",
+			"today_ms",
+			"reader_ms",
+			"counts",
+		)
 	}
 
 
