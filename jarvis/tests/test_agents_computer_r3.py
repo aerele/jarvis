@@ -44,7 +44,9 @@ class ControlCase(ComputerCase):
 class TestSnapshotRaces(ControlCase):
 	"""Two requests at once: the loser's write meets a row the winner just changed."""
 
-	def _race(self, *, start: str, winner: dict, pool_after: str | None, call, check):
+	def _race(
+		self, *, start: str, winner: dict, pool_after: str | None, call, check, replayed: bool = True
+	):
 		def reset():
 			self.pool.leases[self.lease] = dict(self.box, control=start)
 			with other_connection() as other:
@@ -72,7 +74,12 @@ class TestSnapshotRaces(ControlCase):
 					return call()
 
 		try:
-			assert_fix_closes_race(self, scenario, check)
+			if replayed:
+				assert_fix_closes_race(self, scenario, check)
+			else:
+				# The row lock alone settles this one (the second close finds nothing open):
+				# there is no conflict to replay, so the answer is checked directly.
+				check(scenario())
 		finally:
 			frappe.db.rollback()
 			frappe.db.delete(SESSION)
@@ -136,6 +143,7 @@ class TestSnapshotRaces(ControlCase):
 			pool_after=None,
 			call=lambda: api_computer.close_computer(self.agent_row.name),
 			check=check,
+			replayed=False,
 		)
 
 

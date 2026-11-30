@@ -94,6 +94,7 @@
 			v-model="viewerOpen"
 			:agent="agent"
 			:control="info?.control || 'agent'"
+			@closing="stopPolling"
 			@closed="load"
 		/>
 		<AgentConfirmDialog
@@ -164,7 +165,11 @@ async function loadPreview() {
 	previewBusy = true;
 	try {
 		const res = await api.getPreview(props.agent.name);
-		if (res && res.image) {
+		if (res && res.closed) {
+			// closed while the request was out: stop asking and read the card
+			stopPolling();
+			load();
+		} else if (res && res.image) {
 			picture.value = res.image;
 			masked.value = !!res.masked;
 		}
@@ -193,6 +198,7 @@ async function closeNow() {
 	busy.value = "close";
 	error.value = "";
 	let failed = "";
+	stopPolling(); // no picture request may race the close
 	try {
 		await api.closeComputer(props.agent.name);
 	} catch (e) {
@@ -201,11 +207,13 @@ async function closeNow() {
 		busy.value = "";
 	}
 	await load();
+	syncPolling(); // a failed close leaves the computer open: the picture goes on
 	if (failed) error.value = failed;
 	closeOpen.value = false;
 }
 
 watch(() => info.value?.state, syncPolling);
+watch(viewerOpen, (open) => open || syncPolling());
 watch(
 	() => `${props.agent.name}|${props.agent.computer_available}|${props.agent.computer}`,
 	() => {

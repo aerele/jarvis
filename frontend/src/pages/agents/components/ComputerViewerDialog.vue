@@ -57,6 +57,7 @@
 					</div>
 				</div>
 
+				<p v-if="notice" data-notice class="text-p-base text-ink-gray-7">{{ notice }}</p>
 				<ErrorMessage :message="error" />
 				<ComputerActivityList v-if="activityOpen" :agent="agent.name" />
 
@@ -121,18 +122,24 @@ const props = defineProps({
 	// who holds control when the window opens ("agent" | "person")
 	control: { type: String, default: "agent" },
 });
-const emit = defineEmits(["update:modelValue", "closed"]);
+const emit = defineEmits(["update:modelValue", "closed", "closing"]);
+
+const HAND_BACK_FAILED = "Could not hand back. Click Hand back on the Computer card.";
+const CONTROL_RETURNED = "Control went back to the agent.";
 
 const mode = ref("watch");
 const url = ref("");
 const busy = ref("");
 const error = ref("");
+const notice = ref("");
 const activityOpen = ref(false);
 const confirmClose = ref(false);
 const frame = ref(null);
 let retried = false;
 let timer = null;
 let alive = 0; // a newer open, or a closed window, ends the running one
+let handingBack = null; // the one hand back in flight: every caller shares it
+let closing = null; // the one close of the window in flight
 
 const line = computed(() =>
 	mode.value === "control"
@@ -156,6 +163,7 @@ async function open() {
 	mode.value = "watch";
 	url.value = "";
 	error.value = "";
+	notice.value = "";
 	activityOpen.value = false;
 	confirmClose.value = false;
 	retried = false;
@@ -171,15 +179,27 @@ async function open() {
 	if (mine === alive) startPolling();
 }
 
+// One hand back at a time: a second caller (the X and the unmount, or a double click) gets the
+// call already in flight, never a second request.
+function handBackOnce() {
+	if (!handingBack) {
+		handingBack = api.handBack(props.agent.name).finally(() => {
+			handingBack = null;
+		});
+	}
+	return handingBack;
+}
+
 async function take() {
 	busy.value = "take";
 	error.value = "";
+	notice.value = "";
 	const mine = alive;
 	try {
 		const next = await link("control");
 		if (mine !== alive) {
 			// the window closed while the request was out: control must not stay with nobody
-			api.handBack(props.agent.name).catch(() => {});
+			handBackOnce().catch(() => toast.error(HAND_BACK_FAILED));
 			return;
 		}
 		mode.value = "control";
@@ -197,7 +217,7 @@ async function back() {
 	error.value = "";
 	const mine = alive;
 	try {
-		await api.handBack(props.agent.name);
+		await handBackOnce();
 		mode.value = "watch";
 		if (mine !== alive) return;
 		retried = false;
@@ -253,6 +273,7 @@ async function readCard() {
 		} else if (info.control !== "person" && mode.value === "control") {
 			// handed back somewhere else: this window only watches again
 			mode.value = "watch";
+			notice.value = CONTROL_RETURNED;
 			url.value = await link("watch");
 		}
 	} catch {
@@ -277,13 +298,20 @@ function finish() {
 }
 
 // Closing the window: hand control back first, so the agent never waits on a closed window.
-async function requestClose() {
+// The X can ask twice (its own click and the dialog's update event): one close, one hand back.
+function requestClose() {
+	if (!closing) closing = closeWindow().finally(() => (closing = null));
+	return closing;
+}
+
+async function closeWindow() {
 	if (mode.value === "control") {
 		try {
-			await api.handBack(props.agent.name);
+			await handBackOnce();
 			toast.success("Handed back. The agent carries on.");
 		} catch {
-			// the agent's own wait ends by itself; the window closes all the same
+			// the window closes all the same, but the person is told the agent may still wait
+			toast.error(HAND_BACK_FAILED);
 		}
 		mode.value = "watch";
 	}
@@ -292,6 +320,7 @@ async function requestClose() {
 
 async function closeComputerNow() {
 	busy.value = "close";
+	emit("closing");
 	try {
 		await api.closeComputer(props.agent.name);
 		mode.value = "watch";
@@ -319,6 +348,8 @@ onBeforeUnmount(() => {
 	alive++;
 	stopPolling();
 	// the page left while holding control: best effort, the agent is not left waiting
-	if (mode.value === "control") api.handBack(props.agent.name).catch(() => {});
+	if (mode.value === "control") {
+		handBackOnce().catch(() => toast.error(HAND_BACK_FAILED));
+	}
 });
 </script>

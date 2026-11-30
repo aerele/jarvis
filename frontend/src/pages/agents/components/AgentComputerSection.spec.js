@@ -212,6 +212,42 @@ describe("actions", () => {
 	});
 });
 
+describe("the picture and the close", () => {
+	it("stops the picture timer before it sends the close", async () => {
+		const w = await mountSection();
+		const order = [];
+		api.getPreview.mockImplementation(async () => {
+			order.push("picture");
+			return { image: "data:image/png;base64,AAA", at: 1 };
+		});
+		api.closeComputer.mockImplementation(async () => {
+			order.push("close");
+			// a picture tick that would have fired while the close is out
+			await vi.advanceTimersByTimeAsync(9000);
+			return info({ state: "closed" });
+		});
+		api.getComputer.mockResolvedValue(info({ state: "closed" }));
+		await btn(w, "Close").trigger("click");
+		await w.find(".dialog [data-confirm]").trigger("click");
+		await flushPromises();
+		expect(order).toEqual(["close"]);
+	});
+
+	it("a picture answer that says closed stops the pictures and reads the card", async () => {
+		const w = await mountSection();
+		api.getPreview.mockResolvedValue({ image: null, at: null, closed: true });
+		api.getComputer.mockClear();
+		api.getPreview.mockClear();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(api.getPreview).toHaveBeenCalledTimes(1);
+		expect(api.getComputer).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(9000);
+		expect(api.getPreview).toHaveBeenCalledTimes(1);
+		w.unmount();
+		mounted.splice(mounted.indexOf(w), 1);
+	});
+});
+
 describe("polling", () => {
 	it("reads every 5 s while open and stops on unmount", async () => {
 		const w = await mountSection();

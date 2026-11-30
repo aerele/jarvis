@@ -138,6 +138,55 @@ describe("closing the window", () => {
 	});
 });
 
+describe("one hand back per close", () => {
+	it("the X asking twice sends exactly one call and one toast", async () => {
+		const toast = vi.spyOn(stubs.toast, "success");
+		let release;
+		api.handBack.mockReturnValue(new Promise((r) => (release = r)));
+		const w = await open({ control: "person" });
+		dialog(w).vm.$emit("update:modelValue", false);
+		dialog(w).vm.$emit("update:modelValue", false);
+		release(ready());
+		await flushPromises();
+		expect(api.handBack).toHaveBeenCalledTimes(1);
+		expect(toast).toHaveBeenCalledTimes(1);
+	});
+
+	it("the window leaving while the first hand back is out sends no second call", async () => {
+		api.handBack.mockReturnValue(new Promise(() => {}));
+		const w = await open({ control: "person" });
+		dialog(w).vm.$emit("update:modelValue", false);
+		w.unmount();
+		mounted.splice(mounted.indexOf(w), 1);
+		expect(api.handBack).toHaveBeenCalledTimes(1);
+	});
+
+	it("a failed hand back is shown, not hidden, and the window still closes", async () => {
+		const toast = vi.spyOn(stubs.toast, "error");
+		api.handBack.mockRejectedValue({ messages: ["Server error"] });
+		const w = await open({ control: "person" });
+		dialog(w).vm.$emit("update:modelValue", false);
+		await flushPromises();
+		expect(toast).toHaveBeenCalledWith("Could not hand back. Click Hand back on the Computer card.");
+		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
+	});
+});
+
+describe("control taken back by the agent", () => {
+	it("falls back to watch mode and says so", async () => {
+		const w = await open({ control: "person" });
+		expect(btn(w, "Hand back").exists()).toBe(true);
+		api.getComputer.mockResolvedValue(ready("agent"));
+		api.watchComputer.mockResolvedValue({ view_url: "/computer-view/view/w7/", control: "agent" });
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(w.find("[data-notice]").text()).toBe("Control went back to the agent.");
+		expect(w.find("iframe").attributes("src")).toBe("/computer-view/view/w7/");
+		expect(btn(w, "Take control").exists()).toBe(true);
+		expect(w.find("[data-mode-line]").text()).toBe("You are watching. The agent is working.");
+		expect(api.handBack).not.toHaveBeenCalled();
+	});
+});
+
 describe("a request still out when the window closes", () => {
 	it("Take control landing after the window closed is handed straight back", async () => {
 		let release;
