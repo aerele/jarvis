@@ -16,9 +16,14 @@ from frappe.tests.utils import FrappeTestCase
 from jarvis.chat import prepare, pump, session_model_memo, settlement, turn_handler, usage
 from jarvis.chat import suggest_replies as sr
 from jarvis.chat.agent_client import AgentSession
+from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
 from jarvis.tests.test_pump_pipeline import CONV, MSG, _FakeSess, _PipelineCase
 
 AGENT = "agent-u-speedtest"
+
+
+def setUpModule():
+	install_synthetic_runtime_profile()
 
 
 class TestAgentThreadEffects(_PipelineCase):
