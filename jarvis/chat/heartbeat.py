@@ -233,6 +233,8 @@ def _apply_native_facts_safely(reply) -> None:
 		native_runtime.persist(reply)
 	except Exception:
 		_log_failure_throttled()
+
+
 def _add_site_connection(vector: dict) -> None:
 	"""The site's connection report (jarvis.connection_heal.site_report). A failure leaves it out;
 	the liveness heartbeat must go regardless."""

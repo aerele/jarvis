@@ -885,6 +885,7 @@ class JarvisSettings(Document):
 		errors = new_kimi_subscription_errors(self, before)
 		if errors:
 			frappe.throw("<br>".join(errors), title="LLM Configuration")
+
 	def _note_unset_zero_means_off(self):
 		"""Remember which zero-means-off fields are unset, so on_update can drop their rows.
 

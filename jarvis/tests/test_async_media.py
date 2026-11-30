@@ -322,7 +322,8 @@ class TestJob(unittest.TestCase):
 			[_history()], have=[], seed_attempts=turn_handler.ASYNC_MEDIA_SEED_ATTEMPTS - 1
 		)
 		nxt.assert_not_called()
-		self.assertEqual(set_value.call_args.args[2]["tool_status"], "completed")
+		# Nothing attached by the last try: the row ends failed (not completed).
+		self.assertEqual(set_value.call_args_list[-1].args[2]["tool_status"], "failed")
 
 	def test_no_media_tool_row_means_no_polling(self):
 		seed, set_value, _, nxt = self._run([_history()], rows=[])
