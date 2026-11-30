@@ -614,7 +614,8 @@ class TestComputerPoolAnswers(ComputerCase):
 		self.assertEqual((gone["message"], gone["closed"]), (computer.GONE, True))
 		self.assertEqual(self.live_rows(agent), [])
 		failed = frappe.get_all(ACTION, filters={"person": OWNER, "ok": 0}, pluck="action")
-		self.assertEqual(sorted(failed), ["browse", "look", "open", "shell"])
+		# a refusal because the person is in control never reached the page: no row
+		self.assertEqual(sorted(failed), ["browse", "look", "open"])
 		for sentence in (computer.BUSY, computer.PERSON_IN_CONTROL, computer.GONE, computer.UNREACHABLE):
 			self.assertNotIn("computer_", sentence)
 			self.assertFalse(set(sentence) & {chr(0x2013), chr(0x2014)})
@@ -1447,10 +1448,13 @@ class TestWatchAndPreview(ComputerCase):
 		agent = self.agent()
 		with _as(OWNER):
 			self.assertFalse(data(api_computer.get_computer(agent.name))["can_watch"])
-			for fn in (api_computer.watch, api_computer.get_preview):
-				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.ValidationError) as caught:
-					fn(agent.name)
-				self.assertIn(computer.NOT_OPEN_FOR_YOU, str(caught.exception))
+			with self.assertRaises(frappe.ValidationError) as caught:
+				api_computer.watch(agent.name)
+			self.assertIn(computer.NOT_OPEN_FOR_YOU, str(caught.exception))
+			# a picture request that is late is harmless: a normal answer, no error status
+			self.assertEqual(
+				api_computer.get_preview(agent.name)["data"], {"image": None, "at": None, "closed": True}
+			)
 		self.ok(self.call("computer_open", self.thread(agent)))
 		before = len(self.pool.calls)
 		for fn in (api_computer.watch, api_computer.get_preview):
@@ -1459,9 +1463,9 @@ class TestWatchAndPreview(ComputerCase):
 		self.share(agent, OTHER)
 		with _as(OTHER):
 			self.assertFalse(data(api_computer.get_computer(agent.name))["can_watch"])
-			for fn in (api_computer.watch, api_computer.get_preview):
-				with self.subTest(shared=fn.__name__), self.assertRaises(frappe.ValidationError):
-					fn(agent.name)
+			with self.assertRaises(frappe.ValidationError):
+				api_computer.watch(agent.name)
+			self.assertTrue(api_computer.get_preview(agent.name)["data"]["closed"])
 		self.assertEqual(self.pool.calls[before:], [])
 		self.assertEqual(self.pool.previews, 0)
 		self.switch(False)
