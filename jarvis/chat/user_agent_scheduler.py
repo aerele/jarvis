@@ -68,6 +68,7 @@ _SENTENCES = {
 	"maintenance": "Scheduled run skipped: this workspace is being upgraded." + _NEXT,
 	"site_is_copy": "Scheduled run skipped: this site is a restored copy and cannot reach Jarvis." + _NEXT,
 	"overloaded": "Scheduled run skipped: Jarvis was too busy to start it." + _NEXT,
+	"budget_used": "Scheduled run skipped: this agent has used all its runs for today." + _NEXT,
 	"dispatch_failed": "Scheduled run could not be started." + _NEXT,
 }
 
@@ -138,6 +139,7 @@ def sentence_for(code: str) -> str:
 
 
 def _sweep_one(row, now) -> None:
+	from jarvis.agents import door
 	from jarvis.permissions import has_jarvis_access, is_valid_unattended_owner
 
 	if not frappe.utils.cint(row.enabled):
@@ -159,18 +161,44 @@ def _sweep_one(row, now) -> None:
 	if code:
 		_record(row, now, code)
 		return
+	receipt = _admit_run(row, now)
+	if not receipt:
+		return
 	try:
 		with impersonate(row.owner):
 			out = start_run(row, row.schedule_prompt, scheduled=True)
 	except Exception:
 		frappe.db.rollback()
+		door.refund(receipt)
 		frappe.log_error(title=f"jarvis user agent run failed: {row.name}", message=frappe.get_traceback())
 		_record(row, now, "dispatch_failed")
 		return
 	if not out.get("ok"):
+		door.refund(receipt)  # a run that never started does not use one of the day's runs
 		_record(row, now, out.get("code") or "dispatch_failed")
 		return
 	stamp_started(row.name, now, out["conversation"])
+
+
+def _admit_run(row, now):
+	"""The scheduled run passes the door like every other run of the agent, as its owner,
+	and counts against the owner's daily runs. The receipt, or None after recording why
+	the run was skipped (the owner gets the usual notice)."""
+	from jarvis.agents import door
+
+	try:
+		with impersonate(row.owner):
+			return door.admit(row.name, row.owner, kind="routine")
+	except frappe.ValidationError:
+		frappe.db.rollback()
+		frappe.clear_messages()
+		frappe.logger("jarvis.agents").info(f"Scheduled run of {row.name} skipped: the day's runs are used")
+		_record(row, now, "budget_used")
+	except frappe.PermissionError:
+		frappe.db.rollback()
+		frappe.clear_messages()
+		_record(row, now, "dispatch_failed")
+	return None
 
 
 def stamp_started(name: str, now, conversation: str) -> None:

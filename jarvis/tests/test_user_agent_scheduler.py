@@ -7,6 +7,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
+from jarvis.agents import door
 from jarvis.chat import user_agent_scheduler, user_agents_api
 from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER, UserAgentCase, _as
 
@@ -237,3 +238,45 @@ class TestUserAgentSweep(UserAgentCase):
 		state = self.state(row.name)
 		self.assertEqual(state.last_run_conversation, out["conversation"])
 		self.assertEqual(state.next_run_at, before)
+
+	# a scheduled run counts against the daily budget like every other run
+
+	def budgeted(self, limit):
+		row = self.scheduled()
+		self._start(patch.object(door, "DEFAULT_MAX_RUNS", limit))
+		key = door.budget_key(row.name, OWNER)
+		frappe.cache.delete(key)
+		self.addCleanup(lambda: frappe.cache.delete(key))
+		return row
+
+	def test_a_scheduled_run_at_the_daily_limit_does_not_start(self):
+		row = self.budgeted(1)
+		door.admit(row.name, OWNER, kind="routine")  # the person's one run today is used
+		user_agent_scheduler.run_due_user_agents()
+		self.enqueue.assert_not_called()
+		self.assertEqual(door.runs_today(row.name, OWNER), 1)  # nothing charged twice, nothing left over
+		state = self.state(row.name)
+		self.assertEqual((state.last_run_status, state.last_run_error), ("Failed", "budget_used"))
+		self.assertIn("runs", state.last_run_message)
+		self.assertTrue(
+			frappe.db.exists("Notification Log", {"for_user": OWNER, "email_content": state.last_run_message})
+		)
+		self.assertFalse(frappe.db.exists(CONV, {"user_agent": row.agent_id}))  # no empty chat left
+
+	def test_a_scheduled_run_under_the_limit_starts_and_counts_once(self):
+		row = self.budgeted(2)
+		user_agent_scheduler.run_due_user_agents()
+		self.assertEqual(self.enqueue.call_count, 1)
+		self.assertEqual(door.runs_today(row.name, OWNER), 1)
+		self.assertEqual(self.state(row.name).last_run_status, "Started")
+
+	def test_a_scheduled_run_that_fails_to_start_gives_its_run_back(self):
+		row = self.budgeted(2)
+		self.enqueue.return_value = {"ok": False}
+		user_agent_scheduler.run_due_user_agents()
+		self.assertEqual(door.runs_today(row.name, OWNER), 0)
+		self.enqueue.side_effect = RuntimeError("gateway down")
+		frappe.db.set_value(DOCTYPE, row.name, "next_run_at", add_to_date(now_datetime(), minutes=-5))
+		with patch.object(frappe, "log_error"):
+			user_agent_scheduler.run_due_user_agents()
+		self.assertEqual(door.runs_today(row.name, OWNER), 0)
