@@ -1478,77 +1478,91 @@ is always the session user; the agent is the only argument that names anything.
 **Watch and preview (RC20, RC22)** in `jarvis.agents.api_computer`:
 
 - `get_computer(name)`: adds `can_watch: bool` (the caller's own computer with the agent is open).
-- `watch(name)` -> `{view_url, expires_at, control: "agent" | "person"}`. A view only link (pool
-  `view-token` with `{mode: "watch"}`); who is in control does not change. Audited (kind `watch`).
-  Closed: "The computer is not open. Ask the agent to open it first."
-- `take_control(name)`: same shape as before; asks the pool for `{mode: "control"}`.
+- `watch(name)` -> `{view_url, expires_at, control: "agent" | "person"}`: a view only link (pool
+  `view-token` with `{mode: "watch"}`); who is in control does not change. Audited (`watch`).
+- `take_control(name)` -> `{view_url, expires_at, control: "person"}` as before; asks for
+  `{mode: "control"}`.
 - `get_preview(name)` -> `{image: "data:image/png;base64,...", at}` from the pool's
-  `GET /v1/computer/{lease}/preview`. One pool call per 2 s per (person, agent) (Redis cache, keyed
-  to the lease); over 600 KB or not a PNG is refused in plain words. Not audited, never stored.
-- Only the lease holder: `may_use` first, then the person's own live row; a stranger or a shared
-  person without their own open computer makes no pool call.
+  `GET /v1/computer/{lease}/preview`: one pool call per 2 s per (person, agent); over 600 KB or not
+  a PNG is refused. Not audited, never stored.
+- Closed: "The computer is not open. Ask the agent to open it first." A stranger, or a shared
+  person without their own open computer, makes no pool call.
 
-**Websites (RC19).** Agent field `computer_sites_mode`: `any` (default) or `list`, set by the owner
-through `update_agent`, in the AgentDTO. Only the exact value `any` widens; anything else reads as
-`list`. `list` is as before (`computer_sites`, empty = no site). `any`: the early address checks all
-stay (IP literals, local and internal names, this site's own hosts, odd characters, ports other than
-80 and 443, the rebuilt address) and only the list check is skipped; acquire sends `allow: ["*"]`.
-The sealed open call carries `sites: ["*"]`, so the seal covers the mode and a mode change between
-park and confirm asks again. Changing the mode or the list closes every open computer of the agent.
-Open card: row "This agent can open:" with "Any public website" or the list; card key
-`sites_mode`; risk line "What the agent reads in the ERP can be typed into any website it opens."
-Persona: "its allowed sites" only in `list` mode, "public websites" in `any` mode. Patch
-`v2_34_computer_sites_mode`: rows with a non-empty list become `list`, others `any`.
+**Websites (RC19), fail closed.** Agent field `computer_sites_mode`: `list` (DocType default) or
+`any`. Only the exact value `any` widens. Every agent saved before this change is `list` and keeps its
+list (empty = no site): patch `v2_34_computer_sites_mode` sets blank rows to `list`, idempotent. `any`
+is set only by an explicit choice: `create_agent` when it turns the computer on for a NEW agent with
+no list (owner RC19), or the owner through `update_agent(computer_sites_mode="any")`. An update that
+sets a non-empty `computer_sites` without a mode sets `list`. Every other insert (the builder's
+`save_agent`, which cannot switch the computer on; imports; Desk) gets `list`. In `any` mode the
+early address checks all stay (IP literals, local names, this site's hosts, odd characters, ports
+other than 80 and 443, the rebuilt address); acquire sends `allow: ["*"]`; the sealed open carries
+`sites: ["*"]`, so a mode change between park and confirm asks again. A mode or list change closes the
+agent's open computers. Open card: row "This agent can open:" with "Any public website" or the list,
+key `sites_mode`. Persona: "its allowed sites" (list) or "public websites" (any). AgentDTO:
+`computer_sites_mode`.
 
-- `list_computer_activity(name, limit=50)` -> `[{when, kind, target, ok}]`, the caller's own
-  `Jarvis Computer Action` rows for the agent, newest first, at most 200. `target` is the website or
-  the start of a command or path. A person who lost the share still sees their own rows.
+- `list_computer_activity(name, limit=50)` -> `[{at, kind, target, ok}]`, the caller's own rows,
+  newest first, at most 200. `kind`: open, close, browse, look, act, login, shell, file, save (a
+  screen picture reads as look; watch and control rows are left out). `target`: the website for
+  browse and login, else "" (never a command, path or typed text).
 
 **Computer by default.** `create_agent(..., computer=None)`: left out, a new agent gets the computer
-when the site offers it and the nine tools fit (today: Read only yes, Can make changes no); `0`
-switches it off; `1` keeps the plain refusal when it does not fit. Existing agents are unchanged.
+when the site offers it and the nine tools fit (Read only yes, Can make changes no); `0` off; `1`
+keeps the plain refusal. `get_agent_limits()` adds `computer_available`.
 
 **Saved logins (RC23).** DocType `Jarvis Site Login` (person, host, username, secret, label,
-last_used), unique (person, host, username). Server state: role row System Manager read only; the row
-hook allows only `read` of a row to its person (System Manager gets no pass); every write is the
-server's. The password lives only in Frappe's encrypted store; the `secret` column holds a fixed mask
-`********`; the controller refuses `get_password` for everyone, so `frappe.client.get_password`
-cannot read it. Hosts are normalised by the same address check the browser uses; https only.
+last_used), unique (person, host, username). Role row System Manager read only; the row hook allows
+only `read` of a row to its person (System Manager gets no pass); every write is the server's. The
+password lives only in Frappe's encrypted store; the `secret` column holds `********`; the
+controller refuses `get_password` for everyone, so `frappe.client.get_password` cannot read it.
 
 - `list_site_logins()` -> `[{name, host, username, label, last_used}]`.
 - `save_site_login(host, username, password, label=None, card=None, conversation=None)` ->
-  `{login: {name, host, username, label, last_used}, card: <confirm answer> | null}`. Upsert per
-  (person, host, username); password at most 256 characters. With `card` (the caller's own pending
-  `login_request` card) the host is the card's, then the card is confirmed and the agent's turn
-  continues. Needs the site's computer switch.
-- `delete_site_login(name)` -> `{name}`; the stored password goes too. A deleted user loses every
-  login (`lifecycle.on_user_trash`).
+  `{name, host, username, label, last_used, continued}`. Without `card`: the host is checked like a
+  browser address, https only. With `card` (the token of the caller's own WAITING `login_request`
+  card): the host is the card's sealed one; a differing `host`, a card of another person, of another
+  chat, or an answered card is refused; then the card is answered and the agent's turn continues
+  ("The person saved a login for <host>. Sign in now."); `continued` says so. Password at most 256.
+- `delete_site_login(name)` -> `{name}`; the stored password goes too; a deleted user loses all.
+- **Exact host only.** A login saved for `example.com` is used only on `example.com`: never on
+  `sub.example.com`, `examp1e.com` or `example.com.evil.net`. The lookup key is the host the pool
+  reports for the top page at the moment of the sign-in (https only; in `list` mode it must be on
+  the agent's sites), and the pool checks it again before typing (`host_mismatch`).
 - `computer_act` gains `action: "login"` with `username_ref`, `password_ref`, `submit` (default
-  true). The ERP reads the page host from the pool status (https only), picks the CHATTING person's
-  most recently used login for that exact host, and sends the pool `{action: "login", host,
-  username_ref, password_ref, username, password, submit}`. Model answer: `{ok: true, signed_in_as,
-  host, note?}` (`note` when several logins exist: which user name was used), or `{done: false,
-  message}` with a fixed sentence (409: "The page changed before I could sign in. I did not type the
-  password."; `ok: false`: "The sign-in did not work. Look at the page to see why."; http page:
-  "This page does not use https, so I will not sign in on it."). Never the pool's own text. Audit row:
-  kind `login`, target the host.
-- No saved login: the gate parks a sign-in request (not in `_GATED_WRITES`, so no armed, skill or
-  auto mode ever runs it). The model gets the parked result with `preview.note`: "The person is being
-  asked to sign in to <host> in a popup. Wait for them and end your turn: do not ask for the password
-  in the chat and do not type it. You will be told when the login is saved." Card DTO:
-  `{kind: "login_request", headline: "Sign in to <host>", rows: [{label: "Website", value: host}],
-  text: {label: "Sign in", body}, host, agent, agent_name, conversation, digest, doctype: "", count:
-  1, targets: [], extra: 0}`. No secret on it. Saving through `save_site_login(card=...)` confirms it:
-  the confirmed call types nothing and answers "The person saved a login for <host>. Sign in now."
-  A bare Confirm with no login saved fails the card ("No login was saved for <host>, so I did not
-  sign in."); Discard is the usual dismiss.
+  true). The ERP picks the chatting person's most recently used login for that host and sends the
+  pool `{action: "login", host, username_ref, password_ref, username, password, submit}`. Model
+  answer: `{ok: true, signed_in_as, host, note?}`, never the page address; or `{done: false,
+  message}` with a fixed sentence: `host_mismatch` -> "The page changed before I could sign in. I did
+  not type the password."; `not_a_password_field`, `not_a_username_field`, `fields_not_in_one_form`,
+  `cross_origin_form` -> "I could not sign in on this page. I did not type the password."; `ok:
+  false` -> "The sign-in did not work. Look at the page to see why."; http page -> "This page does not
+  use https, so I will not sign in on it." Never the pool's own text, never a retry. After a failure
+  no second try with the password on that (person, agent, host) for 60 s ("The last sign-in on this
+  site did not work a moment ago..."); after 3 failures in a row the next sign-in parks a new request
+  card. For 10 s after a sign-in, `computer_look` drops input values and masks the saved user name and
+  password. Audit row: kind `login`, target `<host>` or `<host> <pool code>`, ok.
+- No saved login (or 3 failures): the gate parks a sign-in request (not in `_GATED_WRITES`, so no
+  armed, skill or auto mode runs it). At most one waiting request per (person, agent, host) and 3 per
+  chat per 10 minutes; else a plain refusal and no card. The model gets the parked result with
+  `preview.note`: "The person is being asked to sign in to <host> in a popup in Jarvis on the web.
+  Wait for them and end your turn: do not ask for the password in the chat and do not type it. You
+  will be told when the login is saved." Card DTO (`preview.card`, on the pending item with its
+  usual `token`):
+  `{kind: "login_request", headline: "Sign in to <host>", host, origin: "https://<host>",
+  page_title_untrusted, agent, agent_name, conversation, digest, rows: [{label: "Website", value:
+  origin}], text: {label: "Sign in", body}, doctype: "", count: 1, targets: [], extra: 0}`.
+  `host` and `origin` come only from the pool's page report; `page_title_untrusted` is page text
+  (control and format characters dropped, at most 120). No secret on it. Confirm, a typed "yes", a
+  batch approval or a direct execute refuse with "Use the Sign in button to add your login." and run
+  nothing; the card stays. Discard is the usual dismiss. Only `save_site_login(card=...)` answers it.
 
 Plugin (the plugin repo owns it): `computer_act` schema adds `"login"` to `action` and the optional
 string args `username_ref`, `password_ref` and boolean `submit`; it never declares `username`,
-`password`, `host`, `agent`, `conversation` or `seal`. Description sentence to add: "To sign in on a
-page, use action login with the refs of the user name and password fields; the person's saved login
-is typed for you. Never ask for a password in the chat and never type one yourself. A one-time code
-or a payment needs the person to take control."
+`password`, `host`, `agent`, `conversation`, `seal` or `page_title`. Description sentence: "To sign in
+on a page, use action login with the refs of the user name and password fields; the person's saved
+login is typed for you. Never ask for a password in the chat and never type one yourself. A one-time
+code or a payment needs the person to take control."
 
 ## Amendments 18 (send refusal codes)
 
