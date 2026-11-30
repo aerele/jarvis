@@ -1824,8 +1824,11 @@ Telegram keeps the six reading tools only (`TELEGRAM_READ_ONLY`). Proof:
 
 **One composer, one budget (D).** `chat/agent_persona.py` builds the body: `frame`, `style`,
 `trust`, `self`, `jobs`, `computer` (or the shell and browser lines), `rules`, then
-"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is 2,400 characters for the
-framework part; the tests check every combination of the switches. "Your owner's own permissions"
+"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is the 2,400 character target
+for the framework part of a default agent and `FRAMEWORK_CEILING` (3,000) the ceiling for the fullest
+one; the tests check every combination of the switches. Real numbers on 2026-11-30: a plain new
+agent 2,171 characters; with memory, the computer (any site, logins on), Telegram and every switch
+2,969; the legacy Custom test agent "F0 Sales Helper" 2,587. The owner's own text follows. "Your owner's own permissions"
 is now "the permissions of the person you are talking to"; "say you cannot do that here" is gone
 (the `self` section says what the agent cannot do and where the owner switches it on).
 
