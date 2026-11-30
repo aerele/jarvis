@@ -600,6 +600,18 @@ def _pool_holder(row) -> str:
 	return holder
 
 
+def _close_gone(row) -> None:
+	"""Close the row of a computer the pool no longer has, on the row read with a lock: a
+	request that lost a race to another close finds it closed already and writes nothing."""
+
+	def unit():
+		fresh = _live(row.agent, row.person, lock=True)
+		if fresh:
+			_close_row(fresh.name, "gone")
+
+	txn.replay_on_conflict(unit, label="computer.close_gone")
+
+
 def _note_control(row, holder: str) -> None:
 	"""Make the row say what the pool says about who holds control. One write on the locked
 	row; a request that lost a race for it replays on the present row, and a row closed in
@@ -1453,7 +1465,7 @@ def view(agent_row, person: str) -> dict:
 		status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 	except ComputerError as exc:
 		if exc.status == 404:
-			_close_row(row.name, "gone")
+			_close_gone(row)
 			return {**out, "state": "closed"}
 		return {**out, "state": "ready", "control": row.control or "agent", "can_watch": True}
 	control = status.get("control") if status.get("control") in ("agent", "person") else row.control
@@ -1522,7 +1534,7 @@ def watch(agent_row, person: str) -> dict:
 		)
 	except ComputerError as exc:
 		if exc.status == 404:
-			_close_row(row.name, "gone")
+			_close_gone(row)
 		frappe.throw(TOO_MANY_VIEWERS if exc.code == "too_many_viewers" else str(exc), ComputerUnavailable)
 	view_url = _view_url(data)
 	# Watching does not keep the computer alive (the pool does not count it), so no touch.
@@ -1559,7 +1571,7 @@ def preview(agent_row, person: str) -> dict:
 		blob, masked = pool_bytes(f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
 	except ComputerError as exc:
 		if exc.status == 404:
-			_close_row(row.name, "gone")
+			_close_gone(row)
 			return dict(CLOSED_PICTURE)
 		frappe.throw(str(exc), ComputerUnavailable)
 	if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
