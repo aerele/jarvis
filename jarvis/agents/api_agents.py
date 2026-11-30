@@ -51,6 +51,7 @@ UPDATE_KEYS = frozenset(
 		"telegram_bot_token",
 		"computer",
 		"computer_sites",
+		"computer_sites_mode",
 	}
 )
 # Keys frappe adds to a request that are not fields of the agent.
@@ -123,12 +124,16 @@ def create_agent(
 	job: str | None = "",
 	ability: str | None = "read",
 	enabled: int | str | bool | None = 1,
+	computer: int | str | bool | None = None,
 ) -> dict:
 	"""``data``: AgentDTO of the new agent, complete without the main chat (Amendments 13).
 	Private. ``ability`` is ``read`` or ``change``. ``job`` is the person's own words for
 	what the agent does (at most 2000 characters); the brief is a fixed template around
 	it, or the default brief when it is empty. ``enabled`` (default on) switches it on at
-	once, subject to the usual checks and caps."""
+	once, subject to the usual checks and caps. ``computer`` (Round 2, "no setup needed"):
+	left out, the agent gets the computer when the site offers it and its tools leave room
+	(``user_agents.computer_fits``), else none; 0 switches it off; 1 asks for it and is
+	refused in plain words when it cannot have one."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	name = (agent_name or "").strip()
@@ -137,7 +142,10 @@ def create_agent(
 		"enabled": cint(enabled),
 		"instructions": compose_brief(name, job),
 	}
-	return _ok(_dto(create_card(agent_name, avatar_shape, avatar_color, fields=fields).name))
+	if computer is not None and computer != "":
+		fields["computer"] = cint(computer)
+	doc = create_card(agent_name, avatar_shape, avatar_color, fields=fields, computer_by_default=True)
+	return _ok(_dto(doc.name))
 
 
 def compose_brief(name: str, job) -> str:
@@ -316,10 +324,14 @@ def create_card(
 	avatar_shape: str | None = None,
 	avatar_color: str | None = None,
 	fields: dict | None = None,
+	*,
+	computer_by_default: bool = False,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
 	private and "Read only" (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
-	say otherwise. The card controller enforces the caps. Callers check the feature flag."""
+	say otherwise. The card controller enforces the caps. Callers check the feature flag.
+	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
+	computer if the site offers it and the computer tools fit under the cap."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -335,6 +347,17 @@ def create_card(
 		}
 	)
 	apply_fields(doc, fields)
+	if computer_by_default and "computer" not in fields:
+		from jarvis.agents import computer
+
+		# Judged as the row will be saved: insert fills the field defaults only later.
+		memory = doc.get("memory_enabled")
+		if memory is None:
+			memory = frappe.get_meta(DOCTYPE).get_field("memory_enabled").default
+		row = frappe._dict(
+			ability_level=doc.get("ability_level"), tools_json=doc.get("tools_json"), memory_enabled=memory
+		)
+		doc.computer = 1 if computer.available() and user_agents.computer_fits(row) else 0
 	doc.insert()
 	return doc
 

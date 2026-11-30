@@ -59,6 +59,8 @@ MAX_PATH = 512
 MAX_READ_CHARS = 20000
 MAX_TARGET = 200
 MAX_FILE_NAME = 140
+MAX_PREVIEW_BYTES = 600 * 1024
+PREVIEW_CACHE_S = 2
 
 BUSY = "The computer is in use right now. Try again in a few minutes."
 PERSON_IN_CONTROL = "You are in control of the computer right now. Hand it back and I will continue."
@@ -66,18 +68,26 @@ UNREACHABLE = "The computer is not available right now."
 GONE = "The computer was closed because it was idle or its time ran out. Open it again to continue."
 NOT_OPEN = "Open the computer first."
 CONFIRM_AGAIN = "This confirm does not match what was asked. Ask to open the computer again."
-SITES_CHANGED = "The agent's list of sites changed since you were asked. Ask to open the computer again."
+SITES_CHANGED = "The agent's websites changed since you were asked. Ask to open the computer again."
 # What the model is told when an open fails because the pool is busy or not reachable.
 NOT_NOW = "Do not open it again now. Tell the person this in one plain sentence."
 OPEN_PAUSE_S = 60  # after such an answer a second open asks no new card for this long
+# RC23: what the model is told when the computer opens.
+OPEN_NOTE = (
+	"The browser starts logged out. When a site needs a login, use the sign-in action; never "
+	"ask for a password in the chat and never type one yourself. A one-time code or a payment "
+	"needs the person to take control."
+)
 KEEP_OPEN = (
 	"Keep the computer open while the conversation continues. Close it only when the person says "
 	"they are done or asks you to close it; it also closes by itself after 10 idle minutes."
 )
 CARD_TITLE = "Open the computer?"
-CARD_SITES = "This agent can open these sites:"
+CARD_SITES = "This agent can open:"
+CARD_ANY_SITE = "Any public website"
 CARD_FILES = "Files that will be copied to the computer:"
 CARD_RISK = "What the agent reads in the ERP can be typed into these sites."
+CARD_RISK_ANY = "What the agent reads in the ERP can be typed into any website it opens."
 SITE_OFF = user_agents.COMPUTER_SITE_OFF
 NO_ACCESS = "You cannot use this agent. Ask its owner to share it with you."
 NOT_HERE = user_agents.COMPUTER_WEB_ONLY
@@ -90,9 +100,19 @@ SITE_NOT_LISTED = "That site is not on this agent's list of allowed sites."
 PAGE_FAILED = "The page could not be opened."
 REF_GONE = "That part of the page is not there any more. Look at the page again."
 INVALID = "The computer could not do that."
+PREVIEW_TOO_BIG = "The picture of the screen is too large to show."
+NOT_OPEN_FOR_YOU = "The computer is not open. Ask the agent to open it first."
 # How the pool's egress guard answers a blocked site in a page that otherwise loads.
 _BLOCKED_MARK = "Blocked by the workspace browser policy"
 MAX_SITES = 50
+# RC19: which websites the computer may open. ``any``: every public website (the pool
+# still blocks private, local and metadata addresses and every port but 80 and 443).
+# ``list``: only ``computer_sites``. Only the exact value ``any`` widens.
+MODE_ANY = "any"
+MODE_LIST = "list"
+SITES_MODES = (MODE_ANY, MODE_LIST)
+# The sites of an ``any`` agent, as sealed, compared and sent to the pool (``allow``).
+ANY_SITES = ["*"]
 NOT_A_WEB_ADDRESS = (
 	"That is not a web address I can open. Use an address that starts with https:// or http://."
 )
@@ -167,6 +187,42 @@ def _transport(method: str, url: str, body: dict | None, headers: dict, timeout:
 	except ValueError:
 		data = None
 	return resp.status_code, data
+
+
+def _fetch_bytes(url: str, headers: dict, timeout: int, limit: int) -> tuple[int, bytes | None]:
+	"""One GET that answers bytes: ``(status, body)``, body None when it is larger than
+	``limit`` (read no further). Tests replace this function."""
+	import requests
+
+	with requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True) as resp:
+		chunks, size = [], 0
+		for chunk in resp.iter_content(chunk_size=65536):
+			size += len(chunk)
+			if size > limit:
+				return resp.status_code, None
+			chunks.append(chunk)
+		return resp.status_code, b"".join(chunks)
+
+
+def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> bytes:
+	"""GET a pool route that answers bytes (the desktop picture). Raises ``ComputerError``
+	like ``pool_call``; an answer over ``limit`` is ``PREVIEW_TOO_BIG``."""
+	url, token = _config()
+	if not url or not token:
+		raise ComputerError(UNREACHABLE)
+	headers = {"Authorization": f"Bearer {token}"}
+	try:
+		status, blob = _fetch_bytes(url.rstrip("/") + path, headers, timeout, limit)
+	except Exception as exc:
+		frappe.logger("jarvis.computer").warning(
+			"computer pool unreachable: GET %s (%s)", _route(path), type(exc).__name__
+		)
+		raise ComputerError(UNREACHABLE) from None
+	if status == 200 and blob is None:
+		raise ComputerError(PREVIEW_TOO_BIG, status=413)
+	if status == 200:
+		return blob
+	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status)
 
 
 def pool_call(method: str, path: str, body: dict | None = None, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
@@ -264,6 +320,7 @@ def _check_agent(agent: str, person: str) -> frappe._dict:
 			"memory_enabled",
 			"ability_level",
 			"computer_sites",
+			"computer_sites_mode",
 		],
 		as_dict=True,
 	)
@@ -295,8 +352,27 @@ def _ctx(row, person: str, conversation: str) -> frappe._dict:
 		agent_id=row.agent_id,
 		person=person,
 		conversation=conversation,
-		sites=normalise_sites(row.computer_sites)[0],
+		sites=agent_sites(row),
 	)
+
+
+def sites_mode(row) -> str:
+	"""``any`` only when the row says exactly that; anything else is the list."""
+	return (
+		MODE_ANY if (row.get("computer_sites_mode") if row is not None else None) == MODE_ANY else MODE_LIST
+	)
+
+
+def agent_sites(row) -> list[str]:
+	"""The sites as sealed and sent to the pool: ``ANY_SITES`` for an ``any`` agent, else its
+	list (empty: no site)."""
+	if sites_mode(row) == MODE_ANY:
+		return list(ANY_SITES)
+	return normalise_sites(row.get("computer_sites"))[0]
+
+
+def any_site(sites) -> bool:
+	return list(sites or []) == ANY_SITES
 
 
 # --------------------------------------------------------------------------- #
@@ -355,6 +431,7 @@ def confirm_card(args: dict) -> dict:
 	names = []
 	for name in files:
 		names.append(frappe.db.get_value("File", name, "file_name") or name)
+	anywhere = any_site(sites)
 	return {
 		"kind": "change",
 		"headline": CARD_TITLE,
@@ -363,11 +440,15 @@ def confirm_card(args: dict) -> dict:
 		"targets": [],
 		"extra": 0,
 		"rows": [
-			{"label": CARD_SITES, "value": "\n".join(sites) or "No sites"},
+			{
+				"label": CARD_SITES,
+				"value": CARD_ANY_SITE if anywhere else ("\n".join(sites) or "No websites"),
+			},
 			{"label": CARD_FILES, "value": "\n".join(names) or "None"},
 		],
-		"text": {"label": "Before you confirm", "body": CARD_RISK},
-		"sites": sites,
+		"text": {"label": "Before you confirm", "body": CARD_RISK_ANY if anywhere else CARD_RISK},
+		"sites_mode": MODE_ANY if anywhere else MODE_LIST,
+		"sites": [] if anywhere else sites,
 		"files": names,
 		"digest": str(args.get("seal") or "")[:16],
 	}
@@ -375,6 +456,8 @@ def confirm_card(args: dict) -> dict:
 
 def describe(args: dict) -> str:
 	sites, files = args.get("sites") or [], args.get("files") or []
+	if any_site(sites):
+		return f"Open the computer for any public website with {len(files)} files"
 	return f"Open the computer with {len(sites)} allowed sites and {len(files)} files"
 
 
@@ -519,11 +602,16 @@ def clear_open_refusal(agent: str, person: str) -> None:
 
 
 def not_done_failure(tool: str, result):
-	"""A confirmed ``computer_open`` the pool refused (``done`` false) as a failure envelope: the
+	"""A confirmed ``computer_open`` the pool refused, or a confirmed sign-in request with no
+	login saved (``done`` false), as a failure envelope: the
 	card then settles as failed, the person reads the plain sentence on it, and the model is told
 	the open FAILED and not to retry. None for anything else."""
 	data = result.get("data") if isinstance(result, dict) and result.get("ok") else None
-	if tool != "computer_open" or not isinstance(data, dict) or data.get("done") is not False:
+	if (
+		tool not in ("computer_open", "computer_act")
+		or not isinstance(data, dict)
+		or data.get("done") is not False
+	):
 		return None
 	message = str(data.get("message") or INVALID)
 	out = {"code": "ComputerNotOpenedError", "message": message}
@@ -598,7 +686,8 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 		"person": person_key(ctx.person),
 		"agent_id": ctx.agent_id,
 		"files": blobs,
-		# The agent's own list of sites; the pool enforces it together with its own list.
+		# The agent's own list of sites, or ["*"] for any public website (RC19); the pool
+		# enforces it together with its own rules.
 		"allow": ctx.sites,
 	}
 	try:
@@ -625,8 +714,7 @@ def _opened(reused: bool, names: list[str]) -> dict:
 		"reused": reused,
 		"files": names,
 		"work_folder": "/work",
-		"note": "The browser starts logged out. Never type a password or a payment detail: ask the person to take over. "
-		+ KEEP_OPEN,
+		"note": f"{OPEN_NOTE} {KEEP_OPEN}",
 	}
 
 
@@ -637,15 +725,19 @@ def browse(url) -> dict:
 	data, failed = _act(
 		"browse", "browser", {"action": "navigate", "url": address}, urlsplit(address).hostname or "", ctx=ctx
 	)
-	return failed or _page_problem(data) or {"url": data.get("url") or "", "title": data.get("title") or ""}
+	return (
+		failed
+		or _page_problem(data, ctx.sites)
+		or {"url": data.get("url") or "", "title": data.get("title") or ""}
+	)
 
 
-def _page_problem(data: dict) -> dict | None:
+def _page_problem(data: dict, sites=None) -> dict | None:
 	"""A browser answer the pool sent as a success that is not one: a site its egress guard
 	blocked (the page says so), or a page that did not open (``ok: false``, its error kept
-	for the model)."""
+	for the model). For an ``any`` agent a blocked site is a private or local address."""
 	if any(str(data.get(k) or "").lstrip().startswith(_BLOCKED_MARK) for k in ("text", "title")):
-		return {"done": False, "message": SITE_NOT_LISTED}
+		return {"done": False, "message": ADDRESS_REFUSED if any_site(sites) else SITE_NOT_LISTED}
 	if data.get("ok") is False:
 		return {"done": False, "message": PAGE_FAILED, "error": str(data.get("error") or "")[:200]}
 	return None
@@ -653,10 +745,11 @@ def _page_problem(data: dict) -> dict | None:
 
 def look() -> dict:
 	"""The page outline with ``[ref]`` marks, to pick what to click or type into."""
-	data, failed = _act("look", "browser", {"action": "snapshot"}, "")
+	ctx = _context()
+	data, failed = _act("look", "browser", {"action": "snapshot"}, "", ctx=ctx)
 	if failed:
 		return failed
-	if problem := _page_problem(data):
+	if problem := _page_problem(data, ctx.sites):
 		return problem
 	return {
 		"url": data.get("url") or "",
@@ -666,10 +759,31 @@ def look() -> dict:
 	}
 
 
-def act(action, ref=None, text=None, key=None) -> dict:
-	"""Click an element, type into it, or press a key."""
+def act(
+	action,
+	ref=None,
+	text=None,
+	key=None,
+	username_ref=None,
+	password_ref=None,
+	submit=None,
+	host=None,
+	agent=None,
+	conversation=None,
+	seal=None,
+) -> dict:
+	"""Click an element, type into it, press a key, or sign in (``login``, RC23). A sign-in
+	takes the refs of the user name and password fields only: the login itself comes from
+	the person's saved logins, never from the model. ``host``, ``agent``, ``conversation``
+	and ``seal`` are the sealed sign-in request the gate parked (``login_precheck``); a
+	value the model sends for them is only ever checked against the seal."""
+	if action == "login":
+		if seal is not None:
+			return login_saved(host, agent, conversation, seal)
+		return login(username_ref, password_ref, submit)
 	if action not in _ACTS:
-		raise InvalidArgumentError("action must be click, type or press.")
+		raise InvalidArgumentError("action must be click, type, press or login.")
+	ctx = _context()
 	body: dict = {"action": action}
 	if action in ("click", "type"):
 		body["ref"] = _short(ref, "ref", 64)
@@ -679,16 +793,224 @@ def act(action, ref=None, text=None, key=None) -> dict:
 		body["key"] = _short(key, "key", 32)
 	# Typed text never reaches the log: it may be anything the person said.
 	target = f"{action} {body.get('ref') or body.get('key') or ''}".strip()
-	data, failed = _act("act", "browser", body, target)
+	data, failed = _act("act", "browser", body, target, ctx=ctx)
 	return (
 		failed
-		or _page_problem(data)
+		or _page_problem(data, ctx.sites)
 		or {
 			"ok": bool(data.get("ok", True)),
 			"url": data.get("url") or "",
 			"title": data.get("title") or "",
 		}
 	)
+
+
+# --------------------------------------------------------------------------- #
+# RC23: signing in with the person's saved login
+# --------------------------------------------------------------------------- #
+LOGIN_WAIT = (
+	"The person is being asked to sign in to {host} in a popup. Wait for them and end your turn: "
+	"do not ask for the password in the chat and do not type it. You will be told when the login "
+	"is saved."
+)
+LOGIN_SAVED = "The person saved a login for {host}. Sign in now."
+LOGIN_NOT_SAVED = "No login was saved for {host}, so I did not sign in."
+LOGIN_NONE = "No login is saved for {host}. Use the sign-in action again to ask the person."
+HOST_CHANGED = "The page changed before I could sign in. I did not type the password."
+LOGIN_NOT_SECURE = "This page does not use https, so I will not sign in on it."
+LOGIN_FAILED = "The sign-in did not work. Look at the page to see why."
+LOGIN_SEVERAL = "There are {count} saved logins for {host}; I used the most recently used one, {username}."
+LOGIN_CARD_TITLE = "Sign in to {host}"
+LOGIN_CARD_BODY = (
+	"The agent needs to sign in to this website. Your login is saved privately for you, and the "
+	"agent never sees your password."
+)
+
+
+def login(username_ref, password_ref, submit=None) -> dict:
+	"""Sign in on the open page with the chatting person's saved login for the page's host.
+	The pool types the login only when the page is still on that host (409 otherwise). The
+	answer names the user name; the password never leaves this function but in the one
+	call to the pool."""
+	from jarvis.agents import site_logins
+
+	ctx = _context()
+	refs = _login_refs(username_ref, password_ref)
+	row = _live(ctx.agent, ctx.person)
+	if not row:
+		raise InvalidArgumentError(NOT_OPEN)
+	started = time.monotonic()
+	if row.control == "person":
+		return _failed(ctx, row, "login", "", started, ComputerError(PERSON_IN_CONTROL, 423))
+	try:
+		host = _page_host(row)
+	except ComputerError as exc:
+		return _failed(ctx, row, "login", "", started, exc)
+	saved, count = site_logins.pick(ctx.person, host)
+	password = site_logins.secret_of(saved.name) if saved else None
+	if not password:
+		_audit(ctx, row.name, "login", host, started, ok=False)
+		return {"done": False, "message": LOGIN_NONE.format(host=host)}
+	try:
+		data = pool_call(
+			"POST",
+			f"/v1/computer/{row.lease}/browser",
+			{
+				"action": "login",
+				"host": host,
+				**refs,
+				"username": saved.username,
+				"password": password,
+				"submit": bool(cint(submit)) if submit is not None else True,
+			},
+		)
+	except ComputerError as exc:
+		if exc.status == 409:
+			_audit(ctx, row.name, "login", host, started, ok=False)
+			return {"done": False, "message": HOST_CHANGED}
+		return _failed(ctx, row, "login", host, started, exc)
+	finally:
+		password = None
+	if not isinstance(data, dict) or data.get("ok") is False:
+		# Never the pool's own words here: a page error can quote what was typed.
+		_audit(ctx, row.name, "login", host, started, ok=False)
+		return {"done": False, "message": LOGIN_FAILED}
+	site_logins.touch(saved.name)
+	_touch(row.name)
+	_audit(ctx, row.name, "login", host, started, ok=True)
+	out = {"ok": True, "signed_in_as": saved.username, "host": host}
+	if count > 1:
+		out["note"] = LOGIN_SEVERAL.format(count=count, host=host, username=saved.username)
+	return out
+
+
+def _login_refs(username_ref, password_ref) -> dict:
+	return {
+		"username_ref": _short(username_ref, "username_ref", 64),
+		"password_ref": _short(password_ref, "password_ref", 64),
+	}
+
+
+def _page_host(row) -> str:
+	"""The host of the page the computer shows now, as a login is saved for it
+	(``site_logins.login_host``). Only an https page; else a ``ComputerError``."""
+	from jarvis.agents import site_logins
+
+	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+	url = str(status.get("url") or "")
+	if urlsplit(url).scheme != "https":
+		raise ComputerError(LOGIN_NOT_SECURE)
+	try:
+		return site_logins.login_host(url)
+	except InvalidArgumentError:
+		raise ComputerError(LOGIN_NOT_SECURE) from None
+
+
+def login_needs_request(args) -> bool:
+	"""The gate's question for ``computer_act``: a sign-in (not a sealed one) on an open
+	computer whose page has no saved login of the chatting person. Then the call parks a
+	sign-in request card instead of running. False on any doubt: the call then runs and
+	answers in plain words, and nothing is typed without a saved login."""
+	try:
+		if not isinstance(args, dict) or args.get("action") != "login" or args.get("seal") is not None:
+			return False
+		from jarvis.agents import site_logins
+
+		ctx = _context()
+		row = _live(ctx.agent, ctx.person)
+		if not row or row.control == "person":
+			return False
+		return not site_logins.has_login(ctx.person, _page_host(row))
+	except Exception:
+		return False
+
+
+def _login_seal(person: str, agent: str, conversation: str, host: str) -> str:
+	import hmac
+	import json
+
+	from frappe.utils.password import get_encryption_key
+
+	payload = json.dumps(["computer-login", person, agent, conversation, host], separators=(",", ":"))
+	return hmac.new(get_encryption_key().encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def login_precheck(args: dict) -> dict:
+	"""The gate's park step for a sign-in request: the call in its sealed form. The agent,
+	chat and host come from the session and the page, never from the model. No secret is
+	in it: the person types the login into the app's own popup."""
+	ctx = _context()
+	refs = _login_refs((args or {}).get("username_ref"), (args or {}).get("password_ref"))
+	row = _live(ctx.agent, ctx.person)
+	if not row:
+		raise InvalidArgumentError(NOT_OPEN)
+	host = _page_host(row)
+	submit = (args or {}).get("submit")
+	return {
+		"action": "login",
+		**refs,
+		"submit": bool(cint(submit)) if submit is not None else True,
+		"host": host,
+		"agent": ctx.agent,
+		"conversation": ctx.conversation,
+		"seal": _login_seal(ctx.person, ctx.agent, ctx.conversation, host),
+	}
+
+
+def login_card(args: dict) -> dict:
+	"""The sign-in request card (kind ``login_request``). It carries no secret: the app
+	shows its own popup and sends the login to ``save_site_login`` with this card."""
+	host = str(args.get("host") or "")
+	agent = str(args.get("agent") or "")
+	return {
+		"kind": "login_request",
+		"headline": LOGIN_CARD_TITLE.format(host=host),
+		"doctype": "",
+		"count": 1,
+		"targets": [],
+		"extra": 0,
+		"rows": [{"label": "Website", "value": host}],
+		"text": {"label": "Sign in", "body": LOGIN_CARD_BODY},
+		"host": host,
+		"agent": agent,
+		"agent_name": frappe.db.get_value(AGENT, agent, "agent_name") or "" if agent else "",
+		"conversation": str(args.get("conversation") or ""),
+		"digest": str(args.get("seal") or "")[:16],
+	}
+
+
+def describe_login(args: dict) -> str:
+	return f"Ask the person to sign in to {args.get('host') or 'the website'}"
+
+
+def login_wait(args: dict) -> str:
+	return LOGIN_WAIT.format(host=args.get("host") or "the website")
+
+
+def login_saved(host, agent, conversation, seal) -> dict:
+	"""The confirmed sign-in request: the person saved a login in the popup (or confirmed
+	without one). Types nothing: it tells the agent to sign in now, or that no login was
+	saved. The seal is checked against the person who confirmed."""
+	import hmac
+
+	from jarvis.agents import site_logins
+
+	person = frappe.session.user
+	if not all(isinstance(v, str) and v for v in (host, agent, conversation, seal)):
+		raise PermissionDeniedError(CONFIRM_AGAIN)
+	if not hmac.compare_digest(_login_seal(person, agent, conversation, host), seal):
+		raise PermissionDeniedError(CONFIRM_AGAIN)
+	row = _check_agent(agent, person)
+	conv = frappe.db.get_value(
+		user_agents.CONV,
+		conversation,
+		["name", "owner", "agent_initiated", "file_box", "user_agent"],
+		as_dict=True,
+	)
+	_check_conversation(conv, person, row)
+	if not site_logins.has_login(person, host):
+		return {"done": False, "message": LOGIN_NOT_SAVED.format(host=host)}
+	return {"done": True, "saved": True, "host": host, "message": LOGIN_SAVED.format(host=host)}
 
 
 def screenshot() -> dict:
@@ -841,7 +1163,8 @@ def _release(row) -> bool:
 # take control (``jarvis.agents.api_computer`` calls these, as the person)
 # --------------------------------------------------------------------------- #
 def view(agent_row, person: str) -> dict:
-	"""``{available, enabled, state, control, url, title}`` for the person's computer."""
+	"""``{available, enabled, state, control, url, title, can_watch}`` for the person's
+	computer. ``can_watch``: the computer is open and it is this person's own (RC20)."""
 	out = {
 		"available": available(),
 		"enabled": bool(cint(agent_row.get("computer"))),
@@ -849,6 +1172,7 @@ def view(agent_row, person: str) -> dict:
 		"control": "agent",
 		"url": "",
 		"title": "",
+		"can_watch": False,
 	}
 	if not (out["available"] and out["enabled"]):
 		return out
@@ -861,11 +1185,12 @@ def view(agent_row, person: str) -> dict:
 		if exc.status == 404:
 			_close_row(row.name, "gone")
 			return {**out, "state": "closed"}
-		return {**out, "state": "ready", "control": row.control or "agent"}
+		return {**out, "state": "ready", "control": row.control or "agent", "can_watch": True}
 	control = status.get("control") if status.get("control") in ("agent", "person") else row.control
 	return {
 		**out,
 		"state": "ready",
+		"can_watch": True,
 		"control": control or "agent",
 		"url": str(status.get("url") or ""),
 		"title": str(status.get("title") or "")[:300],
@@ -880,16 +1205,97 @@ def take_control(agent_row, person: str) -> dict:
 	started = time.monotonic()
 	try:
 		pool_call("POST", f"/v1/computer/{row.lease}/control", {"holder": "person"}, timeout=STATUS_TIMEOUT_S)
-		data = pool_call("POST", f"/v1/computer/{row.lease}/view-token", {}, timeout=STATUS_TIMEOUT_S)
+		data = pool_call(
+			"POST", f"/v1/computer/{row.lease}/view-token", {"mode": "control"}, timeout=STATUS_TIMEOUT_S
+		)
 	except ComputerError as exc:
 		frappe.throw(str(exc), ComputerUnavailable)
+	view_url = _view_url(data)
+	_touch(row.name, control="person")
+	_audit(ctx, row.name, "take_control", "", started, ok=True)
+	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": "person"}
+
+
+def watch(agent_row, person: str) -> dict:
+	"""RC20: a view only link to the person's own open computer, at any time. Who is in
+	control does not change: the pool drops every input on a watch connection.
+	``{view_url, expires_at, control}``."""
+	row = _require_live(agent_row, person)
+	ctx = frappe._dict(agent=agent_row.name, person=person)
+	started = time.monotonic()
+	try:
+		data = pool_call(
+			"POST", f"/v1/computer/{row.lease}/view-token", {"mode": "watch"}, timeout=STATUS_TIMEOUT_S
+		)
+	except ComputerError as exc:
+		if exc.status == 404:
+			_close_row(row.name, "gone")
+		frappe.throw(str(exc), ComputerUnavailable)
+	view_url = _view_url(data)
+	_touch(row.name)
+	_audit(ctx, row.name, "watch", "", started, ok=True)
+	return {"view_url": view_url, "expires_at": data.get("expires_at"), "control": row.control or "agent"}
+
+
+def _view_url(data: dict) -> str:
+	"""The viewer page for a one use token the pool minted, or a plain refusal."""
 	token = data.get("view_token")
 	if not isinstance(token, str) or not _TOKEN_RE.match(token):
 		frappe.throw(UNREACHABLE, ComputerUnavailable)
-	_touch(row.name, control="person")
-	_audit(ctx, row.name, "take_control", "", started, ok=True)
 	base = str(frappe.conf.get(VIEW_BASE_CONF) or "").rstrip("/")
-	return {"view_url": f"{base}/view/{token}/", "expires_at": data.get("expires_at"), "control": "person"}
+	return f"{base}/view/{token}/"
+
+
+def preview(agent_row, person: str) -> dict:
+	"""RC22: a small picture of the person's own open computer, ``{image, at}`` (a PNG data
+	URL). At most one pool call per ``PREVIEW_CACHE_S`` per person and agent: a polling
+	page gets the cached picture. Not audited (a page polls it); never stored."""
+	row = _require_live(agent_row, person)
+	key = _preview_key(agent_row.name, person)
+	cached = frappe.cache().get_value(key)
+	if isinstance(cached, dict) and cached.get("lease") == row.lease:
+		return {"image": cached["image"], "at": cached["at"]}
+	try:
+		blob = pool_bytes(f"/v1/computer/{row.lease}/preview", MAX_PREVIEW_BYTES)
+	except ComputerError as exc:
+		if exc.status == 404:
+			_close_row(row.name, "gone")
+		frappe.throw(str(exc), ComputerUnavailable)
+	if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+		frappe.throw(UNREACHABLE, ComputerUnavailable)
+	out = {
+		"image": "data:image/png;base64," + base64.b64encode(blob).decode("ascii"),
+		"at": str(now_datetime()),
+	}
+	frappe.cache().set_value(key, {**out, "lease": row.lease}, expires_in_sec=PREVIEW_CACHE_S)
+	return out
+
+
+MAX_ACTIVITY = 200
+
+
+def activity(agent: str, person: str, limit=None) -> list[dict]:
+	"""RC19 audit: the person's own recent computer actions with an agent, newest first:
+	``[{when, kind, target, ok}]``. ``target`` is the website or the start of a command or
+	path; never page text, typed text or a password."""
+	n = max(1, min(MAX_ACTIVITY, cint(limit) or 50))
+	# system context: the role row is System Manager only (server state); the filter is the
+	# session's person, so only their own rows are read.
+	rows = frappe.get_all(
+		ACTION,
+		filters={"agent": agent, "person": person},
+		fields=["creation", "action", "target", "ok"],
+		order_by="creation desc",
+		limit_page_length=n,
+	)
+	return [
+		{"when": str(r.creation), "kind": r.action or "", "target": r.target or "", "ok": bool(cint(r.ok))}
+		for r in rows
+	]
+
+
+def _preview_key(agent: str, person: str) -> str:
+	return f"jarvis_computer_preview:{live_key(agent, person)}"
 
 
 def hand_back(agent_row, person: str) -> dict:
@@ -1010,14 +1416,26 @@ def _require_live(agent_row, person: str) -> frappe._dict:
 		frappe.throw(SITE_OFF if not available() else user_agents.COMPUTER_OFF, ComputerUnavailable)
 	row = _live(agent_row.name, person)
 	if not row:
-		frappe.throw("The computer is not open. Ask the agent to open it first.", ComputerUnavailable)
+		frappe.throw(NOT_OPEN_FOR_YOU, ComputerUnavailable)
 	return row
 
 
 # --------------------------------------------------------------------------- #
 # what a chat receipt keeps
 # --------------------------------------------------------------------------- #
-_RECEIPT_ARGS = ("action", "ref", "key", "op", "path", "file_name", "timeout_s")
+_RECEIPT_ARGS = (
+	"action",
+	"ref",
+	"key",
+	"op",
+	"path",
+	"file_name",
+	"timeout_s",
+	"username_ref",
+	"password_ref",
+	"submit",
+	"host",
+)
 _RECEIPT_DATA = (
 	"state",
 	"reused",
@@ -1034,6 +1452,9 @@ _RECEIPT_DATA = (
 	"closed",
 	"done",
 	"message",
+	"signed_in_as",
+	"host",
+	"saved",
 )
 
 
@@ -1173,7 +1594,7 @@ def _web_address(url, sites: list[str]) -> str:
 		raise InvalidArgumentError(ADDRESS_REFUSED) from None
 	if not _HOST_RE.match(host) or _internal_host(host):
 		raise InvalidArgumentError(ADDRESS_REFUSED)
-	if not site_allowed(host, sites):
+	if not any_site(sites) and not site_allowed(host, sites):
 		raise InvalidArgumentError(SITE_NOT_LISTED)
 	netloc = host + (f":{port}" if port else "")
 	path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")

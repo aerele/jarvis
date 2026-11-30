@@ -43,6 +43,7 @@ SYNC_FIELDS = (
 	"telegram_enabled",
 	"telegram_bot_token",
 	"computer",
+	"computer_sites_mode",
 )
 _SCHEDULE_FIELDS = (
 	"enabled",
@@ -99,8 +100,8 @@ class JarvisUserAgent(NotRenamable, Document):
 		if not cint(self.computer) or not cint(self.enabled):
 			computer.close_all_for_agent(self.name, "the agent or its computer was switched off")
 			return
-		if self._changed("computer_sites"):
-			# A computer holds the list it was opened with: the next open gets the new one.
+		if self._changed("computer_sites") or self._changed("computer_sites_mode"):
+			# A computer holds the sites it was opened with: the next open gets the new ones.
 			computer.close_all_for_agent(self.name, "the agent's list of sites changed")
 			return
 		row = frappe._dict(name=self.name, owner=self.owner, enabled=self.enabled, visibility=self.visibility)
@@ -391,6 +392,11 @@ class JarvisUserAgent(NotRenamable, Document):
 		list of sites is stored normalised, one per line, at most 50."""
 		from jarvis.agents import computer
 
+		if not self.computer_sites_mode:
+			# A blank mode never widens: it reads as the list (``computer.sites_mode``).
+			self.computer_sites_mode = computer.MODE_LIST
+		if self.computer_sites_mode not in computer.SITES_MODES:
+			frappe.throw(_("Choose which websites the computer may open: any or list."))
 		if self._changed("computer_sites"):
 			sites, bad = computer.normalise_sites(self.computer_sites)
 			if bad is not None:

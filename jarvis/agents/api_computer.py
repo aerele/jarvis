@@ -9,20 +9,30 @@ close their own computer. Each returns ``{"ok": True, "data": ...}`` or throws.
 import frappe
 from frappe import _
 
-from jarvis.agents import access, computer
+from jarvis.agents import access, computer, site_logins
 from jarvis.chat import user_agents
+from jarvis.exceptions import JarvisError
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 _FIELDS = ["name", "agent_id", "owner", "enabled", "visibility", "computer"]
 _NOT_FOUND = "This agent was not found, or it is not shared with you."
-_OFF = {"available": False, "enabled": False, "state": "off", "control": "agent", "url": "", "title": ""}
+_OFF = {
+	"available": False,
+	"enabled": False,
+	"state": "off",
+	"control": "agent",
+	"url": "",
+	"title": "",
+	"can_watch": False,
+}
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_computer(name: str) -> dict:
 	"""``data``: ``{available, enabled, state: off | closed | ready, control: agent | person,
-	url, title}``. ``off`` while the site or the agent has no computer."""
+	url, title, can_watch}``. ``off`` while the site or the agent has no computer.
+	``can_watch``: the caller's own computer is open, so ``watch`` and ``get_preview`` work."""
 	if not user_agents.is_enabled():
 		return _ok(dict(_OFF))
 	return _ok(computer.view(_usable(name), frappe.session.user))
@@ -36,6 +46,27 @@ def take_control(name: str) -> dict:
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	return _ok(computer.take_control(_usable(name), frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def watch(name: str) -> dict:
+	"""RC20. ``data``: ``{view_url, expires_at, control: agent | person}``: a view only link
+	that opens once, within a minute. Who is in control does not change."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	return _ok(computer.watch(_usable(name), frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_preview(name: str) -> dict:
+	"""RC22. ``data``: ``{image: "data:image/png;base64,...", at}``, a small picture of the
+	caller's own open computer. Polling is fine: the server asks the computer at most once
+	every 2 seconds per person and agent."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	return _ok(computer.preview(_usable(name), frappe.session.user))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -60,6 +91,102 @@ def close_computer(name: str) -> dict:
 	if not row or not (access.row_allows(row, user) or computer.has_live(row.name, user)):
 		frappe.throw(_(_NOT_FOUND), frappe.PermissionError)
 	return _ok(computer.close_for(row, user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_computer_activity(name: str, limit: int | None = 50) -> dict:
+	"""``data``: ``[{when, kind, target, ok}]``, the caller's own recent computer actions
+	with this agent, newest first (at most 200). ``kind``: open, browse, look, act, login,
+	screenshot, shell, file, save, close, watch, take_control or hand_back. ``target``: the
+	website, or the start of a command or path. A person who lost the share still sees
+	their own past actions."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	row = frappe.db.get_value(user_agents.DOCTYPE, name, _FIELDS, as_dict=True) if name else None
+	user = frappe.session.user
+	if not row or not (
+		access.row_allows(row, user) or frappe.db.exists(computer.ACTION, {"agent": row.name, "person": user})
+	):
+		frappe.throw(_(_NOT_FOUND), frappe.PermissionError)
+	return _ok(computer.activity(row.name, user, limit))
+
+
+# --------------------------------------------------------------------------- #
+# RC23: the person's saved logins (never the password)
+# --------------------------------------------------------------------------- #
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_site_logins() -> dict:
+	"""``data``: ``[{name, host, username, label, last_used}]``, the caller's own saved
+	logins. Never the password."""
+	refuse_in_tool_dispatch()
+	return _ok(site_logins.list_for(frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def save_site_login(
+	host: str | None = None,
+	username: str | None = None,
+	password: str | None = None,
+	label: str | None = None,
+	card: str | None = None,
+	conversation: str | None = None,
+) -> dict:
+	"""Save the caller's login for a website (https only), or replace its password.
+	``data``: ``{login: {name, host, username, label, last_used}, card: <confirm answer> |
+	null}``. With ``card`` (a sign-in request card of the caller's), the website is the
+	card's own and the agent is told to sign in now. The password is never returned or
+	logged: Frappe hides a request value named ``password`` in its error records, and this
+	app logs no request values."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	if not computer.available():
+		frappe.throw(_(computer.SITE_OFF), computer.ComputerUnavailable)
+	user = frappe.session.user
+	if card:
+		host = _login_request_host(card, user)
+	try:
+		saved = site_logins.save(user, host, username, password, label)
+	except JarvisError as exc:
+		frappe.throw(_(str(exc)))
+	finally:
+		password = None
+	answer = None
+	if card:
+		from jarvis.chat.actions_api import _confirm_core
+
+		answer = _confirm_core(card, conversation or None)
+	return _ok({"login": saved, "card": answer})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def delete_site_login(name: str) -> dict:
+	"""Delete one of the caller's saved logins. ``data``: ``{"name": name}``."""
+	refuse_in_tool_dispatch()
+	site_logins.delete(frappe.session.user, name)
+	return _ok({"name": name})
+
+
+def _login_request_host(card: str, user: str) -> str:
+	"""The website of the caller's own pending sign-in request card, or a refusal."""
+	from jarvis.chat import pending_confirm
+
+	record = pending_confirm.peek(card) if isinstance(card, str) else None
+	preview = (record or {}).get("preview") or {}
+	shown = preview.get("card") if isinstance(preview, dict) else None
+	if (
+		not record
+		or record.get("owner") != user
+		or record.get("tool") != "computer_act"
+		or not isinstance(shown, dict)
+		or shown.get("kind") != "login_request"
+		or not shown.get("host")
+	):
+		frappe.throw(_("This sign-in request is no longer open."), frappe.PermissionError)
+	return str(shown["host"])
 
 
 def _usable(name: str) -> frappe._dict:
