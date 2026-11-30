@@ -485,6 +485,15 @@ function tableNote(t) {
 			</details>
 		</template>
 
+		<!-- The agent needs a sign-in. The form lives in the web app, so the phone only says so;
+		     the card never carries a secret. -->
+		<template v-else-if="card.kind === 'login_request'">
+			<div class="jv-pc-head">Sign in to {{ card.host }}</div>
+			<p class="jv-pc-consequence">
+				Open Jarvis on the web to sign in. Your password stays out of the chat.
+			</p>
+		</template>
+
 		<!-- everyday writes (Amendments 15): a plain headline, the records, and the exact
 		     text or tag that will be written, whole. Escaped text only, never v-html. -->
 		<template v-else-if="card.kind === 'change'">
