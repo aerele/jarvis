@@ -1,9 +1,10 @@
-"""Scratch probe module (never in a PR): the guard-size timing run of S6 (plan 5.3, sT), one function per round.
+"""Scratch probe module (never in a PR): the guard-size timing run of S6 with the per-side figures printed (measure first).
 
-The function runs in a fresh Python process (`in_fresh_process`, below) with a 1,800 s timeout: the CI runner
-process only waits, and the child is not under the coverage tracer. `out` is a temporary folder outside any git
-work tree. The test key is set on `frappe.conf` before the call and reaches the child as `PCAL_TEST_KEY`. The summary is
-printed as one `PCAL_ST:` line. Fixtures are raw-inserted in a savepoint of the child and rolled back there.
+The function runs in a fresh Python process (`in_fresh_process`) with a 1,800 s timeout: the CI runner process only
+waits, and the child is not under the coverage tracer. `out` is a temporary folder outside any git work tree. The test
+key is set on `frappe.conf` before the call and reaches the child as `PCAL_TEST_KEY`. Output lines:
+`PCAL_ST:` (the summary and the wall time) and `PCAL_ST_OUT:` (the whole `out` file: per side the path, the outcome, the
+router records with the fallback reason and the reader timings, the snapshot bytes), printed before any assert.
 """
 
 import json
@@ -11,13 +12,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from unittest import TestCase
 
 import frappe
 
-ROUND = "st2"
-FUNCTION = "limits_at_guard_size"
-KWARGS = {"wildcard_hook": False}
 TEST_KEY = "t" * 44
 HARNESS = (
 	"import json, os, sys, frappe\n"
@@ -30,13 +29,13 @@ HARNESS = (
 )
 
 
-def in_fresh_process(function: str, **kwargs):
+def in_fresh_process(function: str, timeout_s: int = 1_800, **kwargs):
 	done = subprocess.run(
 		[sys.executable, "-c", HARNESS, frappe.local.site, os.path.abspath(frappe.local.sites_path), function]
 		+ [json.dumps(kwargs)],
 		capture_output=True,
 		text=True,
-		timeout=1_800,
+		timeout=timeout_s,
 		env={**os.environ, "PCAL_TEST_KEY": frappe.conf.get("encryption_key") or ""},
 		check=False,
 	)
@@ -46,7 +45,33 @@ def in_fresh_process(function: str, **kwargs):
 	return json.loads(line[len("RESULT:") :])
 
 
-class TestGuardSizeTiming(TestCase):
+def read_out(path: str) -> dict:
+	"""The file the function wrote to `out`, or {}."""
+	try:
+		with open(path) as handle:
+			return json.load(handle)
+	except (OSError, ValueError):
+		return {}
+
+
+def measured(round_name: str, function: str, timeout_s: int = 1_800, **kwargs) -> dict | None:
+	"""Run `function` in a fresh process and print its figures; a failure of the run is printed, never raised."""
+	out = os.path.join(tempfile.mkdtemp(prefix="pcal-st-"), "run.json")
+	started = time.monotonic()
+	try:
+		summary = in_fresh_process(function, timeout_s=timeout_s, out=out, **kwargs)
+	except Exception as exc:
+		line = {"round": round_name, "function": function, "elapsed_s": round(time.monotonic() - started, 1)}
+		line["error"] = f"{type(exc).__name__}: {str(exc)[-1500:]}"
+		print("PCAL_ST: " + json.dumps(line, default=str), flush=True)
+		return None
+	line = {"round": round_name, "function": function, "elapsed_s": round(time.monotonic() - started, 1)}
+	print("PCAL_ST: " + json.dumps({**line, "summary": summary}, default=str), flush=True)
+	print("PCAL_ST_OUT: " + json.dumps({**line, "out": read_out(out)}, default=str), flush=True)
+	return summary
+
+
+class _KeyedCase(TestCase):
 	def setUp(self):
 		previous = frappe.conf.get("encryption_key")
 		frappe.conf["encryption_key"] = TEST_KEY
@@ -59,12 +84,14 @@ class TestGuardSizeTiming(TestCase):
 
 		self.addCleanup(restore)
 
+
+ROUND = "st2d"
+
+
+class TestGuardSizeTiming(_KeyedCase):
 	def test_the_guard_size_run(self):
-		out = os.path.join(tempfile.mkdtemp(prefix="pcal-st-"), "run.json")
-		summary = in_fresh_process(FUNCTION, out=out, **KWARGS)
-		print(
-			"PCAL_ST: " + json.dumps({"round": ROUND, "function": FUNCTION, "summary": summary}, default=str),
-			flush=True,
-		)
+		"""The st2 gate with the same assertions, after the figures are printed."""
+		summary = measured(ROUND, "limits_at_guard_size", wildcard_hook=False)
+		self.assertIsNotNone(summary, "the run failed; see the PCAL_ST line")
 		self.assertTrue(summary.get("cleaned"), summary)
 		self.assertTrue(summary["pass"], summary)  # the gate: no site-wide has_permission hook
