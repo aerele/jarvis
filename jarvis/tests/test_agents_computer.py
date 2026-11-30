@@ -1927,10 +1927,11 @@ class TestPoolRoundTwo(ComputerCase):
 				seen = len(self.pool.logins)
 				self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
 				self.assertEqual(len(self.pool.logins), seen)
-		self.assertEqual(
-			frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="target")[-1].split()[-1],
-			"login_failed",
-		)
+		codes = {
+			t.split()[-1]
+			for t in frappe.get_all(ACTION, filters={"action": "login", "ok": 0}, pluck="target")
+		}
+		self.assertTrue({"not_a_post_form", "login_failed"} <= codes)
 
 	def test_three_failures_of_the_new_codes_still_park_a_request(self):
 		self.pool.login_answer = (502, {"error": "login_failed"})
