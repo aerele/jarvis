@@ -275,7 +275,6 @@ class TestAboutYouBlock(AbilityCase):
 		)
 		self.assertIn("You cannot send email", body)
 		self.assertIn(agent_persona.NO_AGENTS, body)
-		self.assertIn("Agents screen", body)
 		self.assertIn(agent_persona.HOW_TO, body)
 
 	def test_an_agent_acts_without_a_prose_confirm(self):

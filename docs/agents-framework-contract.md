@@ -1961,7 +1961,7 @@ not offered or the pool cannot be read.
   is the same words; `propose_routine`'s `when` is plain too. The frontend twin is
   `frontend/src/lib/agentRoutineWhen.js` (same table).
 - **What can you do.** `agent_persona.summary_line` builds one line ("In short: I read and change your
-  ERP records (each change asks you on a card), run routines on a schedule, remember things, use my own
+  ERP records (each asks you on a card), run scheduled routines, remember things, use my own
   computer (browse the web, run code), and use your apps.") from the effective tools; a capability that
   is off is never named, "make files and exports" only with the files extra. The `self` section tells
   the agent to answer with that line only. The "You can:" list keeps the record, comment, tag, assign

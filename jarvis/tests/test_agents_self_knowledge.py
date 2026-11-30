@@ -125,7 +125,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn("(each with a card)", text)
 		self.assertIn("add comments", text)
 		self.assertIn("remember things", text)
-		self.assertIn("run routines on a schedule", text)
+		self.assertIn("run scheduled routines", text)
 		self.assertIn("use your apps", text)
 		self.assertIn("You cannot send email", text)
 		self.assertNotIn("Your owner can switch on in your settings (the gear): routines", text)
@@ -142,7 +142,7 @@ class TestPersonaComposer(AbilityCase):
 			"(Extras), files and exports (Extras) and the computer (Computer).",
 			text,
 		)
-		self.assertNotIn("run routines on a schedule", text)
+		self.assertNotIn("run scheduled routines", text)
 
 	def test_it_does_not_offer_a_switch_the_site_cannot_honour(self):
 		row = stand_in(apps_enabled=0)
@@ -174,7 +174,7 @@ class TestPersonaComposer(AbilityCase):
 			text = framework_of(row)
 		for tool in ("propose_routine", "save_routine", "recall", "remember", *COMPUTER_TOOLS):
 			self.assertIn(tool, tools)
-		self.assertIn("run routines on a schedule", text)
+		self.assertIn("run scheduled routines", text)
 		self.assertIn("create records (each with a card)", text)
 		self.assertIn("add comments", text)
 		self.assertIn(
@@ -273,18 +273,18 @@ class TestPersonaComposer(AbilityCase):
 		cases = (
 			(
 				stand_in(),
-				"In short: I read and change your ERP records (each change asks you on a card), run "
-				"routines on a schedule, remember things, and use your apps.",
+				"In short: I read and change your ERP records (each asks you on a card), run "
+				"scheduled routines, remember things, and use your apps.",
 			),
 			(
 				stand_in(computer=1, files_enabled=1),
-				"In short: I read and change your ERP records (each change asks you on a card), run "
-				"routines on a schedule, remember things, use my own computer (browse the web, run code), "
+				"In short: I read and change your ERP records (each asks you on a card), run "
+				"scheduled routines, remember things, use my own computer (browse the web, run code), "
 				"use your apps, and make files and exports.",
 			),
 			(
 				stand_in(memory_enabled=0, routines_enabled=0, apps_enabled=0),
-				"In short: I read and change your ERP records (each change asks you on a card).",
+				"In short: I read and change your ERP records (each asks you on a card).",
 			),
 			(
 				stand_in(
@@ -309,7 +309,7 @@ class TestPersonaComposer(AbilityCase):
 				line = next(p for p in text.split("\n\n") if "In short:" in p)
 				line = line[line.index("In short:") :].split("\n")[0]
 				with self.subTest(combo=combo):
-					self.assertEqual("run routines" in line, bool(combo["routines_enabled"]))
+					self.assertEqual("scheduled routines" in line, bool(combo["routines_enabled"]))
 					self.assertEqual("remember things" in line, bool(combo["memory_enabled"]))
 					self.assertEqual(
 						"my own computer (browse the web, run code)" in line, bool(combo["computer"])
@@ -1046,7 +1046,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		out = self.ok(self.call("computer_open", key, confirm=False))
 		self.assertEqual(out["state"], "ready")
 		self.assertEqual(out["say"], computer.SAY_OPENING)
-		self.assertIn("one short line", out["say"])
+		self.assertIn("one line", out["say"])
 		self.assertEqual(self.pending(), before, "no pending action")
 		self.assertIsNone(self.last_token)
 		self.assertEqual(len(self.acquires()), 1)

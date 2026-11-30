@@ -277,12 +277,12 @@ def summary_line(row, have: set, computer: bool) -> str:
 	changes = any(t in have for t, _w in _CHANGE_WORDS)
 	if _reads(have) or changes:
 		parts.append(
-			"read and change your ERP records (each change asks you on a card)"
+			"read and change your ERP records (each asks you on a card)"
 			if changes
 			else "read your ERP records"
 		)
 	if have & set(user_agents.ROUTINE_TOOLS):
-		parts.append("run routines on a schedule")
+		parts.append("run scheduled routines")
 	if have & set(user_agents.MEMORY_TOOLS):
 		parts.append("remember things")
 	if set(user_agents.COMPUTER_TOOLS) <= have:
