@@ -422,37 +422,52 @@ class TestLevelMethods(CoreCase):
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertIsNotNone(captured.get("token"))
 
-	def test_odd_casing_dots_and_spaces_decide_the_same_as_the_exact_path(self):
+	def test_every_spelling_that_is_not_the_exact_path_is_refused(self):
+		"""The path checked is the path run: a spelling that only normalises to a listed path is
+		refused, never rewritten."""
 		for odd in (
 			".frappe.desk.form.assign_to.add",
+			"frappe.desk.form.assign_to.add.",
+			"frappe..desk.form.assign_to.add",
 			"..FRAPPE.Desk.Form.Assign_To.Add",
+			"Frappe.desk.form.assign_to.add",
 			"  frappe.desk.form.assign_to.add  ",
-		):
-			with self.subTest(method=odd):
-				self.assertIsNone(self.listed(odd))
-				self.assertEqual(_level_methods.canonical(odd), ASSIGN_ADD)
-		for other in (
+			"frappe.desk.form.assign_to.add\n",
 			"frappe.desk.form.assign_to.add_multiple",
 			"frappe.desk.form.assign_to",
-			"frappe.desk.form.assign_to.add.extra",
 			"x.frappe.desk.form.assign_to.add",
 			"",
 		):
-			with self.subTest(method=other):
-				self.assertEqual(self.listed(other), user_agents.NOT_SET_UP)
+			with self.subTest(method=odd):
+				self.assertEqual(self.listed(odd), user_agents.NOT_SET_UP)
+		self.assertIsNone(self.listed(ASSIGN_ADD))
 
-	def test_the_call_runs_under_the_canonical_path_for_a_level_agent(self):
+	def test_a_near_miss_is_refused_at_park_in_the_tool_and_at_confirm(self):
 		agent = self.level_agent(CHANGE)
 		note = self.note()
+		odd = {"method": "." + TAG_ADD.upper(), "args": {"tag": "vip", "dt": "Note", "dn": note}}
+		r, captured, conv = self.park_in_thread(agent, "run_method", odd)
+		self.assertEqual(r["error"]["message"], user_agents.NOT_SET_UP)
+		self.assertIsNone(captured.get("token"))
+		self.assertFalse(api._agent_method_refusal(odd, conv)["ok"])
 		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
 		self.addCleanup(_agent_run_ctx.clear_session_key)
-		self.run_core(
-			"run_method",
-			{
-				"method": ".FRAPPE.desk.doctype.tag.tag.add_tag",
-				"args": {"tag": "vip", "dt": "Note", "dn": note},
-			},
-		)
+		with self.assertRaises(PermissionDeniedError):
+			self.run_core("run_method", odd)
+		self.assertNotIn("vip", frappe.db.get_value("Note", note, "_user_tags") or "")
+
+	def test_the_parked_card_and_the_executed_call_carry_the_identical_path(self):
+		agent = self.level_agent(CHANGE)
+		note = self.note()
+		args = {"method": TAG_ADD, "args": {"tag": "vip", "dt": "Note", "dn": note}}
+		_r, captured, conv = self.park_in_thread(agent, "run_method", args)
+		sealed = captured["kwargs"]["args"]
+		self.assertEqual(sealed["method"], TAG_ADD)
+		self.assertEqual(captured["kwargs"]["preview"]["card"]["headline"], f"Add the tag vip to Note {note}")
+		self.assertIsNone(api._agent_method_refusal(sealed, conv))
+		_agent_run_ctx.set_session_key(WEB_KEY.format(agent.agent_id))
+		self.addCleanup(_agent_run_ctx.clear_session_key)
+		self.run_core("run_method", sealed)
 		self.assertIn("vip", frappe.db.get_value("Note", note, "_user_tags") or "")
 		with self.assertRaises(PermissionDeniedError):
 			self.run_core("run_method", {"method": "frappe.client.get_count", "args": {"doctype": "User"}})
@@ -464,8 +479,13 @@ class TestLevelMethods(CoreCase):
 	def test_a_document_method_needs_write_on_the_record(self):
 		mine, theirs = self.note(), self.note(OTHER)
 		with _as(OWNER):
-			self.assertIsNone(self.listed("some_method", "Note", mine))
-			self.assertEqual(self.listed("some_method", "Note", theirs), user_agents.NOT_SET_UP)
+			self.assertIsNone(self.listed("add_comment", "Note", mine))
+			self.assertEqual(self.listed("add_comment", "Note", theirs), user_agents.NOT_SET_UP)
+			# the same lookup the runner does: a method that is not whitelisted, private or
+			# missing is not a document method the level may call
+			for method in ("validate", "_validate", "no_such_method", "add_comment ", "Add_Comment"):
+				with self.subTest(method=method):
+					self.assertEqual(self.listed(method, "Note", mine), user_agents.NOT_SET_UP)
 
 	def test_an_agent_that_cannot_be_found_and_read_only_get_nothing(self):
 		args = {"method": TAG_ADD}

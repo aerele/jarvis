@@ -30,7 +30,9 @@ _BY_LOWER = {path.lower(): path for path in LEVEL_METHODS}
 
 
 def canonical(method) -> str:
-	"""The listed path ``method`` names, whatever its casing, spaces or leading dots, else ``""``."""
+	"""The listed path ``method`` names, whatever its casing, spaces or leading dots, else ``""``.
+	Used only to tell a near miss from an unknown path: a call is allowed only when the string
+	IS its canonical form (``is_listed``), so the path checked is the path run."""
 	text = method.strip().lstrip(".").strip() if isinstance(method, str) else ""
 	return _BY_LOWER.get(text.lower(), "")
 
@@ -62,14 +64,14 @@ def refusal(args, level: str | None) -> str | None:
 		return user_agents.NOT_SET_UP
 	doctype = args.get("doctype")
 	if doctype:
-		return None if _may_write(doctype, args.get("name")) else user_agents.NOT_SET_UP
+		return None if _may_write(doctype, args.get("name"), args.get("method")) else user_agents.NOT_SET_UP
 	return None if _is_listed(args.get("method")) else user_agents.NOT_SET_UP
 
 
 def _is_listed(method) -> bool:
 	path = canonical(method)
-	if not path:
-		return False
+	if not path or method != path:
+		return False  # a spelling that only normalises to a listed path is refused, never rewritten
 	from jarvis.tools.run_method import resolve_method
 
 	if resolve_method(path) != path:
@@ -81,11 +83,19 @@ def _is_listed(method) -> bool:
 	return f"{getattr(fn, '__module__', '')}.{getattr(fn, '__qualname__', '')}" == path
 
 
-def _may_write(doctype, name) -> bool:
-	if not isinstance(doctype, str) or not doctype.strip():
+def _may_write(doctype, name, method) -> bool:
+	"""A document method, resolved as ``run_method`` will run it: the document loaded by the
+	same ``frappe.get_doc`` call, the attribute of that very object, whitelisted on its
+	controller function, and the person may write that record."""
+	if not (isinstance(doctype, str) and doctype.strip() and isinstance(method, str)):
+		return False
+	if not method.isidentifier() or method.startswith("_"):
 		return False
 	try:
-		return bool(frappe.has_permission(doctype, "write", doc=name or doctype))
+		doc = frappe.get_doc(doctype, name or doctype, check_permission=True)
+		func = getattr(getattr(doc, method), "__func__", None) or getattr(doc, method)
+		frappe.is_whitelisted(func)
+		return bool(doc.has_permission("write"))
 	except frappe.DoesNotExistError:
 		return True  # run_method answers "does not exist" itself
 	except Exception:

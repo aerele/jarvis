@@ -145,8 +145,6 @@ def run_method(
 	if in_agent:
 		if message := _level_methods.refusal({"method": method, "doctype": doctype, "name": name}, level):
 			raise PermissionDeniedError(message)
-		if doctype is None:
-			method = _level_methods.canonical(method) or method
 
 	# Doc-bound path: `method` is a bare controller method on `doctype`, run
 	# against the (doctype, name) document. The blocklist target is the composed

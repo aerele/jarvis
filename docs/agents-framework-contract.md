@@ -1594,9 +1594,12 @@ found is refused. Read only has none. Anything else gets the T3 sentence.
 | `frappe.model.workflow.apply_workflow` | a workflow action; transition, role and self-approval are checked |
 | a document method (`doctype` + `name`) | only when Frappe marks it whitelisted (existing check) AND the person may write the record |
 
-Casing, spaces and leading dots decide as the exact path (`canonical`), and the call then runs under
-the canonical path. A path whose site override differs, or whose function is not the listed one, is
-refused. Amend has no whitelisted Frappe function, so it is not in the list (it stays "not in the
+The method string must BE the listed path, character for character: a spelling that only
+normalises to one (casing, spaces, leading, trailing or extra dots) is refused, never rewritten, so
+the path checked, parked, sealed, shown on the card and run is one string. A path whose site
+override differs, or whose function is not the listed one, is refused. A document method is judged
+the way the runner runs it: the document loaded by the same `frappe.get_doc`, the attribute of that
+object, whitelisted on its controller function, and write permission on that record. Amend has no whitelisted Frappe function, so it is not in the list (it stays "not in the
 core"). A Custom agent that picked `run_method` keeps today's behaviour: any whitelisted function,
 the blocklist, the brake and the confirm card, unchanged. For every agent `run_method` is still
 the same tool with the same guards; only the level agents' reach is narrowed.
