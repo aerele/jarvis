@@ -3859,6 +3859,7 @@ def dispatch_confirmed(
 	any other caller gets the structure refusal. Its checks run again under the lock,
 	the ALTER waits only a few seconds for the table, a refusal by the database is
 	enveloped in plain words, and its failure is never fixable (E3)."""
+	from jarvis.connectors import approval as connector_approval
 	from jarvis.tools import _guarded_structure, _write_risk
 
 	try:
@@ -3883,6 +3884,13 @@ def dispatch_confirmed(
 		return _refuse_sensitive_import(tool, args, provenance=provenance, provenance_name=provenance_name)
 	allow = _write_risk.allow_entries(tool, args) if allow_risky else []
 	fence = _write_risk.no_commit_fence() if uncarded and tool in _FENCED_TOOLS else nullcontext()
+	# A connector call from a card a person confirmed: that click approves this one
+	# call, so an app that asks a person to approve each call (Gmail sends) gets
+	# "allow once" (jarvis.connectors.approval). Never for an uncarded run, which
+	# nobody looked at: the broker refuses that call instead.
+	confirmed = (
+		connector_approval.person_confirmed() if tool == "call_connector" and not uncarded else nullcontext()
+	)
 	# An uncarded write may not delete or cancel a document, however it gets there
 	# (_write_risk.brake_doc_event): those verbs always park a card. A run_method
 	# picks its own code, so it may not even nest one in another save.
@@ -3891,6 +3899,7 @@ def dispatch_confirmed(
 			allow, brake=uncarded, brake_nested=uncarded and tool == "run_method"
 		) as state,
 		fence,
+		confirmed,
 		_guarded_structure.short_lock_wait() if guarded is not None else nullcontext(),
 	):
 		mark = _msglog_mark()
@@ -4285,6 +4294,12 @@ def _connector_call_is_safe_read(args) -> bool:
 			return False
 		from jarvis.connectors import broker
 
+		# This exact call just came back needing the user's approval (an app that
+		# asks a person before some reads, e.g. Google Workspace content shared from
+		# outside the organisation): it parks a card, and the card's Confirm is the
+		# approval (jarvis.connectors.approval). Never run it again as a read.
+		if broker.approval_requested(connector, action, args.get("args")):
+			return False
 		# resolve_for_status never raises: it returns the resolved row (Personal
 		# wins over Shared) or None for an unknown/invisible key. It does NOT check
 		# ``enabled``, so we do (a disabled connector must still confirm/deny).
