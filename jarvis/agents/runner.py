@@ -74,7 +74,7 @@ JOB_TIMEOUT_S = 3 * 3600
 MAX_OUTPUT_CHARS = 60_000
 NOT_FOUND = "Routine not found."
 RUN_NOT_FOUND = "Run not found."
-BUSY = "This routine already has a run in progress, so this change did not start another."
+BUSY = "This routine is already running. Wait for it to finish, or stop it first."
 TOO_OFTEN = "This routine started too many times in the last hour. Try again later."
 NO_COUNT = "Jarvis cannot check this routine's starts right now. Try again in a minute."
 EXPIRED = "Nobody acted on this run for 7 days, so it stopped."
@@ -106,6 +106,25 @@ INTERNAL = "This step stopped with an error. An administrator can read the Error
 # Start
 
 
+class RoutineBusy(frappe.ValidationError):
+	"""The routine already has a run in progress. A trigger skips its start on this and
+	says nothing to the person; "Run now" shows the sentence."""
+
+
+def _lock_routine(routine: str) -> None:
+	"""Lock the routine row (``for_update``) until the caller's transaction ends, which
+	is after the new run row is inserted: a second start in parallel waits here and then
+	sees the first start's run."""
+	# system context: the routine row of a start the caller already checked
+	frappe.db.get_value(ROUTINE, routine, "name", for_update=True)
+
+
+def _refuse_if_busy(routine: str) -> None:
+	"""One run of a routine at a time, for every trigger. Call after ``_lock_routine``."""
+	if frappe.db.exists(RUN, {"routine": routine, "status": ["in", list(ACTIVE)]}):
+		frappe.throw(_(BUSY), RoutineBusy)
+
+
 def start(routine: str, *, trigger: str, run_user: str, context: dict | None = None) -> str:
 	"""Queue one run of ``routine`` as ``run_user`` and return the run name.
 
@@ -125,12 +144,10 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 	if trigger in ("schedule", "document_event") and not cint(row.enabled):
 		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
+	_lock_routine(routine)  # parallel starts of one routine queue up here
 	if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name")):
 		return existing
-	if trigger == "document_event" and frappe.db.exists(
-		RUN, {"routine": routine, "status": ["in", ["queued", "running"]]}
-	):
-		frappe.throw(_(BUSY))
+	_refuse_if_busy(routine)
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
@@ -522,8 +539,9 @@ def retry(run: str, by: str) -> str:
 	the new run's name. Only the run person may retry; the new run passes the door and
 	the tool check again. It copies the old run's step list, the outputs of the steps
 	before the failed one, the committed keys and the approval, so no item is written
-	twice; a run stopped at its gate asks for approval again. A second retry of the
-	same run returns the first retry."""
+	twice; a run stopped at its gate asks for approval again. A stopped run, and a run
+	whose approval is more than 24 hours old, start again at the gate and ask again
+	(``_retry_start``). A second retry of the same run returns the first retry."""
 	row = _run_row(run)
 	if not row or row.run_user != by:
 		frappe.throw(_(RUN_NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
