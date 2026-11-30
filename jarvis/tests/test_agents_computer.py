@@ -526,6 +526,7 @@ class TestComputerPoolAnswers(ComputerCase):
 		self.assertEqual(self.ok(self.call("computer_open", key))["message"], computer.BUSY)
 		self.assertEqual(self.live_rows(agent), [])
 		del self.pool.status_for["acquire"]
+		computer.clear_open_refusal(agent.name, OWNER)  # the pause after a busy answer is over
 		self.ok(self.call("computer_open", key))
 		lease = next(iter(self.pool.leases))
 		self.pool.leases[lease]["control"] = "person"
@@ -697,6 +698,12 @@ class TestComputerPersona(ComputerCase):
 		self.assertNotIn(line, self.entry(agent)["body"])
 		for word in ("computer_", chr(0x2014), chr(0x2013)):
 			self.assertNotIn(word, line)
+
+	def test_the_computer_line_says_to_keep_it_open_until_the_person_is_done(self):
+		line = user_agent_sync._COMPUTER
+		for phrase in ("Keep the computer open while the conversation continues", "done", "10 idle minutes"):
+			self.assertIn(phrase, line)
+		self.assertIn(line, self.entry(self.agent())["body"])
 
 	def test_flipping_the_site_switch_queues_a_push(self):
 		agent = self.agent()
@@ -1160,3 +1167,130 @@ class TestOpeningAsksOnce(ComputerCase):
 			with self.subTest(tool=tool):
 				self.refused(self.call(tool, self.key, **args), computer.NOT_OPEN)
 		self.assertEqual(self.pool.calls, [])
+
+
+class TestOpenFailuresReachThePerson(ComputerCase):
+	"""D2: a confirmed open that the pool refuses is a failed card the person can read, the
+	model is told plainly not to retry, and a second open right after asks no second card."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent()
+		self.key = self.thread(self.agent_row)
+
+	def confirm_real(self, token):
+		"""The Confirm click, through the real endpoint (no spy): its own answer."""
+		with _as(OWNER):
+			return confirm_tool(token)
+
+	def busy_confirm(self):
+		self.pool.status_for["acquire"] = 429
+		r = self.call("computer_open", self.key, confirm=False)
+		self.assertTrue(_parked(r), r)
+		return self.confirm_real(self.last_token)
+
+	def test_a_busy_computer_fails_the_card_with_the_plain_sentence(self):
+		done = self.busy_confirm()
+		self.assertEqual(done.get("outcome"), "failed", done)
+		self.assertEqual(done["error"]["message"], computer.BUSY)
+		self.assertEqual(self.live_rows(self.agent_row), [])
+		self.assertEqual(frappe.get_all(ACTION, filters={"person": OWNER, "ok": 0}, pluck="action"), ["open"])
+
+	def test_the_model_is_told_it_failed_and_not_to_retry(self):
+		from jarvis.chat.actions_api import _confirm_receipt_text
+
+		done = self.busy_confirm()
+		text = _confirm_receipt_text({"tool": "computer_open", "args": {}}, done)
+		self.assertIn("FAILED", text)
+		self.assertIn(computer.BUSY, text)
+		self.assertIn("Do not open it again now", text)
+		self.assertNotIn("succeeded", text)
+
+	def test_an_unreachable_pool_fails_the_card_the_same_way(self):
+		self.pool.down = True
+		self.assertTrue(_parked(self.call("computer_open", self.key, confirm=False)))
+		done = self.confirm_real(self.last_token)
+		self.assertEqual(done.get("outcome"), "failed", done)
+		self.assertEqual(done["error"]["message"], computer.UNREACHABLE)
+
+	def test_the_inline_answer_names_the_failure_and_the_instruction(self):
+		self.pool.status_for["acquire"] = 429
+		answer = self.ok(self.call("computer_open", self.key))
+		self.assertFalse(answer["done"])
+		self.assertEqual(answer["message"], computer.BUSY)
+		self.assertIn("Do not open it again now", answer["instruction"])
+
+	def test_a_second_open_after_a_busy_answer_parks_no_second_card(self):
+		self.busy_confirm()
+		calls = len(self.pool.calls)
+		again = self.call("computer_open", self.key, confirm=False)
+		self.assertFalse(_parked(again), again)
+		self.refused(again)
+		self.assertIn(computer.BUSY, again["error"]["message"])
+		self.assertIn("Do not open it again now", again["error"]["message"])
+		self.assertEqual(len(self.pool.calls), calls)
+		# The pause is short: once it is over the person is asked again.
+		computer.clear_open_refusal(self.agent_row.name, OWNER)
+		del self.pool.status_for["acquire"]
+		self.assertTrue(_parked(self.call("computer_open", self.key, confirm=False)))
+
+	def test_a_good_open_ends_the_pause(self):
+		self.busy_confirm()
+		computer.clear_open_refusal(self.agent_row.name, OWNER)
+		del self.pool.status_for["acquire"]
+		self.assertEqual(self.ok(self.call("computer_open", self.key))["state"], "ready")
+		self.assertIsNone(computer.open_refusal(self.agent_row.name, OWNER))
+
+	def test_the_open_result_asks_to_keep_the_computer_open(self):
+		note = self.ok(self.call("computer_open", self.key))["note"]
+		self.assertIn("open", note.lower())
+		self.assertIn("done", note.lower())
+
+
+class TestSavedFileName(ComputerCase):
+	"""D5: the person's file name stays; a clash with their own file gets a readable number."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent()
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.ok(self.call("computer_file", self.key, op="write", path="date.txt", content="Mon Nov 30\n"))
+
+	def save(self, **kw):
+		return self.ok(self.call("computer_save", self.key, path="date.txt", **kw))
+
+	def stored(self, saved):
+		return frappe.db.get_value("File", saved["file"], "file_name")
+
+	def test_the_name_is_kept_when_nothing_of_theirs_has_it(self):
+		saved = self.save()
+		self.assertEqual(saved["file_name"], "date.txt")
+		self.assertEqual(self.stored(saved), "date.txt")
+		self.addCleanup(frappe.db.delete, "File", {"name": saved["file"]})
+
+	def test_a_name_another_person_holds_is_still_kept(self):
+		with _as(OTHER):
+			other = frappe.get_doc(
+				{"doctype": "File", "file_name": "date.txt", "is_private": 1, "content": b"theirs"}
+			).insert(ignore_permissions=True)
+		self.addCleanup(frappe.db.delete, "File", {"name": other.name})
+		saved = self.save()
+		self.assertEqual((saved["file_name"], self.stored(saved)), ("date.txt", "date.txt"))
+		self.addCleanup(frappe.db.delete, "File", {"name": saved["file"]})
+
+	def test_a_clash_with_their_own_file_reads_as_a_number(self):
+		first = self.save()
+		self.addCleanup(frappe.db.delete, "File", {"name": first["file"]})
+		self.ok(self.call("computer_file", self.key, op="write", path="date.txt", content="later\n"))
+		second = self.save()
+		self.addCleanup(frappe.db.delete, "File", {"name": second["file"]})
+		self.assertEqual(second["file_name"], "date (2).txt")
+		self.assertEqual(self.stored(second), "date (2).txt")
+		self.ok(self.call("computer_file", self.key, op="write", path="date.txt", content="third\n"))
+		third = self.save()
+		self.addCleanup(frappe.db.delete, "File", {"name": third["file"]})
+		self.assertEqual(third["file_name"], "date (3).txt")
+		for saved in (first, second, third):
+			self.assertTrue(frappe.has_permission("File", "read", doc=saved["file"], user=OWNER))
+			self.assertFalse(frappe.has_permission("File", "read", doc=saved["file"], user=OTHER))
