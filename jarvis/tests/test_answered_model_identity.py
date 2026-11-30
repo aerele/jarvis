@@ -45,12 +45,12 @@ def _msg(seq, model, provider, *, mirror=False, stop="stop", run="r"):
 		"role": "assistant",
 		"model": model,
 		"provider": provider,
-		"api": "openclaw-transcript" if mirror else "openai-chatgpt-responses",
+		"api": "runtime-transcript" if mirror else "openai-chatgpt-responses",
 		"stopReason": stop,
-		"__openclaw": {"seq": seq, "runId": run},
+		"__meta": {"seq": seq, "runId": run},
 	}
 	if mirror:
-		m["openclawDeliveryMirror"] = True
+		m["agentDeliveryMirror"] = True
 	else:
 		m["responseModel"] = model
 	return m
@@ -64,14 +64,14 @@ class TestAnsweredFromTheTranscript(unittest.TestCase):
 
 		p = patch(
 			"jarvis.chat.runtime_profile.get_profile",
-			return_value=frappe._dict(message_metadata_key="__openclaw"),
+			return_value=frappe._dict(message_metadata_key="__meta"),
 		)
 		p.start()
 		self.addCleanup(p.stop)
 
 	def test_the_first_fallback_turn_is_credited_to_the_member_that_answered(self):
 		# Asked for claude-opus-5 (the row still says so); ChatGPT answered at seq 2, mirrored at 3.
-		msgs = [_msg(2, "gpt-5.6-terra", "openai"), _msg(3, "delivery-mirror", "openclaw", mirror=True)]
+		msgs = [_msg(2, "gpt-5.6-terra", "openai"), _msg(3, "delivery-mirror", "runtime", mirror=True)]
 		ident = usage.run_answering_identity(msgs, 0, None)
 		self.assertEqual(ident, {"answeredModel": "gpt-5.6-terra", "answeredModelProvider": "openai"})
 		row = usage.with_run_identity(PINNED, ident)
@@ -80,10 +80,10 @@ class TestAnsweredFromTheTranscript(unittest.TestCase):
 	def test_a_sticky_fallback_turn_uses_the_last_real_answer_of_its_own_window(self):
 		msgs = [
 			_msg(2, "gpt-5.6-terra", "openai"),
-			_msg(3, "delivery-mirror", "openclaw", mirror=True),
+			_msg(3, "delivery-mirror", "runtime", mirror=True),
 			_msg(5, "gpt-5.6-terra", "openai", stop="toolUse"),
 			_msg(7, "gpt-5.6-terra", "openai"),
-			_msg(8, "delivery-mirror", "openclaw", mirror=True),
+			_msg(8, "delivery-mirror", "runtime", mirror=True),
 		]
 		self.assertEqual(usage.run_answering_identity(msgs, 3, None)["answeredModel"], "gpt-5.6-terra")
 
@@ -97,9 +97,9 @@ class TestAnsweredFromTheTranscript(unittest.TestCase):
 		row = usage.with_run_identity(PINNED, usage.run_answering_identity(msgs, 0, None))
 		self.assertEqual(usage.resolved_model_identity(row), ("claude-opus-5", "anthropic"))
 		self.assertIsNone(
-			usage.run_answering_identity([_msg(3, "delivery-mirror", "openclaw", mirror=True)], 0)
+			usage.run_answering_identity([_msg(3, "delivery-mirror", "runtime", mirror=True)], 0)
 		)
-		self.assertIsNone(usage.run_answering_identity([{"role": "assistant", "__openclaw": {"seq": 2}}], 0))
+		self.assertIsNone(usage.run_answering_identity([{"role": "assistant", "__meta": {"seq": 2}}], 0))
 		self.assertEqual(usage.with_run_identity(PINNED, None), PINNED)
 
 	def test_the_transcript_answer_beats_the_row_even_with_an_active_fallback_field(self):
@@ -130,7 +130,7 @@ class TestRuntimeModelSwitchNotice(unittest.TestCase):
 
 		p = patch(
 			"jarvis.chat.runtime_profile.get_profile",
-			return_value=frappe._dict(message_metadata_key="__openclaw"),
+			return_value=frappe._dict(message_metadata_key="__meta"),
 		)
 		p.start()
 		self.addCleanup(p.stop)
@@ -147,7 +147,7 @@ class TestRuntimeModelSwitchNotice(unittest.TestCase):
 		# The captured shape: the answer at seq 2 (deepseek), the notice mirrored at seq 3.
 		msgs = [
 			_text_msg(2, "deepseek-flash", "deepseek-0", "pong"),
-			_text_msg(3, "delivery-mirror", "openclaw", NOTICE, mirror=True),
+			_text_msg(3, "delivery-mirror", "runtime", NOTICE, mirror=True),
 		]
 		ident = usage.run_answering_identity(msgs, 0, None)
 		self.assertEqual(
@@ -161,7 +161,7 @@ class TestRuntimeModelSwitchNotice(unittest.TestCase):
 
 	def test_notice_only_leaves_no_identity_so_nothing_is_invented(self):
 		self.assertIsNone(
-			usage.run_answering_identity([_text_msg(3, "x", "openclaw", NOTICE, mirror=True)], 0)
+			usage.run_answering_identity([_text_msg(3, "x", "runtime", NOTICE, mirror=True)], 0)
 		)
 
 	def test_no_fallback_keeps_the_answer_text_of_the_asked_model(self):

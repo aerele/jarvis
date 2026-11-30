@@ -555,12 +555,11 @@ def _message_text(message: dict) -> str:
 
 
 def _is_delivery_mirror(message: dict) -> bool:
-	"""The runtime's own transcript copy of a delivered reply (provider ``openclaw``, model
-	``delivery-mirror``): not a model answer."""
+	"""The runtime's own transcript copy of a delivered reply (model ``delivery-mirror``, and a
+	truthy ``<prefix>DeliveryMirror`` flag): not a model answer."""
 	return bool(
-		message.get("openclawDeliveryMirror")
+		any(k.endswith("DeliveryMirror") and v for k, v in message.items())
 		or (message.get("model") or "") == "delivery-mirror"
-		or (message.get("provider") or "") == "openclaw"
 		or is_runtime_notice(_message_text(message))
 	)
 
