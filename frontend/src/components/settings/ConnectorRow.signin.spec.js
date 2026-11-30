@@ -78,7 +78,7 @@ describe("ConnectorRow sign-in", () => {
 		vi.useRealTimers();
 	});
 
-	const signInButton = (w) => w.find('button[data-label="Sign in"]');
+	const signInButton = (w) => w.find('button[data-label="Connect"]');
 
 	it("stops polling and shows no toast when the row unmounts mid-poll", async () => {
 		const wrapper = mount(ConnectorRow, { props: { row } });
