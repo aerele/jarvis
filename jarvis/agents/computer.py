@@ -67,6 +67,13 @@ GONE = "The computer was closed because it was idle or its time ran out. Open it
 NOT_OPEN = "Open the computer first."
 CONFIRM_AGAIN = "This confirm does not match what was asked. Ask to open the computer again."
 SITES_CHANGED = "The agent's list of sites changed since you were asked. Ask to open the computer again."
+# What the model is told when an open fails because the pool is busy or not reachable.
+NOT_NOW = "Do not open it again now. Tell the person this in one plain sentence."
+OPEN_PAUSE_S = 60  # after such an answer a second open asks no new card for this long
+KEEP_OPEN = (
+	"Keep the computer open while the conversation continues. Close it only when the person says "
+	"they are done or asks you to close it; it also closes by itself after 10 idle minutes."
+)
 CARD_TITLE = "Open the computer?"
 CARD_SITES = "This agent can open these sites:"
 CARD_FILES = "Files that will be copied to the computer:"
@@ -314,6 +321,10 @@ def precheck(args: dict) -> dict:
 	the files are checked as the person (no content read yet). This form is what the card
 	shows, what the gate seals and what Confirm runs."""
 	ctx = _context()
+	paused = open_refusal(ctx.agent, ctx.person)
+	if paused:
+		# The computer was busy or out of reach a moment ago: no second card, same sentence.
+		raise ComputerError(f"{paused} {NOT_NOW}")
 	files = _file_names((args or {}).get("files"), ctx.person)
 	return {
 		"files": files,
@@ -484,7 +495,41 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
+	if kind == "open" and str(exc) in (BUSY, UNREACHABLE):
+		out["instruction"] = f"The computer could not be opened. {NOT_NOW}"
+		_note_open_refusal(ctx, str(exc))
 	return out
+
+
+def _refusal_key(agent: str, person: str) -> str:
+	return f"jarvis_computer_open_refused:{agent}:{person}"
+
+
+def _note_open_refusal(ctx, sentence: str) -> None:
+	frappe.cache().set_value(_refusal_key(ctx.agent, ctx.person), sentence, expires_in_sec=OPEN_PAUSE_S)
+
+
+def open_refusal(agent: str, person: str) -> str | None:
+	"""The sentence of a busy or unreachable answer to this person's open a moment ago, or None."""
+	return frappe.cache().get_value(_refusal_key(agent, person)) or None
+
+
+def clear_open_refusal(agent: str, person: str) -> None:
+	frappe.cache().delete_value(_refusal_key(agent, person))
+
+
+def not_done_failure(tool: str, result):
+	"""A confirmed ``computer_open`` the pool refused (``done`` false) as a failure envelope: the
+	card then settles as failed, the person reads the plain sentence on it, and the model is told
+	the open FAILED and not to retry. None for anything else."""
+	data = result.get("data") if isinstance(result, dict) and result.get("ok") else None
+	if tool != "computer_open" or not isinstance(data, dict) or data.get("done") is not False:
+		return None
+	message = str(data.get("message") or INVALID)
+	out = {"code": "ComputerNotOpenedError", "message": message}
+	if data.get("instruction"):
+		out["detail"] = str(data["instruction"])
+	return {"ok": False, "error": out}
 
 
 def _act(kind: str, route: str, body: dict, target: str, *, timeout: int = ACTION_TIMEOUT_S, ctx=None):
@@ -570,6 +615,7 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 		return _failed(ctx, None, "open", ", ".join(names), started, ComputerError(UNREACHABLE))
 	name = _insert_live(ctx, lease)
 	_audit(ctx, name, "open", ", ".join(names), started, ok=True)
+	clear_open_refusal(ctx.agent, ctx.person)
 	return _opened(bool(data.get("reused")), names)
 
 
@@ -579,7 +625,8 @@ def _opened(reused: bool, names: list[str]) -> dict:
 		"reused": reused,
 		"files": names,
 		"work_folder": "/work",
-		"note": "The browser starts logged out. Never type a password or a payment detail: ask the person to take over.",
+		"note": "The browser starts logged out. Never type a password or a payment detail: ask the person to take over. "
+		+ KEEP_OPEN,
 	}
 
 
@@ -728,7 +775,13 @@ def save(path, file_name=None) -> dict:
 	name = _file_name(file_name or os.path.basename(where.rstrip("/")))
 	from jarvis.tools._export.envelope import _insert_own_file
 
-	doc = _insert_own_file(name, blob, None, None)
+	shown = _free_file_name(name, frappe.session.user)
+	doc = _insert_own_file(shown, blob, None, None)
+	if doc.file_name != shown:
+		# Frappe adds a random part to the name on disk when any file already has it. The
+		# stored file keeps its own path (file_url); the person keeps the name they asked for.
+		frappe.db.set_value("File", doc.name, "file_name", shown, update_modified=False)
+		doc.file_name = shown
 	return {
 		"file": doc.name,
 		"file_name": doc.file_name,
@@ -736,6 +789,28 @@ def save(path, file_name=None) -> dict:
 		"size": len(blob),
 		"message": "Saved as a private file that only you can open.",
 	}
+
+
+def _free_file_name(name: str, person: str) -> str:
+	"""``name`` when the person holds no private file of that name, else ``stem (2).ext``,
+	``stem (3).ext`` and so on. Only their own files count: nobody else's name matters."""
+	stem, ext = os.path.splitext(name)
+	taken = set(
+		frappe.get_list(
+			"File",
+			filters={"owner": person, "is_private": 1, "file_name": ["like", f"{_like(stem)}%{_like(ext)}"]},
+			pluck="file_name",
+			limit_page_length=0,
+		)
+	)
+	candidate, n = name, 2
+	while candidate in taken:
+		candidate, n = f"{stem} ({n}){ext}", n + 1
+	return candidate
+
+
+def _like(text: str) -> str:
+	return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def close() -> dict:

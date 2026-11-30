@@ -80,7 +80,9 @@ _BROWSER = (
 _COMPUTER = (
 	"- You have a private computer for this person, with a web browser and a shell, that starts "
 	"logged out; never type a password or a payment detail, and the person can take over the "
-	"computer at any time."
+	"computer at any time. Keep the computer open while the conversation continues. Close it only "
+	"when the person says they are done or asks you to close it; it also closes by itself after "
+	"10 idle minutes."
 )
 
 # Codes after which the same push can work a minute later: the row stays Pending and

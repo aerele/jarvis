@@ -701,6 +701,12 @@ def _claim_and_run(
 		result = _held_to_the_card(name, args, structure, result)
 	if crash_tb or not (isinstance(result, dict) and result.get("ok")):
 		_discard_failed_dispatch(row, args, crash_tb, result=result, record=structure is None)
+	if not crash_tb and row.tool == "computer_open":
+		# The pool said no (busy, out of reach): a confirmed card that did not open anything is
+		# a failed card, not a success. Nothing is rolled back: the audit row of the try stays.
+		from jarvis.agents import computer
+
+		result = computer.not_done_failure(row.tool, result) or result
 	ok = not crash_tb and api.envelope_ok(row.tool, result)
 	if not ok and row.kind == "chat" and not row.get("collaboration_binding"):
 		# ...and a card that fails ends the run, as a failed write does.
