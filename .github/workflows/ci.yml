@@ -167,6 +167,11 @@ jobs:
           # Belt-and-braces: vitest already fails a non-watch run on an unhandled rejection, but
           # make node itself throw on one too so nothing rejects silently.
           NODE_OPTIONS: --unhandled-rejections=strict
+          # vitest starts one worker per visible core. A hosted runner gives this job its own
+          # 4 cores; the self-hosted VM shows all 12 to each of its concurrent jobs, so 5 jobs
+          # meant ~60 workers on 12 cores and 1s vi.waitFor checks timed out
+          # (Message.codeCopy.spec.js). Cap it there only; hosted keeps vitest's default.
+          VITEST_MAX_WORKERS: ${{ runner.environment == 'github-hosted' && '' || '3' }}
         run: |
           # `npm test` is `vitest run` (non-watch). Exactly one file is quarantined:
           #
@@ -177,7 +182,8 @@ jobs:
           # is out of scope for the CI change that added this job and must NOT be "fixed" here.
           # Excluding the one file lets the other 27 files (306 tests) gate PRs today. DELETE this
           # --exclude — re-including the file — the moment that assertion is repaired upstream.
-          npm test -- --exclude '**/support-thread.test.js'
+          npm test -- --exclude '**/support-thread.test.js' \
+            ${VITEST_MAX_WORKERS:+--minWorkers=1 --maxWorkers=$VITEST_MAX_WORKERS}
 
       - name: node:test (co-located src/**/*.test.js)
         working-directory: frontend
