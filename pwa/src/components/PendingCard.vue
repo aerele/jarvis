@@ -497,7 +497,7 @@ function tableNote(t) {
 			</ul>
 			<div v-for="(r, i) in card.rows || []" :key="'cr' + i" class="jv-pc-kv">
 				<span>{{ r.label }}</span
-				><b>{{ r.value }}</b>
+				><b style="white-space: pre-line">{{ r.value }}</b>
 			</div>
 			<template v-if="card.old_text">
 				<div class="jv-pc-kv">

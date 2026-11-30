@@ -178,6 +178,22 @@ class UserAgentNotReadyError(UserAgentUnavailableError):
 	SPA reads (``exc_type``) to keep asking until the agent is ready."""
 
 
+class UserAgentDeletedError(UserAgentUnavailableError):
+	"""The agent row is gone: the thread can only be read."""
+
+
+class UserAgentOffError(UserAgentUnavailableError):
+	"""The agent is switched off by its owner."""
+
+
+class UserAgentUnsharedError(frappe.PermissionError):
+	"""The person can no longer use the agent (it was unshared or belongs to someone else)."""
+
+
+class UserAgentsSwitchedOffError(frappe.PermissionError):
+	"""The site's custom agents switch is off."""
+
+
 def is_enabled() -> bool:
 	"""The site flag, read fresh (a switch-off applies to the next call). False on
 	any read failure (a site that has not migrated yet)."""
@@ -274,7 +290,7 @@ def require_enabled() -> None:
 	if not is_enabled():
 		frappe.throw(
 			_("Custom agents are turned off on this site. Ask your Jarvis admin to turn them on."),
-			frappe.PermissionError,
+			UserAgentsSwitchedOffError,
 		)
 
 
@@ -465,7 +481,7 @@ def get_usable(name: str, user: str) -> frappe._dict:
 
 	row = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True) if name else None
 	if not row or not access.reaches(row, user):
-		frappe.throw(_("This agent was not found, or it is not shared with you."), frappe.PermissionError)
+		frappe.throw(_("This agent was not found, or it is not shared with you."), UserAgentUnsharedError)
 	return row
 
 
@@ -479,7 +495,7 @@ def refuse_unusable(row) -> None:
 	"""Throw when ``row`` cannot chat or run now: switched off, or its current
 	content is not on the runtime (Pending or Failed)."""
 	if not cint(row.enabled):
-		frappe.throw(_("This agent is switched off. Turn it on to use it."), UserAgentUnavailableError)
+		frappe.throw(_("This agent is switched off. Turn it on to use it."), UserAgentOffError)
 	if not is_ready(row):
 		# Only a Pending agent will become ready by itself; a Failed one needs Retry sync.
 		pending = row.get("sync_status") == "Pending"
@@ -521,7 +537,7 @@ def mint_for_conversation(agent_id: str, user: str) -> str:
 	require_enabled()
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "name")
 	if not name:
-		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentUnavailableError)
+		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentDeletedError)
 	refuse_unusable(get_usable(name, user))
 	return mint_session(agent_id, user)
 
@@ -688,7 +704,7 @@ def refuse_send(conv_doc, *, count: bool = False):
 	require_enabled()
 	name = frappe.db.get_value(DOCTYPE, {"agent_id": agent_id}, "name")
 	if not name:
-		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentUnavailableError)
+		frappe.throw(_("This agent was deleted. Start a new chat."), UserAgentDeletedError)
 	refuse_unusable(get_usable(name, conv_doc.owner))
 	if count:
 		return door.admit(name, conv_doc.owner, kind="chat")

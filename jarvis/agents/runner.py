@@ -54,7 +54,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, think
+from jarvis.agents.steps import erp, flow, plan, think
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
@@ -74,7 +74,7 @@ JOB_TIMEOUT_S = 3 * 3600
 MAX_OUTPUT_CHARS = 60_000
 NOT_FOUND = "Routine not found."
 RUN_NOT_FOUND = "Run not found."
-BUSY = "This routine already has a run in progress, so this change did not start another."
+BUSY = "This routine is already running. Wait for it to finish, or stop it first."
 TOO_OFTEN = "This routine started too many times in the last hour. Try again later."
 NO_COUNT = "Jarvis cannot check this routine's starts right now. Try again in a minute."
 EXPIRED = "Nobody acted on this run for 7 days, so it stopped."
@@ -106,6 +106,25 @@ INTERNAL = "This step stopped with an error. An administrator can read the Error
 # Start
 
 
+class RoutineBusy(frappe.ValidationError):
+	"""The routine already has a run in progress. A trigger skips its start on this and
+	says nothing to the person; "Run now" shows the sentence."""
+
+
+def _lock_routine(routine: str) -> None:
+	"""Lock the routine row (``for_update``) until the caller's transaction ends, which
+	is after the new run row is inserted: a second start in parallel waits here and then
+	sees the first start's run."""
+	# system context: the routine row of a start the caller already checked
+	frappe.db.get_value(ROUTINE, routine, "name", for_update=True)
+
+
+def _refuse_if_busy(routine: str) -> None:
+	"""One run of a routine at a time, for every trigger. Call after ``_lock_routine``."""
+	if frappe.db.exists(RUN, {"routine": routine, "status": ["in", list(ACTIVE)]}):
+		frappe.throw(_(BUSY), RoutineBusy)
+
+
 def start(routine: str, *, trigger: str, run_user: str, context: dict | None = None) -> str:
 	"""Queue one run of ``routine`` as ``run_user`` and return the run name.
 
@@ -125,12 +144,10 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 	if trigger in ("schedule", "document_event") and not cint(row.enabled):
 		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
+	_lock_routine(routine)  # parallel starts of one routine queue up here
 	if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name")):
 		return existing
-	if trigger == "document_event" and frappe.db.exists(
-		RUN, {"routine": routine, "status": ["in", ["queued", "running"]]}
-	):
-		frappe.throw(_(BUSY))
+	_refuse_if_busy(routine)
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
@@ -306,6 +323,10 @@ def _drive(run: str, token: str | None = None) -> None:
 			now = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 			if now.status != "running" or now.job_token != token:
 				return  # the reaper or a person ended the run, or another job owns it
+			if not access.may_use(routine.agent, row.run_user):
+				# unshared, switched off or disabled since the last step: read nothing more
+				_finish(run, "failed", _(LOST_ACCESS))
+				return
 			ctx = S.StepContext(
 				run=run,
 				routine=row.routine,
@@ -522,8 +543,9 @@ def retry(run: str, by: str) -> str:
 	the new run's name. Only the run person may retry; the new run passes the door and
 	the tool check again. It copies the old run's step list, the outputs of the steps
 	before the failed one, the committed keys and the approval, so no item is written
-	twice; a run stopped at its gate asks for approval again. A second retry of the
-	same run returns the first retry."""
+	twice; a run stopped at its gate asks for approval again. A stopped run, and a run
+	whose approval is more than 24 hours old, start again at the gate and ask again
+	(``_retry_start``). A second retry of the same run returns the first retry."""
 	row = _run_row(run)
 	if not row or row.run_user != by:
 		frappe.throw(_(RUN_NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
@@ -535,16 +557,19 @@ def retry(run: str, by: str) -> str:
 	routine = _routine_row(row.routine)
 	if not routine or routine.routine_owner != by:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	_lock_routine(row.routine)
+	_refuse_if_busy(row.routine)
 	_count_start(row.routine)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
 	receipt = door.admit(routine.agent, by, kind="routine")
 	failed_no = cint(row.current_step)
+	start_no = _retry_start(row, old, failed_no)
 	before = {
 		(r.get("out") or "").strip()
 		for r in rows
-		if cint(r.get("step_no")) < failed_no and (r.get("out") or "").strip()
+		if cint(r.get("step_no")) < start_no and (r.get("out") or "").strip()
 	}
 	state = {k: v for k, v in old.items() if k in before or k == S.CONTEXT}
 	state.update(
@@ -553,26 +578,44 @@ def retry(run: str, by: str) -> str:
 			S.COMMITTED_KEY: list(old.get(S.COMMITTED_KEY) or []),
 			S.LIMITS_KEY: old.get(S.LIMITS_KEY) or {},
 			S.ORIGIN_KEY: old.get(S.ORIGIN_KEY) or run,
-			# the approved snapshots of the gates before the failed step, and the lineage
-			# of the outputs kept
-			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < failed_no},
+			# the approved snapshots of the gates before the first step to run, and the
+			# lineage of the outputs kept
+			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < start_no},
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
 		}
 	)
-	if old.get(S.APPROVER_KEY) == by:
-		state[S.APPROVER_KEY] = by
+	if start_no == failed_no and old.get(S.APPROVER_KEY) == by:
+		state[S.APPROVER_KEY] = by  # a gate that asks again sets its own approver
 	values = {
 		"routine": row.routine,
 		"routine_version": cint(row.routine_version),
 		"run_user": by,
 		"trigger": row.trigger,
-		"current_step": failed_no,
+		"current_step": start_no,
 		# a run stopped for its model budget never retries into a fresh budget
 		"model_calls": cint(row.model_calls),
 	}
 	return _insert_run(values, state, key, receipt)
+
+
+def _retry_start(row, old: dict, failed_no: int) -> int:
+	"""The step a retry starts at: the failed step, unless its approval may not be used
+	again. A stopped run never reuses its gate (the person pressed Stop in the middle of
+	the writes), and an approval older than 24 hours is not used either: the retry
+	starts at that gate, which asks again. Items already written stay in the committed
+	keys, so they are not written twice."""
+	gate_no = plan.gate_before(old, failed_no)
+	if gate_no is None:
+		return failed_no
+	if row.status != "stopped":
+		request = ((old.get(S.GATE_KEY) or {}).get(str(gate_no)) or {}).get("request")
+		if not request:
+			return failed_no  # the gate had nothing to approve, so there is no approval to age
+		if plan.approval_fresh(frappe.db.get_value(APPROVAL, request, "decided_at")):
+			return failed_no
+	return gate_no
 
 
 # Stop

@@ -537,6 +537,7 @@ class TestRoutineRunner(UserAgentCase):
 	def test_runs_without_a_key_store_null(self):
 		routine = self.routine(self.list_step())
 		a = runner.start(routine, trigger="manual", run_user=OWNER)
+		frappe.db.set_value(RUN, a, "status", "completed")  # one run at a time
 		b = runner.start(routine, trigger="manual", run_user=OWNER)
 		self.assertNotEqual(a, b)
 		self.assertEqual(frappe.get_all(RUN, filters={"routine": routine}, pluck="dedupe_key"), [None, None])

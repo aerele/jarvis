@@ -18,6 +18,7 @@ their published names - no duplicates:
 """
 
 import hashlib
+from contextlib import contextmanager
 
 import frappe
 
@@ -56,6 +57,7 @@ SETTINGS = "Jarvis Settings"
 # suspension, a container restart) can stay hidden; the revision covers every
 # change this bench makes itself, immediately.
 _CHAT_GATE_CACHE_KEY = "jarvis:chat_readiness_gate"
+_NO_BOOKKEEPING_FLAG = "jarvis_gate_no_bookkeeping"
 _CHAT_GATE_CACHE_TTL_S = 30
 
 # Every LOCAL input that can change what admin answers about readiness. A change
@@ -371,6 +373,40 @@ def _apply_age_seconds(requested_at):
 		return None
 
 
+@contextmanager
+def no_gate_bookkeeping():
+	"""Run the chat gate without its Jarvis Settings bookkeeping (the notice mirrors and
+	the ready marker). ``send_message`` wraps its gate calls in this: a write made there
+	sits in the send's own transaction, and once the transaction holds a write the
+	conversation write can no longer be replayed after a snapshot conflict (1020), so
+	the user's message is lost. The readiness poll and the daily sync keep the mirrors."""
+	previous = frappe.flags.get(_NO_BOOKKEEPING_FLAG)
+	frappe.flags[_NO_BOOKKEEPING_FLAG] = True
+	frappe.local.jarvis_gate_pending = None
+	try:
+		yield
+	finally:
+		frappe.flags[_NO_BOOKKEEPING_FLAG] = previous
+
+
+def flush_gate_bookkeeping() -> None:
+	"""Write what a gate call held back inside ``no_gate_bookkeeping``. ``send_message``
+	calls it after its conversation write, where the transaction already holds writes
+	and no replay is left to protect. Never raises: bookkeeping must not fail a send.
+	Without it the notices and the redaction rules would stay stale until a poll."""
+	pending = getattr(frappe.local, "jarvis_gate_pending", None)
+	frappe.local.jarvis_gate_pending = None
+	if not pending:
+		return
+	conn, raw = pending
+	try:
+		_mirror_connection(conn)
+		if conn.get("chat_readiness") == "Ready":
+			_mark_chat_ready(raw)
+	except Exception:
+		frappe.log_error(title="gate bookkeeping after send failed", message=frappe.get_traceback())
+
+
 def _write_is_durable() -> bool:
 	"""Would a write made right now survive the end of this request?
 
@@ -381,6 +417,8 @@ def _write_is_durable() -> bool:
 	for nothing. The paths that matter are POSTs (the SPA's readiness call, a chat
 	send) and background jobs, which is where the marker actually becomes durable.
 	"""
+	if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		return False
 	request = getattr(frappe.local, "request", None)
 	if request is None:
 		return True  # background job, CLI, test: no request to be rolled back
@@ -522,6 +560,37 @@ def _network_check_of(conn) -> dict:
 	return {key: str(raw.get(key) or "") for key in _NETWORK_CHECK_KEYS}
 
 
+def _mirror_connection(conn: dict) -> None:
+	"""Write the control plane's notices, redaction rules and policies from one
+	get_connection payload onto Jarvis Settings. Idempotent: each persist skips an
+	unchanged value."""
+	# Refresh the locally-mirrored release notice on this gate's cadence so an
+	# active user sees an activate/clear without waiting for the daily sync.
+	release_notice.persist(conn.get("release_notice") or {})
+	# Same cadence: mirror the fleet-wide operator announcement for the soft banner.
+	announcement.persist(conn.get("announcement") or {})
+	# Same cadence for the maintenance hold. Marker-aware (see persist_from_connection): an
+	# old/rolled-back CP (no marker) clears; present key = authoritative; an absent key on a
+	# current CP = transient -> keep last-known, so a partial payload can't clear a live hold.
+	maintenance_notice.persist_from_connection(conn)
+	# Same cadence: mirror the backend-owned egress redaction rules for the chat backstop.
+	from jarvis.chat import egress_rules
+
+	egress_rules.persist(conn.get("redaction_patterns"))
+
+	# Same cadence: mirror the operator's holiday-touch policy. daily=False: the gate runs
+	# about every 30 s, so it writes only on change and never stamps the sync time. Skipped
+	# when the request will not commit (the desk's boot GET is rolled back): the write would
+	# be discarded and would take a row lock on Jarvis Settings for nothing. persist never raises.
+	if _write_is_durable():
+		holiday_policy.persist(conn, daily=False)
+		try:
+			native_runtime.persist(conn)
+		except Exception:
+			# Bookkeeping must never block chat.
+			frappe.log_error(title="native_runtime.persist failed", message=frappe.get_traceback())
+
+
 def _admin_chat_gate() -> dict:
 	"""Last managed ready-gate: ask admin whether the customer's container is
 	actually provisioned enough to serve chat. v1-tolerant.
@@ -589,30 +658,13 @@ def _admin_chat_gate() -> dict:
 				expires_in_sec=_UNCONFIRMED_CACHE_TTL_S,
 			)
 		return verdict
-	# Refresh the locally-mirrored release notice on this gate's cadence so an
-	# active user sees an activate/clear without waiting for the daily sync.
-	release_notice.persist(conn.get("release_notice") or {})
-	# Same cadence: mirror the fleet-wide operator announcement for the soft banner.
-	announcement.persist(conn.get("announcement") or {})
-	# Same cadence for the maintenance hold. Marker-aware (see persist_from_connection): an
-	# old/rolled-back CP (no marker) clears; present key = authoritative; an absent key on a
-	# current CP = transient -> keep last-known, so a partial payload can't clear a live hold.
-	maintenance_notice.persist_from_connection(conn)
-	# Same cadence: mirror the backend-owned egress redaction rules for the chat backstop.
-	from jarvis.chat import egress_rules
-
-	egress_rules.persist(conn.get("redaction_patterns"))
-	# Same cadence: mirror the operator's holiday-touch policy. daily=False: the gate runs
-	# about every 30 s, so it writes only on change and never stamps the sync time. Skipped
-	# when the request will not commit (the desk's boot GET is rolled back): the write would
-	# be discarded and would take a row lock on Jarvis Settings for nothing. persist never raises.
-	if _write_is_durable():
-		holiday_policy.persist(conn, daily=False)
-		try:
-			native_runtime.persist(conn)
-		except Exception:
-			# Bookkeeping must never block chat.
-			frappe.log_error(title="native_runtime.persist failed", message=frappe.get_traceback())
+	if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		# Inside a send's transaction: keep the payload, and the send writes it once
+		# its own conversation write is down (flush_gate_bookkeeping). Not cached below,
+		# so a send that never gets that far leaves the next gate call to fetch again.
+		frappe.local.jarvis_gate_pending = (conn, raw)
+	else:
+		_mirror_connection(conn)
 	notice = conn.get("billing_notice") or {}
 	if "chat_readiness" in conn and conn["chat_readiness"] != "Ready":
 		# Authority-repair incident (review plan 04 P0-6): admin's strict resolver
@@ -694,7 +746,8 @@ def _admin_chat_gate() -> dict:
 	# must not be promoted into the cohort whose chat survives an outage.
 	if conn.get("chat_readiness") == "Ready":
 		_mark_chat_ready(raw)
-	cache.set_value(cache_key, {"notice": notice}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S)
+	if not frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		cache.set_value(cache_key, {"notice": notice}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S)
 	return {"ready": True, "reason": None, "billing_notice": notice}
 
 

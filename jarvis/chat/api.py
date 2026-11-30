@@ -1906,6 +1906,7 @@ import uuid
 
 from frappe import _
 
+from jarvis.account import flush_gate_bookkeeping, no_gate_bookkeeping
 from jarvis.chat import device, role_profiles
 from jarvis.chat.agent_client import AgentSession
 from jarvis.chat.entities import scrub
@@ -2625,7 +2626,8 @@ def send_message(
 	t0 = time.monotonic()
 	user = frappe.session.user
 
-	ok, reason = validate_can_send(user)
+	with no_gate_bookkeeping():
+		ok, reason = validate_can_send(user)
 	if not ok:
 		return _send_rejection(user, reason)
 	requested_origin = _origin_page_from_context(context)
@@ -2699,7 +2701,7 @@ def send_message(
 		# Nothing started yet: answer like the other plain refusals instead of an
 		# exception, which the delivery receipt would report as an interrupted send.
 		frappe.clear_last_message()
-		return {"ok": False, "reason": "agent_unavailable", "message": str(refusal)}
+		return {"ok": False, "reason": door.refusal_code(refusal), "message": str(refusal)}
 
 	# Every field this send changes on the conversation row is collected here and
 	# persisted as ONE locked, targeted write (see below, right before
@@ -2816,7 +2818,8 @@ def send_message(
 		eff_model, _prov = _resolve_model_and_provider(conv_doc)
 	except Exception:
 		eff_model = ""
-	ok, reason = validate_can_send(user, model=eff_model)
+	with no_gate_bookkeeping():
+		ok, reason = validate_can_send(user, model=eff_model)
 	if not ok:
 		return _send_rejection(user, reason)
 
@@ -2973,6 +2976,7 @@ def send_message(
 	# pre-fix behaviour, since a brand-new/just-reused conversation has no
 	# concurrent writer yet in practice.
 	txn.replay_on_conflict(_write_conv, label="chat.send_message conversation")
+	flush_gate_bookkeeping()
 
 	# Persist the user message with next seq value
 	seq = _next_seq(conversation)

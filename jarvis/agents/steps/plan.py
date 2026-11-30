@@ -30,9 +30,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import timedelta
 
 import frappe
 from frappe import _
+from frappe.utils import get_datetime, now_datetime
 
 from jarvis.agents.steps import (
 	APPROVER_KEY,
@@ -61,6 +63,9 @@ SYSTEM_FIELDS = frozenset(
 WRITE_TOOLS = {"erp.create_draft": "create_doc", "erp.update": "update_doc", "erp.send_email": "send_email"}
 FETCH_STEPS = ("erp.list", "erp.get")
 NO_APPROVAL = "This step needs an approval first."
+# An approval is good for 24 hours from the moment it was given.
+APPROVAL_MAX_AGE = timedelta(hours=24)
+APPROVAL_OLD = "This approval is more than 24 hours old. Approve again."
 CHANGED = "What was approved does not match what this step would write, so nothing was written."
 _ADDRESS_RE = re.compile(
 	r"^[^@\s,;<>\"'()\[\]\\]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)+$"
@@ -550,6 +555,12 @@ def gate_before(state: dict, step_no: int) -> int | None:
 	return max(before) if before else None
 
 
+def approval_fresh(decided_at) -> bool:
+	"""True when an approval given at ``decided_at`` is at most ``APPROVAL_MAX_AGE`` old.
+	No time on the request means not fresh."""
+	return bool(decided_at) and now_datetime() - get_datetime(decided_at) <= APPROVAL_MAX_AGE
+
+
 def approved(ctx: StepContext, step: str) -> list[tuple[int, dict]]:
 	"""``[(index, args)]`` this write step may write: the approved snapshot of its gate,
 	after checking the request is Approved by the approver and nothing changed."""
@@ -565,10 +576,15 @@ def approved(ctx: StepContext, step: str) -> list[tuple[int, dict]]:
 		return []
 	# system context: the gate request of this run, read to bind the snapshot to it
 	request = frappe.db.get_value(
-		APPROVAL, snap.get("request"), ["status", "decided_by", "routine_run", "context_md"], as_dict=True
+		APPROVAL,
+		snap.get("request"),
+		["status", "decided_by", "routine_run", "context_md", "decided_at"],
+		as_dict=True,
 	)
 	if not request or request.status != "Approved" or request.routine_run != snap.get("run"):
 		raise StepError("not_approved", NO_APPROVAL)
+	if not approval_fresh(request.decided_at):
+		raise StepError("not_approved", APPROVAL_OLD)
 	if request.decided_by != ctx.state.get(APPROVER_KEY):
 		raise StepError("not_approved", NO_APPROVAL)
 	expected = digest(snap["request"], snap["run"], snap.get("items") or [], request.context_md or "")

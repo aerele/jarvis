@@ -106,6 +106,13 @@ from jarvis.exceptions import AgentUnreachableError
 
 CONNECT_TIMEOUT_SECONDS = 10
 
+# sessions.create and sessions.patch wait on the gateway's own preflight and snapshot
+# work, which takes 7 s at the median and over 13 s at p90 on a 1 CPU tenant. The
+# 10 s connect time-out failed one in five of them while the gateway still finished
+# the work, so these two calls have their own, longer, time-out.
+SESSION_RPC_TIMEOUT_SECONDS = 30
+_DEFAULT_SESSION_LABEL = "jarvis-chat"
+
 # A dormant / just-recreated container's gateway is unreachable for ~10-30s
 # while `compose up -d` recreates it (see jarvis/api.py rotate_agent_token) or
 # while a rotated-dormant container spins back up. A single 10s connect with no
@@ -1114,8 +1121,10 @@ class AgentSession:
 	def create_session(self, label: str = "jarvis-chat") -> str:
 		params = {"label": label}
 		try:
-			res = self._request("sessions.create", params, timeout_s=CONNECT_TIMEOUT_SECONDS)
+			res = self._request("sessions.create", params, timeout_s=SESSION_RPC_TIMEOUT_SECONDS)
 		except AgentUnreachableError as e:
+			if e.code == "ack-timeout":
+				return self._created_before_timeout(label, e)
 			# agent 2026.9+ makes a MULTI-AGENT roster (>=1 marketplace-agent
 			# delegate installed) reject an unscoped session and demand the caller
 			# name an agent. Retry naming the primary agent (the fleet-agent template
@@ -1136,7 +1145,7 @@ class AgentSession:
 			res = self._request(
 				"sessions.create",
 				{**params, "agentId": _PRIMARY_AGENT_ID},
-				timeout_s=CONNECT_TIMEOUT_SECONDS,
+				timeout_s=SESSION_RPC_TIMEOUT_SECONDS,
 			)
 		key = (res.get("payload") or {}).get("key")
 		if not key:
@@ -1145,6 +1154,26 @@ class AgentSession:
 
 		session_claims.claim(key)
 		return key
+
+	def _created_before_timeout(self, label: str, timeout: AgentUnreachableError) -> str:
+		"""A sessions.create that timed out may still have finished on the gateway (it
+		does, under CPU pressure). Look the session up by its label and reuse it, so a
+		retry does not make a second one. Only a label that names one session is used:
+		the shared default label, or two matches, is not safe to guess from, and then
+		the original time-out is raised."""
+		from jarvis.chat import session_claims
+
+		if label == _DEFAULT_SESSION_LABEL:
+			raise timeout
+		try:
+			rows = self.list_sessions(timeout_s=SESSION_RPC_TIMEOUT_SECONDS)
+		except AgentUnreachableError:
+			raise timeout from None
+		keys = [r.get("key") for r in rows if r.get("label") == label and r.get("key")]
+		if len(keys) != 1:
+			raise timeout
+		session_claims.claim(keys[0])
+		return keys[0]
 
 	# -- Gateway-native turn model (chat.send + chat.history + sessions.*) --
 	# Mirrors agent's own UI gateway client so the bench can drive a turn
@@ -1409,7 +1438,7 @@ class AgentSession:
 		self,
 		session_key: str,
 		*,
-		timeout_s: float = CONNECT_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_RPC_TIMEOUT_SECONDS,
 	) -> dict:
 		"""Drop the session's model override so the agent's configured default -
 		and, crucially, its ``model.fallbacks`` chain - applies again.
@@ -1479,7 +1508,7 @@ class AgentSession:
 		session_key: str,
 		model_ref: str | None,
 		*,
-		timeout_s: float = CONNECT_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_RPC_TIMEOUT_SECONDS,
 	) -> None:
 		"""Point the session at ``model_ref`` (``"<provider>/<model>"`` or
 		bare ``"<model>"``) via ``sessions.patch``. chat.send has no per-turn
@@ -1790,7 +1819,7 @@ class AgentSession:
 			self.set_session_model(
 				session_key,
 				model_ref_for_gateway(provider, model),
-				timeout_s=CONNECT_TIMEOUT_SECONDS,
+				timeout_s=SESSION_RPC_TIMEOUT_SECONDS,
 			)
 
 	def fire_agent(

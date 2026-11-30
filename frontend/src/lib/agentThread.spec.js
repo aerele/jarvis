@@ -6,6 +6,7 @@ import {
 	isRootAgentThread,
 	lastAgent,
 	markAgentUnavailable,
+	refusalLocksThread,
 	openAgentThread,
 	rememberAgent,
 	seedAgentThread,
@@ -80,6 +81,20 @@ describe("agentThread state", () => {
 		markAgentUnavailable();
 		expect(agentThread.agentRow).toBe("");
 		expect(isAgentThreadOn("C1")).toBe(true);
+	});
+
+	it("locks the thread only for a deleted or unshared agent", () => {
+		for (const reason of ["agent_deleted", "agent_unshared", "agent_unavailable"])
+			expect(refusalLocksThread(reason)).toBe(true);
+		for (const reason of [
+			"agent_off",
+			"agent_not_ready",
+			"budget_used",
+			"busy",
+			"",
+			undefined,
+		])
+			expect(refusalLocksThread(reason)).toBe(false);
 	});
 
 	it("clears everything", () => {
