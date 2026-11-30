@@ -236,12 +236,14 @@ describe("the picture and the close", () => {
 	it("a picture answer that says closed stops the pictures and reads the card", async () => {
 		const w = await mountSection();
 		api.getPreview.mockResolvedValue({ image: null, at: null, closed: true });
+		api.getComputer.mockResolvedValue(info({ state: "closed" }));
 		api.getComputer.mockClear();
 		api.getPreview.mockClear();
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(api.getPreview).toHaveBeenCalledTimes(1);
 		expect(api.getComputer).toHaveBeenCalledTimes(1);
 		await vi.advanceTimersByTimeAsync(9000);
+		// no more pictures; the state is still read so a reopen is seen
 		expect(api.getPreview).toHaveBeenCalledTimes(1);
 		w.unmount();
 		mounted.splice(mounted.indexOf(w), 1);
@@ -261,8 +263,28 @@ describe("polling", () => {
 		expect(api.getComputer).toHaveBeenCalledTimes(3);
 	});
 
-	it("does not poll while closed", async () => {
+	it("keeps reading the state while closed, and asks for no picture", async () => {
+		// the agent opens the computer from the chat: the card must notice by itself
 		api.getComputer.mockResolvedValue(info({ state: "closed" }));
+		await mountSection();
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(api.getComputer).toHaveBeenCalledTimes(5);
+		expect(api.getPreview).not.toHaveBeenCalled();
+	});
+
+	it("shows the desktop as soon as the agent opens the computer", async () => {
+		api.getComputer.mockResolvedValue(info({ state: "closed" }));
+		const w = await mountSection();
+		expect(w.find("img").exists()).toBe(false);
+		api.getComputer.mockResolvedValue(info({ state: "ready" }));
+		await vi.advanceTimersByTimeAsync(5000);
+		await flushPromises();
+		expect(api.getPreview).toHaveBeenCalled();
+		expect(w.text()).toContain("Agent is working");
+	});
+
+	it("does not read at all when this agent has no computer", async () => {
+		api.getComputer.mockResolvedValue(info({ state: "off", enabled: false }));
 		await mountSection();
 		await vi.advanceTimersByTimeAsync(20000);
 		expect(api.getComputer).toHaveBeenCalledTimes(1);

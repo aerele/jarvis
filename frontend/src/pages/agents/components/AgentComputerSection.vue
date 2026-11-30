@@ -166,8 +166,7 @@ async function loadPreview() {
 	try {
 		const res = await api.getPreview(props.agent.name);
 		if (res && res.closed) {
-			// closed while the request was out: stop asking and read the card
-			stopPolling();
+			// closed while the request was out: read the card, which stops the picture
 			load();
 		} else if (res && res.image) {
 			picture.value = res.image;
@@ -179,18 +178,33 @@ async function loadPreview() {
 		previewBusy = false;
 	}
 }
+// The agent opens the computer from the chat, so the card cannot know when it
+// happens: while this agent has a computer, the card keeps reading its state
+// (closed too, a cheap read) and shows the desktop as soon as it is open.
+function hasComputer() {
+	return !!info.value && info.value.state !== "off";
+}
 function syncPolling() {
-	const want = info.value?.state === "ready" && !document.hidden;
-	if (want && !timer) timer = setInterval(() => load(), POLL_MS);
-	if (want && !previewTimer) {
+	const visible = !document.hidden;
+	const watchState = hasComputer() && visible;
+	const ready = info.value?.state === "ready" && visible;
+	if (watchState && !timer) timer = setInterval(() => load(), POLL_MS);
+	if (!watchState && timer) {
+		clearInterval(timer);
+		timer = null;
+	}
+	if (ready && !previewTimer) {
 		loadPreview();
 		previewTimer = setInterval(loadPreview, PREVIEW_MS);
 	}
-	if (!want) stopPolling();
+	if (!ready && previewTimer) {
+		clearInterval(previewTimer);
+		previewTimer = null;
+	}
 	if (info.value?.state !== "ready") picture.value = "";
 }
 function onVisibility() {
-	if (!document.hidden && info.value?.state === "ready") load();
+	if (!document.hidden && hasComputer()) load();
 	syncPolling();
 }
 
