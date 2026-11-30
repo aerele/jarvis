@@ -60,6 +60,8 @@ class TestUnifiedBrakeCovered(FrappeTestCase):
 					# The root agent's builder saves: an agent or a routine runs unattended later.
 					"save_agent",
 					"save_routine",
+					# RC16: opening an agent's computer is always the person's own confirm.
+					"computer_open",
 				}
 			),
 		)

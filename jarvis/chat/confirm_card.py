@@ -265,6 +265,11 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 		return _import_card(args, preview)
 	if tool == "schedule_run":
 		return _schedule_card(args)
+	if tool == "computer_open":
+		# RC16: built from the sealed call (the gate's precheck): the sites and files sent.
+		from jarvis.agents import computer
+
+		return computer.confirm_card(args)
 	if tool in ("save_agent", "save_routine"):
 		# Built from the call in its final form (the gate's precheck), exactly as saved.
 		from jarvis.agents import builder

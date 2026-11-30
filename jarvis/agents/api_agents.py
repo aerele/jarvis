@@ -49,6 +49,8 @@ UPDATE_KEYS = frozenset(
 		"memory_enabled",
 		"telegram_enabled",
 		"telegram_bot_token",
+		"computer",
+		"computer_sites",
 	}
 )
 # Keys frappe adds to a request that are not fields of the agent.
@@ -429,9 +431,11 @@ def _apply(doc, key: str, value) -> None:
 		doc.tools_json = json.dumps(_as_list(value, "tools"))
 	elif key == "skills":
 		doc.skills_json = json.dumps(_as_list(value, "skills"))
+	elif key == "computer_sites":
+		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
 		doc.set("connector_actions", [_action_row(i) for i in _as_list(value, "connector_actions")])
-	elif key in ("enabled", "memory_enabled", "telegram_enabled"):
+	elif key in ("enabled", "memory_enabled", "telegram_enabled", "computer"):
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)

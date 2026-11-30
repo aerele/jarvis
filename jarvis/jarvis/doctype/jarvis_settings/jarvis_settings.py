@@ -1249,6 +1249,12 @@ class JarvisSettings(Document):
 			from jarvis.chat.user_agent_sync import on_browser_switch_changed
 
 			on_browser_switch_changed()
+		if before and self.has_value_changed("enable_user_agents"):
+			# The computer is offered only while user agents are on (its operator values
+			# live in site config): close every open computer and re-sync when it changes.
+			from jarvis.chat.user_agent_sync import on_computer_switch_changed
+
+			on_computer_switch_changed()
 		# #731: runs BEFORE the unified-LLM early returns below so a settings save
 		# that both reconfigures the LLM and disables the wiki still scrubs.
 		self._maybe_scrub_wiki_on_disable()

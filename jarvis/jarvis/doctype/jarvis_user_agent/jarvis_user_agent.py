@@ -42,6 +42,7 @@ SYNC_FIELDS = (
 	"memory_enabled",
 	"telegram_enabled",
 	"telegram_bot_token",
+	"computer",
 )
 _SCHEDULE_FIELDS = (
 	"enabled",
@@ -67,6 +68,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._settle_level()
 		self._validate_tools()
 		self._validate_browser()
+		self._validate_computer()
 		self._validate_runnable()
 		self._validate_card()
 		self._validate_telegram()
@@ -80,6 +82,29 @@ class JarvisUserAgent(NotRenamable, Document):
 			from jarvis.chat import user_agent_sync
 
 			user_agent_sync.request_sync()
+		from jarvis.agents import computer
+
+		computer.safely(self._close_computers)
+
+	def _close_computers(self):
+		"""Amendments 17: the computer, the agent switched off, or a share taken away ends
+		the open computers of the people it concerns, at once."""
+		before = self.get_doc_before_save()
+		if not before or not frappe.db.exists(
+			"Jarvis Computer Session", {"agent": self.name, "state": "ready"}
+		):
+			return
+		from jarvis.agents import computer
+
+		if not cint(self.computer) or not cint(self.enabled):
+			computer.close_all_for_agent(self.name, "the agent or its computer was switched off")
+			return
+		if self._changed("computer_sites"):
+			# A computer holds the list it was opened with: the next open gets the new one.
+			computer.close_all_for_agent(self.name, "the agent's list of sites changed")
+			return
+		row = frappe._dict(name=self.name, owner=self.owner, enabled=self.enabled, visibility=self.visibility)
+		computer.release_unreachable(row, "the agent is no longer shared with the person")
 
 	def on_trash(self):
 		self._refuse_tool_write()
@@ -89,6 +114,10 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Everyone's memory of this agent goes with it (it would block the delete as a link).
 		memory.delete_for_agent(self.name)
+		from jarvis.agents import computer
+
+		# Every person's open computer with it closes; their computer log stays theirs.
+		computer.safely(lambda: computer.close_all_for_agent(self.name, "the agent was deleted"))
 		# The people's threads with it would sit in the root chat list with nothing to
 		# talk to. Archive them (system context: the owner deletes, the threads belong
 		# to everyone who used the agent). A run's chat is left as it was.
@@ -362,6 +391,38 @@ class JarvisUserAgent(NotRenamable, Document):
 				problem := card.connector_action_problem(row.connector, row.action)
 			):
 				frappe.throw(_("Row {0}: {1}").format(row.idx, problem))
+
+	def _validate_computer(self):
+		"""Amendments 17: switching the computer on needs the site to offer it, and the
+		agent's other tools must leave room for the nine computer tools under the cap. The
+		list of sites is stored normalised, one per line, at most 50."""
+		from jarvis.agents import computer
+
+		if self._changed("computer_sites"):
+			sites, bad = computer.normalise_sites(self.computer_sites)
+			if bad is not None:
+				frappe.throw(
+					_(
+						"{0} is not a public website. Write one site per line, like example.com or *.example.com."
+					).format(frappe.bold(escape_html(bad[:80])))
+				)
+			if len(sites) > computer.MAX_SITES:
+				frappe.throw(_("List at most {0} websites.").format(computer.MAX_SITES))
+			self.computer_sites = "\n".join(sites)
+		if not cint(self.computer):
+			return
+
+		if self._changed("computer") and not computer.available():
+			frappe.throw(
+				_("The computer is not available on this site. Ask your Jarvis admin to turn it on.")
+			)
+		if not user_agents.computer_fits(self):
+			frappe.throw(
+				_(
+					"This agent can do too many other things to also have a computer. Set it to Read only, "
+					"or pick fewer tools, then turn the computer on."
+				)
+			)
 
 	def _validate_runnable(self):
 		"""The runtime refuses a whole push for an agent with no tools and no shell, so

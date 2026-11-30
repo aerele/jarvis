@@ -1,0 +1,120 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-30 10:00:00.000000",
+ "description": "One private computer of one agent for one person. Written only by the server after an access check.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "agent",
+  "agent_id",
+  "person",
+  "lease",
+  "state",
+  "control",
+  "live_key",
+  "started_at",
+  "last_used_at",
+  "closed_at",
+  "close_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "label": "Agent",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "The Jarvis User Agent row name. Not a link, so deleting the agent keeps the history."
+  },
+  {
+   "fieldname": "agent_id",
+   "fieldtype": "Data",
+   "label": "Agent id"
+  },
+  {
+   "fieldname": "person",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "The person this computer works for. Only they can read this row."
+  },
+  {
+   "fieldname": "lease",
+   "fieldtype": "Data",
+   "label": "Lease",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The pool's lease for this computer."
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "options": "ready\nclosed",
+   "default": "ready",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "control",
+   "fieldtype": "Select",
+   "label": "In control",
+   "options": "agent\nperson",
+   "default": "agent",
+   "description": "agent: the agent works the computer. person: the person took over; the agent waits until they hand it back."
+  },
+  {
+   "fieldname": "live_key",
+   "fieldtype": "Data",
+   "label": "Live key",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Set while the computer is open, empty when closed: one open computer per agent and person."
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started"
+  },
+  {
+   "fieldname": "last_used_at",
+   "fieldtype": "Datetime",
+   "label": "Last used"
+  },
+  {
+   "fieldname": "closed_at",
+   "fieldtype": "Datetime",
+   "label": "Closed"
+  },
+  {
+   "fieldname": "close_reason",
+   "fieldtype": "Data",
+   "label": "Why it closed"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-30 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Computer Session",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

@@ -34,6 +34,8 @@
   "allow_browser",
   "browser_mode",
   "browser_sites",
+  "computer",
+  "computer_sites",
   "sync_section",
   "sync_status",
   "sync_error",
@@ -245,6 +247,20 @@
    "description": "One site per line, for example portal.gst.gov.in. Its subdomains are included. 1 to 30 sites."
   },
   {
+   "default": "0",
+   "fieldname": "computer",
+   "fieldtype": "Check",
+   "label": "Has a computer",
+   "description": "On: the agent can open a private computer with a web browser and a shell for the person using it. Needs the computer to be set up for this site by Jarvis support."
+  },
+  {
+   "depends_on": "eval:doc.computer",
+   "description": "The websites the computer may open, one per line, at most 50. example.com opens only example.com; *.example.com opens its subdomains. Empty: no website can be opened.",
+   "fieldname": "computer_sites",
+   "fieldtype": "Small Text",
+   "label": "Websites the computer may open"
+  },
+  {
    "fieldname": "sync_section",
    "fieldtype": "Section Break",
    "label": "Runtime sync"
@@ -386,7 +402,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-29 10:00:00.000000",
+ "modified": "2026-11-30 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

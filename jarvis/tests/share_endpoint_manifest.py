@@ -137,6 +137,17 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_computer",
+	"The caller's own computer with an agent they may use, keyed by agent and session user (never an argument); no conversation lookup.",
+	"""
+    get_computer
+    take_control
+    hand_back
+    close_computer
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_agents",
 	"The caller's own user agents (Jarvis User Agent cards, access rows, pick lists): owner or may_use checks on agent names, never a conversation lookup; shared chat identifiers grant no authority.",
 	"""

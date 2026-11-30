@@ -37,6 +37,7 @@ FIELDS = {
 		"telegram_bot_token",
 		"telegram_bot_username",
 		"ability_level",
+		"computer",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),
 	"Jarvis User Agent Connector Action": ("connector", "action"),
@@ -91,6 +92,18 @@ FIELDS = {
 	),
 	"Jarvis Channel Link": ("channel", "account", "sender_id", "user", "status", "linked_at"),
 	"Jarvis Channel Link Code": ("code_hash", "user", "agent", "expires_at", "used_at"),
+	"Jarvis Computer Session": (
+		"agent",
+		"agent_id",
+		"person",
+		"lease",
+		"state",
+		"control",
+		"live_key",
+		"started_at",
+		"last_used_at",
+	),
+	"Jarvis Computer Action": ("session", "agent", "person", "action", "target", "duration_ms", "ok"),
 	"Jarvis Approval Request": ("routine_run",),
 }
 
@@ -122,6 +135,7 @@ ENDPOINTS = {
 		"list_agent_runs",
 	),
 	"api_channels": ("start_channel_link", "unlink_channel"),
+	"api_computer": ("get_computer", "take_control", "hand_back", "close_computer"),
 }
 
 # (doctype, the field that names the person a row belongs to)
@@ -132,6 +146,8 @@ PRIVATE = (
 	("Jarvis Routine Run Step", "run_as"),
 	("Jarvis Channel Link", "user"),
 	("Jarvis Channel Link Code", "user"),
+	("Jarvis Computer Session", "person"),
+	("Jarvis Computer Action", "person"),
 )
 
 UNIQUE_INDEXES = (
@@ -164,6 +180,8 @@ def _seed_for_user_a() -> dict[str, str]:
 			"status": "active",
 		},
 		"Jarvis Channel Link Code": {"code_hash": frappe.generate_hash(length=32), "user": USER_A},
+		"Jarvis Computer Session": {"agent": agent, "person": USER_A, "state": "ready"},
+		"Jarvis Computer Action": {"agent": agent, "person": USER_A, "action": "open"},
 	}
 	names = {}
 	for doctype, fields in values.items():
@@ -462,7 +480,9 @@ class TestAgentsContract(FrappeTestCase):
 			doc = frappe.get_doc(doctype, name)  # to hand the hook the row
 			with self.subTest(doctype=doctype, who="owner"):
 				self.assertTrue(frappe.get_attr(hook)(doc, "read", USER_A))
-				self.assertTrue(frappe.get_attr(hook)(doc, "write", USER_A))
+				# A computer row is server state (Amendments 17): its person may only read it.
+				may_write = doctype not in ("Jarvis Computer Session", "Jarvis Computer Action")
+				self.assertEqual(frappe.get_attr(hook)(doc, "write", USER_A), may_write)
 				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user="Administrator"))
 
 	def test_routine_store_is_the_write_path(self):

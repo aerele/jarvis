@@ -220,6 +220,18 @@ _TOOL_NAMES: tuple[str, ...] = (
 	"save_agent",
 	"propose_routine",
 	"save_routine",
+	# The agent's private computer (a browser and a shell on the computer pool), one per
+	# agent and person. Only in a user agent's own web chat while the site and the agent
+	# have the computer on. See jarvis.agents.computer.
+	"computer_open",
+	"computer_browse",
+	"computer_look",
+	"computer_act",
+	"computer_screenshot",
+	"computer_shell",
+	"computer_file",
+	"computer_save",
+	"computer_close",
 )
 
 

@@ -39,6 +39,8 @@ list_app_modules read_app_source get_cycle_count_inputs get_purchase_match_input
 prepare_reorder_review recall record_agent_run record_app_wiki remember run_stock_variance_evaluation save_agent_dashboard stage_ticket_triage_proposals
 save_dashboard schedule_run update_wiki
 propose_agent save_agent propose_routine save_routine
+computer_open computer_browse computer_look computer_act computer_screenshot computer_shell
+computer_file computer_save computer_close
 """.split()
 )
 

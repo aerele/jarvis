@@ -2374,6 +2374,12 @@ _WRITE_TOOLS = frozenset(
 		# Rewrites the user's durable memory, which every later chat reads. Audited, not
 		# gated; a File Box, agent or scheduled run is refused it (remember.py).
 		"remember",
+		# Saves a file from the agent's computer as a private, unattached File of the
+		# person: a file of their own, like an export, so audited and never gated
+		# (Amendments 17). Attaching it to a record is attach_to_doc, which asks.
+		"computer_save",
+		# RC16: opening the computer asks the person once (a card), see _GATED_WRITES.
+		"computer_open",
 		# Audited but NOT gated (see _GATED_WRITES comment below):
 		# download_pdf/export_excel both insert a private, unattached File doc
 		# - real DB writes that need an audit trail, not a
@@ -2488,6 +2494,8 @@ _GATED_WRITES = frozenset(
 		# Build or change the person's own agent or routine (jarvis.agents.builder).
 		"save_agent",
 		"save_routine",
+		# RC16: a new computer for an agent opens only after the person confirms.
+		"computer_open",
 	}
 )
 # #493: the agent-facing wiki surface, refused wholesale when the operator has
@@ -2575,6 +2583,8 @@ _BRAKE = frozenset(
 		# An agent or a routine is what later runs unattended as the person: every save asks.
 		"save_agent",
 		"save_routine",
+		# RC16: auto mode, "confirm all", a macro or a skill run never open the computer.
+		"computer_open",
 	}
 )
 # The unified COVERED set (design §3 A4): every gated write that is NOT a brake
@@ -3142,6 +3152,10 @@ def _describe_call(tool: str, args: dict) -> str:
 		from jarvis.agents import builder
 
 		return builder.describe_save(tool, a)
+	if tool == "computer_open":
+		from jarvis.agents import computer
+
+		return computer.describe(a)
 	parts = [tool]
 	for key in (
 		"doctype",
@@ -4099,7 +4113,7 @@ def _build_park_card(
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
-	if tool in ("save_agent", "save_routine"):
+	if tool in ("save_agent", "save_routine", "computer_open"):
 		# The card is the only place the person sees what an agent or routine save does
 		# (Amendments 9): no card, no park, never the one-line fallback.
 		card = confirm_card.build_card(tool, args, preview)
@@ -4339,6 +4353,14 @@ def _connector_precheck_refusal(tool: str, args) -> dict | None:
 	refusal = scrub_value(refusal)
 	_record_tool_audit(tool, args, refusal)
 	return {"ok": True, "data": refusal}
+
+
+def _computer_reuse_ok(args) -> bool:
+	"""RC16: ``computer_open`` without a card only to reuse the live computer the person
+	already confirmed (no new files). ``computer.reuse_without_card`` fails closed."""
+	from jarvis.agents import computer
+
+	return computer.reuse_without_card(args)
 
 
 def _connector_call_is_safe_read(args) -> bool:
@@ -5019,11 +5041,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# _SKILL_AUTORUN_NEVER unchanged (writes still park; the partition invariants
 	# hold); only a proven safe read is exempted here.
 	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
+	# RC16: the computer the person already confirmed is reused without a second card.
+	_computer_reuse = tool == "computer_open" and _computer_reuse_ok(args)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
 		or (shared_permit and tool_kind(tool) == "write")
-	) and not _connector_safe_read:
+	) and not (_connector_safe_read or _computer_reuse):
 		from jarvis.chat import events, pending_confirm
 		from jarvis.tools._bulk import _MAX_BATCH
 
@@ -5509,6 +5533,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					if fields and isinstance(refused.get("error"), dict):
 						refused["error"]["fields"] = fields
 				return refused
+		elif tool == "computer_open":
+			# RC16: the call in its sealed form (agent, chat and sites from the session),
+			# refused here when it can only fail (a routine, Telegram, no access).
+			from jarvis.agents import computer
+
+			try:
+				args = computer.precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
 		elif tool in ("save_agent", "save_routine"):
 			# No card for a save that can only fail (a sixth agent, an unknown step, the
 			# feature off): the same checks the save runs, before the person is asked.

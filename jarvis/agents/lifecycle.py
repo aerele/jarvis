@@ -4,7 +4,8 @@
   it, but they cannot start any more. Their enabled routines are switched off at once, so
   the state tells the truth, and the person gets one notice per routine.
 * ``on_user_trash``: deleting a User removes everything the framework holds for them
-  (memory, channel links and codes, share rows, routines with their runs), so no Link blocks it.
+  (memory, channel links and codes, computers and their log, share rows, routines with
+  their runs), so no Link blocks it.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ RUN_STEP = "Jarvis Routine Run Step"
 MEMORY = "Jarvis Agent Memory"
 CHANNEL_LINK = "Jarvis Channel Link"
 CHANNEL_LINK_CODE = "Jarvis Channel Link Code"
+COMPUTER_SESSION = "Jarvis Computer Session"
+COMPUTER_ACTION = "Jarvis Computer Action"
 
 
 def on_agent_update(doc, method=None) -> None:
@@ -89,3 +92,10 @@ def on_user_trash(doc, method=None) -> None:
 	frappe.db.delete(MEMORY, {"user": user})
 	frappe.db.delete(CHANNEL_LINK, {"user": user})
 	frappe.db.delete(CHANNEL_LINK_CODE, {"user": user})
+	# Their computers: each open one is destroyed at the pool first (after the commit),
+	# then the rows go.
+	from jarvis.agents import computer
+
+	computer.safely(lambda: computer.release_for_person(user, "the person was deleted"))
+	frappe.db.delete(COMPUTER_ACTION, {"person": user})
+	frappe.db.delete(COMPUTER_SESSION, {"person": user})

@@ -714,6 +714,7 @@ doc_events["User"] = {
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_update",
 		"jarvis.agents.channels.on_user_update",
+		"jarvis.agents.computer.on_user_update",
 	],
 	"on_trash": [
 		"jarvis.chat.sharing.on_user_trash",
@@ -1214,6 +1215,8 @@ permission_query_conditions.update(
 			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
 			("Jarvis Channel Link", "jarvis_channel_link"),
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+			("Jarvis Computer Session", "jarvis_computer_session"),
+			("Jarvis Computer Action", "jarvis_computer_action"),
 		)
 	}
 )
@@ -1234,6 +1237,8 @@ has_permission.update(
 			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
 			("Jarvis Channel Link", "jarvis_channel_link"),
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+			("Jarvis Computer Session", "jarvis_computer_session"),
+			("Jarvis Computer Action", "jarvis_computer_action"),
 		)
 	}
 )

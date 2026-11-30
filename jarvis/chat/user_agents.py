@@ -135,6 +135,28 @@ CURATED_WRITES = (
 # A channel session still refuses them (not pure reads, see ``tool_refusal``).
 EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document", "report_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
+# The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
+# one per agent and person. The tools follow the agent's ``computer`` switch and the site
+# switch, never a level or a pick, and sit as a reserved block on top of the others like
+# the memory pair. Never picked, never stored in ``tools_json``.
+COMPUTER_TOOLS = (
+	"computer_open",
+	"computer_browse",
+	"computer_look",
+	"computer_act",
+	"computer_screenshot",
+	"computer_shell",
+	"computer_file",
+	"computer_save",
+	"computer_close",
+)
+COMPUTER_WEB_ONLY = "The computer works only in your chat with this agent in Jarvis, not here."
+COMPUTER_OFF = "This agent has no computer. Its owner can turn it on in the agent's settings."
+COMPUTER_SITE_OFF = "The computer is not available on this site."
+COMPUTER_NO_ROOM = (
+	"This agent can do too many other things to also have a computer. Its owner can set it to "
+	"Read only, or pick fewer tools, in the agent's settings."
+)
 # Read tools in the shared policy that only a marketplace delegate run can use.
 _DELEGATE_ONLY = frozenset({"get_engagement_config", "get_bank_recon_inputs"})
 _GROUP_LABELS = {
@@ -370,13 +392,36 @@ def ability_tools(row) -> list[str]:
 
 def effective_tools(row) -> list[str]:
 	"""The tools an agent may call: its level's tools (or the owner's picks for Custom),
-	plus ``recall`` and ``remember`` while ``memory_enabled`` is on. The runtime allowlist,
-	``tool_refusal``, the builder card and ``step_registry`` all use this, so they never
-	differ. At most ``MAX_TOOLS``, the memory tools kept."""
+	plus ``recall`` and ``remember`` while ``memory_enabled`` is on, plus the computer
+	tools while the agent and the site have the computer on (``computer_on``). The runtime
+	allowlist, ``tool_refusal``, the builder card and ``step_registry`` all use this, so
+	they never differ. At most ``MAX_TOOLS``, the memory tools kept. When the computer
+	block does not fit, the computer gives way, never a level tool (the controller refuses
+	to switch it on in that case, ``computer_fits``)."""
 	picked = ability_tools(row)
-	if not cint(row.get("memory_enabled")):
-		return picked[:MAX_TOOLS]
-	return picked[: MAX_TOOLS - len(MEMORY_TOOLS)] + list(MEMORY_TOOLS)
+	memory = list(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else []
+	base = picked[: MAX_TOOLS - len(memory)]
+	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(memory) <= MAX_TOOLS:
+		base = base + list(COMPUTER_TOOLS)
+	return base + memory
+
+
+def computer_fits(row) -> bool:
+	"""True when the agent's other tools leave room for the nine computer tools under
+	``MAX_TOOLS`` (the runtime's cap; admin and fleet refuse more)."""
+	memory = len(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else 0
+	return len(ability_tools(row)) + memory + len(COMPUTER_TOOLS) <= MAX_TOOLS
+
+
+def computer_on(row) -> bool:
+	"""The agent has its ``computer`` switch on and the site offers the computer (the
+	switch, a pool address and a credential). The agent's field is read first, so an agent
+	without a computer costs no settings read."""
+	if row is None or not cint(row.get("computer")):
+		return False
+	from jarvis.agents import computer
+
+	return computer.available()
 
 
 def agent_context() -> frappe._dict | None:
@@ -673,7 +718,16 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	row = frappe.db.get_value(
 		DOCTYPE,
 		{"agent_id": match.group(1)},
-		["name", "owner", "enabled", "visibility", "tools_json", "memory_enabled", "ability_level"],
+		[
+			"name",
+			"owner",
+			"enabled",
+			"visibility",
+			"tools_json",
+			"memory_enabled",
+			"ability_level",
+			"computer",
+		],
 		as_dict=True,
 	)
 	if not row:
@@ -688,6 +742,17 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
 	if normalize_tool(tool) in ROUTINE_TOOLS and not web:
 		return "An agent adds routines only in its own chat in Jarvis, not here."
+	if normalize_tool(tool) in COMPUTER_TOOLS:
+		# Ahead of the level sentences: the computer is its own switch, and on a channel
+		# it is refused in its own words (no confirm, no take over, nobody watching).
+		if not web:
+			return COMPUTER_WEB_ONLY
+		if not cint(row.get("computer")):
+			return COMPUTER_OFF
+		if not computer_on(row):
+			return COMPUTER_SITE_OFF
+		if not computer_fits(row):
+			return COMPUTER_NO_ROOM
 	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.

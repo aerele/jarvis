@@ -1225,3 +1225,212 @@ What an agent says about its limits:
 - Agent wording: the brief `create_agent` writes and the synced brief no longer tell the agent to
   ask before it changes anything. A change is asked for by the person, done right away, and
   confirmed on the card.
+
+## Amendments 17 (the computer)
+
+Nothing above is renamed or removed. An agent can open a private computer (a web browser and a
+shell) for the person using it, on a separate computer pool shared by every tenant (design
+`plans/2026-11-30-agents-remote-computer-design.md`, section 11). Off by default at both levels.
+
+Switches and fields:
+
+- Site config (operator values, never DocType fields, so a tenant's System Manager cannot point the
+  site at another server and Desk never shows the credential): `computer_enabled` (1 to offer the
+  computer), `computer_pool_url` (http or https with a host, anything else counts as not set),
+  `computer_pool_token` (this site's bearer for the pool), `computer_view_base` (for example
+  `/computer-view`, the start of the take-control link). The site offers the computer
+  (`computer.available()`) only while user agents are on, `computer_enabled` is 1 and both pool
+  values are set. A site config change is not seen by any hook: after one, run
+  `jarvis.chat.user_agent_sync.on_computer_switch_changed` once (it closes every open computer when
+  the computer is no longer offered and re-syncs the agents that have it). It runs by itself when
+  `enable_user_agents` changes.
+- `Jarvis User Agent.computer` (Check, default 0, a sync field). Switching it on is refused while
+  the site does not offer the computer, and on every save while the agent's other tools leave no
+  room for the nine computer tools under `MAX_TOOLS` (`user_agents.computer_fits`). Switching it
+  off, and deleting the agent, closes every person's open computer with it (the pool is told after
+  the commit; its reaper is the backstop). No patch: a default 0 Check needs none.
+- `Jarvis User Agent.computer_sites` (Small Text, owner-editable through `update_agent`, a list or
+  text): the websites the computer may open, one host per line, at most 50, stored normalised
+  (scheme, path and port dropped, lower case). `example.com` matches only that host; `*.example.com`
+  matches its subdomains, not `example.com` itself. No IP address, no local name, no `*` elsewhere.
+  An EMPTY list opens NO site. A change closes every open computer of the agent, so the next open
+  carries the new list. AgentDTO adds `computer_sites` (list) for every person who may use the agent.
+
+Identity and gates. The computer tools take no user or agent argument. The person is the session
+user that `call_tool` resolved from the session key, the agent is the session key's agent
+(`agent_context`). A computer action runs only when all hold, checked in the tool body
+(`computer._context`) before any pool call, and earlier in `tool_refusal` with the same words:
+
+1. the session is a user agent's WEB session (`:dashboard:`); a channel key (Telegram) gets "The
+   computer works only in your chat with this agent in Jarvis, not here." ahead of every level
+   sentence; a routine run, a plain API call and a scheduled run's chat (`agent_initiated`) are
+   refused the same way;
+2. the conversation of the session key is the person's own;
+3. the agent has `computer` on, else "This agent has no computer. Its owner can turn it on in the
+   agent's settings."; and the site offers the computer, else "The computer is not available on this
+   site.";
+4. the person may use the agent (`access.row_allows`, fresh read);
+5. the computer tools fit under the cap.
+
+`effective_tools` adds the nine as a reserved block after the level tools (or the Custom picks) and
+before the memory pair, only while `computer_on(row)` and they fit: the computer gives way, never a
+level tool. The tools are never pickable and never stored in `tools_json` (`REFUSED_TOOLS` in the
+shared chat policy, so never run in a shared chat). LIMIT: "Can make changes" has 57 tools (59 with
+memory) on the test site, so 9 more is over the 64 the bench, admin and fleet all enforce. Until
+the three caps are raised, only "Read only" agents (46 + 2 + 9 = 57) and small Custom agents can
+have the computer.
+
+Pool key: (tenant = site name, person = `sha256("jarvis-computer-person:" + user + ":" + User.creation)[:32]`,
+agent_id). The user id never reaches the pool. The User row's creation time makes the key stable
+for one account and different for a user deleted and created again with the same id, so a new
+account never reaches an old account's computer.
+
+Losing the person or the agent closes the computer at once (rows closed, then the pool is asked to
+destroy each one after the commit with `computer.release_lease`; a failed release is logged without
+the lease or credential and never blocks the caller; the pool's idle reaper is the backstop):
+a deleted User (`lifecycle.on_user_trash`, before the rows are deleted), a User disabled or without
+Jarvis access (`computer.on_user_update`, a `User` `on_update` hook), an unshare or removed role (the
+agent's `on_update`, person by person with `access.row_allows`), the agent switched off or its
+`computer` switched off, the agent deleted, and the site no longer offering the computer
+(`on_computer_switch_changed`, also run when `enable_user_agents` changes).
+
+Allow list at the pool (contract addition to the slice API): `POST /v1/computer/acquire` carries the
+optional field `allow: ["example.com", "*.wikipedia.org"]`, the agent's `computer_sites`. The pool
+enforces the INTERSECTION of it and its own operator list for the browser and the shell; the pool is
+the enforcing wall. No argument of any tool can change the list (identity and the list come from the
+session's agent row).
+
+Web addresses (`computer_browse`): the pool's egress guard (allow list, public addresses only,
+checked after DNS) is the enforcing check; the site's checks are an early refusal only and never
+resolve DNS. In this order, each refusal "That address cannot be opened on the computer." unless
+noted:
+
+1. the raw input is refused when it is longer than 2000 characters, or holds a backslash, `%5c` /
+   `%5C`, any control character or whitespace (below 0x21, and 0x7f), or more than one `@`;
+2. it must parse as http or https (else "That is not a web address I can open..."), with a host, no
+   user info, and a port that is absent, 80 or 443;
+3. the host is lower-cased, loses one trailing dot, and is refused when it is an IP literal in any
+   form (`ipaddress`, plus every `inet_aton` IPv4 form: short, decimal, hex, octal), `localhost`, a
+   name ending `.localhost`, `.local` or `.internal`, or the site's own host (site name, `get_url()`,
+   `host_name`); it is then IDNA-encoded and must match
+   `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$` (no single label, no
+   underscore);
+4. a host not on the agent's `computer_sites` gets "That site is not on this agent's list of allowed
+   sites.";
+5. the URL sent to the pool is REBUILT from the parsed parts (`scheme://host[:port]` + quoted path +
+   query, the fragment dropped), never the raw input.
+
+Tools (names never shown to users; step labels in `computer.STEP_LABELS`):
+
+| Tool | Args | Result `data` |
+|---|---|---|
+| `computer_open` | `files?: [File name]` (max 20, 50 MB, each readable by the person) | `{state: "ready", reused, files: [names in /work], work_folder: "/work", note}` |
+| `computer_browse` | `url` (http or https) | `{url, title}` |
+| `computer_look` | | `{url, title, text, note}` (text = page outline with `[ref]` marks, max 12000) |
+| `computer_act` | `action: click \| type \| press`, `ref?`, `text?`, `key?` | `{ok, url, title}` |
+| `computer_screenshot` | | `{kind: "file_pages", source: "computer_screen", pages: [{page: 1, mime: "image/png", data_b64}], note}` |
+| `computer_shell` | `command`, `timeout_s?` (1 to 120, default 60) | `{exit_code, stdout, stderr}` (each max 8000) |
+| `computer_file` | `op: list \| read \| write`, `path`, `content?` (text, max 1 MB) | list `{path, entries}`; read `{path, size, text, cut}` or `{path, size, binary: true}`; write `{path, written: true}` |
+| `computer_save` | `path`, `file_name?` | `{file, file_name, file_url, size, message}` |
+| `computer_close` | | `{closed: true}` |
+
+A refused call (a gate, a bad argument, "The computer is not open. Open it first.") is an error
+envelope. A pool answer that is not a success is a SUCCESS envelope `{done: false, message}` (plus
+`closed: true` for a computer that is gone), so its audit row and the close of a gone computer are
+kept: 429 "The computer is in use right now. Try again in a few minutes.", 423 "You are in control of
+the computer right now. Hand it back and I will continue.", 404 "The computer was closed because it
+was idle or its time ran out. Open it again to continue.", anything else or no answer "The computer
+is not available right now." While the person holds control the agent's actions get the 423 sentence
+without a pool call.
+
+Answers of the running pool (2026-11-30) and how the site maps them: request bodies are strict (an
+unknown field is a 400), so the site sends only the contract fields plus `allow`; a 400
+`ref_not_found` is "That part of the page is not there any more. Look at the page again.", any other
+400 is "The computer could not do that."; a browser answer `ok: false` (a page that did not open,
+`back` with no history) is "The page could not be opened." with the pool's `error` kept in `error`
+for the model; a page or title that starts "Blocked by the workspace browser policy" (the egress
+guard) is "That site is not on this agent's list of allowed sites."; `timeout_s` is held to 120 on
+the site side (the pool refuses more); file calls are held while the person has control, like the
+browser and the shell, so a save waits for the hand back. An acquire that answers `allow_ignored:
+true` (the pool still holds a computer opened with an older sites list) is followed by a release and
+one fresh acquire, so the computer always carries the agent's current list. `take_control` sets the
+holder to the person first, then mints the view token (the viewer works only while the person holds
+control; the token opens it once within 60 s, then a cookie keeps it).
+
+RC16 (ASSUMED by the build lead, 2026-11-30): opening the computer needs ONE confirm from the
+chatting person per computer session; the actions after that are not asked one by one.
+
+- `computer_open` is in `_WRITE_TOOLS`, `_GATED_WRITES` and `_BRAKE`: it always parks a card, also in
+  auto mode, after "confirm all", in an armed macro and in an approved skill run. At park the gate
+  turns the call into its sealed form (`computer.precheck`): `{files, agent, conversation, sites,
+  seal}`. `agent`, `conversation` and `sites` come from the session and the agent row, never from the
+  model; `files` are checked as the person (no content read); `seal` is an HMAC (site encryption key)
+  over (person, agent, conversation, sites, files). The plugin declares `files` only.
+- Confirm (`confirm_tool`, the person only: the existing owner and single-use checks) runs the sealed
+  call: the seal must match the confirming person and the exact lists, every gate runs again, the
+  conversation must be the person's own web chat with the agent, and the agent's sites list must
+  still equal the sealed one, else "The agent's list of sites changed since you were asked. Ask to
+  open the computer again." Files are read and copied only then.
+- A live session means the person already confirmed: `computer_open` with no files while a live
+  computer exists for (agent, person) runs without a card and reuses it. A new computer after a
+  close, a reap or a sites list change asks again; `computer_open` with files asks again for them.
+- The other eight tools refuse with "Open the computer first." when there is no live computer.
+  Routine and scheduled runs are refused (no person there to confirm).
+- Card (kind `change`, rendered by the existing PendingCards):
+  `{kind: "change", headline: "Open the computer?", doctype: "", count: 1, targets: [], extra: 0,
+  rows: [{label: "This agent can open these sites:", value: "<one site per line>" | "No sites"},
+  {label: "Files that will be copied to the computer:", value: "<one file name per line>" | "None"}],
+  text: {label: "Before you confirm", body: "What the agent reads in the ERP can be typed into these
+  sites."}, sites: [str], files: [file names], digest: "<first 16 hex of the seal>"}`. It is built
+  from the sealed call, so the gate's card hash covers exactly what is sent.
+
+`computer_save` is not a record write: it inserts a PRIVATE File owned by the person and attached to
+nothing (the export pattern, `_export.envelope._insert_own_file`), at most 10 MB. It is in
+`api._WRITE_TOOLS` (audited), not `_GATED_WRITES`: no confirm card, like the export tools. Attaching
+the file to a record is `attach_to_doc`, which still asks.
+
+Rows (both System Manager only at the role level, row hooks person-only with no System Manager
+pass, `permission_query_conditions` on `person`, like `Jarvis Agent Memory`):
+
+- `Jarvis Computer Session`: `agent` (Data, the agent row name, not a Link so the history survives
+  a delete), `agent_id`, `person` (Link User), `lease`, `state` (ready, closed), `control` (agent,
+  person), `live_key` (unique, set while open, NULL when closed: one open computer per (agent,
+  person); a second open at the same moment collides on insert and keeps the first row), `started_at`,
+  `last_used_at` (every action), `closed_at`, `close_reason`.
+- `Jarvis Computer Action` (the audit, one row per action): `session`, `agent`, `person`, `action`
+  (open, browse, look, act, screenshot, shell, file, save, close, take_control, hand_back), `target`
+  (the web host, the first 200 characters of a command or path, never page text or typed text),
+  `duration_ms`, `ok`.
+- Both are server state: the role permission is System Manager READ (and report) only, and the row
+  hook allows only `read`, only for the row's person (Administrator exempt), so no create, write,
+  delete, share or import through Desk, REST or `frappe.client`. The server writes them with
+  `ignore_permissions` after its access check. `lease` is read only and not copied. A row is used
+  only when its `live_key`, `agent` and `person` all match the agent and person of the call.
+- TRUST LIMIT of this slice: the pool trusts one bearer per site, so which lease belongs to which
+  person is enforced on the ERP side only. A per-tenant credential check on the pool (a lease bound
+  to the site that acquired it) is a release item.
+- Deleting a User deletes both (`lifecycle.on_user_trash`).
+
+Chat receipts of the computer tools keep no page text, typed text, command output, file content or
+screen picture (`computer.receipt`, called from `source_receipts.source_receipt`).
+
+Endpoints (`jarvis.agents.api_computer`, POST, `require_jarvis_user`, `{ok, data}`; the person is the
+session user; `may_use` as for a chat, except that a person may always close their own open computer):
+
+| Endpoint | `data` |
+|---|---|
+| `get_computer(name)` | `{available, enabled, state: "off" \| "closed" \| "ready", control: "agent" \| "person", url, title}` |
+| `take_control(name)` | `{view_url, expires_at, control: "person"}`; `view_url` = `computer_view_base` + `/view/<one-use token>/` |
+| `hand_back(name)` | the `get_computer` shape |
+| `close_computer(name)` | the `get_computer` shape (`state: "closed"`) |
+
+`name` is the `Jarvis User Agent` row name. `take_control`, `hand_back` and `close_computer` are LOGGED
+in `activity_actions`; `get_computer` is SKIPPED (read).
+
+Persona: while the computer tools reach the agent, the synced brief adds one line (it replaces the
+no-shell line): "You have a private computer for this person, with a web browser and a shell, that
+starts logged out; never type a password or a payment detail, and the person can take over the
+computer at any time."
+
+AgentDTO adds `computer` (bool, the agent's switch) and `computer_available` (bool, the site offers
+the computer). `update_agent` accepts `computer`.

@@ -192,6 +192,10 @@ def _build(row, user: str, extras: dict) -> dict:
 			"is_owner": is_owner,
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
+			# Amendments 17: the agent's computer switch, and whether the site offers one.
+			"computer": bool(cint(row.get("computer"))),
+			"computer_available": extras["computer_available"],
+			"computer_sites": _computer_sites(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).
 			"thread": extras["threads"].get(row.agent_id, {}).get("thread", ""),
 			"last_reply_at": extras["threads"].get(row.agent_id, {}).get("last_reply_at"),
@@ -269,7 +273,21 @@ def _extras(rows: list, user: str) -> dict:
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
 		"threads": _threads(ids, user),
+		"computer_available": _computer_available(rows),
 	}
+
+
+def _computer_sites(row) -> list[str]:
+	from jarvis.agents import computer
+
+	return computer.normalise_sites(row.get("computer_sites"))[0]
+
+
+def _computer_available(rows: list) -> bool:
+	"""The site offers the computer. Read once per list, and only for a list that has rows."""
+	from jarvis.agents import computer
+
+	return bool(rows) and computer.available()
 
 
 def _threads(agent_ids: list[str], user: str) -> dict[str, dict]:
