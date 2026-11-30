@@ -17,7 +17,7 @@ import frappe
 
 from jarvis import api
 from jarvis.agents import api_agents, api_computer, computer, site_logins
-from jarvis.chat import user_agent_sync, user_agents
+from jarvis.chat import actions_api, user_agent_sync, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
@@ -1968,6 +1968,28 @@ class TestSignIn(ComputerCase):
 		self.save_with_card(token)
 		self.assertEqual(self.ok(self.sign_in())["signed_in_as"], "alice")
 
+	def test_three_failures_hold_even_when_the_gate_lets_the_call_through(self):
+		self.save_login()
+		self.pool.login_answer = (400, {"error": "cross_origin_form"})
+		for _n in range(3):
+			self.calm_pause_only()
+			self.sign_in()
+		self.assertEqual(len(self.pool.logins), 3)
+		self.calm_pause_only()
+		with patch.object(computer, "login_needs_request", return_value=False):
+			self.assertEqual(self.ok(self.sign_in())["message"], computer.LOGIN_PAUSED)
+		self.assertEqual(len(self.pool.logins), 3)
+
+	def test_the_agent_is_told_to_sign_in_now(self):
+		token = self.park()[0]
+		with patch(
+			"jarvis.chat.actions_api.enqueue_continuation", wraps=actions_api.enqueue_continuation
+		) as cont:
+			self.save_with_card(token, conversation=self.conv)
+		receipts = " ".join(str(c.args[1]) for c in cont.call_args_list)
+		self.assertIn(computer.LOGIN_SAVED.format(host="example.com"), receipts)
+		self.assertNotIn(CANARY, receipts)
+
 	def calm_pause_only(self):
 		ctx = frappe._dict(agent=self.agent_row.name, person=OWNER)
 		frappe.cache().delete_value(computer._login_key("pause", ctx, "example.com"))
@@ -2019,6 +2041,12 @@ class TestSignIn(ComputerCase):
 		self.assertNotIn(CANARY, str(out))
 		self.assertNotIn('value="alice"', out["text"])
 		self.assertIn("[e3] Welcome", out["text"])
+		# The user name is not a secret: plain page text keeps it.
+		self.assertIn('"User"', out["text"])
+		# A click or a page load in the same seconds is cleaned the same way.
+		self.pool.login_answer = None
+		self.pool.page = {"url": f"https://example.com/?p={CANARY}", "title": f"Hi {CANARY}", "text": ""}
+		self.assertNotIn(CANARY, str(self.call("computer_browse", self.key, url="https://example.com/next")))
 
 	def test_a_page_without_https_is_refused(self):
 		self.save_login()

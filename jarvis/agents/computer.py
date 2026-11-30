@@ -725,11 +725,10 @@ def browse(url) -> dict:
 	data, failed = _act(
 		"browse", "browser", {"action": "navigate", "url": address}, urlsplit(address).hostname or "", ctx=ctx
 	)
-	return (
-		failed
-		or _page_problem(data, ctx.sites)
-		or {"url": data.get("url") or "", "title": data.get("title") or ""}
-	)
+	if failed:
+		return failed
+	data = _hide_typed_login(ctx, data)
+	return _page_problem(data, ctx.sites) or {"url": data.get("url") or "", "title": data.get("title") or ""}
 
 
 def _page_problem(data: dict, sites=None) -> dict | None:
@@ -796,15 +795,14 @@ def act(
 	# Typed text never reaches the log: it may be anything the person said.
 	target = f"{action} {body.get('ref') or body.get('key') or ''}".strip()
 	data, failed = _act("act", "browser", body, target, ctx=ctx)
-	return (
-		failed
-		or _page_problem(data, ctx.sites)
-		or {
-			"ok": bool(data.get("ok", True)),
-			"url": data.get("url") or "",
-			"title": data.get("title") or "",
-		}
-	)
+	if failed:
+		return failed
+	data = _hide_typed_login(ctx, data)
+	return _page_problem(data, ctx.sites) or {
+		"ok": bool(data.get("ok", True)),
+		"url": data.get("url") or "",
+		"title": data.get("title") or "",
+	}
 
 
 # --------------------------------------------------------------------------- #
@@ -882,6 +880,10 @@ def login(username_ref, password_ref, submit=None) -> dict:
 		return {"done": False, "message": str(exc)}
 	if frappe.cache().get_value(_login_key("pause", ctx, host)):
 		_audit(ctx, row.name, "login", f"{host} paused", started, ok=False)
+		return {"done": False, "message": LOGIN_PAUSED}
+	if _too_many_failures(ctx, host):
+		# The gate parks a new request card here; this holds even when it could not.
+		_audit(ctx, row.name, "login", f"{host} too_many_failures", started, ok=False)
 		return {"done": False, "message": LOGIN_PAUSED}
 	saved, count = site_logins.pick(ctx.person, host)
 	password = site_logins.secret_of(saved.name) if saved else None
@@ -965,19 +967,15 @@ def _note_sign_in(ctx, login_name: str) -> None:
 
 
 def _hide_typed_login(ctx, data: dict) -> dict:
-	"""``look``'s answer right after a sign-in: every input value the outline shows is
-	dropped, and the saved user name and password are masked wherever they still appear
-	(belt and braces: the pool never puts password values in an outline)."""
+	"""A page answer right after a sign-in: every input value an outline shows is dropped,
+	and the saved password is masked wherever it still appears in the text, title or
+	address (belt and braces: the pool never puts password values in an outline)."""
 	name = frappe.cache().get_value(f"jarvis_computer_signed_in:{live_key(ctx.agent, ctx.person)}")
-	if not name:
+	if not name or not isinstance(data, dict):
 		return data
 	from jarvis.agents import site_logins
 
-	secrets = [
-		s
-		for s in (site_logins.secret_of(name), frappe.db.get_value(site_logins.DOCTYPE, name, "username"))
-		if s
-	]
+	secrets = [s for s in (site_logins.secret_of(name),) if s]
 	out = dict(data)
 	for key in ("text", "title", "url"):
 		value = str(out.get(key) or "")
