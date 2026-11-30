@@ -704,6 +704,7 @@
 				<div
 					ref="threadInnerEl"
 					class="jv-thread-inner"
+					:class="{ 'jv-thread-agent': agentMode }"
 					style="
 						max-width: 1280px;
 						margin: 0 auto;
@@ -897,8 +898,11 @@
 							@open-attachment="openArtifact(m, $event)"
 						>
 							<template #avatar>
+								<!-- An agent's chat shows no Jarvis mark beside the answers
+								     (owner 2026-11-30): the strip above already names the agent. -->
 								<HolidayMark
 									:size="28"
+									v-if="!agentMode"
 									:radius="7"
 									:mood="
 										m.streaming
@@ -2291,6 +2295,7 @@
 					     cancelQueued the old chip's button did. -->
 					<div v-if="inFlightRowVisible" style="display: flex; gap: 12px">
 						<HolidayMark
+							v-if="!agentMode"
 							:size="28"
 							:radius="7"
 							:mood="queuedTurn ? 'star' : 'thinking'"
@@ -18334,6 +18339,10 @@ onUnmounted(() => {
    of Message.vue's row. ChatView.toolDraft.spec.js ties this number to those two. */
 .jv-thread-inner {
 	--jv-reply-indent: 40px;
+}
+/* An agent's chat shows no mark beside the answers, so its cards start at the same left edge. */
+.jv-thread-inner.jv-thread-agent {
+	--jv-reply-indent: 0px;
 }
 /* Every agent-side card and note that is a direct child of the thread starts where the replies
    do, not under the avatar: the receipts, the "didn't run" tile, the pending cards, the draft
