@@ -98,6 +98,46 @@ def require_reference_access(doctype, values) -> None:
 		frappe.has_permission(kind, found[2], doc=target, throw=True)
 
 
+def fold_common_shapes(args: dict) -> None:
+	"""Move the record a model sent in a common wrong place into ``values``, in place, so the
+	first call works (live test 2026-11-30: ``doc`` as JSON text gave an error row before the card).
+	Shapes: ``doc`` (dict or JSON text, may carry ``doctype``), ``values`` as JSON text, ``comment``
+	for ``content``, and a Comment's fields given flat. A call that has ``values`` or ``docs`` is
+	only tidied; nothing is invented from text that is not a record."""
+	values = args.get("values")
+	if isinstance(values, str):
+		values = _record_of(values)
+		if values:
+			args["values"] = values
+	if not args.get("values") and args.get("docs") is None:
+		record = _record_of(args.get("doc"))
+		if record:
+			if not args.get("doctype") and isinstance(record.get("doctype"), str):
+				args["doctype"] = record["doctype"]
+			args["values"] = {k: v for k, v in record.items() if k != "doctype"}
+	args.pop("doc", None)
+	if is_comment(args.get("doctype")):
+		flat = {k: args.pop(k) for k in (*COMMENT_KEYS, "comment") if k in args}
+		if flat and not args.get("values"):
+			args["values"] = flat
+	if isinstance(args.get("values"), dict) and is_comment(args.get("doctype")):
+		values = args["values"]
+		if "comment" in values:
+			comment = values.pop("comment")
+			values.setdefault("content", comment)
+
+
+def _record_of(value) -> dict | None:
+	import json
+
+	if isinstance(value, str):
+		try:
+			value = json.loads(value)
+		except ValueError:
+			return None
+	return value if isinstance(value, dict) and value else None
+
+
 def canonical_name(doctype) -> str:
 	return doctype.strip().lower() if isinstance(doctype, str) else ""
 

@@ -275,7 +275,13 @@ class TestScheduleWords(unittest.TestCase):
 		self.assertEqual(schedule_text.words("*/15 * * * *", hour12=False)[0], "Every 15 minutes")
 
 	def test_the_site_format_is_12_hour_unless_it_is_the_short_24_hour_one(self):
-		for fmt, hour12 in (("HH:mm:ss", True), (None, True), ("", True), ("hh:mm a", True), ("HH:mm", False)):
+		for fmt, hour12 in (
+			("HH:mm:ss", True),
+			(None, True),
+			("", True),
+			("hh:mm a", True),
+			("HH:mm", False),
+		):
 			with self.subTest(fmt=fmt), patch.object(schedule_text, "_site_time_format", return_value=fmt):
 				self.assertIs(schedule_text.hour12_for_site(), hour12)
 
@@ -291,9 +297,7 @@ class TestScheduleWords(unittest.TestCase):
 			schedule_text.words("0 9 * * *", tz="America/New_York", own_tz=own)[0],
 			"Every day at 9:00 AM (America/New_York)",
 		)
-		self.assertEqual(
-			schedule_text.words("0 * * * *", tz="America/New_York", own_tz=own)[0], "Every hour"
-		)
+		self.assertEqual(schedule_text.words("0 * * * *", tz="America/New_York", own_tz=own)[0], "Every hour")
 		self.assertEqual(
 			schedule_text.words("0 9 * * 1,3", tz="America/New_York", own_tz=own)[0],
 			"On a custom schedule",

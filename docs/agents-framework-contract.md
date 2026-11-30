@@ -1939,3 +1939,43 @@ empty, and returns `{"changed": [names], "skipped": {name: reason}}`.
 **A new agent's model (E).** `create_agent` sets `anthropic/claude-sonnet-5` as the model when
 `card.models_offered()` lists it, unless the caller passes `model_ref`; nothing changes when it is
 not offered or the pool cannot be read.
+
+**Live-test fixes, 2026-11-30 (second round).** From `tools/e2e-agents-selfknowledge-2026-11-30/RESULTS.md`:
+
+- **Where a routine's message arrives.** The persona holds the agent-wide sentence
+  (`agent_persona.ARRIVES_NO_BOT`: "A routine's message arrives in Jarvis (the bell). I have no
+  Telegram bot, so it does not arrive on Telegram."). With a bot, the persona points to the per-turn
+  who-is-chatting note, which now carries the full ready sentence for that person: linked ("It arrives
+  in Jarvis and on your Telegram."), not linked ("It arrives in Jarvis. Link your Telegram in the
+  Telegram part of my panel to get it there too."), and for a shared person who is not linked a
+  sentence with no panel step (the Telegram part of the panel is the owner's). FINDING: the app has no
+  switch for an agent's Telegram bot (the settings dialog has none; `telegram_enabled` and the bot token
+  are set through `update_agent`), so the persona never says "switch on Telegram in my settings".
+- **Schedule words.** `jarvis/agents/schedule_text.words(cron, tz, own_tz, hour12)` gives
+  `(text, custom)`: "Every day at 9:00 AM", "Every weekday at ...", "Every Monday at ...", "Every hour",
+  "Every 15 minutes", "On the 1st of every month at ...", else "On a custom schedule" (custom). The zone
+  is added only when it differs from the person's own. The clock is 12-hour unless the site time format
+  is "HH:mm" (Frappe's default "HH:mm:ss" is not a choice, so it stays 12-hour). The routine card's
+  `trigger` has `text` (plain), `schedule_text` and `schedule_custom` beside the raw `cron` (the card
+  shows the raw text only as a small second line when custom); `RoutineDTO.trigger.schedule_text`
+  is the same words; `propose_routine`'s `when` is plain too. The frontend twin is
+  `frontend/src/lib/agentRoutineWhen.js` (same table).
+- **What can you do.** `agent_persona.summary_line` builds one line ("In short: I read and change your
+  ERP records (each change asks you on a card), run routines on a schedule, remember things, use my own
+  computer (browse the web, run code), and use your apps.") from the effective tools; a capability that
+  is off is never named, "make files and exports" only with the files extra. The `self` section tells
+  the agent to answer with that line only. The "You can:" list keeps the record, comment, tag, assign
+  and workflow items; the rest moved into the line. The style block says "at most 40 words unless a
+  list was asked for" (the old "one to three short sentences" is gone).
+- **The computer search.** The persona says to write "Opening my computer." before the first step;
+  the open answer's `say` repeats the same words (`computer.OPENING_LINE`, `SAY_OPENING`). A web search
+  opens the Google search page, reads the results with the look step, reports what the results page
+  shows and opens no other site unless asked; on a robot check it says so in one sentence and uses Bing.
+  Measured on this host: Google answers a headless browser with its "unusual traffic" page
+  (`/sorry/index`); Bing returns results; DuckDuckGo answers 418.
+- **The comment call.** The first `create_doc` of the live test used `doc` (JSON text) and was refused
+  ("values must be a non-empty dict"), so its row read "error" before the second call parked the card.
+  A parked card is a "pending" row, never an error. `create_doc.fold_common_shapes` (run by
+  `_parse_args`) now folds `doc` (dict or text, with its own `doctype`), `values` as text, `comment`
+  for `content` and a Comment's fields given flat into `values`, so the first call parks.
+- Budget numbers after this round: default agent 2,091 characters; fullest 3,000 (ceiling 3,000).

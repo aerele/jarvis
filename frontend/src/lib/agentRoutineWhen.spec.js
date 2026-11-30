@@ -43,7 +43,7 @@ describe("describeSchedule", () => {
 	it("reads 24-hour when asked", () => {
 		expect(describeSchedule("0 17 * * *", { hour12: false }).text).toBe("Every day at 17:00");
 		expect(describeSchedule("5 9 * * 1-5", { hour12: false }).text).toBe(
-			"Every weekday at 09:05",
+			"Every weekday at 09:05"
 		);
 	});
 
@@ -51,17 +51,17 @@ describe("describeSchedule", () => {
 		const own = "Asia/Kolkata";
 		for (const tz of ["Asia/Kolkata", "Asia/Calcutta", "", undefined]) {
 			expect(describeSchedule("0 9 * * *", { tz, ownTz: own }).text).toBe(
-				"Every day at 9:00 AM",
+				"Every day at 9:00 AM"
 			);
 		}
 		expect(describeSchedule("0 9 * * *", { tz: "America/New_York", ownTz: own }).text).toBe(
-			"Every day at 9:00 AM (America/New_York)",
+			"Every day at 9:00 AM (America/New_York)"
 		);
 		expect(describeSchedule("0 * * * *", { tz: "America/New_York", ownTz: own }).text).toBe(
-			"Every hour",
+			"Every hour"
 		);
 		expect(describeSchedule("0 9 * * 1,3", { tz: "America/New_York", ownTz: own }).text).toBe(
-			"On a custom schedule",
+			"On a custom schedule"
 		);
 	});
 });
@@ -81,16 +81,18 @@ describe("routineWhen", () => {
 	it("never shows a cron string, and prefers the words the server wrote", () => {
 		expect(t({ type: "schedule", cron: "0 9 * * 1,3" })).not.toMatch(/\*/);
 		expect(
-			t({ type: "schedule", cron: "0 9 * * *", schedule_text: "Every day at 09:00" }),
+			t({ type: "schedule", cron: "0 9 * * *", schedule_text: "Every day at 09:00" })
 		).toBe("Every day at 09:00");
 	});
 
 	it("shows the time zone only when it differs from the browser's own", () => {
 		const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
 		const other = own === "Pacific/Auckland" ? "America/New_York" : "Pacific/Auckland";
-		expect(t({ type: "schedule", cron: "0 9 * * *", timezone: own })).toBe("Every day at 9:00 AM");
+		expect(t({ type: "schedule", cron: "0 9 * * *", timezone: own })).toBe(
+			"Every day at 9:00 AM"
+		);
 		expect(t({ type: "schedule", cron: "0 9 * * *", timezone: other })).toBe(
-			`Every day at 9:00 AM (${other})`,
+			`Every day at 9:00 AM (${other})`
 		);
 	});
 });

@@ -2323,6 +2323,10 @@ def _parse_args(args: dict | str | None, tool: str | None = None) -> dict:
 		# them - dropping them silently keeps such calls dispatching cleanly.
 		for legacy in ("_user", "_session", "_session_key"):
 			args.pop(legacy, None)
+		if tool == "create_doc":
+			from jarvis.tools.create_doc import fold_common_shapes
+
+			fold_common_shapes(args)
 		if tool in _DUAL_FORM_TOOLS:
 			tool_params = _ACCEPTED_PARAMS.get(tool, frozenset())
 			for key in _BATCH_KEYS:

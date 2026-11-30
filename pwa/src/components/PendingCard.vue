@@ -670,7 +670,14 @@ function tableNote(t) {
 				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
 			</div>
 			<div class="jv-pc-kv">
-				<span>When</span><b>{{ card.trigger.text }}</b>
+				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
+			</div>
+			<div
+				v-if="card.trigger.schedule_custom && card.trigger.cron"
+				data-raw-schedule
+				class="text-xs text-ink-gray-5"
+			>
+				{{ card.trigger.cron }}
 			</div>
 			<div v-if="card.trigger.next_run" class="jv-pc-kv">
 				<span>First run once switched on</span><b>{{ card.trigger.next_run }}</b>

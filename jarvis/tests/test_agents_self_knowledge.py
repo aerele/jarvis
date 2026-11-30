@@ -311,7 +311,9 @@ class TestPersonaComposer(AbilityCase):
 				with self.subTest(combo=combo):
 					self.assertEqual("run routines" in line, bool(combo["routines_enabled"]))
 					self.assertEqual("remember things" in line, bool(combo["memory_enabled"]))
-					self.assertEqual("my own computer (browse the web, run code)" in line, bool(combo["computer"]))
+					self.assertEqual(
+						"my own computer (browse the web, run code)" in line, bool(combo["computer"])
+					)
 					self.assertEqual("your apps" in line, bool(combo["apps_enabled"]))
 					self.assertEqual("files and exports" in line, bool(combo["files_enabled"]))
 					self.assertNotIn("Telegram", line)
@@ -814,7 +816,12 @@ class TestTheEvidenceComment(AbilityCase):
 					"comment": "Completed",
 				},
 			},
-			"flat": {"doctype": "Comment", "comment": "Completed", "reference_doctype": "Note", "reference_name": note},
+			"flat": {
+				"doctype": "Comment",
+				"comment": "Completed",
+				"reference_doctype": "Note",
+				"reference_name": note,
+			},
 		}
 		for label, args in shapes.items():
 			with self.subTest(shape=label):
@@ -823,10 +830,15 @@ class TestTheEvidenceComment(AbilityCase):
 
 	def test_the_shapes_are_folded_into_values_and_a_real_mistake_is_still_refused(self):
 		folded = api._parse_args(
-			{"doctype": "Comment", "doc": '{"reference_doctype": "Note", "reference_name": "n", "comment": "x"}'},
+			{
+				"doctype": "Comment",
+				"doc": '{"reference_doctype": "Note", "reference_name": "n", "comment": "x"}',
+			},
 			"create_doc",
 		)
-		self.assertEqual(folded["values"], {"reference_doctype": "Note", "reference_name": "n", "content": "x"})
+		self.assertEqual(
+			folded["values"], {"reference_doctype": "Note", "reference_name": "n", "content": "x"}
+		)
 		self.assertNotIn("doc", folded)
 		own = {"doctype": "ToDo", "values": {"description": "d"}}
 		self.assertEqual(api._parse_args(dict(own), "create_doc"), own, "a call with values is untouched")
@@ -1263,7 +1275,9 @@ class TestComputerOpensDirectly(ComputerCase):
 			"https://www.bing.com/search?q=",
 		):
 			self.assertIn(words, text)
-		self.assertNotIn("make files", text.split("You have a private computer")[1], "files is a different extra")
+		self.assertNotIn(
+			"make files", text.split("You have a private computer")[1], "files is a different extra"
+		)
 
 
 class TestDumpPersonas(AbilityCase):

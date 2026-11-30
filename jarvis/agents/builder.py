@@ -28,7 +28,16 @@ from frappe import _
 from frappe.permissions import AUTOMATIC_ROLES
 from frappe.utils import cint, get_system_timezone, now_datetime
 
-from jarvis.agents import access, api_agents, card, routine_store, step_registry, templates, triggers
+from jarvis.agents import (
+	access,
+	api_agents,
+	card,
+	routine_store,
+	schedule_text,
+	step_registry,
+	templates,
+	triggers,
+)
 from jarvis.chat import user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -656,9 +665,7 @@ def _trigger_values(trigger: dict) -> dict:
 def _when_words(values: dict) -> str:
 	kind = values["trigger_type"]
 	if kind == "schedule":
-		return f"On a schedule: {values['cron']}" + (
-			f" ({values['timezone']})" if values.get("timezone") else ""
-		)
+		return schedule_text.plain(values["cron"], values.get("timezone"))[0]
 	if kind == "document_event":
 		happens = EVENT_WORDS.get(values["event"]) or f"is changed ({values['event']})"
 		return f"When a {values['event_doctype']} {happens}"
@@ -895,6 +902,8 @@ def _trigger_card(values: dict) -> dict:
 		"type": kind,
 		"text": _when_words(values),
 		"cron": "",
+		"schedule_text": "",
+		"schedule_custom": False,
 		"timezone": "",
 		"next_run": "",
 		"doctype": "",
@@ -903,6 +912,9 @@ def _trigger_card(values: dict) -> dict:
 	}
 	if kind == "schedule":
 		out.update(cron=values["cron"], timezone=values.get("timezone") or get_system_timezone())
+		out["schedule_text"], out["schedule_custom"] = schedule_text.plain(
+			values["cron"], values.get("timezone")
+		)
 		out["next_run"] = _next_run_words(values)
 	elif kind == "document_event":
 		out.update(
@@ -929,8 +941,9 @@ def _next_run_words(values: dict) -> str:
 		return ""
 	tz = values.get("timezone") or get_system_timezone()
 	local = at.replace(tzinfo=ZoneInfo(get_system_timezone())).astimezone(ZoneInfo(tz))
-	hour = local.hour % 12 or 12
-	return f"{local:%a}, {local.day} {local:%b %Y} at {hour}:{local:%M} {'am' if local.hour < 12 else 'pm'} ({tz})"
+	clock = schedule_text.clock(local.hour, local.minute, schedule_text.hour12_for_site())
+	named = f" ({tz})" if tz and not schedule_text.same_zone(tz, schedule_text.own_timezone()) else ""
+	return f"{local:%a}, {local.day} {local:%b %Y} at {clock}{named}"
 
 
 def describe_save(tool: str, args: dict) -> str:

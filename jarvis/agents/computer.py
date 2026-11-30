@@ -103,7 +103,10 @@ KEEP_OPEN = (
 	"they are done or asks you to close it; it also closes by itself after 10 idle minutes."
 )
 # The owner's own chat opens the computer without a card; the model says so in one line.
-SAY_OPENING = "Tell the person in one short line that you are opening your computer."
+OPENING_LINE = "Opening my computer."
+# The persona says the same words before the first step; this repeats it in the answer to the open
+# call for a model that has not said it yet.
+SAY_OPENING = f'If you have not said it yet, write one line before your next step: "{OPENING_LINE}"'
 CARD_TITLE = "Open the computer?"
 # RC26b (Amendments 21): copying the person's files into the box always asks, also for the owner
 # and also into a computer that is already open.

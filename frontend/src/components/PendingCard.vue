@@ -67,7 +67,7 @@ function tableNote(t) {
 	if (t.extra_columns > 0) parts.push(`+${t.extra_columns} more columns`);
 	if (t.unknown_columns > 0)
 		parts.push(
-			`${t.unknown_columns} unrecognized field${t.unknown_columns === 1 ? "" : "s"} ignored`,
+			`${t.unknown_columns} unrecognized field${t.unknown_columns === 1 ? "" : "s"} ignored`
 		);
 	return parts.join(" · ");
 }
@@ -757,7 +757,14 @@ function tableNote(t) {
 				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
 			</div>
 			<div class="jv-pcard-kv">
-				<span>When</span><b>{{ card.trigger.text }}</b>
+				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
+			</div>
+			<div
+				v-if="card.trigger.schedule_custom && card.trigger.cron"
+				data-raw-schedule
+				class="text-xs text-ink-gray-5"
+			>
+				{{ card.trigger.cron }}
 			</div>
 			<div v-if="card.trigger.next_run" class="jv-pcard-kv">
 				<span>First run once switched on</span><b>{{ card.trigger.next_run }}</b>

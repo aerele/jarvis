@@ -17,7 +17,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, routine_store, runner, step_registry
+from jarvis.agents import access, routine_store, runner, schedule_text, step_registry
 from jarvis.permissions import require_jarvis_user
 
 ROUTINE = "Jarvis Routine"
@@ -242,6 +242,13 @@ def _routine_dtos(rows: list, user: str) -> list[dict]:
 	return [_routine_dto(r, steps.get(r.name, []), last.get(r.name), user) for r in rows]
 
 
+def _schedule_words(row) -> str:
+	"""The plain words of a schedule (empty for any other trigger), in the site's clock."""
+	if (row.trigger_type or "manual") != "schedule":
+		return ""
+	return schedule_text.plain(row.cron, row.timezone)[0]
+
+
 def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 	is_owner = row.routine_owner == user
 	return {
@@ -254,6 +261,7 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 			"type": row.trigger_type or "manual",
 			"cron": row.cron,
 			"timezone": row.timezone,
+			"schedule_text": _schedule_words(row),
 			"skip_holidays": cint(row.skip_holidays),
 			"event_doctype": row.event_doctype,
 			"event": row.event,
