@@ -82,7 +82,8 @@ _COMPUTER = (
 	"logged out; never type a password or a payment detail, and the person can take over the "
 	"computer at any time. Keep the computer open while the conversation continues. Close it only "
 	"when the person says they are done or asks you to close it; it also closes by itself after "
-	"10 idle minutes."
+	"10 idle minutes. Using this computer on its allowed sites is part of what you are set up to "
+	"do, also when your other instructions name only ERP data."
 )
 
 # Codes after which the same push can work a minute later: the row stays Pending and

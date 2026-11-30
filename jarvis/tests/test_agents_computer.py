@@ -684,6 +684,14 @@ class TestComputerPersona(ComputerCase):
 		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
 			return next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
 
+	def test_the_computer_line_says_using_it_is_part_of_the_job(self):
+		"""Live test 2026-11-30: an agent whose job text says "only from ERP data" refused to open
+		its computer. Switching the computer on must make using it part of what the agent is for."""
+		from jarvis.chat import user_agent_sync
+
+		self.assertIn("part of what you are set up to do", user_agent_sync._COMPUTER)
+		self.assertIn("allowed sites", user_agent_sync._COMPUTER)
+
 	def test_the_computer_line_only_with_the_switch(self):
 		agent = self.agent()
 		plain = self.agent(computer=0, agent_name="No computer")
