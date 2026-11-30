@@ -26,6 +26,7 @@ _OFF = {
 	"title": "",
 	"can_watch": False,
 	"logins_available": False,
+	"browser": "",
 }
 
 
@@ -33,8 +34,10 @@ _OFF = {
 @require_jarvis_user
 def get_computer(name: str) -> dict:
 	"""``data``: ``{available, enabled, state: off | closed | ready, control: agent | person,
-	url, title, can_watch, logins_available}``. ``off`` while the site or the agent has no computer.
-	``can_watch``: the caller's own computer is open, so ``watch`` and ``get_preview`` work."""
+	url, title, can_watch, logins_available, browser}``. ``off`` while the site or the agent has no computer.
+	``can_watch``: the caller's own computer is open, so ``watch`` and ``get_preview`` work.
+	``browser``: ``open`` or ``closed`` (the person closed the window: normal, the agent's next
+	page action opens it again), "" when the computer is not ready."""
 	if not user_agents.is_enabled():
 		return _ok(dict(_OFF))
 	return _ok(computer.view(_usable(name), frappe.session.user))

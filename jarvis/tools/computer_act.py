@@ -1,4 +1,7 @@
-"""Click an element (``ref``), type ``text`` into one, press a ``key``, or sign in.
+"""Click an element (``ref``), type ``text`` into one, press a ``key``, attach a file, or sign in.
+
+``action: "upload"`` attaches one file from ``/work/uploads`` (``path``) to the file field
+``ref``; the page's own file picker does not open in the computer.
 
 ``action: "login"`` (RC23) signs in on the open page with the chatting person's saved login
 for the page's host: the model names only the refs of the user name and password fields
@@ -8,7 +11,8 @@ argument. With no saved login the gate parks a sign-in request card instead
 ``seal`` (and the display-only ``page_title``) from the session and the pool's report of
 the page (``computer.login_precheck``); the model's own values for them
 are only ever checked against the seal. The plugin declares ``action``, ``ref``, ``text``,
-``key``, ``username_ref``, ``password_ref`` and ``submit`` only."""
+``key``, ``username_ref``, ``password_ref`` and ``submit`` only (``path`` joins them for
+``upload``)."""
 
 from jarvis.agents import computer
 
@@ -26,6 +30,7 @@ def computer_act(
 	conversation: str | None = None,
 	seal: str | None = None,
 	page_title: str | None = None,
+	path: str | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -40,4 +45,5 @@ def computer_act(
 		conversation=conversation,
 		seal=seal,
 		page_title=page_title,
+		path=path,
 	)

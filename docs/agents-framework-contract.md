@@ -1979,3 +1979,51 @@ not offered or the pool cannot be read.
   `_parse_args`) now folds `doc` (dict or text, with its own `doctype`), `values` as text, `comment`
   for `content` and a Comment's fields given flat into `values`, so the first call parks.
 - Budget numbers after this round: default agent 2,091 characters; fullest 3,000 (ceiling 3,000).
+
+## Amendments 22 (box round three, search site, Telegram switch; 2026-11-30)
+
+Additive. Supersedes the "FINDING" sentence of the second live-test round: the settings dialog now has
+the Telegram switch.
+
+- **The person can close the browser.** `get_computer` (and `view`) carry `browser`: `open`, `closed` or
+  "" (computer not ready). `closed` is normal, never an error: the agent's next page action opens the
+  window again. A browser answer with `browser_reopened: true` adds the note "The browser was closed and
+  I opened it again." to the result of `computer_browse`, `computer_look` (after the page-is-data note)
+  and `computer_act`.
+- **Pool codes.** 409 `browser_restarted` (click, type, press, login, upload are not replayed) reads "The
+  browser was closed. I opened it again; look at the page and try once more." It leaves no audit row
+  at all (what was asked never ran, as with a refusal because the person holds control), no sign-in
+  failure count and no sign-in pause. A sign-in while the status says `browser: "closed"` (no page) reads
+  "The browser was closed. Open the page again, then sign in." with the same no-row, no-pause rule. 503 `browser_busy` reads
+  "The browser is starting. Try again in a moment." (an ordinary failed row; also no sign-in pause).
+- **Upload.** `computer_act` with `action: "upload"`, `ref` (the file field) and `path` (one file directly
+  in `/work/uploads`, checked as text by the ERP before the pool is called; the box enforces it too). No
+  new tool; audit kind `act`, target `upload <ref>` (never the path). The answer is `{ok, url, title,
+  file}`. Status 507 and code `too_large` of an upload (only) read "That file is too big to attach."; every other failure
+  reads "The computer could not do that." A 404 `not_found` is ambiguous in the pool (a missing file, or
+  a computer that is gone), so the ERP asks the computer's status: still there means the file is
+  missing (plain refusal, the computer stays open); gone means closed as before. The persona says:
+  "To attach a file, put it in /work/uploads and use the attach action; page file pickers do not open."
+  (The action's name in the tool schema is `upload`; its description says "attach one file".)
+- **The first search site per server.** Site config `computer_search`: `google` (default), `bing` or
+  `duckduckgo` (case and spaces ignored; anything else reads as `google`). The computer text names that
+  site's results page (`https://www.google.com/search?q=...`, `https://www.bing.com/search?q=...`,
+  `https://duckduckgo.com/?q=...`); only `google` adds the robot check way out to Bing. Operator value
+  like the other computer keys: after changing it run `jarvis.chat.user_agent_sync.on_computer_switch_changed`
+  (it marks every enabled agent with the computer Pending and queues one push, so the new wording reaches
+  them). Budgets hold for all three values (`FRAMEWORK_CEILING` 3,000; fullest agent 2,997 with `google`).
+- **Telegram switch.** The owner's settings dialog has a Telegram section: a switch "Let people reach this
+  agent on Telegram" and, while it is on, the bot token (password field; "A token is saved" with Replace
+  when one exists; never rendered). It saves through `update_agent` (`telegram_enabled`,
+  `telegram_bot_token`). `AgentDTO.telegram` gains `token_set` (bool; true only for the owner, only when a
+  token is stored; the token itself is never in a DTO). The backend's plain refusals show as they are
+  (token shape, another agent's bot, "Add the Telegram bot token from BotFather first."); a server that
+  cannot run the bot answers through the sync (`user_agent_telegram_unsupported`, `telegram_guard_missing`,
+  `telegram_policy_unreadable`), whose sentence the dialog shows in the Telegram section and as a toast
+  after the save.
+- **Where a routine's message arrives (no bot).** The persona holds the same-for-everyone part
+  (`ARRIVES_NO_BOT`: "A routine's message arrives in Jarvis (the bell). For Telegram, use the note about
+  who you are talking to."). The per-turn who-is-chatting note carries the rest while the agent has
+  routines and no bot: for the owner `ARRIVES_OFF_OWNER` ("... To get it on Telegram too, switch on
+  Telegram in my settings (the gear) and link your Telegram."), for a shared person `ARRIVES_OFF_SHARED`
+  ("... To get it on Telegram too, my owner can switch on Telegram for me.").

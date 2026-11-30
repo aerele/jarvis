@@ -8,9 +8,10 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from jarvis.agents import api_channels, channels, door
+from jarvis.agents import api_agents, api_channels, channels, door
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests.test_agents_card import AgentCardCase
 from jarvis.tests.test_api import _FakeRequest
 
 LINK = "Jarvis Channel Link"
@@ -599,3 +600,88 @@ class TestChannelLink(UserAgentCase):
 		row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
 		self.assertNotIn(TOKEN, frappe.as_json(row))
 		self.assertNotIn(TOKEN, frappe.as_json(user_agents_api._shape(row)))
+
+
+class TestTelegramSettings(AgentCardCase):
+	"""The settings dialog's Telegram section: the owner switches the bot on and gives its token
+	through ``update_agent``; the DTO says whether a token is saved, never the token."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch("jarvis.agents.channels.requests.get", side_effect=OSError("offline")))
+		self.agent = self.make_agent(agent_name="Bot owner")
+
+	def dto(self, user=OWNER):
+		return self.api(api_agents.get_agent, user, self.agent.name)
+
+	def share(self, agent, *principals):
+		self.api(
+			api_agents.set_access,
+			OWNER,
+			agent.name,
+			"Shared",
+			[{"type": t, "principal": p} for t, p in principals],
+		)
+
+	def update(self, **fields):
+		return self.api(api_agents.update_agent, OWNER, self.agent.name, **fields)
+
+	def test_a_new_agent_has_no_bot_and_no_saved_token(self):
+		telegram = self.dto()["telegram"]
+		self.assertEqual((telegram["enabled"], telegram["token_set"]), (False, False))
+
+	def test_the_owner_turns_the_bot_on_with_a_token_and_never_sees_it_again(self):
+		out = self.update(telegram_enabled=1, telegram_bot_token=TOKEN)
+		self.assertEqual((out["telegram"]["enabled"], out["telegram"]["token_set"]), (True, True))
+		self.assertEqual(out["sync"]["status"], "Pending")
+		for dto in (out, self.dto(), *self.api(api_agents.list_agents, OWNER)):
+			self.assertNotIn(TOKEN, frappe.as_json(dto))
+
+	def test_switching_off_keeps_the_saved_token_and_on_again_needs_no_new_one(self):
+		self.update(telegram_enabled=1, telegram_bot_token=TOKEN)
+		off = self.update(telegram_enabled=0)
+		self.assertEqual((off["telegram"]["enabled"], off["telegram"]["token_set"]), (False, True))
+		on = self.update(telegram_enabled=1)
+		self.assertEqual((on["telegram"]["enabled"], on["telegram"]["token_set"]), (True, True))
+
+	def test_replacing_the_token_keeps_the_switch_on(self):
+		self.update(telegram_enabled=1, telegram_bot_token=TOKEN)
+		out = self.update(telegram_bot_token=OTHER_TOKEN)
+		self.assertEqual((out["telegram"]["enabled"], out["telegram"]["token_set"]), (True, True))
+		self.assertEqual(channels._token(self.agent.name), OTHER_TOKEN)
+
+	def test_on_without_a_token_is_refused_in_plain_words(self):
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			api_agents.update_agent(self.agent.name, telegram_enabled=1)
+		self.assertIn("Add the Telegram bot token from BotFather first.", str(raised.exception))
+		self.assertFalse(self.dto()["telegram"]["enabled"])
+
+	def test_a_token_with_the_wrong_shape_is_refused_and_never_echoed(self):
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			api_agents.update_agent(self.agent.name, telegram_enabled=1, telegram_bot_token="not-a-token")
+		self.assertIn(
+			"The Telegram bot token is not valid. Copy it again from BotFather.", str(raised.exception)
+		)
+		self.assertNotIn("not-a-token", str(raised.exception))
+		self.assertFalse(self.dto()["telegram"]["token_set"])
+
+	def test_another_agents_bot_is_refused(self):
+		self.make_agent(agent_name="Has the bot", telegram_enabled=1, telegram_bot_token=TOKEN)
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			api_agents.update_agent(self.agent.name, telegram_enabled=1, telegram_bot_token=TOKEN)
+		self.assertIn("Each agent needs its own bot.", str(raised.exception))
+
+	def test_a_shared_person_cannot_change_it_and_never_learns_a_token_exists(self):
+		self.update(telegram_enabled=1, telegram_bot_token=TOKEN)
+		self.share(self.agent, ("User", OTHER))
+		dto = self.dto(OTHER)
+		self.assertEqual((dto["telegram"]["enabled"], dto["telegram"]["token_set"]), (True, False))
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_agents.update_agent(self.agent.name, telegram_enabled=0)
+		self.assertNotIn(TOKEN, frappe.as_json(dto))
+
+	def test_only_the_owners_token_counts_for_each_agent_in_a_list(self):
+		other = self.make_agent(agent_name="No bot")
+		self.update(telegram_enabled=1, telegram_bot_token=TOKEN)
+		by_name = {r["name"]: r["telegram"]["token_set"] for r in self.api(api_agents.list_agents, OWNER)}
+		self.assertEqual((by_name[self.agent.name], by_name[other.name]), (True, False))

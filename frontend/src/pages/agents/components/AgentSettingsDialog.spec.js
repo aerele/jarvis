@@ -5,11 +5,14 @@ const api = vi.hoisted(() => ({
 	updateAgent: vi.fn(),
 	listModels: vi.fn(),
 	listSiteLogins: vi.fn(),
+	getAgent: vi.fn(),
 	deleteSiteLogin: vi.fn(),
 	saveSiteLogin: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+const syncLoop = vi.hoisted(() => ({ waitForAgentSync: vi.fn() }));
+vi.mock("@/lib/agentSync", () => syncLoop);
 vi.mock("./AgentMemorySection.vue", () => ({
 	default: { name: "AgentMemorySection", template: "<div class='memory' />" },
 }));
@@ -54,6 +57,9 @@ beforeEach(() => {
 	api.listSiteLogins.mockReset();
 	api.listSiteLogins.mockResolvedValue([]);
 	api.listModels.mockResolvedValue(models);
+	api.getAgent.mockReset();
+	syncLoop.waitForAgentSync.mockReset();
+	syncLoop.waitForAgentSync.mockResolvedValue("ready");
 });
 
 describe("AgentSettingsDialog sections", () => {
@@ -67,6 +73,7 @@ describe("AgentSettingsDialog sections", () => {
 			"Extras",
 			"Model",
 			"What it remembers about you",
+			"Telegram",
 			"Enabled",
 		]);
 		const actions = w
@@ -292,7 +299,7 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(s.find("h3").text()).toBe("Computer");
 		expect(s.text()).toContain("Give this agent a computer");
 		expect(s.text()).toContain(
-			"A private browser and command line for the person chatting. It starts empty each time.",
+			"A private browser and command line for the person chatting. It starts empty each time."
 		);
 		expect(s.find("textarea").exists()).toBe(false);
 		w = await mountDialog({
@@ -301,7 +308,7 @@ describe("AgentSettingsDialog computer section", () => {
 		const area = w.find("[data-section='computer'] textarea");
 		expect(area.element.value).toBe("a.com\nb.com");
 		expect(w.find("[data-section='computer']").text()).toContain(
-			"Only these sites open. Use *.example.com for subdomains.",
+			"Only these sites open. Use *.example.com for subdomains."
 		);
 	});
 
@@ -325,7 +332,7 @@ describe("AgentSettingsDialog computer section", () => {
 		await sw(w).setValue(true);
 		await flushPromises();
 		expect(w.find("[data-section='computer'] .err").text()).toContain(
-			"The computer needs a Read only agent.",
+			"The computer needs a Read only agent."
 		);
 		expect(sw(w).element.checked).toBe(false);
 		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
@@ -459,7 +466,7 @@ describe("AgentSettingsDialog extras", () => {
 		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
 		w = await mountDialog({ agent: agent({ can_edit: false, is_owner: false }) });
 		expect(
-			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled"),
+			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled")
 		).toBeDefined();
 	});
 });
@@ -491,5 +498,170 @@ describe("AgentSettingsDialog ask before opening the computer", () => {
 		expect(askSwitch(w).element.checked).toBe(true);
 		w = await mountDialog({ agent: computerAgent({ computer: false }) });
 		expect(w.find("[data-computer-ask]").exists()).toBe(false);
+	});
+});
+
+describe("AgentSettingsDialog Telegram section", () => {
+	const withBot = (telegram = {}, extra = {}) =>
+		agent({
+			telegram: {
+				enabled: false,
+				bot_username: "",
+				linked: false,
+				token_set: false,
+				...telegram,
+			},
+			...extra,
+		});
+	const sec = (w) => w.find("[data-section='telegram']");
+	const sw = (w) => sec(w).find(".toggle");
+	const TOKEN = "123456789:AAH" + "x".repeat(32);
+
+	it("has the switch and, only while it is on, the token field and the read only line", async () => {
+		const w = await mountDialog({ agent: withBot() });
+		expect(sec(w).find("h3").text()).toBe("Telegram");
+		expect(sec(w).text()).toContain("Let people reach this agent on Telegram");
+		expect(sec(w).find("input.fc").exists()).toBe(false);
+		expect(sec(w).text()).not.toContain("only read");
+		await sw(w).setValue(true);
+		const field = sec(w).find("input.fc");
+		expect(field.attributes("type")).toBe("password");
+		expect(field.attributes("data-label")).toBe("Bot token");
+		expect(sec(w).text()).toContain(
+			"Create a bot with BotFather in Telegram and paste its token here. It is stored encrypted and never shown again."
+		);
+		expect(sec(w).text()).toContain(
+			"On Telegram this agent can only read. People link their own Telegram from the agent panel."
+		);
+	});
+
+	it("is the owner's: a shared person has no Telegram section", async () => {
+		const w = await mountDialog({
+			agent: withBot({ enabled: true }, { is_owner: false, can_edit: false }),
+		});
+		expect(sec(w).exists()).toBe(false);
+		expect(headings(w)).not.toContain("Telegram");
+	});
+
+	it("saves the switch and the token in the one update_agent call", async () => {
+		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
+		const w = await mountDialog({ agent: withBot() });
+		await sw(w).setValue(true);
+		expect(save(w).attributes("disabled")).toBeUndefined();
+		await sec(w).find("input.fc").setValue(`  ${TOKEN} `);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledTimes(1);
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			telegram_enabled: 1,
+			telegram_bot_token: TOKEN,
+		});
+		expect(w.emitted("updated")).toBeTruthy();
+	});
+
+	it("shows 'A token is saved' with Replace and never renders the token", async () => {
+		const w = await mountDialog({ agent: withBot({ enabled: true, token_set: true }) });
+		expect(sec(w).find("[data-token-saved]").text()).toContain("A token is saved");
+		expect(sec(w).find("input.fc").exists()).toBe(false);
+		expect(w.html()).not.toContain(TOKEN);
+		expect(save(w).attributes("disabled")).toBeDefined();
+		await sec(w).find("[data-label='Replace']").trigger("click");
+		const field = sec(w).find("input.fc");
+		expect(field.element.value).toBe("");
+		expect(field.attributes("type")).toBe("password");
+		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
+		await field.setValue(TOKEN);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_bot_token: TOKEN });
+	});
+
+	it("switching on with a saved token sends only the switch", async () => {
+		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
+		const w = await mountDialog({ agent: withBot({ enabled: false, token_set: true }) });
+		await sw(w).setValue(true);
+		expect(sec(w).find("[data-token-saved]").exists()).toBe(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_enabled: 1 });
+	});
+
+	it("switching off sends only the switch, even with a half typed token", async () => {
+		api.updateAgent.mockResolvedValue(withBot());
+		const w = await mountDialog({ agent: withBot({ enabled: true, token_set: false }) });
+		await sec(w).find("input.fc").setValue(TOKEN);
+		await sw(w).setValue(false);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_enabled: 0 });
+	});
+
+	it("shows the server's plain refusal and stays open", async () => {
+		api.updateAgent.mockRejectedValue({
+			messages: ["The Telegram bot token is not valid. Copy it again from BotFather."],
+		});
+		const w = await mountDialog({ agent: withBot() });
+		await sw(w).setValue(true);
+		await sec(w).find("input.fc").setValue("nope");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(w.find(".err").text()).toContain("The Telegram bot token is not valid.");
+		expect(w.emitted("update:modelValue")).toBeUndefined();
+	});
+
+	it("shows the runtime's sentence when this server cannot run the bot", async () => {
+		const message =
+			"This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.";
+		const w = await mountDialog({
+			agent: withBot(
+				{ enabled: true, token_set: true },
+				{ sync: { status: "Failed", error: "user_agent_telegram_unsupported", message } }
+			),
+		});
+		expect(sec(w).find(".err").text()).toBe(message);
+		const other = await mountDialog({
+			agent: withBot(
+				{ enabled: true, token_set: true },
+				{ sync: { status: "Failed", error: "runtime_missing", message: "Retry." } }
+			),
+		});
+		expect(sec(other).find(".err").exists()).toBe(false);
+	});
+
+	it("after a save that turns the bot on, says so when the runtime refuses it", async () => {
+		const message = "This workspace's server cannot run Telegram bots for agents yet.";
+		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
+		syncLoop.waitForAgentSync.mockImplementation(async (_fetch, { onAgent }) => {
+			onAgent(
+				withBot(
+					{ enabled: true, token_set: true },
+					{
+						sync: {
+							status: "Failed",
+							error: "user_agent_telegram_unsupported",
+							message,
+						},
+					}
+				)
+			);
+			return "failed";
+		});
+		const toasts = await import("./frappeUiStubs.js");
+		const spy = vi.spyOn(toasts.toast, "error");
+		const w = await mountDialog({ agent: withBot({ token_set: true }) });
+		await sw(w).setValue(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(syncLoop.waitForAgentSync).toHaveBeenCalledTimes(1);
+		expect(spy).toHaveBeenCalledWith(message);
+	});
+
+	it("a save that does not touch Telegram does not wait for the runtime", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountDialog({ agent: withBot() });
+		await w.find("textarea.fc").setValue("x");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(syncLoop.waitForAgentSync).not.toHaveBeenCalled();
 	});
 });

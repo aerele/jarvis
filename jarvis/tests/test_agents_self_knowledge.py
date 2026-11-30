@@ -215,6 +215,21 @@ class TestPersonaComposer(AbilityCase):
 		self.assertTrue(body.endswith(agent_persona.OWNER_HEAD + "Owner text."))
 		self.assertLess(len(body), user_agent_sync.MAX_BODY)
 
+	def test_every_search_site_keeps_the_budget_in_every_combination(self):
+		for value in ("google", "bing", "duckduckgo", "something else"):
+			with patch.dict(frappe.conf, {"computer_search": value}):
+				with SiteOffers(computer_on=False):
+					plain = len(framework_of(stand_in()))
+				with SiteOffers():
+					worst = max(
+						len(framework_of(stand_in(computer_sites_mode=mode, **c)))
+						for c in self.combinations()
+						for mode in ("any", "list")
+					)
+			with self.subTest(value=value):
+				self.assertLessEqual(plain, agent_persona.FRAMEWORK_BUDGET, "a default agent")
+				self.assertLessEqual(worst, agent_persona.FRAMEWORK_CEILING, "the fullest agent")
+
 	def combinations(self):
 		for memory, comp, routines, apps, files, telegram in itertools.product((0, 1), repeat=6):
 			yield {
@@ -323,15 +338,18 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn("what you can do", agent_persona.SUMMARY_LEAD)
 		self.assertIn("unless asked for more", agent_persona.SUMMARY_LEAD)
 
-	def test_no_bot_the_persona_gives_the_one_arrival_sentence_to_repeat(self):
+	def test_no_bot_the_persona_holds_only_the_part_that_is_the_same_for_everyone(self):
 		with SiteOffers():
 			text = framework_of(stand_in(telegram_enabled=0))
 		self.assertEqual(text.count(agent_persona.ARRIVES_NO_BOT), 1)
 		self.assertEqual(
 			agent_persona.ARRIVES_NO_BOT,
-			"A routine's message arrives in Jarvis (the bell). I have no Telegram bot, so it does not "
-			"arrive on Telegram.",
+			"A routine's message arrives in Jarvis (the bell). For Telegram, use the note about who you "
+			"are talking to.",
 		)
+		# who may switch the bot on is the note's part: the persona names neither owner nor settings
+		for word in ("settings", "owner can", "switch on Telegram", "I have no Telegram bot"):
+			self.assertNotIn(word, agent_persona.ARRIVES_NO_BOT)
 		self.assertNotIn("and on Telegram", text)
 		self.assertNotIn("notify the person in Jarvis and on Telegram", text)
 
@@ -349,12 +367,23 @@ class TestPersonaComposer(AbilityCase):
 		self.assertNotIn("arrives in Jarvis", text)
 
 	def test_the_telegram_control_is_named_where_it_really_is(self):
-		"""The settings dialog has no Telegram switch: the Telegram part of the panel (owner only)
-		holds Link Telegram. The persona never sends the person to a settings switch for it."""
+		"""The settings dialog has the Telegram switch and the bot token (owner only); the Telegram
+		part of the panel holds Link Telegram (each person). The sentences say which is which."""
+		self.assertEqual(
+			agent_persona.ARRIVES_OFF_OWNER,
+			"A routine's message arrives in Jarvis (the bell). To get it on Telegram too, switch on "
+			"Telegram in my settings (the gear) and link your Telegram.",
+		)
+		self.assertEqual(
+			agent_persona.ARRIVES_OFF_SHARED,
+			"A routine's message arrives in Jarvis (the bell). To get it on Telegram too, my owner can "
+			"switch on Telegram for me.",
+		)
 		for text in (
 			agent_persona.ARRIVES_NO_BOT,
 			agent_persona.ARRIVES_NOT_LINKED,
 			agent_persona.ARRIVES_NOT_LINKED_SHARED,
+			agent_persona.ARRIVES_OFF_SHARED,
 		):
 			self.assertNotIn("settings", text)
 		self.assertIn("Telegram part of my panel", agent_persona.ARRIVES_NOT_LINKED)
@@ -425,7 +454,8 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertIn("their Telegram is linked", self.note(agent, OWNER)[0]["text"])
 		with patch("jarvis.agents.channels.is_linked", return_value=False):
 			self.assertIn("their Telegram is not linked", self.note(agent, OWNER)[0]["text"])
-		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot")
+		# no bot and no routines: nothing about Telegram at all
+		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot", routines_enabled=0)
 		self.assertNotIn("Telegram", self.note(plain, OWNER)[0]["text"])
 
 	def test_the_note_gives_the_full_arrival_sentence_in_each_telegram_case(self):
@@ -451,8 +481,32 @@ class TestWhoIsChatting(AbilityCase):
 			with patch("jarvis.agents.channels.is_linked", return_value=case):
 				self.assertNotRegex(self.note(bot, OWNER)[0]["text"], r"[\[\]`]")
 		# no bot: the note says nothing about Telegram (the persona holds that sentence)
-		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot")
+		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot", routines_enabled=0)
 		self.assertNotIn("arrives", self.note(plain, OWNER)[0]["text"])
+
+	def test_with_routines_and_no_bot_the_note_says_how_to_get_it_on_telegram_per_person(self):
+		agent = self.make_agent(tools_json='["get_list"]', agent_name="Routines no bot")
+		owner = self.note(agent, OWNER)[0]["text"]
+		self.assertIn("Telegram is off for this agent", owner)
+		self.assertIn(f"say: {agent_persona.ARRIVES_OFF_OWNER}", owner)
+		self.assertIn("switch on Telegram in my settings (the gear) and link your Telegram.", owner)
+		shared = self.note(agent, OTHER)[0]["text"]
+		self.assertIn(f"say: {agent_persona.ARRIVES_OFF_SHARED}", shared)
+		self.assertIn("my owner can switch on Telegram for me.", shared)
+		self.assertNotIn("settings (the gear)", shared)
+		for text in (owner, shared):
+			self.assertNotRegex(text.split("say:")[-1], r"[\[\]`]")
+			self.assertNotIn("their Telegram is", text)
+			self.assertFalse(set(text) & {chr(0x2013), chr(0x2014)})
+
+	def test_the_note_follows_the_switch_once_the_owner_turns_the_bot_on(self):
+		agent = self.make_agent(tools_json='["get_list"]', agent_name="Bot later")
+		self.assertIn("Telegram is off", self.note(agent, OWNER)[0]["text"])
+		frappe.db.set_value(DOCTYPE, agent.name, {"telegram_enabled": 1})
+		with patch("jarvis.agents.channels.is_linked", return_value=False):
+			text = self.note(agent, OWNER)[0]["text"]
+		self.assertNotIn("Telegram is off", text)
+		self.assertIn("their Telegram is not linked", text)
 
 	def test_an_ordinary_chat_gets_no_line_and_the_line_is_never_stored(self):
 		self.assertEqual(

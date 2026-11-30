@@ -176,6 +176,54 @@
 					<SavedLoginsList v-if="agent.logins_available" class="mt-2" />
 				</section>
 
+				<!-- Only the owner sets the bot up. People link their own Telegram from the panel. -->
+				<section v-if="agent.is_owner" data-section="telegram" class="flex flex-col gap-2">
+					<h3 class="text-base font-medium text-ink-gray-9">Telegram</h3>
+					<div class="flex items-center gap-3">
+						<Switch
+							:modelValue="!!draft.telegram_enabled"
+							:disabled="!editable"
+							@update:modelValue="(v) => (draft.telegram_enabled = v ? 1 : 0)"
+						/>
+						<span class="text-p-base text-ink-gray-8"
+							>Let people reach this agent on Telegram</span
+						>
+					</div>
+					<template v-if="draft.telegram_enabled">
+						<div
+							v-if="tokenSet && !replacingToken"
+							class="flex items-center gap-3"
+							data-token-saved
+						>
+							<span class="text-p-base text-ink-gray-8">A token is saved</span>
+							<Button
+								label="Replace"
+								:disabled="!editable"
+								@click="replacingToken = true"
+							/>
+						</div>
+						<template v-else>
+							<FormControl
+								type="password"
+								label="Bot token"
+								autocomplete="off"
+								:disabled="!editable"
+								:modelValue="draft.telegram_bot_token"
+								@update:modelValue="(v) => (draft.telegram_bot_token = v)"
+							/>
+							<p class="text-p-sm text-ink-gray-5">
+								Create a bot with BotFather in Telegram and paste its token here.
+								It is stored encrypted and never shown again.
+							</p>
+						</template>
+						<p class="text-p-sm text-ink-gray-5">
+							On Telegram this agent can only read. People link their own Telegram
+							from the agent panel.
+						</p>
+					</template>
+					<ErrorMessage :message="telegramProblem" />
+				</section>
+
 				<!-- Only the owner switches an agent off: a shared person has no Enabled switch. -->
 				<section v-if="agent.is_owner" data-section="enabled" class="flex flex-col gap-2">
 					<h3 class="text-base font-medium text-ink-gray-9">Enabled</h3>
@@ -215,7 +263,7 @@
 
 <script setup>
 // The settings of one agent behind the gear of the panel: name, look, what it does (the
-// brief), what it may do, the model, what it remembers about you, Enabled, and at the bottom
+// brief), what it may do, the model, what it remembers about you, the owner's Telegram bot, Enabled, and at the bottom
 // Start over and Delete agent. The owner edits; a shared person reads the same things
 // (the brief stays readable, a recorded safety guard) and manages only their own memory.
 // Save sends the changed fields in ONE update_agent call. The draft is a copy: a fresh agent
@@ -224,6 +272,7 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, FormControl, Select, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import { waitForAgentSync } from "@/lib/agentSync";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { EXTRAS } from "@/lib/agentAbility";
 import { errMessage } from "@/lib/errors";
@@ -253,7 +302,15 @@ const FIELDS = [
 	"computer_ask_first",
 	"computer_sites_mode",
 	"computer_sites",
+	"telegram_enabled",
+	"telegram_bot_token",
 	...EXTRAS.map((x) => x.key),
+];
+// What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
+const TELEGRAM_SYNC_CODES = [
+	"telegram_guard_missing",
+	"telegram_policy_unreadable",
+	"user_agent_telegram_unsupported",
 ];
 const SITE_MODES = [
 	{ value: "any", label: "Any public website" },
@@ -275,6 +332,9 @@ function fromAgent(a) {
 		// the agent's real mode; anything but "any" is the list (the server fails closed)
 		computer_sites_mode: a.computer_sites_mode === "any" ? "any" : "list",
 		computer_sites: (a.computer_sites || []).join("\n"),
+		telegram_enabled: a.telegram && a.telegram.enabled ? 1 : 0,
+		// typed by the owner and sent once; the saved token is never read back
+		telegram_bot_token: "",
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -284,6 +344,7 @@ const saving = ref(false);
 const error = ref("");
 const computerEl = ref(null);
 const computerBusy = ref(false);
+const replacingToken = ref(false);
 const computerError = ref("");
 const models = ref([]);
 
@@ -301,19 +362,20 @@ watch(
 			Object.assign(draft, fromAgent(props.agent));
 			error.value = "";
 			computerError.value = "";
+			replacingToken.value = false;
 			loadModels();
 			if (props.section === "computer") {
 				nextTick(() => computerEl.value?.scrollIntoView?.({ block: "center" }));
 			}
 		}
-	},
+	}
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (draft[k] === old[k]) draft[k] = fresh[k];
-	},
+	}
 );
 
 // One or zero models: nothing to choose, the row is hidden. A list that fails to load hides it too.
@@ -328,8 +390,17 @@ if (props.modelValue) loadModels();
 
 // A legacy custom agent has the routines switch only: its other abilities are its own picks.
 const extras = computed(() =>
-	props.agent.ability === "custom" ? EXTRAS.filter((x) => x.key === "routines_enabled") : EXTRAS,
+	props.agent.ability === "custom" ? EXTRAS.filter((x) => x.key === "routines_enabled") : EXTRAS
 );
+
+const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
+// The runtime could not run the bot (this server cannot check Telegram senders): its own sentence.
+const telegramProblem = computed(() => {
+	const sync = props.agent.sync || {};
+	return sync.status === "Failed" && TELEGRAM_SYNC_CODES.includes(sync.error)
+		? sync.message || ""
+		: "";
+});
 
 // The fields that differ from the stored agent.
 const changed = computed(() => {
@@ -342,6 +413,8 @@ const changed = computed(() => {
 			return false;
 		// the list rides along only while "Only these sites" is chosen
 		if (k === "computer_sites" && draft.computer_sites_mode !== "list") return false;
+		if (k === "telegram_bot_token")
+			return !!draft.telegram_enabled && !!draft.telegram_bot_token.trim();
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
 		return draft[k] !== base[k];
 	});
@@ -370,6 +443,21 @@ async function toggleComputer(on) {
 	}
 }
 
+// The bot reaches the runtime a moment after the save. If this server cannot run it, say so
+// in the server's own words even though the dialog has closed.
+async function watchTelegramSync() {
+	const name = props.agent.name;
+	let last = null;
+	const state = await waitForAgentSync(() => api.getAgent(name), {
+		onAgent: (dto) => (last = dto),
+	});
+	if (last) emit("updated", { ...props.agent, ...last });
+	const sync = (last && last.sync) || {};
+	if (state === "failed" && TELEGRAM_SYNC_CODES.includes(sync.error) && sync.message) {
+		toast.error(sync.message);
+	}
+}
+
 async function save() {
 	if (!draft.agent_name.trim()) {
 		error.value = "Give your agent a name.";
@@ -380,6 +468,7 @@ async function save() {
 	for (const k of changed.value) {
 		if (k === "agent_name") fields[k] = draft.agent_name.trim();
 		else if (k === "computer_sites") fields[k] = siteList(draft.computer_sites);
+		else if (k === "telegram_bot_token") fields[k] = draft.telegram_bot_token.trim();
 		else fields[k] = draft[k];
 	}
 	saving.value = true;
@@ -388,6 +477,7 @@ async function save() {
 		emit("updated", { ...props.agent, ...res });
 		toast.success("Saved.");
 		emit("update:modelValue", false);
+		if (fields.telegram_enabled === 1 || fields.telegram_bot_token) watchTelegramSync();
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {

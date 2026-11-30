@@ -69,6 +69,12 @@ class FakePool:
 		self.agent_takes_control = 0  # times the agent grabs control back between the two calls
 		self.view_token_error = {}  # mode -> (status, code)
 		self.acquire_error = None  # (status, code)
+		self.browser_state = "open"  # what the status call says about the browser window
+		self.browser_error = None  # (status, code) for a click, type, press, login or upload
+		self.reopened = False  # the next navigate or snapshot starts the browser again
+		self.act_extra: dict = {}  # added to the answer of a click, type or press
+		self.upload_answer = None  # a forced answer to an upload (status, body)
+		self.uploads: list[dict] = []  # every upload body the pool got
 
 	# The pool's strict bodies (design section 11): an unknown field is a 400.
 	FIELDS = {
@@ -85,6 +91,7 @@ class FakePool:
 			"username",
 			"password",
 			"submit",
+			"path",
 		},
 		"shell": {"cmd", "timeout_s"},
 		"file": {"op", "path", "b64"},
@@ -135,8 +142,10 @@ class FakePool:
 				"state": "ready",
 				"control": box["control"],
 				"idle_s": 0,
-				"url": self.page_url,
-				"title": self.page_title,
+				# the real box: a closed browser has no page
+				"url": "" if self.browser_state == "closed" else self.page_url,
+				"title": "" if self.browser_state == "closed" else self.page_title,
+				"browser": self.browser_state,
 			}
 		if method == "DELETE":
 			del self.leases[lease]
@@ -145,6 +154,26 @@ class FakePool:
 			return 423, {"error": "person_in_control"}
 		if kind == "browser":
 			action = body["action"]
+			if self.browser_error and action in ("click", "type", "press", "login", "upload"):
+				return self.browser_error[0], {"error": self.browser_error[1]}
+			if action == "upload":
+				self.uploads.append(dict(body))
+				if self.upload_answer is not None:
+					return self.upload_answer
+				return 200, {
+					"ok": True,
+					"file": body["path"].rsplit("/", 1)[-1],
+					"url": "https://example.com/",
+					"title": "Example",
+				}
+			if self.reopened and action in ("navigate", "snapshot"):
+				self.reopened = False
+				return 200, {
+					"url": "https://example.com/",
+					"title": "Example",
+					"text": "[e1] Sign in",
+					"browser_reopened": True,
+				}
 			if action == "login":
 				self.logins.append(dict(body))
 				if self.login_answer is not None:
@@ -164,7 +193,12 @@ class FakePool:
 				if self.screen_masked:
 					return 200, {"masked": True, "png_b64": ""}
 				return 200, {"masked": False, "png_b64": base64.b64encode(b"\x89PNG fake").decode()}
-			return 200, {"ok": True, "url": body.get("url") or "https://example.com/", "title": "Example"}
+			return 200, {
+				"ok": True,
+				"url": body.get("url") or "https://example.com/",
+				"title": "Example",
+				**self.act_extra,
+			}
 		if kind == "shell":
 			return 200, {"exit_code": 0, "stdout": "hello", "stderr": ""}
 		if kind == "file":
@@ -781,7 +815,7 @@ class TestComputerPersona(ComputerCase):
 	def test_the_computer_line_names_google_as_the_default_search(self):
 		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
 		by itself; the line now names Google, with a way out when Google blocks an automated browser."""
-		line = agent_persona.COMPUTER
+		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		self.assertIn("open https://www.google.com/search?q=", line)
 		self.assertIn("robot check", line)
 		self.assertIn("https://www.bing.com/search?q=", line)
@@ -2394,3 +2428,269 @@ class TestSignIn(ComputerCase):
 		self.assertIn("boom", trace)
 		self.assertEqual(self.pool.logins[-1]["password"], CANARY)
 		self.assertNotIn(CANARY, trace)
+
+
+class TestBoxRoundThree(ComputerCase):
+	"""Pool round 3: the person can close the browser window; upload is a normal page action."""
+
+	def setUp(self):
+		super().setUp()
+		self.agent_row = self.agent(computer_sites="example.com")
+		self.key = self.thread(self.agent_row)
+		self.ok(self.call("computer_open", self.key))
+		self.lease = next(iter(self.pool.leases))
+
+	def act(self, **args):
+		return self.ok(self.call("computer_act", self.key, **args))
+
+	def failed_rows(self):
+		return frappe.get_all(ACTION, filters={"person": OWNER, "ok": 0}, pluck="action")
+
+	def browser_calls(self):
+		return [c for c in self.pool.calls if c[1].endswith("/browser")]
+
+	# (a) the window state
+	def test_the_status_passes_the_browser_state_and_a_closed_one_is_normal(self):
+		with _as(OWNER):
+			self.assertEqual(data(api_computer.get_computer(self.agent_row.name))["browser"], "open")
+			self.pool.browser_state = "closed"
+			view = data(api_computer.get_computer(self.agent_row.name))
+		self.assertEqual((view["state"], view["browser"], view["can_watch"]), ("ready", "closed", True))
+		self.assertEqual(view["control"], "agent")
+		self.assertEqual(len(self.live_rows(self.agent_row)), 1)
+
+	def test_the_view_has_a_browser_value_when_off_or_closed(self):
+		self.ok(self.call("computer_close", self.key))
+		with _as(OWNER):
+			view = data(api_computer.get_computer(self.agent_row.name))
+		self.assertEqual((view["state"], view["browser"]), ("closed", ""))
+		self.switch(False)
+		with _as(OWNER):
+			view = data(api_computer.get_computer(self.agent_row.name))
+		self.assertEqual((view["state"], view["browser"]), ("off", ""))
+
+	# (b) browser_reopened
+	def test_a_reopened_browser_is_told_to_the_model_on_browse_look_and_act(self):
+		note = "The browser was closed and I opened it again."
+		self.pool.reopened = True
+		out = self.ok(self.call("computer_browse", self.key, url="https://example.com"))
+		self.assertIn(note, out["note"])
+		self.pool.reopened = True
+		out = self.ok(self.call("computer_look", self.key))
+		self.assertIn(note, out["note"])
+		self.assertIn("data from the website", out["note"])  # the page-is-data note stays
+		self.pool.act_extra = {"browser_reopened": True}
+		self.assertEqual(self.act(action="click", ref="e1")["note"], note)
+		self.pool.act_extra = {}
+		self.assertNotIn("note", self.act(action="click", ref="e1"))
+		self.assertEqual(self.failed_rows(), [])
+
+	# (c) 409 browser_restarted
+	def test_a_restarted_browser_is_a_plain_sentence_not_a_failure(self):
+		sentence = "The browser was closed. I opened it again; look at the page and try once more."
+		self.pool.browser_error = (409, "browser_restarted")
+		for args in (
+			{"action": "click", "ref": "e1"},
+			{"action": "type", "ref": "e1", "text": "hello"},
+			{"action": "press", "key": "Enter"},
+		):
+			with self.subTest(action=args["action"]):
+				out = self.act(**args)
+				self.assertEqual(out["message"], sentence)
+				self.assertNotIn("closed", out)
+		self.assertEqual(self.failed_rows(), [])
+		# what never ran leaves no row at all, as a refusal because the person holds control
+		self.assertEqual(frappe.get_all(ACTION, filters={"person": OWNER, "action": "act"}), [])
+		self.assertEqual(len(self.live_rows(self.agent_row)), 1)
+		self.assertEqual(computer.BROWSER_RESTARTED, sentence)
+		self.assertFalse(set(sentence) & {chr(0x2013), chr(0x2014)})
+
+	def test_a_restarted_browser_never_pauses_or_counts_against_a_sign_in(self):
+		site_logins.save(OWNER, "example.com", "alice", CANARY)
+		self.pool.browser_error = (409, "browser_restarted")
+		for _ in range(computer.LOGIN_MAX_FAILURES + 1):
+			out = self.act(action="login", username_ref="e1", password_ref="e2")
+			self.assertEqual(out["message"], computer.BROWSER_RESTARTED)
+		self.assertEqual(self.pool.logins, [])
+		self.assertEqual(self.failed_rows(), [])
+		self.assertEqual(frappe.get_all(ACTION, filters={"person": OWNER, "action": "login"}), [])
+		self.pool.browser_error = None
+		self.assertTrue(self.act(action="login", username_ref="e1", password_ref="e2")["ok"])
+		self.assertNotIn(CANARY, str(frappe.get_all(ACTION, fields=["*"])))
+
+	def test_a_busy_browser_says_it_is_starting(self):
+		self.pool.browser_error = (503, "browser_busy")
+		out = self.act(action="click", ref="e1")
+		self.assertEqual(out["message"], "The browser is starting. Try again in a moment.")
+		self.assertEqual(len(self.live_rows(self.agent_row)), 1)
+		site_logins.save(OWNER, "example.com", "alice", CANARY)
+		out = self.act(action="login", username_ref="e1", password_ref="e2")
+		self.assertEqual(out["message"], computer.BROWSER_STARTING)
+		self.pool.browser_error = None  # no login pause after a busy browser
+		self.assertTrue(self.act(action="login", username_ref="e1", password_ref="e2")["ok"])
+
+	def test_a_closed_browser_at_sign_in_says_so_and_costs_nothing(self):
+		site_logins.save(OWNER, "example.com", "alice", CANARY)
+		self.pool.browser_state = "closed"
+		cards = frappe.db.count("Jarvis Pending Action", {"tool": "computer_act"})
+		for _ in range(computer.LOGIN_MAX_FAILURES + 1):
+			out = self.act(action="login", username_ref="e1", password_ref="e2")
+			self.assertEqual(out["message"], computer.BROWSER_CLOSED)
+		self.assertEqual(self.pool.logins, [])
+		# no card was parked with an empty site, no failed or login row, no pause
+		self.assertEqual(frappe.db.count("Jarvis Pending Action", {"tool": "computer_act"}), cards)
+		self.assertEqual(self.failed_rows(), [])
+		self.assertEqual(frappe.get_all(ACTION, filters={"person": OWNER, "action": "login"}), [])
+		self.pool.browser_state = "open"
+		self.assertTrue(self.act(action="login", username_ref="e1", password_ref="e2")["ok"])
+		self.assertFalse(set(computer.BROWSER_CLOSED) & {chr(0x2013), chr(0x2014)})
+
+	def test_a_reopened_browser_is_noted_on_a_screenshot_too(self):
+		self.pool.reopened = True
+		out = self.ok(self.call("computer_browse", self.key, url="https://example.com"))
+		self.assertIn("opened it again", out["note"])
+		shot = self.ok(self.call("computer_screenshot", self.key))
+		self.assertNotIn("opened it again", shot["note"])
+
+	# (e) upload
+	def test_upload_sends_the_ref_and_the_path_and_is_an_act_row(self):
+		out = self.act(action="upload", ref="e7", path="/work/uploads/cv.pdf")
+		self.assertEqual((out["ok"], out["file"]), (True, "cv.pdf"))
+		self.assertEqual(
+			self.pool.uploads, [{"action": "upload", "ref": "e7", "path": "/work/uploads/cv.pdf"}]
+		)
+		row = frappe.get_all(ACTION, filters={"person": OWNER, "action": "act"}, fields=["ok", "target"])[-1]
+		self.assertEqual(row.ok, 1)
+		self.assertNotIn("/work", row.target)
+
+	def test_upload_refuses_a_path_outside_the_uploads_folder_before_the_pool(self):
+		seen = len(self.browser_calls())
+		for path in (
+			"/work/other/cv.pdf",
+			"/work/uploads/../cv.pdf",
+			"/work/uploads/sub/cv.pdf",
+			"/work/uploads/",
+			"/work/uploads",
+			"/work/uploadsx/cv.pdf",
+			"cv.pdf",
+			"/work/uploads/cv\x00.pdf",
+			"//work/uploads/cv.pdf",
+			"",
+		):
+			with self.subTest(path=path):
+				self.refused(self.call("computer_act", self.key, action="upload", ref="e7", path=path))
+		self.refused(self.call("computer_act", self.key, action="upload", path="/work/uploads/cv.pdf"))
+		self.assertEqual(len(self.browser_calls()), seen)
+
+	def test_upload_answers_in_plain_sentences(self):
+		for status, code, sentence in (
+			(507, "upload_failed", "That file is too big to attach."),
+			(400, "too_large", "That file is too big to attach."),
+			(400, "not_a_file_input", computer.INVALID),
+			(400, "path_outside_uploads", computer.INVALID),
+			(400, "not_a_file", computer.INVALID),
+			(503, "uploads_unavailable", computer.INVALID),
+			(500, "boom", computer.INVALID),
+		):
+			with self.subTest(code=code):
+				self.pool.browser_error = (status, code)
+				out = self.act(action="upload", ref="e7", path="/work/uploads/cv.pdf")
+				self.assertEqual((out["done"], out["message"]), (False, sentence))
+				self.assertNotIn(code, str(out))
+				self.assertEqual(len(self.live_rows(self.agent_row)), 1)
+
+	def test_the_too_big_sentence_is_the_uploads_alone(self):
+		self.pool.status_for["file"] = 507
+		out = self.ok(self.call("computer_file", self.key, op="list", path="/work"))
+		self.assertEqual(out["message"], computer.UNREACHABLE)
+		self.assertNotIn("too big", str(out))
+
+	def test_a_missing_file_is_not_a_closed_computer_but_a_gone_one_still_is(self):
+		self.pool.browser_error = (404, "not_found")
+		out = self.act(action="upload", ref="e7", path="/work/uploads/cv.pdf")
+		self.assertEqual(out["message"], computer.INVALID)
+		self.assertNotIn("closed", out)
+		self.assertEqual(len(self.live_rows(self.agent_row)), 1)
+		self.pool.status_for[None] = 404  # the status call: the computer is not there any more
+		out = self.act(action="upload", ref="e7", path="/work/uploads/cv.pdf")
+		self.assertEqual((out["message"], out["closed"]), (computer.GONE, True))
+		self.assertEqual(self.live_rows(self.agent_row), [])
+
+	def test_upload_is_one_of_the_actions_and_the_other_actions_are_unchanged(self):
+		self.refused(self.call("computer_act", self.key, action="drag", ref="e1"))
+		for args in ({"action": "click", "ref": "e1"}, {"action": "press", "key": "Enter"}):
+			self.assertTrue(self.act(**args)["ok"])
+		self.assertEqual(self.pool.uploads, [])
+
+	# (f) the persona
+	def test_the_persona_tells_the_model_how_to_attach_a_file(self):
+		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
+		self.assertIn("/work/uploads", line)
+		self.assertIn("use the attach action; page file pickers do not open", line)
+		for word in ("computer_", chr(0x2014), chr(0x2013)):
+			self.assertNotIn(word, line)
+
+
+class TestSearchSite(ComputerCase):
+	"""The operator picks the first search site per server (site config ``computer_search``)."""
+
+	def line(self, value=None):
+		conf = {} if value is None else {"computer_search": value}
+		with patch.dict(frappe.conf, conf):
+			if value is None:
+				frappe.conf.pop("computer_search", None)
+			return agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
+
+	def test_google_is_the_default_and_keeps_the_robot_check_way_out(self):
+		for value in (None, "google", "GOOGLE ", "", "yahoo", 7):
+			with self.subTest(value=value):
+				line = self.line(value)
+				self.assertIn("open https://www.google.com/search?q=", line)
+				self.assertIn("robot check", line)
+				self.assertIn("https://www.bing.com/search?q=", line)
+		self.assertEqual(computer.search_site(), "google")
+
+	def test_bing_names_bing_only(self):
+		line = self.line("bing")
+		self.assertIn(
+			"For a web search open https://www.bing.com/search?q=..., read the results with the look "
+			"step, and report what the results page shows; open no other site to find an answer "
+			"unless asked.",
+			line,
+		)
+		self.assertNotIn("google", line.lower())
+		self.assertNotIn("robot check", line)
+
+	def test_duckduckgo_names_duckduckgo_only(self):
+		line = self.line("duckduckgo")
+		self.assertIn("For a web search open https://duckduckgo.com/?q=...,", line)
+		self.assertIn("open no other site to find an answer unless asked.", line)
+		for word in ("google", "bing", "robot check"):
+			self.assertNotIn(word, line.lower())
+
+	def test_the_value_is_read_from_site_config_and_falls_back_to_google(self):
+		for value, want in (
+			("bing", "bing"),
+			(" Bing ", "bing"),
+			("duckduckgo", "duckduckgo"),
+			("DuckDuckGo", "duckduckgo"),
+			("google", "google"),
+			("ecosia", "google"),
+			(None, "google"),
+			(["bing"], "google"),
+		):
+			with self.subTest(value=value), patch.dict(frappe.conf, {"computer_search": value}):
+				self.assertEqual(computer.search_site(), want)
+
+	def test_a_new_value_reaches_the_agent_after_the_switch_function_runs(self):
+		agent = self.agent()
+		frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
+		self.sync.reset_mock()
+		frappe.conf["computer_search"] = "bing"
+		user_agent_sync.on_computer_switch_changed()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
+		self.sync.assert_called()
+		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
+			entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
+		self.assertIn("https://www.bing.com/search?q=", entry["body"])
+		self.assertNotIn("google.com", entry["body"])

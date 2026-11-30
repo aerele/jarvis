@@ -47,7 +47,7 @@ export const stubs = {
 	FormControl: {
 		props: ["modelValue", "type", "label", "options", "disabled", "placeholder"],
 		emits: ["update:modelValue"],
-		template: `<select v-if="type === 'select'" class="fc" :data-label="label" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select><textarea v-else-if="type === 'textarea'" class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" /><input v-else class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
+		template: `<select v-if="type === 'select'" class="fc" :data-label="label" :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select><textarea v-else-if="type === 'textarea'" class="fc" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" /><input v-else class="fc" :type="type" :data-label="label" :value="modelValue" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
 	},
 	Autocomplete: {
 		props: ["options", "modelValue", "placeholder"],

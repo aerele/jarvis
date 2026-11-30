@@ -45,6 +45,8 @@ LOGINS_CONF = "computer_logins_enabled"
 URL_CONF = "computer_pool_url"
 TOKEN_CONF = "computer_pool_token"
 VIEW_BASE_CONF = "computer_view_base"
+SEARCH_CONF = "computer_search"
+SEARCH_SITES = ("google", "bing", "duckduckgo")
 
 ACQUIRE_TIMEOUT_S = 30
 ACTION_TIMEOUT_S = 130
@@ -130,6 +132,12 @@ SAVE_TOO_BIG = "This file is larger than 10 MB, so I cannot save it."
 ADDRESS_REFUSED = "That address cannot be opened on the computer."
 SITE_NOT_LISTED = "That site is not on this agent's list of allowed sites."
 PAGE_FAILED = "The page could not be opened."
+BROWSER_REOPENED = "The browser was closed and I opened it again."
+BROWSER_RESTARTED = "The browser was closed. I opened it again; look at the page and try once more."
+BROWSER_STARTING = "The browser is starting. Try again in a moment."
+BROWSER_CLOSED = "The browser was closed. Open the page again, then sign in."
+UPLOAD_TOO_BIG = "That file is too big to attach."
+UPLOADS_DIR = "/work/uploads"
 REF_GONE = "That part of the page is not there any more. Look at the page again."
 INVALID = "The computer could not do that."
 PREVIEW_TOO_BIG = "The picture of the screen is too large to show."
@@ -163,7 +171,11 @@ STEP_LABELS = {
 }
 
 _SENTENCES = {429: BUSY, 423: PERSON_IN_CONTROL, 404: GONE}
-_ACTS = ("click", "type", "press")
+# The pool's codes that read as their own sentence whatever the status. Neither is a failure
+# of the agent: the first means the person closed the window, the second that it is starting.
+_CODE_SENTENCES = {"browser_restarted": BROWSER_RESTARTED, "browser_busy": BROWSER_STARTING}
+_NO_ROW_CODES = ("browser_restarted", "browser_closed")
+_ACTS = ("click", "type", "press", "upload")
 _FILE_OPS = ("list", "read", "write")
 _LEASE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}\Z")
@@ -253,6 +265,19 @@ def logins_enabled() -> bool:
 		return False
 
 
+def search_site() -> str:
+	"""The first search site of this server (site config ``computer_search``: ``google`` by
+	default, ``bing`` or ``duckduckgo``; case and spaces do not matter, anything else reads
+	as ``google``). Run ``jarvis.chat.user_agent_sync.on_computer_switch_changed`` after
+	changing it: the agents with the computer then get the new wording."""
+	try:
+		value = frappe.conf.get(SEARCH_CONF)
+	except Exception:
+		return SEARCH_SITES[0]
+	value = value.strip().lower() if isinstance(value, str) else ""
+	return value if value in SEARCH_SITES else SEARCH_SITES[0]
+
+
 def logins_available() -> bool:
 	"""The site offers the computer and the operator switched saved logins on."""
 	return logins_enabled() and available()
@@ -326,6 +351,8 @@ def pool_call(method: str, path: str, body: dict | None = None, *, timeout: int 
 	if status == 200 and isinstance(data, dict):
 		return data
 	code = str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
+	if status in (409, 503) and code in _CODE_SENTENCES:
+		raise ComputerError(_CODE_SENTENCES[code], status=status, code=code)
 	if status == 400:
 		# The pool's own checks (unknown field, bad value, a ref no longer on the page).
 		raise ComputerError(REF_GONE if code == "ref_not_found" else INVALID, status=400, code=code)
@@ -722,6 +749,10 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 		# The person holds control: the action never reached the page, so it is not a
 		# failure of the agent and not a row in the person's activity list.
 		_note_control(row, "person")
+	elif exc.code in _NO_ROW_CODES:
+		# The person closed the browser window: what was asked never ran, so it is no failed
+		# row (and no failure streak) for the agent, and no row of an action that did not happen.
+		pass
 	else:
 		_audit(ctx, row.name if row else None, kind, target, started, ok=False)
 	out = {"done": False, "message": str(exc)}
@@ -769,8 +800,11 @@ def not_done_failure(tool: str, result):
 	return {"ok": False, "error": out}
 
 
-def _act(kind: str, route: str, body: dict, target: str, *, timeout: int = ACTION_TIMEOUT_S, ctx=None):
-	"""Run one action on the open computer: ``(answer, None)`` or ``(None, failure)``."""
+def _act(
+	kind: str, route: str, body: dict, target: str, *, timeout: int = ACTION_TIMEOUT_S, ctx=None, refine=None
+):
+	"""Run one action on the open computer: ``(answer, None)`` or ``(None, failure)``.
+	``refine(row, exc)`` may turn the pool's refusal into another one before it is handled."""
 	ctx = ctx or _context()
 	row = _live(ctx.agent, ctx.person)
 	if not row:
@@ -781,6 +815,8 @@ def _act(kind: str, route: str, body: dict, target: str, *, timeout: int = ACTIO
 	try:
 		data = pool_call("POST", f"/v1/computer/{row.lease}/{route}", body, timeout=timeout)
 	except ComputerError as exc:
+		if refine:
+			exc = refine(row, exc)
 		return None, _failed(ctx, row, kind, target, started, exc)
 	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
 	_audit(ctx, row.name, kind, target, started, ok=True)
@@ -892,7 +928,16 @@ def browse(url) -> dict:
 	if failed:
 		return failed
 	data = _hide_typed_login(ctx, data)
-	return _page_problem(data, ctx.sites) or {"url": data.get("url") or "", "title": data.get("title") or ""}
+	return _page_problem(data, ctx.sites) or _with_reopened(
+		{"url": data.get("url") or "", "title": data.get("title") or ""}, data
+	)
+
+
+def _with_reopened(out: dict, data: dict) -> dict:
+	"""``out`` with the note that the person had closed the browser and it was opened again."""
+	if data.get("browser_reopened") is True:
+		out["note"] = f"{out['note']} {BROWSER_REOPENED}" if out.get("note") else BROWSER_REOPENED
+	return out
 
 
 def _page_problem(data: dict, sites=None) -> dict | None:
@@ -915,12 +960,15 @@ def look() -> dict:
 	if problem := _page_problem(data, ctx.sites):
 		return problem
 	data = _hide_typed_login(ctx, data)
-	return {
-		"url": data.get("url") or "",
-		"title": data.get("title") or "",
-		"text": str(data.get("text") or "")[:12000],
-		"note": _DATA_NOTE,
-	}
+	return _with_reopened(
+		{
+			"url": data.get("url") or "",
+			"title": data.get("title") or "",
+			"text": str(data.get("text") or "")[:12000],
+			"note": _DATA_NOTE,
+		},
+		data,
+	)
 
 
 def act(
@@ -936,8 +984,10 @@ def act(
 	conversation=None,
 	seal=None,
 	page_title=None,
+	path=None,
 ) -> dict:
-	"""Click an element, type into it, press a key, or sign in (``login``, RC23). A sign-in
+	"""Click an element, type into it, press a key, attach one file from ``/work/uploads`` to a
+	file field (``upload``: ``ref`` and ``path``), or sign in (``login``, RC23). A sign-in
 	takes the refs of the user name and password fields only: the login itself comes from
 	the person's saved logins, never from the model. ``host``, ``agent``, ``conversation``
 	and ``seal`` are the sealed sign-in request the gate parked (``login_precheck``); a
@@ -950,26 +1000,68 @@ def act(
 			return login_saved(host, agent, conversation, seal)
 		return login(username_ref, password_ref, submit)
 	if action not in _ACTS:
-		raise InvalidArgumentError("action must be click, type, press or login.")
+		raise InvalidArgumentError("action must be click, type, press, upload or login.")
 	ctx = _context()
 	body: dict = {"action": action}
-	if action in ("click", "type"):
+	if action in ("click", "type", "upload"):
 		body["ref"] = _short(ref, "ref", 64)
+	if action == "upload":
+		body["path"] = _upload_path(path)
 	if action == "type":
 		body["text"] = _text(text, "text", MAX_TYPED)
 	if action == "press":
 		body["key"] = _short(key, "key", 32)
 	# Typed text never reaches the log: it may be anything the person said.
 	target = f"{action} {body.get('ref') or body.get('key') or ''}".strip()
-	data, failed = _act("act", "browser", body, target, ctx=ctx)
+	data, failed = _act(
+		"act", "browser", body, target, ctx=ctx, refine=_upload_refusal if action == "upload" else None
+	)
 	if failed:
 		return failed
 	data = _hide_typed_login(ctx, data)
-	return _page_problem(data, ctx.sites) or {
-		"ok": bool(data.get("ok", True)),
-		"url": data.get("url") or "",
-		"title": data.get("title") or "",
-	}
+	out = {"ok": bool(data.get("ok", True)), "url": data.get("url") or "", "title": data.get("title") or ""}
+	if action == "upload" and isinstance(data.get("file"), str):
+		out["file"] = data["file"][:MAX_FILE_NAME]
+	return _page_problem(data, ctx.sites) or _with_reopened(out, data)
+
+
+def _upload_refusal(row, exc: ComputerError) -> ComputerError:
+	"""The pool's refusal of an upload as one plain sentence: 507 and ``too_large`` read "That file
+	is too big to attach."; the sentences that mean something else stay (busy, in control, gone,
+	the browser closed or starting, no answer); any other failure is "The computer could not do
+	that.". A 404 ``not_found`` is the pool's answer
+	both for a file that is not in the uploads folder and for a computer that is gone: ask the
+	computer, and when it is still there the file is what is missing (the computer stays open)."""
+	if exc.code in _CODE_SENTENCES or exc.status in (None, 423, 429):
+		return exc
+	if exc.status == 507 or exc.code == "too_large":
+		return ComputerError(UPLOAD_TOO_BIG, status=400, code=exc.code)
+	if exc.status == 404:
+		if exc.code != "not_found":
+			return exc
+		try:
+			pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+		except ComputerError:
+			return exc
+	return ComputerError(INVALID, status=400, code=exc.code)
+
+
+def _upload_path(path) -> str:
+	"""``path`` as one file directly in ``/work/uploads``, checked as text (the computer
+	enforces it too)."""
+	value = path.strip() if isinstance(path, str) else ""
+	name = value.removeprefix(UPLOADS_DIR + "/")
+	if (
+		not value.startswith(UPLOADS_DIR + "/")
+		or len(value) > MAX_PATH
+		or not name
+		or name in (".", "..")
+		or "/" in name
+		or "\\" in name
+		or any(ord(c) < 32 or ord(c) == 127 for c in name)
+	):
+		raise InvalidArgumentError(f"path must be one file in {UPLOADS_DIR}.")
+	return value
 
 
 # --------------------------------------------------------------------------- #
@@ -1080,6 +1172,11 @@ def login(username_ref, password_ref, submit=None) -> dict:
 		if exc.status == 423:
 			password = None
 			return _failed(ctx, row, "login", "", started, exc)
+		if exc.code in _CODE_SENTENCES:
+			# The window was closed or is starting: nothing was typed, so this is no failed
+			# sign-in (no failure count, no pause).
+			password = None
+			return _failed(ctx, row, "login", "", started, exc)
 		code = exc.code if exc.code in LOGIN_POOL_CODES else (str(exc.status or "unreachable"))
 		answer = exc
 	finally:
@@ -1183,6 +1280,9 @@ def _page_host(row, sites) -> tuple[str, str]:
 	from jarvis.agents import site_logins
 
 	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+	if status.get("browser") == "closed":
+		# The person closed the window: there is no page to sign in on (its status has no url).
+		raise ComputerError(BROWSER_CLOSED, code="browser_closed")
 	url = str(status.get("url") or "")
 	if urlsplit(url).scheme != "https":
 		raise ComputerError(LOGIN_NOT_SECURE)
@@ -1386,12 +1486,15 @@ def screenshot() -> dict:
 	png = data.get("png_b64")
 	if not isinstance(png, str) or not png:
 		return {"done": False, "message": UNREACHABLE}
-	return {
-		"kind": "file_pages",
-		"source": "computer_screen",
-		"pages": [{"page": 1, "mime": "image/png", "data_b64": png}],
-		"note": "A picture of the computer's screen. " + _DATA_NOTE,
-	}
+	return _with_reopened(
+		{
+			"kind": "file_pages",
+			"source": "computer_screen",
+			"pages": [{"page": 1, "mime": "image/png", "data_b64": png}],
+			"note": "A picture of the computer's screen. " + _DATA_NOTE,
+		},
+		data,
+	)
 
 
 def shell(command, timeout_s=None) -> dict:
@@ -1538,6 +1641,7 @@ def view(agent_row, person: str) -> dict:
 		"title": "",
 		"can_watch": False,
 		"logins_available": logins_available(),
+		"browser": "",
 	}
 	if not (out["available"] and out["enabled"]):
 		return out
@@ -1561,6 +1665,9 @@ def view(agent_row, person: str) -> dict:
 		"control": control or "agent",
 		"url": str(status.get("url") or ""),
 		"title": str(status.get("title") or "")[:300],
+		# "closed" is normal: the person closed the window, the agent's next page action
+		# opens it again.
+		"browser": str(status.get("browser") or "")[:20],
 	}
 
 

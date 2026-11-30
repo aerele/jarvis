@@ -190,6 +190,8 @@ def _build(row, user: str, extras: dict) -> dict:
 				"enabled": bool(cint(row.telegram_enabled)),
 				"bot_username": row.telegram_bot_username or "",
 				"linked": row.agent_id in extras["linked"],
+				# Only whether the owner saved a bot token, never the token (owner only).
+				"token_set": is_owner and row.name in extras["tokens"],
 			},
 			"is_owner": is_owner,
 			"can_edit": is_owner and access.may_edit(row.name, user),
@@ -283,6 +285,7 @@ def _extras(rows: list, user: str) -> dict:
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
+		"tokens": _tokens_set(owned),
 		"threads": _threads(ids, user),
 		"computer_available": _computer_available(rows),
 	}
@@ -381,6 +384,22 @@ def _routine_counts(names: list[str], user: str) -> dict[str, int]:
 		.run(as_dict=True)
 	)
 	return {r["agent"]: r["n"] for r in rows}
+
+
+def _tokens_set(names: list[str]) -> set[str]:
+	"""The agents among ``names`` (the caller's own) that have a Telegram bot token saved. The
+	token itself is never read: only whether the encrypted row exists. System context: the
+	password store has no permission model and the names are the caller's own agents."""
+	if not names:
+		return set()
+	auth = frappe.qb.Table("__Auth")
+	rows = (
+		frappe.qb.from_(auth)
+		.select(auth.name)
+		.where((auth.doctype == DOCTYPE) & (auth.fieldname == "telegram_bot_token") & auth.name.isin(names))
+		.run(as_dict=True)
+	)
+	return {r["name"] for r in rows}
 
 
 def _linked(agent_ids: list[str], user: str) -> set[str]:
