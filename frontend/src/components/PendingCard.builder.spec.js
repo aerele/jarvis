@@ -44,7 +44,9 @@ const routineCard = (overrides = {}) => ({
 	agent_owner: "",
 	trigger: {
 		type: "schedule",
-		text: "On a schedule: 0 9 * * 1-5 (Asia/Kolkata)",
+		text: "Every weekday at 9:00 AM",
+		schedule_text: "Every weekday at 9:00 AM",
+		schedule_custom: false,
 		cron: "0 9 * * 1-5",
 		timezone: "Asia/Kolkata",
 		next_run: "Mon, 1 Dec 2026 at 9:00 am (Asia/Kolkata)",
@@ -142,7 +144,8 @@ describe.each([
 		expect(text).toContain("Save routine");
 		expect(text).toContain("Quotation follow-up");
 		expect(text).toContain("Quote helper");
-		expect(text).toContain("0 9 * * 1-5");
+		expect(text).toContain("Every weekday at 9:00 AM");
+		expect(text).not.toContain("0 9 * * 1-5");
 		expect(text).toContain("Mon, 1 Dec 2026 at 9:00 am");
 		expect(text).toContain("Find open quotations (Quotation)");
 		expect(text).toContain("You approve the emails");
@@ -150,6 +153,26 @@ describe.each([
 		expect(text).toContain("50");
 		expect(text).toContain("60");
 		expect(text).toContain("Saved switched off");
+	});
+
+	it("keeps the raw schedule text to a small second line, and only when it could not be said", () => {
+		const custom = routineCard({
+			trigger: {
+				...routineCard().trigger,
+				text: "On a custom schedule",
+				schedule_text: "On a custom schedule",
+				schedule_custom: true,
+				cron: "0 9 * * 1,3",
+			},
+		});
+		const w = mount(Card, { props: { card: custom } });
+		expect(w.text()).toContain("On a custom schedule");
+		const raw = w.find("[data-raw-schedule]");
+		expect(raw.exists()).toBe(true);
+		expect(raw.text()).toContain("0 9 * * 1,3");
+		expect(raw.classes().join(" ")).toMatch(/text-(xs|sm)/);
+		const plain = mount(Card, { props: { card: routineCard() } });
+		expect(plain.find("[data-raw-schedule]").exists()).toBe(false);
 	});
 
 	it("names the owner of a shared agent and a document event", () => {

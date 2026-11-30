@@ -782,8 +782,9 @@ class TestComputerPersona(ComputerCase):
 		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
 		by itself; the line now names Google, with a way out when Google blocks an automated browser."""
 		line = agent_persona.COMPUTER
-		self.assertIn("Search with https://www.google.com/search?q=", line)
-		self.assertIn("if Google blocks it", line)
+		self.assertIn("open https://www.google.com/search?q=", line)
+		self.assertIn("robot check", line)
+		self.assertIn("https://www.bing.com/search?q=", line)
 
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
@@ -791,7 +792,7 @@ class TestComputerPersona(ComputerCase):
 		code or a payment."""
 		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		for words in (
-			"run code, work on data, make files",
+			"run code, work on data",
 			"connected app",
 			"sign-in action",
 			"one-time code or a payment",
@@ -816,7 +817,7 @@ class TestComputerPersona(ComputerCase):
 
 	def test_the_computer_line_says_to_keep_it_open_until_the_person_is_done(self):
 		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
-		for phrase in ("Keep it open during the conversation", "done", "10 idle minutes"):
+		for phrase in ("Keep it open", "done"):
 			self.assertIn(phrase, line)
 		self.assertIn(line, self.entry(self.agent())["body"])
 

@@ -124,13 +124,13 @@ class TestPersonaComposer(AbilityCase):
 		)
 		self.assertIn("(each with a card)", text)
 		self.assertIn("add comments", text)
-		self.assertIn("remember things about each person", text)
-		self.assertIn("set up routines for yourself", text)
-		self.assertIn("use the person's connected apps", text)
+		self.assertIn("remember things", text)
+		self.assertIn("run routines on a schedule", text)
+		self.assertIn("use your apps", text)
 		self.assertIn("You cannot send email", text)
 		self.assertNotIn("Your owner can switch on in your settings (the gear): routines", text)
 		self.assertIn("files and exports (Extras)", text)
-		self.assertIn("You have no Telegram bot.", text)
+		self.assertIn(agent_persona.ARRIVES_NO_BOT, text)
 		self.assertIn("starts switched off", text)
 
 	def test_the_owner_is_told_where_to_switch_things_on(self):
@@ -142,7 +142,7 @@ class TestPersonaComposer(AbilityCase):
 			"(Extras), files and exports (Extras) and the computer (Computer).",
 			text,
 		)
-		self.assertNotIn("set up routines for yourself", text)
+		self.assertNotIn("run routines on a schedule", text)
 
 	def test_it_does_not_offer_a_switch_the_site_cannot_honour(self):
 		row = stand_in(apps_enabled=0)
@@ -155,14 +155,15 @@ class TestPersonaComposer(AbilityCase):
 		row = stand_in(computer=1, telegram_enabled=1)
 		with SiteOffers():
 			text = framework_of(row)
-		self.assertIn("use your own computer", text)
+		self.assertIn("use my own computer (browse the web, run code)", text)
 		self.assertIn("You have a Telegram bot (read only there)", text)
 		self.assertIn("Link Telegram in your panel", text)
 		self.assertIn("Using it on public websites is part of your job", text)
 		self.assertNotIn(agent_persona.NO_SHELL, text)
 		off = framework_of(stand_in(memory_enabled=0))
 		self.assertIn("remember things between chats", off)
-		self.assertNotIn("remember things about each person", off)
+		self.assertNotIn("remember things,", off)
+		self.assertNotIn("remember things and", off)
 
 	def test_a_custom_agent_with_the_evidence_picks_hears_the_truth(self):
 		"""The chat of 2026-11-30: F0 Sales Helper said it could not set up a routine or tell the
@@ -173,7 +174,7 @@ class TestPersonaComposer(AbilityCase):
 			text = framework_of(row)
 		for tool in ("propose_routine", "save_routine", "recall", "remember", *COMPUTER_TOOLS):
 			self.assertIn(tool, tools)
-		self.assertIn("set up routines for yourself", text)
+		self.assertIn("run routines on a schedule", text)
 		self.assertIn("create records (each with a card)", text)
 		self.assertIn("add comments", text)
 		self.assertIn(
@@ -262,8 +263,99 @@ class TestPersonaComposer(AbilityCase):
 		self.assertEqual(text.count(agent_persona.STYLE), 1)
 		for old in ("Be brief", "Use plain language, no jargon", "Explain", "in detail", "step by step"):
 			self.assertNotIn(old, text)
-		for must in ("lead with the answer", "one to three short sentences", "No notes, caveats or offers"):
+		for must in ("lead with the answer", "No notes, caveats or offers"):
 			self.assertIn(must, text)
+		# Live test 2026-11-30: "what can you do?" took 78 words. The cap is stated once.
+		self.assertEqual(text.count("at most 40 words unless a list was asked for"), 1)
+		self.assertNotIn("one to three short sentences", text)
+
+	def test_the_summary_line_for_four_configurations_never_names_an_off_capability(self):
+		cases = (
+			(
+				stand_in(),
+				"In short: I read and change your ERP records (each change asks you on a card), run "
+				"routines on a schedule, remember things, and use your apps.",
+			),
+			(
+				stand_in(computer=1, files_enabled=1),
+				"In short: I read and change your ERP records (each change asks you on a card), run "
+				"routines on a schedule, remember things, use my own computer (browse the web, run code), "
+				"use your apps, and make files and exports.",
+			),
+			(
+				stand_in(memory_enabled=0, routines_enabled=0, apps_enabled=0),
+				"In short: I read and change your ERP records (each change asks you on a card).",
+			),
+			(
+				stand_in(
+					ability_level=CUSTOM, tools_json='["get_list"]', routines_enabled=0, memory_enabled=0
+				),
+				"In short: I read your ERP records.",
+			),
+		)
+		with SiteOffers():
+			for row, line in cases:
+				with self.subTest(line=line):
+					text = framework_of(row)
+					self.assertIn(line, text)
+					self.assertLessEqual(len(line.split()), 38)
+					self.assertIn(agent_persona.SUMMARY_LEAD, text)
+					self.assertEqual(text.count("In short:"), 1)
+		# every switch: a capability is in the line exactly when it is on
+		with SiteOffers():
+			for combo in self.combinations():
+				row = stand_in(**combo)
+				text = framework_of(row)
+				line = next(p for p in text.split("\n\n") if "In short:" in p)
+				line = line[line.index("In short:") :].split("\n")[0]
+				with self.subTest(combo=combo):
+					self.assertEqual("run routines" in line, bool(combo["routines_enabled"]))
+					self.assertEqual("remember things" in line, bool(combo["memory_enabled"]))
+					self.assertEqual("my own computer (browse the web, run code)" in line, bool(combo["computer"]))
+					self.assertEqual("your apps" in line, bool(combo["apps_enabled"]))
+					self.assertEqual("files and exports" in line, bool(combo["files_enabled"]))
+					self.assertNotIn("Telegram", line)
+					self.assertLessEqual(len(line.split()), 38)
+
+	def test_the_summary_is_what_to_answer_when_asked_what_it_can_do(self):
+		self.assertIn("what you can do", agent_persona.SUMMARY_LEAD)
+		self.assertIn("unless asked for more", agent_persona.SUMMARY_LEAD)
+
+	def test_no_bot_the_persona_gives_the_one_arrival_sentence_to_repeat(self):
+		with SiteOffers():
+			text = framework_of(stand_in(telegram_enabled=0))
+		self.assertEqual(text.count(agent_persona.ARRIVES_NO_BOT), 1)
+		self.assertEqual(
+			agent_persona.ARRIVES_NO_BOT,
+			"A routine's message arrives in Jarvis (the bell). I have no Telegram bot, so it does not "
+			"arrive on Telegram.",
+		)
+		self.assertNotIn("and on Telegram", text)
+		self.assertNotIn("notify the person in Jarvis and on Telegram", text)
+
+	def test_with_a_bot_the_persona_points_to_the_note_for_where_it_arrives(self):
+		with SiteOffers():
+			text = framework_of(stand_in(telegram_enabled=1))
+		self.assertNotIn(agent_persona.ARRIVES_NO_BOT, text)
+		self.assertIn(agent_persona.ARRIVES_ASK_NOTE, text)
+		self.assertIn("who you are talking to", agent_persona.ARRIVES_ASK_NOTE)
+		self.assertIn("Link Telegram in your panel", text)
+
+	def test_no_arrival_sentence_for_an_agent_without_routines(self):
+		with SiteOffers():
+			text = framework_of(stand_in(routines_enabled=0))
+		self.assertNotIn("arrives in Jarvis", text)
+
+	def test_the_telegram_control_is_named_where_it_really_is(self):
+		"""The settings dialog has no Telegram switch: the Telegram part of the panel (owner only)
+		holds Link Telegram. The persona never sends the person to a settings switch for it."""
+		for text in (
+			agent_persona.ARRIVES_NO_BOT,
+			agent_persona.ARRIVES_NOT_LINKED,
+			agent_persona.ARRIVES_NOT_LINKED_SHARED,
+		):
+			self.assertNotIn("settings", text)
+		self.assertIn("Telegram part of my panel", agent_persona.ARRIVES_NOT_LINKED)
 
 	def test_the_permissions_are_the_chatting_persons(self):
 		with SiteOffers():
@@ -333,6 +425,32 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertIn("their Telegram is not linked", self.note(agent, OWNER)[0]["text"])
 		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot")
 		self.assertNotIn("Telegram", self.note(plain, OWNER)[0]["text"])
+
+	def test_the_note_gives_the_full_arrival_sentence_in_each_telegram_case(self):
+		bot = self.make_agent(tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=TOKEN)
+		with patch("jarvis.agents.channels.is_linked", return_value=True):
+			text = self.note(bot, OWNER)[0]["text"]
+		self.assertIn("their Telegram is linked", text)
+		self.assertIn("It arrives in Jarvis and on your Telegram.", text)
+		self.assertNotIn("Link your Telegram", text)
+		with patch("jarvis.agents.channels.is_linked", return_value=False):
+			text = self.note(bot, OWNER)[0]["text"]
+		self.assertIn("their Telegram is not linked", text)
+		self.assertIn(
+			"It arrives in Jarvis. Link your Telegram in the Telegram part of my panel to get it there too.",
+			text,
+		)
+		self.assertNotIn("and on your Telegram", text)
+		with patch("jarvis.agents.channels.is_linked", return_value=False):
+			text = self.note(bot, OTHER)[0]["text"]
+		self.assertIn(agent_persona.ARRIVES_NOT_LINKED_SHARED, text)
+		self.assertNotIn("panel", text.split("say:")[-1], "the Telegram part of the panel is the owner's")
+		for case in (True, False):
+			with patch("jarvis.agents.channels.is_linked", return_value=case):
+				self.assertNotRegex(self.note(bot, OWNER)[0]["text"], r"[\[\]`]")
+		# no bot: the note says nothing about Telegram (the persona holds that sentence)
+		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot")
+		self.assertNotIn("arrives", self.note(plain, OWNER)[0]["text"])
 
 	def test_an_ordinary_chat_gets_no_line_and_the_line_is_never_stored(self):
 		self.assertEqual(
@@ -673,6 +791,64 @@ class TestTheEvidenceComment(AbilityCase):
 		shown = build_card("create_doc", args, {"preview": False})
 		self.assertEqual(shown["headline"], f"Add a comment to Note {note}")
 		self.assertNotRegex(shown["headline"], r"\b[a-z]+_[a-z_]+\b")
+
+	def test_the_first_call_parks_whatever_common_shape_the_model_sends(self):
+		"""Live test 2026-11-30: the model sent the record as ``doc`` (a JSON text) and the first
+		call ended in an "error" row (values must be a non-empty dict) before the second one parked
+		the card. The common shapes are folded into ``values`` before anything runs."""
+		agent = self.agent()
+		with _as(OWNER):
+			note = frappe.get_doc({"doctype": "Note", "title": "so 5b"}).insert().name
+		self.addCleanup(lambda: frappe.delete_doc("Note", note, force=True, ignore_permissions=True))
+		record = {"reference_doctype": "Note", "reference_name": note, "content": "Completed"}
+		shapes = {
+			"doc as text": {"doctype": "Comment", "doc": json.dumps({"comment_type": "Comment", **record})},
+			"doc as dict": {"doctype": "Comment", "doc": dict(record)},
+			"doc carries the type": {"doc": json.dumps({"doctype": "Comment", **record})},
+			"values as text": {"doctype": "Comment", "values": json.dumps(record)},
+			"comment for content": {
+				"doctype": "Comment",
+				"values": {
+					"reference_doctype": "Note",
+					"reference_name": note,
+					"comment": "Completed",
+				},
+			},
+			"flat": {"doctype": "Comment", "comment": "Completed", "reference_doctype": "Note", "reference_name": note},
+		}
+		for label, args in shapes.items():
+			with self.subTest(shape=label):
+				r, _captured, _conv = self.park_in_thread(agent, "create_doc", json.loads(json.dumps(args)))
+				self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+
+	def test_the_shapes_are_folded_into_values_and_a_real_mistake_is_still_refused(self):
+		folded = api._parse_args(
+			{"doctype": "Comment", "doc": '{"reference_doctype": "Note", "reference_name": "n", "comment": "x"}'},
+			"create_doc",
+		)
+		self.assertEqual(folded["values"], {"reference_doctype": "Note", "reference_name": "n", "content": "x"})
+		self.assertNotIn("doc", folded)
+		own = {"doctype": "ToDo", "values": {"description": "d"}}
+		self.assertEqual(api._parse_args(dict(own), "create_doc"), own, "a call with values is untouched")
+		other = api._parse_args({"doctype": "ToDo", "doc": '{"description": "d"}'}, "update_doc")
+		self.assertIn("doc", other, "only create_doc is read this way")
+		for bad in ("not json", "[1, 2]", "{}", 5):
+			with self.subTest(doc=bad):
+				out = api._parse_args({"doctype": "Comment", "doc": bad}, "create_doc")
+				self.assertFalse(out.get("values"), "nothing is invented from a doc that is not a record")
+
+	def test_a_parked_change_is_a_waiting_row_never_an_error(self):
+		agent = self.agent()
+		with _as(OWNER):
+			note = frappe.get_doc({"doctype": "Note", "title": "so 5c"}).insert().name
+		self.addCleanup(lambda: frappe.delete_doc("Note", note, force=True, ignore_permissions=True))
+		args = {
+			"doctype": "Comment",
+			"values": {"reference_doctype": "Note", "reference_name": note, "content": "completed"},
+		}
+		r, _captured, _conv = self.park_in_thread(agent, "create_doc", args)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		self.assertTrue(r.get("ok"), "a parked card is a success answer, not an error envelope")
 
 	def test_its_persona_tells_it_the_comment_shape_and_to_use_the_card(self):
 		row = frappe.db.get_value(DOCTYPE, self.agent().name, "*", as_dict=True)
@@ -1067,8 +1243,27 @@ class TestComputerOpensDirectly(ComputerCase):
 		agent = self.agent()
 		row = frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True)
 		text = framework_of(row)
-		self.assertIn("use your own computer", text)
-		self.assertIn("say in one line that you are opening it", text)
+		self.assertIn("use my own computer (browse the web, run code)", text)
+		# Live test 2026-11-30 (P7): no opening line. The persona and the open answer say the same words.
+		self.assertIn('write one line first: "Opening my computer."', text)
+		self.assertIn(computer.OPENING_LINE, computer.SAY_OPENING)
+		self.assertEqual(computer.OPENING_LINE, "Opening my computer.")
+		self.assertIn("before your next step", computer.SAY_OPENING)
+
+	def test_the_computer_search_rules_are_in_the_persona(self):
+		row = frappe.db.get_value(DOCTYPE, self.agent().name, "*", as_dict=True)
+		text = framework_of(row)
+		for words in (
+			"open https://www.google.com/search?q=",
+			"read the results with the look step",
+			"report what the results page shows",
+			"open no other site to find an answer unless asked",
+			"robot check",
+			"say so in one sentence",
+			"https://www.bing.com/search?q=",
+		):
+			self.assertIn(words, text)
+		self.assertNotIn("make files", text.split("You have a private computer")[1], "files is a different extra")
 
 
 class TestDumpPersonas(AbilityCase):

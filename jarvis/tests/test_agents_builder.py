@@ -7,6 +7,7 @@ or a routine run. Starter templates are checked against the real step registry."
 from __future__ import annotations
 
 import json
+import unittest
 from unittest.mock import patch
 
 import frappe
@@ -19,6 +20,7 @@ from jarvis.agents import (
 	door,
 	routine_store,
 	runner,
+	schedule_text,
 	step_registry,
 	templates,
 )
@@ -221,6 +223,83 @@ class TestSaveAgent(BuilderCase):
 			self.tool("save_agent", **self.ARGS)
 
 
+# The one table of the schedule words (the frontend lib has the same table in
+# agentRoutineWhen.spec.js): (cron, the plain words, True when it is the custom fallback).
+SCHEDULE_WORDS = (
+	("0 9 * * *", "Every day at 9:00 AM", False),
+	("30 17 * * *", "Every day at 5:30 PM", False),
+	("0 0 * * *", "Every day at 12:00 AM", False),
+	("0 12 * * *", "Every day at 12:00 PM", False),
+	("0 9 * * 1-5", "Every weekday at 9:00 AM", False),
+	("0 9 * * 1", "Every Monday at 9:00 AM", False),
+	("0 18 * * 5", "Every Friday at 6:00 PM", False),
+	("0 8 * * 0", "Every Sunday at 8:00 AM", False),
+	("0 8 * * 7", "Every Sunday at 8:00 AM", False),
+	("0 * * * *", "Every hour", False),
+	("*/15 * * * *", "Every 15 minutes", False),
+	("*/5 * * * *", "Every 5 minutes", False),
+	("* * * * *", "Every minute", False),
+	("0 */2 * * *", "Every 2 hours", False),
+	("0 9 1 * *", "On the 1st of every month at 9:00 AM", False),
+	("0 9 2 * *", "On the 2nd of every month at 9:00 AM", False),
+	("0 9 3 * *", "On the 3rd of every month at 9:00 AM", False),
+	("0 9 11 * *", "On the 11th of every month at 9:00 AM", False),
+	("0 9 22 * *", "On the 22nd of every month at 9:00 AM", False),
+	("0 9 * 1 *", "On a custom schedule", True),
+	("0 9,17 * * *", "On a custom schedule", True),
+	("0 9 * * 1,3", "On a custom schedule", True),
+	("5-10 * * * *", "On a custom schedule", True),
+	("0 25 * * *", "On a custom schedule", True),
+	("61 9 * * *", "On a custom schedule", True),
+	("0 9 32 * *", "On a custom schedule", True),
+	("not a schedule", "On a custom schedule", True),
+	("", "On a custom schedule", True),
+)
+
+
+class TestScheduleWords(unittest.TestCase):
+	def test_the_table_of_cron_strings(self):
+		for cron, words, custom in SCHEDULE_WORDS:
+			with self.subTest(cron=cron):
+				self.assertEqual(schedule_text.words(cron), (words, custom))
+
+	def test_no_plain_words_hold_a_cron_string_or_a_dash(self):
+		for cron, _words, custom in SCHEDULE_WORDS:
+			text = schedule_text.words(cron)[0]
+			self.assertNotRegex(text, r"[*/]|\d+ \d+ ", cron)
+			self.assertNotRegex(text, "[\u2013\u2014]")
+
+	def test_a_24_hour_site_reads_24_hour(self):
+		self.assertEqual(schedule_text.words("0 17 * * *", hour12=False)[0], "Every day at 17:00")
+		self.assertEqual(schedule_text.words("5 9 * * 1-5", hour12=False)[0], "Every weekday at 09:05")
+		self.assertEqual(schedule_text.words("*/15 * * * *", hour12=False)[0], "Every 15 minutes")
+
+	def test_the_site_format_is_12_hour_unless_it_is_the_short_24_hour_one(self):
+		for fmt, hour12 in (("HH:mm:ss", True), (None, True), ("", True), ("hh:mm a", True), ("HH:mm", False)):
+			with self.subTest(fmt=fmt), patch.object(schedule_text, "_site_time_format", return_value=fmt):
+				self.assertIs(schedule_text.hour12_for_site(), hour12)
+
+	def test_the_time_zone_shows_only_when_it_differs_from_the_persons_own(self):
+		own = "Asia/Kolkata"
+		same = ("Asia/Kolkata", "Asia/Calcutta", None, "")
+		for tz in same:
+			with self.subTest(tz=tz):
+				self.assertEqual(
+					schedule_text.words("0 9 * * *", tz=tz, own_tz=own)[0], "Every day at 9:00 AM"
+				)
+		self.assertEqual(
+			schedule_text.words("0 9 * * *", tz="America/New_York", own_tz=own)[0],
+			"Every day at 9:00 AM (America/New_York)",
+		)
+		self.assertEqual(
+			schedule_text.words("0 * * * *", tz="America/New_York", own_tz=own)[0], "Every hour"
+		)
+		self.assertEqual(
+			schedule_text.words("0 9 * * 1,3", tz="America/New_York", own_tz=own)[0],
+			"On a custom schedule",
+		)
+
+
 class TestRoutineTools(BuilderCase):
 	def setUp(self):
 		super().setUp()
@@ -233,7 +312,7 @@ class TestRoutineTools(BuilderCase):
 		self.assertEqual(len(out["plain_steps"]), 4)
 		self.assertTrue(out["plain_steps"][0].startswith("1. Find open quotations (Quotation)."))
 		self.assertIn("Waits for the person to approve.", out["plain_steps"][2])
-		self.assertEqual(out["when"], "On a schedule: 0 9 * * 1-5")
+		self.assertEqual(out["when"], "Every weekday at 9:00 AM")
 
 	def test_propose_refuses_an_unregistered_step(self):
 		out = self.tool(
@@ -1006,7 +1085,11 @@ class TestRoutineSaveCard(CardCase):
 		trigger = card["trigger"]
 		self.assertEqual((trigger["type"], trigger["cron"]), ("schedule", "0 9 * * 1-5"))
 		self.assertTrue(trigger["next_run"])
-		self.assertIn("0 9 * * 1-5", trigger["text"])
+		self.assertEqual(trigger["schedule_text"], "Every weekday at 9:00 AM")
+		self.assertEqual(trigger["text"], "Every weekday at 9:00 AM", "plain words, no cron string")
+		self.assertNotIn("0 9", trigger["text"])
+		self.assertIs(trigger["schedule_custom"], False)
+		self.assertNotIn("Asia/", trigger["text"], "the person's own time zone is not repeated")
 		self.assertEqual(len(card["steps"]), 4)
 		self.assertTrue(card["steps"][0].startswith("Find open quotations ("))
 		self.assertIn("Quotation", card["steps"][0])
@@ -1019,6 +1102,32 @@ class TestRoutineSaveCard(CardCase):
 		self.assertEqual(sealed["trigger"]["cron"], "0 9 * * 1-5")
 		with _as(OWNER):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
+
+	def test_a_schedule_the_helper_cannot_say_is_custom_with_the_raw_text_kept_apart(self):
+		args = {
+			"agent": self.agent.name,
+			"title": "Twice a week",
+			"steps": [{"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}],
+			"trigger": {"type": "schedule", "cron": "0 9 * * 1,3"},
+		}
+		card, _sealed, _token = self.parked("save_routine", args)
+		trigger = card["trigger"]
+		self.assertEqual(trigger["text"], "On a custom schedule")
+		self.assertEqual(trigger["schedule_text"], "On a custom schedule")
+		self.assertIs(trigger["schedule_custom"], True)
+		self.assertEqual(trigger["cron"], "0 9 * * 1,3", "the raw text stays beside it for the small line")
+
+	def test_a_time_zone_is_named_only_when_it_is_not_the_persons_own(self):
+		own = schedule_text.own_timezone()
+		other = "Pacific/Auckland" if own != "Pacific/Auckland" else "America/New_York"
+		args = {
+			"agent": self.agent.name,
+			"title": "Elsewhere",
+			"steps": [{"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}],
+			"trigger": {"type": "schedule", "cron": "0 9 * * *", "timezone": other},
+		}
+		card, _sealed, _token = self.parked("save_routine", args)
+		self.assertEqual(card["trigger"]["text"], f"Every day at 9:00 AM ({other})")
 
 	def test_routine_card_for_a_document_event_on_a_shared_agent(self):
 		shared = self.make_agent(

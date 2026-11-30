@@ -124,7 +124,7 @@ describe("AgentRoutinesSection", () => {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
 		await flushPromises();
-		expect(w.text()).toContain("Weekdays at 9:30 am");
+		expect(w.text()).toContain("Every weekday at 9:30 AM");
 	});
 
 	it("New routine hands a sentence to the composer and sends nothing", async () => {
