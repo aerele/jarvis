@@ -22,6 +22,12 @@ vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 }));
 
 vi.mock("frappe-ui", () => ({
+	Checkbox: {
+		name: "Checkbox",
+		props: ["modelValue"],
+		emits: ["update:modelValue"],
+		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
 	// Closing fires after-leave, as the real Dialog does once its leave
 	// transition ends; that is where the dialog cleans up.
 	Dialog: {
@@ -100,9 +106,10 @@ describe("AddConnectorDialog: Cancel after a passed Connect", () => {
 
 	it("deletes the row it created", async () => {
 		const wrapper = await connectedOpenPreset();
-		expect(byLabel(wrapper, "Continue").attributes("disabled")).toBeUndefined();
+		// Auto-advances straight to Step 2 (Permissions) once Connect passes.
+		expect(byLabel(wrapper, "Save").attributes("disabled")).toBeUndefined();
 
-		await byLabel(wrapper, "Cancel").trigger("click");
+		await wrapper.setProps({ modelValue: false });
 		await flushPromises();
 
 		expect(api.deleteConnector).toHaveBeenCalledWith("row-1");
@@ -111,7 +118,6 @@ describe("AddConnectorDialog: Cancel after a passed Connect", () => {
 
 	it("keeps the row once Save has run", async () => {
 		const wrapper = await connectedOpenPreset();
-		await byLabel(wrapper, "Continue").trigger("click");
 		await byLabel(wrapper, "Save").trigger("click");
 		await flushPromises();
 
