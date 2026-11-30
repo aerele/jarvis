@@ -100,15 +100,15 @@ class AgentCardCase(UserAgentCase):
 class TestAgentCard(AgentCardCase):
 	def test_create_agent_minimal(self):
 		dto = self.api(api_agents.create_agent, OWNER, "Helper", "star", "#112233")
-		# Amendments 13: a new agent is on at once and "Read only" (every read tool).
+		# A new agent is on at once and has the one level (Amendments 21: the core 12 tools).
 		self.assertTrue(dto["enabled"])
 		self.assertEqual(dto["visibility"], "Private")
-		self.assertEqual(dto["ability"], "read")
-		self.assertEqual(dto["tools"], user_agents.ability_tools({"ability_level": user_agents.LEVEL_READ}))
+		self.assertEqual(dto["ability"], "change")
+		self.assertEqual(dto["tools"], user_agents.ability_tools({"ability_level": user_agents.LEVEL_CHANGE}))
 		self.assertEqual(dto["avatar"], {"shape": "star", "color": "#112233"})
 		self.assertEqual(
 			dto["instructions"],
-			"You are Helper. Help the person who uses you with their work in Jarvis. Use only your tools.",
+			"You are Helper. Help the person who uses you with their work in Jarvis.",
 		)
 		self.assertTrue(dto["is_owner"] and dto["can_edit"])
 
