@@ -55,6 +55,7 @@ from frappe.utils import cint, now_datetime
 from jarvis.agents import access, door, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import erp, flow, plan, think
+from jarvis.chat import txn
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
@@ -113,16 +114,52 @@ class RoutineBusy(frappe.ValidationError):
 
 def _lock_routine(routine: str) -> None:
 	"""Lock the routine row (``for_update``) until the caller's transaction ends, which
-	is after the new run row is inserted: a second start in parallel waits here and then
-	sees the first start's run."""
+	is after the new run row is inserted: a second start in parallel waits here."""
 	# system context: the routine row of a start the caller already checked
 	frappe.db.get_value(ROUTINE, routine, "name", for_update=True)
 
 
-def _refuse_if_busy(routine: str) -> None:
-	"""One run of a routine at a time, for every trigger. Call after ``_lock_routine``."""
-	if frappe.db.exists(RUN, {"routine": routine, "status": ["in", list(ACTIVE)]}):
+def _claim_start(routine: str, key: str | None) -> str | None:
+	"""One run of a routine at a time, for every trigger and for retry. Returns the run
+	that already holds ``key``; raises ``RoutineBusy`` while a run is active.
+
+	Decided on the rows as committed NOW. A start that waited on the routine lock still
+	reads its old snapshot with a plain read, so it would miss the run the start before
+	it just committed and queue a second one. The reads here lock (``for_update``) inside
+	``txn.current_reads``, so they see that run and never fail with 1020, which would
+	drop the caller's whole transaction (a document event runs inside the user's save).
+	The run row's status is the claim: every end of a run (completed, failed, stopped,
+	expired, rejected, ``reap_stuck_runs`` after a crash) moves it out of ``ACTIVE``."""
+	try:
+		with txn.current_reads():
+			_lock_routine(routine)  # parallel starts of one routine queue up here
+			if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name", for_update=True)):
+				return existing
+			busy = _active_run(routine)
+	except frappe.QueryTimeoutError:
+		# Lock wait timeout: only the statement rolled back (innodb_rollback_on_timeout is
+		# off), the caller's transaction stands. Another start or the run holds the routine.
 		frappe.throw(_(BUSY), RoutineBusy)
+	if busy:
+		frappe.throw(_(BUSY), RoutineBusy)
+	return None
+
+
+def _active_run(routine: str) -> str | None:
+	"""A queued, running or waiting run of ``routine``, read with a lock. Forced onto the
+	``routine`` index: through ``status`` the lock would also take the active runs of
+	every other routine, whose jobs write their rows all the time."""
+	Run = frappe.qb.DocType(RUN)
+	rows = (
+		frappe.qb.from_(Run)
+		.force_index("routine")
+		.select(Run.name)
+		.where((Run.routine == routine) & Run.status.isin(list(ACTIVE)))
+		.limit(1)
+		.for_update()
+		.run(pluck=True)
+	)
+	return rows[0] if rows else None
 
 
 def start(
@@ -147,10 +184,8 @@ def start(
 	if trigger in ("schedule", "document_event") and not cint(row.enabled):
 		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
-	_lock_routine(routine)  # parallel starts of one routine queue up here
-	if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name")):
+	if existing := _claim_start(routine, key):
 		return existing
-	_refuse_if_busy(routine)
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
@@ -563,8 +598,8 @@ def retry(run: str, by: str) -> str:
 	routine = _routine_row(row.routine)
 	if not routine or routine.routine_owner != by:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
-	_lock_routine(row.routine)
-	_refuse_if_busy(row.routine)
+	if existing := _claim_start(row.routine, key):
+		return existing
 	_count_start(row.routine)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
