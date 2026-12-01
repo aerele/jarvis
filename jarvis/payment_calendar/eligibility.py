@@ -58,7 +58,7 @@ AUDITED_HOOKS = {
 
 COUNTED_HOOK_KINDS = ("permission_query_conditions",)
 
-_AUDITED_SOURCE_NAMES = tuple(sorted(path for paths in AUDITED_HOOKS.values() for path in paths))
+AUDITED_SOURCE_NAMES = tuple(sorted(path for paths in AUDITED_HOOKS.values() for path in paths))
 
 _HEADER_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Journal Entry", "Payment Entry")
 LEDGER_DOCTYPE = "Payment Ledger Entry"
@@ -312,7 +312,7 @@ def reader_ineligibility(
 			hooks={kind: frappe.get_hooks(kind, {}) for kind in COUNTED_HOOK_KINDS},
 			server_script_queries=frozenset(get_server_script_map()["permission_query"]),
 			audited_sources_ok=(
-				compatibility.reader_pin_drift(_AUDITED_SOURCE_NAMES) == []
+				compatibility.reader_pin_drift(AUDITED_SOURCE_NAMES) == []
 				if audited_sources_ok is None
 				else audited_sources_ok
 			),
@@ -336,7 +336,8 @@ def _column_match_filters(doctypes: list[str], user: str) -> dict:
 	(`get_linked_doctypes` drops empty ones), so a user without read on, say, Supplier Group is served today
 	while that column is empty. The doctype is therefore skipped here, on Frappe 15 only: it has no filter to
 	apply. A column that does hold a value raises in `sources._visible_rows`, which the reader runs on the same
-	rows as today's read, so the user is refused exactly as today (the router falls back to today's read).
+	rows as today's read, so the user is refused exactly as today: the router takes the `PermissionError` as a
+	refusal of this user alone (`routing._run_reader`), with no memo, so every other user is still served.
 	"""
 	from frappe.desk.query_report import get_user_match_filters
 

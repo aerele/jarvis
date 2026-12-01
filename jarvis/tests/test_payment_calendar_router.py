@@ -29,6 +29,7 @@ ARGS = (COMPANY, SIDE, "2026-11-20", "2026-11-20", "2026-12-20")
 TODAY_RESULT = {"rows": [{"id": "today"}]}
 READER_RESULT = {"rows": [{"id": "reader"}]}
 KEY = "k" * 44
+RESTRICTED_USER = "restricted.manager@example.com"
 SLOW = {"deadline", "assemble_budget", "too_many_lines"}
 DETERMINISTIC = {
 	"control_total",
@@ -452,6 +453,40 @@ class TestReaderOutcomes(RouterCase):
 		self.assertNotIn("PRIVATE", repr(self.outcomes))
 		self.assertAlmostEqual(self.memo_ttl(), routing.MEMO_TTL_S, delta=5)
 		self.assertTrue(self.slots_free())
+
+	def test_a_permission_error_from_the_reader_is_a_per_user_refusal_and_sets_no_memo(self):
+		"""Same reply shape and same state as an ineligible user: the refusal, the class in the record, no memo."""
+		self.reader.side_effect = frappe.PermissionError("Customer Group")
+		self.refusal()
+		self.reader.assert_called_once()
+		self.assertEqual(self.outcomes[0]["reader_exception"], "PermissionError")
+		self.assertNotIn("Customer Group", repr(self.outcomes))
+		self.assertFalse(self.memo_set())
+		self.assertTrue(self.slots_free())
+
+	def test_a_user_the_reader_refuses_with_a_permission_error_does_not_turn_the_side_off_for_others(self):
+		"""A user who cannot read a column doctype is refused; the next user, and Administrator, are served."""
+
+		def read(*args, **kwargs):
+			if frappe.session.user == RESTRICTED_USER:
+				raise frappe.PermissionError("Territory")
+			return READER_RESULT
+
+		self.reader.side_effect = read
+		self.addCleanup(frappe.set_user, "Administrator")
+		for user in (RESTRICTED_USER, RESTRICTED_USER):
+			frappe.set_user(user)
+			self.refusal()
+			self.assertFalse(self.memo_set())
+		for user in ("someone.else@example.com", "Administrator"):
+			with self.subTest(user=user):
+				frappe.set_user(user)
+				self.outcomes.clear()
+				self.assertEqual(self.route(), READER_RESULT)
+				self.assertEqual(self.outcomes[0]["path"], "reader")
+				self.assertNotIn("step", self.outcomes[0])
+				self.assertFalse(self.memo_set())
+		self.assertEqual(self.reader.call_count, 4)
 
 	def test_a_failed_statement_in_the_reader_is_refused_as_a_reader_error(self):
 		self.reader.side_effect = frappe.db.OperationalError(1054, "Unknown column")
