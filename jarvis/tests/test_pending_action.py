@@ -3,6 +3,7 @@ claim-first executor (§4.1-§4.4; AC-U3 / U4 / U5 / U6)."""
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from unittest.mock import patch
 
@@ -437,6 +438,24 @@ class TestExecute(PendingActionTestMixin, FrappeTestCase):
 		self.assertEqual(self.row(name).status, "Pending")
 
 
+@contextlib.contextmanager
+def _no_owner_sweep():
+	"""Drop Frappe's queued ``rewrite_owner_fields`` job; every other enqueue still runs.
+
+	A User rename queues that job, and ``User.on_trash`` / ``validate_rename`` refuse while it is
+	queued or running. CI has Redis but no RQ worker, so the job would block the cleanup
+	delete forever. The identity preflight under test does not need the owner sweep."""
+	real_enqueue = frappe.enqueue
+
+	def enqueue(method, *args, **kwargs):
+		if method == "frappe.core.doctype.user.user.rewrite_owner_fields":
+			return None
+		return real_enqueue(method, *args, **kwargs)
+
+	with patch("frappe.enqueue", new=enqueue):
+		yield
+
+
 class TestIdentityPreflight(PendingActionTestMixin, FrappeTestCase):
 	def _assert_refused(self, name):
 		with fake_dispatch() as calls, as_user(OWNER):
@@ -469,8 +488,9 @@ class TestIdentityPreflight(PendingActionTestMixin, FrappeTestCase):
 			frappe.delete_doc("User", renamed, ignore_permissions=True, force=True)
 		ensure_user(ghost)
 		name = self.park(self.make_conv(), exec_user=ghost)
-		frappe.rename_doc("User", ghost, renamed, force=True)
-		frappe.db.commit()
+		with _no_owner_sweep():
+			frappe.rename_doc("User", ghost, renamed, force=True)
+			frappe.db.commit()
 		try:
 			self._assert_refused(name)
 		finally:
