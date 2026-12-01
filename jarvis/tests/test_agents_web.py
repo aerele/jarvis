@@ -141,6 +141,19 @@ class TestTheWebExtra(WebCase):
 			self.assertFalse(out["web_available"])
 			self.assertFalse(out["web_search_available"])
 
+	def test_an_operator_switch_change_marks_every_enabled_agent_pending_and_pushes_once(self):
+		off = self.make_agent(agent_name="Off agent", enabled=0)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Synced")
+		self.sync.reset_mock()
+		web.on_site_switch_changed()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent.name, "sync_status"), "Pending")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, off.name, "sync_status"), off.sync_status)
+		self.sync.assert_called_once()
+		self.flag(False)
+		self.sync.reset_mock()
+		web.on_site_switch_changed()
+		self.sync.assert_not_called()
+
 	def test_the_parity_table_has_the_web_row(self):
 		row = next(r for r in parity.rows() if r["key"] == "web")
 		self.assertEqual(

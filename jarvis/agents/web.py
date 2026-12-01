@@ -137,10 +137,14 @@ def on_site_switch_changed() -> None:
 	enabled agent waits for a push again (its allow list and persona change)."""
 	from jarvis.chat import user_agent_sync
 
+	if not user_agents.is_enabled():
+		return
+	# System context: a site config change concerns every owner's agents.
 	names = frappe.get_all(user_agents.DOCTYPE, filters={"enabled": 1}, pluck="name")
-	if names:
-		user_agent_sync._set(names, "Pending", "")
-		user_agent_sync.request_sync()
+	if not names:
+		return
+	user_agent_sync._set(names, "Pending", "")
+	user_agent_sync.request_sync()
 
 
 # --------------------------------------------------------------------------- #
