@@ -220,7 +220,7 @@ class _HopRaceCase(_PumpTestCase):
 
 	def _hop_two_runs_the_reply(self, rid: str, session_key: str, *, soft=3.0, hard=4.0) -> dict:
 		# The run streams shortly after the successor connects (connection no. 2).
-		self.gw.play_on_connect[2] = (rid, session_key, 0.3)
+		self.gw.play_on_connect[2] = (rid, session_key, 0.8)
 		return self._hop(1, soft=soft, hard=hard)
 
 
