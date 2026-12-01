@@ -675,6 +675,69 @@ class TestReadSide(ReaderCase):
 		self.assertIn("Sales Invoice", build.payload["voucher_doctypes"])
 
 
+class TestMissingPartyBuild(ReaderCase):
+	"""A ledger row with no party: the build returns for an open one and fails for a settled term that only the
+	all-dates pass drops (the payload would say "complete" where the live read says `filtered_obligations`)."""
+
+	def test_an_open_party_less_row_builds_a_payload_that_is_marked_incomplete(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				self.fx.missing_party_case(side, "payment")
+				build = self.read(side)
+				self.assertTrue(all(row["party"] for row in self.fields(build)))
+				self.assertFalse(build.payload["complete_for_company"])
+				self.assertIn("filtered_obligations", build.payload["scope_reasons"])
+
+	def build_with_stale_headers(self, side, *invoices):
+		"""Build after the headers of the settled `invoices` were set open: the build only finds a settled
+		candidate through an open header (`build_with_header` of `TestReadSide`)."""
+		sync_outstanding(self.fx.company)
+		doctype = "Purchase Invoice" if side == "Payable" else "Sales Invoice"
+		for invoice in invoices:
+			frappe.db.set_value(doctype, invoice, "outstanding_amount", 100)
+		clock = cache_refresh.ViewClock(10_000, None, "t", False)
+		with cache_refresh.refresh_caps(clock):
+			return cache_refresh._read_side(
+				self.fx.company, side, frappe.utils.getdate(self.fx.today), set(), clock
+			)
+
+	def assert_window_filtered(self, side, *invoices):
+		with self.assertRaises(ReaderFallback) as caught:
+			self.build_with_stale_headers(side, *invoices)
+		self.assertEqual(caught.exception.reason, "reader_error")
+		self.assertEqual(caught.exception.detail, ("window_filtered",))
+
+	def test_a_party_less_settled_term_next_to_a_named_one_fails_the_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				case = self.fx.missing_party_case(side, "settled")
+				self.assert_window_filtered(side, case.named, case.missing)
+
+	def test_a_party_less_settled_term_alone_fails_the_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				case = self.fx.missing_party_case(side, "settled", alone=True)
+				self.assert_window_filtered(side, case.missing)
+
+	def test_settled_invoices_with_a_party_still_build(self):
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				invoice = self.fx.invoice((100,), side=side, paid=100)
+				build = self.build_with_stale_headers(side, invoice)
+				self.assertTrue(build.payload["complete_for_company"])
+				self.assertNotIn("filtered_obligations", build.payload["scope_reasons"])
+				self.assertEqual(build.payload["residue_rows"], 1)
+
+	def test_the_guard_does_not_fire_when_the_first_pass_is_already_filtered(self):
+		"""An open party-less row filters the first pass, so every served window carries the reason."""
+		for side in ("Payable", "Receivable"):
+			with self.subTest(side):
+				self.fx.missing_party_case(side, "payment")
+				case = self.fx.missing_party_case(side, "settled")
+				build = self.build_with_stale_headers(side, case.named, case.missing)
+				self.assertIn("filtered_obligations", build.payload["scope_reasons"])
+
+
 class TestReadBank(ReaderCase):
 	def read_bank(self):
 		return cache_refresh._read_bank(self.fx.company, frappe.utils.getdate(self.fx.today), set())

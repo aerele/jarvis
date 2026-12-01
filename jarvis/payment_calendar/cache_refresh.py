@@ -851,6 +851,15 @@ def _capturing_assemble(holder: dict):
 		first = original(engine, report, account_type, start, end, company_values)
 		replay = replay_candidates(engine, account_type)
 		second = original(engine, report, account_type, date.min, date.max, company_values)
+		if (
+			"filtered_obligations" in second["scope_reasons"]
+			and "filtered_obligations" not in first["scope_reasons"]
+		):
+			# The open-set pass has no overlay; the all-dates pass replays every settled term. A term dropped
+			# there (for example a missing party) is a reason only that pass has: the payload keeps the first
+			# pass's reasons and would say "complete" where the live read says `filtered_obligations`. Fail
+			# the build; today's read serves the company.
+			raise ReaderFallback("reader_error", ("window_filtered",))
 		extract.residue = [*residue_rows(first, second, replay.dates), *replay.markers]
 		holder["extract"] = extract
 		return first
