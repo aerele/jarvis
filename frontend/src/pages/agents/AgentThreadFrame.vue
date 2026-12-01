@@ -1,7 +1,20 @@
 <template>
 	<ChatView :class="themed ? 'agent-themed' : null" :style="themeVars">
+		<!-- The conversation is not known yet (a reload of /c/<id>): a neutral screen, never the
+		     main chat's look. It goes as soon as the server says which chat this is. -->
+		<template v-if="pending" #agent-pending>
+			<div
+				data-agent-pending
+				class="absolute inset-0 z-10 flex items-center justify-center"
+				style="background: var(--surface)"
+			>
+				<LoadingIndicator class="size-5 text-ink-gray-5" />
+			</div>
+		</template>
 		<template v-if="active" #agent-strip>
-			<div class="flex shrink-0 items-center border-b">
+			<!-- The agents are not read yet: the strip's room is held, so nothing jumps. -->
+			<div v-if="!roster.loaded.value" data-strip-hold class="h-[45px] shrink-0 border-b" />
+			<div v-else class="flex shrink-0 items-center border-b">
 				<AgentStrip
 					class="min-w-0 flex-1 !border-b-0"
 					:agents="roster.agents.value"
@@ -22,7 +35,11 @@
 					/>
 				</Tooltip>
 			</div>
-			<AgentCreateDialog v-model="createOpen" @created="onCreated" />
+			<AgentCreateDialog
+				v-if="roster.loaded.value"
+				v-model="createOpen"
+				@created="onCreated"
+			/>
 			<Dialog
 				v-if="current && shell.mobile"
 				v-model="sheetOpen"
@@ -59,12 +76,16 @@
 			</div>
 		</template>
 		<!-- The agent's small avatar before its name in the page header. -->
-		<template v-if="active && current" #agent-title>
-			<AgentAvatar data-header-avatar :avatar="current.avatar" size="xs" />
+		<template v-if="active && themeAvatar" #agent-title>
+			<AgentAvatar data-header-avatar :avatar="themeAvatar" size="xs" />
 		</template>
-		<template v-if="active && current && !shell.mobile && panelOpen" #agent-panel>
+		<template
+			v-if="active && !shell.mobile && panelOpen && (current || !roster.loaded.value)"
+			#agent-panel
+		>
 			<aside data-agent-panel class="flex h-full w-[380px] shrink-0 flex-col border-l">
 				<AgentPanel
+					v-if="current"
 					:agent="current"
 					collapsible
 					:refresh-key="activityKey"
@@ -94,7 +115,7 @@ import {
 	watch,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Button, Dialog, Tooltip, toast } from "frappe-ui";
+import { Button, Dialog, LoadingIndicator, Tooltip, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
 import { getAgent } from "@/api/agentsFramework";
 import { retryUserAgentSync, startUserAgentChat } from "@/api/userAgents";
@@ -105,7 +126,11 @@ import {
 	agentThread,
 	isAgentThreadOn,
 	openAgentThread,
+	pageState,
 	refuseAgentStart,
+	rememberThreadLook,
+	seedFromThreadCache,
+	settlePage,
 } from "@/lib/agentThread";
 import { agentThemeVars } from "@/lib/agentTheme";
 import { useJarvisTheme } from "@/theme";
@@ -132,8 +157,27 @@ const createOpen = ref(false);
 const panelOpen = ref(true);
 const sheetOpen = ref(false);
 
+// A reload of /c/<id> knows nothing about the chat yet. A per-viewer hint from the last visit
+// (lib/agentThread) fills the agent's frame at once; the server answer still decides and removes it.
+if (route.name === "Conversation") seedFromThreadCache(route.params.id);
+if (!route.params.id) settlePage();
+
 // The agent state is keyed by conversation: another chat, or the root, never shows the chrome.
 const active = computed(() => isAgentThreadOn(route.params.id));
+// The first load of a /c/<id> whose kind is unknown: neutral until the server says (8 s at most).
+const gaveUp = ref(false);
+const pending = computed(
+	() =>
+		!pageState.settled &&
+		!gaveUp.value &&
+		route.name === "Conversation" &&
+		!!route.params.id &&
+		!active.value &&
+		agentThread.resolved !== route.params.id
+);
+let giveUpTimer = null;
+if (!pageState.settled) giveUpTimer = setTimeout(() => (gaveUp.value = true), 8000);
+onBeforeUnmount(() => clearTimeout(giveUpTimer));
 // No row means the caller can no longer use the agent: no panel.
 const current = computed(
 	() => roster.agents.value.find((a) => a.name === agentThread.agentRow) || null
@@ -143,10 +187,12 @@ const current = computed(
 // on the chat root plus a class that scopes the rules in the style block below. The accent
 // variables of the open agent thread, or null (normal chat, no preset colour).
 const { effectiveDark } = useJarvisTheme();
+// The agent's look: the row once the roster is read, the hint from the last visit before that.
+const themeAvatar = computed(() =>
+	!active.value || !agentThread.agentRow ? null : current.value?.avatar || agentThread.avatar
+);
 const themeVars = computed(() =>
-	active.value && current.value
-		? agentThemeVars(current.value.avatar?.color, effectiveDark.value)
-		: null
+	themeAvatar.value ? agentThemeVars(themeAvatar.value.color, effectiveDark.value) : null
 );
 const themed = computed(() => !!themeVars.value);
 
@@ -293,11 +339,15 @@ watch(
 		current.value?.avatar?.shape,
 		current.value?.avatar?.color,
 		current.value?.instructions,
+		roster.loaded.value,
 	],
 	([on]) => {
 		if (!on) return;
+		// Before the roster is read the hint stays; once it is read, the row decides.
+		if (!current.value && !roster.loaded.value) return;
 		agentThread.avatar = current.value?.avatar || null;
 		agentThread.job = agentJobLine(current.value);
+		if (current.value) rememberThreadLook(agentThread.conversation);
 	},
 	{ immediate: true }
 );

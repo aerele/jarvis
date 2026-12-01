@@ -18,7 +18,15 @@ export const agentThread = reactive({
 	avatar: null, // {shape, color} of the agent, set by the Agents frame (greeting, theme)
 	job: "", // the first sentence of the agent's brief, set by the Agents frame (greeting)
 	sync: "", // "" | "syncing" | "stuck": the agent is catching up after a settings change
+	resolved: "", // the conversation the server has said "agent thread or not" for
 });
+
+// The first answer of the page load: until then a /c/<id> route does not know what it is, and the
+// Agents frame shows a neutral loading state instead of the main chat.
+export const pageState = reactive({ settled: false });
+export const settlePage = () => {
+	pageState.settled = true;
+};
 
 export function clearAgentThread() {
 	Object.assign(agentThread, {
@@ -31,6 +39,7 @@ export function clearAgentThread() {
 		avatar: null,
 		job: "",
 		sync: "",
+		resolved: "",
 	});
 }
 
@@ -92,9 +101,77 @@ export function rememberAgent(row) {
 	}
 }
 
+// A per-viewer hint, never the truth: conversation id -> the agent it belongs to and how it looks,
+// so a hard reload paints the agent's frame at once. The server answer replaces or removes it.
+const THREAD_CACHE_KEY = "jarvis-agent-threads";
+const THREAD_CACHE_MAX = 20;
+function readThreadCache() {
+	try {
+		const raw = JSON.parse(localStorage.getItem(THREAD_CACHE_KEY) || "{}");
+		return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+	} catch {
+		return {};
+	}
+}
+function writeThreadCache(map) {
+	try {
+		const keys = Object.keys(map);
+		for (const k of keys.slice(0, Math.max(0, keys.length - THREAD_CACHE_MAX))) delete map[k];
+		localStorage.setItem(THREAD_CACHE_KEY, JSON.stringify(map));
+	} catch {
+		// storage can be blocked
+	}
+}
+export function rememberThreadLook(id) {
+	if (!id) return;
+	const map = readThreadCache();
+	const old = map[id] || {};
+	const same = old.row === agentThread.agentRow;
+	const entry = {
+		row: agentThread.agentRow,
+		agentId: agentThread.agentId,
+		name: agentThread.agentName,
+		avatar: agentThread.avatar || (same ? old.avatar : null) || null,
+		job: agentThread.job || (same ? old.job : "") || "",
+	};
+	delete map[id];
+	map[id] = entry;
+	writeThreadCache(map);
+}
+export function forgetThreadLook(id) {
+	const map = readThreadCache();
+	if (!(id in map)) return;
+	delete map[id];
+	writeThreadCache(map);
+}
+// Fill the agent state for a conversation the server has not answered for yet. Returns true when
+// a hint was used. Only the agent's row, name, avatar and job: the server still decides.
+export function seedFromThreadCache(id) {
+	if (!id || isAgentThreadOn(id) || agentThread.resolved === id) return false;
+	const e = readThreadCache()[id];
+	if (!e || !e.row) return false;
+	const avatar = e.avatar && typeof e.avatar === "object" ? e.avatar : null;
+	Object.assign(agentThread, {
+		conversation: id,
+		agentThread: true,
+		agentRow: String(e.row),
+		agentId: String(e.agentId || ""),
+		agentName: String(e.name || ""),
+		avatar,
+		job: String(e.job || ""),
+	});
+	return true;
+}
+
 // From get_conversation's `conversation`: the server is the authority.
 export function syncAgentThread(id, conv) {
-	if (!conv?.agent_thread) return clearAgentThread();
+	if (!conv?.agent_thread) {
+		clearAgentThread();
+		forgetThreadLook(id);
+		agentThread.resolved = id;
+		settlePage();
+		return;
+	}
 	Object.assign(agentThread, {
 		conversation: id,
 		agentThread: true,
@@ -103,6 +180,9 @@ export function syncAgentThread(id, conv) {
 		// An agent the caller lost has no name for them: the thread's own title is the name.
 		agentName: conv.user_agent_name || (conv.user_agent_row ? "" : conv.title || ""),
 	});
+	agentThread.resolved = id;
+	settlePage();
+	if (agentThread.agentRow) rememberThreadLook(id);
 	rememberAgent(agentThread.agentRow);
 	// An agent thread is never the root chat's "last conversation".
 	try {
@@ -114,7 +194,11 @@ export function syncAgentThread(id, conv) {
 
 // From a start / reset answer, before the route changes, so the chrome does not blink.
 export function seedAgentThread(res) {
+	// Another agent: nothing of the last one's look stays until the new one's row arrives.
+	if ((res.agent || "") !== agentThread.agentRow)
+		Object.assign(agentThread, { avatar: null, job: "" });
 	Object.assign(agentThread, {
+		resolved: res.conversation,
 		conversation: res.conversation,
 		agentThread: true,
 		agentRow: res.agent || "",

@@ -3677,6 +3677,7 @@
 		</main>
 		<!-- Agents frame: the agent panel column, only for an agent thread. -->
 		<slot name="agent-panel" />
+		<slot name="agent-pending" />
 
 		<!-- ============ PROACTIVE MESSAGE TOAST (Jarvis started a chat) ============ -->
 		<transition name="jv-fade">

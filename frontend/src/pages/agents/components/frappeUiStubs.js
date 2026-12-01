@@ -11,6 +11,7 @@ export const stubs = {
 	dayjs: () => ({ format: () => "" }),
 	dayjsLocal: (d) => ({ fromNow: () => "5 minutes ago", format: () => String(d) }),
 	FeatherIcon: { template: "<i />" },
+	LoadingIndicator: { template: "<span class='loading-indicator' />" },
 	ErrorMessage: {
 		props: ["message"],
 		template: `<p v-if="message" class="err">{{ message }}</p>`,
