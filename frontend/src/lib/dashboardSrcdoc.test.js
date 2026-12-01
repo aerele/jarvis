@@ -709,7 +709,8 @@ function bootRuntime(sourceNames) {
 			readyState: "complete",
 			body,
 			addEventListener() {},
-			getElementById: (id) => (id === "jarvis-sources" ? { textContent: sourcesJson } : null),
+			getElementById: (id) =>
+				id === "jarvis-sources" ? { textContent: sourcesJson } : null,
 			createElement: fakeEl,
 		},
 		setTimeout: (fn, ms) => (timers.set(++tid, { fn, at: now + ms }), tid),
@@ -757,7 +758,10 @@ test("partial note: shown when a cut source's complete flag is never read", asyn
 	rt.advance(1);
 	assert.equal(rt.children.length, 1);
 	const note = rt.note();
-	assert.equal(note.textContent, "Partial data: orders returned only the first 3 rows; more exist.");
+	assert.equal(
+		note.textContent,
+		"Partial data: orders returned only the first 3 rows; more exist."
+	);
 	assert.equal(note.attrs.role, "status");
 	assert.equal(note.attrs["aria-live"], "polite");
 	assert.match(note.style.cssText, /var\(--jd-muted/);
@@ -847,8 +851,18 @@ test("partial note: source names are set as text, never parsed as markup", async
 	const rt = bootRuntime([evil]);
 	await rt.load(evil, rowsOf(2), false);
 	rt.advance(IDLE);
-	assert.equal(rt.note().textContent, `Partial data: ${evil} returned only the first 2 rows; more exist.`);
+	assert.equal(
+		rt.note().textContent,
+		`Partial data: ${evil} returned only the first 2 rows; more exist.`
+	);
 	assert.ok(!("innerHTML" in rt.note()));
-	assert.ok(!/innerHTML/.test(RUNTIME_JS.slice(RUNTIME_JS.indexOf("var partialNote"), RUNTIME_JS.indexOf("function boot"))));
+	assert.ok(
+		!/innerHTML/.test(
+			RUNTIME_JS.slice(
+				RUNTIME_JS.indexOf("var partialNote"),
+				RUNTIME_JS.indexOf("function boot")
+			)
+		)
+	);
 });
 >>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)

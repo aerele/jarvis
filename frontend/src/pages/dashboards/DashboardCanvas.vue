@@ -343,13 +343,13 @@ async function fetchReply(d) {
 						props.dashboard && props.dashboard.name,
 						d.name,
 						props.filters || {}
-					)
+				  )
 				: await previewDashboardSource(
 						d.tool,
 						d.spec,
 						scrubDefs(filterDefs, props.filters),
 						props.filters || {}
-					);
+				  );
 		if (env && env.ok) return { ok: true, ...dataPayload(env.data) };
 		const err = (env && env.error) || {};
 		// FilterRequired names the empty field so the bar can highlight it
@@ -368,8 +368,8 @@ async function fetchReply(d) {
 			e && (e.status === 403 || e.exc_type === "PermissionError")
 				? "PermissionError"
 				: e && (e.status === 404 || e.exc_type === "DoesNotExistError")
-					? "NotFound"
-					: "InternalError";
+				? "NotFound"
+				: "InternalError";
 		return { ok: false, error: { code, message: errMsg(e) } };
 	}
 }

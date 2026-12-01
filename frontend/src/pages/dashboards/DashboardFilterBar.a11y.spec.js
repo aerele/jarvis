@@ -55,11 +55,8 @@ describe("DashboardFilterBar notice buttons, rendered with the real Button", () 
 			"loading default Company",
 			"for Company",
 		]);
-		expect(buttons.map((b) => b.text().replace(b.find(".sr-only").text(), "").trim())).toEqual([
-			"Retry",
-			"Clear default",
-			"Retry",
-			"Clear default",
-		]);
+		expect(buttons.map((b) => b.text().replace(b.find(".sr-only").text(), "").trim())).toEqual(
+			["Retry", "Clear default", "Retry", "Clear default"]
+		);
 	});
 });

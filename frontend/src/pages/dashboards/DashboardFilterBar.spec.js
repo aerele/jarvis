@@ -203,7 +203,12 @@ describe("DashboardFilterBar", () => {
 	});
 
 	it("keeps a retargeted field's value when it is the new target's own declared default", async () => {
-		const v1 = { fieldname: "loc", label: "Location", fieldtype: "Link", options: "Warehouse" };
+		const v1 = {
+			fieldname: "loc",
+			label: "Location",
+			fieldtype: "Link",
+			options: "Warehouse",
+		};
 		const w = mount(DashboardFilterBar, {
 			props: { defs: [{ ...v1, default: "WH-1" }], modelValue: { loc: "WH-1" } },
 		});
@@ -221,7 +226,9 @@ describe("DashboardFilterBar", () => {
 			props: { defs: DEFS, modelValue: { item: "" }, loading: { item: true } },
 		});
 		expect(w.find("input").attributes("placeholder")).toBe("Loading your default Item...");
-		const idle = mount(DashboardFilterBar, { props: { defs: DEFS, modelValue: { item: "" } } });
+		const idle = mount(DashboardFilterBar, {
+			props: { defs: DEFS, modelValue: { item: "" } },
+		});
 		expect(idle.find("input").attributes("placeholder")).toBe("Search Item…");
 	});
 
