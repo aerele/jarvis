@@ -14,6 +14,7 @@ hosts) dropped. ``unresponsive_engines`` is for the operator's audit row, never 
 
 from __future__ import annotations
 
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import frappe
@@ -42,6 +43,25 @@ _TRACKING = frozenset(
 	}
 )
 _RETRY_STATUSES = frozenset({0, 500, 502, 503, 504})
+
+
+LANG_RE = re.compile(r"^[a-z]{2}(-[A-Z]{2})?\Z")
+
+
+def site_language() -> str:
+	"""The site's language and region for the search (``en-IN``): System Settings' language and
+	its country's code. Without them a search is answered from the search server's own country
+	(a French host gave French shops for a search in Tirupur). ``en`` when unreadable."""
+	try:
+		lang = str(frappe.db.get_single_value("System Settings", "language") or "en").strip()[:2].lower()
+		country = frappe.db.get_single_value("System Settings", "country")
+		code = frappe.db.get_value("Country", country, "code") if country else None
+	except Exception:
+		return "en"
+	if not LANG_RE.fullmatch(lang):
+		lang = "en"
+	hint = f"{lang}-{str(code).strip().upper()}" if code else lang
+	return hint if LANG_RE.fullmatch(hint) else lang
 
 
 class SearchUnavailable(Exception):
@@ -79,7 +99,7 @@ def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = N
 	url, token = settings()
 	if not url:
 		raise SearchUnavailable("not configured")
-	body = {"query": q, "count": count, "site": site, "fresh": fresh}
+	body = {"query": q, "count": count, "site": site, "fresh": fresh, "language": site_language()}
 	headers = {
 		"Authorization": f"Bearer {token}",
 		"X-Jarvis-Site": str(getattr(frappe.local, "site", "") or ""),

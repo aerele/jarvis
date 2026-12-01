@@ -570,7 +570,14 @@ class TestSearchServiceClient(WebCase):
 		call = fake.calls[0]
 		self.assertEqual(call["url"], "http://127.0.0.1:18850/v1/search")
 		self.assertEqual(
-			call["body"], {"query": "polo makers", "count": 8, "site": "indiamart.com", "fresh": "week"}
+			call["body"],
+			{
+				"query": "polo makers",
+				"count": 8,
+				"site": "indiamart.com",
+				"fresh": "week",
+				"language": client.site_language(),
+			},
 		)
 		self.assertEqual(call["headers"]["Authorization"], "Bearer " + "t" * 40)
 		self.assertEqual(call["headers"]["X-Jarvis-Site"], frappe.local.site)
@@ -596,6 +603,22 @@ class TestSearchServiceClient(WebCase):
 			with self.subTest(status=status), self.assertRaises(client.SearchUnavailable):
 				self.query(fake)
 			self.assertEqual(len(fake.calls), 1)
+
+	def test_the_language_hint_is_the_sites_language_and_country(self):
+		def settings(lang, country):
+			values = {"language": lang, "country": country}
+			return patch.object(frappe.db, "get_single_value", side_effect=lambda dt, f, *a, **k: values[f])
+
+		with settings("en", "India"), patch.object(frappe.db, "get_value", return_value="in"):
+			self.assertEqual(client.site_language(), "en-IN")
+		with settings("fr-FR", None):
+			self.assertEqual(client.site_language(), "fr")
+		with settings("english!", "India"), patch.object(frappe.db, "get_value", return_value="in"):
+			self.assertEqual(client.site_language(), "en-IN")
+		with settings("en", "Nowhere"), patch.object(frappe.db, "get_value", return_value="xyz"):
+			self.assertEqual(client.site_language(), "en")
+		with patch.object(frappe.db, "get_single_value", side_effect=RuntimeError):
+			self.assertEqual(client.site_language(), "en")
 
 	def test_tracking_parameters_are_stripped(self):
 		self.assertEqual(
