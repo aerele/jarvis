@@ -1,0 +1,277 @@
+"""A press on a Telegram change card (Amendments 26), called by ``jarvis.api.channel_decide``.
+
+The plugin's interactive handler sends the runtime's own fields: the presser's Telegram
+id, the bot account, the chat, the message and the opaque id. The request is signed
+with the presser's own direct message key (like ``channel_link_claim``), so a plugin
+can never press for another sender. Every check reads the tables fresh, never a cache:
+
+1. the presser has an ACTIVE link on this bot, to the person who owns the card;
+2. the press is in that person's private chat, on the very message the site sent;
+3. the card is live and not past its 10 minutes (single use: it moves to ``Deciding``
+   under its row lock before anything runs, and the pending action's own claim backs it);
+4. the agent may still make this change for this person (``user_agents.tool_refusal`` on
+   the card's Telegram key: agent on, shared, the tool picked, both switches on), again
+   under the pending action's row lock;
+5. Approve runs exactly the sealed call (``pending_actions._execute``), as that person.
+
+A press that fails 1 or 2 gets one neutral sentence and changes nothing. The answer is
+``{ok, action: "done" | "edit" | "reply", text}``: "done" (the site already edited the
+approved card, with its Open record button), or the plugin edits the card (and drops its
+buttons) or replies, with plain text only.
+"""
+
+from __future__ import annotations
+
+import frappe
+from frappe.utils import cint, get_datetime, now_datetime
+
+from jarvis.agents import channels, telegram_cards
+from jarvis.chat import user_agents
+
+NEUTRAL = "This button cannot be used here."
+TRY_AGAIN = "This card is busy. Try again in a moment."
+HANDLED = "This card was already answered."
+CANNOT_NOW = "This agent cannot make this change now. Nothing was changed."
+REJECTED = "Rejected."
+APPROVED = "Approved. Done: {0}"
+STALE = "This card is out of date. Nothing was changed. Ask again for a new card."
+TOO_LONG = "This change is too long to approve here. Nothing was changed. Open Jarvis to see it."
+FAILED = "Approved, but the change could not be saved. Nothing was changed. Open Jarvis to see why."
+_STALE_CODES = frozenset({"stale", "target_missing", "tampered", "unverifiable"})
+
+
+class _Refused(Exception):
+	def __init__(self, text: str):
+		super().__init__(text)
+		self.text = text
+
+
+def decide(signed_key: str, press: dict) -> dict:
+	"""One press. ``press``: channel, account, sender_id, chat_id, message_id, decision
+	("a" | "r"), token, is_group."""
+	account, sender = press.get("account"), press.get("sender_id")
+	if not _shape_ok(press) or signed_key != channels.session_key_for(account, sender):
+		return _reply(NEUTRAL)
+	if not telegram_cards.site_on():
+		return _reply(NEUTRAL)
+	card = telegram_cards.lock_card({"token_hash": telegram_cards.token_hash(press["token"])})
+	if not card:
+		return _release(_reply(NEUTRAL))
+	user = _presser_is_owner(card, press)
+	if not user:
+		_count_refusal(card.name, "presser")
+		return _release(_reply(NEUTRAL))
+	if card.status != "Pending":
+		return _release(_reply(TRY_AGAIN if card.status in ("Sending", "Deciding") else HANDLED))
+	if get_datetime(card.expires_at) <= now_datetime():
+		telegram_cards.expire(card)
+		return _edit(telegram_cards.EXPIRED_TEXT)
+	if _agent_refusal(card, user):
+		_count_refusal(card.name, "agent")
+		return _release(_reply(CANNOT_NOW))
+	telegram_cards._set(card.name, status="Deciding", decided_at=now_datetime())
+	return _approve(card, user) if press["decision"] == "a" else _reject(card, user)
+
+
+# --- the two decisions ----------------------------------------------------------------
+
+
+def _approve(card, user: str) -> dict:
+	from jarvis.chat.pending_actions import _execute, _seal
+	from jarvis.tools import _own_records
+
+	def recheck(row):
+		# Under the pending action's row lock: the same person, still allowed now.
+		if row.kind != telegram_cards.KIND or row.owner_user != user or row.exec_user != user:
+			raise _Refused(NEUTRAL)
+		if _agent_refusal(card, user, row.tool):
+			raise _Refused(CANNOT_NOW)
+		# Only a card that showed the whole call may run it: judged from the seal (the
+		# card's own flag, covered by the card hash, and the sealed call itself).
+		try:
+			sealed = _seal.unseal_call(row).get("args")
+		except _seal.SealError:
+			return  # the executor fails it as tampered or unverifiable, nothing run
+		shown = frappe.parse_json(row.card) if isinstance(row.card, str) else row.card
+		if not (isinstance(shown, dict) and shown.get("approve") is True):
+			raise _Refused(TOO_LONG)
+		if not telegram_cards.is_full(row.tool, sealed):
+			raise _Refused(TOO_LONG)
+
+	before = frappe.flags.get(_own_records.CONFIRM_FLAG)
+	# The confirmed call is the agent's: the own-records refusal applies (Amendments 25).
+	_own_records.mark_agent_confirm()
+	try:
+		out = _execute._execute_locked(
+			card.pending_action,
+			user,
+			None,
+			defer_continuation=False,
+			batch_id=None,
+			arm=None,
+			row_authorizer=recheck,
+		)
+	except _Refused as e:
+		frappe.db.rollback()
+		telegram_cards._set(card.name, status="Pending")
+		return _reply(e.text)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="jarvis.telegram_card.approve_crashed", message=frappe.get_traceback())
+		telegram_cards._set(card.name, status="Failed")
+		return _edit(FAILED)
+	finally:
+		frappe.flags[_own_records.CONFIRM_FLAG] = before
+	return _approved(card, out)
+
+
+def _approved(card, out: dict) -> dict:
+	code = out.get("reason_code") if isinstance(out, dict) else None
+	if isinstance(out, dict) and out.get("ok") and not code:
+		return _done(card)
+	if code == "busy":
+		telegram_cards._set(card.name, status="Pending")
+		return _reply(TRY_AGAIN)
+	if code in ("already_handled", "executing"):
+		telegram_cards._set(card.name, status="Failed", receipt=code)
+		return _edit(HANDLED)
+	telegram_cards._set(card.name, status="Failed", receipt=str(code or "failed"))
+	return _edit(STALE if code in _STALE_CODES else FAILED)
+
+
+def _reject(card, user: str) -> dict:
+	from jarvis import agent_audit
+	from jarvis.chat.pending_actions import _seal, _settle, _store
+
+	row = _store.get_row(card.pending_action, lock="update")
+	if not row or row.kind != telegram_cards.KIND or row.owner_user != user:
+		frappe.db.rollback()
+		telegram_cards._set(card.name, status="Pending")
+		return _reply(NEUTRAL)
+	if row.status != _store.PENDING or not _store._terminal_update(
+		row.name, [_store.PENDING], _store.DISCARDED, reason_code="discarded", decided_by=user
+	):
+		frappe.db.rollback()
+		telegram_cards._set(card.name, status="Failed", receipt="already_handled")
+		return _edit(HANDLED)
+	try:
+		args = _seal.unseal_call(row).get("args") or {}
+	except _seal.SealError:
+		args = {}
+	agent_audit.record_write(
+		actor=user,
+		tool=row.tool,
+		args=args,
+		result=None,
+		outcome="discarded",
+		provenance="chat",
+		provenance_name=row.name,
+	)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
+	_settle.settle(row.name)
+	telegram_cards._set(card.name, status="Rejected")
+	return _edit(REJECTED)
+
+
+# --- checks -----------------------------------------------------------------------------
+
+
+def _shape_ok(press: dict) -> bool:
+	return (
+		press.get("channel") == channels.CHANNEL
+		and channels._ids_ok(press.get("channel"), press.get("account"), press.get("sender_id"))
+		and press.get("decision") in ("a", "r")
+		and isinstance(press.get("token"), str)
+		and bool(telegram_cards.TOKEN_RE.fullmatch(press["token"]))
+		and press.get("is_group") in (False, 0, "0", "false", None)
+		# A private chat's id is the person's own Telegram id.
+		and str(press.get("chat_id") or "") == press.get("sender_id")
+		and cint(press.get("message_id")) > 0
+	)
+
+
+def _presser_is_owner(card, press: dict) -> str | None:
+	"""The card's person when this press is theirs, in their chat, on this message."""
+	user = frappe.db.get_value(
+		channels.LINK,
+		{
+			"channel": channels.CHANNEL,
+			"account": press["account"],
+			"sender_id": press["sender_id"],
+			"status": channels.ACTIVE,
+		},
+		"user",
+	)
+	same = (
+		bool(user)
+		and card.user == user
+		and card.account == press["account"]
+		and card.sender_id == press["sender_id"]
+		and card.chat_id == str(press["chat_id"])
+		and bool(card.message_id)
+		and card.message_id == str(cint(press["message_id"]))
+	)
+	return user if same else None
+
+
+def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:
+	key = channels.session_key_for(card.account, card.sender_id)
+	return user_agents.tool_refusal(key, user, tool or card.tool)
+
+
+def _done(card) -> dict:
+	"""The approved card: the receipt and one "Open record" URL button to the record in
+	Desk, edited by the site itself (the plugin's edit takes callback buttons only). A site
+	without a public https URL gets the Desk path in the text instead (Telegram refuses
+	other URLs). When the site's edit fails, the plugin edits the text."""
+	from urllib.parse import urlparse
+
+	from frappe.utils import get_url_to_form
+
+	receipt = _receipt(card)
+	text = APPROVED.format(receipt)
+	ref = frappe.db.get_value(
+		"Jarvis Pending Action", card.pending_action, ["result_doctype", "result_name"], as_dict=True
+	)
+	link = None
+	if ref and ref.result_doctype and ref.result_name:
+		url = get_url_to_form(ref.result_doctype, ref.result_name)
+		if url.startswith("https://"):
+			link = {"text": "Open record", "url": url}
+		else:
+			text += f"\nOpen it in the ERP: {urlparse(url).path}"
+	telegram_cards._set(card.name, status="Approved", receipt=receipt)
+	if telegram_cards.edit_message(card.agent, card.chat_id, card.message_id, text, link):
+		return {"ok": True, "action": "done", "text": text}
+	return _edit(text)
+
+
+def _receipt(card) -> str:
+	row = frappe.db.get_value(
+		"Jarvis Pending Action", card.pending_action, ["tool", "result_doctype", "result_name"], as_dict=True
+	)
+	verb = "Created" if row and row.tool == "create_doc" else "Updated"
+	what = " ".join(x for x in ((row or {}).get("result_doctype"), (row or {}).get("result_name")) if x)
+	return f"{verb} {what}." if what else f"{verb}."
+
+
+def _count_refusal(name: str, why: str) -> None:
+	frappe.db.sql(
+		f"UPDATE `tab{telegram_cards.CARD}` SET refused_presses=refused_presses+1, last_refusal=%(w)s"
+		" WHERE name=%(n)s",
+		{"w": why, "n": name},
+	)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the audit count outlives the refusal
+
+
+def _release(out: dict) -> dict:
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the card row lock
+	return out
+
+
+def _reply(text: str) -> dict:
+	return {"ok": False, "action": "reply", "text": text}
+
+
+def _edit(text: str) -> dict:
+	return {"ok": True, "action": "edit", "text": text}

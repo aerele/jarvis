@@ -1,0 +1,285 @@
+"""Approve a change from Telegram (Amendments 26; owner pick Option A, 2026-12-01).
+
+A changing call in a user agent's Telegram session parks a ``Jarvis Pending Action`` of
+kind ``telegram`` (never a chat card: the browser can neither list nor confirm it), and
+the site sends the person's linked private chat one message, built here from the sealed
+call, with Approve and Reject buttons. The buttons carry only ``jv:a:<id>`` /
+``jv:r:<id>``: a random single-use id whose sha256 is the ``Jarvis Channel Card`` row.
+The press goes to the plugin's interactive handler (no model turn), which calls
+``jarvis.api.channel_decide`` (``telegram_decide``). Everything is off unless the site
+config ``jarvis_telegram_changes`` and the agent's ``telegram_changes`` are both on.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+
+import frappe
+import requests
+from frappe.utils import add_to_date, cint, get_url, now_datetime, strip_html
+
+from jarvis.agents import channels
+from jarvis.agents.telegram_card_text import is_full, record_view, render, too_long
+from jarvis.chat import user_agents
+
+__all__ = ["is_full", "park", "render", "send_card"]
+
+SITE_FLAG = "jarvis_telegram_changes"
+AGENT_FIELD = "telegram_changes"
+KIND = "telegram"
+CARD = "Jarvis Channel Card"
+NAMESPACE = "jv"
+TTL_MIN = 10
+# T-3 (open): the changes a Telegram card may carry. Everything else stays read only there.
+CARD_TOOLS = frozenset({"create_doc", "update_doc"})
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
+LIVE = ("Sending", "Pending", "Deciding")
+WAITING = (
+	"A card is waiting on Telegram. The person taps Approve or Reject there. "
+	"End your turn now; do not call this again."
+)
+ONE_AT_A_TIME = (
+	"A card is already waiting on Telegram. Ask the person to answer it first, then end your turn."
+)
+NOT_SENT = (
+	"The card could not be sent to Telegram, so nothing was changed. Ask the person to try again in a minute."
+)
+NOT_HERE = "Open Jarvis to make this change. On Telegram this agent makes one simple change at a time."
+NOT_FULL_NOTE = (
+	"This change is too long to approve on Telegram. The person can only reject it there. "
+	"Tell them to open Jarvis and ask this agent there. End your turn now."
+)
+EXPIRED_TEXT = "This card expired."
+
+
+def site_on() -> bool:
+	return bool(cint(frappe.conf.get(SITE_FLAG)))
+
+
+def may_card(agent_name: str, tool: str) -> bool:
+	"""For ``tool_refusal`` on a channel key: may this change park a Telegram card. The
+	site switch is read first, so the agent column is read only once it is on."""
+	if tool not in CARD_TOOLS or not site_on():
+		return False
+	return bool(cint(frappe.db.get_value(user_agents.DOCTYPE, agent_name, AGENT_FIELD)))
+
+
+def session_parts() -> tuple[str, str] | None:
+	"""``(account, sender)`` when this call is a user agent's Telegram session, else None."""
+	from jarvis.tools._agent_run_ctx import get_session_key
+
+	return channels.sender_of_key(get_session_key() or "")
+
+
+def token_hash(token: str) -> str:
+	return hashlib.sha256(token.encode()).hexdigest()
+
+
+def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, special: bool) -> dict:
+	"""The gate's Telegram branch: park, send the card, and tell the model to wait.
+	``special``: a bulk, sensitive or structure write (web only)."""
+	from jarvis import api
+
+	account, sender = parts
+	agent = frappe.db.get_value(user_agents.DOCTYPE, {"agent_id": account}, "name")
+	key = channels.session_key_for(account, sender)
+	if not agent or not may_card(agent, tool) or channels.link_refusal(key, user):
+		return api._error("PermissionError", user_agents.TELEGRAM_READ_ONLY)
+	if special or api._is_bulk_call(args):
+		return api._error("PermissionError", NOT_HERE)
+	card_name = _reserve(agent, account, sender, user, tool)
+	if not card_name:
+		return api._error("ConfirmationPendingError", ONE_AT_A_TIME)
+	# Decided from the very call that is sealed below; checked again at the press.
+	# The record as the person sees it now (update: title and old values), display only.
+	view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
+	full = is_full(tool, args, view)
+	text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+	try:
+		pa_name = _park_action(tool, args, preview, user, text, full)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="jarvis.telegram_card.park_failed", message=frappe.get_traceback())
+		_set(card_name, status="Not sent")
+		return api._error("ConfirmationUnavailableError", NOT_SENT)
+	token = secrets.token_urlsafe(16)
+	_set(card_name, pending_action=pa_name, token_hash=token_hash(token))
+	message_id = send_card(agent, sender, text, token, approve=full)
+	if not message_id:
+		_set(card_name, status="Not sent")
+		close_action(pa_name, "not_sent")
+		return api._error("ConfirmationUnavailableError", NOT_SENT)
+	_set(card_name, status="Pending", message_id=str(message_id))
+	note = WAITING if full else NOT_FULL_NOTE
+	return {"ok": True, "data": {"status": "pending_confirmation", "tool": tool, "note": note}}
+
+
+def send_card(agent: str, chat_id: str, text: str, token: str, *, approve: bool = True) -> int | None:
+	"""The new message id, or None. Without ``approve`` (a card that cannot show the whole
+	call) only Reject and, on an https site, Open in Jarvis. The bot token is in the URL,
+	so no error text of the call is ever logged."""
+	row = [{"text": "Reject", "callback_data": f"{NAMESPACE}:r:{token}"}]
+	if approve:
+		row.insert(0, {"text": "Approve", "callback_data": f"{NAMESPACE}:a:{token}"})
+	keyboard = [row]
+	if not approve and (button := _open_button()):
+		keyboard.append([button])
+	body = {
+		"chat_id": chat_id,
+		"text": text,
+		"parse_mode": "HTML",
+		"reply_markup": {"inline_keyboard": keyboard},
+	}
+	result = _bot(agent, "sendMessage", body)
+	message_id = result.get("message_id") if isinstance(result, dict) else None
+	return message_id if isinstance(message_id, int) else None
+
+
+def edit_message(agent: str, chat_id: str, message_id: str, text: str, link: dict | None = None) -> bool:
+	"""Replace the card text (plain) and its buttons: none, or the one URL button ``link``
+	(the cron's expiry; an approved card's "Open record")."""
+	keyboard = [[link]] if link else []
+	body = {
+		"chat_id": chat_id,
+		"message_id": cint(message_id),
+		"text": text,
+		"reply_markup": {"inline_keyboard": keyboard},
+	}
+	return _bot(agent, "editMessageText", body) is not None
+
+
+def close_action(pa_name: str, reason_code: str) -> None:
+	"""A card that will never be decided: its pending action leaves Pending, then settles."""
+	from jarvis.chat.pending_actions import _settle, _store
+
+	if pa_name and _store._terminal_update(
+		pa_name, [_store.PENDING], _store.CANCELLED, reason_code=reason_code
+	):
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before settle
+		_settle.settle(pa_name)
+	else:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end the read
+
+
+def expire_cards() -> int:
+	"""Cron: cards past their time are closed and their message says so. Returns the count."""
+	# system context (scheduler): card rows are server-written; nobody owns the sweep.
+	names = frappe.get_all(
+		CARD,
+		filters={"status": ["in", LIVE[:2]], "expires_at": ["<", now_datetime()]},
+		pluck="name",
+		limit=50,
+	)
+	done = 0
+	for name in names:
+		card = lock_card({"name": name}, skip_locked=True)
+		if card and card.status in LIVE[:2]:
+			done += expire(card)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the row lock
+	return done
+
+
+def expire(card) -> int:
+	"""Close one locked live card as expired (commits), then edit its message."""
+	_set(card.name, status="Expired", decided_at=now_datetime())
+	close_action(card.pending_action, "expired")
+	if card.message_id:
+		edit_message(card.agent, card.chat_id, card.message_id, EXPIRED_TEXT)
+	return 1
+
+
+def lock_card(filters: dict, *, skip_locked: bool = False):
+	field, value = next(iter(filters.items()))
+	suffix = " FOR UPDATE SKIP LOCKED" if skip_locked else " FOR UPDATE"
+	rows = frappe.db.sql(
+		f"SELECT * FROM `tab{CARD}` WHERE `{field}`=%(v)s LIMIT 1" + suffix, {"v": value}, as_dict=True
+	)
+	return rows[0] if rows else None
+
+
+# --- internals ---------------------------------------------------------------------
+
+
+def _reserve(agent: str, account: str, sender: str, user: str, tool: str) -> str | None:
+	"""A new ``Sending`` card row, or None while this person has a live card on this bot.
+	The link row lock serialises two calls of the same sender."""
+	frappe.db.get_value(
+		channels.LINK,
+		{"channel": channels.CHANNEL, "account": account, "sender_id": sender},
+		"name",
+		for_update=True,
+	)
+	live = frappe.db.exists(
+		CARD, {"account": account, "user": user, "status": ["in", LIVE], "expires_at": [">", now_datetime()]}
+	)
+	if live:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the link lock
+		return None
+	doc = frappe.new_doc(CARD)
+	doc.update(
+		{
+			# A placeholder until the id is drawn (unique column); never a pressable id.
+			"token_hash": "reserved-" + secrets.token_hex(16),
+			"pending_action": "",
+			"status": "Sending",
+			"user": user,
+			"agent": agent,
+			"account": account,
+			"sender_id": sender,
+			"chat_id": sender,
+			"tool": tool,
+			"expires_at": add_to_date(now_datetime(), minutes=TTL_MIN),
+		}
+	)
+	# system context: the signed plugin session decided who; card rows are server-written.
+	doc.insert(ignore_permissions=True)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the card must exist before the park
+	return doc.name
+
+
+def _park_action(tool: str, args: dict, preview, user: str, text: str, full: bool) -> str:
+	from jarvis.chat import pending_actions
+
+	shown = {k: v for k, v in preview.items() if k != "card"} if isinstance(preview, dict) else None
+	# The text the person sees rides in ``card``, so the seal's card hash covers it.
+	return pending_actions.park(
+		kind=KIND,
+		owner_user=user,
+		exec_user=user,
+		tool=tool,
+		args=args,
+		# ``approve``: whether the card showed the whole call; sealed, checked at the press.
+		card={"telegram_text": text, "approve": full},
+		preview=shown,
+		summary=strip_html(text).split("\n")[0][:140],
+		conversation=None,
+	)
+
+
+def _set(name: str, **values) -> None:
+	frappe.db.set_value(CARD, name, values, update_modified=True)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- each card step is its own fact
+
+
+def _bot(agent: str, method: str, body: dict):
+	"""The Bot API ``result``, or None on any failure (never raises, never logs the URL)."""
+	try:
+		token = channels._token(agent)
+		if not token:
+			return None
+		resp = requests.post(
+			channels.BOT_API.format(token=token, method=method), json=body, timeout=channels.BOT_API_TIMEOUT_S
+		)
+		data = resp.json() if resp.status_code == 200 else None
+		return data.get("result") if isinstance(data, dict) and data.get("ok") else None
+	except Exception as exc:
+		frappe.log_error(title="jarvis.telegram_card.bot_api", message=f"{method} {type(exc).__name__}")
+		return None
+
+
+def _open_button() -> dict | None:
+	"""A URL button to the person's agents in Jarvis; Telegram takes only a public https URL."""
+	url = get_url("/jarvis/agents")
+	return {"text": "Open in Jarvis", "url": url} if url.startswith("https://") else None

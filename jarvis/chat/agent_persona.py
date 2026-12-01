@@ -39,6 +39,11 @@ FRAME = (
 )
 WHERE = "You run in your Jarvis chat."
 WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
+# Amendments 26: only while the site and this agent let a change wait on Telegram.
+WHERE_TELEGRAM_CARDS = (
+	"You run in your Jarvis chat and on Telegram once linked (there a new or changed record "
+	"waits for the person's tap on Approve)."
+)
 ROUTINES_CAN = "list (never as records), make, run, switch, reschedule, stop or delete your routines"
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
@@ -231,7 +236,7 @@ def self_block(row, have: set, *, computer: bool) -> str:
 	it cannot at all, and its channels. Built from the effective tools and the row."""
 	can = capabilities(have)
 	telegram = cint(row.get("telegram_enabled"))
-	lines = [WHERE_TELEGRAM if telegram else WHERE]
+	lines = [_where(row) if telegram else WHERE]
 	lines.append(f"You can: {'; '.join(can)}." if can else "You have nothing you can do yet.")
 	lines.append(_cannot_line(row, have, computer))
 	lines.append(DO_IT + _join(person_only(row, have, computer)) + ".")
@@ -316,6 +321,16 @@ def _cannot_line(row, have: set, computer: bool) -> str:
 	if custom and missing:
 		parts.append("For anything else your owner asks the main Jarvis chat to change what you can do.")
 	return " ".join(parts)
+
+
+def _where(row) -> str:
+	from jarvis.agents import telegram_cards
+
+	return (
+		WHERE_TELEGRAM_CARDS
+		if telegram_cards.site_on() and cint(row.get("telegram_changes"))
+		else WHERE_TELEGRAM
+	)
 
 
 def _telegram_line(row, routines: bool = False) -> str:

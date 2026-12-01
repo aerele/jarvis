@@ -1,0 +1,135 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-01 12:00:00.000000",
+ "description": "A change card sent to a person's linked Telegram chat with Approve and Reject buttons. Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "token_hash",
+  "pending_action",
+  "status",
+  "user",
+  "agent",
+  "account",
+  "sender_id",
+  "chat_id",
+  "message_id",
+  "tool",
+  "expires_at",
+  "decided_at",
+  "refused_presses",
+  "last_refusal",
+  "receipt"
+ ],
+ "fields": [
+  {
+   "fieldname": "token_hash",
+   "fieldtype": "Data",
+   "label": "Token hash",
+   "reqd": 1,
+   "unique": 1,
+   "description": "sha256 of the opaque id on the buttons."
+  },
+  {
+   "fieldname": "pending_action",
+   "fieldtype": "Data",
+   "label": "Pending action",
+   "search_index": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Sending\nPending\nDeciding\nApproved\nRejected\nExpired\nFailed\nNot sent",
+   "default": "Sending",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Data",
+   "label": "User",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "label": "Agent"
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Data",
+   "label": "Agent id (bot account)"
+  },
+  {
+   "fieldname": "sender_id",
+   "fieldtype": "Data",
+   "label": "Telegram sender"
+  },
+  {
+   "fieldname": "chat_id",
+   "fieldtype": "Data",
+   "label": "Telegram chat"
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "label": "Telegram message"
+  },
+  {
+   "fieldname": "tool",
+   "fieldtype": "Data",
+   "label": "Tool",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires at",
+   "search_index": 1
+  },
+  {
+   "fieldname": "decided_at",
+   "fieldtype": "Datetime",
+   "label": "Decided at"
+  },
+  {
+   "fieldname": "refused_presses",
+   "fieldtype": "Int",
+   "label": "Refused presses",
+   "default": "0"
+  },
+  {
+   "fieldname": "last_refusal",
+   "fieldtype": "Data",
+   "label": "Last refusal"
+  },
+  {
+   "fieldname": "receipt",
+   "fieldtype": "Small Text",
+   "label": "Receipt"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-01 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Channel Card",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}
