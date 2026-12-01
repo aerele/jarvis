@@ -22,9 +22,11 @@ from jarvis.agents import access
 from jarvis.agents import steps as S
 
 RUN = "Jarvis Routine Run"
+RUN_STEP = "Jarvis Routine Run Step"
 ROUTINE = "Jarvis Routine"
 CONVERSATION = "Jarvis Conversation"
 MAX_CHARS = 600
+MAX_REPORT = 4000
 REST = "Open the run for the rest."
 TELLING = ("waiting", "completed", "failed", "stopped")
 # The chat clients re-read the open conversation on this event (and mark an other one unread).
@@ -62,6 +64,7 @@ def _tell(run: str, status: str, label: str | None) -> None:
 	if status == "waiting":
 		content, key = _waiting(row, state, title), f"{run}:{row.approval_request}"
 	else:
+		row.name = run
 		content, key = _ended(row, status, title, label), f"{run}:end"
 	_post(conversation, conv.owner, content, key, title, status)
 
@@ -89,7 +92,51 @@ def _ended(row, status: str, title: str, label: str | None) -> str:
 	detail = _plain(row.error or "")
 	if label and status != "completed" and detail:
 		detail = f"{_plain(label)}: {detail}"
+	if status == "completed":
+		return _report(row.name, f"{title} {words}.", detail)
 	return _cap(f"{title} {words}. {detail}".strip())
+
+
+def _report(run: str, head: str, summary: str) -> str:
+	"""The finished line, then what the run told the person: the text of each ``notify.owner``
+	step in step order (stored in the step's output), else the run's summary, else the text
+	output of the last step that has one."""
+	steps = frappe.get_all(
+		RUN_STEP,
+		filters={"run": run, "status": "ok"},
+		fields=["step", "output_json"],
+		order_by="step_no asc, creation asc",
+	)
+	texts = [_text_of(r.output_json) for r in steps if r.step == "notify.owner"]
+	body = [t for t in texts if t]
+	if not body and summary:
+		body = [summary]
+	if not body:
+		later = [_text_of(r.output_json) for r in steps]
+		body = [t for t in later[-1:] if t]
+	text = "\n\n".join(_lines(t) for t in body)
+	if not text:
+		return head
+	text = f"{head}\n\n{text}"
+	if len(text) <= MAX_REPORT:
+		return text
+	return text[: MAX_REPORT - len(REST) - 2].rstrip() + "\n\n" + REST
+
+
+def _text_of(raw) -> str:
+	"""The text of a step output: a text, or the ``text`` of an object. Nothing else."""
+	try:
+		out = frappe.parse_json(raw) if raw else None
+	except Exception:
+		return ""
+	if isinstance(out, dict):
+		out = out.get("text")
+	return out if isinstance(out, str) else ""
+
+
+def _lines(text: str) -> str:
+	"""Plain text with its line breaks kept: one chat paragraph per line, so a list stays readable."""
+	return "\n\n".join(line for line in _plain(text).splitlines() if line.strip())
 
 
 def _cap(text: str) -> str:
@@ -137,8 +184,7 @@ def _post(conversation: str, owner: str, content: str, key: str, title: str, sta
 	state_word = "is waiting for approval" if status == "waiting" else f"ended: {status}"
 	agent_notes.append(
 		conversation,
-		f"the routine {title} {state_word}; the person was already shown the result in this chat: "
-		f"{content.split(' [')[0][:300]}",
+		f"the routine {title} {state_word}; the person was already shown the result in this chat.",
 	)
 	events.publish_to_user(owner, {"kind": EVENT, "conversation_id": conversation, "message_id": message})
 
