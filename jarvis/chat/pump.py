@@ -141,9 +141,12 @@ ACK_TIMEOUT_S = 15.0
 # second run ("being admitted, retry" while it still admits, then `in_flight` or the
 # cached ack). "Being admitted, retry" is retried every ADOPT_RETRY_S within the ack
 # window; any other refusal, or no answer, parks the turn `recovering` (ack-timeout). A claim older than
-# ADOPT_MAX_AGE_S (the pump was gone for minutes) is parked, not sent again.
+# ADOPT_MAX_AGE_S (the pump was gone for minutes) is parked, not sent again. The runtime
+# keeps a finished key in memory for 300 s (DEDUPE_TTL_MS) and after that answers a
+# repeat from the transcript's `<key>:user` entry; the age limit stays inside the memory
+# window with margin all the same.
 ADOPT_RETRY_S = 1.0
-ADOPT_MAX_AGE_S = 300
+ADOPT_MAX_AGE_S = 240
 
 # #773 per-write lease admission. A gateway write may wait IO_GATE_WAIT_S (5) for the
 # socket and take IO_WRITE_TIMEOUT_S (10) to finish. It is started only when that,
