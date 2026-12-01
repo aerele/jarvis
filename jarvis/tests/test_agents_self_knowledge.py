@@ -122,7 +122,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn(
 			"You can: read records and run reports; create, update, delete, submit and cancel", text
 		)
-		self.assertIn("(each with a card)", text)
+		self.assertIn("Every change shows a card first", text)
 		self.assertIn(agent_persona.JOBS_COMMENT, text)
 		self.assertIn("remember things", text)
 		self.assertIn("run and manage routines", text)
@@ -178,7 +178,7 @@ class TestPersonaComposer(AbilityCase):
 		for tool in ("propose_routine", "save_routine", "recall", "remember", *COMPUTER_TOOLS):
 			self.assertIn(tool, tools)
 		self.assertIn("run and manage routines", text)
-		self.assertIn("create records (each with a card)", text)
+		self.assertIn("; create records;", text)
 		self.assertIn(
 			"You cannot send email, update records, delete records, submit records or cancel records.", text
 		)

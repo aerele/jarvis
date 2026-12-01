@@ -23,7 +23,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, api_routines, routine_store, runner, schedule_text
+from jarvis.agents import access, api_routines, routine_names, routine_store, runner, schedule_text
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
@@ -319,7 +319,8 @@ def _own(agent: str, user: str, ref):
 		for filters in ({"name": ref}, {"title": ref})
 	):
 		frappe.throw(_(TEMPLATE), frappe.PermissionError)
-	frappe.throw(_(NOT_FOUND), frappe.DoesNotExistError)
+	# A report name is not a routine: say so (only for a report the person may read).
+	frappe.throw(routine_names.routine_hint_for_report(ref) or _(NOT_FOUND), frappe.DoesNotExistError)
 
 
 def _sealed_row(call: dict, user: str):

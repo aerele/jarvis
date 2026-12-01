@@ -27,6 +27,7 @@ both majors (``download_pdf`` uses ``get_print`` + ``save_file`` with no
 import frappe
 from frappe.desk.query_report import run as frappe_run_report
 
+from jarvis.agents import routine_names
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 from jarvis.tools._report_rows import cell as _cell
 from jarvis.tools._report_rows import (
@@ -58,7 +59,7 @@ def report_pdf(
 	if not report_name:
 		raise InvalidArgumentError("report_name is required")
 	if not frappe.db.exists("Report", report_name):
-		raise InvalidArgumentError(f"unknown Report: {report_name}")
+		raise routine_names.unknown_report(report_name)
 
 	if orientation is not None:
 		orientation = str(orientation).strip().lower()

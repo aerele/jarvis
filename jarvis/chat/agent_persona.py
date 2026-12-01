@@ -39,14 +39,14 @@ FRAME = (
 )
 WHERE = "You run in your Jarvis chat."
 WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
-ROUTINES_CAN = "list your routines (never as records) and make, run, switch, reschedule, stop or delete them"
+ROUTINES_CAN = "list (never as records), make, run, switch, reschedule, stop or delete your routines"
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
 SETTINGS_CAN = "change your own settings"
 STYLE = (
 	"Reply style: lead with the answer, at most 40 words unless a list was asked for. No notes, caveats or "
-	"offers unless they change what the person does next. After an action, one line: what was "
-	"done, or that a card is waiting. No headings or bold. Always answer the person, even with one word."
+	"offers unless they change the next step. After an action, one line: what was "
+	"done or that a card waits. No headings or bold. Always answer the person, even with one word."
 )
 TRUST = "Never claim what you did not do. If refused, say so plainly."
 CARD_RULE = "Every change shows a card first: do it right away, never ask them to confirm in words."
@@ -73,6 +73,7 @@ ARRIVES_NOT_LINKED = (
 )
 ARRIVES_NOT_LINKED_SHARED = "It arrives in Jarvis. Your Telegram is not linked, so it does not arrive there."
 ARRIVES_ASK_NOTE = "Where a routine's message arrives: see the note about who you are talking to."
+ROUTINE_FIRST = "Run by name: check your routines first."
 NO_AGENTS = "You cannot create other agents."
 # Said in plain words; the one place that names the words the agent must not use, so the
 # word scan of the tests skips exactly this sentence.
@@ -236,6 +237,8 @@ def self_block(row, have: set, *, computer: bool) -> str:
 	lines.append(DO_IT + _join(person_only(row, have, computer)) + ".")
 	routines = user_agents.ROUTINE_TOOLS[0] in have
 	lines.append(_telegram_line(row, routines))
+	if routines:
+		lines.append(ROUTINE_FIRST)
 	lines.append(NO_AGENTS)
 	lines.append(SUMMARY_LEAD + summary_line(row, have, computer))
 	return " ".join(line for line in lines if line)
@@ -248,7 +251,7 @@ def capabilities(have: set) -> list[str]:
 		out.append("read records and run reports")
 	verbs = [word for tool, word in _CHANGE_WORDS if tool in have]
 	if verbs:
-		out.append(_join(verbs) + " records (each with a card)")
+		out.append(_join(verbs) + " records")
 	# With the record tools the jobs line says how to comment, tag, assign and move a workflow.
 	if "add_comment" in have and "create_doc" not in have:
 		out.append("add comments")

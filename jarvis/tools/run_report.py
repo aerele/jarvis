@@ -3,6 +3,7 @@ import json
 import frappe
 from frappe.desk.query_report import run as frappe_run_report
 
+from jarvis.agents import routine_names
 from jarvis.chat import macro_report_wait
 from jarvis.exceptions import (
 	DelegateReportRefused,
@@ -59,7 +60,7 @@ def _run_report(report_name: str, filters: dict | str | None = None, *, inline_o
 		raise DelegateReportRefused(refusal)
 
 	if not frappe.db.exists("Report", report_name):
-		raise InvalidArgumentError(f"unknown Report: {report_name}")
+		raise routine_names.unknown_report(report_name)
 	filters, scope = resolve_scope(report_name, filters)
 
 	# A raw get_value on the named report reads the correct flag even for a

@@ -496,6 +496,14 @@ class SnapshotReloadRefused(JarvisError):
 		return str(self.args[0]) if self.args else ""
 
 
+class RoutineNotReportError(InvalidArgumentError):
+	"""A report tool was given the title of one of the person's routines (``jarvis.agents.
+	routine_names``). A redirect the model can follow (``jarvis._failure_kind``: FIXABLE); the
+	wire code stays ``InvalidArgumentError``."""
+
+	envelope_code = "InvalidArgumentError"
+
+
 class FefoScopeRefused(InvalidArgumentError):
 	"""``run_report`` refused the call at the FEFO scope gate. A subclass only so a snapshot
 	reload can tell a context refusal (keep the snapshot) from a definite one; the wire

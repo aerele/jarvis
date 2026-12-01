@@ -29,6 +29,7 @@ import frappe
 from frappe.desk.query_report import run as frappe_run_report
 from frappe.utils import now_datetime
 
+from jarvis.agents import routine_names
 from jarvis.exceptions import InvalidArgumentError, NoDataError, PermissionDeniedError
 from jarvis.tools import _prepared_reports, _report_rows
 from jarvis.tools._export.model import ExportModel
@@ -84,7 +85,7 @@ def authorize(report_name: str, filters=None):
 	if not report_name:
 		raise InvalidArgumentError("report_name is required")
 	if not frappe.db.exists("Report", report_name):
-		raise InvalidArgumentError(f"unknown Report: {report_name}")
+		raise routine_names.unknown_report(report_name)
 	user = frappe.session.user
 	report = _gate(report_name)
 	filters, _scope = resolve_scope(report_name, _normalize_filters(filters))
