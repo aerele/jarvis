@@ -1607,7 +1607,9 @@ extra worker is needed.
    and none when it has no `long` worker.) A job id `pcal-cache:<digest>:<side>:<hop_seq>` (digest only, never a name), deduplicated, and a
    bench-wide Redis slot. Redis only admits work. The durable claim on the head row is the fence.
 3. **Preflight.** A skip has a counted reason and makes no generation: `off`, `not_listed`, `no_slot`,
-   `unsupported_major`, `no_encryption_key`, `company_gone`, `scheduler_inactive`, **`deletion_running`**,
+   `unsupported_major`, `no_encryption_key`, `company_gone`, `scheduler_inactive`, **`deletion_running`** (a
+   Queued or Running Transaction Deletion Record of the company, or of any company when a row deletes by a field
+   other than `company`),
    `no_disk`, `memo`, `generation_bound`, `not_buildable:query_hook` and others. A query hook or Server Script
    query that could shrink an Administrator read refuses the build.
 4. **Claim, read, write, read back, swap.** The read runs as Administrator in one consistent view: statement cap
@@ -1671,10 +1673,19 @@ on purpose. Run it with
   epoch and stops (`fenced`). A database error in the hook fails the whole delete.
 - ERPNext sets the status of a Transaction Deletion Record with `db_set`, and `db_set` runs `on_change`, so the
   doc event above purges on Queued, Running and Completed. Two rules close the edges. The refresh preflight
-  refuses (`deletion_running`, no failure counted) while any record of the site is Queued or Running. The tick
-  runs `cache.purge_after_deletion` as a BACKSTOP: it purges a company once when a submitted Completed record is
-  newer than its current generation (a lost purge job, a record that completed while the hooks were not
-  installed or the cache was off, or a build that finished after the event).
+  refuses (`deletion_running`, no failure counted) while a record that reaches the company is Queued or Running.
+  The tick runs `cache.purge_after_deletion` as a BACKSTOP: it purges a company once when a submitted Completed
+  record that reaches it is newer than its current generation (a lost purge job, a record that completed while
+  the hooks were not installed or the cache was off, or a build that finished after the event).
+- A record reaches its own company. It reaches every company when any row of its To Delete list, or of its
+  Details list, deletes by a field other than `company` (an empty field deletes every row of the DocType, and
+  `represents_company` reaches the rows of another company), or when the record has no company. On ERPNext
+  16.0-16.3 (no To Delete table) every record reaches every company, as before. For such a site-wide record the
+  doc event purges the own company inside the caller's transaction, and one deduplicated job
+  (`lifecycle.run_sitewide_purge`, queued after the commit) purges every other company that has a head, with a
+  commit after each company. The job takes the digest of the own company, never a name. In multi-transaction mode
+  a lost job is covered by the preflight refusal and the tick. On ERPNext 16.4-16.54 a generated list holds
+  `represents_company` rows, so those records stay site-wide there.
 - The janitor runs in the tick (20,000 rows and 20 s per run) and before each claim of its own side. It deletes
   retired generations after 15 minutes, dead `building` and `failed` generations, orphan rows, metadata after
   30 days, generations of a company off the list, and finishes any `purged` generation.
@@ -1746,7 +1757,7 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
 | jarvis.payment_calendar.cache: repeated refresh failures | Three failures in a row (class in the message; the frames of the last one are in `cache_status()` as `failure_trace`). | Fix the class, then wait out the 1 h memo or clear it with `cache.reset` (below). |
 | jarvis.payment_calendar.cache: stale generation risk | At full cadence, on a bench with a configured lane, a company in use has a generation older than 14 minutes. | Check the lane (next row), the slot count and the refresh duration. |
 | jarvis.payment_calendar.cache: lane not live | The lane is configured (`workers.jarvis_pcal`), a company is in use, and no worker serves it. A site with no lane configured (night pre-warm only) writes no row. | Start the lane workers (`supervisorctl update`), or remove the lane block. |
-| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running (its `creation`, not `modified`: ERPNext bumps `modified` at every step). | Finish or cancel the record; refreshes resume by themselves. |
+| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running (its `creation`, not `modified`: ERPNext bumps `modified` at every step). It blocks the refresh of its company, or of every company when a row deletes by a field other than `company`. | Finish or cancel the record; refreshes resume by themselves. |
 | jarvis.payment_calendar.cache: query hook blocks build | A query hook or Server Script query is on a stored DocType and is not audited. ERPNext's own Company Restriction hook on Customer and Supplier is audited and passes (errata E6; it is part of the hook fingerprint). | Audit the hook (OD7) or leave the company on the night shadow only. |
 | jarvis.payment_calendar.cache: tick is late (scheduler or worker down) | The 5-minute tick has not run for 15 minutes. A web request raises it (a stopped scheduler cannot). With no tick ever seen, the 15 minutes count from the first request. | Check the scheduler (`bench doctor`, `is_scheduler_inactive`) and the default queue workers. |
 | jarvis.payment_calendar.cache: janitor is behind | 200 or more generations wait for the janitor, or the oldest waits over an hour. | Check disk and the 20 s / 20,000-row budget; run `cache_store.janitor` from the bench; the status `janitor` section shows the backlog. |

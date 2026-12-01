@@ -568,7 +568,7 @@ def _static_skip(company: str) -> str | None:
 		return "company_gone"
 	if _scheduler_inactive() or frappe.flags.in_migrate:
 		return "scheduler_inactive"
-	return "deletion_running" if _tdr_running() else None
+	return "deletion_running" if _tdr_running(company) else None
 
 
 def _scheduler_inactive() -> bool:
@@ -577,12 +577,28 @@ def _scheduler_inactive() -> bool:
 	return bool(is_scheduler_inactive(verbose=False))
 
 
-def _tdr_running() -> bool:
-	"""A Transaction Deletion Record is queued or running (site-wide). An unreadable answer counts as running."""
+# nosemgrep: frappe-sql-format-injection -- constant fragment; the company is bound
+_TDR_RUNNING_SQL = f"""
+SELECT 1 FROM `tabTransaction Deletion Record` t
+WHERE t.status IN ('Queued', 'Running')
+  AND (t.company = %(company)s OR {cache_store.SITE_WIDE_TDR})
+LIMIT 1
+"""
+
+
+def _tdr_running(company: str) -> bool:
+	"""A Transaction Deletion Record that reaches `company` is queued or running. An unreadable answer counts as running.
+
+	A record reaches its own company, and every company when any of its rows deletes by a field other than
+	`company` (`cache_store.SITE_WIDE_TDR`). Without the To Delete table (ERPNext 16.0-16.3) any queued or running
+	record counts. Timeouts propagate.
+	"""
 	try:
-		return bool(
-			frappe.db.exists("Transaction Deletion Record", {"status": ["in", ["Queued", "Running"]]})
-		)
+		if not cache_store._has_to_delete_table():
+			return bool(
+				frappe.db.exists("Transaction Deletion Record", {"status": ["in", ["Queued", "Running"]]})
+			)
+		return bool(frappe.db.sql(_TDR_RUNNING_SQL, {"company": company}))
 	except TIMEOUTS:
 		raise
 	except Exception:
