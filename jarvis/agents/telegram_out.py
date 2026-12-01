@@ -77,9 +77,8 @@ def _send_one(agent: str, chat_id: str, piece: list[Line], keyboard: list | None
 		body["reply_markup"] = {"inline_keyboard": keyboard}
 	result, refused_html = _post(agent, "sendMessage", body)
 	if refused_html:
-		body.pop("parse_mode")
-		body["text"] = plain
-		result, _refused = _post(agent, "sendMessage", body)
+		retry = {k: v for k, v in body.items() if k != "parse_mode"}
+		result, _refused = _post(agent, "sendMessage", {**retry, "text": plain})
 	message_id = result.get("message_id") if isinstance(result, dict) else None
 	return message_id if isinstance(message_id, int) else None
 

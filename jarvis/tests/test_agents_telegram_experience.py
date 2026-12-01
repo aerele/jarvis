@@ -211,6 +211,19 @@ class TestTelegramExperience(_Runner):
 
 	# the HTML sender and the routine notices
 
+	def test_a_switched_off_schedule_says_so_in_the_list(self):
+		self.assertEqual(
+			telegram_commands._state({"on": False, "when": "Every day at 09:00"}),
+			"Every day at 09:00, switched off",
+		)
+		self.assertEqual(
+			telegram_commands._state({"on": True, "when": "Every day at 09:00"}), "Every day at 09:00"
+		)
+		self.assertEqual(
+			telegram_commands._state({"on": False, "when": telegram_commands.MANUAL}),
+			telegram_commands.MANUAL,
+		)
+
 	def test_a_routine_notice_goes_as_html_with_its_subject_in_bold(self):
 		runner._notify(OWNER, self.agent.name, "Routine <Stock>", "Low: 2 items\n<b>Bolt</b> & nut")
 		(body,) = self.sends()
@@ -274,7 +287,9 @@ class TestTelegramExperience(_Runner):
 		self.assertEqual(len(self.runs(routine)), 2)
 
 	def test_a_long_report_has_show_more_which_sends_the_rest_once(self):
-		routine = self.notify_routine("\n".join(f"Line {i} " + "x" * 60 for i in range(40)))
+		# Two notices of 20 lines each (one notice keeps at most 1,500 characters).
+		parts = ["\n".join(f"Line {i} " + "x" * 60 for i in range(k, k + 20)) for k in (0, 20)]
+		routine = self.notify_routine(*parts)
 		data, message_id = self.run_now_button(routine)
 		self.press(data, message_id)
 		(run,) = self.runs(routine)
@@ -444,7 +459,7 @@ class TestTelegramExperience(_Runner):
 		self.assertEqual(self.sends(), [])
 
 	def test_link_says_who_and_help_follows_the_switches(self):
-		frappe.db.set_value("User", OWNER, "first_name", "Asha")
+		frappe.db.set_value("User", OWNER, "full_name", "Asha")
 		self.assertIn("linked to Jarvis as Asha", self.command("link")["text"])
 		self.assertNotIn("@", self.command("link")["text"])
 		lines = self.command("help")["text"].split("\n")

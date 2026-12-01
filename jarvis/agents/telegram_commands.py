@@ -25,6 +25,8 @@ from jarvis.chat import user_agents
 
 COMMANDS = ("routines", "start", "help", "link")
 MAX_RUN_NOW = 5
+# ``self_routines._when`` of a routine with no schedule and no record trigger.
+MANUAL = "Only when run by hand"
 LIST_TITLE = "Your routines"
 NONE_YET = "You have no routines on this agent yet. Ask me in Jarvis to make one."
 NO_ROUTINES = "Routines are off for this agent. Its owner can switch them on in Jarvis."
@@ -108,10 +110,12 @@ def _routines(agent, user: str, account: str, sender: str) -> dict:
 
 
 def _state(row: dict) -> str:
-	"""``off``, or when it runs in words (``self_routines`` already says it plainly)."""
-	if not row["on"]:
-		return "off"
-	return row.get("when") or "on"
+	"""When it runs, in the words ``self_routines`` uses; a switched off schedule says so (a
+	routine run by hand has no switch that matters here: Run now works either way)."""
+	when = row.get("when") or ""
+	if row["on"] or when == MANUAL:
+		return when
+	return f"{when}, switched off" if when else "switched off"
 
 
 def _short(title: str, limit: int = 40) -> str:
