@@ -2,13 +2,13 @@
 	<ChatView :class="themed ? 'agent-themed' : null" :style="themeVars">
 		<!-- The conversation is not known yet (a reload of /c/<id>): a neutral screen, never the
 		     main chat's look. It goes as soon as the server says which chat this is. -->
-		<template v-if="pending" #agent-pending>
+		<template v-if="pending || pendingGate.visible.value" #agent-pending>
 			<div
 				data-agent-pending
-				class="absolute inset-0 z-10 flex items-center justify-center"
+				class="absolute inset-0 z-10 flex flex-col"
 				style="background: var(--surface)"
 			>
-				<LoadingIndicator class="size-5 text-ink-gray-5" />
+				<ThreadSkeleton offset />
 			</div>
 		</template>
 		<template v-if="active" #agent-strip>
@@ -115,11 +115,13 @@ import {
 	watch,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Button, Dialog, LoadingIndicator, Tooltip, toast } from "frappe-ui";
+import { Button, Dialog, Tooltip, toast } from "frappe-ui";
 import ChatView from "@/views/ChatView.vue";
 import { getAgent } from "@/api/agentsFramework";
 import { retryUserAgentSync, startUserAgentChat } from "@/api/userAgents";
 import JvSpinner from "@/components/JvSpinner.vue";
+import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
+import { useSkeletonGate } from "@/lib/skeletonGate";
 import { fillAgentComposer } from "@/composables/agentComposer";
 import {
 	agentJobLine,
@@ -175,6 +177,8 @@ const pending = computed(
 		!active.value &&
 		agentThread.resolved !== route.params.id
 );
+// The neutral skeleton starts at once and stays at least a moment, so it never blinks.
+const pendingGate = useSkeletonGate(() => pending.value, { delay: 0, hold: true });
 let giveUpTimer = null;
 if (!pageState.settled) giveUpTimer = setTimeout(() => (gaveUp.value = true), 8000);
 onBeforeUnmount(() => clearTimeout(giveUpTimer));

@@ -600,7 +600,9 @@
 				v-if="booting"
 				style="flex: 1; display: flex; align-items: center; justify-content: center"
 			>
+				<ThreadSkeleton v-if="expectsThread && bootSkeleton.visible.value" />
 				<svg
+					v-else-if="!expectsThread"
 					class="jv-spin"
 					width="22"
 					height="22"
@@ -4423,6 +4425,9 @@ import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
+import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
+import { takeFirstLoad } from "@/lib/bootSplash";
+import { useSkeletonGate } from "@/lib/skeletonGate";
 import PendingCard from "@/components/PendingCard.vue";
 import DraftCard from "@/components/chat/DraftCard.vue";
 import ReceiptChip from "@/components/ReceiptChip.vue";
@@ -6647,7 +6652,9 @@ const currentUserAgentName = computed(
 );
 // An agent thread (the caller's one chat with an agent): the Agents frame adds the strip and
 // the panel, and the controls that would leave the thread are hidden. Normal chats: false.
-const agentMode = computed(() => isAgentThreadOn(currentId.value));
+// currentId is set late in a reload's boot: the URL's chat decides until then, so the header and
+// composer already read as the agent's, not as "New chat".
+const agentMode = computed(() => isAgentThreadOn(currentId.value || route.params.id));
 // An agent thread whose agent the caller can no longer use (unshared): readable, not writable.
 const agentLocked = computed(() => agentMode.value && !agentThread.agentRow);
 const currentTitle = computed(
@@ -7030,6 +7037,19 @@ function prettyJson(s) {
 // True only until the initial conversation load finishes — keeps the welcome
 // screen from flashing on refresh before the open chat appears.
 const booting = ref(true);
+// A chat that has an id to open (the URL, or the last one) shows a quiet skeleton while it loads,
+// never the welcome hero or a blank column; the first page load shows it at once.
+const expectsThread = (() => {
+	if (route.params.id) return true;
+	try {
+		return !!localStorage.getItem("jarvis-last-conv");
+	} catch (_e) {
+		return false;
+	}
+})();
+const bootSkeleton = useSkeletonGate(() => booting.value, {
+	delay: takeFirstLoad() ? 0 : undefined,
+});
 // Every boot await races a deadline (utils/bootDeadline.js): the composer and send() are gated
 // on `booting`, so one never-settling boot request would otherwise lock the composer for good.
 // window.__JARVIS_BOOT_TIMEOUT_MS is the e2e override (tests/e2e/chat-bootstrap.spec.js).
