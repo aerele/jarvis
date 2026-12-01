@@ -32,18 +32,21 @@ site-wide "default" admission shard the WP-0 suite counts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
 from unittest.mock import MagicMock, patch
 
 import frappe
+from frappe.database import get_db
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import pump
 from jarvis.chat import turn_state as ts
 from jarvis.chat.relay_mux import RelayMux
 from jarvis.chat.runtime_profile import RuntimeProfileError
+from jarvis.tests.race_harness import other_connection
 from jarvis.tests.test_relay_mux import _DoubleGateway
 
 CONV = "Jarvis Conversation"
@@ -1404,6 +1407,295 @@ class TestDBDisconnect(_PumpTestCase):
 			dispatch_payload=json.dumps({"session_key": f"sess-{rid}", "message": "hi"}),
 		)
 		return amsg
+
+
+# --------------------------------------------------------------------------- #
+# 8b. _backoff_reconnect closes the connection it replaces (PF-1)
+# --------------------------------------------------------------------------- #
+
+
+class _FakeDb:
+	"""A stand-in for ``frappe.local.db`` that records the calls the backoff makes."""
+
+	def __init__(self, label, events, *, rollback_exc=None, close_exc=None):
+		self._label = label
+		self._events = events
+		self._rollback_exc = rollback_exc
+		self._close_exc = close_exc
+
+	def rollback(self):
+		self._events.append(f"{self._label}.rollback")
+		if self._rollback_exc is not None:
+			raise self._rollback_exc
+
+	def close(self):
+		self._events.append(f"{self._label}.close")
+		if self._close_exc is not None:
+			raise self._close_exc
+
+
+def _open_spare_db(*, connect=True):
+	"""An independent ``Database`` on the site DB, opened the way ``frappe.connect`` opens
+	the main one. ``connect=False`` gives the lazy kind that ``frappe.connect`` installs."""
+	conf = frappe.conf
+	db = get_db(
+		socket=conf.db_socket,
+		host=conf.db_host,
+		port=conf.db_port,
+		user=conf.db_user or conf.db_name,
+		password=conf.db_password,
+		cur_db_name=conf.db_name,
+	)
+	if connect:
+		db.connect()
+	return db
+
+
+def _connection_id(db) -> int:
+	return int(db.sql("SELECT CONNECTION_ID()")[0][0])
+
+
+def _in_processlist(monitor, connection_id: int) -> bool:
+	monitor.sql("ROLLBACK")  # a fresh snapshot for every read
+	rows = monitor.sql("SELECT id FROM information_schema.processlist WHERE id = %s", (connection_id,))
+	return bool(rows)
+
+
+def _wait_gone(monitor, connection_id: int, timeout_s: float = 5.0) -> bool:
+	"""True once the server thread is gone (the server frees it a moment after the close)."""
+	deadline = time.monotonic() + timeout_s
+	while True:
+		if not _in_processlist(monitor, connection_id):
+			return True
+		if time.monotonic() >= deadline:
+			return False
+		time.sleep(0.05)
+
+
+class TestBackoffReconnectClose(FrappeTestCase):
+	"""PF-1: ``frappe.connect()`` does not close the connection it replaces, so
+	``_backoff_reconnect`` closes the old one itself - after the rollback, before the
+	sleep - and still reconnects whatever the close does."""
+
+	def setUp(self):
+		self._orig_db = frappe.local.db
+		self._spares: list = []
+		self.sleeps: list = []
+		patcher = patch.object(pump, "_sleep", lambda s: self.sleeps.append(s))
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.addCleanup(self._restore_db)
+
+	def _restore_db(self):
+		frappe.local.db = self._orig_db
+		for spare in self._spares:
+			with contextlib.suppress(Exception):
+				if spare._conn is not None:
+					spare.rollback()
+					spare.close()
+
+	def _spare(self, *, connect=True):
+		db = _open_spare_db(connect=connect)
+		self._spares.append(db)
+		return db
+
+	def _install_on_connect(self, events, new):
+		def fake_connect(*_args, **_kwargs):
+			events.append("connect")
+			frappe.local.db = new
+
+		return patch.object(frappe, "connect", side_effect=fake_connect)
+
+	def _fake_pair(self, **old_kw):
+		events: list = []
+		old = _FakeDb("old", events, **old_kw)
+		new = _FakeDb("new", events)
+		frappe.local.db = old
+		events_sleep = patch.object(pump, "_sleep", lambda s: events.append("sleep"))
+		return events, old, new, events_sleep
+
+	# ---- fake objects: order and guards ------------------------------------ #
+
+	def test_t1_closes_old_after_rollback_before_sleep_then_connects(self):
+		events, _old, new, sleep_patch = self._fake_pair()
+		with sleep_patch, self._install_on_connect(events, new):
+			pump._backoff_reconnect(1)
+		self.assertEqual(events, ["old.rollback", "old.close", "sleep", "connect"])
+		self.assertIs(frappe.local.db, new)
+
+	def test_t2_rollback_failure_still_closes_sleeps_and_connects(self):
+		error = frappe.db.OperationalError(2013, "Lost connection to MySQL server")
+		events, _old, new, sleep_patch = self._fake_pair(rollback_exc=error)
+		with sleep_patch, self._install_on_connect(events, new):
+			pump._backoff_reconnect(1)
+		self.assertEqual(events, ["old.rollback", "old.close", "sleep", "connect"])
+
+	def test_t3_close_failure_is_swallowed_and_reconnect_still_runs(self):
+		events, _old, new, sleep_patch = self._fake_pair(close_exc=Exception("already closed"))
+		with sleep_patch, self._install_on_connect(events, new):
+			pump._backoff_reconnect(1)
+		self.assertEqual(events, ["old.rollback", "old.close", "sleep", "connect"])
+		self.assertIs(frappe.local.db, new)
+
+	def test_t8_base_exception_from_close_passes_through(self):
+		events, _old, new, sleep_patch = self._fake_pair(close_exc=KeyboardInterrupt())
+		with sleep_patch, self._install_on_connect(events, new):
+			with self.assertRaises(KeyboardInterrupt):
+				pump._backoff_reconnect(1)
+		self.assertEqual(events, ["old.rollback", "old.close"])
+
+	# ---- real connections --------------------------------------------------- #
+
+	def test_t4_failed_rollback_still_ends_session_transaction_and_locks(self):
+		"""The rollback fails on a live connection, so the old session still holds its open
+		transaction and its locks. After the call they must be released while the test
+		still holds a reference to the old object (a traceback or a cycle does that)."""
+		lock_name = f"pf1_t4_{frappe.generate_hash(length=10)}"
+		row = f"pf1-t4-{frappe.generate_hash(length=10)}"
+		old = self._spare()
+		with other_connection() as side:
+			side.sql(
+				"INSERT INTO `tabToDo` (name, creation, modified, modified_by, owner, docstatus, idx, status, description)"
+				" VALUES (%s, NOW(), NOW(), 'Administrator', 'Administrator', 0, 0, 'Open', %s)",
+				(row, row),
+			)
+			side.commit()
+			try:
+				old_id = _connection_id(old)
+				old.sql("SELECT GET_LOCK(%s, 0)", (lock_name,))
+				old.sql("START TRANSACTION")
+				old.sql("SELECT name FROM `tabToDo` WHERE name = %s FOR UPDATE", (row,))
+				# Precondition: the row lock is really held.
+				with self.assertRaises(frappe.QueryTimeoutError):
+					side.sql("SELECT name FROM `tabToDo` WHERE name = %s FOR UPDATE NOWAIT", (row,))
+				side.rollback()
+				self.assertEqual(side.sql("SELECT IS_FREE_LOCK(%s)", (lock_name,))[0][0], 0)
+
+				frappe.local.db = old
+				failing = frappe.db.OperationalError(2013, "rollback failed")
+				with (
+					patch.object(old, "rollback", side_effect=failing),
+					patch.object(
+						frappe,
+						"connect",
+						side_effect=lambda *_a, **_k: setattr(frappe.local, "db", self._spare(connect=False)),
+					),
+				):
+					pump._backoff_reconnect(1)
+
+				self.assertTrue(_wait_gone(side, old_id), "old server session is still alive")
+				side.rollback()
+				self.assertEqual(side.sql("SELECT IS_FREE_LOCK(%s)", (lock_name,))[0][0], 1)
+				side.sql("SELECT name FROM `tabToDo` WHERE name = %s FOR UPDATE NOWAIT", (row,))
+				self.assertIsNone(old._conn)
+			finally:
+				with contextlib.suppress(Exception):
+					if old._conn is not None:
+						old.close()
+				side.rollback()
+				side.sql("DELETE FROM `tabToDo` WHERE name = %s", (row,))
+				side.commit()
+
+	def test_t5_repeated_backoffs_leave_one_live_connection(self):
+		attempts = pump.DB_BACKOFF_ATTEMPTS - 1
+		chain = [self._spare()]
+		ids = [_connection_id(chain[0])]
+		frappe.local.db = chain[0]
+
+		def install_next(*_args, **_kwargs):
+			nxt = self._spare()
+			ids.append(_connection_id(nxt))
+			chain.append(nxt)
+			frappe.local.db = nxt
+
+		with patch.object(frappe, "connect", side_effect=install_next), other_connection() as monitor:
+			for attempt in range(1, attempts + 1):
+				pump._backoff_reconnect(attempt)
+			for old_id in ids[:-1]:
+				self.assertTrue(_wait_gone(monitor, old_id), f"connection {old_id} was not closed")
+			self.assertTrue(_in_processlist(monitor, ids[-1]), "the newest connection must be alive")
+		self.assertEqual(len(chain), attempts + 1)
+		for old in chain[:-1]:
+			self.assertIsNone(old._conn, "a closed connection was reopened")
+
+	def test_t6_dead_connection_closes_without_blocking_or_raising(self):
+		old = self._spare()
+		old_id = _connection_id(old)
+		new = self._spare(connect=False)
+		with other_connection() as side:
+			side.sql(f"KILL {old_id}")
+			with self.assertRaises(frappe.db.OperationalError):
+				old.sql("SELECT 1")
+		frappe.local.db = old
+		started = time.monotonic()
+		with self._install_on_connect([], new) as connect:
+			pump._backoff_reconnect(1)
+		self.assertLess(time.monotonic() - started, 1.0)
+		connect.assert_called_once()
+		self.assertIs(frappe.local.db, new)
+		self.assertIsNone(old._conn)
+
+	def test_t9_job_timeout_in_the_sleep_leaves_a_usable_closed_db(self):
+		from rq.timeouts import JobTimeoutException
+
+		old = self._spare()
+		frappe.local.db = old
+
+		def timeout(_seconds):
+			raise JobTimeoutException("job timeout")
+
+		with (
+			patch.object(pump, "_sleep", timeout),
+			patch.object(frappe, "connect") as connect,
+			self.assertRaises(JobTimeoutException),
+		):
+			pump._backoff_reconnect(1)
+		connect.assert_not_called()
+		self.assertIs(frappe.local.db, old)
+		self.assertIsNone(old._conn)
+		self.assertEqual(frappe.db.sql("SELECT 1")[0][0], 1)  # lazy reconnect works
+
+
+class TestBackoffReconnectCloseFromHop(_PumpTestCase):
+	"""PF-1 through its real caller: the slice loop of ``run_pump_hop``."""
+
+	def test_t7_hop_backoff_ends_the_old_session(self):
+		orig_db = frappe.local.db
+		old = _open_spare_db()
+		new = _open_spare_db(connect=False)
+		old_id = _connection_id(old)
+		calls = []
+
+		def drain(_ctx):
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.db.OperationalError(1054, "Unknown column 'x' in 'field list'")
+			return "idle_exit"
+
+		try:
+			frappe.local.db = old
+			with (
+				patch.object(pump, "drain_slice", side_effect=drain),
+				patch.object(
+					frappe, "connect", side_effect=lambda *_a, **_k: setattr(frappe.local, "db", new)
+				),
+				other_connection() as monitor,
+			):
+				res = pump.run_pump_hop(
+					self._target, deps=self._deps(double=self._double()), soft_budget_s=999
+				)
+				self.assertEqual(res["exit"], "idle")
+				self.assertEqual(len(calls), 2)
+				self.assertTrue(_wait_gone(monitor, old_id), "old hop connection is still alive")
+				self.assertIs(frappe.local.db, new)
+		finally:
+			frappe.local.db = orig_db
+			for spare in (old, new):
+				with contextlib.suppress(Exception):
+					if spare._conn is not None:
+						spare.rollback()
+						spare.close()
+		self.assertIsNone(old._conn)
 
 
 # --------------------------------------------------------------------------- #
