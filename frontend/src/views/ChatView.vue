@@ -6652,7 +6652,9 @@ const currentUserAgentName = computed(
 );
 // An agent thread (the caller's one chat with an agent): the Agents frame adds the strip and
 // the panel, and the controls that would leave the thread are hidden. Normal chats: false.
-const agentMode = computed(() => isAgentThreadOn(currentId.value));
+// currentId is set late in a reload's boot: the URL's chat decides until then, so the header and
+// composer already read as the agent's, not as "New chat".
+const agentMode = computed(() => isAgentThreadOn(currentId.value || route.params.id));
 // An agent thread whose agent the caller can no longer use (unshared): readable, not writable.
 const agentLocked = computed(() => agentMode.value && !agentThread.agentRow);
 const currentTitle = computed(
