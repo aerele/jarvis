@@ -206,10 +206,10 @@ class TestMySettingsWeb(WebCase):
 # --------------------------------------------------------------------------- #
 class TestWebPersona(WebCase):
 	LEAD = (
-		"To find things on the web, search and read pages directly: it is fast and needs no browser. "
-		"Open your computer only when a site needs clicking, a login, or blocks the reader. On a robot "
-		"check in the browser, stop and ask the person to take control. Report names with the site of "
-		"each; never invent."
+		"To find things on the web, search, open the best pages and check them before you answer. "
+		"Use your computer only when a site needs clicking or a login, or blocks the reader; on a robot "
+		"check, ask the person to take control. One entry per business; a directory or listing is a "
+		"source, not an answer. Name each site, never the search engine. Never invent."
 	)
 
 	def combinations(self):
@@ -233,11 +233,21 @@ class TestWebPersona(WebCase):
 		self.assertNotIn("robot check or finds nothing twice", text)
 		self.assertIn("search the web", text.split("In short: I ")[1])
 
+	def test_search_says_to_read_the_best_pages_one_entry_per_business_and_the_site_not_the_engine(self):
+		for comp in (0, 1):
+			with SiteOffers():
+				text = framework(stand_in(computer=comp), "search")
+			with self.subTest(computer=comp):
+				self.assertIn("open the best pages and check them before you answer", text)
+				self.assertIn("One entry per business", text)
+				self.assertIn("a directory or listing is a source, not an answer", text)
+				self.assertIn("never the search engine", text)
+
 	def test_search_without_the_computer_has_no_browser_sentences(self):
 		with SiteOffers(computer_on=False):
 			text = framework(stand_in(), "search")
 		self.assertIn(agent_persona.WEB_SEARCH, text)
-		self.assertIn(agent_persona.WEB_REPORT, text)
+		self.assertIn(agent_persona.WEB_RESEARCH, text)
 		self.assertIn(agent_persona.WEB_NO_DATA, text)
 		self.assertNotIn("Open your computer", text)
 		self.assertIn("is on the web: search the web.", text)
@@ -660,10 +670,13 @@ class TestTheSearchTool(WebCase):
 		self.assertTrue(out["done"])
 		self.assertEqual(out["results"][0]["url"], "https://acmeknits.example/?id=7")
 		self.assertNotIn("unresponsive_engines", out)
+		for hit in out["results"]:
+			self.assertEqual(set(hit), {"title", "url", "snippet"}, "no search engine name for the model")
 		row = self.rows()[-1]
 		self.assertEqual((row.kind, row.allowed, row.target), ("search", 1, "polo makers Tirupur"))
 		detail = frappe.db.get_value(web.ACTION, {"agent": self.agent.name}, "detail")
 		self.assertIn("duckduckgo", detail)
+		self.assertIn("answered: bing, brave, google", detail, "the engines that answered stay in the audit row")
 		self.assertEqual(fake.calls[0]["body"]["count"], 3)
 
 	def test_the_service_down_is_a_plain_sentence_and_not_counted(self):

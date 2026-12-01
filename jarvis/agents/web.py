@@ -256,10 +256,10 @@ def _audit(agent: str, person: str, kind: str, target: str, reason: str, detail:
 # --------------------------------------------------------------------------- #
 def search(query=None, count=None, site=None, fresh=None) -> dict:
 	"""The ``web_search`` tool of a user agent: ``{done: True, query, results: [{title, url,
-	snippet, engine}]}``, or ``{done: False, message}`` in plain words. The person, both
+	snippet}]}``, or ``{done: False, message}`` in plain words. The person, both
 	switches, the service and the daily limit are checked, the search service is asked and one
-	audit row is written (the engines that did not answer go into its ``detail``, never to the
-	model). Raises a PermissionError outside a user agent's session or routine."""
+	audit row is written (the engines that answered and those that did not go into its ``detail``,
+	never to the model). Raises a PermissionError outside a user agent's session or routine."""
 	from jarvis.agents import web_search_client
 
 	ctx = user_agents.agent_context()
@@ -285,11 +285,16 @@ def search(query=None, count=None, site=None, fresh=None) -> dict:
 		_audit(row.name, person, SEARCH, target, "service_down")
 		return _failed(web_search_client.NOT_ANSWERING)
 	down = out.get("unresponsive_engines") or []
-	detail = f"results {len(out['results'])}" + (f"; engines down: {', '.join(down)}" if down else "")
+	answered = sorted({r["engine"] for r in out["results"] if r.get("engine")})
+	detail = f"results {len(out['results'])}"
+	detail += f"; answered: {', '.join(answered)}" if answered else ""
+	detail += f"; engines down: {', '.join(down)}" if down else ""
 	_audit(row.name, person, SEARCH, target, "", detail)
 	if not out["results"]:
 		return {"done": True, "query": q, "results": [], "message": NO_RESULTS}
-	return {"done": True, "query": q, "results": out["results"]}
+	# The engine names are for the operator's audit row: the model gets the list without them.
+	results = [{k: v for k, v in hit.items() if k != "engine"} for hit in out["results"]]
+	return {"done": True, "query": q, "results": results}
 
 
 def _argument_problem(q: str, site, fresh) -> str:

@@ -66,7 +66,7 @@ WHERE_DATA = (
 	"the ERP: read it there."
 )
 WHERE_WEB_TEMPLATE = (
-	"The outside world (new suppliers or customers, prices, news, public sites, anything outside your "
+	"The outside world (new suppliers or customers, prices, news, anything outside your "
 	"records) is on the web: {how}. Find, look for, near a place, cheaper "
 	"or best, about what the company does not have yet, means the web; check the ERP only if they ask "
 	"what they already have. Do not ask which: do it, and say where you looked."
@@ -87,7 +87,7 @@ WHERE_NO_WEB_CAN_SWITCH = (
 )
 WHERE_NO_WEB = "You cannot reach the outside world; say so."
 WHERE_SETTINGS = (
-	"If your own settings block you (a site not allowed, an extra off), change them "
+	"If your own settings block you, change them "
 	"yourself: that shows a card. Never send the person to settings."
 )
 CARD_RULE = "Every change shows a card first: do it right away, never ask them to confirm in words."
@@ -152,12 +152,18 @@ COMPUTER = (
 # How to research with search and the page reader (step 1 of the web). With search on, the
 # search-engine sentences of the computer (``SEARCH_BASE``) are left out: the browser is only for
 # sites that need clicking.
-WEB_SEARCH = "To find things on the web, search and read pages directly: it is fast and needs no browser."
+WEB_SEARCH = "To find things on the web, search, open the best pages and check them before you answer."
 WEB_WITH_COMPUTER = (
-	"Open your computer only when a site needs clicking, a login, or blocks the reader. On a robot "
-	"check in the browser, stop and ask the person to take control."
+	"Use your computer only when a site needs clicking or a login, or blocks the reader; on a robot "
+	"check, ask the person to take control."
 )
 WEB_REPORT = "Report names with the site of each; never invent."
+# After a search (owner's live test 2026-12-01: one search, no page read, a duplicate, a directory as
+# an entry, "found via DuckDuckGo"). Replaces WEB_REPORT when the agent can search.
+WEB_RESEARCH = (
+	"One entry per business; a directory or listing is a source, not an answer. Name each "
+	"site, never the search engine. Never invent."
+)
 WEB_NO_DATA = "Never put ERP data in a search or a web address."
 ERP_DATA = "Type ERP data into a site only when asked."
 ERP_DATA_WEB = "Put ERP data in a site or a search only when asked."
@@ -338,7 +344,7 @@ def web_lines(web: str, *, computer: bool) -> str:
 	computer adds nothing: there is no search, so the computer's search sentences stay, and the
 	runtime's own description of the reader says what it does."""
 	if web == "search":
-		parts = [WEB_SEARCH, WEB_WITH_COMPUTER if computer else "", WEB_REPORT]
+		parts = [WEB_SEARCH, WEB_WITH_COMPUTER if computer else "", WEB_RESEARCH]
 	elif web == "read" and not computer:
 		parts = [WEB_REPORT]
 	else:

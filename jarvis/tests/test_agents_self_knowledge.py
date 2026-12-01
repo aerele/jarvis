@@ -1405,7 +1405,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 	def test_case_2_the_agent_changes_its_own_settings_and_does_not_send_the_person(self):
 		text = self.text()
 		self.assertIn(
-			"If your own settings block you (a site not allowed, an extra off), change them yourself: "
+			"If your own settings block you, change them yourself: "
 			"that shows a card. Never send the person to settings.",
 			text,
 		)
