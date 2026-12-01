@@ -381,6 +381,121 @@ class CalendarFixtures:
 			finance_book=finance_book,
 		)
 
+	def missing_party_case(self, side, kind, *, alone=False):
+		"""A ledger line with no party, next to a named-party row of the same party type.
+
+		`fx.ple` and `fx.invoice` replace a missing party with the default party, so these lines go through
+		`voucher_lines` (and `insert` for the invoice headers). `kind` is one of:
+
+		- `payment` (F1): a Payment Entry line with the side's party type and no party, against itself, -20.
+		- `journal` (F2): a Journal Entry line, the same, +40.
+		- `payroll` (F3): a Journal Entry line with no party type and no party, +25.
+		- `settled` (F4): a fully paid invoice whose invoice and payment lines both have no party and whose
+		  one term is due in the window; the named row beside it is a settled named invoice with a term in
+		  the window (the settled overlay path).
+		- `empty` (F5): a Journal Entry line with the party type and `party = ''`, +35.
+		- `against_named` (F6): a Payment Entry line with the party type and no party, -30, against a named
+		  open invoice (the named row), which stays fully unpaid.
+
+		`alone` leaves out the named row. Returns `_dict(named, missing)`: the named invoice (None when
+		`alone`, or for `against_named` the invoice the line points at) and the voucher of the missing line
+		(for `settled` the invoice).
+		"""
+		self.serial += 1
+		tag = "MP" + str(self.serial)
+		party_type = "Supplier" if side == "Payable" else "Customer"
+		account = self.payable if side == "Payable" else self.receivable
+		invoice_type = "Purchase Invoice" if side == "Payable" else "Sales Invoice"
+		base = {"account_type": side, "account": account, "party_type": party_type, "party": None}
+
+		def named_open():
+			return None if alone else self.invoice((100,), side=side)
+
+		def line(voucher_type, amount, **extra):
+			voucher = self.prefix + tag + "Voucher"
+			self.voucher_lines(
+				voucher_type, voucher, [{"suffix": tag + "Line", "amount": amount, **base, **extra}]
+			)
+			return voucher
+
+		if kind == "payment":
+			named = named_open()
+			return frappe._dict(named=named, missing=line("Payment Entry", -20))
+		if kind == "journal":
+			named = named_open()
+			return frappe._dict(named=named, missing=line("Journal Entry", 40))
+		if kind == "payroll":
+			named = named_open()
+			return frappe._dict(named=named, missing=line("Journal Entry", 25, party_type=None))
+		if kind == "empty":
+			named = named_open()
+			return frappe._dict(named=named, missing=line("Journal Entry", 35, party=""))
+		if kind == "against_named":
+			named = self.invoice((100,), side=side)
+			return frappe._dict(
+				named=named,
+				missing=line(
+					"Payment Entry", -30, against_voucher_type=invoice_type, against_voucher_no=named
+				),
+			)
+		assert kind == "settled", kind
+		named = None if alone else self.invoice((100,), side=side, paid=100)
+		self.serial += 1
+		suffix = str(self.serial)
+		party_field = party_type.lower()
+		credit_field = "credit_to" if side == "Payable" else "debit_to"
+		invoice = self.insert(
+			invoice_type,
+			"Invoice" + suffix,
+			company=self.company,
+			**{party_field: getattr(self, party_field), credit_field: account},
+			posting_date=add_days(self.today, -30),
+			due_date=add_days(self.today, 20),
+			docstatus=1,
+			currency="INR",
+			party_account_currency="INR",
+			conversion_rate=1,
+			grand_total=100,
+			base_grand_total=100,
+			total_advance=0,
+			is_return=0,
+			outstanding_amount=0,
+		)
+		self.insert(
+			"Payment Schedule",
+			"Term" + suffix + "_0",
+			parent=invoice,
+			parenttype=invoice_type,
+			parentfield="payment_schedule",
+			due_date=add_days(self.today, 10),
+			payment_amount=100,
+			base_payment_amount=100,
+			paid_amount=100,
+			base_paid_amount=100,
+			discounted_amount=0,
+			idx=1,
+		)
+		own = {"against_voucher_type": invoice_type, "against_voucher_no": invoice}
+		self.voucher_lines(
+			invoice_type,
+			invoice,
+			[{"suffix": tag + "Invoice", "amount": 100, "posting_date": add_days(self.today, -30), **base}],
+		)
+		self.voucher_lines(
+			"Payment Entry",
+			self.prefix + tag + "Payment",
+			[
+				{
+					"suffix": tag + "Payment",
+					"amount": -100,
+					"posting_date": add_days(self.today, -5),
+					**base,
+					**own,
+				}
+			],
+		)
+		return frappe._dict(named=named, missing=invoice)
+
 	def user(self, role="Accounts Manager"):
 		self.serial += 1
 		email = self.prefix.lower() + str(self.serial) + "@example.com"
