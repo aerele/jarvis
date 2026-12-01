@@ -33,7 +33,7 @@
 					@click="allOpen = true"
 				/>
 			</div>
-			<div v-if="loading && !runs.length" class="px-1 text-sm text-ink-gray-5">Loading…</div>
+			<div v-if="!loaded" class="px-1 text-sm text-ink-gray-5">Loading…</div>
 			<div v-else-if="error" class="flex items-center gap-3 px-1 text-sm text-ink-red-4">
 				{{ error }}
 				<Button label="Try again" @click="load" />
@@ -134,6 +134,7 @@ import {
 	toast,
 } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import { setIfChanged } from "@/lib/sameData";
 import { errHtml, errMessage } from "@/lib/errors";
 import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
 import { timeAgo } from "@/utils/datetime";
@@ -154,7 +155,8 @@ const COLUMNS = [
 ];
 
 const runs = ref([]);
-const loading = ref(false);
+// the first read only: a background read never shows "Loading…" or blanks the list
+const loaded = ref(false);
 const error = ref("");
 const allOpen = ref(false);
 const drawerOpen = ref(false);
@@ -164,14 +166,13 @@ const waiting = computed(() => runs.value.filter((r) => r.status === "waiting_ap
 const recent = computed(() => runs.value.slice(0, RECENT));
 
 async function load() {
-	loading.value = true;
-	error.value = "";
 	try {
-		runs.value = (await api.listAgentRuns(props.agent.name, 50)) || [];
+		setIfChanged(runs, (await api.listAgentRuns(props.agent.name, 50)) || []);
+		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {
-		loading.value = false;
+		loaded.value = true;
 	}
 }
 

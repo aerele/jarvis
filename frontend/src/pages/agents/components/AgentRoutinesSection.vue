@@ -11,7 +11,7 @@
 			/>
 		</div>
 
-		<div v-if="loading && !routines.length" class="px-1 text-sm text-ink-gray-5">Loading…</div>
+		<div v-if="!loaded" class="px-1 text-sm text-ink-gray-5">Loading…</div>
 		<div v-else-if="error" class="flex items-center gap-3 px-1 text-sm text-ink-red-4">
 			{{ error }}
 			<Button label="Try again" @click="load" />
@@ -75,6 +75,7 @@
 import { onMounted, ref, watch } from "vue";
 import { Button, Dropdown, FeatherIcon, Switch, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import { setIfChanged } from "@/lib/sameData";
 import { errHtml, errMessage } from "@/lib/errors";
 import { routineWhen } from "@/lib/agentRoutineWhen";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
@@ -90,7 +91,8 @@ const props = defineProps({
 const emit = defineEmits(["ask"]);
 
 const routines = ref([]);
-const loading = ref(false);
+// the first read only: a background read never shows "Loading…" or blanks the list
+const loaded = ref(false);
 const error = ref("");
 const busy = ref("");
 const drawerOpen = ref(false);
@@ -98,14 +100,13 @@ const drawerRun = ref(null);
 const deleting = ref(null);
 
 async function load() {
-	loading.value = true;
-	error.value = "";
 	try {
-		routines.value = (await api.listRoutines(props.agent.name)) || [];
+		setIfChanged(routines, (await api.listRoutines(props.agent.name)) || []);
+		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
 	} finally {
-		loading.value = false;
+		loaded.value = true;
 	}
 }
 

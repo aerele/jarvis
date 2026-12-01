@@ -117,6 +117,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Badge, Button, ErrorMessage, FeatherIcon } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import { setIfChanged } from "@/lib/sameData";
 import { errMessage } from "@/lib/errors";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import ComputerActivityList from "./ComputerActivityList.vue";
@@ -147,7 +148,7 @@ const pageLine = computed(() => (info.value && (info.value.title || info.value.u
 async function load() {
 	if (!props.agent.computer_available) return;
 	try {
-		info.value = await api.getComputer(props.agent.name);
+		setIfChanged(info, await api.getComputer(props.agent.name));
 		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
@@ -169,7 +170,7 @@ async function loadPreview() {
 			// closed while the request was out: read the card, which stops the picture
 			load();
 		} else if (res && res.image) {
-			picture.value = res.image;
+			if (picture.value !== res.image) picture.value = res.image;
 			masked.value = !!res.masked;
 		}
 	} catch {
