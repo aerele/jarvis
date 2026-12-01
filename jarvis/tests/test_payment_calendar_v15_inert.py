@@ -535,6 +535,9 @@ class TestServingOnV15(InertCase):
 		self.assertEqual(reader_keys(fx.company), [])
 		# A second user who may read both doctypes, and Administrator, are served: the refusal was not shared.
 		reader_user = fx.user()
+		# The session is still the restricted user, and a User save needs write on User: setup runs as Administrator.
+		# Each pass of the loop below sets the user it needs, and `rollback` ends the case as Administrator.
+		frappe.set_user("Administrator")
 		frappe.get_doc("User", reader_user).add_roles("Sales Manager")
 		frappe.clear_cache(user=reader_user)
 		self.addCleanup(frappe.clear_cache, user=reader_user)
