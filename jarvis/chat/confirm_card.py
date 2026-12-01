@@ -279,6 +279,11 @@ def _card_of(tool: str, args: dict, preview, draft: bool = False) -> dict | None
 		from jarvis.agents import computer
 
 		return computer.login_card(args)
+	if tool == "my_settings":
+		# Amendments 24: built from the sealed call, exactly what Confirm changes.
+		from jarvis.agents import self_settings
+
+		return self_settings.card(args)
 	if tool in ("save_agent", "save_routine"):
 		# Built from the call in its final form (the gate's precheck), exactly as saved.
 		from jarvis.agents import builder

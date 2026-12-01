@@ -99,6 +99,7 @@ class AbilityCase(AgentCardCase):
 
 
 ROUTINES = sorted(user_agents.ROUTINE_TOOLS)
+SETTINGS = list(user_agents.SETTINGS_TOOLS)
 CORE_READ = sorted(user_agents.CORE_READ)
 CORE_CHANGE = sorted(user_agents.CORE_CHANGE)
 
@@ -130,15 +131,15 @@ class TestAbilityLevels(AbilityCase):
 		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.BUILDER_TOOLS))
 
 	def test_the_default_tool_counts(self):
-		"""One level (Amendments 21): 12 + routines 2 = 14 for a stored Read only or Can make changes
-		row alike; memory adds 2."""
+		"""One level (Amendments 21): 12 + routines 2 + its own settings 1 = 15 for a stored Read only
+		or Can make changes row alike (Amendments 24); memory adds 2."""
 		with patch.object(user_agents, "connectors_available", return_value=False):
 			read = {"ability_level": READ, "memory_enabled": 0}
 			change = {"ability_level": CHANGE, "memory_enabled": 0}
-			self.assertEqual(len(user_agents.effective_tools(read)), 14)
-			self.assertEqual(len(user_agents.effective_tools(change)), 14)
+			self.assertEqual(len(user_agents.effective_tools(read)), 15)
+			self.assertEqual(len(user_agents.effective_tools(change)), 15)
 			self.assertEqual(user_agents.effective_tools(read), user_agents.effective_tools(change))
-			self.assertEqual(len(user_agents.effective_tools({**change, "memory_enabled": 1})), 16)
+			self.assertEqual(len(user_agents.effective_tools({**change, "memory_enabled": 1})), 17)
 			self.assertEqual(
 				user_agents.effective_tools({**change, "memory_enabled": 1})[-2:],
 				list(user_agents.MEMORY_TOOLS),
@@ -194,7 +195,7 @@ class TestAbilityLevels(AbilityCase):
 			"memory_enabled": 0,
 		}
 		with patch.object(user_agents, "connectors_available", return_value=True):
-			self.assertEqual(user_agents.effective_tools(row), ["get_list", *ROUTINES])
+			self.assertEqual(user_agents.effective_tools(row), ["get_list", *ROUTINES, *SETTINGS])
 		self.assertEqual(user_agents.addon_tools(row), ROUTINES)
 		self.assertEqual(user_agents.addon_tools({**row, "routines_enabled": 0}), [])
 
@@ -209,7 +210,7 @@ class TestAbilityLevels(AbilityCase):
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			tools = user_agents.effective_tools(row)
 		self.assertLessEqual(len(tools), user_agents.MAX_TOOLS)
-		self.assertEqual(len(tools), 12 + 2 + 2 + 3 + 2)
+		self.assertEqual(len(tools), 12 + 2 + 2 + 3 + 1 + 2)
 
 	def test_the_file_add_on_is_off_by_default_and_turns_the_file_tools_on(self):
 		for tool in ("export_excel", "download_pdf"):
@@ -247,7 +248,9 @@ class TestAbilityLevels(AbilityCase):
 			with self.subTest(row=row):
 				self.assertEqual(user_agents.level_of(row), CUSTOM)
 		# a row without the switches has the default routines switch: on
-		self.assertEqual(user_agents.effective_tools({"tools_json": '["get_list"]'}), ["get_list", *ROUTINES])
+		self.assertEqual(
+			user_agents.effective_tools({"tools_json": '["get_list"]'}), ["get_list", *ROUTINES, *SETTINGS]
+		)
 
 	def test_the_patch_makes_existing_agents_custom_with_their_exact_tools(self):
 		picked = self.make_agent(tools_json='["get_doc", "get_list"]')
@@ -261,7 +264,7 @@ class TestAbilityLevels(AbilityCase):
 			self.assertEqual(row.ability_level, CUSTOM)
 			self.assertEqual(row.tools_json, tools, "no migration may widen an agent")
 		stored = frappe.db.get_value(DOCTYPE, empty.name, "*", as_dict=True)
-		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), ROUTINES)
+		self.assertEqual(user_agents.effective_tools({**stored, "memory_enabled": 0}), [*ROUTINES, *SETTINGS])
 
 	def test_a_new_agent_has_the_one_level_unless_it_names_tools(self):
 		with _as(OWNER):

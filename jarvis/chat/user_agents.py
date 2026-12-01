@@ -86,6 +86,9 @@ MEMORY_TOOLS = ("recall", "remember")
 AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent")
 ROUTINE_TOOLS = ("propose_routine", "save_routine")
 BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
+# Amendments 24: every agent reads and changes its own settings from its own web chat. Never
+# picked, never stored in ``tools_json``; a reserved block like the memory pair.
+SETTINGS_TOOLS = ("my_settings",)
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -155,7 +158,8 @@ COMPUTER_TOOLS = (
 	"computer_close",
 )
 COMPUTER_WEB_ONLY = "The computer works only in your chat with this agent in Jarvis, not here."
-COMPUTER_OFF = "This agent has no computer. Its owner can turn it on in the agent's settings."
+# Amendments 24: the owner can switch it on from the agent's own chat too (a card).
+COMPUTER_OFF = "This agent's computer is off. Its owner can switch it on, from this chat or in its settings."
 COMPUTER_SITE_OFF = "The computer is not available on this site."
 ROUTINES_NO_ROOM = (
 	"This agent can do too many other things to also set up routines. Its owner can pick fewer "
@@ -447,7 +451,7 @@ def ability_tools(row) -> list[str]:
 def custom_picks(row) -> list[str]:
 	"""A Custom agent's picked tools, without the ones that follow a switch of their own
 	(the memory pair, the agent builders and the routine tools)."""
-	skip = MEMORY_TOOLS + AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
+	skip = MEMORY_TOOLS + AGENT_BUILDER_TOOLS + ROUTINE_TOOLS + SETTINGS_TOOLS
 	return [t for t in picked_tools(row.get("tools_json")) if t not in skip]
 
 
@@ -461,17 +465,18 @@ def effective_tools(row) -> list[str]:
 	to switch it on in that case, ``computer_fits``)."""
 	picked = ability_tools(row)
 	memory = list(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else []
-	base = picked[: MAX_TOOLS - len(memory)]
-	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(memory) <= MAX_TOOLS:
+	reserved = memory + list(SETTINGS_TOOLS)
+	base = picked[: MAX_TOOLS - len(reserved)]
+	if computer_on(row) and len(base) + len(COMPUTER_TOOLS) + len(reserved) <= MAX_TOOLS:
 		base = base + list(COMPUTER_TOOLS)
-	return base + memory
+	return base + list(SETTINGS_TOOLS) + memory
 
 
 def computer_fits(row) -> bool:
 	"""True when the agent's other tools leave room for the nine computer tools under
 	``MAX_TOOLS`` (the runtime's cap; admin and fleet refuse more)."""
 	memory = len(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else 0
-	return len(ability_tools(row)) + memory + len(COMPUTER_TOOLS) <= MAX_TOOLS
+	return len(ability_tools(row)) + memory + len(SETTINGS_TOOLS) + len(COMPUTER_TOOLS) <= MAX_TOOLS
 
 
 def routines_fit(row) -> bool:
@@ -482,7 +487,8 @@ def routines_fit(row) -> bool:
 		return True
 	memory = len(MEMORY_TOOLS) if cint(row.get("memory_enabled")) else 0
 	block = len(COMPUTER_TOOLS) if cint(row.get("computer")) else 0
-	return len(custom_picks(row)) + len(ROUTINE_TOOLS) + memory + block <= MAX_TOOLS
+	settings = len(SETTINGS_TOOLS)
+	return len(custom_picks(row)) + len(ROUTINE_TOOLS) + memory + settings + block <= MAX_TOOLS
 
 
 def computer_on(row) -> bool:
@@ -915,9 +921,7 @@ NOT_SET_UP = (
 CUSTOM_NOT_SET_UP = (
 	"This agent is not set up for that. Its owner can ask the main Jarvis chat to change what it can do."
 )
-ROUTINES_OFF = (
-	"Routines are switched off for this agent. Its owner can switch them on in its settings, under Extras."
-)
+ROUTINES_OFF = "Routines are switched off for this agent. Its owner can switch them on, from this chat or in its settings."
 
 
 def _not_allowed(row, tool: str) -> str:

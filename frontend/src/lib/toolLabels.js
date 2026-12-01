@@ -95,8 +95,9 @@ const OTHER_STEP_LABELS = {
 	save_agent_dashboard: "Saving the dashboard",
 	propose_agent: "Drafting an agent",
 	save_agent: "Saving the agent",
-	propose_routine: "Drafting a routine",
-	save_routine: "Saving the routine",
+	propose_routine: "Checking the routines",
+	save_routine: "Working on a routine",
+	my_settings: "Working on my settings",
 	update_wiki: "Updating the notes",
 	validate_script: "Checking a script",
 };

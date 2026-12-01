@@ -220,6 +220,9 @@ _TOOL_NAMES: tuple[str, ...] = (
 	"save_agent",
 	"propose_routine",
 	"save_routine",
+	# A user agent's own settings, from its own web chat only (jarvis.agents.self_settings).
+	# Reads and narrowing changes run at once; widening ones always ask (jarvis.api _BRAKE).
+	"my_settings",
 	# The agent's private computer (a browser and a shell on the computer pool), one per
 	# agent and person. Only in a user agent's own web chat while the site and the agent
 	# have the computer on. See jarvis.agents.computer.

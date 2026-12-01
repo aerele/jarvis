@@ -332,9 +332,9 @@ class TestPersonaPerLevel(CoreCase):
 	def test_an_agent_says_what_to_do_when_there_is_no_way_to_do_it(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("You cannot send email.", body)
-		self.assertIn("Your owner can switch on in your settings (the gear)", body)
-		self.assertIn("never claim what you did not do", body)
-		self.assertIn("You cannot create or change agents", body)
+		self.assertIn("With your owner's card you can switch on", body)
+		self.assertIn("Never claim what you did not do", body)
+		self.assertIn("You cannot create other agents", body)
 		self.assertNotRegex(body, "[\u2013\u2014]")
 
 
@@ -369,7 +369,8 @@ class TestCustomAgentsAreUntouched(CoreCase):
 		row = frappe.db.get_value("Jarvis User Agent", agent.name, "*", as_dict=True)
 		# its picks, and the two routine tools the routines switch (default on) gives it
 		self.assertEqual(
-			user_agents.effective_tools(row), [*sorted(picks), "propose_routine", "save_routine"]
+			user_agents.effective_tools(row),
+			[*sorted(picks), "propose_routine", "save_routine", "my_settings"],
 		)
 		key = WEB_KEY.format(agent.agent_id)
 		for tool in picks:
