@@ -45,8 +45,13 @@ export function openPanelFor(panel, actionKey) {
 }
 
 // The apply_action payload for `model`. `fallback` ({messageKey, card}) covers a
-// model built before the stamp existed.
-export function applyActionPayload(model, { values, submit, conversation, fallback = {} }) {
+// model built before the stamp existed. `patternFields`: the "From pattern" fields
+// the draft showed and the person kept; the server fills only these, so a field
+// they cleared or turned off stays blank.
+export function applyActionPayload(
+	model,
+	{ values, submit, conversation, fallback = {}, patternFields = [] }
+) {
 	return {
 		verb: model.verb,
 		doctype: model.doctype,
@@ -59,6 +64,7 @@ export function applyActionPayload(model, { values, submit, conversation, fallba
 		message: model.messageKey || fallback.messageKey || "",
 		card: model.card || fallback.card || null,
 		editable: model.editable ? 1 : 0,
+		pattern_fields: Array.isArray(patternFields) ? patternFields : [],
 	};
 }
 

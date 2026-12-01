@@ -162,6 +162,8 @@ _THROWAWAY_LABEL_PREFIXES = (
 	# (jarvis.chat.suggest_replies): one-shots on throwaway sessions like titles
 	"jarvis-suggest-",
 	"jarvis-replies-",
+	# daily chat habit mining (jarvis.learning.chat_mining): one-shot per batch
+	"jarvis-habits-",
 )
 THROWAWAY_GRACE_HOURS = 1
 

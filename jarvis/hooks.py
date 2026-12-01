@@ -551,11 +551,14 @@ scheduler_events = {
 		# fans admin-authored question rules out to in-scope users (uncapped).
 		"jarvis.learning.questions.materialize_questions_daily",
 		"jarvis.learning.questions.materialize_rule_questions",
-		# Daily chat-transcript question mining: mine recent conversations into
-		# learned-pattern candidates whose Personalise questions confirm the
-		# finding; answers ride the existing note -> wiki/skill pipeline
-		# (self-gating; see jarvis/learning/chat_mining.py).
+		# Daily chat habit mining: collect presentation habits (report format,
+		# answer length...) from recent chats as preference suggestions, offered
+		# later as an in-chat card (self-gating; see jarvis/learning/chat_mining.py).
 		"jarvis.learning.chat_mining.process_daily",
+		# Settle in-chat preference cards left unanswered for a day.
+		"jarvis.learning.preference_suggest.daily_housekeeping",
+		# Close Behavioural Learning fills whose card was never confirmed.
+		"jarvis.learning.draft_fills.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -773,6 +776,15 @@ for _holiday_dt, _holiday_events in (
 		if isinstance(_holiday_handlers, str):
 			_holiday_handlers = doc_events[_holiday_dt][_holiday_event] = [_holiday_handlers]
 		_holiday_handlers.append(_HOLIDAY_ROTATE)
+
+# Behavioural Learning draft fills: when a Sales Invoice / Sales Order is created,
+# compare it with the values Jarvis auto-filled into its card (kept or changed; a
+# change may silently forget the pattern). setdefault + append, like above.
+for _fill_dt in ("Sales Invoice", "Sales Order"):
+	_fill_handlers = doc_events.setdefault(_fill_dt, {}).setdefault("after_insert", [])
+	if isinstance(_fill_handlers, str):
+		_fill_handlers = doc_events[_fill_dt]["after_insert"] = [_fill_handlers]
+	_fill_handlers.append("jarvis.learning.draft_fills.on_document_created")
 
 # A pending action never blocks deleting the conversation it points at; the
 # on_trash hook above cleans it up instead.
@@ -1006,6 +1018,9 @@ permission_query_conditions.update(
 		# Uploaders read their own Intake rows only; Script/LLM rows stay managers-only.
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.activity_query_conditions",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.personalise_question_query_conditions",
+		# Personal preferences + in-chat suggestions: own rows only, keyed on `user`.
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.preference_query_conditions",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.suggestion_query_conditions",
 	}
 )
 has_permission.update(
@@ -1013,6 +1028,8 @@ has_permission.update(
 		"Jarvis Custom Skill": "jarvis.chat.skill_permissions.has_skill_permission",
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.has_activity_permission",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.has_personalise_question_permission",
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.has_preference_permission",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.has_suggestion_permission",
 	}
 )
 
