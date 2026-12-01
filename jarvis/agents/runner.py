@@ -52,7 +52,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, step_registry
+from jarvis.agents import access, door, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import erp, flow, plan, think
 
@@ -125,14 +125,17 @@ def _refuse_if_busy(routine: str) -> None:
 		frappe.throw(_(BUSY), RoutineBusy)
 
 
-def start(routine: str, *, trigger: str, run_user: str, context: dict | None = None) -> str:
+def start(
+	routine: str, *, trigger: str, run_user: str, context: dict | None = None, chat: str | None = None
+) -> str:
 	"""Queue one run of ``routine`` as ``run_user`` and return the run name.
 
 	``run_user`` must be the routine's owner. ``context["dedupe_key"]`` (from a trigger)
 	becomes the run's unique ``dedupe_key``: a second start with the same key returns
 	the first run and uses no budget. Every start passes ``door.admit`` (so a person
 	who lost the agent, a disabled user or agent, or a used-up budget starts nothing)
-	and the tool check of every step. Raises ``frappe.PermissionError`` or
+	and the tool check of every step. ``chat`` is the conversation of the person's own agent chat
+	that asked for the run: its result is posted there (``run_reply``). Raises ``frappe.PermissionError`` or
 	``frappe.ValidationError``; a refused start creates no run."""
 	if trigger not in TRIGGERS:
 		frappe.throw(_("Unknown trigger: {0}.").format(trigger))
@@ -161,6 +164,8 @@ def start(routine: str, *, trigger: str, run_user: str, context: dict | None = N
 		},
 		S.CONTEXT: context,
 	}
+	if chat:
+		state[S.CHAT_KEY] = chat
 	first = step_registry.ordered(step_rows)
 	values = {
 		"routine": routine,
@@ -394,6 +399,7 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 			},
 		)
 		_commit()
+		run_reply.tell(ctx.run, "waiting")
 		return "parked"
 	except S.RunLost:
 		_rollback_to(savepoint)
@@ -664,6 +670,7 @@ def _finish(run: str, status: str, error: str | None = None, *, ctx=None, label=
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
+		run_reply.tell(run, status, label=label)
 
 
 def _notify_done(run: str, line: str) -> None:

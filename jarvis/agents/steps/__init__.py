@@ -22,11 +22,22 @@ COMMITTED_KEY = "__committed__"
 APPROVER_KEY = "__approved_by__"
 ORIGIN_KEY = "__origin__"
 LIMITS_KEY = "__limits__"
+# The chat conversation a run was started from (``run_reply``); a retry does not keep it.
+CHAT_KEY = "__chat__"
 # The gate's approved write plan per gate step_no (``steps.plan``).
 GATE_KEY = "__gate__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
-META_KEYS = (STEPS_KEY, COMMITTED_KEY, APPROVER_KEY, ORIGIN_KEY, LIMITS_KEY, GATE_KEY, SOURCES_KEY)
+META_KEYS = (
+	STEPS_KEY,
+	COMMITTED_KEY,
+	APPROVER_KEY,
+	ORIGIN_KEY,
+	LIMITS_KEY,
+	GATE_KEY,
+	SOURCES_KEY,
+	CHAT_KEY,
+)
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.
 BACKOFF_S = (5, 30)

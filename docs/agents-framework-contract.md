@@ -2057,10 +2057,13 @@ from the Agents page".
   `builder.precheck` seals a carded action as `{action, routine, agent, seen}` (+ `trigger`), where `seen`
   is the routine's `modified`: Confirm refuses a routine changed since the card. The body of a carded
   action refuses an agent session (`_begin`), so it runs only from Confirm.
-- **Run results.** Not posted into the thread. `run` answers the run id and "Started. When it ends the
-  result goes to the bell; ask me and I will read it."; the agent reads it with `propose_routine`
-  `action=runs` (a waiting run reads "It is waiting for your approval: N items."). The bell and the linked
-  Telegram notices are unchanged.
+- **Run results.** `run` answers the run id and "Started. The result will appear in this chat." The run
+  keeps the conversation (`steps.CHAT_KEY` in `state_json`; a panel run, a schedule, a trigger and a retry
+  keep none). `run_reply.tell` (called by `runner._finish` and the gate park) posts ONE assistant message there
+  when the run waits for approval (once per request), completes, fails or stops (once): written by the app, no
+  model turn, at most 600 characters, skipped for a deleted or archived chat, another person's chat or a
+  person who lost the agent. The agent's session never sees it, so `agent_notes` carries one short line into the
+  next turn. The bell and the linked Telegram notices are unchanged.
 - **Persona: environment and do it yourself.** The frame says what the agent is and whose rights it uses
   ("a Jarvis agent working in this company's ERP with the rights of the person chatting with you"), where
   it runs (Jarvis chat; Telegram once linked, read only), what it can do (routines: "make routines and run,

@@ -136,6 +136,9 @@ class TestNoCard(SelfRoutineCase):
 		self.assertEqual((run.trigger, run.run_user, run.status), ("manual", OWNER, "queued"))
 		self.assertEqual(r["data"]["run"], run.name)
 		self.enqueue.assert_called_with("jarvis.agents.runner.execute", run=run.name)
+		self.assertEqual(r["data"]["note"], "Started. The result will appear in this chat.")
+		state = json.loads(frappe.db.get_value(RUN, run.name, "state_json"))
+		self.assertEqual(state["__chat__"], conv, "the run remembers the chat it came from")
 		# the same one-run-at-a-time rule as the panel
 		r, token, _card = self.call("save_routine", {"action": "run", "routine": self.mine}, conv=conv)
 		self.assertFalse(r["ok"])

@@ -42,7 +42,7 @@ UNKNOWN = "Unknown action {0}. Use one of: {1}."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
 NOTHING_RUNNING = "This routine has no run in progress."
-STARTED = "Started. When it ends the result goes to the bell; ask me and I will read it."
+STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
 	"queued": "Waiting to start.",
 	"running": "Running.",
@@ -74,6 +74,13 @@ def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
 	if not access.may_use(context.agent, user):
 		raise PermissionDeniedError(refusal)
 	return context.agent, user
+
+
+def _this_chat() -> str | None:
+	"""The conversation of this call (``chat_scope`` has checked it is the person's own)."""
+	from jarvis.tools._agent_run_ctx import get_session_key
+
+	return frappe.db.get_value("Jarvis Conversation", {"session_key": get_session_key()}, "name")
 
 
 def no_card(args) -> bool:
@@ -167,7 +174,7 @@ def change_now(action: str, routine) -> dict:
 	agent, user = chat_scope()
 	row = _own(agent, user, routine)
 	if action == "run":
-		run = runner.start(row.name, trigger="manual", run_user=user)
+		run = runner.start(row.name, trigger="manual", run_user=user, chat=_this_chat())
 		return {"name": row.name, "run": run, "state": STATE_WORDS["queued"], "note": STARTED}
 	if action == "off":
 		with store_scope():
