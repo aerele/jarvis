@@ -6,6 +6,7 @@ import { setConfig, frappeRequest, resourcesPlugin } from "frappe-ui";
 import App from "./App.vue";
 import router from "./router";
 import { initSocket } from "./socket";
+import { hideBootSplashWhenReady } from "./lib/bootSplash";
 import { session, requireLogin } from "./data/session";
 import { applyBrandChrome } from "./branding";
 import { install as installErrorReporter, vueErrorHandler } from "./lib/errorReporter";
@@ -39,3 +40,5 @@ app.provide("$socket", socket);
 app.provide("$session", session);
 
 app.mount("#app");
+// The boot splash in index.html goes once the first route is ready.
+hideBootSplashWhenReady(router);
