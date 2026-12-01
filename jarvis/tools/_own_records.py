@@ -41,7 +41,14 @@ _KEYS = frozenset(
 		"from",
 	}
 )
-_REPORT_TOOLS = frozenset({"run_report", "get_report_filters", "report_pdf"})
+# Argument names that carry a report (``prepared_report`` names a Prepared Report row) and a list of types.
+_REPORT_KEYS = frozenset({"report_name", "report", "prepared_report"})
+_LIST_KEYS = frozenset({"doctypes"})
+# Tools whose answer can hold rows of types the call did not name (linked records, searches, a
+# whitelisted method's result): rows and groups of Jarvis's own types are dropped from it.
+_SCRUBBED = frozenset(
+	{"get_linked_docs", "get_submitted_linked_docs", "resolve_links", "query_report", "run_method"}
+)
 _MAX_DEPTH = 8
 
 
@@ -60,20 +67,25 @@ def _read_types() -> list[str]:
 	return [name.casefold() for (name,) in rows]
 
 
-def refusal(tool: str, args, *, in_agent: bool = False) -> str | None:
-	"""The sentence when a user agent's call names a Jarvis record type, else None.
-	``in_agent`` is for a confirmed card, which runs from the browser with no session key:
-	the caller knows its chat is an agent's. Fails closed: an argument too deep to read is
-	refused."""
+def in_agent() -> bool:
 	from jarvis.chat import user_agents
 
-	if not isinstance(args, dict) or not (in_agent or user_agents.agent_context() is not None):
+	return user_agents.agent_context() is not None
+
+
+def refusal(tool: str, args, *, in_agent_call: bool = False) -> str | None:
+	"""The sentence when a user agent's call names a Jarvis record type or report, else None.
+	``in_agent_call`` is for a confirmed card, which runs from the browser with no session key:
+	the caller knows its chat is an agent's. Fails closed: an argument too deep to read is
+	refused."""
+	if not isinstance(args, dict) or not (in_agent_call or in_agent()):
 		return None
-	found = _names(args, 0)
-	if found is None:
+	found = _walk(args, 0, _KEYS, _LIST_KEYS, canonical_doctype)
+	reports = _walk(args, 0, _REPORT_KEYS, frozenset(), str)
+	if found is None or reports is None:
 		return OTHER_REFUSED
 	mine = own_types()
-	if tool in _REPORT_TOOLS and _own_report(args.get("report_name"), mine):
+	if any(_own_report(report, mine) for report in reports):
 		return OTHER_REFUSED
 	hit = [name for name in found if name in mine]
 	if not hit:
@@ -81,8 +93,9 @@ def refusal(tool: str, args, *, in_agent: bool = False) -> str | None:
 	return ROUTINES_REFUSED if any(name.startswith(ROUTINE_FAMILY) for name in hit) else OTHER_REFUSED
 
 
-def _names(value, depth: int) -> list[str] | None:
-	"""Record types named in ``value`` (lower case); None when it nests too deep."""
+def _walk(value, depth: int, keys, list_keys, norm) -> list[str] | None:
+	"""Names under ``keys`` anywhere in ``value`` (lower case); None when it nests too deep.
+	``list_keys`` hold a list of names. A filter ``[doctype, field, op, value]`` names its type first."""
 	if depth > _MAX_DEPTH:
 		return None
 	if isinstance(value, str):
@@ -90,24 +103,24 @@ def _names(value, depth: int) -> list[str] | None:
 		if not text.startswith(("{", "[")):
 			return []
 		try:
-			return _names(json.loads(text), depth + 1)
+			return _walk(json.loads(text), depth + 1, keys, list_keys, norm)
 		except ValueError:
 			return []
 	if isinstance(value, list | tuple):
-		# A filter ``[doctype, field, op, value]`` names its record type first.
-		lead = (
-			[canonical_doctype(value[0]).strip().casefold()]
-			if len(value) >= 4 and isinstance(value[0], str)
-			else []
-		)
-		return _merge([lead] + [_names(item, depth + 1) for item in value])
+		lead = []
+		if keys is _KEYS and len(value) >= 4 and isinstance(value[0], str):
+			lead = [norm(value[0]).strip().casefold()]
+		return _merge([lead] + [_walk(item, depth + 1, keys, list_keys, norm) for item in value])
 	if not isinstance(value, dict):
 		return []
 	own = []
 	for key, item in value.items():
-		if isinstance(key, str) and key.casefold() in _KEYS and isinstance(item, str):
-			own.append(canonical_doctype(item).strip().casefold())
-	return _merge([own] + [_names(item, depth + 1) for item in value.values()])
+		name = key.casefold() if isinstance(key, str) else ""
+		if name in keys and isinstance(item, str):
+			own.append(norm(item).strip().casefold() if keys is _KEYS else item.strip())
+		elif name in list_keys and isinstance(item, list | tuple):
+			own += [norm(i).strip().casefold() for i in item if isinstance(i, str)]
+	return _merge([own] + [_walk(item, depth + 1, keys, list_keys, norm) for item in value.values()])
 
 
 def _merge(parts) -> list[str] | None:
@@ -120,10 +133,47 @@ def _merge(parts) -> list[str] | None:
 
 
 def _own_report(report, mine: frozenset[str]) -> bool:
-	"""A report that is Jarvis's own: its module is the jarvis app's, or it reads one of its types."""
+	"""A report that is Jarvis's own: its module is the jarvis app's, or it reads one of its
+	types. A Prepared Report row is judged by the report it holds."""
 	if not isinstance(report, str) or not report.strip():
 		return False
-	row = frappe.db.get_value("Report", report.strip(), ["module", "ref_doctype"], as_dict=True)
+	name = report.strip()
+	if frappe.db.exists("Prepared Report", name):
+		name = frappe.db.get_value("Prepared Report", name, "report_name") or name
+	row = frappe.db.get_value("Report", name, ["module", "ref_doctype"], as_dict=True)
 	if not row:
 		return False
 	return row.module in frappe.get_module_list(APP) or str(row.ref_doctype or "").casefold() in mine
+
+
+def scrub(tool: str, result):
+	"""``result`` without the rows and groups of Jarvis's own types, in a user agent's call to
+	a tool that can return records the call did not name (``_SCRUBBED``). Other calls and tools
+	get ``result`` back as it is."""
+	if tool not in _SCRUBBED or not in_agent():
+		return result
+	return _drop(result, own_types(), 0)
+
+
+def _drop(value, mine: frozenset[str], depth: int):
+	if depth > 40:
+		return None  # nothing reads this deep: leave nothing
+	if isinstance(value, list):
+		kept = [_drop(item, mine, depth + 1) for item in value if not _is_own_row(item, mine)]
+		return [item for item in kept if item is not None]
+	if isinstance(value, dict):
+		return {
+			key: _drop(item, mine, depth + 1)
+			for key, item in value.items()
+			if not (isinstance(key, str) and key.strip().casefold() in mine)
+		}
+	return value
+
+
+def _is_own_row(item, mine: frozenset[str]) -> bool:
+	if not isinstance(item, dict):
+		return False
+	return any(
+		isinstance(item.get(key), str) and item[key].strip().casefold() in mine
+		for key in ("doctype", "reference_doctype", "ref_doctype", "parenttype")
+	)

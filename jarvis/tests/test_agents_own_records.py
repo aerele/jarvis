@@ -8,6 +8,7 @@ through the real gate (``api._run_tool``) in a real thread of the agent. No mode
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import frappe
 
@@ -18,7 +19,7 @@ from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER, _as
 from jarvis.tests.test_agents_abilities import AbilityCase
-from jarvis.tools import _agent_run_ctx, _own_records
+from jarvis.tools import _agent_run_ctx, _level_methods, _own_records
 
 CHANGE = user_agents.LEVEL_CHANGE
 ROUTINE = "Jarvis Routine"
@@ -206,3 +207,93 @@ class TestTheOwnersCase(OwnRecordsCase):
 		with _as(OWNER):
 			titles = [e["title"] for e in self_routines.list_routines(self.agent_b.name, OWNER)]
 		self.assertEqual(titles, [OTHERS_TITLE])
+
+
+class TestReportsByAnyDoor(OwnRecordsCase):
+	REPORT = "Jarvis User Activity"
+
+	def test_a_jarvis_report_is_refused_whatever_tool_or_depth_names_it(self):
+		conv = self.thread(self.agent_a)
+		cases = (
+			("export_query", {"report_name": self.REPORT}),
+			("report_pdf", {"report_name": self.REPORT}),
+			("run_method", {"method": "frappe.desk.query_report.run", "args": {"report_name": self.REPORT}}),
+			(
+				"run_method",
+				{
+					"method": "frappe.desk.query_report.export_query",
+					"args": json.dumps({"report_name": self.REPORT, "file_format_type": "CSV"}),
+				},
+			),
+			("summarize_dataset", {"rows": [], "columns": [{"report": self.REPORT}]}),
+		)
+		for tool, args in cases:
+			with self.subTest(tool=tool, args=args):
+				self.refused_with(self.call(tool, args, conv), _own_records.OTHER_REFUSED)
+
+	def test_a_prepared_report_is_judged_by_the_report_it_holds(self):
+		conv = self.thread(self.agent_a)
+		with _as("Administrator"):
+			prepared = frappe.get_doc(
+				{"doctype": "Prepared Report", "report_name": self.REPORT, "status": "Completed"}
+			).insert(ignore_permissions=True)
+		self.addCleanup(lambda: frappe.delete_doc("Prepared Report", prepared.name, force=True))
+		r = self.call("query_report", {"prepared_report": prepared.name}, conv)
+		self.refused_with(r, _own_records.OTHER_REFUSED)
+
+	def test_an_erp_report_name_is_not_refused(self):
+		self.thread(self.agent_a)
+		self.assertIsNone(_own_records.refusal("run_report", {"report_name": "General Ledger"}))
+
+	def test_a_level_agent_cannot_run_method_a_report_path_at_all(self):
+		for path in ("frappe.desk.query_report.run", "frappe.desk.query_report.export_query"):
+			self.assertEqual(_level_methods.canonical(path), "")
+			self.assertNotIn(path, _level_methods.LEVEL_METHODS)
+			self.assertEqual(_level_methods.refusal({"method": path}, CHANGE), user_agents.NOT_SET_UP, path)
+
+
+class TestWhatComesBack(OwnRecordsCase):
+	def test_linked_groups_of_jarvis_types_are_dropped_from_the_answer(self):
+		self.thread(self.agent_a)
+		with _as(OWNER):
+			todo = frappe.get_doc({"doctype": "ToDo", "description": "own rows"}).insert()
+		self.addCleanup(lambda: frappe.delete_doc("ToDo", todo.name, force=True, ignore_permissions=True))
+		linked = {
+			"Jarvis Routine": [{"name": self.others}],
+			"Jarvis Chat Message": [{"name": "m1"}],
+			"Note": [{"name": "n1"}],
+		}
+		with _as(OWNER), patch("frappe.desk.form.linked_with.get", return_value=linked):
+			out = dispatch("get_linked_docs", {"doctype": "ToDo", "name": todo.name})
+		self.assertEqual(out["linked"], {"Note": [{"name": "n1"}]})
+
+	def test_submitted_links_resolve_links_query_report_and_run_method_drop_jarvis_rows(self):
+		self.thread(self.agent_a)
+		keep = {"doctype": "Sales Order", "name": "SO-1"}
+		own = {"doctype": "Jarvis Routine", "name": self.others}
+		child = {"parenttype": "Jarvis User Agent", "name": "c1"}
+		for tool, shape in (
+			("get_submitted_linked_docs", lambda rows: {"linked": rows}),
+			("resolve_links", lambda rows: {"matches": rows}),
+			("query_report", lambda rows: {"result": rows}),
+			("run_method", lambda rows: {"message": {"results": rows}}),
+		):
+			with self.subTest(tool=tool):
+				out = _own_records.scrub(tool, shape([keep, own, child]))
+				self.assertNotIn(self.others, json.dumps(out))
+				self.assertNotIn("c1", json.dumps(out))
+				self.assertIn("SO-1", json.dumps(out))
+
+	def test_the_root_chat_and_other_tools_get_their_answer_whole(self):
+		rows = {"linked": {"Jarvis Routine": [{"name": self.others}]}}
+		_agent_run_ctx.clear_session_key()
+		self.assertEqual(_own_records.scrub("get_linked_docs", rows), rows)
+		self.thread(self.agent_a)
+		self.assertEqual(_own_records.scrub("get_list", rows), rows)
+
+	def test_the_doctypes_list_of_the_access_tool_is_judged(self):
+		self.thread(self.agent_a)
+		self.assertEqual(
+			_own_records.refusal("get_my_access", {"doctypes": ["ToDo", "Jarvis User Agent"]}),
+			_own_records.OTHER_REFUSED,
+		)

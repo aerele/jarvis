@@ -337,6 +337,6 @@ def dispatch(tool_name: str, args: dict):
 	frappe.local.jarvis_dispatch_depth = getattr(frappe.local, "jarvis_dispatch_depth", 0) + 1
 	try:
 		with guard_scope():
-			return fn(**args)
+			return _own_records.scrub(tool_name, fn(**args))
 	finally:
 		frappe.local.jarvis_dispatch_depth -= 1

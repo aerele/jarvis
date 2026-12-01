@@ -2161,5 +2161,12 @@ changes Jarvis's own records through the generic record tools.**
   name is ever quoted.
 - **No allowlist.** Nothing real needed a Jarvis type through a generic tool: the routine tools, settings,
   memory, connected apps and the agent's files use their own code paths. Routine run steps read ERP data.
+- **Reports and answers.** A report name under `report_name`, `report` or `prepared_report` at any depth (any
+  tool, `run_method` arguments included) is refused when the report is Jarvis's own (its module, its reference
+  type, or the report a Prepared Report holds). `run_method` to `frappe.desk.query_report.*` is not in
+  `LEVEL_METHODS`, so a level agent cannot call it anyway; a Custom agent is covered by the argument check.
+  For the tools that can return records the call did not name (`get_linked_docs`, `get_submitted_linked_docs`,
+  `resolve_links`, `query_report`, `run_method`) rows and groups of Jarvis's own types are dropped from the
+  answer (`_own_records.scrub`). `get_my_access` and `describe_customizations` return type names only, no rows.
 - **Persona.** `ROUTINES_CAN` now begins "list your routines (never as records)". Fullest agent 2,995
   characters, under `FRAMEWORK_CEILING`.
