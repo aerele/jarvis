@@ -34,6 +34,7 @@ from jarvis.agents import (
 	card,
 	routine_store,
 	schedule_text,
+	self_routines,
 	step_registry,
 	templates,
 	triggers,
@@ -187,6 +188,9 @@ def precheck(tool: str, args: dict) -> dict:
 	de-duplicated, defaults made explicit, a template resolved into its steps. The gate
 	builds the card from it, seals it, and Confirm runs exactly it."""
 	user = _begin(routine=tool == "save_routine")
+	if tool == "save_routine" and (action := self_routines.action_of(args)):
+		# Amendments 23: switch on, a new schedule or a delete of one of the agent's own routines.
+		return self_routines.precheck(action, args)
 	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
 	if tool == "save_agent":
 		return _agent_call(user, spec)[0]
@@ -418,6 +422,10 @@ def guide_text() -> str:
 def propose_routine(**spec) -> dict:
 	"""Check a routine draft and describe it in plain words. Nothing is saved. Called with
 	neither a template nor steps it answers how to build one (``routine_guide``)."""
+	if action := self_routines.action_of(spec):
+		if action not in self_routines.READ_ACTIONS:
+			return {"valid": False, "problems": [_("Use the save action for {0}.").format(action)]}
+		return self_routines.read(action, spec.get("routine"))
 	user = _begin(routine=True)
 	if spec.get("template") is None and not spec.get("steps"):
 		return {
@@ -442,13 +450,22 @@ def propose_routine(**spec) -> dict:
 			{"step": s["step"], "label": s["label"], "params": json.loads(s["params_json"]), "out": s["out"]}
 			for s in draft["steps"]
 		],
-		"note": "Nothing is saved. A saved routine is switched off. The person switches it on on the Agents page.",
+		"note": "Nothing is saved. A saved routine is switched off; switch it on for the person when asked.",
 	}
 
 
 def save_routine(**spec) -> dict:
 	"""Save the routine, switched off, owned by the caller. Saves the final form of the
-	call (``_routine_call``), which after a confirm is the sealed call the card showed."""
+	call (``_routine_call``), which after a confirm is the sealed call the card showed.
+	With an ``action`` (Amendments 23): run, off and stop run at once in the agent's own chat;
+	on, schedule and delete run only from the person's confirm of the sealed call."""
+	if action := self_routines.action_of(spec):
+		if action in self_routines.NO_CARD:
+			return self_routines.change_now(action, spec.get("routine"))
+		if action in self_routines.READ_ACTIONS:
+			frappe.throw(_("Use propose_routine to read routines."))
+		_begin()
+		return self_routines.apply(spec)
 	user = _begin()
 	draft = _routine_call(user, spec)[1]
 	with write_scope():
@@ -460,7 +477,7 @@ def save_routine(**spec) -> dict:
 		"agent": draft["values"]["agent"],
 		"enabled": 0,
 		"spa_route": spa_route(draft["values"]["agent"]),
-		"note": "Saved and switched off. The person switches it on from the Agents page when they are ready.",
+		"note": "Saved and switched off. Offer to switch it on or run it now.",
 	}
 
 
@@ -481,7 +498,7 @@ GUIDE_STEPS = (
 	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
 )
 GUIDE_RULES = (
-	"A routine is saved switched off; the person switches it on. Reading and telling the person "
+	"A routine is saved switched off; switch it on with the on action when the person asks. Reading and telling the person "
 	"needs no approval. To send the person a summary: erp.list, then think.json with "
 	"output_schema {text: string}, then notify.owner with body_from 'summary.text' (the out of "
 	"the think step is 'summary')."
@@ -729,6 +746,8 @@ def confirm_card(tool: str, call: dict) -> dict:
 	user = frappe.session.user
 	if tool == "save_agent":
 		return _agent_card(user, call)
+	if self_routines.action_of(call):
+		return self_routines.card(call)
 	return _routine_card(user, call)
 
 
@@ -968,6 +987,8 @@ def describe_save(tool: str, args: dict) -> str:
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"
 		return line.strip()
+	if a.get("action") in self_routines.CHANGE_ACTIONS:
+		return self_routines.describe(a)
 	count = len(a["steps"]) if isinstance(a.get("steps"), list) else None
 	extra = (
 		f" with {count} steps"

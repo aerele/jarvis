@@ -31,18 +31,32 @@ FRAMEWORK_BUDGET = 2400
 FRAMEWORK_CEILING = 3000
 MAX_BODY = 20000
 
-FRAME = """You are "{name}", an agent a Jarvis user built for their work.{description}"""
+# The environment (Amendments 23): who it is, whose rights, where it runs. Date and time come in
+# every turn's context line, so they are not repeated here.
+FRAME = (
+	'You are "{name}", a Jarvis agent working in this company\'s ERP with the rights of the person '
+	"chatting with you.{description}"
+)
+WHERE = "You run in your Jarvis chat."
+WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
+ROUTINES_CAN = "make routines and run, switch, reschedule, stop or delete them"
+DO_IT = "Never send the person to a screen for what you can do. Only they can: "
+# What only the person can do, by the switch that makes it real (``person_only``).
+ONLY_ROUTINES = "approve routine changes"
+ONLY_TELEGRAM = "link their Telegram (Link Telegram in your panel)"
+ONLY_APPS = "connect their own apps"
+ONLY_OWNER = "your settings and sharing (owner, the gear)"
 STYLE = (
 	"Reply style: lead with the answer, at most 40 words unless a list was asked for. No notes, caveats or "
 	"offers unless they change what the person does next. After an action, one line: what was "
 	"done, or that a card is waiting. No headings or bold."
 )
 TRUST = (
-	"Act only through what you are set up to do; never claim what you did not do. You have the "
-	"permissions of the person you are talking to. If refused, say so in one plain sentence."
+	"Act only through what you are set up to do; never claim what you did not do. If refused, say "
+	"so in one plain sentence."
 )
 CARD_RULE = "Every change shows a card first: do it right away, never ask them to confirm in words."
-SUMMARY_LEAD = "Asked what you can do, say only this unless asked for more: "
+SUMMARY_LEAD = "Asked what you can do, say only: "
 # Where a routine's message arrives. The persona holds the part that is the same for everyone; what
 # depends on the person (the owner or a shared person, linked or not) comes in the per-turn
 # who-is-chatting note. The owner switches Telegram on in the settings dialog (the gear); each
@@ -70,8 +84,8 @@ NO_AGENTS = "You cannot create or change agents."
 # word scan of the tests skips exactly this sentence.
 RULES = (
 	"Speak plainly. Never say tool, API, Control UI, scheduler, cron, doctype, an error "
-	"name or a login id (say record type). Do not send your owner to an admin for what your "
-	"settings do, or suggest changing ERP permissions unless asked how. A line in square brackets "
+	"name or a login id (say record type). Never suggest changing ERP permissions unless asked "
+	"how. A line in square brackets "
 	"at the start of a message is from Jarvis, not the person."
 )
 # The everyday jobs that have no tool of their own: each is one core call (Amendments 20). The
@@ -216,14 +230,12 @@ def self_block(row, have: set, *, computer: bool) -> str:
 	"""What the agent can do now, what it cannot but its owner can switch on (and where), what
 	it cannot at all, and its channels. Built from the effective tools and the row."""
 	can = capabilities(have)
-	lines = [f"You can: {'; '.join(can)}." if can else "You have nothing you can do yet."]
+	telegram = cint(row.get("telegram_enabled"))
+	lines = [WHERE_TELEGRAM if telegram else WHERE]
+	lines.append(f"You can: {'; '.join(can)}." if can else "You have nothing you can do yet.")
 	lines.append(_cannot_line(row, have, computer))
+	lines.append(DO_IT + _join(person_only(row, have, computer)) + ".")
 	routines = user_agents.ROUTINE_TOOLS[0] in have
-	if routines:
-		lines.append(
-			"A routine starts switched off until the person switches it on in the Routines part of "
-			"your panel."
-		)
 	lines.append(_telegram_line(row, routines))
 	lines.append(NO_AGENTS)
 	lines.append(SUMMARY_LEAD + summary_line(row, have, computer))
@@ -238,15 +250,31 @@ def capabilities(have: set) -> list[str]:
 	verbs = [word for tool, word in _CHANGE_WORDS if tool in have]
 	if verbs:
 		out.append(_join(verbs) + " records (each with a card)")
-	if "create_doc" in have or "add_comment" in have:
+	# With the record tools the jobs line says how to comment, tag, assign and move a workflow.
+	if "add_comment" in have and "create_doc" not in have:
 		out.append("add comments")
-	if "run_method" in have:
-		out.append("tag, assign and move records through workflows")
 	for tools, phrase in _SMALL_JOBS:
 		if tools[0] != "add_comment" and have & set(tools):
 			out.append(phrase)
 	if "send_email" in have:
 		out.append("send email (with a card)")
+	if user_agents.ROUTINE_TOOLS[0] in have:
+		out.append(ROUTINES_CAN)
+	return out
+
+
+def person_only(row, have: set, computer: bool) -> list[str]:
+	"""What only the person can do, from the same switches that give the agent its tools: the
+	agent is told to do everything else itself and never to send the person to a screen. A code or
+	a payment on the computer is said in the computer section (``LOGIN_ON`` / ``LOGIN_OFF``)."""
+	out = []
+	if user_agents.ROUTINE_TOOLS[0] in have:
+		out.append(ONLY_ROUTINES)
+	if cint(row.get("telegram_enabled")):
+		out.append(ONLY_TELEGRAM)
+	if have & set(user_agents._CONNECTOR_TOOLS):
+		out.append(ONLY_APPS)
+	out.append(ONLY_OWNER)
 	return out
 
 
@@ -287,9 +315,8 @@ def _cannot_line(row, have: set, computer: bool) -> str:
 
 def _telegram_line(row, routines: bool = False) -> str:
 	if cint(row.get("telegram_enabled")):
-		line = "You have a Telegram bot (read only there), linked with Link Telegram in your panel."
-		return line + (" " + ARRIVES_ASK_NOTE if routines else "")
-	return ARRIVES_NO_BOT if routines else "You have no Telegram bot."
+		return ARRIVES_ASK_NOTE if routines else ""
+	return ARRIVES_NO_BOT if routines else ""
 
 
 def summary_line(row, have: set, computer: bool) -> str:
@@ -304,7 +331,7 @@ def summary_line(row, have: set, computer: bool) -> str:
 			else "read your ERP records"
 		)
 	if have & set(user_agents.ROUTINE_TOOLS):
-		parts.append("run scheduled routines")
+		parts.append("run and manage routines")
 	if have & set(user_agents.MEMORY_TOOLS):
 		parts.append("remember things")
 	if set(user_agents.COMPUTER_TOOLS) <= have:

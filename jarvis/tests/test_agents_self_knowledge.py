@@ -123,15 +123,18 @@ class TestPersonaComposer(AbilityCase):
 			"You can: read records and run reports; create, update, delete, submit and cancel", text
 		)
 		self.assertIn("(each with a card)", text)
-		self.assertIn("add comments", text)
+		self.assertIn(agent_persona.JOBS_COMMENT, text)
 		self.assertIn("remember things", text)
-		self.assertIn("run scheduled routines", text)
+		self.assertIn("run and manage routines", text)
 		self.assertIn("use your apps", text)
 		self.assertIn("You cannot send email", text)
 		self.assertNotIn("Your owner can switch on in your settings (the gear): routines", text)
 		self.assertIn("files and exports (Extras)", text)
 		self.assertIn(agent_persona.ARRIVES_NO_BOT, text)
-		self.assertIn("starts switched off", text)
+		# Amendments 23: it manages its routines itself and sends nobody to the panel for that.
+		self.assertIn(agent_persona.ROUTINES_CAN, text)
+		self.assertNotIn("Routines part", text)
+		self.assertNotIn("starts switched off", text)
 
 	def test_the_owner_is_told_where_to_switch_things_on(self):
 		row = stand_in(routines_enabled=0, apps_enabled=0, files_enabled=0, computer=0)
@@ -142,7 +145,7 @@ class TestPersonaComposer(AbilityCase):
 			"(Extras), files and exports (Extras) and the computer (Computer).",
 			text,
 		)
-		self.assertNotIn("run scheduled routines", text)
+		self.assertNotIn("manage routines", text)
 
 	def test_it_does_not_offer_a_switch_the_site_cannot_honour(self):
 		row = stand_in(apps_enabled=0)
@@ -156,7 +159,7 @@ class TestPersonaComposer(AbilityCase):
 		with SiteOffers():
 			text = framework_of(row)
 		self.assertIn("use my own computer (browse the web, run code)", text)
-		self.assertIn("You have a Telegram bot (read only there)", text)
+		self.assertIn(agent_persona.WHERE_TELEGRAM, text)
 		self.assertIn("Link Telegram in your panel", text)
 		self.assertIn("Using it on public websites is part of your job", text)
 		self.assertNotIn(agent_persona.NO_SHELL, text)
@@ -174,9 +177,8 @@ class TestPersonaComposer(AbilityCase):
 			text = framework_of(row)
 		for tool in ("propose_routine", "save_routine", "recall", "remember", *COMPUTER_TOOLS):
 			self.assertIn(tool, tools)
-		self.assertIn("run scheduled routines", text)
+		self.assertIn("run and manage routines", text)
 		self.assertIn("create records (each with a card)", text)
-		self.assertIn("add comments", text)
 		self.assertIn(
 			"You cannot send email, update records, delete records, submit records or cancel records.", text
 		)
@@ -289,12 +291,12 @@ class TestPersonaComposer(AbilityCase):
 			(
 				stand_in(),
 				"In short: I read and change your ERP records (each asks you on a card), run "
-				"scheduled routines, remember things, and use your apps.",
+				"and manage routines, remember things, and use your apps.",
 			),
 			(
 				stand_in(computer=1, files_enabled=1),
 				"In short: I read and change your ERP records (each asks you on a card), run "
-				"scheduled routines, remember things, use my own computer (browse the web, run code), "
+				"and manage routines, remember things, use my own computer (browse the web, run code), "
 				"use your apps, and make files and exports.",
 			),
 			(
@@ -324,7 +326,7 @@ class TestPersonaComposer(AbilityCase):
 				line = next(p for p in text.split("\n\n") if "In short:" in p)
 				line = line[line.index("In short:") :].split("\n")[0]
 				with self.subTest(combo=combo):
-					self.assertEqual("scheduled routines" in line, bool(combo["routines_enabled"]))
+					self.assertEqual("manage routines" in line, bool(combo["routines_enabled"]))
 					self.assertEqual("remember things" in line, bool(combo["memory_enabled"]))
 					self.assertEqual(
 						"my own computer (browse the web, run code)" in line, bool(combo["computer"])
@@ -336,7 +338,7 @@ class TestPersonaComposer(AbilityCase):
 
 	def test_the_summary_is_what_to_answer_when_asked_what_it_can_do(self):
 		self.assertIn("what you can do", agent_persona.SUMMARY_LEAD)
-		self.assertIn("unless asked for more", agent_persona.SUMMARY_LEAD)
+		self.assertIn("say only", agent_persona.SUMMARY_LEAD)
 
 	def test_no_bot_the_persona_holds_only_the_part_that_is_the_same_for_everyone(self):
 		with SiteOffers():
@@ -391,7 +393,7 @@ class TestPersonaComposer(AbilityCase):
 	def test_the_permissions_are_the_chatting_persons(self):
 		with SiteOffers():
 			text = framework_of(stand_in())
-		self.assertIn("the permissions of the person you are talking to", text)
+		self.assertIn("with the rights of the person chatting with you", text)
 		self.assertNotIn("your owner's own permissions", text)
 		self.assertNotIn("say you cannot do that here", text)
 		self.assertNotIn("cannot do that here", text)

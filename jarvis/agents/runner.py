@@ -621,11 +621,12 @@ def _retry_start(row, old: dict, failed_no: int) -> int:
 # Stop
 
 
-def stop(run: str, by: str) -> None:
+def stop(run: str, by: str, *, commit: bool = True) -> None:
 	"""The run person stops a queued, running or waiting run. The run becomes ``stopped``,
 	a waiting gate request is dismissed and no later step runs (``_drive`` and ``resume``
 	check the status). Raises ``frappe.PermissionError`` for another person's run and
-	``frappe.ValidationError`` for a run that is already over."""
+	``frappe.ValidationError`` for a run that is already over. ``commit=False`` leaves the
+	commit to the caller's request (a stop from the agent's chat runs inside a tool call)."""
 	row = _run_row(run)
 	if not row:
 		raise frappe.DoesNotExistError(_("Run not found."))
@@ -647,7 +648,8 @@ def stop(run: str, by: str) -> None:
 		)
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
-	_commit()
+	if commit:
+		_commit()
 
 
 # Finish, notices, the reaper

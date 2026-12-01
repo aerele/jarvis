@@ -1,0 +1,420 @@
+"""An agent manages its own routines from its chat with the person (Amendments 23).
+
+The two routine tools take an ``action``. ``propose_routine`` reads: ``list`` (the routines
+with their state and next run) and ``runs`` (the last runs and their results). ``save_routine``
+changes: ``run``, ``off`` and ``stop`` run at once (no card); ``on``, ``schedule`` and ``delete``
+park a confirm card (``jarvis.api`` parks every ``save_routine`` call except the three no-card
+actions, ``no_card``). Every action reuses the panel's server path: ``routine_store`` for the
+switch, the schedule and the delete, ``runner.start`` (trigger ``manual``) for a run and
+``runner.stop`` for a stop, so the same owner checks, run log, budget and one-run-at-a-time rule
+apply.
+
+Who may: only an interactive web chat of the agent with a person who may use it. A Telegram
+session, a routine run, a scheduled agent turn (``agent_initiated``) and the main chat are
+refused. The agent touches only its own routines, and the person only their own routines (a
+shared person sees the owner's routines as templates and changes none of them).
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+import frappe
+from frappe import _
+from frappe.utils import cint
+
+from jarvis.agents import access, api_routines, routine_store, runner, schedule_text
+from jarvis.chat import user_agents
+from jarvis.exceptions import PermissionDeniedError
+
+ROUTINE = "Jarvis Routine"
+READ_ACTIONS = ("list", "runs")
+NO_CARD = ("run", "off", "stop")
+CARD = ("on", "schedule", "delete")
+CHANGE_ACTIONS = NO_CARD + CARD
+MAX_RUNS = 5
+MAX_LIST = 20
+NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
+NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
+TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
+CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
+UNKNOWN = "Unknown action {0}. Use one of: {1}."
+NEEDS_ROUTINE = "Say which routine: its title or its id."
+SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
+NOTHING_RUNNING = "This routine has no run in progress."
+STARTED = "Started. When it ends the result goes to the bell; ask me and I will read it."
+STATE_WORDS = {
+	"queued": "Waiting to start.",
+	"running": "Running.",
+	"completed": "Done.",
+	"stopped": "Stopped.",
+	"failed": "Failed.",
+}
+
+
+# --------------------------------------------------------------------------- #
+# who may
+# --------------------------------------------------------------------------- #
+def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
+	"""``(agent row name, person)`` when the call is an interactive web chat of a user agent
+	with a person who may use it; ``refusal`` otherwise. Fails closed."""
+	from jarvis.tools._agent_run_ctx import get_session_key
+
+	context = user_agents.agent_context()
+	if context is None or not context.agent or context.routine or context.get("channel"):
+		raise PermissionDeniedError(refusal)
+	key = get_session_key()
+	conversation = frappe.db.get_value(
+		"Jarvis Conversation", {"session_key": key}, ["owner", "agent_initiated"], as_dict=True
+	)
+	user = frappe.session.user
+	# A scheduled agent turn has the same key shape as the person's chat: its chat is marked.
+	if not conversation or cint(conversation.agent_initiated) or conversation.owner != user:
+		raise PermissionDeniedError(refusal)
+	if not access.may_use(context.agent, user):
+		raise PermissionDeniedError(refusal)
+	return context.agent, user
+
+
+def no_card(args) -> bool:
+	"""True only for a ``save_routine`` call whose ``action`` is one of ``NO_CARD`` in the
+	agent's own interactive web chat (``chat_scope``). Any doubt is False: the call parks."""
+	if not isinstance(args, dict) or args.get("action") not in NO_CARD:
+		return False
+	try:
+		chat_scope()
+	except Exception:
+		return False
+	return True
+
+
+def action_of(args) -> str | None:
+	"""The action of a routine tool call, None for the build actions (check, save)."""
+	action = (args or {}).get("action") if isinstance(args, dict) else None
+	if action in (None, "", "check", "save"):
+		return None
+	if not isinstance(action, str) or action not in READ_ACTIONS + CHANGE_ACTIONS:
+		frappe.throw(_(UNKNOWN).format(action, ", ".join(("check", "save", *READ_ACTIONS, *CHANGE_ACTIONS))))
+	return action
+
+
+# --------------------------------------------------------------------------- #
+# reads (propose_routine)
+# --------------------------------------------------------------------------- #
+def read(action: str, routine=None) -> dict:
+	agent, user = chat_scope()
+	if action == "list":
+		return {"routines": list_routines(agent, user)}
+	name = _own(agent, user, routine).name if routine else None
+	return {"runs": last_runs(agent, name)}
+
+
+def list_routines(agent: str, user: str) -> list[dict]:
+	rows = api_routines.list_routines(agent)["data"][:MAX_LIST]
+	return [
+		{
+			"routine": r["name"],
+			"title": r["title"],
+			"on": bool(r["enabled"]),
+			"when": _when(r["trigger"]),
+			"next_run": str(r["next_run_at"] or "") if r["enabled"] else "",
+			"last_run": STATE_WORDS.get((r["last_run"] or {}).get("status"), "")
+			if (r["last_run"] or {}).get("status") != "waiting_approval"
+			else "Waiting for your approval.",
+			"yours": bool(r["is_owner"]),
+		}
+		for r in rows
+	]
+
+
+def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS) -> list[dict]:
+	"""The person's last runs of this agent's routines (of one routine when named), newest
+	first, each in plain words: its state, its steps and the error."""
+	run, table = frappe.qb.DocType(api_routines.RUN), frappe.qb.DocType(ROUTINE)
+	condition = table.agent == agent
+	if routine:
+		condition = condition & (run.routine == routine)
+	rows = api_routines._run_dtos(api_routines._own_runs(condition, limit))
+	return [run_words(r) for r in rows]
+
+
+def run_words(dto: dict) -> dict:
+	approval = dto.get("approval") or {}
+	if dto["status"] == "waiting_approval":
+		count = len(approval.get("items") or [])
+		state = f"It is waiting for your approval: {count} item{'' if count == 1 else 's'}."
+	else:
+		state = STATE_WORDS.get(dto["status"], dto["status"])
+	return {
+		"run": dto["name"],
+		"routine": dto["routine_title"] or dto["routine"],
+		"state": state,
+		"started": str(dto["started_at"] or ""),
+		"finished": str(dto["finished_at"] or ""),
+		"steps": [
+			" ".join(p for p in (s["label"] or s["step"], s["status"], s["output_summary"]) if p)
+			for s in dto["steps"]
+		],
+		"error": dto["error"] or "",
+	}
+
+
+# --------------------------------------------------------------------------- #
+# no-card changes (save_routine run / off / stop)
+# --------------------------------------------------------------------------- #
+def change_now(action: str, routine) -> dict:
+	"""``run``, ``off`` or ``stop`` of one of the person's routines on this agent."""
+	agent, user = chat_scope()
+	row = _own(agent, user, routine)
+	if action == "run":
+		run = runner.start(row.name, trigger="manual", run_user=user)
+		return {"name": row.name, "run": run, "state": STATE_WORDS["queued"], "note": STARTED}
+	if action == "off":
+		with _store_scope():
+			routine_store.set_enabled(row.name, False, owner=user)
+		return {"name": row.name, "enabled": 0, "note": "Switched off."}
+	active = frappe.db.get_value(
+		api_routines.RUN,
+		{"routine": row.name, "run_user": user, "status": ["in", list(runner.ACTIVE)]},
+		"name",
+	)
+	if not active:
+		frappe.throw(_(NOTHING_RUNNING))
+	# The request commits at its end: no commit inside the tool call's savepoint.
+	runner.stop(active, user, commit=False)
+	return {"name": row.name, "run": active, "note": "Stopped."}
+
+
+# --------------------------------------------------------------------------- #
+# carded changes (save_routine on / schedule / delete)
+# --------------------------------------------------------------------------- #
+def precheck(action: str, args: dict) -> dict:
+	"""The sealed call of a carded action: checked now, in the agent's own chat, and held to
+	the routine as it is now (``modified``), so Confirm does exactly what the card showed."""
+	if action not in CARD:
+		raise PermissionDeniedError(NOT_HERE)
+	agent, user = chat_scope()
+	row = _own(agent, user, args.get("routine"))
+	call = {"action": action, "routine": row.name, "agent": agent, "seen": str(row.modified)}
+	if action == "on":
+		if not access.may_use(agent, user):
+			raise PermissionDeniedError(NOT_HERE)
+		_draft(row.name, {"enabled": 1})
+	elif action == "schedule":
+		call["trigger"] = _schedule_of(args.get("trigger"))
+		_draft(row.name, _trigger_fields(call["trigger"]))
+	elif routine_store.run_in_progress([row.name]):
+		frappe.throw(_(routine_store.IN_PROGRESS))
+	return call
+
+
+def apply(call: dict) -> dict:
+	"""Run a confirmed carded action. Runs only from Confirm (the tool always parks these),
+	so the checks are made again on the stored rows, not on a session."""
+	from jarvis.agents.builder import write_scope
+
+	user = frappe.session.user
+	action = call.get("action")
+	if action not in CARD:
+		raise PermissionDeniedError(NOT_HERE)
+	row = _sealed_row(call, user)
+	with write_scope():
+		if action == "on":
+			routine_store.set_enabled(row.name, True, owner=user)
+			when = frappe.db.get_value(ROUTINE, row.name, "next_run_at")
+			return {"name": row.name, "enabled": 1, "note": "Switched on." + _next(when)}
+		if action == "schedule":
+			routine_store.save_routine(_trigger_fields(call["trigger"]), owner=user, name=row.name)
+			fields = frappe.db.get_value(ROUTINE, row.name, ["enabled", "next_run_at"], as_dict=True)
+			words = _when(call["trigger"])
+			return {
+				"name": row.name,
+				"note": f"New schedule: {words}." + (_next(fields.next_run_at) if fields.enabled else ""),
+			}
+		routine_store.delete_routine(row.name, owner=user)
+	return {"name": row.name, "note": "Deleted."}
+
+
+def card(call: dict) -> dict:
+	"""The confirm card (kind ``change``): what happens, to which routine, and when."""
+	user = frappe.session.user
+	row = _sealed_row(call, user)
+	action = call["action"]
+	rows = [{"label": "Routine", "value": row.title}]
+	if action == "on":
+		headline = f"Switch on routine {row.title}"
+		rows.append({"label": "When", "value": _when_row(row)})
+		if next_run := _first_run(row):
+			rows.append({"label": "First run", "value": next_run})
+	elif action == "schedule":
+		headline = f"Change the schedule of {row.title}"
+		rows.append({"label": "Now", "value": _when_row(row)})
+		rows.append({"label": "New", "value": _when(call["trigger"])})
+		rows.append({"label": "Switched on", "value": "Yes" if cint(row.enabled) else "No"})
+	else:
+		headline = f"Delete routine {row.title}"
+		rows.append({"label": "Also removed", "value": "Its past runs"})
+	return {
+		"kind": "change",
+		"headline": headline,
+		"doctype": "",
+		"count": 1,
+		"targets": [],
+		"extra": 0,
+		"rows": rows,
+	}
+
+
+def describe(call: dict) -> str:
+	"""The one-line summary of a routine action (the card's summary and the receipt)."""
+	title = frappe.db.get_value(ROUTINE, call.get("routine"), "title") or call.get("routine") or ""
+	verb = {
+		"on": "Switch on routine",
+		"schedule": "Change the schedule of routine",
+		"delete": "Delete routine",
+		"run": "Run routine",
+		"off": "Switch off routine",
+		"stop": "Stop the run of routine",
+	}
+	return f"{verb.get(call.get('action'), 'Change routine')} {title}".strip()
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _own(agent: str, user: str, ref):
+	"""The person's routine on this agent named by ``ref`` (its id or its exact title)."""
+	if not isinstance(ref, str) or not ref.strip():
+		frappe.throw(_(NEEDS_ROUTINE))
+	ref = ref.strip()
+	fields = [
+		"name",
+		"title",
+		"agent",
+		"routine_owner",
+		"enabled",
+		"trigger_type",
+		"cron",
+		"timezone",
+		"modified",
+	]
+	for filters in ({"name": ref}, {"title": ref}):
+		# system context: the filter on agent and routine_owner is the row rule
+		row = frappe.db.get_value(
+			ROUTINE, {**filters, "agent": agent, "routine_owner": user}, fields, as_dict=True
+		)
+		if row:
+			return row
+	# A shared person names one of the owner's routines (a template they can see on the panel).
+	owner = frappe.db.get_value(user_agents.DOCTYPE, agent, "owner")
+	if owner != user and any(
+		frappe.db.exists(ROUTINE, {**filters, "agent": agent, "routine_owner": owner})
+		for filters in ({"name": ref}, {"title": ref})
+	):
+		frappe.throw(_(TEMPLATE), frappe.PermissionError)
+	frappe.throw(_(NOT_FOUND), frappe.DoesNotExistError)
+
+
+def _sealed_row(call: dict, user: str):
+	"""The routine of a sealed call: the person's, on the sealed agent, unchanged since."""
+	name, agent = call.get("routine"), call.get("agent")
+	fields = [
+		"name",
+		"title",
+		"agent",
+		"routine_owner",
+		"enabled",
+		"trigger_type",
+		"cron",
+		"timezone",
+		"modified",
+		"holiday_list",
+		"skip_holidays",
+	]
+	row = frappe.db.get_value(ROUTINE, name, fields, as_dict=True) if isinstance(name, str) else None
+	if not row or row.routine_owner != user or row.agent != agent:
+		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	if str(row.modified) != call.get("seen"):
+		frappe.throw(_(CHANGED))
+	return row
+
+
+def _schedule_of(trigger) -> dict:
+	if not isinstance(trigger, dict) or trigger.get("type") not in ("schedule", "manual"):
+		frappe.throw(_(SCHEDULE_ONLY))
+	keys = ("type", "cron", "timezone", "skip_holidays", "holiday_list")
+	unknown = sorted(set(trigger) - set(keys))
+	if unknown:
+		frappe.throw(_("These trigger settings are not known: {0}.").format(", ".join(unknown)))
+	if trigger["type"] == "manual":
+		return {"type": "manual"}
+	out = {k: trigger.get(k) for k in keys if trigger.get(k) not in (None, "")}
+	for key in ("cron", "timezone", "holiday_list"):
+		if key in out and not isinstance(out[key], str):
+			frappe.throw(_("The trigger setting {0} must be text.").format(key))
+	return out
+
+
+def _trigger_fields(trigger: dict) -> dict:
+	schedule = trigger.get("type") == "schedule"
+	return {
+		"trigger_type": trigger.get("type") or "manual",
+		"cron": trigger.get("cron") if schedule else None,
+		"timezone": trigger.get("timezone") if schedule else None,
+		"skip_holidays": cint(trigger.get("skip_holidays")) if schedule else 0,
+		"holiday_list": trigger.get("holiday_list") if schedule else None,
+	}
+
+
+def _draft(name: str, values: dict) -> None:
+	"""Check ``values`` on an unsaved copy of the routine with the save's own rules."""
+	doc = frappe.get_doc(ROUTINE, name)  # to call its validate on a copy that is never saved
+	before = frappe.get_doc(ROUTINE, name)  # the stored row, for the rules that compare
+	doc.update(values)
+	doc._doc_before_save = before
+	with _store_scope():
+		doc.validate()
+
+
+def _when(trigger: dict) -> str:
+	kind = trigger.get("type") or "manual"
+	if kind == "schedule":
+		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
+	if kind == "document_event":
+		return "When a record changes"
+	return "Only when run by hand"
+
+
+def _when_row(row) -> str:
+	return _when({"type": row.trigger_type, "cron": row.cron, "timezone": row.timezone})
+
+
+def _first_run(row) -> str:
+	if row.trigger_type != "schedule":
+		return ""
+	from jarvis.agents.builder import _next_run_words
+
+	return _next_run_words(
+		{
+			"cron": row.cron,
+			"timezone": row.timezone,
+			"holiday_list": row.holiday_list,
+			"skip_holidays": row.skip_holidays,
+		}
+	)
+
+
+def _next(when) -> str:
+	return f" Next run: {when}." if when else ""
+
+
+@contextmanager
+def _store_scope():
+	"""Let one routine store call run inside a tool call (``JarvisRoutine._refuse_tool_write``):
+	only for the checks and the no-card switch off made here, after ``chat_scope``."""
+	prev = frappe.flags.get("agent_builder_save")
+	frappe.flags.agent_builder_save = True
+	try:
+		yield
+	finally:
+		frappe.flags.agent_builder_save = prev

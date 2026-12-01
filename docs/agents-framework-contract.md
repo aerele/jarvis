@@ -2027,3 +2027,46 @@ the Telegram switch.
   routines and no bot: for the owner `ARRIVES_OFF_OWNER` ("... To get it on Telegram too, switch on
   Telegram in my settings (the gear) and link your Telegram."), for a shared person `ARRIVES_OFF_SHARED`
   ("... To get it on Telegram too, my owner can switch on Telegram for me.").
+
+## Amendments 23 (the agent does its own things from the chat; 2026-12-01)
+
+Live test 2026-12-01: asked "can you run the routine for testing?", the agent answered that it had no
+run-now action and sent the person to the Agents page. Cause: its two routine tools could only check and
+save a routine; the persona said a routine "starts switched off until the person switches it on in the
+Routines part of your panel"; the tool notes and the plugin description said "the user switches it on
+from the Agents page".
+
+- **Routine actions, no new tool.** `propose_routine` gains `action`: `check` (default, as before),
+  `list` (the person's routines on this agent plus, for a shared person, the owner's as templates: id,
+  title, on, when, next run, last run in words, yours) and `runs` (the last 5 runs of this agent's
+  routines, of one `routine` when named, each in words: state, steps, error). `save_routine` gains
+  `action`: `save` (default, as before), `run`, `off`, `stop`, `on`, `schedule` (with `trigger` of type
+  `schedule` or `manual`), `delete`, and `routine` (id or exact title). The tool count is unchanged.
+- **Safety rules (ASSUMED, lead's decisions).** (a) `run` needs no card; the run still parks every change
+  at its approval gate. (b) `on`, `schedule` and `delete` park a confirm card (kind `change`: headline,
+  routine, when, first run or new schedule) in every mode (`save_routine` stays in `_BRAKE`); `off` and
+  `stop` need none. (c) A run from the chat is `runner.start(trigger="manual")`, the panel's Run now: same
+  run log, budget (`door.admit`), starts per hour and one run at a time. (d) Only an interactive web chat
+  of the agent with a person who may use it (`self_routines.chat_scope`): a Telegram key, a routine run, a
+  scheduled agent turn (`agent_initiated` chat, same key shape) and the main chat are refused. (e) Only the
+  agent's own routines, and only the person's own (`routine_owner`); a shared person cannot change the
+  owner's (templates), the owner cannot change a shared person's copy, another agent's routine is "not
+  found".
+- **The gate.** `api._run_tool` lets `save_routine` with `action` in `run`/`off`/`stop` skip the park only
+  when `self_routines.no_card` is true (positive check, any error is false); everything else parks.
+  `builder.precheck` seals a carded action as `{action, routine, agent, seen}` (+ `trigger`), where `seen`
+  is the routine's `modified`: Confirm refuses a routine changed since the card. The body of a carded
+  action refuses an agent session (`_begin`), so it runs only from Confirm.
+- **Run results.** Not posted into the thread. `run` answers the run id and "Started. When it ends the
+  result goes to the bell; ask me and I will read it."; the agent reads it with `propose_routine`
+  `action=runs` (a waiting run reads "It is waiting for your approval: N items."). The bell and the linked
+  Telegram notices are unchanged.
+- **Persona: environment and do it yourself.** The frame says what the agent is and whose rights it uses
+  ("a Jarvis agent working in this company's ERP with the rights of the person chatting with you"), where
+  it runs (Jarvis chat; Telegram once linked, read only), what it can do (routines: "make routines and run,
+  switch, reschedule, stop or delete them") and "Never send the person to a screen for what you can do.
+  Only they can: ..." with the list built from the switches (`person_only`): approve routine changes
+  (routines), link their Telegram (Telegram on), connect their own apps (connector tools), your settings
+  and sharing (owner, the gear). A code or a payment on the computer stays in the computer section. Date
+  and time are already in every turn's context line, so the persona does not repeat them. Sizes: default
+  2,030 to 2,035 characters (about 509 tokens); fullest (google) 2,999 to 2,998 (about 750 tokens).

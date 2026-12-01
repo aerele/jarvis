@@ -2762,6 +2762,16 @@ def _agent_always_card(tool: str) -> bool:
 	return context is not None and not context.routine
 
 
+def _routine_no_card(args) -> bool:
+	"""A save_routine run, off or stop in the agent's own web chat (``self_routines.no_card``)."""
+	from jarvis.agents import self_routines
+
+	try:
+		return self_routines.no_card(args)
+	except Exception:
+		return False
+
+
 def _run_method_brakes(args) -> bool:
 	"""A run_method call that deletes or cancels (``run_method.needs_brake``)."""
 	from jarvis.tools.run_method import needs_brake
@@ -5134,12 +5144,16 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# _GATED_WRITES (every other computer_act call runs at once), so no armed, skill or
 	# auto mode branch below ever runs it uncarded.
 	_login_request = tool == "computer_act" and _computer_login_request(args)
+	# Amendments 23: the agent runs, switches off or stops one of its own routines at once, in
+	# its own interactive web chat only (``self_routines.no_card``, fails closed). Every other
+	# save_routine call, switching on, a new schedule and a delete included, parks its card.
+	_routine_now = tool == "save_routine" and _routine_no_card(args)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
 		or (shared_permit and tool_kind(tool) == "write")
 		or _login_request
-	) and not (_connector_safe_read or _computer_reuse):
+	) and not (_connector_safe_read or _computer_reuse or _routine_now):
 		from jarvis.chat import events, pending_confirm
 		from jarvis.tools._bulk import _MAX_BATCH
 
