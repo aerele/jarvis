@@ -30,9 +30,16 @@ export const stubs = {
 		template: `<span class="tooltip" :data-text="text"><slot /></span>`,
 	},
 	Switch: {
-		props: ["modelValue", "disabled", "label"],
+		props: ["modelValue", "disabled", "label", "description"],
 		emits: ["update:modelValue"],
-		template: `<input class="toggle" type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />`,
+		template: `<div class="switch-row"><span v-if="label" class="switch-label">{{ label }}</span><span v-if="description" class="switch-help">{{ description }}</span><input class="toggle" type="checkbox" :aria-label="label" :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" /></div>`,
+	},
+	// Mirrors Tabs.vue (frappe-ui): `tabs` [{label}], the model is the INDEX, the `tab-item` slot
+	// renders each trigger ({tab, selected}) and only the selected `tab-panel` is in the DOM.
+	Tabs: {
+		props: ["tabs", "modelValue"],
+		emits: ["update:modelValue"],
+		template: `<div class="tabs"><div role="tablist"><span v-for="(t, i) in tabs" :key="i" role="tab" :aria-selected="modelValue === i ? 'true' : 'false'" @click="$emit('update:modelValue', i)"><slot name="tab-item" :tab="t" :selected="modelValue === i">{{ t.label }}</slot></span></div><div class="tab-content"><slot name="tab-panel" :tab="tabs[modelValue]" /></div></div>`,
 	},
 	Checkbox: {
 		props: ["modelValue", "disabled", "label"],

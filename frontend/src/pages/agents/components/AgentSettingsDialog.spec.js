@@ -48,7 +48,18 @@ const mountDialog = async (props = {}) => {
 	await flushPromises();
 	return w;
 };
-const headings = (w) => w.findAll("h3").map((h) => h.text());
+const tabNames = (w) => w.findAll("[role='tab']").map((t) => t.text());
+const goTo = async (w, key) => {
+	await w.find(`[data-tab='${key}']`).trigger("click");
+	return w;
+};
+const mountAt = async (key, props) => goTo(await mountDialog(props), key);
+const more = async (w) => {
+	await w.find("[data-more-options]").trigger("click");
+	return w;
+};
+const activeTab = (w) =>
+	w.find("[role='tab'][aria-selected='true']").find("[data-tab]").attributes("data-tab");
 const save = (w) => w.find(".dialog-actions [data-label='Save']");
 
 beforeEach(() => {
@@ -62,38 +73,54 @@ beforeEach(() => {
 	syncLoop.waitForAgentSync.mockResolvedValue("ready");
 });
 
-describe("AgentSettingsDialog sections", () => {
-	it("has the sections in order, with Start over and Delete at the bottom", async () => {
-		const w = await mountDialog();
-		expect(headings(w)).toEqual([
-			"Name",
-			"Look",
-			"What it does",
-			"What it may do",
-			"Extras",
-			"Model",
-			"What it remembers about you",
-			"Telegram",
-			"Enabled",
-		]);
+describe("AgentSettingsDialog tabs", () => {
+	it("has the tabs in order for the owner, with Start over and Delete at the bottom", async () => {
+		const w = await mountDialog({ agent: agent({ computer_available: true }) });
+		expect(tabNames(w)).toEqual(["About", "Abilities", "Computer", "Telegram", "Memory"]);
+		expect(activeTab(w)).toBe("about");
 		const actions = w
 			.findAll(".dialog-actions [data-label]")
 			.map((b) => b.attributes("data-label"));
 		expect(actions).toEqual(["Start over", "Delete agent", "Save"]);
 	});
 
-	it("shows no tool, tool search or tool picker anywhere", async () => {
+	it("shows no Computer tab where the site has no computer", async () => {
+		expect(tabNames(await mountDialog())).toEqual([
+			"About",
+			"Abilities",
+			"Telegram",
+			"Memory",
+		]);
+	});
+
+	it("a shared person has no Telegram tab, and a Computer tab only for their logins", async () => {
+		const shared = { is_owner: false, can_edit: false, computer_available: true };
+		expect(tabNames(await mountDialog({ agent: agent(shared) }))).toEqual([
+			"About",
+			"Abilities",
+			"Memory",
+		]);
+		expect(
+			tabNames(await mountDialog({ agent: agent({ ...shared, logins_available: true }) }))
+		).toEqual(["About", "Abilities", "Computer", "Memory"]);
+	});
+
+	it("About holds the name, the brief and the Switched on switch, never a tool word", async () => {
 		const w = await mountDialog();
+		expect(w.find("[data-tab-panel='about']").text()).toContain("Switched on");
 		expect(w.text().toLowerCase()).not.toContain("tool");
+		expect(w.text()).not.toMatch(/[\u2013\u2014]/);
 	});
 
 	it("hides the whole Model row with one or zero models", async () => {
 		api.listModels.mockResolvedValue([models[0]]);
-		expect(headings(await mountDialog())).not.toContain("Model");
+		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
 		api.listModels.mockResolvedValue([]);
-		expect(headings(await mountDialog())).not.toContain("Model");
+		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
 		api.listModels.mockRejectedValue(new Error("x"));
-		expect(headings(await mountDialog())).not.toContain("Model");
+		expect((await mountDialog()).find("select.fc").exists()).toBe(false);
+		api.listModels.mockResolvedValue(models);
+		expect((await mountDialog()).find("select.fc").exists()).toBe(true);
 	});
 
 	it("has no Start over without a thread, and no Delete for a shared person", async () => {
@@ -129,7 +156,7 @@ describe("AgentSettingsDialog saving", () => {
 		await w.find("textarea.fc").setValue("New brief.");
 		await w.find("[data-section='enabled'] input.toggle").setValue(false);
 		await w.find("[data-color='#16a34a']").trigger("click");
-		await w.find("select.select").setValue("a/two");
+		await w.find("select.fc").setValue("a/two");
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledTimes(1);
@@ -176,6 +203,7 @@ describe("AgentSettingsDialog saving", () => {
 		await save(w).trigger("click");
 		expect(api.updateAgent).not.toHaveBeenCalled();
 		expect(w.find(".err").text()).toBe("Give your agent a name.");
+		expect(activeTab(w)).toBe("about");
 	});
 
 	it("shows the server's reason and stays open", async () => {
@@ -189,13 +217,23 @@ describe("AgentSettingsDialog saving", () => {
 	});
 });
 
-describe("AgentSettingsDialog, what it may do", () => {
-	it("shows the agent's plain lines and no level choice", async () => {
-		const w = await mountDialog();
-		expect(w.find("[data-ability-lines]").text()).toContain("Reads records and runs reports");
-		expect(w.find("[data-ability]").exists()).toBe(false);
+describe("AgentSettingsDialog, abilities", () => {
+	it("says in one sentence what every agent can do, with no level choice", async () => {
+		const w = await goTo(await mountDialog(), "abilities");
+		expect(w.find("[data-ability-line]").text()).toBe(
+			"Reads and changes your ERP records. Every change asks you first."
+		);
+		expect(w.find("[data-ability-lines]").exists()).toBe(false);
 		expect(w.text()).not.toContain("Read only");
 		expect(w.text()).not.toContain("Can make changes");
+	});
+
+	it("a legacy custom agent keeps its own plain lines", async () => {
+		const w = await goTo(
+			await mountDialog({ agent: agent({ ability: "custom" }) }),
+			"abilities"
+		);
+		expect(w.find("[data-ability-lines]").text()).toContain("Reads records and runs reports");
 	});
 
 	it("never sends an ability, also for a legacy custom set", async () => {
@@ -216,14 +254,13 @@ describe("AgentSettingsDialog for a shared person", () => {
 		expect(w.find("[data-brief]").text()).toBe("Answer sales questions.");
 		expect(w.find("textarea.fc").exists()).toBe(false);
 		expect(save(w).exists()).toBe(false);
-		// no Enabled switch for a shared person: only the owner switches an agent off
-		expect(headings(w)).not.toContain("Enabled");
+		// no Switched on for a shared person: only the owner switches an agent off
+		expect(w.find("[data-section='enabled']").exists()).toBe(false);
 		expect(w.findAll("input.fc")[0].attributes("disabled")).toBeDefined();
 	});
 
 	it("still has their own memory", async () => {
-		const w = await mountDialog({ agent: shared() });
-		expect(headings(w)).toContain("What it remembers about you");
+		const w = await goTo(await mountDialog({ agent: shared() }), "memory");
 		expect(w.find(".memory").exists()).toBe(true);
 	});
 });
@@ -241,11 +278,14 @@ describe("AgentSettingsDialog computer section", () => {
 
 	it("is hidden when the site has no computer", async () => {
 		const w = await mountDialog({ agent: agent({ computer_available: false }) });
+		expect(tabNames(w)).not.toContain("Computer");
 		expect(w.find("[data-section='computer']").exists()).toBe(false);
 	});
 
 	it("a person who is not the owner sees only their saved logins, no switch and no sites", async () => {
-		const w = await mountDialog({ agent: withComputer({ is_owner: false, computer: true }) });
+		const w = await mountAt("computer", {
+			agent: withComputer({ is_owner: false, computer: true }),
+		});
 		const s = w.find("[data-section='computer']");
 		expect(s.find("[data-saved-logins]").exists()).toBe(true);
 		expect(s.find(".toggle").exists()).toBe(false);
@@ -256,11 +296,11 @@ describe("AgentSettingsDialog computer section", () => {
 		const w = await mountDialog({
 			agent: withComputer({ is_owner: false, computer: true, logins_available: false }),
 		});
-		expect(w.find("[data-section='computer']").exists()).toBe(false);
+		expect(tabNames(w)).not.toContain("Computer");
 	});
 
 	it("hides Saved logins and Add a login while the operator has logins off", async () => {
-		const w = await mountDialog({
+		const w = await mountAt("computer", {
 			agent: withComputer({ logins_available: false, computer: true }),
 		});
 		expect(w.find("[data-section='computer']").exists()).toBe(true);
@@ -276,7 +316,7 @@ describe("AgentSettingsDialog computer section", () => {
 			[undefined, []],
 			["list", ["a.com"]],
 		]) {
-			const w = await mountDialog({
+			const w = await mountAt("computer", {
 				agent: withComputer({
 					computer: true,
 					computer_sites_mode: mode,
@@ -287,60 +327,71 @@ describe("AgentSettingsDialog computer section", () => {
 			expect(pressed("list")).toBe("true");
 			expect(pressed("any")).toBe("false");
 		}
-		const any = await mountDialog({
+		const any = await mountAt("computer", {
 			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
 		});
 		expect(any.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
 	});
 
 	it("shows the switch and its help, and the sites field only while it is on", async () => {
-		let w = await mountDialog({ agent: withComputer() });
+		let w = await mountAt("computer", { agent: withComputer() });
 		const s = w.find("[data-section='computer']");
-		expect(s.find("h3").text()).toBe("Computer");
 		expect(s.text()).toContain("Give this agent a computer");
 		expect(s.text()).toContain(
-			"A private browser and command line for the person chatting. It starts empty each time."
+			"A private browser for the person chatting. It starts empty each time."
 		);
+		expect(s.text()).not.toContain("Sites it may open");
 		expect(s.find("textarea").exists()).toBe(false);
-		w = await mountDialog({
+		w = await mountAt("computer", {
 			agent: withComputer({ computer: true, computer_sites: ["a.com", "b.com"] }),
 		});
 		const area = w.find("[data-section='computer'] textarea");
 		expect(area.element.value).toBe("a.com\nb.com");
 		expect(w.find("[data-section='computer']").text()).toContain(
-			"Only these sites open. Use *.example.com for subdomains."
+			"One per line. Use *.example.com for subdomains."
 		);
 	});
 
-	it("the switch saves at once through update_agent", async () => {
+	it("the switch rides the one Save, and nothing is sent before it", async () => {
 		api.updateAgent.mockResolvedValue({ ...withComputer({ computer: true }) });
-		const w = await mountDialog({ agent: withComputer() });
+		const w = await mountAt("computer", { agent: withComputer() });
 		await sw(w).setValue(true);
-		await flushPromises();
-		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer: 1 });
-		expect(w.emitted("updated")).toHaveLength(1);
+		expect(api.updateAgent).not.toHaveBeenCalled();
 		// the server default is the list: the settings show it, never Any public website
 		expect(w.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("true");
 		expect(w.find("[data-section='computer'] textarea").exists()).toBe(true);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledTimes(1);
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer: 1 });
+		expect(w.emitted("updated")).toHaveLength(1);
 	});
 
-	it("shows the refusal under the switch and puts the switch back", async () => {
+	it("shows the refusal under the switch, on the Computer tab, and puts the switch back", async () => {
 		api.updateAgent.mockRejectedValue({
 			messages: ["The computer needs a Read only agent."],
 		});
 		const w = await mountDialog({ agent: withComputer() });
+		await goTo(w, "computer");
 		await sw(w).setValue(true);
+		await goTo(w, "about");
+		await w.find("textarea.fc").setValue("A new brief");
+		await save(w).trigger("click");
 		await flushPromises();
+		expect(activeTab(w)).toBe("computer");
+		expect(w.find("[data-tab='computer'] [data-tab-problem]").exists()).toBe(true);
+		expect(w.find("[data-tab='about'] [data-tab-problem]").exists()).toBe(false);
 		expect(w.find("[data-section='computer'] .err").text()).toContain(
 			"The computer needs a Read only agent."
 		);
 		expect(sw(w).element.checked).toBe(false);
 		expect(w.find("[data-section='computer'] textarea").exists()).toBe(false);
+		expect(w.emitted("update:modelValue")).toBeUndefined();
 	});
 
 	it("Save sends the sites as a clean list", async () => {
 		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
-		const w = await mountDialog({
+		const w = await mountAt("computer", {
 			agent: withComputer({ computer: true, computer_sites: ["a.com"] }),
 		});
 		await w.find("[data-section='computer'] textarea").setValue(" a.com \n\n*.b.com\n");
@@ -352,20 +403,19 @@ describe("AgentSettingsDialog computer section", () => {
 	});
 
 	it("Any public website shows its help line and no list", async () => {
-		const w = await mountDialog({
+		const w = await mountAt("computer", {
 			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
 		});
 		const s = w.find("[data-section='computer']");
 		expect(s.find("[data-sites-mode='any']").attributes("aria-pressed")).toBe("true");
 		expect(s.find("[data-sites-mode='list']").attributes("aria-pressed")).toBe("false");
 		expect(s.text()).toContain("Any public website");
-		expect(s.text()).toContain("The agent can open any public site.");
 		expect(s.find("textarea").exists()).toBe(false);
 	});
 
 	it("Only these sites shows the list and Save sends the mode and the sites", async () => {
 		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
-		const w = await mountDialog({
+		const w = await mountAt("computer", {
 			agent: withComputer({ computer: true, computer_sites_mode: "any" }),
 		});
 		await w.find("[data-sites-mode='list']").trigger("click");
@@ -380,7 +430,7 @@ describe("AgentSettingsDialog computer section", () => {
 
 	it("going back to Any public website sends only the mode", async () => {
 		api.updateAgent.mockResolvedValue(withComputer({ computer: true }));
-		const w = await mountDialog({
+		const w = await mountAt("computer", {
 			agent: withComputer({
 				computer: true,
 				computer_sites_mode: "list",
@@ -393,9 +443,7 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { computer_sites_mode: "any" });
 	});
 
-	it("scrolls to the section when opened from the card", async () => {
-		const scroll = vi.fn();
-		Element.prototype.scrollIntoView = scroll;
+	it("opens on the Computer tab when a card asks for it, and on About otherwise", async () => {
 		const w = await mountDialog({
 			agent: withComputer(),
 			modelValue: false,
@@ -403,17 +451,44 @@ describe("AgentSettingsDialog computer section", () => {
 		});
 		await w.setProps({ modelValue: true });
 		await flushPromises();
-		expect(scroll).toHaveBeenCalled();
+		expect(activeTab(w)).toBe("computer");
+		expect(w.find("[data-tab-panel='computer']").exists()).toBe(true);
+		await goTo(w, "telegram");
+		await w.setProps({ modelValue: false, section: "" });
+		await w.setProps({ modelValue: true });
+		await flushPromises();
+		expect(activeTab(w)).toBe("about");
+	});
+
+	it("ignores the computer section where there is no Computer tab", async () => {
+		const w = await mountDialog({
+			agent: agent(),
+			modelValue: false,
+			section: "computer",
+		});
+		await w.setProps({ modelValue: true });
+		await flushPromises();
+		expect(activeTab(w)).toBe("about");
+	});
+
+	it("keeps the rare things behind More options", async () => {
+		const w = await mountAt("computer", {
+			agent: withComputer({ computer: true }),
+		});
+		expect(w.find("[data-computer-ask]").exists()).toBe(false);
+		expect(w.find("[data-saved-logins]").exists()).toBe(false);
+		await more(w);
+		expect(w.find("[data-computer-ask]").exists()).toBe(true);
+		expect(w.find("[data-saved-logins]").exists()).toBe(true);
 	});
 });
 
 describe("AgentSettingsDialog extras", () => {
 	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
 
-	it("shows the three extras under one heading, each with a line of help", async () => {
-		const w = await mountDialog();
+	it("shows the three extras, each with a line of help", async () => {
+		const w = await mountAt("abilities");
 		const section = w.find("[data-section='extras']");
-		expect(section.find("h3").text()).toBe("Extras");
 		const text = section.text();
 		for (const label of ["Routines", "Connected apps", "Files and exports"]) {
 			expect(text).toContain(label);
@@ -426,7 +501,7 @@ describe("AgentSettingsDialog extras", () => {
 	});
 
 	it("reflects what the agent has, with the defaults for an older server", async () => {
-		let w = await mountDialog({
+		let w = await mountAt("abilities", {
 			agent: agent({ routines_enabled: false, apps_enabled: true, files_enabled: true }),
 		});
 		expect(extra(w, "routines_enabled").element.checked).toBe(false);
@@ -436,7 +511,7 @@ describe("AgentSettingsDialog extras", () => {
 		delete bare.routines_enabled;
 		delete bare.apps_enabled;
 		delete bare.files_enabled;
-		w = await mountDialog({ agent: bare });
+		w = await mountAt("abilities", { agent: bare });
 		expect(extra(w, "routines_enabled").element.checked).toBe(true);
 		expect(extra(w, "apps_enabled").element.checked).toBe(true);
 		expect(extra(w, "files_enabled").element.checked).toBe(false);
@@ -445,7 +520,7 @@ describe("AgentSettingsDialog extras", () => {
 
 	it("saves a flipped switch with the other changes in ONE update_agent call", async () => {
 		api.updateAgent.mockResolvedValue(agent({ files_enabled: true }));
-		const w = await mountDialog();
+		const w = await mountAt("abilities");
 		await extra(w, "files_enabled").setValue(true);
 		await extra(w, "routines_enabled").setValue(false);
 		await save(w).trigger("click");
@@ -458,13 +533,13 @@ describe("AgentSettingsDialog extras", () => {
 	});
 
 	it("shows only Routines for a legacy custom set, and is locked for a person who cannot edit", async () => {
-		let w = await mountDialog({
+		let w = await mountAt("abilities", {
 			agent: agent({ ability: "custom", ability_label: "Custom" }),
 		});
 		expect(w.find("[data-extra='routines_enabled']").exists()).toBe(true);
 		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
 		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
-		w = await mountDialog({ agent: agent({ can_edit: false, is_owner: false }) });
+		w = await mountAt("abilities", { agent: agent({ can_edit: false, is_owner: false }) });
 		expect(
 			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled")
 		).toBeDefined();
@@ -484,7 +559,7 @@ describe("AgentSettingsDialog ask before opening the computer", () => {
 
 	it("is off by default and saved with Save as computer_ask_first", async () => {
 		api.updateAgent.mockResolvedValue(computerAgent({ computer_ask_first: true }));
-		const w = await mountDialog({ agent: computerAgent() });
+		const w = await more(await mountAt("computer", { agent: computerAgent() }));
 		expect(w.find("[data-computer-ask]").text()).toContain("Ask before opening the computer");
 		expect(askSwitch(w).element.checked).toBe(false);
 		await askSwitch(w).setValue(true);
@@ -494,9 +569,11 @@ describe("AgentSettingsDialog ask before opening the computer", () => {
 	});
 
 	it("reflects an agent that asks first, and hides when the agent has no computer", async () => {
-		let w = await mountDialog({ agent: computerAgent({ computer_ask_first: true }) });
+		let w = await more(
+			await mountAt("computer", { agent: computerAgent({ computer_ask_first: true }) })
+		);
 		expect(askSwitch(w).element.checked).toBe(true);
-		w = await mountDialog({ agent: computerAgent({ computer: false }) });
+		w = await mountAt("computer", { agent: computerAgent({ computer: false }) });
 		expect(w.find("[data-computer-ask]").exists()).toBe(false);
 	});
 });
@@ -518,20 +595,17 @@ describe("AgentSettingsDialog Telegram section", () => {
 	const TOKEN = "123456789:AAH" + "x".repeat(32);
 
 	it("has the switch and, only while it is on, the token field and the read only line", async () => {
-		const w = await mountDialog({ agent: withBot() });
-		expect(sec(w).find("h3").text()).toBe("Telegram");
+		const w = await mountAt("telegram", { agent: withBot() });
 		expect(sec(w).text()).toContain("Let people reach this agent on Telegram");
 		expect(sec(w).find("input.fc").exists()).toBe(false);
-		expect(sec(w).text()).not.toContain("only read");
+		expect(w.text()).not.toContain("only read");
 		await sw(w).setValue(true);
 		const field = sec(w).find("input.fc");
 		expect(field.attributes("type")).toBe("password");
 		expect(field.attributes("data-label")).toBe("Bot token");
+		expect(sec(w).text()).toContain("Paste the token from BotFather. It is stored encrypted.");
 		expect(sec(w).text()).toContain(
-			"Create a bot with BotFather in Telegram and paste its token here. It is stored encrypted and never shown again."
-		);
-		expect(sec(w).text()).toContain(
-			"On Telegram this agent can only read. People link their own Telegram from the agent panel."
+			"On Telegram this agent can only read. People link their own Telegram from the panel."
 		);
 	});
 
@@ -540,12 +614,12 @@ describe("AgentSettingsDialog Telegram section", () => {
 			agent: withBot({ enabled: true }, { is_owner: false, can_edit: false }),
 		});
 		expect(sec(w).exists()).toBe(false);
-		expect(headings(w)).not.toContain("Telegram");
+		expect(tabNames(w)).not.toContain("Telegram");
 	});
 
 	it("saves the switch and the token in the one update_agent call", async () => {
 		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
-		const w = await mountDialog({ agent: withBot() });
+		const w = await mountAt("telegram", { agent: withBot() });
 		await sw(w).setValue(true);
 		expect(save(w).attributes("disabled")).toBeUndefined();
 		await sec(w).find("input.fc").setValue(`  ${TOKEN} `);
@@ -560,7 +634,9 @@ describe("AgentSettingsDialog Telegram section", () => {
 	});
 
 	it("shows 'A token is saved' with Replace and never renders the token", async () => {
-		const w = await mountDialog({ agent: withBot({ enabled: true, token_set: true }) });
+		const w = await mountAt("telegram", {
+			agent: withBot({ enabled: true, token_set: true }),
+		});
 		expect(sec(w).find("[data-token-saved]").text()).toContain("A token is saved");
 		expect(sec(w).find("input.fc").exists()).toBe(false);
 		expect(w.html()).not.toContain(TOKEN);
@@ -578,7 +654,9 @@ describe("AgentSettingsDialog Telegram section", () => {
 
 	it("switching on with a saved token sends only the switch", async () => {
 		api.updateAgent.mockResolvedValue(withBot({ enabled: true, token_set: true }));
-		const w = await mountDialog({ agent: withBot({ enabled: false, token_set: true }) });
+		const w = await mountAt("telegram", {
+			agent: withBot({ enabled: false, token_set: true }),
+		});
 		await sw(w).setValue(true);
 		expect(sec(w).find("[data-token-saved]").exists()).toBe(true);
 		await save(w).trigger("click");
@@ -588,7 +666,9 @@ describe("AgentSettingsDialog Telegram section", () => {
 
 	it("switching off sends only the switch, even with a half typed token", async () => {
 		api.updateAgent.mockResolvedValue(withBot());
-		const w = await mountDialog({ agent: withBot({ enabled: true, token_set: false }) });
+		const w = await mountAt("telegram", {
+			agent: withBot({ enabled: true, token_set: false }),
+		});
 		await sec(w).find("input.fc").setValue(TOKEN);
 		await sw(w).setValue(false);
 		await save(w).trigger("click");
@@ -600,7 +680,7 @@ describe("AgentSettingsDialog Telegram section", () => {
 		api.updateAgent.mockRejectedValue({
 			messages: ["The Telegram bot token is not valid. Copy it again from BotFather."],
 		});
-		const w = await mountDialog({ agent: withBot() });
+		const w = await mountAt("telegram", { agent: withBot() });
 		await sw(w).setValue(true);
 		await sec(w).find("input.fc").setValue("nope");
 		await save(w).trigger("click");
@@ -612,14 +692,14 @@ describe("AgentSettingsDialog Telegram section", () => {
 	it("shows the runtime's sentence when this server cannot run the bot", async () => {
 		const message =
 			"This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.";
-		const w = await mountDialog({
+		const w = await mountAt("telegram", {
 			agent: withBot(
 				{ enabled: true, token_set: true },
 				{ sync: { status: "Failed", error: "user_agent_telegram_unsupported", message } }
 			),
 		});
 		expect(sec(w).find(".err").text()).toBe(message);
-		const other = await mountDialog({
+		const other = await mountAt("telegram", {
 			agent: withBot(
 				{ enabled: true, token_set: true },
 				{ sync: { status: "Failed", error: "runtime_missing", message: "Retry." } }
@@ -648,7 +728,7 @@ describe("AgentSettingsDialog Telegram section", () => {
 		});
 		const toasts = await import("./frappeUiStubs.js");
 		const spy = vi.spyOn(toasts.toast, "error");
-		const w = await mountDialog({ agent: withBot({ token_set: true }) });
+		const w = await mountAt("telegram", { agent: withBot({ token_set: true }) });
 		await sw(w).setValue(true);
 		await save(w).trigger("click");
 		await flushPromises();
@@ -663,5 +743,76 @@ describe("AgentSettingsDialog Telegram section", () => {
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(syncLoop.waitForAgentSync).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentSettingsDialog one Save across tabs", () => {
+	it("sends the changed fields of every tab in ONE call, and only those", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountDialog({
+			agent: agent({ computer_available: true, computer: true }),
+		});
+		await w.find("textarea.fc").setValue("Brief 2");
+		await goTo(w, "abilities");
+		await w.find("[data-extra='files_enabled'] .toggle").setValue(true);
+		await goTo(w, "computer");
+		await w.find("[data-sites-mode='any']").trigger("click");
+		await goTo(w, "telegram");
+		await w.find("[data-section='telegram'] .toggle").setValue(true);
+		await w.find("[data-section='telegram'] input.fc").setValue("123:abc");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledTimes(1);
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			instructions: "Brief 2",
+			files_enabled: 1,
+			computer_sites_mode: "any",
+			telegram_enabled: 1,
+			telegram_bot_token: "123:abc",
+		});
+	});
+
+	it("keeps what was typed on another tab while switching tabs", async () => {
+		const w = await mountDialog();
+		await w.find("textarea.fc").setValue("Typed");
+		await goTo(w, "abilities");
+		await goTo(w, "about");
+		expect(w.find("textarea.fc").element.value).toBe("Typed");
+	});
+
+	it("puts a refused Telegram token on the Telegram tab and selects it", async () => {
+		api.updateAgent.mockRejectedValue({ messages: ["The token is not valid."] });
+		const w = await mountDialog();
+		await w.find("textarea.fc").setValue("x");
+		await goTo(w, "telegram");
+		await w.find("[data-section='telegram'] .toggle").setValue(true);
+		await w.find("[data-section='telegram'] input.fc").setValue("nope");
+		await goTo(w, "about");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(activeTab(w)).toBe("telegram");
+		expect(w.find("[data-section='telegram'] .err").text()).toContain("not valid");
+		expect(w.find("[data-tab='telegram'] [data-tab-problem]").exists()).toBe(true);
+	});
+
+	it("a refusal with only About fields stays on About", async () => {
+		api.updateAgent.mockRejectedValue({ messages: ["Nope."] });
+		const w = await mountDialog();
+		await goTo(w, "abilities");
+		await w.find("[data-extra='files_enabled'] .toggle").setValue(true);
+		await goTo(w, "about");
+		await w.find("textarea.fc").setValue("x");
+		await save(w).trigger("click");
+		await flushPromises();
+		// the extras tab has a change too and is checked before About
+		expect(activeTab(w)).toBe("abilities");
+		expect(w.find("[data-section='abilities'] .err").text()).toContain("Nope.");
+	});
+
+	it("Enter in the token field submits nothing", async () => {
+		const w = await mountAt("telegram", { agent: agent() });
+		await w.find("[data-section='telegram'] .toggle").setValue(true);
+		await w.find("[data-section='telegram'] input.fc").trigger("keydown", { key: "Enter" });
+		expect(api.updateAgent).not.toHaveBeenCalled();
 	});
 });
