@@ -449,7 +449,10 @@ describe("lookup outcome the host can show", () => {
 	let warn;
 	beforeEach(() => (warn = vi.spyOn(console, "warn").mockImplementation(() => {})));
 	afterEach(() => warn.mockRestore());
-	const envelope = (message) => ({ ok: false, error: { code: "InvalidArgumentError", message } });
+	const envelope = (message) => ({
+		ok: false,
+		error: { code: "InvalidArgumentError", message },
+	});
 
 	it("tells the host which fields a lookup resolved, not the ones that failed", async () => {
 		const onResolved = vi.fn();

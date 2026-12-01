@@ -30,8 +30,12 @@ export function dashboardHtml(defs = [COMPANY]) {
 		spec,
 	}));
 	return (
-		`<script type="application/json" id="jarvis-sources">${JSON.stringify({ sources })}</script>` +
-		`<script type="application/json" id="jarvis-filters">${JSON.stringify({ filters: defs })}</script>`
+		`<script type="application/json" id="jarvis-sources">${JSON.stringify({
+			sources,
+		})}</script>` +
+		`<script type="application/json" id="jarvis-filters">${JSON.stringify({
+			filters: defs,
+		})}</script>`
 	);
 }
 
