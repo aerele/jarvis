@@ -44,8 +44,8 @@ vi.mock("@/lib/dashboardSrcdoc", async () => {
 			String(html || "").includes('id="jarvis-sources"')
 				? actual.parseSourcesBlock(html)
 				: String(html || "").includes("sources")
-					? [{ source_name: "s1", tool: "query", spec: {} }]
-					: [],
+				? [{ source_name: "s1", tool: "query", spec: {} }]
+				: [],
 		parseFiltersBlock: actual.parseFiltersBlock,
 		FILTERS_BLOCK_RE: actual.FILTERS_BLOCK_RE,
 	};
@@ -576,7 +576,11 @@ describe("DashboardCanvas holds the frame until the filter snapshot settles", ()
 	it("holds a build whose snapshot was unsettled while it awaited the echarts chunk", async () => {
 		echartsGate.setManual();
 		const html = dashboardHtml();
-		const w = await mountGated({ html, filtersFor: keyOf(html), filters: { company: "ACME" } });
+		const w = await mountGated({
+			html,
+			filtersFor: keyOf(html),
+			filters: { company: "ACME" },
+		});
 		await w.setProps({ filtersFor: "" }); // the filter set changed mid-await
 		echartsGate.state.queue.forEach((release) => release(""));
 		await flushPromises();

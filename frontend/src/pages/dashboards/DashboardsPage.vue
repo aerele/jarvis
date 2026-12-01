@@ -379,7 +379,8 @@ const builderFilterErrors = ref({}); // {fieldname: true} for required-empty (Da
 const builderSnap = useFilterSnapshot({
 	onApply: () => (builderFilterErrors.value = {}),
 	// a Retry that resolved a field ends its error ring
-	onResolved: (names) => (builderFilterErrors.value = omitKeys(builderFilterErrors.value, names)),
+	onResolved: (names) =>
+		(builderFilterErrors.value = omitKeys(builderFilterErrors.value, names)),
 });
 const {
 	values: builderFilters, // fed to the bar
