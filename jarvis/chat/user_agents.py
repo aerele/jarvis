@@ -472,6 +472,12 @@ def effective_tools(row) -> list[str]:
 	return base + list(SETTINGS_TOOLS) + memory
 
 
+def _web_field() -> list[str]:
+	"""``web_enabled`` once the site has the column (a bench running this code before its
+	migrate still answers: the switch then reads as its default, on)."""
+	return ["web_enabled"] if frappe.db.has_column(DOCTYPE, "web_enabled") else []
+
+
 def computer_fits(row) -> bool:
 	"""True when the agent's other tools leave room for the nine computer tools under
 	``MAX_TOOLS`` (the runtime's cap; admin and fleet refuse more)."""
@@ -856,6 +862,7 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			*ADDON_DEFAULTS,
 			"ability_level",
 			"computer",
+			*_web_field(),
 		],
 		as_dict=True,
 	)
@@ -889,6 +896,13 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 			return COMPUTER_SITE_OFF
 		if not computer_fits(row):
 			return COMPUTER_NO_ROOM
+	if normalize_tool(tool) == "web_search":
+		# Step 2 of the web: its own switch, never a pick; a read, so a channel may search too.
+		from jarvis.agents import web as web_module
+
+		if refusal := web_module.search_refusal(row):
+			return refusal
+		return None if web else channels.link_refusal(key, user)
 	# ``recall`` is read only and answers an empty memory while the agent keeps none, so the
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.

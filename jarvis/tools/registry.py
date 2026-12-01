@@ -236,6 +236,9 @@ _TOOL_NAMES: tuple[str, ...] = (
 	"computer_file",
 	"computer_save",
 	"computer_close",
+	# A user agent's web search, through the host's search service (step 2 of the web). Only in
+	# a user agent's session while the site and the agent have the web on. See jarvis.agents.web.
+	"web_search",
 )
 
 

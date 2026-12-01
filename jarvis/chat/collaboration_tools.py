@@ -40,7 +40,7 @@ prepare_reorder_review recall record_agent_run record_app_wiki remember run_stoc
 save_dashboard schedule_run update_wiki
 propose_agent save_agent propose_routine save_routine my_settings
 computer_open computer_browse computer_look computer_act computer_screenshot computer_shell
-computer_file computer_save computer_close
+computer_file computer_save computer_close web_search
 """.split()
 )
 

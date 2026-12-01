@@ -28,8 +28,9 @@ from jarvis.tests.test_agents_self_settings import SettingsCase
 
 CHANGE = user_agents.LEVEL_CHANGE
 CUSTOM = user_agents.LEVEL_CUSTOM
-ON = {"agents_web_enabled": 1}
-SEARCH = {"agents_web_enabled": 1, "agents_web_search": "native"}
+ON = {"agents_web_enabled": 1, "agents_web_search_url": "", "agents_web_search_token": ""}
+SERVICE = {"agents_web_search_url": "http://127.0.0.1:18850", "agents_web_search_token": "t" * 40}
+SEARCH = {"agents_web_enabled": 1, **SERVICE}
 COMPUTER_TOOLS = set(user_agents.COMPUTER_TOOLS)
 
 
@@ -39,7 +40,9 @@ def conf(values):
 
 def no_conf():
 	"""Neither web key in site config, whatever the bench has."""
-	return patch.dict(frappe.conf, {"agents_web_enabled": 0, "agents_web_search": ""})
+	return patch.dict(
+		frappe.conf, {"agents_web_enabled": 0, "agents_web_search_url": "", "agents_web_search_token": ""}
+	)
 
 
 def framework(row, web_mode: str, computer: bool | None = None) -> str:
@@ -92,8 +95,8 @@ class TestTheWebExtra(WebCase):
 		with conf(SEARCH):
 			both = self.entry(self.agent.name)["tools_allow"]
 		self.assertEqual(read_only[-1:], ["web_fetch"])
-		self.assertNotIn("web_search", read_only)
-		self.assertEqual(both[-2:], ["web_fetch", "web_search"])
+		self.assertNotIn("jarvis__web_search", read_only)
+		self.assertEqual(both[-2:], ["web_fetch", "jarvis__web_search"])
 		# never prefixed, never stored as picks
 		self.assertNotIn("jarvis__web_fetch", both)
 		self.assertNotIn("web", frappe.db.get_value(DOCTYPE, self.agent.name, "tools_json") or "")
@@ -104,26 +107,26 @@ class TestTheWebExtra(WebCase):
 		self.assertTrue(web.switch_on({"web_enabled": None}))
 		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
 		with conf(SEARCH):
-			self.assertFalse({"web_fetch", "web_search"} & set(self.entry(self.agent.name)["tools_allow"]))
+			allow = set(self.entry(self.agent.name)["tools_allow"])
+			self.assertFalse({"web_fetch", "jarvis__web_search"} & allow)
 
-	def test_an_agent_on_another_providers_model_reads_but_does_not_search(self):
+	def test_search_needs_the_search_service_in_site_config_whatever_the_model(self):
 		with conf(SEARCH):
+			self.assertEqual(web.search_source(), "service")
 			self.assertTrue(web.search_for({"model_ref": ""}))
-			self.assertTrue(web.search_for({"model_ref": "anthropic/claude-sonnet-5"}))
-			self.assertFalse(web.search_for({"model_ref": "openai/gpt-5"}))
-		with conf(ON):
+			self.assertTrue(web.search_for({"model_ref": "openai/gpt-5"}))
+		with conf({**ON, "agents_web_search_url": "", "agents_web_search_token": ""}):
 			self.assertFalse(web.search_for({"model_ref": ""}))
-		with conf({**ON, "agents_web_search": " Native "}):
-			self.assertEqual(web.search_source(), "native")
-		with conf({**ON, "agents_web_search": "brave"}):
-			self.assertEqual(web.search_source(), "")
+		for half in ({"agents_web_search_url": "http://x:1"}, {"agents_web_search_token": "t" * 40}):
+			with conf({**ON, "agents_web_search_url": "", "agents_web_search_token": "", **half}):
+				self.assertEqual(web.search_source(), "", half)
 
 	def test_the_web_gives_way_when_the_other_tools_fill_the_cap(self):
 		full = [f"t{i}" for i in range(user_agents.MAX_TOOLS - 1)]
 		row = frappe._dict(enabled=1, web_enabled=1, model_ref="")
 		with conf(SEARCH):
 			self.assertEqual(web.tools_for(row, full), [])
-			self.assertEqual(web.tools_for(row, full[:-1]), ["web_fetch", "web_search"])
+			self.assertEqual(web.tools_for(row, full[:-1]), ["web_fetch", "jarvis__web_search"])
 		with conf(ON):
 			self.assertEqual(web.tools_for(row, full), ["web_fetch"])
 			self.assertEqual(web.tools_for(row, full + ["t63"]), [])
@@ -336,6 +339,9 @@ class TestWebCheck(WebCase):
 		conv = self.thread()
 		with conf(SEARCH):
 			self.assertTrue(web.check(self.key_of(conv), "web_search", "cotton yarn price", None)["allowed"])
+			self.assertTrue(
+				web.check(self.key_of(conv), "jarvis__web_search", "cotton yarn price", None)["allowed"]
+			)
 			self.assertTrue(web.check(self.key_of(conv), "web_fetch", "https://example.com", None)["allowed"])
 		with conf(SEARCH), self.assertRaises(frappe.ValidationError):
 			web.check(self.key_of(conv), "browse", "x", None)
@@ -477,3 +483,208 @@ class TestWebCheck(WebCase):
 		self.assertFalse(frappe.has_permission(web.ACTION, "read", doc=name, user=OTHER))
 		self.assertTrue(re.fullmatch(r"[0-9a-z]+", name))
 		self.assertEqual(json.loads(json.dumps(web.KINDS))["web_fetch"], "read")
+
+
+# --------------------------------------------------------------------------- #
+# step 2: the search tool, the site's search service and its client
+# --------------------------------------------------------------------------- #
+from jarvis.agents import web_search_client as client  # noqa: E402
+from jarvis.tools import _agent_run_ctx  # noqa: E402
+
+GOOD = {
+	"results": [
+		{
+			"title": "Acme Knits",
+			"url": "https://acmeknits.example/?utm_source=x&id=7#top",
+			"snippet": "Polo makers",
+			"engine": "google",
+		},
+		{
+			"title": "Acme Knits again",
+			"url": "https://acmeknits.example/?id=7&fbclid=abc",
+			"snippet": "dup",
+			"engine": "bing",
+		},
+		{"title": "Inside", "url": "http://10.1.2.3/admin", "snippet": "x", "engine": "bing"},
+		{"title": "Local", "url": "http://intranet/", "snippet": "x", "engine": "bing"},
+		{"title": "Own", "url": "https://erp.acme.com/app", "snippet": "x", "engine": "bing"},
+		{"title": "Script", "url": "javascript:alert(1)", "snippet": "x", "engine": "bing"},
+		{"title": "T" * 400, "url": "https://long.example/p", "snippet": "S" * 900, "engine": "brave"},
+		"junk",
+	],
+	"unresponsive_engines": ["duckduckgo"],
+}
+
+
+class FakeService:
+	"""The search service, answering from a list of ``(status, body)``; an Exception raises."""
+
+	def __init__(self, *answers):
+		self.answers = list(answers)
+		self.calls = []
+
+	def __call__(self, url, body, headers, timeout):
+		self.calls.append({"url": url, "body": body, "headers": headers, "timeout": timeout})
+		answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+		if isinstance(answer, Exception):
+			raise answer
+		return answer
+
+
+class TestSearchServiceClient(WebCase):
+	def query(self, fake, **kw):
+		with (
+			conf(SEARCH),
+			patch.object(client, "_transport", fake),
+			patch.object(web, "own_hosts", return_value={"erp.acme.com"}),
+		):
+			return client.query(kw.pop("q", "polo makers"), **kw)
+
+	def test_success_is_cleaned_deduped_capped_and_has_no_internal_hosts(self):
+		fake = FakeService((200, GOOD))
+		out = self.query(fake, count=8, site="indiamart.com", fresh="week")
+		urls = [r["url"] for r in out["results"]]
+		self.assertEqual(urls, ["https://acmeknits.example/?id=7", "https://long.example/p"])
+		long = out["results"][1]
+		self.assertEqual(len(long["snippet"]), client.MAX_SNIPPET)
+		self.assertEqual(len(long["title"]), client.MAX_TITLE)
+		self.assertEqual(set(out["results"][0]), {"title", "url", "snippet", "engine"})
+		self.assertEqual(out["unresponsive_engines"], ["duckduckgo"])
+		call = fake.calls[0]
+		self.assertEqual(call["url"], "http://127.0.0.1:18850/v1/search")
+		self.assertEqual(
+			call["body"], {"query": "polo makers", "count": 8, "site": "indiamart.com", "fresh": "week"}
+		)
+		self.assertEqual(call["headers"]["Authorization"], "Bearer " + "t" * 40)
+		self.assertEqual(call["headers"]["X-Jarvis-Site"], frappe.local.site)
+		self.assertEqual(call["timeout"], client.TIMEOUT_S)
+
+	def test_one_retry_then_the_plain_failure(self):
+		for answers in (
+			((502, {"error": "search_unavailable"}),),
+			(TimeoutError("slow"),),
+			((200, None),),
+			((200, {"results": "nope"}),),
+		):
+			fake = FakeService(*answers)
+			with self.subTest(answers=answers), self.assertRaises(client.SearchUnavailable):
+				self.query(fake)
+			self.assertEqual(len(fake.calls), 2)
+		fake = FakeService(TimeoutError("slow"), (200, GOOD))
+		self.assertEqual(len(self.query(fake)["results"]), 2)
+
+	def test_a_refusal_of_the_service_is_not_retried(self):
+		for status in (400, 401, 429):
+			fake = FakeService((status, {"error": "x"}))
+			with self.subTest(status=status), self.assertRaises(client.SearchUnavailable):
+				self.query(fake)
+			self.assertEqual(len(fake.calls), 1)
+
+	def test_tracking_parameters_are_stripped(self):
+		self.assertEqual(
+			client.strip_tracking("https://a.example/p?utm_medium=x&gclid=1&q=shirts&mc_eid=2#frag"),
+			"https://a.example/p?q=shirts",
+		)
+		self.assertEqual(client.strip_tracking("https://a.example/"), "https://a.example/")
+
+	def test_not_configured_is_unavailable_without_a_call(self):
+		fake = FakeService((200, GOOD))
+		with conf(ON), patch.object(client, "_transport", fake), self.assertRaises(client.SearchUnavailable):
+			client.query("x")
+		self.assertEqual(fake.calls, [])
+
+	def test_the_transport_posts_json_and_never_follows_a_redirect(self):
+		import requests
+
+		resp = type("R", (), {"status_code": 200, "json": lambda self: {"results": []}})()
+		with patch.object(requests, "post", return_value=resp) as post:
+			self.assertEqual(
+				client._transport("http://x/v1/search", {"query": "a"}, {"H": "1"}, 5), (200, {"results": []})
+			)
+		self.assertFalse(post.call_args.kwargs["allow_redirects"])
+		bad = type("R", (), {"status_code": 200, "json": lambda self: (_ for _ in ()).throw(ValueError())})()
+		with patch.object(requests, "post", return_value=bad):
+			self.assertEqual(client._transport("http://x", {}, {}, 5), (200, None))
+
+
+class TestTheSearchTool(WebCase):
+	def search(self, conv, fake, **args):
+		_agent_run_ctx.set_session_key(self.key_of(conv))
+		with conf(SEARCH), patch.object(client, "_transport", fake), _as(OWNER):
+			return web.search(**args)
+
+	def test_a_search_answers_the_compact_list_and_writes_one_row(self):
+		conv = self.thread()
+		fake = FakeService((200, GOOD))
+		out = self.search(conv, fake, query="polo makers Tirupur", count=3)
+		self.assertTrue(out["done"])
+		self.assertEqual(out["results"][0]["url"], "https://acmeknits.example/?id=7")
+		self.assertNotIn("unresponsive_engines", out)
+		row = self.rows()[-1]
+		self.assertEqual((row.kind, row.allowed, row.target), ("search", 1, "polo makers Tirupur"))
+		detail = frappe.db.get_value(web.ACTION, {"agent": self.agent.name}, "detail")
+		self.assertIn("duckduckgo", detail)
+		self.assertEqual(fake.calls[0]["body"]["count"], 3)
+
+	def test_the_service_down_is_a_plain_sentence_and_not_counted(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((502, {})), query="cotton yarn")
+		self.assertEqual(out, {"done": False, "message": client.NOT_ANSWERING})
+		self.assertEqual(self.rows()[-1].reason, "service_down")
+		self.assertEqual(web._used_today(self.agent.name, web.SEARCH), 0)
+
+	def test_switches_limits_and_bad_arguments_refuse_before_the_service(self):
+		conv = self.thread()
+		fake = FakeService((200, GOOD))
+		with conf({"agents_web_searches_per_day": 1}):
+			self.assertTrue(self.search(conv, fake, query="a")["done"])
+			out = self.search(conv, fake, query="b")
+		self.assertEqual(out, {"done": False, "message": web.SEARCH_LIMIT})
+		for args, sentence in (
+			({"query": ""}, web.BAD_QUERY),
+			({"query": "x" * 201}, web.BAD_QUERY),
+			({"query": "a", "site": "http://10.0.0.1/"}, web.BAD_SITE),
+			({"query": "a", "fresh": "hour"}, web.BAD_FRESH),
+		):
+			with self.subTest(args=args):
+				self.assertEqual(self.search(conv, fake, **args), {"done": False, "message": sentence})
+		self.assertEqual(len(fake.calls), 1)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		self.assertEqual(self.search(conv, fake, query="c"), {"done": False, "message": web.WEB_OFF})
+
+	def test_only_a_user_agent_session_may_search(self):
+		_agent_run_ctx.clear_session_key()
+		with conf(SEARCH), _as(OWNER), self.assertRaises(frappe.PermissionError):
+			web.search(query="a")
+
+	def test_the_tool_is_registered_and_refused_outside_the_agents_switch(self):
+		from jarvis.chat.collaboration_tools import tool_kind
+		from jarvis.tools.registry import list_tools
+
+		self.assertIn("web_search", list_tools())
+		self.assertEqual(tool_kind("web_search"), "refused")
+		conv = self.thread()
+		key = self.key_of(conv)
+		with conf(SEARCH):
+			self.assertIsNone(user_agents.tool_refusal(key, OWNER, "web_search"))
+		with conf(ON):
+			self.assertEqual(user_agents.tool_refusal(key, OWNER, "web_search"), web.NO_SEARCH)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		with conf(SEARCH):
+			self.assertEqual(user_agents.tool_refusal(key, OWNER, "web_search"), web.WEB_OFF)
+		with no_conf():
+			self.assertEqual(user_agents.tool_refusal(key, OWNER, "web_search"), web.WEB_SITE_OFF)
+
+	def test_the_tool_module_passes_its_arguments(self):
+		from jarvis.tools.web_search import web_search
+
+		with patch.object(web, "search", return_value={"done": True}) as s:
+			self.assertEqual(web_search(query="a", count=2, site="x.com", fresh="day"), {"done": True})
+		s.assert_called_once_with(query="a", count=2, site="x.com", fresh="day")
+
+	def test_the_persona_searches_with_the_service_and_keeps_the_ceiling(self):
+		with conf(SEARCH):
+			row = stand_in()
+			self.assertEqual(web.mode_of(web.tools_for(frappe._dict(row, enabled=1), [])), "search")
+		with conf(ON):
+			self.assertEqual(web.mode_of(web.tools_for(frappe._dict(row, enabled=1), [])), "read")

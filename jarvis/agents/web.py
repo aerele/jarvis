@@ -5,13 +5,15 @@ An agent with its ``web_enabled`` switch on (on by default) gets the runtime's o
 and its web search where the workspace has one, as two plain names on its allow list. Nothing
 changes for a site until an operator turns on ``agents_web_enabled`` in its site config.
 
-Search is a separate, conservative operator value: ``agents_web_search`` in site config. Unset
-(the default) means the agent has no search, only the reader, and its persona says so. ``native``
-means the model's own search serves it (a Claude subscription tenant, and the runtime keeps that
-search for the agent). Step 2 adds ``provider`` (a search provider key set by the control plane).
+Search (step 2, owner decision 2026-12-01: our own machines, no paid key) is the Jarvis tool
+``web_search`` (``jarvis__web_search`` in the agents plugin). It calls the host's search service
+(a self-hosted SearXNG behind a bearer, fleet repo ``search/``) through
+``web_search_client``; site config ``agents_web_search_url`` and ``agents_web_search_token`` say
+where. Without both the agent has only the reader and its persona says so. The runtime's own
+search is not used: managed Claude turns drop it under ``tools.fs.workspaceOnly``.
 
-Every search and every page read of an agent passes the plugin's web guard first, then
-``check`` here (one signed call per event): the person is resolved from the session key, the
+Every page read passes the plugin's web guard first, then ``check`` here (one signed call per
+event); a search passes the same guard, then ``search`` here (the tool call itself): the person is resolved from the session key, the
 agent's and the site's switches are read fresh, the per-agent daily limits are counted and one
 ``Jarvis Web Action`` row is written, allowed or refused. The plugin refuses on any failure.
 """
@@ -30,19 +32,23 @@ from jarvis.chat import user_agents
 ACTION = "Jarvis Web Action"
 FIELD = "web_enabled"
 SITE_FLAG = "agents_web_enabled"
-SEARCH_CONF = "agents_web_search"
 SEARCHES_CONF = "agents_web_searches_per_day"
 READS_CONF = "agents_web_reads_per_day"
 DEFAULT_SEARCHES = 60
 DEFAULT_READS = 200
 # The runtime's own names. Never prefixed, never picked, never stored in ``tools_json``.
-SEARCH_TOOL = "web_search"
+# The runtime names on an agent's allow list. Search is a Jarvis tool (prefixed), the reader is
+# the runtime's own ``web_fetch``. Never picked, never stored in ``tools_json``.
+SEARCH_TOOL = "jarvis__web_search"
+APP_SEARCH_TOOL = "web_search"
 READ_TOOL = "web_fetch"
 WEB_TOOLS = (SEARCH_TOOL, READ_TOOL)
 SEARCH, READ = "search", "read"
-KINDS = {SEARCH_TOOL: SEARCH, READ_TOOL: READ, SEARCH: SEARCH, READ: READ}
-# The search sources an operator may name. ``native``: the model's own search (step 1).
-SEARCH_SOURCES = ("native",)
+KINDS = {SEARCH_TOOL: SEARCH, APP_SEARCH_TOOL: SEARCH, READ_TOOL: READ, SEARCH: SEARCH, READ: READ}
+FRESH = ("day", "week", "month", "year")
+DEFAULT_COUNT = 8
+MAX_COUNT = 10
+MAX_QUERY = 200
 MAX_TARGET = 200
 MAX_ACTIVITY = 200
 _RULE_RE = re.compile(r"[a-z_]{1,32}")
@@ -52,6 +58,10 @@ NOT_TO_WEB = "I cannot send that to the web. Search with general words only."
 WEB_OFF = "Web search is off for this agent. Its owner can switch it on in its settings."
 WEB_SITE_OFF = "The web is not available on this site."
 NO_SEARCH = "I can read a page when I have its address, but I cannot search the web here."
+BAD_QUERY = "Give a search of 1 to 200 characters, in general words."
+BAD_SITE = "Give one plain public web site name, like example.com, or leave the site out."
+BAD_FRESH = "Use day, week, month or year for how recent, or leave it out."
+NO_RESULTS = "No results. Try other or fewer words."
 SEARCH_LIMIT = "This agent has done all the web searches it may do today. Try again tomorrow."
 READ_LIMIT = "This agent has read all the pages it may read today. Try again tomorrow."
 NOT_THIS_AGENT = "This agent cannot use the web for this person now."
@@ -71,14 +81,11 @@ def enabled() -> bool:
 
 
 def search_source() -> str:
-	"""``native`` when the operator says the model's own search serves this workspace, else ""
-	(no search: the reader only). Case and spaces do not matter; anything else is ""."""
-	try:
-		value = frappe.conf.get(SEARCH_CONF)
-	except Exception:
-		return ""
-	value = value.strip().lower() if isinstance(value, str) else ""
-	return value if value in SEARCH_SOURCES else ""
+	"""``service`` when site config names the host's search service and its credential, else ""
+	(no search: the reader only)."""
+	from jarvis.agents import web_search_client
+
+	return "service" if web_search_client.configured() else ""
 
 
 def switch_on(row) -> bool:
@@ -88,18 +95,13 @@ def switch_on(row) -> bool:
 
 
 def search_for(row) -> bool:
-	"""Whether this agent can search: the site has a search source and, for the model's own
-	search, the agent runs on the workspace default or on a Claude model (another provider's
-	model has no such search)."""
-	source = search_source()
-	if not source:
-		return False
-	model = (row.get("model_ref") or "").strip() if row is not None else ""
-	return not model or model.split("/", 1)[0] == "anthropic"
+	"""Whether this agent can search: the site has the search service. Any model can call it."""
+	return bool(search_source())
 
 
 def tools_for(row, tools: list[str] | None = None) -> list[str]:
-	"""The runtime names this agent gets: ``web_fetch``, and ``web_search`` when it can search.
+	"""The runtime names this agent gets: ``web_fetch``, and ``jarvis__web_search`` when it can
+	search.
 	None while the site or the agent has the web off, or when the agent's other tools
 	(``tools``, default ``effective_tools``) leave no room under ``MAX_TOOLS``."""
 	if row is None or not cint(row.get("enabled", 1)) or not switch_on(row) or not enabled():
@@ -233,7 +235,7 @@ def _used_today(agent: str, kind: str) -> int:
 	return frappe.db.count(ACTION, {"agent": agent, "kind": kind, "allowed": 1, "creation": [">=", start]})
 
 
-def _audit(agent: str, person: str, kind: str, target: str, reason: str) -> None:
+def _audit(agent: str, person: str, kind: str, target: str, reason: str, detail: str = "") -> None:
 	# system context: the audit row of the person's own agent call, written by the server.
 	frappe.get_doc(
 		{
@@ -244,8 +246,71 @@ def _audit(agent: str, person: str, kind: str, target: str, reason: str) -> None
 			"target": target,
 			"allowed": 0 if reason else 1,
 			"reason": reason,
+			"detail": detail[:500],
 		}
 	).insert(ignore_permissions=True)
+
+
+# --------------------------------------------------------------------------- #
+# the search tool (step 2)
+# --------------------------------------------------------------------------- #
+def search(query=None, count=None, site=None, fresh=None) -> dict:
+	"""The ``web_search`` tool of a user agent: ``{done: True, query, results: [{title, url,
+	snippet, engine}]}``, or ``{done: False, message}`` in plain words. The person, both
+	switches, the service and the daily limit are checked, the search service is asked and one
+	audit row is written (the engines that did not answer go into its ``detail``, never to the
+	model). Raises a PermissionError outside a user agent's session or routine."""
+	from jarvis.agents import web_search_client
+
+	ctx = user_agents.agent_context()
+	if not ctx or not ctx.agent:
+		frappe.throw(NOT_THIS_AGENT, frappe.PermissionError)
+	row = frappe.db.get_value(user_agents.DOCTYPE, ctx.agent, "*", as_dict=True)
+	person = frappe.session.user
+	q = " ".join(str(query or "").split())
+	if not q or len(q) > MAX_QUERY:
+		return _failed(BAD_QUERY)
+	host = ""
+	if site not in (None, ""):
+		raw = str(site).strip().lower()
+		host = "" if re.search(r"[/:@\s]", raw) else public_host(raw)
+		if not host:
+			return _failed(BAD_SITE)
+	if fresh not in (None, "") and fresh not in FRESH:
+		return _failed(BAD_FRESH)
+	n = max(1, min(MAX_COUNT, cint(count) or DEFAULT_COUNT))
+	target = clean_target(SEARCH, f"{q} site:{host}" if host else q)
+	if reason := _refusal(row, person, SEARCH, q):
+		_audit(row.name, person, SEARCH, target, reason)
+		return _failed(message_for(reason, SEARCH))
+	try:
+		out = web_search_client.query(q, n, host or None, fresh or None)
+	except web_search_client.SearchUnavailable:
+		_audit(row.name, person, SEARCH, target, "service_down")
+		return _failed(web_search_client.NOT_ANSWERING)
+	down = out.get("unresponsive_engines") or []
+	detail = f"results {len(out['results'])}" + (f"; engines down: {', '.join(down)}" if down else "")
+	_audit(row.name, person, SEARCH, target, "", detail)
+	if not out["results"]:
+		return {"done": True, "query": q, "results": [], "message": NO_RESULTS}
+	return {"done": True, "query": q, "results": out["results"]}
+
+
+def _failed(message: str) -> dict:
+	return {"done": False, "message": message}
+
+
+def search_refusal(row) -> str | None:
+	"""Why this agent may not call the search tool now, or None (``tool_refusal``)."""
+	if not enabled():
+		return WEB_SITE_OFF
+	if not switch_on(row):
+		return WEB_OFF
+	if not search_for(row):
+		return NO_SEARCH
+	if SEARCH_TOOL not in tools_for(row):
+		return user_agents.NOT_SET_UP
+	return None
 
 
 # --------------------------------------------------------------------------- #
