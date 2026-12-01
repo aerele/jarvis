@@ -263,30 +263,26 @@ def is_linked(agent_id: str, user: str) -> bool:
 # --- outbound ----------------------------------------------------------------------
 
 
-def send(user: str, agent: str, text: str) -> bool:
-	"""Send ``text`` to ``user``'s linked Telegram chat through agent ``agent``'s bot.
-	True when Telegram accepted it. False (never raises) when the person may not use
-	the agent, has no link, the bot is off, or the call failed. The token is part of
-	the URL, so no error text or traceback of the call is ever logged."""
+def send(user: str, agent: str, text: str, *, subject: str | None = None) -> bool:
+	"""Send ``text`` to ``user``'s linked Telegram chat through agent ``agent``'s bot, as the
+	site's own notice: ``subject`` in bold, then the text one line each (HTML, escaped, plain
+	text when Telegram refuses it; ``telegram_out``). True when Telegram accepted it. False
+	(never raises) when the person may not use the agent, has no link, the bot is off, or the
+	call failed. The token is part of the URL, so no error text or traceback of the call is
+	ever logged."""
+	from jarvis.agents import telegram_layouts as layout
+	from jarvis.agents import telegram_out
+
 	try:
 		row = frappe.db.get_value(AGENT, agent, ["name", "agent_id", "telegram_enabled"], as_dict=True)
 		if not row or not cint(row.telegram_enabled) or not access.may_use(row.name, user):
 			return False
-		sender = frappe.db.get_value(
-			LINK,
-			{"channel": CHANNEL, "account": row.agent_id, "user": user, "status": ACTIVE},
-			"sender_id",
-			order_by="linked_at desc",
-		)
-		token = _token(row.name)
-		if not sender or not token or not str(text or "").strip():
+		chat = telegram_out.chat_of(row.name, user)
+		body = [layout.text(line) for line in str(text or "").splitlines() if line.strip()]
+		if not chat or not body:
 			return False
-		resp = requests.post(
-			BOT_API.format(token=token, method="sendMessage"),
-			json={"chat_id": sender, "text": str(text)[:MAX_TEXT]},
-			timeout=BOT_API_TIMEOUT_S,
-		)
-		return resp.status_code == 200 and bool((resp.json() or {}).get("ok"))
+		lines = ([layout.bold(subject)] if subject and subject.strip() else []) + body
+		return bool(telegram_out.send(row.name, chat[1], lines))
 	except Exception as exc:
 		frappe.log_error(
 			title="Jarvis: Telegram send failed",

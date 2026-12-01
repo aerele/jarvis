@@ -6,6 +6,11 @@ conversation in the run's state (``steps.CHAT_KEY``). When the run ends or waits
 no cost, no delay. Panel runs, schedules, document triggers and retries carry no chat and
 stay silent here.
 
+A run started by a Telegram button (Run again, Run now; ``telegram_buttons``) carries that chat
+instead (``steps.TELEGRAM_KEY``): the result goes there as ONE message built by the app (title,
+state, the report one line each), with Run again, Show more (the rest of a long report) and,
+on a public https site, Open in Jarvis. The link is read fresh first: a revoked link gets nothing.
+
 The agent's own session never sees app-written messages (the bench does not replay the
 transcript to the model), so ``tell`` also queues one short note for the next turn
 (``chat.agent_notes``). One message per state that matters: the natural key is the run plus the
@@ -50,6 +55,9 @@ def _tell(run: str, status: str, label: str | None) -> None:
 		RUN, run, ["routine", "run_user", "state_json", "error", "approval_request"], as_dict=True
 	)
 	state = _state(row.state_json) if row else {}
+	if row and state.get(S.TELEGRAM_KEY):
+		_tell_telegram(run, row, state, status, label)
+		return
 	conversation = state.get(S.CHAT_KEY) if row else None
 	if not conversation:
 		return
@@ -101,6 +109,19 @@ def _report(run: str, head: str, summary: str) -> str:
 	"""The finished line, then what the run told the person: the text of each ``notify.owner``
 	step in step order (stored in the step's output), else the run's summary, else the text
 	output of the last step that has one."""
+	text = "\n\n".join(report_lines(run, summary))
+	if not text:
+		return head
+	text = f"{head}\n\n{text}"
+	if len(text) <= MAX_REPORT:
+		return text
+	return text[: MAX_REPORT - len(REST) - 2].rstrip() + "\n\n" + REST
+
+
+def report_lines(run: str, summary: str) -> list[str]:
+	"""What the run told the person, as plain lines: the text of each ``notify.owner`` step in
+	step order (stored in the step's output), else the run's summary, else the text output of
+	the last step that has one."""
 	steps = frappe.get_all(
 		RUN_STEP,
 		filters={"run": run, "status": "ok"},
@@ -114,13 +135,7 @@ def _report(run: str, head: str, summary: str) -> str:
 	if not body:
 		later = [_text_of(r.output_json) for r in steps]
 		body = [t for t in later[-1:] if t]
-	text = "\n\n".join(_lines(t) for t in body)
-	if not text:
-		return head
-	text = f"{head}\n\n{text}"
-	if len(text) <= MAX_REPORT:
-		return text
-	return text[: MAX_REPORT - len(REST) - 2].rstrip() + "\n\n" + REST
+	return [line for t in body for line in _plain(t).splitlines() if line.strip()]
 
 
 def _text_of(raw) -> str:
@@ -132,11 +147,6 @@ def _text_of(raw) -> str:
 	if isinstance(out, dict):
 		out = out.get("text")
 	return out if isinstance(out, str) else ""
-
-
-def _lines(text: str) -> str:
-	"""Plain text with its line breaks kept: one chat paragraph per line, so a list stays readable."""
-	return "\n\n".join(line for line in _plain(text).splitlines() if line.strip())
 
 
 def _cap(text: str) -> str:
@@ -191,3 +201,60 @@ def _post(conversation: str, owner: str, content: str, key: str, title: str, sta
 
 def _ref(key: str) -> dict:
 	return {"ref_doctype": RUN, "ref_name": key}
+
+
+# --- a run a Telegram button started ---------------------------------------------------------
+
+# The first message stays phone short; Show more sends the rest.
+TELEGRAM_FIRST = 1500
+TELEGRAM_STATE = {
+	"completed": "Finished.",
+	"failed": "Did not finish.",
+	"stopped": "Stopped.",
+}
+TOLD_KEY = "jarvis:tg_run_told:{0}"
+TOLD_TTL_SEC = 86400
+
+
+def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -> None:
+	from jarvis.agents import channels, telegram_buttons, telegram_out
+	from jarvis.agents import telegram_layouts as layout
+
+	origin = state.get(S.TELEGRAM_KEY) or {}
+	account, sender = origin.get("account"), origin.get("sender")
+	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True)
+	if not routine or not isinstance(account, str) or not isinstance(sender, str):
+		return
+	agent = frappe.db.get_value(channels.AGENT, routine.agent, "agent_id")
+	# The chat must still be this person's linked chat on this agent's bot, read fresh.
+	if agent != account or channels.link_refusal(channels.session_key_for(account, sender), row.run_user):
+		return
+	if not access.may_use(routine.agent, row.run_user):
+		return
+	key = f"{run}:{row.approval_request}" if status == "waiting" else f"{run}:end"
+	if not frappe.cache.set(frappe.cache.make_key(TOLD_KEY.format(key)), 1, ex=TOLD_TTL_SEC, nx=True):
+		return
+	title = _plain(routine.title or row.routine)
+	if status == "waiting":
+		gate = (state.get(S.GATE_KEY) or {}).get(str(_gate_no(row, state))) or {}
+		count = len(gate.get("items") or [])
+		path = f"/jarvis/approvals/{row.approval_request}"
+		link = telegram_out.url_button(_("Open the approval"), path)
+		lines = layout.routine_result(title, _("Waiting for your approval: {0} item(s).").format(count))
+		if not link:
+			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
+		telegram_buttons.send_with(routine.agent, sender, lines, [], links=[link])
+		return
+	detail = _plain(row.error or "")
+	if label and status != "completed" and detail:
+		detail = f"{_plain(label)}: {detail}"
+	body = report_lines(run, detail) if status == "completed" else [detail]
+	lines = layout.routine_result(title, _(TELEGRAM_STATE[status]), body)
+	first, rest = layout.first_and_rest(lines, TELEGRAM_FIRST)
+	who = {"user": row.run_user, "agent": routine.agent, "account": account, "sender": sender}
+	buttons = [telegram_buttons.make("run_again", routine=row.routine, run=run, **who)]
+	if rest:
+		more = "\n".join(line.plain for line in rest)
+		buttons.append(telegram_buttons.make("show_more", run=run, rest=more, **who))
+	link = telegram_out.url_button(_("Open in Jarvis"), "/jarvis/agents")
+	telegram_buttons.send_with(routine.agent, sender, first, [buttons], links=[link])

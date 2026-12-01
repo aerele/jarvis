@@ -163,7 +163,13 @@ def _active_run(routine: str) -> str | None:
 
 
 def start(
-	routine: str, *, trigger: str, run_user: str, context: dict | None = None, chat: str | None = None
+	routine: str,
+	*,
+	trigger: str,
+	run_user: str,
+	context: dict | None = None,
+	chat: str | None = None,
+	telegram: dict | None = None,
 ) -> str:
 	"""Queue one run of ``routine`` as ``run_user`` and return the run name.
 
@@ -172,7 +178,8 @@ def start(
 	the first run and uses no budget. Every start passes ``door.admit`` (so a person
 	who lost the agent, a disabled user or agent, or a used-up budget starts nothing)
 	and the tool check of every step. ``chat`` is the conversation of the person's own agent chat
-	that asked for the run: its result is posted there (``run_reply``). Raises ``frappe.PermissionError`` or
+	that asked for the run: its result is posted there (``run_reply``). ``telegram`` (``{account,
+	sender}``) is the Telegram chat whose button asked for it: the result goes there instead. Raises ``frappe.PermissionError`` or
 	``frappe.ValidationError``; a refused start creates no run."""
 	if trigger not in TRIGGERS:
 		frappe.throw(_("Unknown trigger: {0}.").format(trigger))
@@ -201,6 +208,8 @@ def start(
 	}
 	if chat:
 		state[S.CHAT_KEY] = chat
+	if telegram:
+		state[S.TELEGRAM_KEY] = {"account": telegram["account"], "sender": telegram["sender"]}
 	first = step_registry.ordered(step_rows)
 	values = {
 		"routine": routine,
@@ -712,7 +721,13 @@ def _notify_done(run: str, line: str) -> None:
 	"""Tell the owner a run that finished with nothing to approve, in the same words as the run."""
 	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
-	_notify(row.run_user, routine.agent, _("Routine {0} finished").format(routine.title or row.routine), line)
+	_notify(
+		row.run_user,
+		routine.agent,
+		_("Routine {0} finished").format(routine.title or row.routine),
+		line,
+		channel=not from_telegram(run),
+	)
 
 
 def _notify_failure(run: str, error: str | None, label: str | None) -> None:
@@ -721,13 +736,28 @@ def _notify_failure(run: str, error: str | None, label: str | None) -> None:
 	word = _("failed") if row.status == "failed" else _("stopped")
 	text = f"{label}: {error}" if label else (error or "")
 	_notify(
-		row.run_user, routine.agent, _("Routine {0} {1}").format(routine.title or row.routine, word), text
+		row.run_user,
+		routine.agent,
+		_("Routine {0} {1}").format(routine.title or row.routine, word),
+		text,
+		channel=not from_telegram(run),
 	)
 
 
-def _notify(user: str, agent: str | None, subject: str, text: str) -> None:
-	"""A notice in the person's bell, plus their linked channel when the channels
-	module has ``send``. Best effort: never raises."""
+def from_telegram(run: str) -> bool:
+	"""Whether a Telegram button started ``run``: its result goes to that chat (``run_reply``),
+	so the routine's own notices skip Telegram (the person gets one message, with buttons)."""
+	raw = frappe.db.get_value(RUN, run, "state_json")
+	try:
+		state = frappe.parse_json(raw) if raw else {}
+	except Exception:
+		return False
+	return isinstance(state, dict) and bool(state.get(S.TELEGRAM_KEY))
+
+
+def _notify(user: str, agent: str | None, subject: str, text: str, *, channel: bool = True) -> None:
+	"""A notice in the person's bell, plus their linked channel (unless ``channel`` is off)
+	when the channels module has ``send``. Best effort: never raises."""
 	try:
 		frappe.get_doc(
 			{
@@ -746,10 +776,10 @@ def _notify(user: str, agent: str | None, subject: str, text: str) -> None:
 	except ImportError:
 		return
 	send = getattr(channels, "send", None)
-	if send is None or not agent:
+	if send is None or not agent or not channel:
 		return
 	try:
-		send(user, agent, f"{subject}\n{text}")
+		send(user, agent, text, subject=subject)
 	except Exception:
 		frappe.log_error(title="Routine channel notice failed")
 

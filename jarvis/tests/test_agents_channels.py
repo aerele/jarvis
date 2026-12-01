@@ -476,12 +476,20 @@ class TestChannelLink(UserAgentCase):
 	def test_send_uses_linked_sender(self):
 		self.link()
 		resp = MagicMock(status_code=200)
-		resp.json.return_value = {"ok": True}
+		resp.json.return_value = {"ok": True, "result": {"message_id": 5}}
 		with patch("jarvis.agents.channels.requests.post", return_value=resp) as post:
 			self.assertTrue(channels.send(OWNER, self.agent.name, "Report ready."))
 		url = post.call_args.args[0]
 		self.assertEqual(url, f"https://api.telegram.org/bot{TOKEN}/sendMessage")
-		self.assertEqual(post.call_args.kwargs["json"], {"chat_id": SENDER, "text": "Report ready."})
+		self.assertEqual(
+			post.call_args.kwargs["json"],
+			{
+				"chat_id": SENDER,
+				"text": "Report ready.",
+				"parse_mode": "HTML",
+				"link_preview_options": {"is_disabled": True},
+			},
+		)
 		self.assertFalse(channels.send(OTHER, self.agent.name, "Report ready."))
 
 	def test_send_failure_never_logs_token(self):

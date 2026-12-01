@@ -24,6 +24,9 @@ ORIGIN_KEY = "__origin__"
 LIMITS_KEY = "__limits__"
 # The chat conversation a run was started from (``run_reply``); a retry does not keep it.
 CHAT_KEY = "__chat__"
+# The Telegram chat a run was started from by a button (``telegram_buttons``): ``{account,
+# sender}``. Its result goes back to that chat (``run_reply``); a retry does not keep it.
+TELEGRAM_KEY = "__telegram__"
 # The gate's approved write plan per gate step_no (``steps.plan``).
 GATE_KEY = "__gate__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
@@ -37,6 +40,7 @@ META_KEYS = (
 	GATE_KEY,
 	SOURCES_KEY,
 	CHAT_KEY,
+	TELEGRAM_KEY,
 )
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.

@@ -775,6 +775,69 @@ def channel_decide(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_press(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	verb: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a next-step button of a site message on Telegram (Run again, Run now, Show
+	more). Signed like ``call_tool`` with the presser's own direct message key; the fields are
+	the runtime's own callback fields. Returns ``{ok, action: "reply" | "done", text}``
+	(``telegram_buttons``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_buttons
+
+	req = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"verb": verb,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_buttons.press(signed_key, req)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_command(
+	command: str | None = None,
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A text shortcut sent to an agent's bot (``/routines``, ``/start``, ``/help``, ``/link``),
+	answered with no model turn. Signed like ``call_tool`` with the sender's own direct message
+	key. Returns ``{ok, text}`` or ``{ok, sent: True}`` (``telegram_commands``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_commands
+
+	req = {
+		"command": command,
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"is_group": is_group,
+	}
+	return telegram_commands.command(signed_key, req)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def channel_link_claim(
 	code: str | None = None,
 	channel: str | None = None,

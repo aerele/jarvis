@@ -119,10 +119,13 @@ _unrelated(
 
 _unrelated(
 	"jarvis.api",
-	"Plugin-signed channel identity calls: the signed session key must be the sender's own Telegram key; they write only that key's session row or link row, never a conversation.",
+	"Plugin-signed channel identity calls: the signed session key must be the sender's own Telegram key; they write only that key's session row, link row, card or button row, never a conversation.",
 	"""
     channel_session
     channel_link_claim
+    channel_decide
+    channel_press
+    channel_command
     """,
 )
 

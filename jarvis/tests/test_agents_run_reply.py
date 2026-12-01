@@ -190,7 +190,7 @@ class TestRunReply(_Runner):
 		conv = self.chat()
 		run = runner.start(self.routine(self.list_step()), trigger="manual", run_user=OWNER, chat=conv)
 		frappe.db.set_value(RUN, run, "status", "running")
-		with patch.object(run_reply, "_lines", return_value="word " * 1500):
+		with patch.object(run_reply, "report_lines", return_value=["word " * 1500]):
 			runner._finish(run, "completed", "x")
 		(msg,) = self.said(conv)
 		self.assertLessEqual(len(msg.content), 4000)
