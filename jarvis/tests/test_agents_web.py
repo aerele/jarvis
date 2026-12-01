@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 from unittest.mock import patch
 
@@ -371,6 +372,21 @@ class TestWebCheck(WebCase):
 					self.assertFalse(out["allowed"])
 					self.assertEqual(self.rows()[-1].reason, reason)
 			self.assertEqual(self.check(conv, "read", f"https://{site}/x")["message"], web.OWN_SITE)
+
+	def test_the_shared_host_vectors(self):
+		"""The same list the plugin's web guard is tested with (keep both copies identical)."""
+		path = os.path.join(os.path.dirname(__file__), "web_host_vectors.json")
+		with open(path) as fh:
+			vectors = json.load(fh)
+		with patch.object(web, "own_hosts", return_value={"erp.acme.com"}):
+			for url in vectors["pass"]:
+				with self.subTest(url=url):
+					self.assertEqual(web._address_problem(url), "")
+			for url in vectors["refuse"]:
+				with self.subTest(url=url):
+					self.assertEqual(web._address_problem(url), "bad_address")
+			self.assertEqual(web._address_problem("https://erp.acme.com./x"), "own_site")
+			self.assertEqual(web._address_problem("https://eu.ERP.acme.com/x"), "own_site")
 
 	def test_the_daily_limits_per_agent(self):
 		conv = self.thread()

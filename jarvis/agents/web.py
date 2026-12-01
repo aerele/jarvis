@@ -247,7 +247,8 @@ def _audit(agent: str, person: str, kind: str, target: str, reason: str) -> None
 # --------------------------------------------------------------------------- #
 # what is stored, and the workspace's own hosts
 # --------------------------------------------------------------------------- #
-_OPAQUE_RE = re.compile(r"[A-Za-z0-9_\-+/=.%]{24,}")
+# A long run without a separator (a token, a key): hidden. ``/`` and ``.`` split it, so a path stays.
+_OPAQUE_RE = re.compile(r"[A-Za-z0-9_\-+=%]{24,}")
 
 
 def clean_target(kind: str, target) -> str:
@@ -293,23 +294,63 @@ def _safe(fn) -> str:
 		return ""
 
 
+# Names that never reach a public website (the same list as the plugin's web guard).
+RESERVED_SUFFIXES = ("localhost", "local", "internal", "home.arpa")
+_NUMERIC_LABEL_RE = re.compile(r"(0x[0-9a-f]*|[0-9]+)")
+
+
 def _address_problem(target) -> str:
-	"""``bad_address`` for an address with no public host name (none, or an IP address),
-	``own_site`` for this workspace's own hosts, else "". The plugin's guard refuses both
-	first; this is the second check, with the hosts only the site knows."""
+	"""``bad_address`` for an address that is not a plain public host name, ``own_site`` for
+	this workspace's own hosts, else "". Defence in depth and the audit's reason: the runtime's
+	fetcher is the enforcement point (it blocks private, loopback, link-local and metadata
+	addresses, pins DNS and re-checks redirects). The plugin's guard applies the same rules first
+	(shared vectors: ``tests/web_host_vectors.json``)."""
+	text = str(target or "")
 	try:
-		parts = urlsplit(str(target or ""))
-		host = (parts.hostname or "").lower().rstrip(".")
+		parts = urlsplit(text)
 	except ValueError:
 		return "bad_address"
-	if parts.scheme not in ("http", "https") or not host:
+	if parts.scheme not in ("http", "https") or "\\" in text or "@" in parts.netloc:
 		return "bad_address"
+	host = public_host(parts.hostname or "", bracketed=parts.netloc.startswith("["))
+	if not host:
+		return "bad_address"
+	return "own_site" if any(host == h or host.endswith("." + h) for h in own_hosts()) else ""
+
+
+def public_host(raw: str, *, bracketed: bool = False) -> str:
+	"""The host as a fetcher sees it (lower case, one trailing dot gone, IDNA), or "" when it
+	is not a plain public host name: an IPv6 address, anything ``inet_aton`` reads as IPv4
+	(``2130706433``, ``0x7f.1``, ``127.1``), all-number or hex labels only, a single label
+	(``localhost``, ``intranet``), or a reserved suffix (``.local``, ``.internal``, ...)."""
+	import socket
+
+	host = str(raw or "").strip().lower()
+	if bracketed or ":" in host or not host:
+		return ""
+	if host.endswith("."):
+		host = host[:-1]
+	try:
+		host = host.encode("idna").decode("ascii")
+	except (UnicodeError, ValueError):
+		return ""
+	if not host or "." not in host:
+		return ""
+	try:
+		socket.inet_aton(host)
+		return ""
+	except (OSError, ValueError):
+		pass
 	try:
 		ipaddress.ip_address(host)
-		return "bad_address"
+		return ""
 	except ValueError:
 		pass
-	return "own_site" if any(host == h or host.endswith("." + h) for h in own_hosts()) else ""
+	if all(_NUMERIC_LABEL_RE.fullmatch(label) for label in host.split(".")):
+		return ""
+	if any(host == s or host.endswith("." + s) for s in RESERVED_SUFFIXES):
+		return ""
+	return host
 
 
 # --------------------------------------------------------------------------- #
