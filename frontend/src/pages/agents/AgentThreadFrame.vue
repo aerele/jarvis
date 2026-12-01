@@ -108,6 +108,7 @@ import {
 	refuseAgentStart,
 } from "@/lib/agentThread";
 import { agentThemeVars } from "@/lib/agentTheme";
+import { useJarvisTheme } from "@/theme";
 import { waitForAgentSync } from "@/lib/agentSync";
 import { isAgentUnread, setOpenAgent } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
@@ -141,8 +142,11 @@ const current = computed(
 // The agent's accent (never on a normal chat or an agent without a preset colour): CSS variables
 // on the chat root plus a class that scopes the rules in the style block below. The accent
 // variables of the open agent thread, or null (normal chat, no preset colour).
+const { effectiveDark } = useJarvisTheme();
 const themeVars = computed(() =>
-	active.value && current.value ? agentThemeVars(current.value.avatar?.color) : null
+	active.value && current.value
+		? agentThemeVars(current.value.avatar?.color, effectiveDark.value)
+		: null
 );
 const themed = computed(() => !!themeVars.value);
 
@@ -375,10 +379,14 @@ async function onDeleted(name) {
 	border-color: var(--agent-accent) !important;
 }
 .jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) {
-	filter: brightness(0.92);
+	background: var(--agent-accent-hover) !important;
+	border-color: var(--agent-accent-hover) !important;
 }
 .jv-root.agent-themed .jv-sendbtn.ready svg,
 .jv-root.agent-themed .jv-sendbtn.ready:hover:not(:disabled) svg {
-	stroke: #fff !important;
+	stroke: var(--agent-on-accent) !important;
 }
+/* The rest of the Jarvis purple in the agent's chat comes from tokens, not from rules: the frame
+   sets --brand-1, --brand-2, --brand-grad, --link and --focus-ring on this root (lib/agentTheme.js),
+   so the spinner, the steps dot, the reply-quote bar, the context ring and every link follow. */
 </style>

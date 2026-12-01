@@ -59,7 +59,11 @@ import {
 } from "@/lib/agentThread";
 import { resetAgentUnread } from "@/lib/agentUnread";
 import { resetAgentsScreen } from "@/lib/agentsScreen";
+import { useJarvisTheme } from "@/theme";
 import AgentThreadFrame from "./AgentThreadFrame.vue";
+
+// jsdom has no matchMedia; the theme singleton reads it once (light, no change events).
+window.matchMedia ||= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 
 const agent = (name, extra = {}) => ({
 	name,
@@ -169,6 +173,41 @@ describe("AgentThreadFrame, the agent theme", () => {
 		thread("C1", "a");
 		const w = await mountFrame();
 		expect(root(w).attributes("style")).toContain("--agent-accent: #12863d");
+	});
+
+	it("replaces the Jarvis purple tokens with the agent's own inside the chat root", async () => {
+		fw.listAgents.mockResolvedValue([
+			agent("a", { avatar: { shape: "circle", color: "#7c3aed" } }),
+		]);
+		thread("C1", "a");
+		const w = await mountFrame();
+		const style = root(w).attributes("style");
+		for (const k of ["--brand-1", "--brand-2", "--brand-grad", "--link", "--focus-ring"])
+			expect(style, k).toContain(`${k}:`);
+		expect(style).toContain("--agent-on-accent: #ffffff");
+	});
+
+	it("uses the dark-theme values when the theme is dark", async () => {
+		const { theme } = useJarvisTheme();
+		theme.value = "dark";
+		try {
+			thread("C1", "a");
+			const w = await mountFrame();
+			// the light accent #2563eb stays (3.5:1 on the dark surface); the text colour is lifted
+			expect(root(w).attributes("style")).toContain("--agent-accent-text: #5182ef");
+		} finally {
+			theme.value = "light";
+		}
+	});
+
+	it("drops the agent colours when the thread is left for a normal chat", async () => {
+		thread("C1", "a");
+		const w = await mountFrame();
+		expect(root(w).attributes("style")).toContain("--brand-2");
+		clearAgentThread();
+		await flushPromises();
+		expect(root(w).attributes("style") || "").not.toMatch(/--(agent|brand|link|focus)/);
+		expect(root(w).classes()).not.toContain("agent-themed");
 	});
 
 	it("sets no variable and no class for a normal chat", async () => {

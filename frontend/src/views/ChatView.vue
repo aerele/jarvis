@@ -898,11 +898,19 @@
 							@open-attachment="openArtifact(m, $event)"
 						>
 							<template #avatar>
-								<!-- An agent's chat shows no Jarvis mark beside the answers
-								     (owner 2026-11-30): the strip above already names the agent. -->
+								<!-- An agent's chat shows the agent's own avatar where the Jarvis mark
+								     stands (owner 2026-12-01). -->
+								<AgentAvatar
+									v-if="agentMode"
+									size="chat"
+									:avatar="agentThread.avatar || {}"
+									:thinking="!!m.streaming"
+									:done="justCompletedId === m.name"
+									style="margin-top: 2px"
+								/>
 								<HolidayMark
 									:size="28"
-									v-if="!agentMode"
+									v-else
 									:radius="7"
 									:mood="
 										m.streaming
@@ -2294,8 +2302,15 @@
 					     StepsBox's own Cancel button (queued mode) calls the same
 					     cancelQueued the old chip's button did. -->
 					<div v-if="inFlightRowVisible" style="display: flex; gap: 12px">
+						<AgentAvatar
+							v-if="agentMode"
+							size="chat"
+							:avatar="agentThread.avatar || {}"
+							:thinking="!queuedTurn"
+							style="margin-top: 2px"
+						/>
 						<HolidayMark
-							v-if="!agentMode"
+							v-else
 							:size="28"
 							:radius="7"
 							:mood="queuedTurn ? 'star' : 'thinking'"
@@ -4374,6 +4389,7 @@ import { setMacroPrefill } from "@/composables/macroPrefill";
 import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
 import { agentComposerFill } from "@/composables/agentComposer";
 import AgentGreeting from "@/components/chat/AgentGreeting.vue";
+import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { setDashboardPrefill } from "@/composables/dashboardPrefill";
 import { useConfirm } from "@/composables/useConfirm";
 import { promptSupportCopy } from "@/composables/useSupportCopyPrompt";
@@ -18339,10 +18355,6 @@ onUnmounted(() => {
    of Message.vue's row. ChatView.toolDraft.spec.js ties this number to those two. */
 .jv-thread-inner {
 	--jv-reply-indent: 40px;
-}
-/* An agent's chat shows no mark beside the answers, so its cards start at the same left edge. */
-.jv-thread-inner.jv-thread-agent {
-	--jv-reply-indent: 0px;
 }
 /* Every agent-side card and note that is a direct child of the thread starts where the replies
    do, not under the avatar: the receipts, the "didn't run" tile, the pending cards, the draft
