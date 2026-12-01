@@ -434,6 +434,26 @@ class TestTelegramExperience(_Runner):
 				self.refused(self.press(button["callback_data"], 900), telegram_buttons.NOT_YOURS)
 				self.assertEqual(self.runs(routine), [])
 
+	def test_a_disabled_user_with_a_kept_link_is_refused(self):
+		routine = self.notify_routine("Hello")
+		data, message_id = self.run_now_button(routine)
+		# A disabled user keeps an active link (it works again once re-enabled, behind the checks).
+		self.addCleanup(lambda: frappe.db.set_value("User", OWNER, "enabled", 1))
+		frappe.db.set_value("User", OWNER, "enabled", 0)
+		self.refused(self.press(data, message_id), telegram_buttons.CANNOT)
+		self.assertEqual(self.command("routines"), {"ok": True, "text": telegram_commands.NOT_SET_UP})
+		self.assertEqual(self.command("link"), {"ok": True, "text": telegram_commands.NOT_SET_UP})
+		self.assertEqual(self.runs(routine), [])
+
+	def test_a_routine_already_running_says_so_and_keeps_the_button(self):
+		routine = self.notify_routine("Hello")
+		data, message_id = self.run_now_button(routine)
+		busy = runner.start(routine, trigger="manual", run_user=OWNER)
+		self.refused(self.press(data, message_id), runner.BUSY)
+		self.assertEqual(self.runs(routine), [busy])
+		row = frappe.get_all(BUTTON, filters={"verb": "run_now"}, fields=["status"])[0]
+		self.assertEqual(row.status, telegram_buttons.LIVE)
+
 	def test_the_daily_purge_drops_only_old_buttons(self):
 		routine = self.notify_routine("Hello")
 		self.run_now_button(routine)
