@@ -18,11 +18,11 @@ prefix, all per company and side (never per user):
 * the memo: set BEFORE the reader runs and owned by the job's token (the value is the in-flight token), so a
   job killed without a trace (OOM, SIGKILL) still leaves it. A job that finds a memo whose token is the live
   in-flight marker's answers `busy` (a read is running); a memo with no live marker is a bad-read memo and
-  answers `memo`. A safe normal outcome (served, a refusal, an ineligible user, a deadline cut short by a late
-  view) deletes it, only while it is still the job's own. A slow or too big read (`deadline`,
-  `too_many_lines`, `assemble_budget`, an unexpected exception) turns it into a plain memo for `MEMO_TTL_S`; a
-  deterministic fallback (`control_total`, `pin_drift`...) or a probe that says "too big" for
-  `SHORT_MEMO_TTL_S`.
+  answers `memo`. A safe normal outcome (served, a refusal, an ineligible user, a user the reader refuses with a
+  `PermissionError`, a deadline cut short by a late view) deletes it, only while it is still the job's own. A
+  slow or too big read (`deadline`, `too_many_lines`, `assemble_budget`, an unexpected exception) turns it into
+  a plain memo for `MEMO_TTL_S`; a deterministic fallback (`control_total`, `pin_drift`...) or a probe that says
+  "too big" for `SHORT_MEMO_TTL_S`.
 
 A DB error that may have rolled back the snapshot transaction (a deadlock, a lock wait, a lost connection)
 is swallowed like any other reader error, but it also breaks the snapshot view (`poison_view`): with
@@ -356,6 +356,10 @@ def _run_reader(company, side, as_of, window_start, window_end, started, record,
 		memo_ttl = _memo_ttl(fallback.reason, cut)
 	except CalendarSourceUnavailable as refusal:
 		record[REFUSED] = safe_code(refusal, "unknown")
+	except frappe.PermissionError as refusal:
+		# This user cannot read a doctype the rows hold (Frappe 15: Customer Group or Territory for an Accounts
+		# Manager). Like `ineligible` it is this user's own refusal: no memo, so the other users are served.
+		record[EXCEPTION] = type(refusal).__name__
 	except Exception as exc:
 		record[EXCEPTION] = type(exc).__name__
 		memo_ttl = MEMO_TTL_S

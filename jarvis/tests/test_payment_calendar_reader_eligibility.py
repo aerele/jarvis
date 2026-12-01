@@ -285,9 +285,9 @@ class TestIneligibilityReasons(TestCase):
 
 	def test_the_audited_source_names_are_derived_from_the_audited_hooks(self):
 		every_path = {path for paths in eligibility.AUDITED_HOOKS.values() for path in paths}
-		self.assertEqual(set(eligibility._AUDITED_SOURCE_NAMES), every_path)
-		self.assertEqual(len(eligibility._AUDITED_SOURCE_NAMES), 4)
-		self.assertEqual(list(eligibility._AUDITED_SOURCE_NAMES), sorted(every_path))
+		self.assertEqual(set(eligibility.AUDITED_SOURCE_NAMES), every_path)
+		self.assertEqual(len(eligibility.AUDITED_SOURCE_NAMES), 4)
+		self.assertEqual(list(eligibility.AUDITED_SOURCE_NAMES), sorted(every_path))
 
 	def test_audited_hooks_are_the_company_restriction_functions(self):
 		self.assertEqual(
@@ -496,7 +496,7 @@ class TestReaderIneligibility(TestCase):
 		self.assertTrue(all(name.startswith(RESTRICTION) for name in names))
 
 	def test_a_pin_drift_of_the_audited_sources_is_ineligible_only_when_a_hook_is_registered(self):
-		self.pin_drift.return_value = list(eligibility._AUDITED_SOURCE_NAMES)
+		self.pin_drift.return_value = list(eligibility.AUDITED_SOURCE_NAMES)
 		hooks = {"permission_query_conditions": {"*": [AUDITED_QUERY]}, "has_permission": {}}
 		real = frappe.get_hooks
 
@@ -675,7 +675,7 @@ class TestReaderIneligibility(TestCase):
 		for proved in (True, False):
 			with self.subTest(proved=proved):
 				self.pin_drift.reset_mock()
-				self.pin_drift.return_value = list(eligibility._AUDITED_SOURCE_NAMES)
+				self.pin_drift.return_value = list(eligibility.AUDITED_SOURCE_NAMES)
 				hooks = {"permission_query_conditions": {"*": [AUDITED_QUERY]}, "has_permission": {}}
 				real = frappe.get_hooks
 

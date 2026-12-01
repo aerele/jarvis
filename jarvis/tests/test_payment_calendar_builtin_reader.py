@@ -1188,11 +1188,11 @@ class TestBuiltinReaderCore(ReaderCase):
 						self.reader_result("Receivable")
 					except ReaderFallback:
 						pass
-				covers.assert_called_once_with(eligibility._AUDITED_SOURCE_NAMES)
+				covers.assert_called_once_with(eligibility.AUDITED_SOURCE_NAMES)
 				self.assertIs(ineligibility.call_args.kwargs["audited_sources_ok"], answer)
 
 	def test_the_installed_major_covers_the_audited_hook_sources_on_16_only(self):
-		self.assertIs(compatibility.reader_pins_cover(eligibility._AUDITED_SOURCE_NAMES), not IS_V15)
+		self.assertIs(compatibility.reader_pins_cover(eligibility.AUDITED_SOURCE_NAMES), not IS_V15)
 
 	def test_amounts_near_ten_billion_pass_the_control_total(self):
 		"""Float sums of such amounts drift by micro-units: far below half a unit, so the check still holds."""
