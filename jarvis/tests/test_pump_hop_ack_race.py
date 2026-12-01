@@ -40,8 +40,9 @@ ROOT_KEY = "agent:main:dashboard:jarvis-chat-r2-root"
 AGENT_KEY = "agent:agent-u-0123456789:dashboard:jarvis-chat-r2-agent"
 
 # Short hops: the first hop ends long before its held ack comes back.
-SOFT_S = 0.4
-HARD_S = 0.9
+# The soft budget starts before the hop connects and reconciles, so keep margins wide.
+SOFT_S = 2.0
+HARD_S = 3.0
 
 
 class _Conn:
@@ -302,9 +303,9 @@ class TestAckInsideTheHardDeadline(_HopRaceCase):
 		self._ready_turn(rid, ROOT_KEY)
 		self.gw.hold_ack.add(rid)
 		# The held ack comes back 0.3 s past the soft budget, inside the hard one.
-		release = threading.Timer(SOFT_S + 0.3, self.gw.release, args=(rid,))
+		release = threading.Timer(SOFT_S + 1.0, self.gw.release, args=(rid,))
 		release.start()
-		out = self._hop(0, soft=SOFT_S, hard=SOFT_S + 1.5)
+		out = self._hop(0, soft=SOFT_S, hard=SOFT_S + 4.0)
 		release.join()
 		self.assertEqual(out["exit"], "handoff")
 		self.assertEqual(self._state(rid), "streaming")
@@ -340,9 +341,9 @@ class TestAckInsideTheHardDeadline(_HopRaceCase):
 			last_event_seq=2,
 			dispatch_payload=json.dumps({"session_key": ROOT_KEY, "message": "hi"}),
 		)
-		out = self._hop(0, soft=SOFT_S, hard=SOFT_S + 3.0)
+		out = self._hop(0, soft=SOFT_S, hard=SOFT_S + 6.0)
 		self.assertEqual(out["exit"], "handoff")
-		self.assertLess(out["seconds"], SOFT_S + 1.5, "did not wait for the hard deadline")
+		self.assertLess(out["seconds"], SOFT_S + 4.0, "did not wait for the hard deadline")
 		self.assertEqual(self.gw.sends_for(rid), [], "an acked turn is never re-sent")
 		self.assertEqual(self._state(rid), "streaming")
 
@@ -360,7 +361,7 @@ class TestUnackedAdoptionLimits(_HopRaceCase):
 		amsg = self._lost_ack(rid)
 		self.gw.mute.add(rid)
 		with _short_ack_window():
-			self._hop(1, soft=1.5, hard=2.0)
+			self._hop(1, soft=3.0, hard=4.0)
 		# The runtime may still run it, so this is the ack-timeout park (banner, composer
 		# unlocked), never an error that says nothing changed.
 		self.assertEqual(self._state(rid), "recovering")
@@ -376,17 +377,19 @@ class TestUnackedAdoptionLimits(_HopRaceCase):
 		self._lost_ack(rid)
 		self.gw.reject_resend[rid] = "policy_denied"
 		with _short_ack_window(), _fast_adopt_retry():
-			self._hop(1, soft=1.5, hard=2.0)
+			self._hop(1, soft=3.0, hard=4.0)
 		self.assertEqual(self._state(rid), "recovering")
 		self.assertFalse(self._val(rid, "error"))
 		self.assertEqual(len(self.gw.runs), 1)
+		# Only "being admitted, retry" is retried: a refusal parks at once.
+		self.assertEqual(len(self.gw.sends_for(rid)), 2)
 
 	def test_a_stopped_turn_is_not_resent(self):
 		rid = "pmp_r2_stop"
 		self._lost_ack(rid)
 		frappe.db.set_value("Jarvis Chat Turn", rid, "cancel_requested", 1, update_modified=False)
 		frappe.db.commit()
-		self._hop(1, soft=1.0, hard=1.5)
+		self._hop(1, soft=3.0, hard=4.0)
 		self.assertEqual(len(self.gw.sends_for(rid)), 1, "the Stop wins: no re-send")
 		self.assertNotEqual(self._state(rid), "dispatching")
 
@@ -403,7 +406,7 @@ class TestUnackedAdoptionLimits(_HopRaceCase):
 			update_modified=False,
 		)
 		frappe.db.commit()
-		self._hop(1, soft=1.0, hard=1.5)
+		self._hop(1, soft=3.0, hard=4.0)
 		self.assertEqual(len(self.gw.sends_for(rid)), 1)
 		self.assertEqual(self._state(rid), "recovering")
 
@@ -422,7 +425,7 @@ class TestUnackedAdoptionLimits(_HopRaceCase):
 			scheduled.append((run_id, ctx.quiet_waits.get(run_id)))
 
 		with patch.object(pump, "_schedule_adopted_check", spy):
-			self._hop(1, soft=1.0, hard=1.5)
+			self._hop(1, soft=3.0, hard=4.0)
 		self.assertEqual(self._state(rid), "streaming", "acked by the duplicate answer")
 		self.assertEqual(self._val(rid, "gateway_run_id"), rid)
 		self.assertEqual([r for r, _ in scheduled], [rid, rid])

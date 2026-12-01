@@ -139,8 +139,8 @@ ACK_TIMEOUT_S = 15.0
 # the previous hop. It sends the same request again under the same idempotency key: the
 # runtime answers a repeated key from its record of the first request and never starts a
 # second run ("being admitted, retry" while it still admits, then `in_flight` or the
-# cached ack). A refused or lost re-send is retried every ADOPT_RETRY_S within the ack
-# window, then the turn parks `recovering` like any ack-timeout. A claim older than
+# cached ack). "Being admitted, retry" is retried every ADOPT_RETRY_S within the ack
+# window; any other refusal, or no answer, parks the turn `recovering` (ack-timeout). A claim older than
 # ADOPT_MAX_AGE_S (the pump was gone for minutes) is parked, not sent again.
 ADOPT_RETRY_S = 1.0
 ADOPT_MAX_AGE_S = 300
@@ -2086,6 +2086,7 @@ def run_pump_hop(
 			io_deferrals=ctx.io_deferrals,
 			sends_returned=ctx.sends_returned,
 			abort_retries=ctx.abort_retries,
+			waited_for_ack=int(ctx.sends_closed),
 		)
 	return {"acquired": True, "exit": outcome, "epoch": epoch}
 
@@ -2100,8 +2101,10 @@ def _hop_continues(ctx: PumpContext) -> bool:
 		return False
 	if now < ctx.soft_deadline:
 		return True
+	if not ctx.pending_acks:
+		return False
 	ctx.sends_closed = True
-	return bool(ctx.pending_acks)
+	return True
 
 
 # --------------------------------------------------------------------------- #
@@ -3830,8 +3833,10 @@ def _adopted_send_failed(
 	ctx: PumpContext, pa: _PendingAck | None, exc: AgentUnreachableError, *, ad: _Adoption | None = None
 ) -> None:
 	"""A re-send failed or got no answer. A refusal of the SECOND copy proves nothing
-	about the first (it may be running), so this is never the definite-rejection error:
-	retry inside the ack window, then park ``recovering`` like an ack-timeout."""
+	about the first (it may be running), so this is never the definite-rejection error.
+	The runtime's "being admitted, retry the same request" (``UNAVAILABLE``) is retried
+	inside the ack window; anything else, or the window running out, parks
+	``recovering`` like an ack-timeout."""
 	ad = ad or pa.adopted
 	run_id = ad.r["run_id"]
 	if pa is not None:
@@ -3840,7 +3845,8 @@ def _adopted_send_failed(
 		"adopt_resend_failed", target=ctx.relay_target_id, run_id=run_id, code=getattr(exc, "code", None)
 	)
 	now = _monotonic()
-	if ad.until is not None and now + ADOPT_RETRY_S < ad.until:
+	retryable = getattr(exc, "code", None) == "UNAVAILABLE"
+	if retryable and ad.until is not None and now + ADOPT_RETRY_S < ad.until:
 		ad.due = now + ADOPT_RETRY_S
 		ctx.pending_adoptions[run_id] = ad
 		return
