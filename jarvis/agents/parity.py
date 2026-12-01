@@ -5,7 +5,7 @@ One table (Amendments 24). The persona's "you can" phrases for the agent's own s
 the three cannot drift. ``how``: ``chat`` (the agent does it, no card), ``card`` (the agent does
 it, the owner confirms a card), ``both`` (some actions at once, some with a card), ``person`` (only
 the person, on the screen). ``when`` names the switch that makes the row real for an agent:
-``always``, ``routines``, ``apps``, ``telegram``, ``computer``. ``say`` is the phrase the persona
+``always``, ``routines``, ``apps``, ``telegram``, ``computer``, ``web``. ``say`` is the phrase the persona
 uses ("" when the persona does not name it: the tool or another section says it).
 """
 
@@ -45,7 +45,7 @@ TABLE = (
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(
 		"extras_off",
-		"Switch off an extra (routines, apps, files, memory, computer)",
+		"Switch off an extra (routines, apps, files, memory, computer, web)",
 		CHAT,
 		"my_settings off",
 		"always",
@@ -66,6 +66,8 @@ TABLE = (
 	("app_connect", "Connect an app (its sign-in)", PERSON, "", "apps", "connect their own apps"),
 	("app_actions", "Pick app actions for a custom agent", PERSON, "", "never", ""),
 	("memory", "Read, change and clear its memory of the person", CHAT, "recall, remember", "always", ""),
+	# Step 1 of the web: the runtime's own search (where the workspace has one) and page reader.
+	("web", "Search the web and read public pages", CHAT, "web_search, web_fetch", "web", ""),
 	(
 		"telegram_link",
 		"Link or unlink their Telegram",

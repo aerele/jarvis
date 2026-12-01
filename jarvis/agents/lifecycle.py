@@ -98,6 +98,8 @@ def on_user_trash(doc, method=None) -> None:
 
 	computer.safely(lambda: computer.release_for_person(user, "the person was deleted"))
 	frappe.db.delete(COMPUTER_ACTION, {"person": user})
+	# Their web searches and page reads (step 1 of the web).
+	frappe.db.delete("Jarvis Web Action", {"person": user})
 	frappe.db.delete(COMPUTER_SESSION, {"person": user})
 	# Their saved logins and the stored passwords (RC23): never kept for anyone else.
 	from jarvis.agents import site_logins

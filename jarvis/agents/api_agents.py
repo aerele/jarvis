@@ -49,6 +49,7 @@ UPDATE_KEYS = frozenset(
 		"routines_enabled",
 		"apps_enabled",
 		"files_enabled",
+		"web_enabled",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"computer",
@@ -494,6 +495,7 @@ def _apply(doc, key: str, value) -> None:
 		"telegram_enabled",
 		"computer",
 		"computer_ask_first",
+		"web_enabled",
 		*user_agents.ADDON_DEFAULTS,
 	):
 		doc.set(key, cint(value))

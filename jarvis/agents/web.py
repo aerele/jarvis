@@ -1,0 +1,334 @@
+"""Web search and the page reader for user agents (step 1 of "search and read the web without
+the browser").
+
+An agent with its ``web_enabled`` switch on (on by default) gets the runtime's own page reader,
+and its web search where the workspace has one, as two plain names on its allow list. Nothing
+changes for a site until an operator turns on ``agents_web_enabled`` in its site config.
+
+Search is a separate, conservative operator value: ``agents_web_search`` in site config. Unset
+(the default) means the agent has no search, only the reader, and its persona says so. ``native``
+means the model's own search serves it (a Claude subscription tenant, and the runtime keeps that
+search for the agent). Step 2 adds ``provider`` (a search provider key set by the control plane).
+
+Every search and every page read of an agent passes the plugin's web guard first, then
+``check`` here (one signed call per event): the person is resolved from the session key, the
+agent's and the site's switches are read fresh, the per-agent daily limits are counted and one
+``Jarvis Web Action`` row is written, allowed or refused. The plugin refuses on any failure.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from urllib.parse import urlsplit
+
+import frappe
+from frappe.utils import cint, get_datetime, getdate
+
+from jarvis.chat import user_agents
+
+ACTION = "Jarvis Web Action"
+FIELD = "web_enabled"
+SITE_FLAG = "agents_web_enabled"
+SEARCH_CONF = "agents_web_search"
+SEARCHES_CONF = "agents_web_searches_per_day"
+READS_CONF = "agents_web_reads_per_day"
+DEFAULT_SEARCHES = 60
+DEFAULT_READS = 200
+# The runtime's own names. Never prefixed, never picked, never stored in ``tools_json``.
+SEARCH_TOOL = "web_search"
+READ_TOOL = "web_fetch"
+WEB_TOOLS = (SEARCH_TOOL, READ_TOOL)
+SEARCH, READ = "search", "read"
+KINDS = {SEARCH_TOOL: SEARCH, READ_TOOL: READ, SEARCH: SEARCH, READ: READ}
+# The search sources an operator may name. ``native``: the model's own search (step 1).
+SEARCH_SOURCES = ("native",)
+MAX_TARGET = 200
+MAX_ACTIVITY = 200
+_RULE_RE = re.compile(r"[a-z_]{1,32}")
+
+# Every refusal is one plain sentence the model repeats to the person.
+NOT_TO_WEB = "I cannot send that to the web. Search with general words only."
+WEB_OFF = "Web search is off for this agent. Its owner can switch it on in its settings."
+WEB_SITE_OFF = "The web is not available on this site."
+NO_SEARCH = "I can read a page when I have its address, but I cannot search the web here."
+SEARCH_LIMIT = "This agent has done all the web searches it may do today. Try again tomorrow."
+READ_LIMIT = "This agent has read all the pages it may read today. Try again tomorrow."
+NOT_THIS_AGENT = "This agent cannot use the web for this person now."
+OWN_SITE = "I cannot read this workspace's own sites from the web."
+
+
+# --------------------------------------------------------------------------- #
+# switches
+# --------------------------------------------------------------------------- #
+def enabled() -> bool:
+	"""The operator's switch (site config ``agents_web_enabled``, off by default), while user
+	agents are on too. False on any read failure."""
+	try:
+		return user_agents.is_enabled() and bool(cint(frappe.conf.get(SITE_FLAG)))
+	except Exception:
+		return False
+
+
+def search_source() -> str:
+	"""``native`` when the operator says the model's own search serves this workspace, else ""
+	(no search: the reader only). Case and spaces do not matter; anything else is ""."""
+	try:
+		value = frappe.conf.get(SEARCH_CONF)
+	except Exception:
+		return ""
+	value = value.strip().lower() if isinstance(value, str) else ""
+	return value if value in SEARCH_SOURCES else ""
+
+
+def switch_on(row) -> bool:
+	"""The agent's own switch. On by default: a row read without the field is on."""
+	value = row.get(FIELD) if row is not None else None
+	return True if value is None else bool(cint(value))
+
+
+def search_for(row) -> bool:
+	"""Whether this agent can search: the site has a search source and, for the model's own
+	search, the agent runs on the workspace default or on a Claude model (another provider's
+	model has no such search)."""
+	source = search_source()
+	if not source:
+		return False
+	model = (row.get("model_ref") or "").strip() if row is not None else ""
+	return not model or model.split("/", 1)[0] == "anthropic"
+
+
+def tools_for(row, tools: list[str] | None = None) -> list[str]:
+	"""The runtime names this agent gets: ``web_fetch``, and ``web_search`` when it can search.
+	None while the site or the agent has the web off, or when the agent's other tools
+	(``tools``, default ``effective_tools``) leave no room under ``MAX_TOOLS``."""
+	if row is None or not cint(row.get("enabled", 1)) or not switch_on(row) or not enabled():
+		return []
+	names = [READ_TOOL] + ([SEARCH_TOOL] if search_for(row) else [])
+	have = user_agents.effective_tools(row) if tools is None else tools
+	if len(have) + len(names) > user_agents.MAX_TOOLS:
+		return []
+	return names
+
+
+def mode_of(web_tools: list[str]) -> str:
+	"""``search`` (search and read), ``read`` (the reader only) or "" (no web), for the persona."""
+	have = set(web_tools or ())
+	if SEARCH_TOOL in have:
+		return SEARCH
+	return READ if READ_TOOL in have else ""
+
+
+def limits() -> dict[str, int]:
+	"""Per agent per day: ``{search, read}``. Site config overrides the defaults; a value that
+	is not a positive whole number keeps the default."""
+	out = {}
+	for kind, key, default in ((SEARCH, SEARCHES_CONF, DEFAULT_SEARCHES), (READ, READS_CONF, DEFAULT_READS)):
+		try:
+			value = cint(frappe.conf.get(key))
+		except Exception:
+			value = 0
+		out[kind] = value if value > 0 else default
+	return out
+
+
+def on_site_switch_changed() -> None:
+	"""Run after an operator changes ``agents_web_enabled`` or ``agents_web_search``: every
+	enabled agent waits for a push again (its allow list and persona change)."""
+	from jarvis.chat import user_agent_sync
+
+	names = frappe.get_all(user_agents.DOCTYPE, filters={"enabled": 1}, pluck="name")
+	if names:
+		user_agent_sync._set(names, "Pending", "")
+		user_agent_sync.request_sync()
+
+
+# --------------------------------------------------------------------------- #
+# the check (one signed call per event from the plugin's web guard)
+# --------------------------------------------------------------------------- #
+def check(session_key: str, kind: str, target: str, rule: str | None = None) -> dict:
+	"""``{allowed, message}`` for one search or page read of a user agent, and one audit row.
+
+	``rule`` is set when the plugin's guard already refused (the row records why; nothing is
+	counted). Otherwise the agent, the person, both switches, search availability, the
+	workspace's own hosts and the daily limit are checked here. Raises only on a session that
+	is not a user agent's or does not resolve to a person (the caller answers 403)."""
+	kind = KINDS.get(str(kind or "").strip().lower(), "")
+	if not kind:
+		frappe.throw("unknown web kind", frappe.ValidationError)
+	row, person = _agent_and_person(session_key)
+	clean = clean_target(kind, target)
+	reason = _rule(rule) or _refusal(row, person, kind, target)
+	_audit(row.name, person, kind, clean, reason)
+	return {"allowed": not reason, "message": message_for(reason, kind) if reason else ""}
+
+
+def _agent_and_person(session_key: str):
+	from jarvis.chat.collaboration import legacy_session_user
+
+	key = session_key if isinstance(session_key, str) else ""
+	match = user_agents.SESSION_RE.match(key) if key == key.lower() else None
+	if not match:
+		frappe.throw("not a user agent session", frappe.PermissionError)
+	person = legacy_session_user(key)
+	row = frappe.db.get_value(
+		user_agents.DOCTYPE,
+		{"agent_id": match.group(1)},
+		"*",
+		as_dict=True,
+	)
+	if not person or not row:
+		frappe.throw("unknown session", frappe.PermissionError)
+	return row, person
+
+
+def _rule(rule) -> str:
+	value = str(rule or "").strip().lower()
+	if not value:
+		return ""
+	return "guard_" + value if _RULE_RE.fullmatch(value) else "guard"
+
+
+def _refusal(row, person: str, kind: str, target) -> str:
+	from jarvis.agents import access
+
+	if not enabled():
+		return "site_off"
+	if not access.row_allows(row, person):
+		return "not_this_agent"
+	if not switch_on(row):
+		return "agent_off"
+	if kind == SEARCH and not search_for(row):
+		return "no_search"
+	if kind == READ and (problem := _address_problem(target)):
+		return problem
+	used = _used_today(row.name, kind)
+	if used >= limits()[kind]:
+		return "limit"
+	return ""
+
+
+_MESSAGES = {
+	"site_off": WEB_SITE_OFF,
+	"not_this_agent": NOT_THIS_AGENT,
+	"agent_off": WEB_OFF,
+	"no_search": NO_SEARCH,
+	"own_site": OWN_SITE,
+}
+
+
+def message_for(reason: str, kind: str) -> str:
+	if reason == "limit":
+		return SEARCH_LIMIT if kind == SEARCH else READ_LIMIT
+	return _MESSAGES.get(reason, NOT_TO_WEB)
+
+
+def _used_today(agent: str, kind: str) -> int:
+	"""Allowed calls of ``kind`` by the agent since midnight (server time), every person."""
+	start = get_datetime(getdate())
+	return frappe.db.count(ACTION, {"agent": agent, "kind": kind, "allowed": 1, "creation": [">=", start]})
+
+
+def _audit(agent: str, person: str, kind: str, target: str, reason: str) -> None:
+	# system context: the audit row of the person's own agent call, written by the server.
+	frappe.get_doc(
+		{
+			"doctype": ACTION,
+			"agent": agent,
+			"person": person,
+			"kind": kind,
+			"target": target,
+			"allowed": 0 if reason else 1,
+			"reason": reason,
+		}
+	).insert(ignore_permissions=True)
+
+
+# --------------------------------------------------------------------------- #
+# what is stored, and the workspace's own hosts
+# --------------------------------------------------------------------------- #
+_OPAQUE_RE = re.compile(r"[A-Za-z0-9_\-+/=.%]{24,}")
+
+
+def clean_target(kind: str, target) -> str:
+	"""What the audit keeps: for a read the host and path (never the query string or a user
+	name), for a search the words. Long opaque strings are hidden. At most 200 characters."""
+	text = str(target or "").strip()
+	if kind == READ:
+		try:
+			parts = urlsplit(text)
+			host = (parts.hostname or "").lower()
+			text = f"{host}{parts.path}" if host else ""
+		except ValueError:
+			text = ""
+	text = _OPAQUE_RE.sub("[hidden]", " ".join(text.split()))
+	return text[:MAX_TARGET]
+
+
+def own_hosts() -> set[str]:
+	"""The host names of this workspace: the site, its public address and the control plane."""
+	hosts = {str(getattr(frappe.local, "site", "") or "").lower()}
+	for url in (_safe(frappe.utils.get_url), _safe(_admin_url)):
+		try:
+			hosts.add((urlsplit(url or "").hostname or "").lower())
+		except ValueError:
+			pass
+	host_name = frappe.conf.get("host_name") if hasattr(frappe, "conf") else None
+	if host_name:
+		hosts.add((urlsplit(str(host_name)).hostname or str(host_name)).lower())
+	hosts.discard("")
+	return hosts
+
+
+def _admin_url() -> str:
+	from jarvis import admin_client
+
+	return admin_client._admin_url(frappe.get_cached_doc(user_agents.SETTINGS))
+
+
+def _safe(fn) -> str:
+	try:
+		return fn() or ""
+	except Exception:
+		return ""
+
+
+def _address_problem(target) -> str:
+	"""``bad_address`` for an address with no public host name (none, or an IP address),
+	``own_site`` for this workspace's own hosts, else "". The plugin's guard refuses both
+	first; this is the second check, with the hosts only the site knows."""
+	try:
+		parts = urlsplit(str(target or ""))
+		host = (parts.hostname or "").lower().rstrip(".")
+	except ValueError:
+		return "bad_address"
+	if parts.scheme not in ("http", "https") or not host:
+		return "bad_address"
+	try:
+		ipaddress.ip_address(host)
+		return "bad_address"
+	except ValueError:
+		pass
+	return "own_site" if any(host == h or host.endswith("." + h) for h in own_hosts()) else ""
+
+
+# --------------------------------------------------------------------------- #
+# the person's own activity, for the agent's panel
+# --------------------------------------------------------------------------- #
+def activity(agent: str, person: str, limit=None) -> list[dict]:
+	"""The person's own recent searches and page reads with an agent, newest first:
+	``[{at, kind: search | read, target, allowed}]``."""
+	n = max(1, min(MAX_ACTIVITY, cint(limit) or 50))
+	# system context: the role row is System Manager only (server state); the filter is the
+	# session's person, so only their own rows are read.
+	rows = frappe.get_all(
+		ACTION,
+		filters={"agent": agent, "person": person},
+		fields=["creation", "kind", "target", "allowed"],
+		order_by="creation desc",
+		limit_page_length=n,
+	)
+	return [
+		{"at": str(r.creation), "kind": r.kind, "target": r.target or "", "allowed": bool(cint(r.allowed))}
+		for r in rows
+	]

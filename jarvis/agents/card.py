@@ -206,6 +206,11 @@ def _build(row, user: str, extras: dict) -> dict:
 			"computer_sites": _computer_sites(row),
 			# Round 2 (RC19): "any" public website, or only the "list".
 			"computer_sites_mode": _computer_sites_mode(row),
+			# Step 1 of the web: the agent's own switch (on by default), whether the site offers
+			# the web, and whether this agent can also search (else it only reads pages).
+			"web_enabled": _web_switch(row),
+			"web_available": extras["web"]["available"],
+			"web_search_available": extras["web"]["available"] and _web_search_for(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).
 			"thread": extras["threads"].get(row.agent_id, {}).get("thread", ""),
 			"last_reply_at": extras["threads"].get(row.agent_id, {}).get("last_reply_at"),
@@ -288,6 +293,7 @@ def _extras(rows: list, user: str) -> dict:
 		"tokens": _tokens_set(owned),
 		"threads": _threads(ids, user),
 		"computer_available": _computer_available(rows),
+		"web": _web_available(rows),
 	}
 
 
@@ -303,6 +309,18 @@ def _computer_sites_mode(row) -> str:
 	return computer.sites_mode(row)
 
 
+def _web_switch(row) -> bool:
+	from jarvis.agents import web
+
+	return web.switch_on(row)
+
+
+def _web_search_for(row) -> bool:
+	from jarvis.agents import web
+
+	return web.search_for(row)
+
+
 def _logins_enabled() -> bool:
 	from jarvis.agents import computer
 
@@ -314,6 +332,15 @@ def _computer_available(rows: list) -> bool:
 	from jarvis.agents import computer
 
 	return bool(rows) and computer.available()
+
+
+def _web_available(rows: list) -> dict:
+	"""``{available, search}``: the site offers the web to agents (the operator's switch), and
+	whether it has a search source. Read once per list, and only for a list that has rows."""
+	from jarvis.agents import web
+
+	on = bool(rows) and web.enabled()
+	return {"available": on, "search": on and bool(web.search_source())}
 
 
 def _threads(agent_ids: list[str], user: str) -> dict[str, dict]:

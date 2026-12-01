@@ -1225,6 +1225,7 @@ permission_query_conditions.update(
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
 			("Jarvis Computer Session", "jarvis_computer_session"),
 			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
 		)
 	}
@@ -1248,6 +1249,7 @@ has_permission.update(
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
 			("Jarvis Computer Session", "jarvis_computer_session"),
 			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
 		)
 	}

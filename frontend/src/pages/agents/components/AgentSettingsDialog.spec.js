@@ -546,6 +546,50 @@ describe("AgentSettingsDialog extras", () => {
 	});
 });
 
+describe("AgentSettingsDialog web search", () => {
+	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
+
+	it("shows Web search with its line of help only while the workspace offers it", async () => {
+		let w = await mountAt("abilities");
+		expect(w.find("[data-extra='web_enabled']").exists()).toBe(false);
+		w = await mountAt("abilities", {
+			agent: agent({ web_available: true, web_enabled: true }),
+		});
+		const row = w.find("[data-extra='web_enabled']");
+		expect(row.exists()).toBe(true);
+		expect(row.text()).toContain("Web search");
+		expect(row.text()).toContain("It can search the web and read public pages.");
+		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
+		expect(extra(w, "web_enabled").element.checked).toBe(true);
+		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(4);
+	});
+
+	it("is on for an older server without the key, and a turn off is saved as web_enabled 0", async () => {
+		const bare = agent({ web_available: true });
+		delete bare.web_enabled;
+		api.updateAgent.mockResolvedValue(agent({ web_available: true, web_enabled: false }));
+		const w = await mountAt("abilities", { agent: bare });
+		expect(extra(w, "web_enabled").element.checked).toBe(true);
+		expect(save(w).attributes("disabled")).toBeDefined();
+		await extra(w, "web_enabled").setValue(false);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { web_enabled: 0 });
+	});
+
+	it("is a switch of a legacy custom set too, and locked for a person who cannot edit", async () => {
+		let w = await mountAt("abilities", {
+			agent: agent({ ability: "custom", ability_label: "Custom", web_available: true }),
+		});
+		expect(w.find("[data-extra='web_enabled']").exists()).toBe(true);
+		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
+		w = await mountAt("abilities", {
+			agent: agent({ can_edit: false, is_owner: false, web_available: true }),
+		});
+		expect(extra(w, "web_enabled").attributes("disabled")).toBeDefined();
+	});
+});
+
 describe("AgentSettingsDialog ask before opening the computer", () => {
 	const computerAgent = (extra = {}) =>
 		agent({

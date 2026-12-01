@@ -5,7 +5,7 @@ One tool, ``my_settings``, with an ``action``:
 * reads, no card: ``show`` (its settings in plain words) and ``apps`` (the person's connected apps,
   whether this agent may use them, and the link where the person connects one);
 * narrowing, no card, owner only: ``off`` (switch off an extra: routines, apps, files, memory, the
-  computer) and ``sites`` when the new list only removes sites;
+  computer, the web) and ``sites`` when the new list only removes sites;
 * the person's own sign-in, no card: ``disconnect`` (end their sign-in to one app);
 * widening or changing what later chats do, a confirm card for the owner: ``on`` (an extra),
   ``sites`` that adds a site or opens every public site, ``change`` (name, instructions, model).
@@ -40,6 +40,7 @@ SWITCHES = {
 	"files": "files_enabled",
 	"memory": "memory_enabled",
 	"computer": "computer",
+	"web": "web_enabled",
 }
 SWITCH_WORDS = {
 	"routines": "Routines",
@@ -47,6 +48,7 @@ SWITCH_WORDS = {
 	"files": "Files and exports",
 	"memory": "Memory",
 	"computer": "The computer",
+	"web": "Web search",
 }
 CHANGE_FIELDS = {"agent_name": "Name", "instructions": "Instructions", "model_ref": "Model"}
 CONNECT_LINK = api_agents.CATALOGUE_ROUTE
@@ -128,7 +130,7 @@ def show(agent: str, user: str) -> dict:
 	out = {
 		"name": row.agent_name,
 		"you_are": "the owner" if owner else "a person it is shared with (only the owner changes settings)",
-		"switches": {word: bool(_on(row, field)) for word, field in SWITCHES.items()},
+		"switches": {word: bool(_on(row, field)) for word, field in _switches().items()},
 		"telegram": bool(cint(row.telegram_enabled)),
 		"shared": (row.visibility or "Private") == "Shared",
 	}
@@ -314,10 +316,18 @@ def _fields_of(call: dict) -> dict:
 	raise PermissionDeniedError(self_routines.NOT_HERE)
 
 
+def _switches() -> dict:
+	"""The extras of this site: the web only while the operator offers it."""
+	from jarvis.agents import web
+
+	return SWITCHES if web.enabled() else {k: v for k, v in SWITCHES.items() if k != "web"}
+
+
 def _switch(args, agent: str) -> str:
 	what = args.get("what") if isinstance(args, dict) else None
-	if what not in SWITCHES:
-		frappe.throw(_(UNKNOWN_SWITCH).format(", ".join(SWITCHES)))
+	switches = _switches()
+	if what not in switches:
+		frappe.throw(_(UNKNOWN_SWITCH).format(", ".join(switches)))
 	field = SWITCHES[what]
 	if field in (user_agents.ADDON_APPS, user_agents.ADDON_FILES):
 		# A Custom agent has only the routines switch of the extras (Amendments 21).
@@ -354,6 +364,10 @@ def _sites_of(row) -> list[str]:
 def _on(row, field: str) -> int:
 	if field in user_agents.ADDON_DEFAULTS:
 		return int(user_agents.addon_on(row, field))
+	if field == "web_enabled":
+		from jarvis.agents import web
+
+		return int(web.switch_on(row))
 	return cint(row.get(field))
 
 

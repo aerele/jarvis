@@ -648,6 +648,32 @@ def pairing_challenge(nonce: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def web_check(kind: str | None = None, target: str | None = None, rule: str | None = None) -> dict:
+	"""May this user agent search the web or read this page now? Signed exactly like ``call_tool``.
+
+	The plugin's web guard calls it once per search or page read of a user agent session, after
+	its own rules (``rule`` is set when they already refused: the row records why). Answers
+	``{allowed, message}`` and writes one ``Jarvis Web Action`` row (``jarvis.agents.web``). A
+	session that is not a user agent's, or that resolves to nobody, is a 403: the plugin refuses
+	on anything but an allowed answer."""
+	try:
+		session_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import web
+
+	try:
+		return web.check(str(session_key), kind or "", target or "", rule)
+	except frappe.PermissionError:
+		frappe.local.response.http_status_code = 403
+		return _error("PermissionError", "this session cannot use the web")
+	except frappe.ValidationError:
+		frappe.local.response.http_status_code = 400
+		return _error("InvalidArgumentError", "unknown web kind")
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def vouch_session(pinned_instance_id: str | None = None) -> dict:
 	"""Does this site know the plugin session key? Signed exactly like ``call_tool``.
 

@@ -89,6 +89,7 @@ NOT_RENAMABLE = (
 	"Jarvis Channel Link Code",
 	"Jarvis Computer Session",
 	"Jarvis Computer Action",
+	"Jarvis Web Action",
 )
 
 NOT_RENAMABLE_CHILD = (

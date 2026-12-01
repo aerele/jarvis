@@ -43,6 +43,7 @@ SYNC_FIELDS = (
 	"routines_enabled",
 	"apps_enabled",
 	"files_enabled",
+	"web_enabled",
 	"telegram_enabled",
 	"telegram_bot_token",
 	"computer",

@@ -229,6 +229,9 @@ class TestOneTable(SettingsCase):
 			"my_settings": {*self_settings.ACTIONS, "connect"},
 			"recall": {""},
 			"remember": {""},
+			# step 1 of the web: the runtime's own search and page reader (no action word)
+			"web_search": {""},
+			"web_fetch": {""},
 		}
 		for row in parity.rows():
 			if row["how"] == parity.PERSON:

@@ -453,8 +453,12 @@ async function loadModels() {
 if (props.modelValue) loadModels();
 
 // A legacy custom agent has the routines switch only: its other abilities are its own picks.
+// The web is its own switch for every agent, shown only while the workspace offers it.
+const CUSTOM_EXTRAS = ["routines_enabled", "web_enabled"];
 const extras = computed(() =>
-	props.agent.ability === "custom" ? EXTRAS.filter((x) => x.key === "routines_enabled") : EXTRAS
+	EXTRAS.filter((x) => !x.needs || props.agent[x.needs]).filter(
+		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key)
+	)
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));

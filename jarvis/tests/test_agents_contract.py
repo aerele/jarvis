@@ -40,6 +40,7 @@ FIELDS = {
 		"computer",
 		"computer_ask_first",
 		"computer_sites_mode",
+		"web_enabled",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),
 	"Jarvis User Agent Connector Action": ("connector", "action"),
@@ -106,6 +107,7 @@ FIELDS = {
 		"last_used_at",
 	),
 	"Jarvis Computer Action": ("session", "agent", "person", "action", "target", "duration_ms", "ok"),
+	"Jarvis Web Action": ("agent", "person", "kind", "target", "allowed", "reason"),
 	"Jarvis Site Login": ("person", "host", "username", "secret", "label", "last_used"),
 	"Jarvis Approval Request": ("routine_run",),
 }
@@ -150,6 +152,7 @@ ENDPOINTS = {
 		"save_site_login",
 		"delete_site_login",
 	),
+	"api_web": ("list_web_activity",),
 }
 
 # (doctype, the field that names the person a row belongs to)
@@ -162,6 +165,7 @@ PRIVATE = (
 	("Jarvis Channel Link Code", "user"),
 	("Jarvis Computer Session", "person"),
 	("Jarvis Computer Action", "person"),
+	("Jarvis Web Action", "person"),
 	("Jarvis Site Login", "person"),
 )
 
@@ -198,6 +202,7 @@ def _seed_for_user_a() -> dict[str, str]:
 		"Jarvis Channel Link Code": {"code_hash": frappe.generate_hash(length=32), "user": USER_A},
 		"Jarvis Computer Session": {"agent": agent, "person": USER_A, "state": "ready"},
 		"Jarvis Computer Action": {"agent": agent, "person": USER_A, "action": "open"},
+		"Jarvis Web Action": {"agent": agent, "person": USER_A, "kind": "search", "allowed": 1},
 		"Jarvis Site Login": {
 			"person": USER_A,
 			"host": "example.com",
@@ -506,6 +511,7 @@ class TestAgentsContract(FrappeTestCase):
 				may_write = doctype not in (
 					"Jarvis Computer Session",
 					"Jarvis Computer Action",
+					"Jarvis Web Action",
 					"Jarvis Site Login",
 				)
 				self.assertEqual(frappe.get_attr(hook)(doc, "write", USER_A), may_write)

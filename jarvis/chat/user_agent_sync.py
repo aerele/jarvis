@@ -210,6 +210,7 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 			"telegram_enabled",
 			"computer",
 			"computer_sites_mode",
+			*_web_field(),
 		],
 		order_by="creation asc",
 	)
@@ -227,6 +228,14 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 	return entries
 
 
+def _web_field() -> list[str]:
+	"""``web_enabled`` once the site has the column: a bench that runs this code before its
+	migrate keeps pushing (the switch then reads as its default)."""
+	from jarvis.agents import web
+
+	return [web.FIELD] if frappe.db.has_column(DOCTYPE, web.FIELD) else []
+
+
 def _unoffered_models(rows: list) -> set:
 	"""Agent ids whose ``model_ref`` the workspace pool does not offer now. An unreadable
 	pool drops nothing: that is no proof the model is gone."""
@@ -239,13 +248,13 @@ def _unoffered_models(rows: list) -> set:
 	return {row.agent_id for row in picked if row.model_ref.strip() not in offered}
 
 
-def body_for(row, *, browser: bool = False, computer: bool = False) -> str:
+def body_for(row, *, browser: bool = False, computer: bool = False, web: str = "") -> str:
 	"""The agent's AGENTS.md: the framework sections (``agent_persona``) plus the owner's
-	instructions."""
+	instructions. ``web``: ``search``, ``read`` or "" (``web.mode_of``)."""
 	from jarvis.chat import agent_persona
 
 	return agent_persona.compose(
-		row, tools=user_agents.effective_tools(row), browser=browser, computer=computer
+		row, tools=user_agents.effective_tools(row), browser=browser, computer=computer, web=web
 	)
 
 
@@ -311,14 +320,18 @@ def sentence_for(code: str) -> str:
 
 
 def _entry(row, browser_on: bool = False, drop_model: bool = False) -> dict:
+	from jarvis.agents import web
+
 	browser = user_agents.browser_payload(row) if browser_on else None
 	tools = user_agents.effective_tools(row)
 	# The computer line only when the computer tools really reach the agent (Amendments 17).
 	computer = set(user_agents.COMPUTER_TOOLS) <= set(tools)
+	# The runtime's own web names, never prefixed: they are not Jarvis tools (step 1 of the web).
+	web_tools = web.tools_for(row, tools)
 	entry = {
 		"id": row.agent_id,
-		"body": body_for(row, browser=browser is not None, computer=computer),
-		"tools_allow": [user_agents.TOOL_PREFIX + t for t in tools],
+		"body": body_for(row, browser=browser is not None, computer=computer, web=web.mode_of(web_tools)),
+		"tools_allow": [user_agents.TOOL_PREFIX + t for t in tools] + web_tools,
 		"sandbox": bool(cint(row.allow_shell)),
 		"timeout_s": TIMEOUT_S,
 	}

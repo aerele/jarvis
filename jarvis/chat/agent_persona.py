@@ -10,7 +10,8 @@ after it. The sections come in a fixed order and are all short:
 4. ``where``      where things are: company data in the ERP, the outside world on the web
 5. ``self``       what it can do, what it cannot but the owner can switch on, and where
 6. ``jobs``       how the everyday jobs with no tool of their own are done (when it can change)
-7. ``computer``   the computer and how to research on the web (else the shell or browser lines)
+7. ``computer``   how to research on the web (search and the page reader, step 1 of the web), the
+                  computer (else the shell or browser lines)
 8. ``rules``      plain words, no jargon, what to do when access is in the way, the bracket line
 
 ``FRAMEWORK_BUDGET`` is the target for the sections together (checked by the tests). Nothing here
@@ -20,6 +21,8 @@ is repeated to the person.
 """
 
 from __future__ import annotations
+
+import re
 
 import frappe
 from frappe.utils import cint
@@ -56,11 +59,21 @@ WHERE_DATA = (
 	"Your company's data (customers, items, orders, stock, the suppliers it already has) is in "
 	"the ERP: read it there."
 )
-WHERE_WEB = (
+WHERE_WEB_TEMPLATE = (
 	"The outside world (new suppliers or customers, prices, news, public sites, anything outside your "
-	"records) is on the web: use your computer. Find, look for, near a place, cheaper "
+	"records) is on the web: {how}. Find, look for, near a place, cheaper "
 	"or best, about what the company does not have yet, means the web; check the ERP only if they ask "
 	"what they already have. Do not ask which: do it, and say where you looked."
+)
+WHERE_WEB = WHERE_WEB_TEMPLATE.format(how="use your computer")
+# Step 1 of the web: the agent searches and reads pages itself, without the browser.
+WHERE_WEB_SEARCH = WHERE_WEB_TEMPLATE.format(how="search the web")
+# The reader only (no search source on this workspace) and no computer.
+WHERE_READ_ONLY = (
+	"The outside world is on the web. You can read a page when you have its address; you cannot search."
+)
+WHERE_SEARCH_CAN_SWITCH = (
+	"To search, you need your computer: offer to switch it on in your settings (a card for your owner)."
 )
 WHERE_NO_WEB_CAN_SWITCH = (
 	"For the outside world you need your computer: offer to switch it on in your settings (a card for "
@@ -128,8 +141,20 @@ COMPUTER = (
 	'write one line first: "Opening my computer." Keep it open; close it when done. '
 	"Use it to run code, work on data and browse sites with no connected "
 	"app. {search} {attach} "
-	"Type ERP data into a site only when asked. {login}{limit}"
+	"{erp_data} {login}{limit}"
 )
+# How to research with search and the page reader (step 1 of the web). With search on, the
+# search-engine sentences of the computer (``SEARCH_BASE``) are left out: the browser is only for
+# sites that need clicking.
+WEB_SEARCH = "To find things on the web, search and read pages directly: it is fast and needs no browser."
+WEB_WITH_COMPUTER = (
+	"Open your computer only when a site needs clicking, a login, or blocks the reader. On a robot "
+	"check in the browser, stop and ask the person to take control."
+)
+WEB_REPORT = "Report names with the site of each; never invent."
+WEB_NO_DATA = "Never put ERP data in a search or a web address."
+ERP_DATA = "Type ERP data into a site only when asked."
+ERP_DATA_WEB = "Put ERP data in a site or a search only when asked."
 # The first search site is an operator value per server (site config ``computer_search``).
 SEARCH_BASE = (
 	"To research, open {url}, then open and read the best 3 to 5 results. "
@@ -154,6 +179,8 @@ LOGIN_ON = (
 )
 LOGIN_OFF = "For a login, code or payment, ask the person to take control. Never ask for or type a password."
 OWNER_HEAD = "Your owner's instructions:\n"
+# What the web lets it do, in the one-line summary (the "where" part already says it).
+WEB_SUMMARY = {"search": "search the web", "read": "read web pages"}
 
 # What the tools mean in plain words. Order is the order of the sentence.
 _CHANGE_WORDS = (
@@ -172,31 +199,36 @@ _SMALL_JOBS = (
 _EXPORTS = ("export_excel", "download_pdf", "export_query", "export_document", "report_pdf")
 
 
-def compose(row, *, tools: list[str], browser: bool = False, computer: bool = False) -> str:
-	"""The agent's whole body: the framework sections, then the owner's instructions."""
-	return (framework(row, tools=tools, browser=browser, computer=computer) + owner_text(row))[:MAX_BODY]
+def compose(row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "") -> str:
+	"""The agent's whole body: the framework sections, then the owner's instructions. ``web``:
+	``search`` (search and the page reader), ``read`` (the reader only) or "" (no web)."""
+	return (framework(row, tools=tools, browser=browser, computer=computer, web=web) + owner_text(row))[
+		:MAX_BODY
+	]
 
 
 def owner_text(row) -> str:
 	return OWNER_HEAD + (row.get("instructions") or "").strip()
 
 
-def framework(row, *, tools: list[str], browser: bool = False, computer: bool = False) -> str:
+def framework(row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "") -> str:
 	"""The framework sections joined, in their fixed order, as one text ending in a newline.
 	``tools`` is the agent's effective tool list (``user_agents.effective_tools``)."""
-	return "\n\n".join(sections(row, tools=tools, browser=browser, computer=computer)) + "\n\n"
+	return "\n\n".join(sections(row, tools=tools, browser=browser, computer=computer, web=web)) + "\n\n"
 
 
-def sections(row, *, tools: list[str], browser: bool = False, computer: bool = False) -> list[str]:
+def sections(
+	row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = ""
+) -> list[str]:
 	have = set(tools)
 	parts = [
 		frame(row),
 		STYLE,
 		TRUST,
-		where_block(have, computer=computer),
-		self_block(row, have, computer=computer),
+		where_block(have, computer=computer, web=web),
+		self_block(row, have, computer=computer, web=web),
 		jobs_line(have),
-		machine_lines(row, browser=browser, computer=computer, settings=_can_settings(have)),
+		machine_lines(row, browser=browser, computer=computer, settings=_can_settings(have), web=web),
 		RULES,
 	]
 	return [p for p in parts if p]
@@ -206,15 +238,22 @@ def _can_settings(have: set) -> bool:
 	return bool(have & set(user_agents.SETTINGS_TOOLS))
 
 
-def where_block(have: set, *, computer: bool) -> str:
-	"""Where things are: the company's data in the ERP, the outside world on the web (the computer),
-	and what to do when its own settings are in the way. Each part shows only when it applies."""
+def where_block(have: set, *, computer: bool, web: str = "") -> str:
+	"""Where things are: the company's data in the ERP, the outside world on the web (search the
+	web, or the computer), and what to do when its own settings are in the way. Each part shows
+	only when it applies."""
 	from jarvis.agents import computer as computer_module
 
 	settings = _can_settings(have)
 	parts = [WHERE_DATA]
-	if computer:
+	if web == "search":
+		parts.append(WHERE_WEB_SEARCH)
+	elif computer:
 		parts.append(WHERE_WEB)
+	elif web == "read":
+		parts.append(WHERE_READ_ONLY)
+		if settings and computer_module.available():
+			parts.append(WHERE_SEARCH_CAN_SWITCH)
 	elif settings and computer_module.available():
 		parts.append(WHERE_NO_WEB_CAN_SWITCH)
 	else:
@@ -254,44 +293,73 @@ def jobs_line(have: set) -> str:
 	return CARD_RULE + (" " + JOBS_LEAD + "; ".join(jobs) + "." if jobs else "")
 
 
-def computer_line(row, settings: bool = True) -> str:
+def computer_line(row, settings: bool = True, web: str = "") -> str:
 	"""The computer section for ``row`` (its sites mode, the login sentence for the site)."""
-	return machine_lines(row, browser=False, computer=True, settings=settings)
+	return machine_lines(row, browser=False, computer=True, settings=settings, web=web)
 
 
-def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True) -> str:
+def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True, web: str = "") -> str:
+	"""How to research and the machine the agent has. With search (``web`` ``search``) it
+	searches and reads pages itself and the computer's search-engine sentences are left out;
+	with the reader only, the computer still searches in the browser."""
 	from jarvis.agents import computer as computer_module
 
+	research = web_lines(web, computer=computer)
 	if computer:
 		login = LOGIN_ON if computer_module.logins_enabled() else LOGIN_OFF
 		site = computer_module.search_site()
-		search = SEARCH_BASE.format(url=SEARCH_URLS[site], other=SEARCH_URLS[SEARCH_OTHER[site]])
+		search = ""
+		if web != "search":
+			search = SEARCH_BASE.format(url=SEARCH_URLS[site], other=SEARCH_URLS[SEARCH_OTHER[site]])
 		limit = ""
 		if computer_module.sites_mode(row) == "list":
 			limit = LIMIT_LIST_CAN_ASK if settings else LIMIT_LIST
-		return COMPUTER.format(login=login, search=search, attach=ATTACH, limit=limit)
-	lines = [SHELL if cint(row.get("allow_shell")) else NO_SHELL, BROWSER if browser else ""]
+		text = COMPUTER.format(
+			login=login,
+			search=search,
+			attach=ATTACH,
+			limit=limit,
+			erp_data=ERP_DATA_WEB if web == "search" else ERP_DATA,
+		)
+		# Without the search sentences the template leaves a double space: one space it is.
+		return " ".join(part for part in (research, re.sub(r" {2,}", " ", text)) if part)
+	lines = [research, SHELL if cint(row.get("allow_shell")) else NO_SHELL, BROWSER if browser else ""]
 	return " ".join(line for line in lines if line)
+
+
+def web_lines(web: str, *, computer: bool) -> str:
+	"""The research sentences of step 1 of the web, "" without the web. The reader with the
+	computer adds nothing: there is no search, so the computer's search sentences stay, and the
+	runtime's own description of the reader says what it does."""
+	if web == "search":
+		parts = [WEB_SEARCH, WEB_WITH_COMPUTER if computer else "", WEB_REPORT]
+	elif web == "read" and not computer:
+		parts = [WEB_REPORT]
+	else:
+		return ""
+	if not computer:
+		parts.append(WEB_NO_DATA)
+	return " ".join(p for p in parts if p)
 
 
 # --------------------------------------------------------------------------- #
 # the self-knowledge section
 # --------------------------------------------------------------------------- #
-def self_block(row, have: set, *, computer: bool) -> str:
+def self_block(row, have: set, *, computer: bool, web: str = "") -> str:
 	"""What the agent can do now, what it cannot but its owner can switch on (and where), what
 	it cannot at all, and its channels. Built from the effective tools and the row."""
 	can = capabilities(have)
 	telegram = cint(row.get("telegram_enabled"))
 	lines = [WHERE_TELEGRAM if telegram else WHERE]
 	lines.append(f"You can: {'; '.join(can)}." if can else "You have nothing you can do yet.")
-	lines.append(_cannot_line(row, have, computer))
+	lines.append(_cannot_line(row, have, computer, web=web))
 	lines.append(DO_IT + _join(person_only(row, have, computer)) + ".")
 	routines = user_agents.ROUTINE_TOOLS[0] in have
 	lines.append(_telegram_line(row, routines))
 	if routines:
 		lines.append(ROUTINE_FIRST)
 	lines.append(NO_AGENTS)
-	lines.append(SUMMARY_LEAD + summary_line(row, have, computer))
+	lines.append(SUMMARY_LEAD + summary_line(row, have, computer, web=web))
 	return " ".join(line for line in lines if line)
 
 
@@ -334,8 +402,9 @@ def person_only(row, have: set, computer: bool) -> list[str]:
 	return parity.person_only(on)
 
 
-def _cannot_line(row, have: set, computer: bool) -> str:
+def _cannot_line(row, have: set, computer: bool, web: str = "") -> str:
 	from jarvis.agents import computer as computer_module
+	from jarvis.agents import web as web_module
 
 	custom = user_agents.level_of(row) == user_agents.LEVEL_CUSTOM
 	switch: list[str] = []
@@ -348,6 +417,9 @@ def _cannot_line(row, have: set, computer: bool) -> str:
 			switch.append("files and exports (Extras)")
 	if not computer and not set(user_agents.COMPUTER_TOOLS) <= have and computer_module.available():
 		switch.append("the computer (Computer)")
+	# With the computer the agent reaches the web anyway: the line is left out (the budget).
+	if not web and not computer and web_module.enabled() and not web_module.switch_on(row):
+		switch.append("web search (Extras)")
 	missing = []
 	if "send_email" not in have:
 		missing.append("send email")
@@ -375,7 +447,7 @@ def _telegram_line(row, routines: bool = False) -> str:
 	return ARRIVES_NO_BOT if routines else ""
 
 
-def summary_line(row, have: set, computer: bool) -> str:
+def summary_line(row, have: set, computer: bool, web: str = "") -> str:
 	"""One short line the agent says when asked what it can do, from the same tools as
 	``capabilities``; a capability that is off is never named."""
 	parts = []
@@ -390,6 +462,9 @@ def summary_line(row, have: set, computer: bool) -> str:
 		parts.append("run and manage routines")
 	if have & set(user_agents.MEMORY_TOOLS):
 		parts.append("remember things")
+	# The reader with the computer is said by the computer's own phrase (browse the web).
+	if web == "search" or (web == "read" and not computer):
+		parts.append(WEB_SUMMARY[web])
 	if set(user_agents.COMPUTER_TOOLS) <= have:
 		parts.append("use my own computer (browse the web, run code)")
 	if have & set(user_agents._CONNECTOR_TOOLS):

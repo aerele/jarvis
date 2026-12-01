@@ -27,6 +27,14 @@ export const EXTRAS = [
 		on: false,
 		help: "It can read uploaded files and make Excel and PDF files.",
 	},
+	{
+		key: "web_enabled",
+		label: "Web search",
+		on: true,
+		help: "It can search the web and read public pages.",
+		// shown only while the workspace offers it (agent.web_available)
+		needs: "web_available",
+	},
 ];
 
 // The job sentences the create wizard offers. Each fills the textarea and stays editable.

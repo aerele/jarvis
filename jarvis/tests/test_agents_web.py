@@ -1,0 +1,446 @@
+"""Step 1 of "search and read the web without the browser" for user agents.
+
+Every agent gets a "Web" extra (``web_enabled``, on by default) that adds the runtime's own page
+reader, and its search where the workspace has one, behind the operator's site switch
+``agents_web_enabled`` (off by default: nothing changes for a site until it is turned on). The
+plugin's web guard asks ``jarvis.api.web_check`` once per search or page read: the person, both
+switches and the daily limits are checked there and one ``Jarvis Web Action`` row is written.
+No model is called.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import re
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import add_days, now_datetime
+
+from jarvis import api
+from jarvis.agents import api_agents, api_web, parity, self_settings, web
+from jarvis.chat import agent_persona, user_agent_sync, user_agents
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
+from jarvis.tests.test_agents_self_knowledge import FORBIDDEN, SiteOffers, scannable, stand_in
+from jarvis.tests.test_agents_self_settings import SettingsCase
+
+CHANGE = user_agents.LEVEL_CHANGE
+CUSTOM = user_agents.LEVEL_CUSTOM
+ON = {"agents_web_enabled": 1}
+SEARCH = {"agents_web_enabled": 1, "agents_web_search": "native"}
+COMPUTER_TOOLS = set(user_agents.COMPUTER_TOOLS)
+
+
+def conf(values):
+	return patch.dict(frappe.conf, values)
+
+
+def no_conf():
+	"""Neither web key in site config, whatever the bench has."""
+	return patch.dict(frappe.conf, {"agents_web_enabled": 0, "agents_web_search": ""})
+
+
+def framework(row, web_mode: str, computer: bool | None = None) -> str:
+	tools = user_agents.effective_tools(row)
+	on = COMPUTER_TOOLS <= set(tools) if computer is None else computer
+	return agent_persona.framework(row, tools=tools, computer=on, web=web_mode)
+
+
+class WebCase(SettingsCase):
+	def entry(self, name):
+		agent_id = frappe.db.get_value(DOCTYPE, name, "agent_id")
+		return next(e for e in user_agent_sync.build_payload() if e["id"] == agent_id)
+
+	def key_of(self, conv) -> str:
+		return frappe.db.get_value("Jarvis Conversation", conv, "session_key")
+
+	def rows(self, **filters):
+		return frappe.get_all(
+			web.ACTION,
+			filters={"agent": self.agent.name, **filters},
+			fields=["person", "kind", "target", "allowed", "reason"],
+			order_by="creation asc",
+		)
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete(web.ACTION)
+
+
+# --------------------------------------------------------------------------- #
+# the switch, the sync payload and the room under the cap
+# --------------------------------------------------------------------------- #
+class TestTheWebExtra(WebCase):
+	def test_nothing_changes_while_the_operator_switch_is_off(self):
+		with no_conf():
+			entry = self.entry(self.agent.name)
+			self.assertFalse(web.enabled())
+			row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
+			tools = user_agents.effective_tools(row)
+			computer = COMPUTER_TOOLS <= set(tools)
+			old_body = agent_persona.compose(row, tools=tools, computer=computer)
+		self.assertNotIn("web_fetch", entry["tools_allow"])
+		self.assertNotIn("web_search", entry["tools_allow"])
+		self.assertEqual(entry["body"], old_body)
+		self.assertTrue(all(t.startswith(user_agents.TOOL_PREFIX) for t in entry["tools_allow"]))
+
+	def test_the_site_switch_gives_the_reader_and_search_only_with_a_source(self):
+		with conf(ON):
+			read_only = self.entry(self.agent.name)["tools_allow"]
+		with conf(SEARCH):
+			both = self.entry(self.agent.name)["tools_allow"]
+		self.assertEqual(read_only[-1:], ["web_fetch"])
+		self.assertNotIn("web_search", read_only)
+		self.assertEqual(both[-2:], ["web_fetch", "web_search"])
+		# never prefixed, never stored as picks
+		self.assertNotIn("jarvis__web_fetch", both)
+		self.assertNotIn("web", frappe.db.get_value(DOCTYPE, self.agent.name, "tools_json") or "")
+
+	def test_the_agent_switch_is_on_by_default_and_turns_it_off(self):
+		self.assertEqual(cint_of(self.agent.web_enabled), 1)
+		self.assertTrue(web.switch_on({}))
+		self.assertTrue(web.switch_on({"web_enabled": None}))
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		with conf(SEARCH):
+			self.assertFalse({"web_fetch", "web_search"} & set(self.entry(self.agent.name)["tools_allow"]))
+
+	def test_an_agent_on_another_providers_model_reads_but_does_not_search(self):
+		with conf(SEARCH):
+			self.assertTrue(web.search_for({"model_ref": ""}))
+			self.assertTrue(web.search_for({"model_ref": "anthropic/claude-sonnet-5"}))
+			self.assertFalse(web.search_for({"model_ref": "openai/gpt-5"}))
+		with conf(ON):
+			self.assertFalse(web.search_for({"model_ref": ""}))
+		with conf({**ON, "agents_web_search": " Native "}):
+			self.assertEqual(web.search_source(), "native")
+		with conf({**ON, "agents_web_search": "brave"}):
+			self.assertEqual(web.search_source(), "")
+
+	def test_the_web_gives_way_when_the_other_tools_fill_the_cap(self):
+		full = [f"t{i}" for i in range(user_agents.MAX_TOOLS - 1)]
+		row = frappe._dict(enabled=1, web_enabled=1, model_ref="")
+		with conf(SEARCH):
+			self.assertEqual(web.tools_for(row, full), [])
+			self.assertEqual(web.tools_for(row, full[:-1]), ["web_fetch", "web_search"])
+		with conf(ON):
+			self.assertEqual(web.tools_for(row, full), ["web_fetch"])
+			self.assertEqual(web.tools_for(row, full + ["t63"]), [])
+
+	def test_a_switch_change_marks_the_agent_pending_and_the_dto_says_it(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Synced")
+		with conf(SEARCH):
+			out = self.api(api_agents.update_agent, OWNER, self.agent.name, web_enabled=0)
+			self.assertEqual(out["sync"]["status"], "Pending")
+			self.assertFalse(out["web_enabled"])
+			self.assertTrue(out["web_available"])
+			self.assertTrue(out["web_search_available"])
+		with no_conf():
+			out = self.api(api_agents.get_agent, OWNER, self.agent.name)
+			self.assertFalse(out["web_available"])
+			self.assertFalse(out["web_search_available"])
+
+	def test_the_parity_table_has_the_web_row(self):
+		row = next(r for r in parity.rows() if r["key"] == "web")
+		self.assertEqual(
+			(row["how"], row["tool"], row["when"]), (parity.CHAT, "web_search, web_fetch", "web")
+		)
+		self.assertIn("web", next(r for r in parity.rows() if r["key"] == "extras_off")["what"])
+
+
+def cint_of(value) -> int:
+	return int(value or 0)
+
+
+# --------------------------------------------------------------------------- #
+# the agent switches the web from its own chat
+# --------------------------------------------------------------------------- #
+class TestMySettingsWeb(WebCase):
+	def test_off_at_once_and_on_with_a_card(self):
+		conv = self.thread()
+		with conf(ON):
+			r, token, _c = self.settings({"action": "show"}, conv=conv)
+			self.assertTrue(r["data"]["switches"]["web"])
+			r, token, _c = self.settings({"action": "off", "what": "web"}, conv=conv)
+			self.assertTrue(r["ok"], r)
+			self.assertIsNone(token)
+			self.assertEqual(self.value("web_enabled"), 0)
+			r, token, card = self.settings({"action": "on", "what": "web"}, conv=conv)
+			self.assertIsNotNone(token)
+			self.assertIn("web search", card["headline"].lower())
+			self.assertEqual(self.value("web_enabled"), 0)
+			self.confirm(token)
+			self.assertEqual(self.value("web_enabled"), 1)
+
+	def test_the_web_is_not_a_switch_while_the_site_has_it_off(self):
+		conv = self.thread()
+		with no_conf():
+			r, _t, _c = self.settings({"action": "show"}, conv=conv)
+			self.assertNotIn("web", r["data"]["switches"])
+			r, _t, _c = self.settings({"action": "off", "what": "web"}, conv=conv)
+			self.assertFalse(r["ok"])
+		self.assertIn("web", self_settings.SWITCHES)
+
+
+# --------------------------------------------------------------------------- #
+# the persona
+# --------------------------------------------------------------------------- #
+class TestWebPersona(WebCase):
+	LEAD = (
+		"To find things on the web, search and read pages directly: it is fast and needs no browser. "
+		"Open your computer only when a site needs clicking, a login, or blocks the reader. On a robot "
+		"check in the browser, stop and ask the person to take control. Report names with the site of "
+		"each; never invent."
+	)
+
+	def combinations(self):
+		for memory, comp, routines, apps, files, telegram in itertools.product((0, 1), repeat=6):
+			yield {
+				"memory_enabled": memory,
+				"computer": comp,
+				"routines_enabled": routines,
+				"apps_enabled": apps,
+				"files_enabled": files,
+				"telegram_enabled": telegram,
+			}
+
+	def test_search_with_the_computer_says_the_owners_words_and_drops_the_search_engine(self):
+		with SiteOffers():
+			text = framework(stand_in(computer=1), "search")
+		self.assertIn(self.LEAD, text)
+		self.assertIn("is on the web: search the web.", text)
+		self.assertNotIn("use your computer.", text)
+		self.assertNotIn("To research, open", text)
+		self.assertNotIn("robot check or finds nothing twice", text)
+		self.assertIn("search the web", text.split("In short: I ")[1])
+
+	def test_search_without_the_computer_has_no_browser_sentences(self):
+		with SiteOffers(computer_on=False):
+			text = framework(stand_in(), "search")
+		self.assertIn(agent_persona.WEB_SEARCH, text)
+		self.assertIn(agent_persona.WEB_REPORT, text)
+		self.assertIn(agent_persona.WEB_NO_DATA, text)
+		self.assertNotIn("Open your computer", text)
+		self.assertIn("is on the web: search the web.", text)
+
+	def test_the_reader_only_says_it_cannot_search(self):
+		with SiteOffers(computer_on=False):
+			text = framework(stand_in(), "read")
+		self.assertIn("You can read a page when you have its address; you cannot search.", text)
+		self.assertNotIn("search the web.", text)
+		self.assertIn("read web pages", text.split("In short: I ")[1])
+		with SiteOffers(computer_on=True):
+			can_switch = framework(stand_in(), "read", computer=False)
+		self.assertIn(agent_persona.WHERE_SEARCH_CAN_SWITCH, can_switch)
+
+	def test_the_computer_without_search_keeps_the_browser_search_wording(self):
+		with SiteOffers():
+			for mode in ("", "read"):
+				with self.subTest(web=mode):
+					text = framework(stand_in(computer=1), mode)
+					self.assertIn("is on the web: use your computer.", text)
+					self.assertIn("To research, open https://www.google.com/search?q=...", text)
+					self.assertIn(agent_persona.ERP_DATA, text)
+
+	def test_neither_says_it_cannot_reach_the_outside_world(self):
+		with SiteOffers(computer_on=False):
+			text = agent_persona.framework(stand_in(), tools=["get_list"], computer=False, web="")
+		self.assertIn("You cannot reach the outside world", text)
+
+	def test_web_off_is_the_old_text_byte_for_byte(self):
+		with SiteOffers():
+			for c in self.combinations():
+				row = stand_in(**c)
+				tools = user_agents.effective_tools(row)
+				on = COMPUTER_TOOLS <= set(tools)
+				self.assertEqual(
+					agent_persona.framework(row, tools=tools, computer=on),
+					agent_persona.framework(row, tools=tools, computer=on, web=""),
+				)
+
+	def test_every_combination_keeps_the_budget_and_the_ceiling(self):
+		worst = {}
+		for site in ("google", "bing", "duckduckgo"):
+			for mode in ("", "read", "search"):
+				with conf({"computer_search": site, **(ON if mode else {})}):
+					with SiteOffers(computer_on=False):
+						plain = len(framework(stand_in(), mode))
+					with SiteOffers():
+						longest = max(
+							len(framework(stand_in(computer_sites_mode=sites, **c), mode))
+							for c in self.combinations()
+							for sites in ("any", "list")
+						)
+				worst[(site, mode)] = longest
+				with self.subTest(site=site, web=mode):
+					self.assertLessEqual(plain, agent_persona.FRAMEWORK_BUDGET, "a default agent")
+					self.assertLessEqual(longest, agent_persona.FRAMEWORK_CEILING, "the fullest agent")
+
+	def test_an_agent_with_the_web_switched_off_offers_it_only_without_the_computer(self):
+		with conf(ON), SiteOffers(computer_on=False), patch.object(web, "enabled", return_value=True):
+			off = framework(stand_in(web_enabled=0), "")
+			with_computer = framework(stand_in(web_enabled=0, computer=1), "", computer=True)
+		self.assertIn("web search (Extras)", off)
+		self.assertNotIn("web search (Extras)", with_computer)
+
+	def test_no_web_text_uses_a_forbidden_word_a_dash_or_the_runtime_name(self):
+		for mode in ("read", "search"):
+			for comp in (0, 1):
+				with SiteOffers():
+					text = framework(stand_in(computer=comp), mode)
+				clean = scannable(text)
+				with self.subTest(web=mode, computer=comp):
+					self.assertIsNone(FORBIDDEN.search(clean), FORBIDDEN.search(clean))
+					self.assertNotRegex(text, "[–—]")
+					self.assertNotIn("openclaw", text.lower())
+					self.assertNotIn("web_search", text)
+					self.assertNotIn("web_fetch", text)
+
+
+# --------------------------------------------------------------------------- #
+# the check the plugin's guard calls, the limits and the audit
+# --------------------------------------------------------------------------- #
+class TestWebCheck(WebCase):
+	def check(self, conv, kind="search", target="polo t-shirt makers in Tirupur", rule=None):
+		return web.check(self.key_of(conv), kind, target, rule)
+
+	def test_an_allowed_search_and_read_write_one_row_each(self):
+		conv = self.thread()
+		with conf(SEARCH):
+			self.assertEqual(self.check(conv), {"allowed": True, "message": ""})
+			out = self.check(conv, "read", "https://www.example.com/makers/list?token=abc&page=2")
+		self.assertTrue(out["allowed"])
+		rows = self.rows()
+		self.assertEqual(
+			[(r.kind, r.allowed, r.person) for r in rows], [("search", 1, OWNER), ("read", 1, OWNER)]
+		)
+		self.assertEqual(rows[0].target, "polo t-shirt makers in Tirupur")
+		# the host and path only: never the query string
+		self.assertEqual(rows[1].target, "www.example.com/makers/list")
+
+	def test_the_runtime_names_are_accepted_as_kinds(self):
+		conv = self.thread()
+		with conf(SEARCH):
+			self.assertTrue(web.check(self.key_of(conv), "web_search", "cotton yarn price", None)["allowed"])
+			self.assertTrue(web.check(self.key_of(conv), "web_fetch", "https://example.com", None)["allowed"])
+		with conf(SEARCH), self.assertRaises(frappe.ValidationError):
+			web.check(self.key_of(conv), "browse", "x", None)
+
+	def test_a_guard_refusal_is_recorded_with_its_rule_and_never_counted(self):
+		conv = self.thread()
+		with conf(SEARCH):
+			out = self.check(conv, target="mail a@b.com and c@d.com", rule="email")
+		self.assertEqual(out, {"allowed": False, "message": web.NOT_TO_WEB})
+		row = self.rows()[0]
+		self.assertEqual((row.allowed, row.reason), (0, "guard_email"))
+		with conf(SEARCH):
+			self.check(conv, rule="Not A Rule!")
+		self.assertEqual(self.rows()[-1].reason, "guard")
+		self.assertEqual(web._used_today(self.agent.name, web.SEARCH), 0)
+
+	def test_each_switch_refuses_in_its_own_words(self):
+		conv = self.thread()
+		with no_conf():
+			self.assertEqual(self.check(conv)["message"], web.WEB_SITE_OFF)
+		with conf(ON):
+			self.assertEqual(self.check(conv)["message"], web.NO_SEARCH)
+			self.assertTrue(self.check(conv, "read", "https://example.com/a")["allowed"])
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		with conf(SEARCH):
+			self.assertEqual(self.check(conv)["message"], web.WEB_OFF)
+		frappe.db.set_value(DOCTYPE, self.agent.name, {"web_enabled": 1, "enabled": 0})
+		with conf(SEARCH):
+			self.assertEqual(self.check(conv)["message"], web.NOT_THIS_AGENT)
+		reasons = [r.reason for r in self.rows()]
+		self.assertEqual(reasons, ["site_off", "no_search", "", "agent_off", "not_this_agent"])
+
+	def test_the_workspace_own_hosts_and_addresses_without_a_public_name_are_refused(self):
+		conv = self.thread()
+		site = frappe.local.site
+		with conf(SEARCH), patch.object(web, "_admin_url", return_value="https://admin.example.net"):
+			for target, reason in (
+				(f"https://{site}/app/customer", "own_site"),
+				("https://admin.example.net/api", "own_site"),
+				("https://eu.admin.example.net/x", "own_site"),
+				("http://10.0.0.5/", "bad_address"),
+				("ftp://example.com/file", "bad_address"),
+				("not an address", "bad_address"),
+			):
+				with self.subTest(target=target):
+					out = self.check(conv, "read", target)
+					self.assertFalse(out["allowed"])
+					self.assertEqual(self.rows()[-1].reason, reason)
+			self.assertEqual(self.check(conv, "read", f"https://{site}/x")["message"], web.OWN_SITE)
+
+	def test_the_daily_limits_per_agent(self):
+		conv = self.thread()
+		with conf({**SEARCH, "agents_web_searches_per_day": 2, "agents_web_reads_per_day": 1}):
+			self.assertEqual(web.limits(), {"search": 2, "read": 1})
+			self.assertTrue(self.check(conv)["allowed"])
+			self.assertTrue(self.check(conv)["allowed"])
+			self.assertEqual(self.check(conv)["message"], web.SEARCH_LIMIT)
+			self.assertTrue(self.check(conv, "read", "https://example.com")["allowed"])
+			self.assertEqual(self.check(conv, "read", "https://example.com")["message"], web.READ_LIMIT)
+			# yesterday's calls do not count
+			frappe.db.sql(
+				f"UPDATE `tab{web.ACTION}` SET creation=%s WHERE agent=%s",
+				(add_days(now_datetime(), -1), self.agent.name),
+			)
+			self.assertTrue(self.check(conv)["allowed"])
+		with conf({**SEARCH, "agents_web_searches_per_day": "x", "agents_web_reads_per_day": -3}):
+			self.assertEqual(web.limits(), {"search": 60, "read": 200})
+
+	def test_the_limit_is_per_agent_for_every_person(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "visibility", "Shared")
+		mine, theirs = self.thread(OWNER), self.thread(OTHER)
+		with conf({**SEARCH, "agents_web_searches_per_day": 1}):
+			self.assertTrue(self.check(mine)["allowed"])
+			self.assertFalse(self.check(theirs)["allowed"])
+
+	def test_what_is_stored_is_short_and_hides_long_codes(self):
+		long_code = "sk_live_" + "A1b2C3d4" * 6
+		self.assertEqual(web.clean_target("search", f"price list {long_code}"), "price list [hidden]")
+		self.assertEqual(web.clean_target("read", "https://user:pw@Example.COM/a/b?x=1#f"), "example.com/a/b")
+		self.assertEqual(len(web.clean_target("search", "word " * 100)), web.MAX_TARGET)
+
+	def test_a_session_that_is_not_a_user_agents_is_refused(self):
+		for key in ("agent:main:dashboard:x", "agent:agent-u-0000000000:dashboard:nobody", "", None):
+			with self.subTest(key=key), conf(SEARCH), self.assertRaises(frappe.PermissionError):
+				web.check(key, "search", "x", None)
+
+	def test_the_endpoint_answers_what_the_check_says_and_403_on_a_bad_session(self):
+		conv = self.thread()
+		key = self.key_of(conv)
+		with conf(SEARCH), patch("jarvis.api.validate_plugin_request", return_value=key):
+			out = api.web_check(kind="search", target="cotton yarn")
+		self.assertEqual(out, {"allowed": True, "message": ""})
+		with conf(SEARCH), patch("jarvis.api.validate_plugin_request", return_value="agent:main:x"):
+			out = api.web_check(kind="search", target="cotton yarn")
+		self.assertEqual(frappe.local.response.http_status_code, 403)
+		self.assertNotIn("allowed", out)
+		frappe.local.response.http_status_code = 200
+
+	def test_the_person_sees_only_their_own_activity(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "visibility", "Shared")
+		mine, theirs = self.thread(OWNER), self.thread(OTHER)
+		with conf(SEARCH):
+			self.check(mine, target="mine")
+			self.check(theirs, target="theirs")
+		with _as(OWNER):
+			rows = api_web.list_web_activity(self.agent.name)["data"]
+		self.assertEqual([r["target"] for r in rows], ["mine"])
+		self.assertEqual(set(rows[0]), {"at", "kind", "target", "allowed"})
+		with _as(OTHER):
+			self.assertEqual(
+				[r["target"] for r in api_web.list_web_activity(self.agent.name)["data"]], ["theirs"]
+			)
+
+	def test_a_new_doctype_row_is_server_state_and_person_only(self):
+		conv = self.thread()
+		with conf(SEARCH):
+			self.check(conv)
+		name = frappe.get_all(web.ACTION, filters={"agent": self.agent.name}, pluck="name")[0]
+		self.assertTrue(frappe.has_permission(web.ACTION, "read", doc=name, user="Administrator"))
+		self.assertFalse(frappe.has_permission(web.ACTION, "read", doc=name, user=OTHER))
+		self.assertTrue(re.fullmatch(r"[0-9a-z]+", name))
+		self.assertEqual(json.loads(json.dumps(web.KINDS))["web_fetch"], "read")
