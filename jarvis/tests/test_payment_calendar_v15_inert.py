@@ -504,7 +504,8 @@ class TestServingOnV15(InertCase):
 	def test_an_accounts_manager_with_a_populated_unreadable_column_is_refused_exactly_as_today(self):
 		"""Class A, the other half: with a value in the Customer Group and Territory columns today's read raises
 		`PermissionError` in `_visible_rows`. The reader runs the same call on the same rows, so it raises too and
-		the router answers today's refusal; no row is served to the user."""
+		the router answers today's refusal; no row is served to the user. The refusal is the user's own, like an
+		ineligible user's: no memo and no other key is left, so the next user, and Administrator, are served."""
 		if frappe.__version__.split(".")[0] != "15":
 			self.skipTest("Frappe 16 does not raise for an unreadable column doctype")
 		fx, scope = self.fixtures()
@@ -530,6 +531,23 @@ class TestServingOnV15(InertCase):
 		self.assertEqual(outcomes[0]["path"], "today")
 		self.assertEqual(outcomes[0][routing.EXCEPTION], "PermissionError")
 		reader.assert_called_once()
+		# No memo, in-flight marker or slot is left for the company and side.
+		self.assertEqual(reader_keys(fx.company), [])
+		# A second user who may read both doctypes, and Administrator, are served: the refusal was not shared.
+		reader_user = fx.user()
+		frappe.get_doc("User", reader_user).add_roles("Sales Manager")
+		frappe.clear_cache(user=reader_user)
+		self.addCleanup(frappe.clear_cache, user=reader_user)
+		for other in (reader_user, "Administrator"):
+			with self.subTest(user=other):
+				frappe.set_user(other)
+				outcomes = []
+				with patch.object(sources, "MAX_VOUCHERS", 0):
+					served = self.read_side(sources.read_obligations, fx.company, scope, outcomes)
+				self.assertEqual((outcomes[0]["path"], outcomes[0]["outcome"]), ("reader", "served"))
+				self.assertNotIn("step", outcomes[0])
+				self.assertTrue(served["rows"])
+				self.assertEqual(reader_keys(fx.company), [])
 
 	def test_an_unsupported_major_takes_the_unsupported_major_step_and_the_reader_is_never_called(self):
 		fx, scope = self.fixtures()

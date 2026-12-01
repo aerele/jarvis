@@ -351,11 +351,13 @@ class TestPaymentCalendarCompatibility(TestCase):
 		}
 		self.assertEqual(actual, {name: (value,) for name, value in frozen.items()})
 
-	def test_the_v15_speed_pin_is_the_sixteen_hash(self):
-		self.assertEqual(
-			compatibility._SPEED_PINS["15"]["get_payment_terms"],
-			compatibility._SPEED_PINS["16"]["get_payment_terms"],
-		)
+	def test_the_installed_get_payment_terms_is_the_source_the_speed_pin_of_its_major_audited(self):
+		"""The pin of the installed major holds the hash of the installed source (not a constant against a copy)."""
+		major = erpnext.__version__.split(".")[0]
+		installed = compatibility.installed_hash("get_payment_terms")
+		self.assertIsNotNone(installed)
+		self.assertIn(installed, compatibility._SPEED_PINS[major]["get_payment_terms"])
+		self.assertTrue(compatibility.upstream_matches("get_payment_terms"))
 
 	def test_reader_pin_drift_reads_the_entry_of_the_installed_major(self):
 		for major in ("15", "16"):

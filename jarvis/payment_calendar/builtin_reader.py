@@ -70,7 +70,7 @@ from pypika.terms import Function, LiteralValue
 from jarvis.payment_calendar import batch_permission, compatibility, sources
 from jarvis.payment_calendar.books import validate_obligation_books
 from jarvis.payment_calendar.compatibility import source_profile
-from jarvis.payment_calendar.eligibility import _AUDITED_SOURCE_NAMES, reader_ineligibility
+from jarvis.payment_calendar.eligibility import AUDITED_SOURCE_NAMES, reader_ineligibility
 from jarvis.payment_calendar.errors import MISSING_KEY, TIMEOUTS, CalendarSourceUnavailable, ReaderFallback
 from jarvis.permission_hooks import effective_hooks
 
@@ -544,7 +544,7 @@ def _builtin_class():
 					self.filters.company,
 					self.account_type,
 					self.columns,
-					audited_sources_ok=compatibility.reader_pins_cover(_AUDITED_SOURCE_NAMES),
+					audited_sources_ok=compatibility.reader_pins_cover(AUDITED_SOURCE_NAMES),
 				)
 			if reasons:
 				raise ReaderFallback("ineligible", tuple(reasons))
