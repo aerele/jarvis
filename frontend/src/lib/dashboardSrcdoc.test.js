@@ -525,7 +525,7 @@ test("asRows: query/get_list arrays and non-report values are unchanged", () => 
 });
 
 test("RUNTIME_JS: data:result resolves through asRows", () => {
-	assert.ok(RUNTIME_JS.includes("p.resolve(asRows(d.rows, d.complete))"));
+	assert.ok(RUNTIME_JS.includes("asRows(d.rows, d.complete, rec && rec.onRead)"));
 });
 
 // The canvas posts the reply with postMessage; structuredClone is the same
@@ -663,4 +663,192 @@ test("filters: the author cannot reach the values through a window global", () =
 		false
 	);
 });
+<<<<<<< HEAD
 >>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
+=======
+
+// ── partial-data note: a cut source whose `complete` the page never read ──────
+// A small fake DOM + manual clock around the real runtime, so the 1.5 s idle
+// window is exercised without waiting.
+function fakeEl(tag) {
+	return {
+		tagName: tag,
+		attrs: {},
+		style: {},
+		parentNode: null,
+		textContent: "",
+		setAttribute(k, v) {
+			this.attrs[k] = v;
+		},
+	};
+}
+
+function bootRuntime(sourceNames) {
+	const posted = [];
+	const handlers = {};
+	const timers = new Map();
+	let tid = 0;
+	let now = 0;
+	const children = [];
+	const body = {
+		scrollHeight: 0,
+		appendChild(el) {
+			el.parentNode = body;
+			children.push(el);
+		},
+		removeChild(el) {
+			children.splice(children.indexOf(el), 1);
+			el.parentNode = null;
+		},
+	};
+	const sourcesJson = JSON.stringify({
+		sources: sourceNames.map((n) => ({ source_name: n, tool: "query", spec: {} })),
+	});
+	const win = {
+		document: {
+			readyState: "complete",
+			body,
+			addEventListener() {},
+			getElementById: (id) => (id === "jarvis-sources" ? { textContent: sourcesJson } : null),
+			createElement: fakeEl,
+		},
+		setTimeout: (fn, ms) => (timers.set(++tid, { fn, at: now + ms }), tid),
+		clearTimeout: (id) => timers.delete(id),
+		setInterval: () => 0,
+		clearInterval() {},
+		addEventListener: (type, fn) => (handlers[type] = fn),
+		parent: { postMessage: (m) => posted.push(m) },
+	};
+	win.window = win;
+	vm.createContext(win);
+	vm.runInContext(RUNTIME_JS, win);
+	const advance = (ms) => {
+		now += ms;
+		for (const [id, t] of [...timers]) {
+			if (t.at > now || !timers.has(id)) continue;
+			timers.delete(id);
+			t.fn();
+		}
+	};
+	// Ask for a source; answer() replies later, so a request can stay in flight.
+	const ask = (name) => {
+		const promise = win.jarvis.data(name);
+		const req = posted.filter((m) => m.type === "data").pop();
+		const answer = (rows, complete) => {
+			const reply = { jarvis: 1, type: "data:result", id: req.id, ok: true, rows };
+			if (complete !== undefined) reply.complete = complete;
+			handlers.message({ source: win.parent, data: reply });
+			return promise;
+		};
+		return { answer };
+	};
+	const load = (name, rows, complete) => ask(name).answer(rows, complete);
+	return { ask, load, advance, children, note: () => children[0] };
+}
+
+const IDLE = 1500;
+const rowsOf = (n) => Array.from({ length: n }, (_, i) => ({ i }));
+
+test("partial note: shown when a cut source's complete flag is never read", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE - 1);
+	assert.equal(rt.children.length, 0, "not before the idle window ends");
+	rt.advance(1);
+	assert.equal(rt.children.length, 1);
+	const note = rt.note();
+	assert.equal(note.textContent, "Partial data: orders returned only the first 3 rows; more exist.");
+	assert.equal(note.attrs.role, "status");
+	assert.equal(note.attrs["aria-live"], "polite");
+	assert.match(note.style.cssText, /var\(--jd-muted/);
+	assert.doesNotMatch(note.style.cssText, /#[0-9a-f]{3,6}|rgb|hsl/i);
+});
+
+test("partial note: a page that reads .complete gets no note", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	assert.equal(rows.complete, false);
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: reading the flag after the note shows removes it", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rows.complete, false);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: none for complete true or an absent flag", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	await rt.load("a", rowsOf(2), true);
+	await rt.load("b", rowsOf(2));
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: two cut sources share one element naming both", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	await rt.load("a", rowsOf(1), false);
+	await rt.load("b", rowsOf(5), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(
+		rt.note().textContent,
+		"Partial data: a returned only the first 1 row; b returned only the first 5 rows; more exist."
+	);
+});
+
+test("partial note: waits while another request is in flight", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	const slow = rt.ask("b");
+	await rt.load("a", rowsOf(2), false);
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0, "b is still pending, so the check keeps waiting");
+	await slow.answer(rowsOf(1), true);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+});
+
+test("partial note: a later complete run of the same source clears it; a re-run updates it", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	const note = rt.note();
+	await rt.load("orders", rowsOf(4), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1, "no duplicate");
+	assert.equal(rt.note(), note);
+	assert.match(note.textContent, /first 4 rows/);
+	await rt.load("orders", rowsOf(9), true);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 0);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.note(), note, "the same element is reused");
+});
+
+test("partial note: the data the page gets is unchanged", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	assert.equal(JSON.stringify(rows), '[{"i":0},{"i":1}]');
+	assert.deepEqual(Object.keys(rows), ["0", "1"]);
+	const d = Object.getOwnPropertyDescriptor(rows, "complete");
+	assert.equal(d.enumerable, false);
+	assert.equal(typeof d.get, "function");
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1, "serializing and key listing did not count as a read");
+});
+
+test("partial note: source names are set as text, never parsed as markup", async () => {
+	const evil = "<img src=x onerror=alert(1)>";
+	const rt = bootRuntime([evil]);
+	await rt.load(evil, rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.note().textContent, `Partial data: ${evil} returned only the first 2 rows; more exist.`);
+	assert.ok(!("innerHTML" in rt.note()));
+	assert.ok(!/innerHTML/.test(RUNTIME_JS.slice(RUNTIME_JS.indexOf("var partialNote"), RUNTIME_JS.indexOf("function boot"))));
+});
+>>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)
