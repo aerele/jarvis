@@ -1824,9 +1824,9 @@ Telegram keeps the six reading tools only (`TELEGRAM_READ_ONLY`). Proof:
 
 **One composer, one budget (D).** `chat/agent_persona.py` builds the body: `frame`, `style`,
 `trust`, `self`, `jobs`, `computer` (or the shell and browser lines), `rules`, then
-"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is the 2,400 character target
-for the framework part of a default agent and `FRAMEWORK_CEILING` (3,000) the ceiling for the fullest
-one; the tests check every combination of the switches. Real numbers on 2026-11-30: a plain new
+"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is the character target
+for the framework part of a default agent and `FRAMEWORK_CEILING` the ceiling for the fullest
+one (2,400 and 3,000 until Amendments 26, then 3,000 and 3,800); the tests check every combination of the switches. Real numbers on 2026-11-30: a plain new
 agent 2,171 characters; with memory, the computer (any site, logins on), Telegram and every switch
 2,969; the legacy Custom test agent "F0 Sales Helper" 2,587. The owner's own text follows. "Your owner's own permissions"
 is now "the permissions of the person you are talking to"; "say you cannot do that here" is gone
@@ -2173,3 +2173,41 @@ changes Jarvis's own records through the generic record tools.**
   answer (`_own_records.scrub`). `get_my_access` and `describe_customizations` return type names only, no rows.
 - **Persona.** `ROUTINES_CAN` now begins "list your routines (never as records)". Fullest agent 2,995
   characters, under `FRAMEWORK_CEILING`.
+
+## Amendments 26 (the agent knows where things are, and how to research; 2026-12-01)
+
+Owner's live test, agent "F0 Sales Helper": asked to find suppliers near Coimbatore, it read the ERP's
+Supplier records first, was refused, told the person to ask an admin, then (computer limited to a list of
+sites) told the person to allow web search in settings, and after the owner opened all sites it tried Bing
+about 13 times and never opened a result page, because the persona said to open no other site. The owner:
+"agent doesn't know about its environment itself".
+
+- **A new `where` section** (`agent_persona.where_block`, after `trust`, for every agent). Company data
+  (the suppliers it already has included) is in the ERP. The outside world (new suppliers or customers,
+  prices, news, public sites) is on the web, through the computer. "Find, look for, near a place, cheaper or
+  best" about what the company does not have yet means the web: do not check the ERP first unless asked
+  what they already have, do not ask which, say where you looked. Computer off: with the settings tool and a
+  site that offers the computer, it offers to switch the computer on (a card for the owner); otherwise it
+  says it cannot reach the outside world. With the settings tool it also changes its own settings itself
+  when they block it (a card) and never sends the person to settings.
+- **Access in the way** (`rules`): a refused record type is said in one line, then it goes on. Never tell
+  the person to ask an admin or to change permissions unless they ask how.
+- **Research** (computer section, replaces "open no other site to find an answer unless asked"): open the
+  configured first search site (`computer.search_site()`), open and read the best 3 to 5 results, report
+  names with the site of each, never invent a name, price or number. A search site that shows a robot check
+  or finds nothing twice: use the other one (Google falls back to Bing, Bing to Google, DuckDuckGo to Bing),
+  then go straight to a directory or marketplace site. Stop after about 10 page opens and report what it has
+  and what to try next. Sites mode "list": it says only allowed sites open and, with the settings tool, asks
+  at once for the card that opens any public site. The sentence "Using it on {sites} is part of your job
+  even if your instructions name only ERP data" is now "Use it to run code, work on data and browse sites
+  with no connected app."
+- **Budget decision (lead, on the owner's instruction).** `FRAMEWORK_BUDGET` 2,400 to 3,000 and
+  `FRAMEWORK_CEILING` 3,000 to 3,800 characters (estimate: characters / 4). Measured, framework only:
+  default agent with the site not offering the computer 2,059 to 2,457 characters (about 515 to 615
+  tokens); the computer-on agent with description (memory, routines, apps) 2,941 to 3,663 (about 735 to 915);
+  the worst combination of every switch, both site modes and the three search sites 2,994 to 3,789 (about
+  750 to 950). A turn pays about 200 tokens more. Every sentence changes behaviour; the tests hold every
+  combination to the ceiling.
+- **Proof:** `test_agents_self_knowledge.TestWhereThingsAreAndResearch` (one test per rule sentence and per
+  owner case), plus the updated pins in `TestComputerOpensDirectly`, `test_agents_computer.TestSearchSite`
+  and `TestComputerPersona`. No model call.

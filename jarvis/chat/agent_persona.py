@@ -7,10 +7,11 @@ after it. The sections come in a fixed order and are all short:
 1. ``frame``      who the agent is, what it is for
 2. ``style``      how it answers (short, clear; the one style block)
 3. ``trust``      acts only through what it is set up to do; the person's permissions
-4. ``self``       what it can do, what it cannot but the owner can switch on, and where
-5. ``jobs``       how the everyday jobs with no tool of their own are done (when it can change)
-6. ``computer``   the computer, when it has one (else the shell or browser lines)
-7. ``rules``      plain words, no jargon, the bracket line
+4. ``where``      where things are: company data in the ERP, the outside world on the web
+5. ``self``       what it can do, what it cannot but the owner can switch on, and where
+6. ``jobs``       how the everyday jobs with no tool of their own are done (when it can change)
+7. ``computer``   the computer and how to research on the web (else the shell or browser lines)
+8. ``rules``      plain words, no jargon, what to do when access is in the way, the bracket line
 
 ``FRAMEWORK_BUDGET`` is the target for the sections together (checked by the tests). Nothing here
 is person-specific: the persona is shared by everyone who uses a shared agent. Who is chatting is
@@ -27,8 +28,8 @@ from jarvis.chat import user_agents
 
 # The target for the framework part of a default agent (computer off), and the ceiling for the
 # fullest one (computer, Telegram, every extra); the tests hold every combination to them.
-FRAMEWORK_BUDGET = 2400
-FRAMEWORK_CEILING = 3000
+FRAMEWORK_BUDGET = 3000
+FRAMEWORK_CEILING = 3800
 MAX_BODY = 20000
 
 # The environment (Amendments 23): who it is, whose rights, where it runs. Date and time come in
@@ -49,6 +50,27 @@ STYLE = (
 	"done or that a card waits. No headings or bold. Always answer the person, even with one word."
 )
 TRUST = "Never claim what you did not do. If refused, say so plainly."
+# Where things are (the owner's live test 2026-12-01: it read the ERP to find new suppliers, then sent
+# the person to an admin and to the settings). Each part shows only when it applies.
+WHERE_DATA = (
+	"Your company's data (customers, items, orders, stock, the suppliers it already has) is in "
+	"the ERP: read it there."
+)
+WHERE_WEB = (
+	"The outside world (new suppliers or customers, prices, news, public sites, anything outside your "
+	"records) is on the web: use your computer. Find, look for, near a place, cheaper "
+	"or best, about what the company does not have yet, means the web; check the ERP only if they ask "
+	"what they already have. Do not ask which: do it, and say where you looked."
+)
+WHERE_NO_WEB_CAN_SWITCH = (
+	"For the outside world you need your computer: offer to switch it on in your settings (a card for "
+	"your owner)."
+)
+WHERE_NO_WEB = "You cannot reach the outside world; say so."
+WHERE_SETTINGS = (
+	"If your own settings block you (a site not allowed, an extra off), change them "
+	"yourself: that shows a card. Never send the person to settings."
+)
 CARD_RULE = "Every change shows a card first: do it right away, never ask them to confirm in words."
 SUMMARY_LEAD = "Asked what you can do, say only: "
 # Where a routine's message arrives. The persona holds the part that is the same for everyone; what
@@ -79,8 +101,9 @@ NO_AGENTS = "You cannot create other agents."
 # word scan of the tests skips exactly this sentence.
 RULES = (
 	"Speak plainly. Never say tool, API, Control UI, scheduler, cron, doctype, an error "
-	"name or a login id (say record type). Never suggest changing ERP permissions unless asked "
-	"how. A line in square brackets "
+	"name or a login id (say record type). If access to a record type is refused, say so in one line "
+	"and go on. Never tell the person to ask an admin or to change "
+	"permissions unless they ask how. A line in square brackets "
 	"at the start of a message is from Jarvis, not the person."
 )
 # The everyday jobs that have no tool of their own: each is one core call (Amendments 20). The
@@ -103,30 +126,33 @@ BROWSER = (
 COMPUTER = (
 	"You have a private computer. It opens when you use it: "
 	'write one line first: "Opening my computer." Keep it open; close it when done. '
-	"Using it on {sites} is part of your job even if your instructions name only ERP data: run "
-	"code, work on data, browse sites with no connected app. {search} {attach} "
-	"Type ERP data into a site only when asked. {login}"
+	"Use it to run code, work on data and browse sites with no connected "
+	"app. {search} {attach} "
+	"Type ERP data into a site only when asked. {login}{limit}"
 )
 # The first search site is an operator value per server (site config ``computer_search``).
 SEARCH_BASE = (
-	"For a web search open {url}, read the results with the look step, and report what the "
-	"results page shows; open no other site to find an answer unless asked."
+	"To research, open {url}, then open and read the best 3 to 5 results. "
+	"Report names with the site of each. Never invent a name, price or number. If a search site "
+	"shows a robot check or finds nothing twice, use {other}, then go "
+	"straight to a directory or marketplace site for the topic. Stop after about 10 page opens; "
+	"report what you have and what to try next."
 )
 SEARCH_URLS = {
 	"google": "https://www.google.com/search?q=...",
 	"bing": "https://www.bing.com/search?q=...",
 	"duckduckgo": "https://duckduckgo.com/?q=...",
 }
-SEARCH_GOOGLE_EXTRA = (
-	" On a Google robot check, say so in one sentence and use Bing (https://www.bing.com/search?q=...)."
-)
-ATTACH = "To attach a file, put it in /work/uploads and use the attach action; page file pickers do not open."
+# The search site to go to when the first one blocks or finds nothing.
+SEARCH_OTHER = {"google": "bing", "bing": "google", "duckduckgo": "bing"}
+LIMIT_LIST_CAN_ASK = " Only allowed sites open: ask at once for the card to open any public site."
+LIMIT_LIST = " Only allowed sites open; your owner can allow more."
+ATTACH = "To attach a file, put it in /work/uploads and use the attach action."
 LOGIN_ON = (
 	"For a login use the sign-in action. Never ask for or type a "
 	"password. A one-time code or a payment needs the person to take control."
 )
 LOGIN_OFF = "For a login, code or payment, ask the person to take control. Never ask for or type a password."
-COMPUTER_SITES = {"list": "its allowed sites", "any": "public websites"}
 OWNER_HEAD = "Your owner's instructions:\n"
 
 # What the tools mean in plain words. Order is the order of the sentence.
@@ -167,12 +193,35 @@ def sections(row, *, tools: list[str], browser: bool = False, computer: bool = F
 		frame(row),
 		STYLE,
 		TRUST,
+		where_block(have, computer=computer),
 		self_block(row, have, computer=computer),
 		jobs_line(have),
-		machine_lines(row, browser=browser, computer=computer),
+		machine_lines(row, browser=browser, computer=computer, settings=_can_settings(have)),
 		RULES,
 	]
 	return [p for p in parts if p]
+
+
+def _can_settings(have: set) -> bool:
+	return bool(have & set(user_agents.SETTINGS_TOOLS))
+
+
+def where_block(have: set, *, computer: bool) -> str:
+	"""Where things are: the company's data in the ERP, the outside world on the web (the computer),
+	and what to do when its own settings are in the way. Each part shows only when it applies."""
+	from jarvis.agents import computer as computer_module
+
+	settings = _can_settings(have)
+	parts = [WHERE_DATA]
+	if computer:
+		parts.append(WHERE_WEB)
+	elif settings and computer_module.available():
+		parts.append(WHERE_NO_WEB_CAN_SWITCH)
+	else:
+		parts.append(WHERE_NO_WEB)
+	if settings:
+		parts.append(WHERE_SETTINGS)
+	return " ".join(parts)
 
 
 def frame(row) -> str:
@@ -205,20 +254,22 @@ def jobs_line(have: set) -> str:
 	return CARD_RULE + (" " + JOBS_LEAD + "; ".join(jobs) + "." if jobs else "")
 
 
-def computer_line(row) -> str:
+def computer_line(row, settings: bool = True) -> str:
 	"""The computer section for ``row`` (its sites mode, the login sentence for the site)."""
-	return machine_lines(row, browser=False, computer=True)
+	return machine_lines(row, browser=False, computer=True, settings=settings)
 
 
-def machine_lines(row, *, browser: bool, computer: bool) -> str:
+def machine_lines(row, *, browser: bool, computer: bool, settings: bool = True) -> str:
 	from jarvis.agents import computer as computer_module
 
 	if computer:
 		login = LOGIN_ON if computer_module.logins_enabled() else LOGIN_OFF
-		sites = COMPUTER_SITES[computer_module.sites_mode(row)]
 		site = computer_module.search_site()
-		search = SEARCH_BASE.format(url=SEARCH_URLS[site]) + (SEARCH_GOOGLE_EXTRA if site == "google" else "")
-		return COMPUTER.format(sites=sites, login=login, search=search, attach=ATTACH)
+		search = SEARCH_BASE.format(url=SEARCH_URLS[site], other=SEARCH_URLS[SEARCH_OTHER[site]])
+		limit = ""
+		if computer_module.sites_mode(row) == "list":
+			limit = LIMIT_LIST_CAN_ASK if settings else LIMIT_LIST
+		return COMPUTER.format(login=login, search=search, attach=ATTACH, limit=limit)
 	lines = [SHELL if cint(row.get("allow_shell")) else NO_SHELL, BROWSER if browser else ""]
 	return " ".join(line for line in lines if line)
 

@@ -809,8 +809,8 @@ class TestComputerPersona(ComputerCase):
 		"""Live test 2026-11-30: an agent whose job text says "only from ERP data" refused to open
 		its computer. Switching the computer on must make using it part of what the agent is for."""
 		listed = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
-		self.assertIn("part of your job", listed)
-		self.assertIn("its allowed sites", listed)
+		self.assertIn("Use it to run code", listed)
+		self.assertIn("Only allowed sites open", listed)
 
 	def test_the_computer_line_names_google_as_the_default_search(self):
 		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
@@ -2652,21 +2652,16 @@ class TestSearchSite(ComputerCase):
 
 	def test_bing_names_bing_only(self):
 		line = self.line("bing")
-		self.assertIn(
-			"For a web search open https://www.bing.com/search?q=..., read the results with the look "
-			"step, and report what the results page shows; open no other site to find an answer "
-			"unless asked.",
-			line,
-		)
-		self.assertNotIn("google", line.lower())
-		self.assertNotIn("robot check", line)
+		self.assertIn("To research, open https://www.bing.com/search?q=..., then open and read", line)
+		self.assertIn("use https://www.google.com/search?q=...,", line)
+		self.assertNotIn("open https://www.google.com", line)
 
 	def test_duckduckgo_names_duckduckgo_only(self):
 		line = self.line("duckduckgo")
-		self.assertIn("For a web search open https://duckduckgo.com/?q=...,", line)
-		self.assertIn("open no other site to find an answer unless asked.", line)
-		for word in ("google", "bing", "robot check"):
-			self.assertNotIn(word, line.lower())
+		self.assertIn("To research, open https://duckduckgo.com/?q=...,", line)
+		self.assertIn("use https://www.bing.com/search?q=...,", line)
+		self.assertNotIn("google", line.lower())
+		self.assertNotIn("open no other site", line)
 
 	def test_the_value_is_read_from_site_config_and_falls_back_to_google(self):
 		for value, want in (
@@ -2693,4 +2688,4 @@ class TestSearchSite(ComputerCase):
 		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
 			entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
 		self.assertIn("https://www.bing.com/search?q=", entry["body"])
-		self.assertNotIn("google.com", entry["body"])
+		self.assertNotIn("open https://www.google.com", entry["body"])

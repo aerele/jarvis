@@ -161,7 +161,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn("use my own computer (browse the web, run code)", text)
 		self.assertIn(agent_persona.WHERE_TELEGRAM, text)
 		self.assertIn("Link Telegram in your panel", text)
-		self.assertIn("Using it on public websites is part of your job", text)
+		self.assertIn("Use it to run code, work on data and browse sites with no connected app.", text)
 		self.assertNotIn(agent_persona.NO_SHELL, text)
 		off = framework_of(stand_in(memory_enabled=0))
 		self.assertIn("remember things between chats", off)
@@ -411,7 +411,8 @@ class TestPersonaComposer(AbilityCase):
 			self.assertIn(word, text)
 		self.assertIn("record type", text)
 		self.assertIn("square brackets", text)
-		self.assertIn("unless asked how", text)
+		self.assertIn("unless they ask how", text)
+		self.assertIn("If access to a record type is refused, say so in one line and go on.", text)
 
 	def test_a_custom_refusal_names_no_tool(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
@@ -1330,17 +1331,189 @@ class TestComputerOpensDirectly(ComputerCase):
 		text = framework_of(row)
 		for words in (
 			"open https://www.google.com/search?q=",
-			"read the results with the look step",
-			"report what the results page shows",
-			"open no other site to find an answer unless asked",
+			"then open and read the best 3 to 5 results",
+			"Never invent a name, price or number",
+			"finds nothing twice",
 			"robot check",
-			"say so in one sentence",
 			"https://www.bing.com/search?q=",
 		):
 			self.assertIn(words, text)
 		self.assertNotIn(
 			"make files", text.split("You have a private computer")[1], "files is a different extra"
 		)
+
+
+class TestWhereThingsAreAndResearch(AbilityCase):
+	"""The owner's live test 2026-12-01 ("F0 Sales Helper"): asked to find suppliers near a town, the
+	agent read the ERP, sent the person to an admin, then to the settings, and never opened a result
+	page. The persona now says where things are, what to do when something is in the way, and how to
+	research. Pure text checks: no model call."""
+
+	SETTINGS = ["get_list", "my_settings"]
+	NO_SETTINGS = ["get_list"]
+
+	def text(self, tools=None, computer=True, mode="any", search=None, available=True, **row):
+		row = stand_in(computer=int(computer), computer_sites_mode=mode, **row)
+		conf = {} if search is None else {"computer_search": search}
+		with SiteOffers(computer_on=available), patch.dict(frappe.conf, conf):
+			return agent_persona.framework(
+				row, tools=self.SETTINGS if tools is None else tools, computer=computer
+			)
+
+	def test_the_budget_decision_of_2026_12_01(self):
+		self.assertEqual(agent_persona.FRAMEWORK_BUDGET, 3000)
+		self.assertEqual(agent_persona.FRAMEWORK_CEILING, 3800)
+
+	def test_case_1_company_data_is_in_the_erp_and_the_outside_world_is_the_web(self):
+		text = self.text()
+		self.assertIn(agent_persona.WHERE_DATA, text)
+		self.assertIn("the suppliers it already has", text)
+		self.assertIn("is in the ERP: read it there.", text)
+		self.assertIn("The outside world (new suppliers or customers", text)
+		self.assertIn("is on the web: use your computer.", text)
+
+	def test_case_1_a_find_ask_goes_to_the_web_without_an_erp_check_or_a_question(self):
+		text = self.text()
+		self.assertIn("Find, look for, near a place, cheaper or best, about what the company does not", text)
+		self.assertIn("means the web; check the ERP only if they ask what they already have.", text)
+		self.assertIn("Do not ask which: do it, and say where you looked.", text)
+
+	def test_the_where_part_names_the_computer_only_when_it_is_on(self):
+		on = self.text(computer=True)
+		off = self.text(computer=False)
+		self.assertIn(agent_persona.WHERE_WEB, on)
+		self.assertNotIn(agent_persona.WHERE_WEB, off)
+		self.assertNotIn("Do not ask which", off)
+		self.assertIn(agent_persona.WHERE_DATA, off)
+
+	def test_a_computer_that_is_off_is_offered_on_a_card_when_the_agent_can_change_settings(self):
+		text = self.text(computer=False)
+		self.assertIn(
+			"For the outside world you need your computer: offer to switch it on in your settings "
+			"(a card for your owner).",
+			text,
+		)
+
+	def test_a_computer_that_is_off_and_cannot_be_offered_says_it_cannot_reach_the_outside(self):
+		no_tool = self.text(tools=self.NO_SETTINGS, computer=False)
+		self.assertIn(agent_persona.WHERE_NO_WEB, no_tool)
+		self.assertNotIn("offer to switch it on", no_tool)
+		site_off = self.text(computer=False, available=False)
+		self.assertIn(agent_persona.WHERE_NO_WEB, site_off)
+		self.assertNotIn("offer to switch it on", site_off)
+
+	def test_case_2_the_agent_changes_its_own_settings_and_does_not_send_the_person(self):
+		text = self.text()
+		self.assertIn(
+			"If your own settings block you (a site not allowed, an extra off), change them yourself: "
+			"that shows a card. Never send the person to settings.",
+			text,
+		)
+		self.assertNotIn("change them yourself", self.text(tools=self.NO_SETTINGS))
+
+	def test_case_1_a_refused_record_type_is_said_in_one_line_and_never_sent_to_an_admin(self):
+		rules = agent_persona.RULES
+		self.assertIn("If access to a record type is refused, say so in one line and go on.", rules)
+		self.assertIn(
+			"Never tell the person to ask an admin or to change permissions unless they ask how.", rules
+		)
+		self.assertNotIn("Never suggest changing ERP permissions", rules)
+		self.assertIn(rules, self.text())
+
+	def test_case_3_the_agent_opens_the_best_results_and_reports_where_it_found_each(self):
+		text = self.text()
+		self.assertIn(
+			"To research, open https://www.google.com/search?q=..., then open and read the best 3 to 5 results.",
+			text,
+		)
+		self.assertIn("Report names with the site of each.", text)
+		self.assertIn("Never invent a name, price or number.", text)
+
+	def test_case_3_the_old_rule_that_forbade_opening_other_sites_is_gone(self):
+		for site in ("google", "bing", "duckduckgo"):
+			text = self.text(search=site)
+			with self.subTest(site=site):
+				self.assertNotIn("open no other site", text)
+				self.assertNotIn("report what the results page shows", text)
+				self.assertNotIn("For a web search open", text)
+
+	def test_case_3_a_blocked_search_site_is_left_for_the_other_one_then_a_directory(self):
+		other = {"google": "bing.com", "bing": "google.com", "duckduckgo": "bing.com"}
+		for site, url in other.items():
+			text = self.text(search=site)
+			with self.subTest(site=site):
+				self.assertIn(
+					"If a search site shows a robot check or finds nothing twice, use https://www." + url,
+					text,
+				)
+				self.assertIn("then go straight to a directory or marketplace site for the topic.", text)
+				self.assertNotIn("open https://www." + url, text)
+
+	def test_case_3_the_search_stops_after_about_ten_page_opens(self):
+		text = self.text()
+		self.assertIn("Stop after about 10 page opens; report what you have and what to try next.", text)
+
+	def test_the_first_search_site_follows_the_server_setting(self):
+		for site, want in (
+			(None, "https://www.google.com/search?q="),
+			("bing", "https://www.bing.com/search?q="),
+			("duckduckgo", "https://duckduckgo.com/?q="),
+		):
+			self.assertIn("To research, open " + want, self.text(search=site))
+
+	def test_logins_codes_and_payments_still_need_the_person_and_erp_data_stays_out(self):
+		text = self.text()
+		self.assertIn("Type ERP data into a site only when asked.", text)
+		self.assertIn("Never ask for or type a password.", text)
+		self.assertIn("needs the person to take control", text)
+		self.assertIn(agent_persona.ATTACH, text)
+
+	def test_a_list_of_sites_says_so_and_can_ask_for_any_public_site_on_a_card(self):
+		text = self.text(mode="list")
+		self.assertIn("Only allowed sites open: ask at once for the card to open any public site.", text)
+		self.assertNotIn("your owner can allow more", text)
+		no_tool = self.text(mode="list", tools=self.NO_SETTINGS)
+		self.assertIn("Only allowed sites open; your owner can allow more.", no_tool)
+		self.assertNotIn("ask at once for the card", no_tool)
+
+	def test_any_public_site_mode_has_no_site_limit_sentence(self):
+		self.assertNotIn("Only allowed sites open", self.text(mode="any"))
+
+	def test_the_where_part_is_before_what_you_can_do_and_after_trust(self):
+		text = self.text()
+		self.assertLess(text.index(agent_persona.TRUST), text.index(agent_persona.WHERE_DATA))
+		self.assertLess(text.index(agent_persona.WHERE_DATA), text.index("You can: "))
+
+	def test_the_style_cap_stays_and_a_research_answer_with_names_is_a_list(self):
+		self.assertEqual(self.text().count("at most 40 words unless a list was asked for"), 1)
+
+	def test_the_identity_line_never_prints_an_empty_you_are_for(self):
+		for description in ("", "   ", None, "\n"):
+			with self.subTest(description=description):
+				self.assertNotIn("You are for", agent_persona.frame(stand_in(description=description)))
+		line = agent_persona.frame(stand_in(description=" T1 test agent "))
+		self.assertTrue(line.endswith("You are for: T1 test agent"))
+
+	def test_the_new_text_has_no_forbidden_word_dash_or_the_word_openclaw(self):
+		variants = [
+			self.text(mode=mode, tools=tools, computer=computer, search=site)
+			for mode in ("any", "list")
+			for tools in (self.SETTINGS, self.NO_SETTINGS)
+			for computer in (True, False)
+			for site in ("google", "bing", "duckduckgo")
+		]
+		for text in variants:
+			clean = scannable(text)
+			self.assertIsNone(FORBIDDEN.search(clean), FORBIDDEN.search(clean))
+			self.assertNotRegex(text, "[\u2013\u2014]")
+			self.assertNotIn("openclaw", text.lower())
+
+	def test_every_variant_keeps_the_ceiling(self):
+		for mode in ("any", "list"):
+			for site in ("google", "bing", "duckduckgo"):
+				with self.subTest(mode=mode, site=site):
+					text = self.text(mode=mode, search=site, telegram_enabled=1, files_enabled=1)
+					self.assertLessEqual(len(text), agent_persona.FRAMEWORK_CEILING)
 
 
 class TestDumpPersonas(AbilityCase):

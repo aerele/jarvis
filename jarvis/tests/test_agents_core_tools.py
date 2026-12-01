@@ -305,8 +305,7 @@ class TestPersonaPerLevel(CoreCase):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("create, update, delete, submit and cancel records", body)
 		self.assertIn(
-			"Jarvis shows the person a card before any change is saved: do it right away, never ask "
-			"them to confirm in words.",
+			"Every change shows a card first: do it right away, never ask them to confirm in words.",
 			body,
 		)
 		self.assertNotIn("send email (with a card)", body)
