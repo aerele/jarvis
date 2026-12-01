@@ -1,65 +1,35 @@
-"""Persist codex-generated images into ERP Files + the message canvas.
+"""Generated-image handling for chat turns: native ``MEDIA:`` markers and gateway media blocks.
 
-agent's ``imagegen`` skill writes images onto the container's disk under
-``codex-home/generated_images/`` but neither streams them on the WS turn nor
-serves them over HTTP, so the bench can't catch them the way it catches canvas
-artifacts (see ``jarvis/chat/canvas.py``). Instead, after a turn that used
-``imagegen``, the worker pulls any newly-produced images through the fleet agent
-(``admin_client.get_generated_media``), saves each as a private Frappe File on
-the assistant message, and appends them to the message's ``canvas`` JSON so the
-SPA renders them inline (click to zoom) - the same handoff as every other
-artifact.
+The codex ``imagegen`` skill writes images onto the container's disk under
+``codex-home/generated_images/``. The fleet listing of that directory is tenant-wide: one
+``codex-home`` serves every user and session of the tenant, and the wire carries no session, turn
+or user id. The bench must not attach its items to a chat turn (jarvis OD-7), so
+``persist_generated_images`` is a deliberate no-op until the OD-5 clean-up removes its call site in
+``turn_handler.persist_rich_outputs``. A codex image still reaches the chat through the gateway as an
+``image`` content block (``seed_media_urls``).
 """
 
 from __future__ import annotations
 
-import base64
+import logging
 import mimetypes
 import os
 import re
 
 import frappe
 
+# Kept until the OD-5 clean-up: no code here uses it, but the PF-3 test helper (``gateway()`` in
+# ``test_chat_file_owner``) patches ``generated_media.admin_client`` and fails if the name is gone.
 from jarvis import admin_client
 from jarvis.chat.runtime_profile import get_profile
 
 MSG = "Jarvis Chat Message"
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
-# Clock-skew buffer: the bench's turn-start epoch vs the container host's file
-# mtime can differ slightly in prod (NTP-synced, sub-second). 60s is generous;
-# the per-conversation filename dedup below is the real safety net.
-_SKEW_BUFFER_MS = 60_000
-
-
-def _existing_codex_filenames(conversation_id: str) -> set[str]:
-	"""Codex source filenames already persisted on this conversation, read from
-	the ``source`` key we stamp on each persisted canvas item - so re-running the
-	per-turn fetch (the buffer can overlap a fast prior turn) never double-saves.
-	"""
-	seen: set[str] = set()
-	for canvas_json in frappe.get_all(MSG, filters={"conversation": conversation_id}, pluck="canvas"):
-		if not canvas_json:
-			continue
-		try:
-			for item in frappe.parse_json(canvas_json) or []:
-				src = isinstance(item, dict) and item.get("source")
-				if src:
-					seen.add(src)
-		except Exception:
-			continue
-	return seen
-
-
-def _safe_filename(codex_name: str) -> str:
-	base, ext = os.path.splitext(codex_name)
-	if ext.lower() not in _IMAGE_EXTS:
-		ext = ".png"
-	return "jarvis-image-" + (base[-10:] or "out") + ext
 
 
 def _append_canvas_items(assistant_msg_name: str, new_items: list[dict]) -> None:
 	"""Append canvas items to a message's ``canvas`` JSON in one read-modify-write.
-	Shared by the codex-image and native-media seeders.
+	Shared by the native-media and media-block seeders.
 
 	NOTE: the read-append-write is not atomic (accepted pre-existing pattern); both
 	callers dedup by ``source`` first, so a finalize-effect retry re-appends nothing.
@@ -72,57 +42,50 @@ def _append_canvas_items(assistant_msg_name: str, new_items: list[dict]) -> None
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- seen by other workers
 
 
-def persist_generated_images(assistant_msg_name: str, conversation_id: str, turn_start_ms: int) -> list[dict]:
-	"""Fetch images produced this turn, save them as private Files on the
-	assistant message, append to its ``canvas`` JSON, and return the new canvas
-	items (so the caller can publish a ``canvas`` event). Best-effort: returns
-	``[]`` and never raises on a fetch/decode failure."""
-	from frappe.utils.file_manager import save_file
+def _logger() -> logging.Logger:
+	"""The ``jarvis.chat.generated_media`` logger, level pinned to INFO.
 
+	``frappe.logger`` defaults to ERROR (WARNING on a dev server), which would drop the one
+	line ``persist_generated_images`` writes. Same pattern as ``jarvis.chat.latency``; the logger
+	has its own file (``logs/jarvis.chat.generated_media.log``), so no other logger gets chattier.
+	"""
+	logger = frappe.logger("jarvis.chat.generated_media", allow_site=True)
+	if logger.level == 0 or logger.level > logging.INFO:
+		logger.setLevel(logging.INFO)
+	return logger
+
+
+def _log_skip(assistant_msg_name: str, conversation_id: str) -> None:
+	"""One INFO line for each call. Never raises: a broken log file must not change the result."""
 	try:
-		media = admin_client.get_generated_media(since_ms=max(0, int(turn_start_ms) - _SKEW_BUFFER_MS))
+		_logger().info(
+			"imagegen pull skipped: no per-turn key message=%s conversation=%s",
+			assistant_msg_name,
+			conversation_id,
+		)
 	except Exception:
-		frappe.log_error(
-			title="chat worker: get_generated_media failed",
-			message=frappe.get_traceback(),
-		)
-		return []
-	if not media:
-		return []
+		pass
 
-	seen = _existing_codex_filenames(conversation_id)
-	new_items: list[dict] = []
-	for m in media:
-		fn = m.get("filename")
-		b64 = m.get("b64")
-		if not fn or not b64 or fn in seen:
-			continue
-		try:
-			content = base64.b64decode(b64)
-		except Exception:
-			continue
-		try:
-			f = save_file(_safe_filename(fn), content, MSG, assistant_msg_name, is_private=1)
-		except Exception:
-			frappe.log_error(
-				title="chat worker: save generated image failed",
-				message=frappe.get_traceback(),
-			)
-			continue
-		new_items.append(
-			{
-				"name": f.file_url,
-				"title": "Generated image",
-				"type": "image",
-				"file_url": f.file_url,
-				"source": fn,  # codex filename - used for dedup on later turns
-			}
-		)
-		seen.add(fn)
 
-	if new_items:
-		_append_canvas_items(assistant_msg_name, new_items)
-	return new_items
+def persist_generated_images(assistant_msg_name: str, conversation_id: str, turn_start_ms: int) -> list[dict]:
+	"""Deliberate no-op (jarvis OD-7): attaches nothing and returns ``[]``.
+
+	The fleet pull behind ``admin_client.get_generated_media`` is tenant-wide and carries no
+	session or turn id, so any image it returns may belong to another user's chat. It is not
+	called, and nothing is saved, appended to the canvas, or committed. One INFO line records the
+	call. The signature stays so ``turn_handler.persist_rich_outputs`` is unchanged; the OD-5
+	clean-up removes the call site and this function. A codex image still arrives through the
+	gateway media block (``seed_media_urls``).
+
+	TODO(OD-5), after the PF-3 PR merges:
+	- remove the ``imagegen`` block and its comment in ``turn_handler.persist_rich_outputs``;
+	- remove this function and the ``admin_client`` import above;
+	- remove ``admin_client.get_generated_media``;
+	- fix the ``_turn_start_ms`` docstring in ``finalize.py``;
+	- change the patch targets ``jarvis.admin_client.get_generated_media`` in the OD-7 and PF-3 tests.
+	"""
+	_log_skip(assistant_msg_name, conversation_id)
+	return []
 
 
 # --------------------------------------------------------------------------- #

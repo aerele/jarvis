@@ -121,7 +121,7 @@ def persist_rich_outputs(
 	media_urls: list[dict] | None = None,
 	yield_continuation: bool = False,
 ) -> None:
-	"""Best-effort canvas + generated-image persistence and publish for one
+	"""Best-effort canvas + media persistence and publish for one
 	finished turn. Shared by the worker's clean exit and snapshot recovery
 	(a recovered long turn is exactly the kind that produced charts).
 
@@ -137,7 +137,7 @@ def persist_rich_outputs(
 	image that arrives moments later (see ``_harvest_post_yield_media``).
 	Never raises."""
 	# All four blocks below persist private Files/canvas metadata.  Do one server
-	# proof gate before any gateway fetch, generated-image pull, native MEDIA seed,
+	# proof gate before any gateway fetch, the (disabled) generated-image pull, native MEDIA seed,
 	# or gateway media-block seed.  ``persist_canvases`` has its own gate because it
 	# is callable independently; this gate covers the later generated-media paths.
 	try:
@@ -194,11 +194,11 @@ def persist_rich_outputs(
 			message=frappe.get_traceback(),
 		)
 
-	# Generated images: codex imagegen writes them on the container disk (not
-	# the canvas dir, and agent neither streams nor serves them), so pull
-	# any produced this turn via the fleet agent + persist as ERP Files so
-	# they show inline. Gated on the imagegen skill badge to avoid a fleet
-	# round-trip on every turn. Failure never fails a turn.
+	# Generated images (jarvis OD-7): the tenant-wide fleet pull is OFF. It carries no
+	# session or turn id, so it could attach another user's image. persist_generated_images
+	# is a deliberate no-op that writes one INFO line (logs/jarvis.chat.generated_media.log);
+	# a codex image arrives through the gateway media block below. Removed in the OD-5
+	# clean-up. Failure never fails a turn.
 	try:
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
 		if "imagegen" in final_content:
@@ -1793,8 +1793,8 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat asks: resolve_on_user_message failed",
 			message=frappe.get_traceback(),
 		)
-	# Wall-clock turn start (epoch ms) - scopes codex imagegen output produced
-	# during this turn (compared against the generated image files' mtime).
+	# Wall-clock turn start (epoch ms), passed on to persist_rich_outputs (and the
+	# post-yield media harvest). The imagegen pull that used it is off (OD-7).
 	turn_start_ms = int(time.time() * 1000)
 
 	# Create the assistant placeholder row up-front so the browser has a
@@ -2312,7 +2312,7 @@ def handle_chat_send(payload: dict) -> None:
 		txn.replay_on_conflict(_write_terminal_content, label=f"turn_handler terminal content {run_id}")
 		_maybe_apply_llm_switch()
 
-		# Canvas + generated-image persistence and publish (extracted so
+		# Canvas + media persistence and publish (extracted so
 		# snapshot recovery can deliver the same rich outputs for a turn
 		# that finished via _finalize instead of this clean exit).
 		persist_rich_outputs(
