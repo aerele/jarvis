@@ -119,12 +119,21 @@ def observer(probe, seen):
 
 @contextmanager
 def instance_attr(target, name, value):
-	"""Put `value` on `target` as an instance attribute and remove it at the end."""
+	"""Put `value` on `target` as an instance attribute; at the end put back what was there, or remove it.
+
+	Other tests can leave an instance attribute on `frappe.db` (the drift guard assigns the bound methods back), so
+	the end state must be the start state, not "no attribute".
+	"""
+	owned = name in vars(target)
+	previous = vars(target).get(name)
 	setattr(target, name, value)
 	try:
 		yield
 	finally:
-		delattr(target, name)
+		if owned:
+			setattr(target, name, previous)
+		else:
+			delattr(target, name)
 
 
 def owned_names(target, names):
@@ -361,6 +370,7 @@ def phase_one_peak(error, skip) -> int:
 			snapshot.release_failed_read(error, skip=skip)
 		finally:
 			tracemalloc.stop()
+	assert len(peaks) == 1, "phase 2 must call `set()` once, after phase 1 and nowhere else"
 	return peaks[0]
 
 
@@ -431,8 +441,10 @@ class TestReleaseFailedRead(TestCase):
 	def test_running_frames_at_the_head_are_skipped_without_allocation(self):
 		"""Phase 1 allocates nothing but what reading `tb_frame` costs: clearing a running frame would raise.
 
-		Reading `tb_frame` allocates when an audit hook is installed (CPython audits it), so the cost of one read of
-		the same traceback is the allowance. It is 0 B when no hook is installed.
+		Two things add to the bytes of every read, and both are the same for the read cost and for phase 1:
+		an audit hook (CPython audits `tb_frame`) and a line tracer such as coverage (it records each line it
+		sees first). Each measured path therefore runs once before it is measured, so the tracer has seen every
+		line, and the allowance is the cost of one read of the same traceback. With neither, it is 0 B.
 		"""
 		refs = []
 		try:
@@ -440,9 +452,14 @@ class TestReleaseFailedRead(TestCase):
 		except MemoryError as exc:
 			error = exc  # the first entry of its traceback is this running frame
 		finished = error.__traceback__.tb_next
+		traced_peak(lambda: finished.tb_frame)
 		read_cost = traced_peak(lambda: finished.tb_frame)
+
+		phase_one_peak(error, skip=1)
+		self.assertIsNone(refs[0](), "the finished frame was not cleared")
 		self.assertLessEqual(phase_one_peak(error, skip=1), read_cost, "phase 1 allocated")
-		self.assertIsNone(refs[0]())
+
+		phase_one_peak(error, skip=0)
 		self.assertGreater(
 			phase_one_peak(error, skip=0), read_cost, "clearing the running frame did not fail"
 		)
