@@ -69,6 +69,9 @@
   "personalise_section",
   "personalise_enabled",
   "chat_question_mining_enabled",
+  "chat_preference_suggestions_enabled",
+  "preference_suggestion_daily_cap",
+  "pattern_autofill_enabled",
   "personalise_col",
   "personalise_daily_question_cap",
   "chat_mining_watermark",
@@ -600,9 +603,31 @@
   {
    "fieldname": "chat_question_mining_enabled",
    "fieldtype": "Check",
-   "label": "Mine Chats Into Questions",
+   "label": "Learn Habits From Chats",
    "default": "1",
-   "description": "Daily sweep that mines recent chat transcripts into Personalise questions (answers then flow to the wiki and learned skills through the normal note pipeline). Also gated by Enable Personalisation and the per-user Daily Question Cap. Readers treat an unset value as ON (Single defaults are not backfilled on migrate; seeded by jarvis.learning.roles.after_migrate)."
+   "description": "Daily sweep that looks for presentation habits in recent chats (report format, answer length, tone...) and collects them as preference suggestions, offered later as an in-chat card. It never learns ERP, company or transaction values. Also gated by Enable Personalisation. Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "chat_preference_suggestions_enabled",
+   "fieldtype": "Check",
+   "label": "Suggest Preferences In Chat",
+   "default": "1",
+   "description": "Offer a learned habit as a small card under a chat reply ('Make PDF your default?'). Readers treat an unset value as ON."
+  },
+  {
+   "fieldname": "preference_suggestion_daily_cap",
+   "fieldtype": "Int",
+   "label": "Preference Suggestions Per User Per Day",
+   "default": "1",
+   "non_negative": 1,
+   "description": "Most in-chat preference cards one user sees per day (never more than one per chat). 0 turns the cards off. Unset reads as 1."
+  },
+  {
+   "fieldname": "pattern_autofill_enabled",
+   "fieldtype": "Check",
+   "label": "Auto-fill Drafts From Behavioural Learning",
+   "default": "1",
+   "description": "When someone drafts a document in chat, fill empty fields from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Readers treat an unset value as ON."
   },
   {
    "fieldname": "personalise_col",

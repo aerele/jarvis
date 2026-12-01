@@ -5394,6 +5394,19 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# invite an approve-a-NEVER-tool click. A NEVER first write parks as an ordinary
 		# card with no run offer.
 		# Never on a structure card: confirming it must not also open an approved run.
+		# Behavioural Learning fills (jarvis.learning.draft_fills): a proposed create of a
+		# supported doctype gets its empty fields filled from past-data findings, HERE,
+		# before the trial run and the seal, so the trial validates the filled values, the
+		# seal covers them and Confirm writes them. The card carries the markers
+		# ("From pattern") and the suggest-only values. Never in a shared chat (the
+		# drafter and the confirmer can differ) or on a structure write. Never raises.
+		_pattern_filled, _pattern_suggested = [], []
+		if tool == "create_doc" and not _guarded and not shared_permit:
+			from jarvis.learning import draft_fills
+
+			args, _pattern_filled, _pattern_suggested = draft_fills.apply_to_create(
+				args, conv, frappe.session.user
+			)
 		skill_docname, skill_slug = (
 			_resolve_approve_run_offer(conv)
 			if tool in _SKILL_AUTORUN_COVERED and not _guarded and not shared_permit
@@ -5482,6 +5495,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# On the card BEFORE it is parked, so the seal's card hash covers it.
 				if draft_card.attach(card, tool, args, preview.get("would")):
 					draft_for_model = card["draft"]
+			if isinstance(card, dict) and (_pattern_filled or _pattern_suggested):
+				# Also before the park: the seal covers the markers like the values.
+				card["pattern_fills"] = _pattern_filled
+				card["pattern_suggestions"] = _pattern_suggested
+				# Track each filled value against the document that gets saved
+				# (kept or changed: a change may silently forget the pattern).
+				draft_fills.record_uses(args.get("doctype"), args.get("values") or {}, _pattern_filled, conv)
 			preview["card"] = card
 			if _merge_note and isinstance(card, dict):
 				# What the merge left out (rows with no valid address, repeated addresses,

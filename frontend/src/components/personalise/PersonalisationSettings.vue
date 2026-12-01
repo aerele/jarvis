@@ -204,13 +204,11 @@
 						<div v-else class="flex flex-col gap-5">
 							<div>
 								<h2 class="text-lg font-semibold text-ink-gray-9">
-									Caps &amp; toggles
+									Personalisation
 								</h2>
 								<p class="mt-1 text-p-base text-ink-gray-6">
-									Control how many behavioural-learning / chat-pattern questions
-									{{ brand.agentName }} adds to a person's bank each day.
-									Organisation, role and reviewer follow-up questions are never
-									capped.
+									How {{ brand.agentName }} learns each person's preferences for
+									how answers are presented.
 								</p>
 							</div>
 
@@ -219,11 +217,11 @@
 							>
 								<div>
 									<div class="text-base font-medium text-ink-gray-9">
-										Personalisation questions
+										Personalisation
 									</div>
 									<div class="mt-0.5 text-sm text-ink-gray-6">
-										Turn off to stop {{ brand.agentName }} asking anyone new
-										questions. Existing questions stay listed and answerable.
+										Master switch. Off: no habit learning, no in-chat cards,
+										and saved preferences stop applying.
 									</div>
 								</div>
 								<Switch v-model="settings.personalise_enabled" size="md" />
@@ -234,18 +232,20 @@
 							>
 								<div>
 									<div class="text-base font-medium text-ink-gray-9">
-										Learn from chats
+										Learn preferences from chats (everyone)
 									</div>
 									<div class="mt-0.5 text-sm text-ink-gray-6">
-										Once a day, {{ brand.agentName }} reviews recent chats and
-										drafts questions so people can confirm what it should
-										remember. Answers become wiki notes and skills.
+										{{ brand.agentName }} notices how each person likes answers
+										presented (report format, answer length, tone…) and, after
+										3 different days, offers to remember it with a small card
+										under a reply. It never learns business details from chats.
+										Each person can still turn the cards off for themselves.
 									</div>
 									<div
 										v-if="settings.chat_mining_last_run_status"
 										class="mt-1.5 text-xs text-ink-gray-5"
 									>
-										Last run{{ chatMiningLastRunAgo }}:
+										Last scan{{ chatMiningLastRunAgo }}:
 										{{ settings.chat_mining_last_run_status }}
 									</div>
 									<Button
@@ -253,24 +253,25 @@
 										variant="subtle"
 										size="sm"
 										iconLeft="refresh-cw"
-										label="Generate now"
+										label="Re-scan chats now"
 										:loading="generatingNow"
-										:disabled="!settings.chat_question_mining_enabled"
+										:disabled="!learnFromChats"
 										@click="generateNow"
 									/>
 								</div>
-								<Switch
-									v-model="settings.chat_question_mining_enabled"
-									size="md"
-								/>
+								<Switch v-model="learnFromChats" size="md" />
 							</div>
 
 							<FormControl
 								type="number"
-								label="Max learning / chat-pattern questions per person per day"
-								:min="0"
-								:modelValue="settings.daily_question_cap"
-								@update:modelValue="(v) => (settings.daily_question_cap = v)"
+								label="Suggestions per person per day"
+								:min="1"
+								:max="10"
+								:disabled="!learnFromChats"
+								:modelValue="settings.preference_suggestion_daily_cap"
+								@update:modelValue="
+									(v) => (settings.preference_suggestion_daily_cap = v)
+								"
 							/>
 
 							<div class="flex justify-end border-t pt-4">
@@ -370,11 +371,11 @@ function onClosed() {
 }
 
 // ── left nav ─────────────────────────────────────────────────────────────────
-const SECTIONS = [
-	{ label: "Questions", value: "questions" },
-	{ label: "Limits", value: "limits" },
-];
-const section = ref("questions");
+// Only the general switches remain: the Questions inbox (and its admin question
+// rules) is no longer shown on the Personalise page. The rules pane below is kept
+// for when Behavioural Learning questions are revisited, but is not reachable.
+const SECTIONS = [{ label: "General", value: "limits" }];
+const section = ref("limits");
 
 // ── question rules ──────────────────────────────────────────────────────────
 const SCOPE_OPTIONS = [
@@ -537,8 +538,21 @@ const settings = reactive({
 	daily_question_cap: 5,
 	personalise_enabled: true,
 	chat_question_mining_enabled: true,
+	chat_preference_suggestions_enabled: true,
+	preference_suggestion_daily_cap: 1,
 	chat_mining_last_run_at: null,
 	chat_mining_last_run_status: "",
+});
+// One admin switch for the whole chat-preference feature: learning habits
+// (chat_question_mining_enabled) and offering the cards
+// (chat_preference_suggestions_enabled) only make sense together.
+const learnFromChats = computed({
+	get: () =>
+		settings.chat_question_mining_enabled && settings.chat_preference_suggestions_enabled,
+	set: (v) => {
+		settings.chat_question_mining_enabled = !!v;
+		settings.chat_preference_suggestions_enabled = !!v;
+	},
 });
 const settingsLoading = ref(false);
 const savingSettings = ref(false);
@@ -555,6 +569,9 @@ async function loadSettings() {
 		settings.daily_question_cap = intOr(s.daily_question_cap, 5);
 		settings.personalise_enabled = !!s.personalise_enabled;
 		settings.chat_question_mining_enabled = !!s.chat_question_mining_enabled;
+		settings.chat_preference_suggestions_enabled =
+			s.chat_preference_suggestions_enabled !== false;
+		settings.preference_suggestion_daily_cap = intOr(s.preference_suggestion_daily_cap, 1);
 		settings.chat_mining_last_run_at = s.chat_mining_last_run_at || null;
 		settings.chat_mining_last_run_status = s.chat_mining_last_run_status || "";
 	} catch (e) {
@@ -571,10 +588,23 @@ async function saveSettings() {
 			daily_question_cap: Number(settings.daily_question_cap) || 0,
 			personalise_enabled: settings.personalise_enabled ? 1 : 0,
 			chat_question_mining_enabled: settings.chat_question_mining_enabled ? 1 : 0,
+			chat_preference_suggestions_enabled: settings.chat_preference_suggestions_enabled
+				? 1
+				: 0,
+			preference_suggestion_daily_cap: Math.min(
+				10,
+				Math.max(1, Number(settings.preference_suggestion_daily_cap) || 1)
+			),
 		});
 		settings.daily_question_cap = intOr(res.daily_question_cap, settings.daily_question_cap);
 		settings.personalise_enabled = !!res.personalise_enabled;
 		settings.chat_question_mining_enabled = !!res.chat_question_mining_enabled;
+		settings.chat_preference_suggestions_enabled =
+			res.chat_preference_suggestions_enabled !== false;
+		settings.preference_suggestion_daily_cap = intOr(
+			res.preference_suggestion_daily_cap,
+			settings.preference_suggestion_daily_cap
+		);
 		settings.chat_mining_last_run_at = res.chat_mining_last_run_at || null;
 		settings.chat_mining_last_run_status = res.chat_mining_last_run_status || "";
 		toast.success("Settings saved");
@@ -590,7 +620,7 @@ async function generateNow() {
 	try {
 		const res = await generateChatQuestionsNow();
 		if (res && res.ok) {
-			toast.success("Mining recent chats. New questions will appear shortly.");
+			toast.success("Scanning recent chats for habits. This runs in the background.");
 			// The job runs in the background (queue 'long'); poll the last-run
 			// status a few times so the line under the button reflects the result
 			// ("… N questions" or "no new chat activity") without reopening the dialog.
@@ -629,9 +659,7 @@ watch(
 	() => props.open,
 	(v) => {
 		if (!v) return;
-		loadRules();
 		loadSettings();
-		loadTargetOptions();
 	}
 );
 </script>

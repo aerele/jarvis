@@ -1,0 +1,181 @@
+{
+  "doctype": "DocType",
+  "name": "Jarvis Preference Suggestion",
+  "module": "Jarvis",
+  "issingle": 0,
+  "custom": 0,
+  "engine": "InnoDB",
+  "autoname": "hash",
+  "description": "A habit chat mining noticed for one user, waiting to be offered as an in-chat card. Collecting -> Ready (3 days of evidence, or an explicit instruction) -> Shown -> Accepted / Declined / Snoozed / Undone.",
+  "fields": [
+    {
+      "fieldname": "user",
+      "fieldtype": "Link",
+      "label": "User",
+      "options": "User",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "pref_type",
+      "fieldtype": "Select",
+      "label": "Preference Type",
+      "options": "report_format\nanswer_length\ndefault_period\ndata_view\namount_style\nsort_order\nreply_language\ntone\nlayout\nemoji\nanswer_order\nexplanation_level\nlist_size\nrecord_links\nnext_step_suggestions",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1
+    },
+    {
+      "fieldname": "value",
+      "fieldtype": "Data",
+      "label": "Value",
+      "reqd": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "statement",
+      "fieldtype": "Data",
+      "label": "Statement",
+      "read_only": 1
+    },
+    {
+      "fieldname": "status",
+      "fieldtype": "Select",
+      "label": "Status",
+      "options": "Collecting\nReady\nShown\nAccepted\nDeclined\nSnoozed\nUndone",
+      "default": "Collecting",
+      "reqd": 1,
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "search_index": 1
+    },
+    {
+      "fieldname": "explicit",
+      "fieldtype": "Check",
+      "label": "Explicit Instruction",
+      "default": "0",
+      "description": "The user stated it directly ('always send me PDFs'), so one occurrence is enough."
+    },
+    {
+      "fieldname": "replaces_value",
+      "fieldtype": "Data",
+      "label": "Replaces Value",
+      "read_only": 1,
+      "description": "The user's current Active value for this type when the suggestion became Ready, shown on the card as 'This replaces ...'."
+    },
+    {
+      "fieldname": "schedule_section",
+      "fieldtype": "Section Break",
+      "label": "Offer State"
+    },
+    {
+      "fieldname": "snooze_count",
+      "fieldtype": "Int",
+      "label": "Snooze Count",
+      "default": "0"
+    },
+    {
+      "fieldname": "ignored_count",
+      "fieldtype": "Int",
+      "label": "Ignored Count",
+      "description": "Cards seen but left unanswered. Never declines the habit.",
+      "default": "0"
+    },
+    {
+      "fieldname": "next_eligible_at",
+      "fieldtype": "Datetime",
+      "label": "Next Eligible At",
+      "search_index": 1
+    },
+    {
+      "fieldname": "shown_at",
+      "fieldtype": "Datetime",
+      "label": "Shown At"
+    },
+    {
+      "fieldname": "shown_conversation",
+      "fieldtype": "Link",
+      "label": "Shown In Conversation",
+      "options": "Jarvis Conversation"
+    },
+    {
+      "fieldname": "anchor_message",
+      "fieldtype": "Link",
+      "label": "Anchor Message",
+      "options": "Jarvis Chat Message"
+    },
+    {
+      "fieldname": "seen",
+      "fieldtype": "Check",
+      "label": "Seen",
+      "default": "0"
+    },
+    {
+      "fieldname": "decided_at",
+      "fieldtype": "Datetime",
+      "label": "Decided At"
+    },
+    {
+      "fieldname": "preference",
+      "fieldtype": "Link",
+      "label": "Preference",
+      "options": "Jarvis User Preference"
+    },
+    {
+      "fieldname": "evidence_section",
+      "fieldtype": "Section Break",
+      "label": "Evidence"
+    },
+    {
+      "fieldname": "evidence",
+      "fieldtype": "Table",
+      "label": "Evidence",
+      "options": "Jarvis Preference Evidence"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "Jarvis User",
+      "read": 1,
+      "if_owner": 1
+    },
+    {
+      "role": "Jarvis Admin",
+      "read": 1,
+      "if_owner": 1
+    },
+    {
+      "role": "System Manager",
+      "read": 1,
+      "write": 1,
+      "create": 1,
+      "delete": 1
+    }
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "track_changes": 1,
+  "field_order": [
+    "user",
+    "pref_type",
+    "value",
+    "statement",
+    "status",
+    "explicit",
+    "replaces_value",
+    "schedule_section",
+    "snooze_count",
+    "ignored_count",
+    "next_eligible_at",
+    "shown_at",
+    "shown_conversation",
+    "anchor_message",
+    "seen",
+    "decided_at",
+    "preference",
+    "evidence_section",
+    "evidence"
+  ]
+}
