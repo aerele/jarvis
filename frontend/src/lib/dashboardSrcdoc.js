@@ -30,7 +30,9 @@ export const CSP_META =
 //                              await jarvis.data(n)` both work. Either shape also
 //                              carries non-enumerable `.complete` (true: every
 //                              row is here; false: cut at the limit); undefined
-//                              when the server did not say. Rejections carry .code
+//                              when the server did not say. A page that never reads
+//                              `.complete` of a cut source gets one runtime-drawn
+//                              "Partial data" note (see partialNote). Rejections carry .code
 //                              ("PermissionError"|"NotFound"|"Timeout"
 //                              |"FilterRequired"|...).
 //   jarvis.filters()         → a fresh copy of the applied filter values,
@@ -152,7 +154,7 @@ export const RUNTIME_JS = `(function () {
 						e.code = "Timeout";
 						reject(e);
 					}, 30000);
-					pending[id] = { resolve: resolve, reject: reject, timer: timer };
+					pending[id] = { resolve: resolve, reject: reject, timer: timer, name: name };
 					post({ type: "data", id: id, name: name, tool: src.tool, spec: src.spec });
 				});
 			});
@@ -342,18 +344,104 @@ export const RUNTIME_JS = `(function () {
 	// A run_report source arrives as {columns, rows}; hand it back as the rows
 	// array (so .filter/.map work) that also answers to .rows and .columns.
 	// complete comes from the message (clone drops array props); hidden like
-	// the rest, and absent unless the server sent it.
-	function asRows(r, complete) {
+	// the rest, and absent unless the server sent it. With onRead, complete is
+	// a getter that reports each read; the value it returns is the same boolean.
+	function asRows(r, complete, onRead) {
 		var a = r;
 		if (r && !Array.isArray(r) && Array.isArray(r.rows)) {
 			a = r.rows;
 			Object.defineProperty(a, "rows", { value: a });
 			Object.defineProperty(a, "columns", { value: r.columns || [] });
 		}
-		if (Array.isArray(a) && typeof complete === "boolean")
-			Object.defineProperty(a, "complete", { value: complete });
+		if (Array.isArray(a) && typeof complete === "boolean") {
+			if (onRead)
+				Object.defineProperty(a, "complete", {
+					get: function () {
+						onRead();
+						return complete;
+					},
+				});
+			else Object.defineProperty(a, "complete", { value: complete });
+		}
 		return a;
 	}
+
+	// Safety net for cut sources. When a result arrives with complete === false
+	// and the page never reads the complete flag on it, the runtime draws ONE small
+	// "Partial data" note at the end of the body naming those sources.
+	// Timing: the check runs once no data request is in flight and IDLE_MS (1.5 s)
+	// have passed since the last result arrived - long enough for the page's own
+	// then-callbacks (microtasks) and follow-up awaits to have run. A later read
+	// of the flag removes that source from the note. The newest result of a
+	// source wins, so a later complete (or flag-less) result clears its entry.
+	var partialNote = {
+		IDLE_MS: 1500,
+		recs: {}, // source name -> {n: rows returned, read: page read the flag}
+		el: null,
+		timer: 0,
+
+		// A record for a result cut at its limit; null for any other result.
+		begin: function (complete) {
+			if (complete !== false) return null;
+			var self = this;
+			var rec = { n: 0, read: false };
+			rec.onRead = function () {
+				rec.read = true;
+				if (self.el) self.render();
+			};
+			return rec;
+		},
+
+		arrive: function (name, rec, rows) {
+			if (rec && Array.isArray(rows)) {
+				rec.n = rows.length;
+				this.recs[name] = rec;
+			} else {
+				delete this.recs[name];
+			}
+			if (rec || this.el) this.settleSoon();
+		},
+
+		settleSoon: function () {
+			var self = this;
+			clearTimeout(this.timer);
+			this.timer = setTimeout(function () {
+				if (Object.keys(pending).length) self.settleSoon();
+				else self.render();
+			}, this.IDLE_MS);
+		},
+
+		render: function () {
+			var parts = [];
+			for (var name in this.recs) {
+				var rec = this.recs[name];
+				if (rec.read) continue;
+				parts.push(name + " returned only the first " + rec.n + (rec.n === 1 ? " row" : " rows"));
+			}
+			if (!parts.length) {
+				if (this.el && this.el.parentNode) this.el.parentNode.removeChild(this.el);
+				return;
+			}
+			if (!document.body) return;
+			if (!this.el) this.el = this.create();
+			this.el.textContent = "Partial data: " + parts.join("; ") + "; more exist.";
+			if (!this.el.parentNode) document.body.appendChild(this.el);
+		},
+
+		// Theme tokens with neutral fallbacks; a normal-flow block, so it never
+		// covers content. Text only (textContent), the names come from the page.
+		create: function () {
+			var el = document.createElement("div");
+			el.id = "jarvis-partial-note";
+			el.setAttribute("role", "status");
+			el.setAttribute("aria-live", "polite");
+			el.style.cssText =
+				"box-sizing:border-box;margin:0;padding:8px 16px;font-size:12px;line-height:1.4;" +
+				"font-family:var(--jd-font,system-ui,sans-serif);color:var(--jd-muted,inherit);" +
+				"border-top:1px solid var(--jd-line,currentColor);";
+			return el;
+		},
+	};
 
 	window.addEventListener("message", function (e) {
 		if (e.source !== window.parent) return;
@@ -364,8 +452,12 @@ export const RUNTIME_JS = `(function () {
 			if (!p) return;
 			delete pending[d.id];
 			clearTimeout(p.timer);
-			if (d.ok) p.resolve(asRows(d.rows, d.complete));
-			else {
+			if (d.ok) {
+				var rec = partialNote.begin(d.complete);
+				var rows = asRows(d.rows, d.complete, rec && rec.onRead);
+				partialNote.arrive(p.name, rec, rows);
+				p.resolve(rows);
+			} else {
 				var err = new Error((d.error && d.error.message) || "Couldn't load this data");
 				err.code = (d.error && d.error.code) || "InternalError";
 				p.reject(err);
