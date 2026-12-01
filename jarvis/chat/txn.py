@@ -31,7 +31,8 @@ the race tests can switch the whole defence off and prove each one is load-beari
 (``jarvis.tests.race_harness.fix_disabled``).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import TypeVar
 
 import frappe
@@ -88,6 +89,31 @@ def fresh_snapshot(*, owned: bool = False) -> bool:
 	# below with 1020. Callers only reach this with their earlier work complete.
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- end snapshot before write
 	return True
+
+
+@contextmanager
+def current_reads() -> Iterator[None]:
+	"""Inside, a LOCKING read (``for_update``) reads the rows as committed now, even
+	those committed after this transaction's snapshot, and does not fail with 1020.
+
+	For a check that must see the present but runs in a transaction it does not own (a
+	document event inside the user's save, a tick that already wrote, a tool call): a
+	plain read sees only the snapshot, and with ``innodb_snapshot_isolation`` on a
+	locking read of a newer row raises 1020 and the server drops the caller's whole
+	transaction. The check is switched off for this session for the block only, and
+	restored after. A server without the variable already reads locking reads this way.
+	Plain reads inside the block still read the snapshot."""
+	try:
+		previous = frappe.db.sql("SELECT @@session.innodb_snapshot_isolation")[0][0]
+	except Exception:
+		previous = None  # no such variable (an older MariaDB): nothing to switch
+	if previous:
+		frappe.db.sql("SET SESSION innodb_snapshot_isolation=OFF")
+	try:
+		yield
+	finally:
+		if previous:
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation=ON")
 
 
 def replay_is_safe() -> bool:
