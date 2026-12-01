@@ -509,6 +509,37 @@ class TestBuiltinReaderCore(ReaderCase):
 
 		self.both_sides(scenario)
 
+	def missing_party_equals_today(self, kind):
+		self.both_sides(lambda side: self.fx.missing_party_case(side, kind))
+
+	def test_a_party_less_open_payment_is_read_as_today_does(self):
+		self.missing_party_equals_today("payment")  # F1
+
+	def test_a_party_less_open_journal_line_is_read_as_today_does(self):
+		self.missing_party_equals_today("journal")  # F2
+
+	def test_a_payroll_line_with_no_party_type_is_read_as_today_does(self):
+		self.missing_party_equals_today("payroll")  # F3
+
+	def test_a_party_less_settled_invoice_is_read_as_today_does(self):
+		self.missing_party_equals_today("settled")  # F4
+
+	def test_an_empty_party_is_read_as_today_does(self):
+		self.missing_party_equals_today("empty")  # F5
+
+	def test_a_party_less_payment_against_a_named_invoice_is_read_as_today_does(self):
+		self.missing_party_equals_today("against_named")  # F6
+
+	def test_party_less_payments_keep_the_ids_and_the_order_of_today(self):
+		for kind in ("payment", "against_named"):
+			for side in SIDES:
+				with self.subTest(kind=kind, side=side):
+					self.fx.missing_party_case(side, kind)
+					self.assert_ids_and_order_equal_today(side)
+				frappe.db.rollback(save_point="builtin_reader_case")
+				self.fx = CalendarFixtures()
+				frappe.db.savepoint("builtin_reader_case")
+
 	def test_a_payment_against_a_cancelled_invoice_is_its_own_row(self):
 		def scenario(side):
 			invoice = self.invoice(side, (100,), paid=40)
