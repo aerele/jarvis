@@ -667,8 +667,8 @@ class TestTheSearchTool(WebCase):
 		self.assertEqual([(x.kind, x.allowed) for x in self.rows()], [("search", 1)])
 		with conf(ON), patch.object(client, "_transport", fake):
 			r, _t, _c = self.call("web_search", {"query": "a"}, conv=conv)
-		self.assertFalse(r["ok"])
-		self.assertIn(web.NO_SEARCH, str(r))
+		# the tool answers a plain failure (call_tool's own tool_refusal is tested above)
+		self.assertEqual(r["data"], {"done": False, "message": web.NO_SEARCH})
 
 	def test_only_a_user_agent_session_may_search(self):
 		_agent_run_ctx.clear_session_key()
