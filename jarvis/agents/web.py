@@ -58,7 +58,7 @@ NOT_TO_WEB = "I cannot send that to the web. Search with general words only."
 WEB_OFF = "Web search is off for this agent. Its owner can switch it on in its settings."
 WEB_SITE_OFF = "The web is not available on this site."
 NO_SEARCH = "I can read a page when I have its address, but I cannot search the web here."
-BAD_QUERY = "Give a search of 1 to 200 characters, in general words."
+BAD_QUERY = "Give a search of 1 to 200 characters, in general words, with no word starting with !."
 BAD_SITE = "Give one plain public web site name, like example.com, or leave the site out."
 BAD_FRESH = "Use day, week, month or year for how recent, or leave it out."
 NO_RESULTS = "No results. Try other or fewer words."
@@ -268,16 +268,12 @@ def search(query=None, count=None, site=None, fresh=None) -> dict:
 	row = frappe.db.get_value(user_agents.DOCTYPE, ctx.agent, "*", as_dict=True)
 	person = frappe.session.user
 	q = " ".join(str(query or "").split())
-	if not q or len(q) > MAX_QUERY:
-		return _failed(BAD_QUERY)
-	host = ""
-	if site not in (None, ""):
-		raw = str(site).strip().lower()
-		host = "" if re.search(r"[/:@\s]", raw) else public_host(raw)
-		if not host:
-			return _failed(BAD_SITE)
-	if fresh not in (None, "") and fresh not in FRESH:
-		return _failed(BAD_FRESH)
+	if problem := _argument_problem(q, site, fresh):
+		# Refused before the service, and recorded like every other refusal.
+		_audit(row.name, person, SEARCH, clean_target(SEARCH, q), "bad_args")
+		return _failed(problem)
+	raw_site = str(site or "").strip().lower()
+	host = public_host(raw_site) if raw_site else ""
 	n = max(1, min(MAX_COUNT, cint(count) or DEFAULT_COUNT))
 	target = clean_target(SEARCH, f"{q} site:{host}" if host else q)
 	if reason := _refusal(row, person, SEARCH, q):
@@ -294,6 +290,20 @@ def search(query=None, count=None, site=None, fresh=None) -> dict:
 	if not out["results"]:
 		return {"done": True, "query": q, "results": [], "message": NO_RESULTS}
 	return {"done": True, "query": q, "results": out["results"]}
+
+
+def _argument_problem(q: str, site, fresh) -> str:
+	"""The plain sentence for a search the tool cannot send, or "". A word that starts with ``!``
+	is a search engine command (an engine choice, or a jump to an outside site): refused."""
+	if not q or len(q) > MAX_QUERY or re.search(r"(^|\s)!", q):
+		return BAD_QUERY
+	if site not in (None, ""):
+		raw = str(site).strip().lower()
+		if re.search(r"[/:@\s]", raw) or not public_host(raw):
+			return BAD_SITE
+	if fresh not in (None, "") and fresh not in FRESH:
+		return BAD_FRESH
+	return ""
 
 
 def _failed(message: str) -> dict:

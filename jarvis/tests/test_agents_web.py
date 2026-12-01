@@ -310,8 +310,8 @@ class TestWebPersona(WebCase):
 				clean = scannable(text)
 				with self.subTest(web=mode, computer=comp):
 					self.assertIsNone(FORBIDDEN.search(clean), FORBIDDEN.search(clean))
-					self.assertNotRegex(text, "[–—]")
-					self.assertNotIn("openclaw", text.lower())
+					self.assertNotRegex(text, "[\u2013\u2014]")
+					self.assertNotIn("open" + "claw", text.lower())
 					self.assertNotIn("web_search", text)
 					self.assertNotIn("web_fetch", text)
 
@@ -645,12 +645,30 @@ class TestTheSearchTool(WebCase):
 			({"query": "x" * 201}, web.BAD_QUERY),
 			({"query": "a", "site": "http://10.0.0.1/"}, web.BAD_SITE),
 			({"query": "a", "fresh": "hour"}, web.BAD_FRESH),
+			({"query": "!!g polo makers"}, web.BAD_QUERY),
+			({"query": "polo !go"}, web.BAD_QUERY),
 		):
 			with self.subTest(args=args):
 				self.assertEqual(self.search(conv, fake, **args), {"done": False, "message": sentence})
+				self.assertEqual(self.rows()[-1].reason, "bad_args")
 		self.assertEqual(len(fake.calls), 1)
 		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
 		self.assertEqual(self.search(conv, fake, query="c"), {"done": False, "message": web.WEB_OFF})
+
+	def test_the_real_tool_gate_runs_it_without_a_card_and_writes_one_row(self):
+		conv = self.thread()
+		fake = FakeService((200, GOOD))
+		with conf(SEARCH), patch.object(client, "_transport", fake):
+			r, token, card = self.call("web_search", {"query": "polo makers Tirupur", "count": 2}, conv=conv)
+		self.assertTrue(r["ok"], r)
+		self.assertIsNone(token)
+		self.assertIsNone(card)
+		self.assertEqual(r["data"]["results"][0]["url"], "https://acmeknits.example/?id=7")
+		self.assertEqual([(x.kind, x.allowed) for x in self.rows()], [("search", 1)])
+		with conf(ON), patch.object(client, "_transport", fake):
+			r, _t, _c = self.call("web_search", {"query": "a"}, conv=conv)
+		self.assertFalse(r["ok"])
+		self.assertIn(web.NO_SEARCH, str(r))
 
 	def test_only_a_user_agent_session_may_search(self):
 		_agent_run_ctx.clear_session_key()
