@@ -357,21 +357,25 @@ class TestWebCheck(WebCase):
 
 	def test_the_workspace_own_hosts_and_addresses_without_a_public_name_are_refused(self):
 		conv = self.thread()
-		site = frappe.local.site
-		with conf(SEARCH), patch.object(web, "_admin_url", return_value="https://admin.example.net"):
+		with conf(SEARCH), patch.object(web, "own_hosts", return_value={"erp.acme.com", "admin.example.net"}):
 			for target, reason in (
-				(f"https://{site}/app/customer", "own_site"),
+				("https://erp.acme.com/app/customer", "own_site"),
 				("https://admin.example.net/api", "own_site"),
 				("https://eu.admin.example.net/x", "own_site"),
 				("http://10.0.0.5/", "bad_address"),
 				("ftp://example.com/file", "bad_address"),
 				("not an address", "bad_address"),
+				(
+					f"https://{frappe.local.site}/x",
+					"bad_address" if frappe.local.site.endswith(".localhost") else "own_site",
+				),
 			):
 				with self.subTest(target=target):
 					out = self.check(conv, "read", target)
 					self.assertFalse(out["allowed"])
 					self.assertEqual(self.rows()[-1].reason, reason)
-			self.assertEqual(self.check(conv, "read", f"https://{site}/x")["message"], web.OWN_SITE)
+			self.assertEqual(self.check(conv, "read", "https://erp.acme.com/x")["message"], web.OWN_SITE)
+		self.assertIn(frappe.local.site, web.own_hosts())
 
 	def test_the_shared_host_vectors(self):
 		"""The same list the plugin's web guard is tested with (keep both copies identical)."""
