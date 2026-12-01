@@ -2813,6 +2813,7 @@ class TestReview6(ComputeTestCase):
 		self.assertEqual(out["result"], [1, "CT-ITEM", True, "CT-ITEM"])
 
 
+<<<<<<< HEAD
 class TestFrappe15Paths(ComputeTestCase):
 	"""The version-15 backport's two code paths, run here by switching the capability
 	checks off: filters without dotted keys (Frappe 15's db_query), and the deadline
@@ -2889,6 +2890,194 @@ class TestFrappe15Paths(ComputeTestCase):
 
 	def test_a_slow_report_without_monitoring_stops_and_nothing_leaks(self):
 		name = "CT Compute Slow Report 15"
+=======
+class TestDatesCompareWithText(ComputeTestCase):
+	"""Model-written scripts compare a Date field with text (``r.due_date < today()``,
+	``r.posting_date >= '2026-09-01'``); each TypeError cost a failed call and a full
+	extra model round. Dates the reads return compare with ISO text; nothing else about
+	them changes."""
+
+	OCT = [["name", "like", "CT-SINV-%"]]
+
+	def assertTeaches(self, code: str, *fragments: str):
+		with self.assertRaises(ComputeCodeError) as ctx:
+			_run(code)
+		for fragment in fragments:
+			self.assertIn(fragment, str(ctx.exception))
+		return ctx.exception
+
+	def test_due_date_before_today_verbatim(self):
+		with patch("frappe.utils.today", return_value="2026-10-15"):
+			out = _run(
+				f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['name', 'due_date'])\n"
+				"overdue = []\n"
+				"for r in rows:\n"
+				"    if r.due_date < today():\n"
+				"        overdue.append(r.name)\n"
+				"result = sorted(overdue)"
+			)
+		self.assertEqual(out["result"], ["CT-SINV-0001", "CT-SINV-0003"])
+
+	def test_month_range_against_text_verbatim(self):
+		code = (
+			f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['name', 'posting_date', "
+			"'base_grand_total'])\n"
+			"total = 0\n"
+			"names = []\n"
+			"for r in rows:\n"
+			"    if r.posting_date >= '{start}' and r.posting_date <= '{end}':\n"
+			"        total += flt(r.base_grand_total)\n"
+			"        names.append(r.name)\n"
+			"result = {{'total': total, 'names': sorted(names)}}"
+		)
+		september = _run(code.format(start="2026-09-01", end="2026-09-30"))["result"]
+		self.assertEqual(september, {"total": 0, "names": []})
+		october = _run(code.format(start="2026-10-01", end="2026-10-31"))["result"]
+		self.assertEqual(october["total"], 9800.0)
+		self.assertEqual(october["names"], ["CT-SINV-0001", "CT-SINV-0002", "CT-SINV-0003"])
+
+	def test_reversed_operands_and_every_operator(self):
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = [\n"
+			"    d < '2026-10-06', d <= '2026-10-05', d > '2026-10-04', d >= '2026-10-05',\n"
+			"    '2026-10-06' > d, '2026-10-05' >= d, '2026-10-04' < d, '2026-10-05' <= d,\n"
+			"    d < '2026-10-05', '2026-10-05' > d,\n"
+			"]"
+		)
+		self.assertEqual(out["result"], [True] * 8 + [False, False])
+
+	def test_equality(self):
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = [d == '2026-10-05', '2026-10-05' == d, d != '2026-10-06', '2026-10-06' != d,\n"
+			"    d == '2026-10-06', d != '2026-10-05', d == ' 2026-10-05 ', d in ['2026-10-05'],\n"
+			"    d == '', d == 'Paid', d != 'Paid', d == None, d == '2026-02-30', d == '05-10-2026',\n"
+			"    d == '0001-01-01']"
+		)
+		self.assertEqual(
+			out["result"],
+			[
+				True,
+				True,
+				True,
+				True,
+				False,
+				False,
+				True,
+				True,
+				False,
+				False,
+				True,
+				False,
+				False,
+				False,
+				False,
+			],
+		)
+
+	def test_text_that_is_not_a_date_is_refused_naming_it(self):
+		head = "d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+		for expr in (
+			"d < '05-10-2026'",
+			"'2026/10/05' > d",
+			"d >= 'last month'",
+			"d <= '2026-02-30'",
+			"d > ''",
+		):
+			with self.subTest(expr=expr):
+				value = expr.split("'")[1]
+				e = self.assertTeaches(
+					f"{head}result = {expr}", "line 2", f"'{value}'", "is not a valid date", "getdate(x)"
+				)
+				self.assertIn("2026-10-05", str(e))
+
+	def test_datetime_against_text(self):
+		out = _run(
+			"r = get_list('Sales Invoice', filters={'name': 'CT-SINV-0001'}, fields=['creation'])[0]\n"
+			"c = r.creation\n"
+			"result = [c > '2000-01-01', c < '2100-01-01 00:00:00', '2000-01-01T08:00' < c,\n"
+			"    c == str(c), c.date() <= '2100-01-01', isinstance(c, datetime.datetime),\n"
+			"    c - c == timedelta(0), c == '2000-01-01']"
+		)
+		self.assertEqual(out["result"], [True, True, True, True, True, True, True, False])
+		self.assertTeaches(
+			"c = get_value('Sales Invoice', 'CT-SINV-0001', 'creation')\nresult = c < '1/1/2000'",
+			"date and time",
+			"'1/1/2000'",
+		)
+
+	def test_everything_else_about_the_value_is_unchanged(self):
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['posting_date'], order_by='name')\n"
+			"result = {\n"
+			"    'days': (d - getdate('2026-10-01')).days,\n"
+			"    'plus': d + timedelta(days=3),\n"
+			"    'minus': d - timedelta(days=5),\n"
+			"    'month': d.month, 'year': d.year, 'fmt': d.strftime('%d/%m/%Y'), 'f': f'{d:%b %Y}',\n"
+			"    'is_date': isinstance(d, date) and isinstance(d, datetime.date),\n"
+			"    'hash': hash(d) == hash(date(2026, 10, 5)),\n"
+			"    'key': {date(2026, 10, 5): 'found'}[d],\n"
+			"    'key2': {d: 'found'}[date(2026, 10, 5)],\n"
+			"    'set': len({d, date(2026, 10, 5)}),\n"
+			"    'plain_eq': d == date(2026, 10, 5),\n"
+			"    'sorted': sorted(r.posting_date for r in rows),\n"
+			"    'max': max(r.posting_date for r in rows),\n"
+			"    'repr': repr(d), 'str': str(d), 'fstr': f'{d}',\n"
+			"    'json': json.dumps({'d': d}),\n"
+			"    'raw': d,\n"
+			"    'diff': date_diff('2026-11-01', d),\n"
+			"    'add': add_days(d, 1),\n"
+			"}"
+		)
+		r = out["result"]
+		self.assertEqual(r["days"], 4)
+		self.assertEqual(r["plus"], "2026-10-08")
+		self.assertEqual(r["minus"], "2026-09-30")
+		self.assertEqual([r["month"], r["year"], r["fmt"], r["f"]], [10, 2026, "05/10/2026", "Oct 2026"])
+		self.assertTrue(r["is_date"])
+		self.assertTrue(r["hash"])
+		self.assertEqual([r["key"], r["key2"], r["set"], r["plain_eq"]], ["found", "found", 1, True])
+		self.assertEqual(r["sorted"], ["2026-10-05", "2026-10-11", "2026-10-20", "2026-11-02", "2026-11-15"])
+		self.assertEqual(r["max"], "2026-11-15")
+		self.assertEqual(
+			[r["repr"], r["str"], r["fstr"]], ["datetime.date(2026, 10, 5)", "2026-10-05", "2026-10-05"]
+		)
+		self.assertEqual(r["json"], '{"d": "2026-10-05"}')
+		self.assertEqual(r["raw"], "2026-10-05")
+		self.assertEqual([r["diff"], r["add"]], [27, "2026-10-06"])
+
+	def test_arithmetic_keeps_comparing_with_text(self):
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = [d + timedelta(days=30) > '2026-11-01', d.replace(day=1) == '2026-10-01']"
+		)
+		self.assertEqual(out["result"], [True, True])
+
+	def test_every_read_path(self):
+		out = _run(
+			"doc = get_doc('Sales Invoice', 'CT-SINV-0001')\n"
+			f"plucked = get_list('Sales Invoice', filters={OURS!r}, pluck='posting_date')\n"
+			"as_dict = get_value('Sales Invoice', 'CT-SINV-0003', ['posting_date', 'due_date'], as_dict=True)\n"
+			"as_list = frappe.db.get_value('Sales Invoice', 'CT-SINV-0003', ['posting_date'])\n"
+			"result = [doc.posting_date == '2026-10-05', doc.due_date < '2026-10-06',\n"
+			"    len([p for p in plucked if p >= '2026-11-01']),\n"
+			"    as_dict.posting_date > '2026-10-10', as_list[0] < '2026-10-12']"
+		)
+		self.assertEqual(out["result"], [True, True, 2, True, True])
+
+	def test_a_value_read_back_into_a_filter(self):
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0004', 'posting_date')\n"
+			"result = [get_list('Sales Invoice', filters={'posting_date': d, 'name': ['like', 'CT-SINV-%']},\n"
+			"    pluck='name'), count('Sales Invoice', [['posting_date', '<', d], ['name', 'like', 'CT-SINV-%']])]"
+		)
+		self.assertEqual(out["result"], [["CT-SINV-0004"], 3])
+
+	def test_report_rows(self):
+		name = "CT Compute Date Report"
+>>>>>>> 0372bcf (fix(compute): dates from reads compare with ISO date text)
 		if not frappe.db.exists("Report", name):
 			frappe.get_doc(
 				{
@@ -2897,6 +3086,7 @@ class TestFrappe15Paths(ComputeTestCase):
 					"ref_doctype": "Sales Invoice",
 					"report_type": "Query Report",
 					"is_standard": "No",
+<<<<<<< HEAD
 					"query": "select name from `tabSales Invoice` where name like 'CT-SINV-%%'",
 				}
 			).insert(ignore_permissions=True)
@@ -2925,3 +3115,55 @@ class TestFrappe15Paths(ComputeTestCase):
 			pass
 		self.assertEqual(_run("result = 1")["result"], 1)
 		self.assertEqual(threading.active_count() < 50, True)
+=======
+					"query": "select name as invoice, posting_date from `tabSales Invoice` "
+					"where name like 'CT-SINV-%%' order by name",
+				}
+			).insert(ignore_permissions=True)
+		out = _run(
+			f"r = run_report('{name}')\n"
+			"result = sorted(row.invoice for row in r.rows if row.posting_date < '2026-10-15')"
+		)
+		self.assertEqual(out["result"], ["CT-SINV-0001", "CT-SINV-0003"])
+
+	def test_today_stays_text(self):
+		out = _run(
+			"t = today()\n"
+			"result = [isinstance(t, str), 'as of ' + t == f'as of {t}', isinstance(nowdate(), str)]"
+		)
+		self.assertEqual(out["result"], [True, True, True])
+
+	def test_a_date_the_code_built_hints_getdate(self):
+		self.assertTeaches(
+			"result = getdate('2026-10-05') < '2026-10-06'", "TypeError", "getdate(x) for a date"
+		)
+		self.assertTeaches("result = today() - '2026-10-01'", "TypeError", "date_diff(a, b)")
+		self.assertTeaches(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\nresult = today() - d",
+			"TypeError",
+			"getdate(x) for a date",
+		)
+
+	def test_guards_still_apply(self):
+		from jarvis.tools import _compute_dates, _compute_guards
+
+		d = _compute_dates.comparable(frappe.utils.getdate("2026-10-05"))
+		# A row of dates is still flat (measured in C) and dates are scalars to the guards.
+		self.assertTrue(
+			_compute_guards._is_flat({"a": d, "b": _compute_dates.comparable(frappe.utils.now_datetime())})
+		)
+		self.assertIn(type(d), _compute_guards._SCALARS)
+		self.assertTeaches(
+			f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['posting_date'])\n"
+			"result = len([r.posting_date for r in rows] * 10**8)",
+			"limit",
+		)
+		self.assertTeaches(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\nresult = d.strftime('%Y' * 1000)",
+			"strftime",
+		)
+		self.assertTeaches(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\nresult = d.__class__",
+			"starting with _",
+		)
+>>>>>>> 0372bcf (fix(compute): dates from reads compare with ISO date text)
