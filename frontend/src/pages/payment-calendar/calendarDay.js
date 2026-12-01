@@ -37,9 +37,15 @@ export const hasAmount = (value) => !!sign(value);
 export const hasActivity = (entry) =>
 	!!entry && (hasAmount(entry.payable_remaining) || hasAmount(entry.receivable_remaining));
 
-// The tone of a net comes from the value as the compact figure shows it, so a net that rounds
-// to zero (0.40, -0.40) is neutral, not signed.
 export function netSign(net) {
+	const direction = sign(net);
+	if (!direction) return "zero";
+	return direction < 0 ? "negative" : "positive";
+}
+
+// The tone of the phone cell figure comes from the value as the compact figure shows it, so a
+// net that rounds to zero (0.40, -0.40) is a neutral 0 there. Desktop and List keep netSign.
+function compactTone(net) {
 	const direction = compactSign(net);
 	if (!direction) return "zero";
 	return direction < 0 ? "negative" : "positive";
@@ -83,6 +89,7 @@ export class DayViews {
 	view(date) {
 		const entry = this.projection.days[date];
 		const selectable = isSelectable(date, this.scope);
+		const exact = (value) => this.exact(value);
 		const star = this.star(entry);
 		const base = {
 			date,
@@ -104,19 +111,19 @@ export class DayViews {
 			negative: netSign(entry?.net) === "negative",
 		};
 		Object.assign(base, this.phoneCell(base));
-		base.phrase = statusPhrase(base.status);
 		base.label = [
 			fullDateLabel(date),
-			base.phrase,
 			entry
-				? `payable ${this.figure(entry.payable_remaining)}, receivable ${this.figure(
+				? `payable ${exact(entry.payable_remaining)}, receivable ${exact(
 						entry.receivable_remaining
-				  )}, net ${this.figure(entry.net, { plus: true })}`
+				  )}`
 				: "data unavailable",
 			star ? "one invoice exceeds half of supplier dues" : "",
 		]
 			.filter(Boolean)
 			.join(", ");
+		base.phrase = statusPhrase(base.status);
+		base.phoneLabel = this.phoneLabel(base);
 		base.summary = this.summary(base);
 		return base;
 	}
@@ -125,18 +132,43 @@ export class DayViews {
 	// the cap glyph the fit guard shows in its place when the figure does not fit.
 	phoneCell({ entry, selectable, activity, status }) {
 		const mark = MARKED.includes(status?.kind) ? status.kind : null;
-		if (!selectable || (!entry && this.loading))
-			return { mark, netShort: "", netShortSign: "zero", netCap: "" };
-		if (!activity) return { mark, netShort: "—", netShortSign: "zero", netCap: "" };
-		// n/a has a cap too (a dash: no figure), so it too is never cut under a wide font or text spacing.
-		if (entry.net == null) return { mark, netShort: "n/a", netShortSign: "zero", netCap: "—" };
-		const tone = netSign(entry.net);
-		return {
+		const cell = (netShort, netShortSign = "zero", netCap = "") => ({
 			mark,
-			netShort: cellNet(entry.net, this.currency),
-			netShortSign: tone,
-			netCap: CAPS[tone === "negative" ? "negative" : "positive"],
-		};
+			netShort,
+			netShortSign,
+			netCap,
+		});
+		if (!selectable || (!entry && this.loading)) return cell("");
+		if (!activity) return cell("\u2014");
+		// n/a has a cap too (a dash: no figure), so it too is never cut under a wide font or text spacing.
+		if (entry.net == null) return cell("n/a", "zero", "\u2014");
+		const figure = cellNet(entry.net, this.currency);
+		// A malformed net has no figure and no direction: a dash, never a cap.
+		if (figure === "\u2014") return cell(figure);
+		const tone = compactTone(entry.net);
+		return cell(figure, tone, CAPS[tone === "negative" ? "negative" : "positive"]);
+	}
+
+	// The accessible name of a phone cell button: the date, the status phrase, both exact amounts
+	// and the net, followed by the visible figure text so it is in the name (WCAG 2.5.3). A dash or
+	// the cap glyph is not repeated: the exact net already carries the value
+	// (a screen reader reads the cap as a triangle).
+	phoneLabel({ date, entry, star, phrase, netShort }) {
+		const net = entry
+			? `payable ${this.figure(entry.payable_remaining)}, receivable ${this.figure(
+					entry.receivable_remaining
+			  )}, net ${this.figure(entry.net, { plus: true })}${
+					netShort && !/^[\u2014\u25B2\u25BC]$/.test(netShort) ? ` (${netShort})` : ""
+			  }`
+			: "data unavailable";
+		return [
+			fullDateLabel(date),
+			phrase,
+			net,
+			star ? "one invoice exceeds half of supplier dues" : "",
+		]
+			.filter(Boolean)
+			.join(", ");
 	}
 
 	// An exact figure for a name or the selected-day line: U+2212 for a minus, "unavailable"
