@@ -21,10 +21,12 @@ from frappe.utils import add_days, now_datetime
 
 from jarvis import api
 from jarvis.agents import api_agents, api_web, parity, self_settings, web
+from jarvis.agents import web_search_client as client
 from jarvis.chat import agent_persona, user_agent_sync, user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_self_knowledge import FORBIDDEN, SiteOffers, scannable, stand_in
 from jarvis.tests.test_agents_self_settings import SettingsCase
+from jarvis.tools import _agent_run_ctx
 
 CHANGE = user_agents.LEVEL_CHANGE
 CUSTOM = user_agents.LEVEL_CUSTOM
@@ -488,8 +490,6 @@ class TestWebCheck(WebCase):
 # --------------------------------------------------------------------------- #
 # step 2: the search tool, the site's search service and its client
 # --------------------------------------------------------------------------- #
-from jarvis.agents import web_search_client as client  # noqa: E402
-from jarvis.tools import _agent_run_ctx  # noqa: E402
 
 GOOD = {
 	"results": [
