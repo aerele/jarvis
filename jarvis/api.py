@@ -715,6 +715,40 @@ def channel_session(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_decide(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	decision: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a Telegram change card (Amendments 26). Signed like ``call_tool`` with
+	the presser's own direct message key; the fields are the runtime's own callback
+	fields. Returns ``{ok, action: "edit" | "reply", text}`` (``telegram_decide``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_decide
+
+	press = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"decision": decision,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_decide.decide(signed_key, press)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def channel_link_claim(
 	code: str | None = None,
 	channel: str | None = None,
@@ -5787,6 +5821,15 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			if skill_docname and isinstance(preview.get("card"), dict):
 				preview["card"]["approve_run"] = True
 				preview["card"]["skill_slug"] = skill_slug
+		# A user agent's Telegram session (Amendments 26): never a chat card or a legacy
+		# token (it would reach the browser with no agent re-check). The card goes to the
+		# person's own Telegram chat with Approve / Reject, or the call is refused.
+		from jarvis.agents import telegram_cards
+
+		if (tg_parts := telegram_cards.session_parts()) is not None:
+			return telegram_cards.park(
+				tg_parts, tool, args, preview, exec_user, special=bool(_risk == "sensitive" or _guarded)
+			)
 		# A pending-action card never expires; a legacy (Redis) token keeps its 15 minutes.
 		now_s = int(time.time())
 		expires_at = None if pending_confirm.pa_minting(conv) else now_s + pending_confirm._TTL_S
