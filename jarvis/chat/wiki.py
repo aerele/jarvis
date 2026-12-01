@@ -934,6 +934,14 @@ def _maybe_nudge(conversation_id: str, user: str) -> None:
 	)
 	if not won:
 		return
+	# One post-turn card at a time: the in-chat preference suggestion
+	# (jarvis.learning.preference_suggest) claims the same slot, so the two
+	# never stack under one turn.
+	from jarvis._redis_lock import claim
+	from jarvis.learning.preference_suggest import POSTTURN_CARD_KEY, POSTTURN_CARD_TTL_S
+
+	if not claim(POSTTURN_CARD_KEY.format(conv=conversation_id), POSTTURN_CARD_TTL_S):
+		return
 	publish_to_user(
 		user,
 		{

@@ -23,7 +23,7 @@ export const getSkillsAreaCaps = () => call(PA + "get_skills_area_caps");
 // Owner-scoped question bank. Envelope {rows, total, has_more, start,
 // page_length}; rows: {name, question, origin, status, context_md, created,
 // answered_at, has_answer, source_pattern}. status maps Unanswered/Answered/
-// Ignored; sort newest|oldest|origin.
+// Ignored; sort newest|oldest|origin; origins: comma-separated origin filter.
 export const listQuestionsPage = (p = {}) =>
 	call(PA + "list_questions_page", {
 		status: p.status || "Unanswered",
@@ -31,6 +31,7 @@ export const listQuestionsPage = (p = {}) =>
 		sort: p.sort || "newest",
 		start: p.start || 0,
 		page_length: p.page_length || 20,
+		origins: p.origins || "",
 	});
 
 // The caller's own single question (owner-only), same row shape as a

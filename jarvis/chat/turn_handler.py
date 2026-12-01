@@ -1568,6 +1568,17 @@ def _assemble_prompt(
 	# [Context:] line like the assistant name. "" for the default, so the turn is
 	# unchanged for everyone who has not picked Jara.
 	persona_clause = _persona_clause(chat_user) if binding is None else ""
+	# Personal presentation preferences (report format, answer length, tone...)
+	# saved from in-chat suggestions or My Preferences. "" when the user has none,
+	# so their turn is unchanged. Best-effort, never raises; lazy import like the
+	# clauses below. Sits LAST in the bracket with personal_clause: personal
+	# guidance never outranks org/role guidance.
+	try:
+		from jarvis.chat.preferences import user_preferences_clause
+
+		prefs_clause = (user_preferences_clause(chat_user) or "") if binding is None else ""
+	except Exception:
+		prefs_clause = ""
 	# Personal custom skills + org wiki notes (voice & wiki feature). Both
 	# clauses are best-effort ("" on any failure — a clause bug must never
 	# break a turn) and size-capped (~700 chars combined). Lazy imports so a
@@ -1680,7 +1691,7 @@ def _assemble_prompt(
 		# clauses - before personal, which stays last.
 		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
-		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
+		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
 		f"{ground_block}"
 		f"\n\n{user_message or ''}"
 	)
@@ -2532,6 +2543,11 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat worker: wiki nudge enqueue failed",
 			message=frappe.get_traceback(),
 		)
+	# In-chat preference suggestion card: same post-turn shape as the wiki
+	# nudge (every gate re-checks inside the job; never raises).
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(conversation_id, chat_user, run_id)
 
 
 _REPORT_FILTER_LINE_CAP = 400

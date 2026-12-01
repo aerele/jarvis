@@ -50,7 +50,11 @@ SETTINGS = "Jarvis Settings"
 LEARNING_ORIGINS = ("Behavioural Learning", "From your chat patterns")
 ORG_ORIGIN = "From your organisation"
 
-DEFAULT_DAILY_CAP = 5
+# 0: Behavioural Learning findings no longer become Personalise questions. The
+# Personalise page shows only My Preferences, and findings are used where people
+# work instead (jarvis.learning.draft_fills auto-fill; the Review tab for admins).
+# An admin can raise personalise_daily_question_cap again if the inbox returns.
+DEFAULT_DAILY_CAP = 0
 MAX_QUESTION_LEN = 500
 MAX_CONTEXT_LEN = 4000
 # Bound the daily backstop's per-run work; genuinely-unmaterialized patterns
@@ -476,7 +480,7 @@ def _publish_question_event(user: str) -> None:
 	try:
 		from jarvis.chat.events import publish_to_user
 
-		count = frappe.db.count(QUESTION, {"user": user, "status": "Unanswered"})
+		count = frappe.db.count(QUESTION, {"user": user, "status": "Unanswered", "retired": 0})
 		publish_to_user(user, {"kind": "personalise:question", "count": count})
 	except Exception:
 		pass

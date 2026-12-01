@@ -16,6 +16,19 @@
 			position: relative;
 		"
 	>
+		<!-- in-chat preference suggestion ("Make PDF your default?"): teleported to <body>
+		     so "bottom right" is always the browser window's corner (no ancestor can clip
+		     or offset it); the chat's theme tokens are passed as its style. Hides itself
+		     after a few seconds of being visible (PreferenceSuggestionCard). -->
+		<Teleport to="body">
+			<PreferenceSuggestionCard
+				v-if="prefCard && prefCard.conversation === currentId"
+				:key="'pref-' + prefCard.name"
+				:suggestion="prefCard"
+				:style="paletteVars"
+				@done="onPrefCardDone"
+			/>
+		</Teleport>
 		<!-- ============ MAIN ============ -->
 		<main
 			style="
@@ -1491,6 +1504,18 @@
 										<div v-else class="jv-summary-body jv-summary-loading">
 											Preparing summary...
 										</div>
+										<!-- Behavioural Learning fills for this create draft: shown before
+										     Create; apply_action fills the same values on Create. -->
+										<div
+											v-if="activeAction.verb === 'create' && actionFills"
+											style="margin: 0 14px 10px"
+										>
+											<PatternFillsNote
+												:card="actionFills"
+												:skipped="actionFills.skipped"
+												@skip="toggleActionFill"
+											/>
+										</div>
 
 										<div
 											v-if="summaryState.model && summaryState.model.error"
@@ -2309,6 +2334,9 @@
 								@edit="openToolDraft(pa)"
 								@cancel="cancelToolDraft(pa)"
 							/>
+							<!-- Behavioural Learning fills on this draft: drawn by the desktop host,
+							     not inside the shared DraftCard (the phone app imports DraftCard). -->
+							<PatternFillsNote v-if="cardOfItem(pa)" :card="cardOfItem(pa)" />
 							<div v-if="pa.error" style="margin: 8px 0 12px">
 								<ActionError
 									:error="pa.error"
@@ -4383,6 +4411,9 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
+import PatternFillsNote from "@/components/chat/PatternFillsNote.vue";
+import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
 import FileBoxWaits from "@/components/chat/FileBoxWaits.vue";
 import FileBoxSheetReview from "@/components/chat/FileBoxSheetReview.vue";
@@ -7763,6 +7794,51 @@ const activeAction = computed(() =>
 	hasCurrentMessageSnapshot.value ? _rawActiveAction.value : null
 );
 const actionFor = computed(() => (activeAction.value ? _cardMessage.value.name : null));
+// Behavioural Learning fills for the in-chat create draft (jarvis.learning.draft_fills):
+// fetched whenever the draft's doctype / values change, shown under the summary as
+// "From pattern". On Create, apply_action fills only the shown fields the person
+// kept (keptActionFills): one they turned off with "Don't fill", or one that was
+// never shown (a value they cleared), stays blank.
+const actionFills = ref(null);
+function toggleActionFill(field, off) {
+	const f = actionFills.value;
+	if (!f) return;
+	f.skipped = off ? [...new Set([...f.skipped, field])] : f.skipped.filter((x) => x !== field);
+}
+function keptActionFills() {
+	const f = actionFills.value;
+	return f ? f.pattern_fills.map((x) => x.field).filter((x) => !f.skipped.includes(x)) : [];
+}
+function _actionFillsKey() {
+	const a = activeAction.value;
+	return a && a.verb === "create" && a.doctype
+		? JSON.stringify([a.doctype, a.values || {}, a.fields || []])
+		: "";
+}
+watch(
+	_actionFillsKey,
+	async (key) => {
+		actionFills.value = null;
+		if (!key) return;
+		const a = activeAction.value;
+		try {
+			const { getDraftFills } = await import("@/api/draftFills");
+			const out = await getDraftFills(a.doctype, a.values || {}, a.fields || []);
+			if (_actionFillsKey() !== key) return; // the draft moved on meanwhile
+			const fills = (out && out.fills) || [];
+			if (!fills.length) return;
+			actionFills.value = {
+				doctype: a.doctype,
+				pattern_fills: fills.filter((f) => f.mode === "auto"),
+				pattern_suggestions: fills.filter((f) => f.mode === "suggest"),
+				skipped: [],
+			};
+		} catch {
+			// best-effort: the draft works without the hint
+		}
+	},
+	{ immediate: true }
+);
 function captureDraftActionView(
 	a = activeAction.value,
 	messageKey = actionFor.value || "",
@@ -8282,6 +8358,7 @@ async function applyDraft(submitFlag, model = draftPanel.value, capturedView = n
 				submit: submitFlag,
 				conversation: view.conversation,
 				fallback: { messageKey: draftKey, card },
+				patternFields: p.verb === "create" ? keptActionFills() : [],
 			})
 		);
 		if (!draftStillCurrent()) return;
@@ -10812,6 +10889,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		safetySettledTokens.value = new Set();
 		safetyUpdateNotice.value = null;
 		safetyUpdateQueue.value = [];
+		prefCard.value = null;
+		if (id) loadPrefCard(id);
 	}
 	const _keepScrollTop =
 		_sameConv && !pinnedToBottom.value && threadEl.value ? threadEl.value.scrollTop : null;
@@ -13151,6 +13230,14 @@ function onEvent(p) {
 			loadConversation(currentId.value);
 			break;
 		}
+		case "preference:suggest": {
+			// In-chat preference suggestion for a reply in the chat on screen. An
+			// off-screen chat picks it up from get_pending_suggestion when opened.
+			if (p.suggestion && p.conversation_id === currentId.value) {
+				prefCard.value = { ...p.suggestion, conversation: p.conversation_id };
+			}
+			break;
+		}
 		case "wiki:nudge": {
 			// Post-turn "remember this?" prompt. Don't clobber a card the user is
 			// already recording into / editing — only replace an idle (or absent)
@@ -13980,6 +14067,47 @@ onBeforeRouteLeave(async () => {
 // Set by the realtime `wiki:nudge` event for the on-screen conversation; the
 // card renders above the composer only while that conversation stays current.
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
+// In-chat preference suggestion card (preference:suggest realtime event, or
+// get_pending_suggestion when a chat opens): { name, text, anchor_message,
+// conversation, ... } or null. Rendered under its anchor reply.
+// "Use it" on a Behavioural Learning suggestion (PatternFillsNote, inside the
+// confirm / draft cards) sends its request to Jarvis as the user.
+provide("jvSendToJarvis", (text) => sendSuggestion(text));
+const prefCard = ref(null);
+// A card that already showed (and hid itself, or was answered) never pops up again
+// in this browser session; the server settles an ignored one as a "Not now".
+const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
+function _prefShown() {
+	try {
+		return new Set(JSON.parse(sessionStorage.getItem(_PREF_SEEN_KEY) || "[]"));
+	} catch {
+		return new Set();
+	}
+}
+function _rememberPrefShown(name) {
+	try {
+		const seen = _prefShown();
+		seen.add(name);
+		sessionStorage.setItem(_PREF_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+	} catch {
+		/* storage unavailable: the card may show again after a reload */
+	}
+}
+function onPrefCardDone() {
+	if (prefCard.value) _rememberPrefShown(prefCard.value.name);
+	prefCard.value = null;
+}
+async function loadPrefCard(id) {
+	try {
+		const out = await getPendingSuggestion(id);
+		if (out && out.suggestion && _prefShown().has(out.suggestion.name)) return;
+		if (currentId.value === id && out && out.suggestion) {
+			prefCard.value = { ...out.suggestion, conversation: id };
+		}
+	} catch {
+		// best-effort: no card is a fine fallback
+	}
+}
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }
 const nudgeTaEl = ref(null);
 const nudgeLabels = computed(() =>
