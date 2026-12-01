@@ -918,10 +918,15 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		# read), so an unlink stops the next tool call even if a session row was left behind.
 		if refusal := channels.link_refusal(key, user):
 			return refusal
-		# A channel has no confirm card: a gated write there would park a card nobody on
-		# the channel sees. Only reads (and the person's own memory of the agent) run.
+		# Only reads (and the person's own memory of the agent) run, unless the site and
+		# this agent let a change park a Telegram card (Amendments 26: Approve / Reject
+		# buttons in the person's own chat; ``telegram_cards``). The switch is read first,
+		# so the agent's column is read only while it is on.
 		if name not in MEMORY_TOOLS and not is_pure_read(name):
-			return TELEGRAM_READ_ONLY
+			from jarvis.agents import telegram_cards
+
+			if not telegram_cards.may_card(row.name, name):
+				return TELEGRAM_READ_ONLY
 	return None
 
 

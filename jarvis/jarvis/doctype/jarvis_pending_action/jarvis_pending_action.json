@@ -65,7 +65,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Kind",
-   "options": "chat\nfile_box_held\nfile_box_sheet",
+   "options": "chat\nfile_box_held\nfile_box_sheet\ntelegram",
    "reqd": 1
   },
   {
@@ -414,7 +414,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-23 12:00:00.000000",
+ "modified": "2026-12-01 12:00:00.000000",
  "module": "Jarvis",
  "name": "Jarvis Pending Action",
  "naming_rule": "Random",

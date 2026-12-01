@@ -15,7 +15,7 @@ WAITER = "Jarvis Pending Action Waiter"
 CONV = "Jarvis Conversation"
 
 SHEET = "file_box_sheet"
-KINDS = ("chat", "file_box_held", SHEET)
+KINDS = ("chat", "file_box_held", SHEET, "telegram")
 PENDING, EXECUTING = "Pending", "Executing"
 EXECUTED, FAILED, DISCARDED, CANCELLED, SUPERSEDED = (
 	"Executed",

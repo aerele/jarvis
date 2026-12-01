@@ -34,6 +34,7 @@
   "telegram_enabled",
   "telegram_bot_token",
   "telegram_bot_username",
+  "telegram_changes",
   "browser_section",
   "allow_browser",
   "browser_mode",
@@ -253,6 +254,14 @@
    "depends_on": "eval:doc.telegram_enabled"
   },
   {
+   "fieldname": "telegram_changes",
+   "fieldtype": "Check",
+   "label": "Approve changes on Telegram",
+   "default": "0",
+   "depends_on": "eval:doc.telegram_enabled",
+   "description": "On: a change asked on Telegram shows Approve and Reject buttons there. Needs the site switch jarvis_telegram_changes."
+  },
+  {
    "fieldname": "browser_section",
    "fieldtype": "Section Break",
    "label": "Web browser"
@@ -453,7 +462,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-01 10:00:00.000000",
+ "modified": "2026-12-01 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

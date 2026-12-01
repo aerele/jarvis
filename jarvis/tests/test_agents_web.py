@@ -295,6 +295,23 @@ class TestWebPersona(WebCase):
 					self.assertLessEqual(plain, agent_persona.FRAMEWORK_BUDGET, "a default agent")
 					self.assertLessEqual(longest, agent_persona.FRAMEWORK_CEILING, "the fullest agent")
 
+	def test_telegram_changes_web_and_the_computer_together_keep_the_ceiling(self):
+		"""After the Telegram approve work (Amendments 27): the fullest agent, every switch on."""
+		longest = 0
+		for site in ("google", "bing", "duckduckgo"):
+			for mode in ("", "read", "search"):
+				with (
+					conf({"computer_search": site, **(ON if mode else {})}),
+					SiteOffers(),
+					patch("jarvis.agents.telegram_cards.site_on", return_value=True),
+				):
+					for c in self.combinations():
+						for extra in ({"telegram_changes": 0}, {"telegram_changes": 1}):
+							for sites in ("any", "list"):
+								row = stand_in(computer_sites_mode=sites, **c, **extra)
+								longest = max(longest, len(framework(row, mode)))
+		self.assertLessEqual(longest, agent_persona.FRAMEWORK_CEILING)
+
 	def test_an_agent_with_the_web_switched_off_offers_it_only_without_the_computer(self):
 		with conf(ON), SiteOffers(computer_on=False), patch.object(web, "enabled", return_value=True):
 			off = framework(stand_in(web_enabled=0), "")

@@ -12,7 +12,7 @@ describe("ChatView agent mode", () => {
 	it("reads the agent state from the shared module, not its own copy", () => {
 		expect(source).toMatch(/from "@\/lib\/agentThread"/);
 		expect(source).toMatch(
-			/const agentMode = computed\(\(\) => isAgentThreadOn\(currentId\.value\)\)/
+			/const agentMode = computed\(\(\) => isAgentThreadOn\(currentId\.value \|\| route\.params\.id\)\)/
 		);
 	});
 

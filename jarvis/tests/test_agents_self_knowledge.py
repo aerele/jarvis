@@ -1451,7 +1451,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 
 	def test_case_3_the_search_stops_after_about_ten_page_opens(self):
 		text = self.text()
-		self.assertIn("Stop after about 10 page opens; report what you have and what to try next.", text)
+		self.assertIn("Stop after about 10 page opens and report.", text)
 
 	def test_the_first_search_site_follows_the_server_setting(self):
 		for site, want in (

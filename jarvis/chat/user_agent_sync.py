@@ -211,6 +211,8 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 			"computer",
 			"computer_sites_mode",
 			*_web_field(),
+			# the persona's Telegram line reads it; absent on a bench that has not migrated yet
+			*(["telegram_changes"] if frappe.db.has_column("Jarvis User Agent", "telegram_changes") else []),
 		],
 		order_by="creation asc",
 	)

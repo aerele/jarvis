@@ -2211,3 +2211,118 @@ about 13 times and never opened a result page, because the persona said to open 
 - **Proof:** `test_agents_self_knowledge.TestWhereThingsAreAndResearch` (one test per rule sentence and per
   owner case), plus the updated pins in `TestComputerOpensDirectly`, `test_agents_computer.TestSearchSite`
   and `TestComputerPersona`. No model call.
+
+## Amendments 27 (approve a change from Telegram; 2026-12-01, SPIKE)
+
+Status: **OWNER** (2026-12-01): a change may be approved from Telegram with Approve / Reject buttons (Option A,
+`plans/2026-12-01-agents-telegram-writes-and-buttons.md`). Every other rule below is **ASSUMED** (the lead's
+picks for the spike) until the owner signs it off. Off by default; nothing changes while it is off.
+
+- **Switches.** Site config `jarvis_telegram_changes` (default off) AND the agent's `telegram_changes` (Check,
+  default off). The site switch is read first, so the agent column is never read while it is off. No setting
+  UI yet: set by an operator.
+- **What may park (ASSUMED, T-3 open).** `create_doc` and `update_doc`, single records only. A bulk call, a
+  sensitive record or a structure write answers "Open Jarvis to make this change. ...". Every other change
+  keeps `TELEGRAM_READ_ONLY`. Reads are unchanged.
+- **Park.** In a Telegram session (`telegram_cards.session_parts()`), `api._run_tool` forks after the card is
+  validated and built and before `pending_confirm.mint`: a Telegram session never mints a chat card or a
+  legacy token (those reach the browser without the agent re-check). It parks a `Jarvis Pending Action` of
+  the new kind `telegram` (no conversation; the browser lists and confirms `chat` only), one live card per
+  person and bot (the link row lock serialises), and a `Jarvis Channel Card` row. The model reads only
+  `{status: pending_confirmation, tool, note: "A card is waiting on Telegram. ..."}`.
+- **Card.** Sent by the site through the Bot API (same token path as `channels.send`) to the linked private
+  chat: HTML, built only from the call ("New <doctype>" / "Change <doctype> <name>", then the whole call,
+  every piece escaped; see the next rule), never model text, never a tool name. The text rides in the sealed card, so the seal covers what the person saw. Buttons `jv:a:<id>` and
+  `jv:r:<id>`; `<id>` is 22 random url-safe characters (27 bytes of `callback_data`, limit 64), stored only
+  as its sha256. A failed send cancels the action (`not_sent`).
+- **The card shows the whole call, or it has no Approve (lead's rule after the security review, refined
+  on the owner's question, 2026-12-01).** The card renders the WHOLE sealed call (`telegram_card_text`):
+  every argument (any key beyond doctype, name and values / changes, such as `mapped_from` or `fields`, is
+  shown as `key: <ASCII JSON>`), every field as "Label: value", a child table as a numbered list with one
+  row per line and its fields joined by " · ", every value as sealed. Nothing is cut or collapsed.
+  **Fields (review rule 1):** every key of values / changes, and of each child row, must be a real field of
+  the form (of the child form for rows); any other key makes the call not full. A label shared by two fields
+  of the same form is followed by the field name ("Status (workflow_state): ..."); a label is never made up
+  from an unknown key. **Values (review rule 2):** None and "" are "(empty)"; a boolean, or 0 / 1 in a Check
+  field, is "Yes" / "No"; a number is plain; a string is shown as it is, except that a string equal to
+  "(empty)", "Yes" or "No", or a string that reads as a number, is shown in quotes. **Layout marks (review
+  rule 3):** a value, old or new, holding a line break or tab, an arrow ("->"), the row separator ("·"), a
+  label look-alike (": ") or a double quote is shown quoted on one line, JSON style (a line break shows as
+  `\n`), so it can never read as another line, field, cell or change; a multi-line text therefore stays full
+  (the lead left the choice; picked quoting over refusing). A string with outer spaces, any other control
+  character, a format character (bidi override, zero-width) or a leading combining mark makes the call not
+  full. Old values follow the same quoting; an old value that cannot be shown plainly is shown as ASCII JSON
+  (it never refuses: it does not run). A nested object where a plain value belongs is not full.
+  The card's own `approve` flag is sealed with it (card hash) and must be true at the press. `is_full` is the only gate: the text
+  (markup included) must be at most 3,800 characters, so it fits one Telegram message (4,096 after
+  formatting). It is judged from the call itself: at park from the call that is sealed, and at the press
+  again from the unsealed call under the action's row lock. A call over the budget still parks, but its
+  message is one line ("New Sales Order: too long to show here. Open Jarvis to see it all.") with only Reject
+  and, on a public https site, an "Open in Jarvis" URL button; the model reads that the person must ask in
+  Jarvis, and a hand-made `jv:a:` press is refused ("This change is too long to approve here. ..."). No
+  card is split over several messages in this slice (a split card can be forwarded or read in part; a later
+  option). The web cannot confirm a `telegram` card (no agent re-check without a conversation), so "Open in
+  Jarvis" opens the agents page where the person asks again.
+- **What the card shows (the owner's question "will it show a preview of the record?", 2026-12-01).**
+  Create: the card IS the preview of the record to be made, every field and every row. Update: the record
+  (type, name, and its title field when it has one) and each changed field as "Label: old -> new"; a table
+  as "Label (new rows):" and the rows it will hold. This mirrors the web update card, which also shows old
+  -> new: the old values are read at park as the linked person (`record_view`: nothing when they may not
+  read the record, only fields at the permission levels they hold), display only; what runs is the sealed
+  call. If the record changes between park and Approve, the existing stale check of the pending action
+  (`_stale_code`, against the park-time `modified` and docstatus) fails the card unrun ("This card is out of
+  date. Nothing was changed. ..."). Delete / submit / cancel: "Delete <type> <name> (<title>)" in plain
+  words (rendered and tested; not parkable on Telegram until T-3 is decided). After Approve the site itself
+  edits the message: "Approved. Done: Created <type> <name>." and one URL button "Open record" to the
+  record in Desk (`get_url_to_form`); a site whose URL is not public https (localhost) gets the Desk path in
+  the text instead ("Open it in the ERP: /desk/todo/<name>" on Frappe 16), because Telegram refuses such a button. The
+  answer is then `action: "done"`; if the site's edit fails, `action: "edit"` and the plugin edits the
+  text. No PDF or print preview in this slice (later: send the record's print format as a PDF on request).
+- **Expiry (ASSUMED, lead's pick).** 10 minutes. A press after it, or the `*/5` cron `expire_cards`, closes
+  the card (`Cancelled` / `expired`) and edits the message to "This card expired." with no buttons.
+- **Press.** Plugin interactive handler, namespace `jv`, channel `telegram`, no model turn; it calls
+  `jarvis.api.channel_decide`, signed like `call_tool` with the presser's own direct key (the site refuses a
+  key that is not `agent:<account>:telegram:direct:<sender_id>`). Checks, all fresh reads: the presser has an
+  ACTIVE link on this bot to the card's person; the chat is that person's private chat (`chat_id ==
+  sender_id`, not a group) and the message id is the one sent; the card is `Pending` and unexpired; the agent
+  passes `tool_refusal` on the card's key (agent exists and is on, the person may use it, the tool is picked,
+  Telegram and both switches on). The card moves to `Deciding` under its row lock before anything runs;
+  Approve runs `pending_actions._execute._execute_locked` for that person, whose row check repeats the
+  owner and agent checks under the action's row lock, with `_own_records.mark_agent_confirm()`. Reject moves
+  the action to `Discarded` and writes the `discarded` audit row.
+- **Answers.** `{ok, action: "done" | "edit" | "reply", text}`, plain text. Edit (buttons removed): "Approved. Done:
+  Created <doctype> <name>." / "Rejected." / "This card expired." / "This card is out of date. Nothing was
+  changed. ..." (stale, tampered) / "This card was already answered." / "Approved, but the change could not
+  be saved. ...". Reply (card unchanged): "This button cannot be used here." for a wrong presser, a group,
+  another chat or message, another bot, a revoked link, a malformed press or the site switch off (no detail
+  that helps a wrong presser; the card counts `refused_presses`); "This agent cannot make this change now.
+  Nothing was changed." for an agent check; "This card is busy. Try again in a moment."
+- **Audit.** `Jarvis Channel Card` (status, presser ids, message, refused presses, receipt) plus the
+  existing `Jarvis Agent Write` rows of the confirm (provenance `chat`, name = the action) and the action
+  row itself.
+- **Capability.** Plugin `capabilities.json` key `telegram_card_buttons: 1`. Fleet capability key
+  `user_agent_telegram_buttons`: a bot account is rendered with `capabilities.inlineButtons: "dm"` only while
+  the mounted plugin carries `telegram_card_buttons`. No wire change: admin is untouched. An old plugin has no
+  handler, so a press reaches the model as text and decides nothing; the operator switches the site key on
+  only where the fleet reports the capability.
+
+## Amendments 28 (search the web and read pages without the browser; 2026-12-01)
+
+- **Switches.** Site config `agents_web_enabled` (off by default: nothing changes until an operator turns
+  it on). Per agent `web_enabled` (Check, on by default; "Web search" in the Abilities tab; `my_settings`
+  `web`: off at once, on with a card).
+- **Reader.** The runtime's own `web_fetch` on the agent's allow list (never prefixed, never picked).
+- **Search.** The Jarvis tool `web_search` (`jarvis__web_search` in the agents plugin). The site calls the
+  host's self-hosted search service (SearXNG behind a bearer, fleet repo `search/`); site config
+  `agents_web_search_url` and `agents_web_search_token`. Without them the agent has the reader only and its
+  persona says it cannot search. The runtime's own search is not used (managed Claude turns drop it under
+  `tools.fs.workspaceOnly`).
+- **Guard, limits, audit.** The main plugin's web guard refuses ERP-looking data in a search or an address
+  and non-public or own-site addresses; `jarvis.api.web_check` (signed) and the search tool check both
+  switches and the per-agent daily limits (`agents_web_searches_per_day` 60, `agents_web_reads_per_day`
+  200) and write one `Jarvis Web Action` row per search or read (`list_web_activity` lists a person's own).
+- **Persona.** With search: "search the web", and the computer's search-engine sentences are left out. With
+  the reader only: "You can read a page when you have its address; you cannot search." Within
+  `FRAMEWORK_CEILING` for every combination.
+- **Fleet.** Capability `user_agent_web_tools`: the web ids are rendered only while the mounted plugin carries
+  `web_guard`, and `jarvis__web_search` only through the agents plugin's full gate plus `web_search_tool`.

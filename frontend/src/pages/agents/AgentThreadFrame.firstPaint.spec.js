@@ -184,7 +184,10 @@ describe("first paint of /c/<id> on a reload", () => {
 		route.params = { id: "C1" };
 		const w = await mountFrame();
 		expect(w.find("[data-agent-pending]").exists()).toBe(true);
+		vi.useFakeTimers();
 		syncAgentThread("C1", conv("a"));
+		await settle();
+		await vi.advanceTimersByTimeAsync(300); // the skeleton's minimum stay
 		await settle();
 		expect(w.find("[data-agent-pending]").exists()).toBe(false);
 		expect(w.find("[data-agent-strip]").exists()).toBe(true);
@@ -198,7 +201,10 @@ describe("first paint of /c/<id> on a reload", () => {
 		expect(w.find("[data-agent-strip], [data-strip-hold], [data-agent-panel]").exists()).toBe(
 			false
 		);
+		vi.useFakeTimers();
 		syncAgentThread("C1", { agent_thread: false });
+		await settle();
+		await vi.advanceTimersByTimeAsync(300);
 		await settle();
 		expect(w.find("[data-agent-pending]").exists()).toBe(false);
 		expect(fw.listAgents).not.toHaveBeenCalled();

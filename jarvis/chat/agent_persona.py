@@ -43,6 +43,12 @@ FRAME = (
 )
 WHERE = "You run in your Jarvis chat."
 WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
+# Amendments 26: only while the site and this agent let a change wait on Telegram.
+# Amendments 28: shortened so the fullest agent (Telegram changes, the computer, every extra) keeps the
+# ceiling; it said "a new or changed record waits for the person's tap on Approve".
+WHERE_TELEGRAM_CARDS = (
+	"You run in your Jarvis chat and on Telegram once linked (there a change waits for their Approve tap)."
+)
 ROUTINES_CAN = "list (never as records), make, run, switch, reschedule, stop or delete your routines"
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
@@ -160,8 +166,8 @@ SEARCH_BASE = (
 	"To research, open {url}, then open and read the best 3 to 5 results. "
 	"Report names with the site of each. Never invent a name, price or number. If a search site "
 	"shows a robot check or finds nothing twice, use {other}, then go "
-	"straight to a directory or marketplace site for the topic. Stop after about 10 page opens; "
-	"report what you have and what to try next."
+	"straight to a directory or marketplace site for the topic. Stop after about 10 page opens and "
+	"report."
 )
 SEARCH_URLS = {
 	"google": "https://www.google.com/search?q=...",
@@ -350,7 +356,7 @@ def self_block(row, have: set, *, computer: bool, web: str = "") -> str:
 	it cannot at all, and its channels. Built from the effective tools and the row."""
 	can = capabilities(have)
 	telegram = cint(row.get("telegram_enabled"))
-	lines = [WHERE_TELEGRAM if telegram else WHERE]
+	lines = [_where(row) if telegram else WHERE]
 	lines.append(f"You can: {'; '.join(can)}." if can else "You have nothing you can do yet.")
 	lines.append(_cannot_line(row, have, computer, web=web))
 	lines.append(DO_IT + _join(person_only(row, have, computer)) + ".")
@@ -439,6 +445,16 @@ def _cannot_line(row, have: set, computer: bool, web: str = "") -> str:
 	if custom and missing:
 		parts.append("For anything else your owner asks the main Jarvis chat to change what you can do.")
 	return " ".join(parts)
+
+
+def _where(row) -> str:
+	from jarvis.agents import telegram_cards
+
+	return (
+		WHERE_TELEGRAM_CARDS
+		if telegram_cards.site_on() and cint(row.get("telegram_changes"))
+		else WHERE_TELEGRAM
+	)
 
 
 def _telegram_line(row, routines: bool = False) -> str:
