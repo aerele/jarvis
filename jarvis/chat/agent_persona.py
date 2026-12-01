@@ -39,7 +39,7 @@ FRAME = (
 )
 WHERE = "You run in your Jarvis chat."
 WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
-ROUTINES_CAN = "make routines and run, switch, reschedule, stop or delete them"
+ROUTINES_CAN = "list your routines (never as records) and make, run, switch, reschedule, stop or delete them"
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
 SETTINGS_CAN = "change your own settings"

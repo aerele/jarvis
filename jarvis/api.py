@@ -4014,6 +4014,11 @@ def dispatch_confirmed(
 
 	if tool == "call_connector" and (refusal := _agent_connector_refusal(args, conversation)):
 		return {"ok": True, "data": refusal}
+	if conversation and frappe.db.get_value("Jarvis Conversation", conversation, "user_agent"):
+		from jarvis.tools import _own_records
+
+		if message := _own_records.refusal(tool, args, in_agent=True):
+			return _error("PermissionDeniedError", message)
 	if tool == "run_method" and (refusal := _agent_method_refusal(args, conversation)):
 		return {"ok": True, "data": refusal}
 	try:
@@ -4997,6 +5002,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		args = _parse_args(raw_args, tool)
 	except JarvisError as e:
 		return _error(type(e).__name__, str(e))
+	# A user agent never reaches Jarvis's own records (``tools._own_records``); here so no
+	# card is parked for a call that dispatch would refuse.
+	from jarvis.tools import _own_records
+
+	if message := _own_records.refusal(tool, args):
+		_record_denied_call(tool, "PermissionDeniedError")
+		return _error("PermissionDeniedError", message)
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 

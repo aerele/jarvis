@@ -2137,3 +2137,29 @@ configuring, connecting apps: anything can be done via chat also."
   routine" and "Working on my settings" (`frontend/src/lib/toolLabels.js`, three lines).
 - **Tool count.** A default agent: 12 core + 2 routine + 1 settings = 15, + 2 memory, + 2 connected apps,
   + 3 files, + 9 computer. The demo agent of the live test goes from 25 to 26.
+
+## Amendments 25 (an agent never reads Jarvis's own records; 2026-12-01)
+
+ASSUMED by the build session, 2026-12-01 (the owner has not signed this off): **an agent never reads or
+changes Jarvis's own records through the generic record tools.**
+
+- **The defect.** Asked "list my routines?", an agent called `get_list` on `Jarvis Routine` and listed a
+  routine of another agent of the same person (the generic read returns every row the person may read).
+  Jarvis's own records are not ERP data.
+- **The rule.** In a user agent's session, and in a routine run, a call that names a record type whose
+  module belongs to the jarvis app (child tables included) is refused with a plain result. The set is read by
+  module, not by name, and cached (`tools/_own_records.py`). A type is named by a `doctype`-like argument at
+  any depth (`from` and `joins` of a `query` spec, sub-selects, filters, `run_method` arguments, JSON text
+  included), or by a report whose module or reference type is Jarvis's. The root Jarvis chat and every
+  non-agent session are unchanged.
+- **One helper, three callers.** `_own_records.refusal` runs in `tools.registry.dispatch` (the one site every
+  tool body runs from: model path, confirmed card, routine step), at the top of `api._run_tool` (so no card is
+  parked for a call that would be refused) and in `api.dispatch_confirmed` for a chat bound to an agent (a
+  confirm click has no session key).
+- **Words.** For routine types: "Use your routine list for this. It shows only your own routines." For any
+  other Jarvis record: "That is part of Jarvis itself, not ERP data. Use your own settings instead." No row
+  name is ever quoted.
+- **No allowlist.** Nothing real needed a Jarvis type through a generic tool: the routine tools, settings,
+  memory, connected apps and the agent's files use their own code paths. Routine run steps read ERP data.
+- **Persona.** `ROUTINES_CAN` now begins "list your routines (never as records)". Fullest agent 2,995
+  characters, under `FRAMEWORK_CEILING`.

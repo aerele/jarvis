@@ -21,7 +21,8 @@ from collections.abc import Callable
 
 import frappe
 
-from jarvis.exceptions import InvalidArgumentError, ToolNotFoundError
+from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, ToolNotFoundError
+from jarvis.tools import _own_records
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._write_risk import guard_scope
 
@@ -312,6 +313,10 @@ def dispatch(tool_name: str, args: dict):
 	if not _ACCEPTS_VAR_KW.get(tool_name, False):
 		accepted = _ACCEPTED_PARAMS[tool_name]
 		args = {k: v for k, v in args.items() if k in accepted}
+	# A user agent never reaches Jarvis's own records through a generic tool (one helper;
+	# the root chat and every other session answer None).
+	if message := _own_records.refusal(tool_name, args):
+		raise PermissionDeniedError(message)
 	# A doctype by its canonical name, so the hooks registered under it (a doctype's
 	# row scoping among them) apply to the tool's reads and writes.
 	for key in _DOCTYPE_ARGS.intersection(args):
