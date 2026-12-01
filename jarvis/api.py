@@ -4017,6 +4017,7 @@ def dispatch_confirmed(
 	if conversation and frappe.db.get_value("Jarvis Conversation", conversation, "user_agent"):
 		from jarvis.tools import _own_records
 
+		_own_records.mark_agent_confirm()
 		if message := _own_records.refusal(tool, args, in_agent_call=True):
 			return _error("PermissionDeniedError", message)
 	if tool == "run_method" and (refusal := _agent_method_refusal(args, conversation)):

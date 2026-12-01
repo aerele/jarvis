@@ -67,10 +67,20 @@ def _read_types() -> list[str]:
 	return [name.casefold() for (name,) in rows]
 
 
+CONFIRM_FLAG = "jarvis_agent_confirm"
+
+
 def in_agent() -> bool:
+	"""True in a user agent's call. A confirmed card runs from the browser with no session
+	key, so its caller marks the request (``mark_agent_confirm``) and every check here, the
+	answer scrub included, treats it as the agent's call."""
 	from jarvis.chat import user_agents
 
-	return user_agents.agent_context() is not None
+	return bool(frappe.flags.get(CONFIRM_FLAG)) or user_agents.agent_context() is not None
+
+
+def mark_agent_confirm() -> None:
+	frappe.flags[CONFIRM_FLAG] = True
 
 
 def refusal(tool: str, args, *, in_agent_call: bool = False) -> str | None:

@@ -297,3 +297,17 @@ class TestWhatComesBack(OwnRecordsCase):
 			_own_records.refusal("get_my_access", {"doctypes": ["ToDo", "Jarvis User Agent"]}),
 			_own_records.OTHER_REFUSED,
 		)
+
+
+class TestConfirmedCardScrub(OwnRecordsCase):
+	"""A confirmed card has no session key: once its caller marks the request, the answer
+	scrub acts like in the agent's own call."""
+
+	def tearDown(self):
+		frappe.flags.pop(_own_records.CONFIRM_FLAG, None)
+
+	def test_marked_confirm_scrubs_the_answer(self):
+		answer = {"Jarvis Routine": [{"name": "x"}], "ToDo": [{"name": "t"}]}
+		self.assertEqual(_own_records.scrub("run_method", dict(answer)), answer)
+		_own_records.mark_agent_confirm()
+		self.assertEqual(_own_records.scrub("run_method", dict(answer)), {"ToDo": [{"name": "t"}]})
