@@ -2070,3 +2070,70 @@ from the Agents page".
   and sharing (owner, the gear). A code or a payment on the computer stays in the computer section. Date
   and time are already in every turn's context line, so the persona does not repeat them. Sizes: default
   2,030 to 2,035 characters (about 509 tokens); fullest (google) 2,999 to 2,998 (about 750 tokens).
+
+## Amendments 24 (the agent's whole own surface from the chat; 2026-12-01)
+
+Owner, 2026-12-01: "make sure agents has its own tools, like running routine, creating routine,
+configuring, connecting apps: anything can be done via chat also."
+
+- **One new tool, `my_settings`**, on every agent (a reserved block like the memory pair: never picked,
+  never stored, `user_agents.SETTINGS_TOOLS`; counted in the caps). The builder tools stay refused in an
+  agent session (Amendments 13): an agent still cannot build or change agents through them, and it
+  cannot create other agents. Actions: `show`, `apps`, `connect` (the link where the person signs in;
+  the sign-in itself is theirs, never through the model), `disconnect` (`app`: ends the chatting
+  person's own sign-in), `off` / `on` (`what`: routines, apps, files, memory, computer), `sites`
+  (`mode` list or any, `sites`), `change` (`agent_name`, `instructions`, `model_ref`). Every change goes
+  through `api_agents.update_card`, the settings dialog's path.
+- **Rules (ASSUMED, lead's decisions).** Reads need no card. Narrowing needs no card: `off`, `sites`
+  that only removes sites or goes from any public website to a list, `disconnect`. Widening or changing
+  what later chats do parks a confirm card (kind `change`) for the owner: `on`, `sites` that adds a site
+  or opens any public website, `change`. `my_settings` is in `_BRAKE`, so a card parks in every mode;
+  `api._run_tool` skips the park only when `self_settings.no_card` is true (positive check, any error is
+  false). A setting is changed by the owner only (`access.may_edit`); a shared person reads, and may
+  disconnect their own sign-in. Telegram, a routine run, a scheduled agent turn and the main chat are
+  refused (`self_routines.chat_scope`). The sealed call carries the agent and its `modified`; Confirm
+  refuses an agent changed since the card, and the confirm body refuses an agent session. A change marks
+  the agent Pending and re-syncs it, like a save in the dialog.
+- **Person only (the screen):** connecting an app (its sign-in), picking a custom agent's app actions,
+  linking or unlinking Telegram, the Telegram switch and bot token, taking control of the computer and a
+  code or payment there, saved logins, sharing, deleting or switching the agent off, starting the chat
+  over, the avatar, the agent's own daily prompt schedule, approving a routine's changes.
+- **One table.** `jarvis.agents.parity.TABLE` lists every row below. The persona's "only they can" list is
+  read from its `person` rows (`say`, by switch), and the tests hold each chat row to a real tool action.
+
+| Row | Who | Tool and actions |
+|---|---|---|
+| List routines, read runs and results | agent | propose_routine list, runs |
+| Run a routine now | agent | save_routine run |
+| Switch a routine off, stop its run | agent | save_routine off, stop |
+| Switch a routine on, reschedule, delete | agent, owner's card | save_routine on, schedule, delete |
+| Create a routine | agent, card | save_routine save |
+| Approve a routine's changes | person | |
+| Read its own settings | agent | my_settings show |
+| Switch off an extra | agent (owner) | my_settings off |
+| Switch on an extra | agent, owner's card | my_settings on |
+| Websites the computer may open | agent: narrowing at once, widening with a card | my_settings sites |
+| Name, instructions, model | agent, owner's card | my_settings change |
+| Connected apps and the link to connect one | agent | my_settings apps, connect |
+| Sign out of a connected app | agent | my_settings disconnect |
+| Connect an app (its sign-in) | person | |
+| Pick a custom agent's app actions | person | |
+| Memory: read, change, clear | agent | recall, remember |
+| Link or unlink Telegram | person | |
+| Telegram switch and bot token | person | |
+| Take control of the computer, a code or a payment | person | |
+| Saved logins | person | |
+| Share, unshare, delete, switch off, start over | person | |
+| Avatar | person | |
+| The agent's daily prompt schedule | person | |
+
+- **Persona.** "You can" gains "change your own settings"; the switch line reads "With your owner's card
+  you can switch on: ..."; "You cannot create other agents."; the trust line is "Never claim what you
+  did not do. If refused, say so in one plain sentence." Sizes after both amendments: default 2,002
+  characters (about 500 tokens), fullest (google) 2,965 (about 741 tokens), under `FRAMEWORK_CEILING`.
+- **Refusal copy.** `ROUTINES_OFF` and `COMPUTER_OFF` now say the owner can switch them on "from this chat or
+  in its settings". Routine and settings calls that ran without a card have their own receipt line
+  (`describe_save`, `self_settings.describe`). The SPA step labels read "Checking the routines", "Working on a
+  routine" and "Working on my settings" (`frontend/src/lib/toolLabels.js`, three lines).
+- **Tool count.** A default agent: 12 core + 2 routine + 1 settings = 15, + 2 memory, + 2 connected apps,
+  + 3 files, + 9 computer. The demo agent of the live test goes from 25 to 26.

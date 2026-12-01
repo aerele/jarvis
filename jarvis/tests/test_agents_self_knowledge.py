@@ -128,7 +128,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn("run and manage routines", text)
 		self.assertIn("use your apps", text)
 		self.assertIn("You cannot send email", text)
-		self.assertNotIn("Your owner can switch on in your settings (the gear): routines", text)
+		self.assertNotIn("you can switch on: routines", text)
 		self.assertIn("files and exports (Extras)", text)
 		self.assertIn(agent_persona.ARRIVES_NO_BOT, text)
 		# Amendments 23: it manages its routines itself and sends nobody to the panel for that.
@@ -141,7 +141,7 @@ class TestPersonaComposer(AbilityCase):
 		with SiteOffers(computer_on=True, connectors=True):
 			text = framework_of(row)
 		self.assertIn(
-			"Your owner can switch on in your settings (the gear): routines (Extras), connected apps "
+			"With your owner's card you can switch on: routines (Extras), connected apps "
 			"(Extras), files and exports (Extras) and the computer (Computer).",
 			text,
 		)

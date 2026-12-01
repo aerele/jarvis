@@ -2381,6 +2381,7 @@ _WRITE_TOOLS = frozenset(
 		# The root agent's builder saves (an agent card, a routine): always gated, always asks.
 		"save_agent",
 		"save_routine",
+		"my_settings",
 		# Rewrites the user's durable memory, which every later chat reads. Audited, not
 		# gated; a File Box, agent or scheduled run is refused it (remember.py).
 		"remember",
@@ -2504,6 +2505,7 @@ _GATED_WRITES = frozenset(
 		# Build or change the person's own agent or routine (jarvis.agents.builder).
 		"save_agent",
 		"save_routine",
+		"my_settings",
 		# RC16: a new computer for an agent opens only after the person confirms.
 		"computer_open",
 	}
@@ -2593,6 +2595,7 @@ _BRAKE = frozenset(
 		# An agent or a routine is what later runs unattended as the person: every save asks.
 		"save_agent",
 		"save_routine",
+		"my_settings",
 		# RC16: auto mode, "confirm all", a macro or a skill run never open the computer.
 		"computer_open",
 	}
@@ -2768,6 +2771,16 @@ def _routine_no_card(args) -> bool:
 
 	try:
 		return self_routines.no_card(args)
+	except Exception:
+		return False
+
+
+def _settings_no_card(args) -> bool:
+	"""A my_settings read or narrowing change in the agent's own web chat (``self_settings.no_card``)."""
+	from jarvis.agents import self_settings
+
+	try:
+		return self_settings.no_card(args)
 	except Exception:
 		return False
 
@@ -3195,6 +3208,10 @@ def _describe_call(tool: str, args: dict) -> str:
 		from jarvis.agents import builder
 
 		return builder.describe_save(tool, a)
+	if tool == "my_settings":
+		from jarvis.agents import self_settings
+
+		return self_settings.describe(a)
 	if tool == "computer_open":
 		from jarvis.agents import computer
 
@@ -4190,7 +4207,7 @@ def _build_park_card(
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
-	if tool in ("save_agent", "save_routine", "computer_open", "computer_act"):
+	if tool in ("save_agent", "save_routine", "my_settings", "computer_open", "computer_act"):
 		# The card is the only place the person sees what an agent or routine save does
 		# (Amendments 9): no card, no park, never the one-line fallback.
 		card = confirm_card.build_card(tool, args, preview)
@@ -5147,13 +5164,15 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# Amendments 23: the agent runs, switches off or stops one of its own routines at once, in
 	# its own interactive web chat only (``self_routines.no_card``, fails closed). Every other
 	# save_routine call, switching on, a new schedule and a delete included, parks its card.
-	_routine_now = tool == "save_routine" and _routine_no_card(args)
+	_self_now = (tool == "save_routine" and _routine_no_card(args)) or (
+		tool == "my_settings" and _settings_no_card(args)
+	)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
 		or (shared_permit and tool_kind(tool) == "write")
 		or _login_request
-	) and not (_connector_safe_read or _computer_reuse or _routine_now):
+	) and not (_connector_safe_read or _computer_reuse or _self_now):
 		from jarvis.chat import events, pending_confirm
 		from jarvis.tools._bulk import _MAX_BATCH
 
@@ -5668,6 +5687,17 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			preview = _pending_preview(tool, args)
 			# What the model reads: wait for the person, never ask for the password.
 			preview["note"] = computer.login_wait(args)
+		elif tool == "my_settings":
+			# Amendments 24: the agent's own settings, sealed in their final form with the
+			# agent's modified time, checked on a copy first (no card for a change that can only fail).
+			from jarvis.agents import self_settings
+
+			try:
+				args = self_settings.precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
 		elif tool in ("save_agent", "save_routine"):
 			# No card for a save that can only fail (a sixth agent, an unknown step, the
 			# feature off): the same checks the save runs, before the person is asked.

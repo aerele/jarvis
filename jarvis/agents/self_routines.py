@@ -170,7 +170,7 @@ def change_now(action: str, routine) -> dict:
 		run = runner.start(row.name, trigger="manual", run_user=user)
 		return {"name": row.name, "run": run, "state": STATE_WORDS["queued"], "note": STARTED}
 	if action == "off":
-		with _store_scope():
+		with store_scope():
 			routine_store.set_enabled(row.name, False, owner=user)
 		return {"name": row.name, "enabled": 0, "note": "Switched off."}
 	active = frappe.db.get_value(
@@ -372,7 +372,7 @@ def _draft(name: str, values: dict) -> None:
 	before = frappe.get_doc(ROUTINE, name)  # the stored row, for the rules that compare
 	doc.update(values)
 	doc._doc_before_save = before
-	with _store_scope():
+	with store_scope():
 		doc.validate()
 
 
@@ -409,7 +409,7 @@ def _next(when) -> str:
 
 
 @contextmanager
-def _store_scope():
+def store_scope():
 	"""Let one routine store call run inside a tool call (``JarvisRoutine._refuse_tool_write``):
 	only for the checks and the no-card switch off made here, after ``chat_scope``."""
 	prev = frappe.flags.get("agent_builder_save")

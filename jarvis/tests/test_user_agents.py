@@ -379,14 +379,15 @@ class TestSync(UserAgentCase):
 		entry = payload[0]
 		self.assertEqual(set(entry), {"id", "body", "tools_allow", "sandbox", "timeout_s"})
 		self.assertEqual(entry["id"], on.agent_id)
-		# The picks, then the routine tools (the routines switch is on by default, Amendments 21)
-		# and the memory pair (on by default).
+		# The picks, then the routine tools (the routines switch is on by default, Amendments 21),
+		# its own settings (every agent, Amendments 24) and the memory pair (on by default).
 		self.assertEqual(
 			entry["tools_allow"],
 			[
 				"jarvis__get_list",
 				"jarvis__propose_routine",
 				"jarvis__save_routine",
+				"jarvis__my_settings",
 				"jarvis__recall",
 				"jarvis__remember",
 			],

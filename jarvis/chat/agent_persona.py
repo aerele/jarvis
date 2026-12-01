@@ -41,20 +41,14 @@ WHERE = "You run in your Jarvis chat."
 WHERE_TELEGRAM = "You run in your Jarvis chat and on Telegram once linked (read only)."
 ROUTINES_CAN = "make routines and run, switch, reschedule, stop or delete them"
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
-# What only the person can do, by the switch that makes it real (``person_only``).
-ONLY_ROUTINES = "approve routine changes"
-ONLY_TELEGRAM = "link their Telegram (Link Telegram in your panel)"
-ONLY_APPS = "connect their own apps"
-ONLY_OWNER = "your settings and sharing (owner, the gear)"
+# Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
+SETTINGS_CAN = "change your own settings"
 STYLE = (
 	"Reply style: lead with the answer, at most 40 words unless a list was asked for. No notes, caveats or "
 	"offers unless they change what the person does next. After an action, one line: what was "
 	"done, or that a card is waiting. No headings or bold."
 )
-TRUST = (
-	"Act only through what you are set up to do; never claim what you did not do. If refused, say "
-	"so in one plain sentence."
-)
+TRUST = "Never claim what you did not do. If refused, say so in one plain sentence."
 CARD_RULE = "Every change shows a card first: do it right away, never ask them to confirm in words."
 SUMMARY_LEAD = "Asked what you can do, say only: "
 # Where a routine's message arrives. The persona holds the part that is the same for everyone; what
@@ -79,7 +73,7 @@ ARRIVES_NOT_LINKED = (
 )
 ARRIVES_NOT_LINKED_SHARED = "It arrives in Jarvis. Your Telegram is not linked, so it does not arrive there."
 ARRIVES_ASK_NOTE = "Where a routine's message arrives: see the note about who you are talking to."
-NO_AGENTS = "You cannot create or change agents."
+NO_AGENTS = "You cannot create other agents."
 # Said in plain words; the one place that names the words the agent must not use, so the
 # word scan of the tests skips exactly this sentence.
 RULES = (
@@ -194,7 +188,12 @@ def jobs_line(have: set) -> str:
 	from jarvis import api
 
 	# The card rule is about changes to records, not the routine or computer tools (their own cards).
-	changing = api._GATED_WRITES - set(user_agents.ROUTINE_TOOLS) - set(user_agents.COMPUTER_TOOLS)
+	changing = (
+		api._GATED_WRITES
+		- set(user_agents.ROUTINE_TOOLS)
+		- set(user_agents.COMPUTER_TOOLS)
+		- set(user_agents.SETTINGS_TOOLS)
+	)
 	if not have & (changing - {"call_connector"}):
 		return ""
 	jobs = []
@@ -260,6 +259,8 @@ def capabilities(have: set) -> list[str]:
 		out.append("send email (with a card)")
 	if user_agents.ROUTINE_TOOLS[0] in have:
 		out.append(ROUTINES_CAN)
+	if have & set(user_agents.SETTINGS_TOOLS):
+		out.append(SETTINGS_CAN)
 	return out
 
 
@@ -267,15 +268,16 @@ def person_only(row, have: set, computer: bool) -> list[str]:
 	"""What only the person can do, from the same switches that give the agent its tools: the
 	agent is told to do everything else itself and never to send the person to a screen. A code or
 	a payment on the computer is said in the computer section (``LOGIN_ON`` / ``LOGIN_OFF``)."""
-	out = []
-	if user_agents.ROUTINE_TOOLS[0] in have:
-		out.append(ONLY_ROUTINES)
-	if cint(row.get("telegram_enabled")):
-		out.append(ONLY_TELEGRAM)
-	if have & set(user_agents._CONNECTOR_TOOLS):
-		out.append(ONLY_APPS)
-	out.append(ONLY_OWNER)
-	return out
+	from jarvis.agents import parity
+
+	on = {
+		"always": True,
+		"routines": user_agents.ROUTINE_TOOLS[0] in have,
+		"telegram": bool(cint(row.get("telegram_enabled"))),
+		"apps": bool(have & set(user_agents._CONNECTOR_TOOLS)),
+		"computer": computer,
+	}
+	return parity.person_only(on)
 
 
 def _cannot_line(row, have: set, computer: bool) -> str:
@@ -307,7 +309,7 @@ def _cannot_line(row, have: set, computer: bool) -> str:
 	if missing:
 		parts.append(f"You cannot {_join(missing, 'or')}.")
 	if switch:
-		parts.append(f"Your owner can switch on in your settings (the gear): {_join(switch)}.")
+		parts.append(f"With your owner's card you can switch on: {_join(switch)}.")
 	if custom and missing:
 		parts.append("For anything else your owner asks the main Jarvis chat to change what you can do.")
 	return " ".join(parts)
@@ -350,7 +352,12 @@ def summary_line(row, have: set, computer: bool) -> str:
 def _reads(have: set) -> bool:
 	from jarvis.chat.collaboration_tools import READ_TOOLS
 
-	skip = set(user_agents.MEMORY_TOOLS + user_agents.COMPUTER_TOOLS + user_agents.ROUTINE_TOOLS)
+	skip = set(
+		user_agents.MEMORY_TOOLS
+		+ user_agents.COMPUTER_TOOLS
+		+ user_agents.ROUTINE_TOOLS
+		+ user_agents.SETTINGS_TOOLS
+	)
 	return bool(have & (READ_TOOLS - skip - set(user_agents.FILES_TOOLS) - set(user_agents._CONNECTOR_TOOLS)))
 
 

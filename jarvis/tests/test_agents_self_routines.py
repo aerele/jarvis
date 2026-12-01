@@ -13,7 +13,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import builder, door, routine_store, runner, self_routines
+from jarvis.agents import builder, door, parity, routine_store, runner, self_routines
 from jarvis.chat import agent_persona, user_agents
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
@@ -333,10 +333,7 @@ class TestPersonaSaysDoItYourself(SelfRoutineCase):
 			agent_persona.WHERE_TELEGRAM,
 			agent_persona.ROUTINES_CAN,
 			agent_persona.DO_IT,
-			agent_persona.ONLY_ROUTINES,
-			agent_persona.ONLY_TELEGRAM,
-			agent_persona.ONLY_APPS,
-			agent_persona.ONLY_OWNER,
+			*[r["say"] for r in parity.rows(parity.PERSON) if r["say"]],
 		):
 			self.assertIn(part, text)
 		for gone in ("Routines part", "starts switched off", "Agents page"):
@@ -345,7 +342,8 @@ class TestPersonaSaysDoItYourself(SelfRoutineCase):
 	def test_the_only_the_person_list_follows_the_switches(self):
 		with SiteOffers(connectors=False):
 			text = framework_of(stand_in(routines_enabled=0, telegram_enabled=0, apps_enabled=0))
-		self.assertIn(agent_persona.DO_IT + agent_persona.ONLY_OWNER + ".", text)
+		owner_only = next(r["say"] for r in parity.rows(parity.PERSON) if r["key"] == "share_delete")
+		self.assertIn(agent_persona.DO_IT + owner_only + ".", text)
 		self.assertNotIn(agent_persona.ROUTINES_CAN, text)
 
 	def test_the_tool_answers_never_send_the_person_to_the_agents_page(self):
