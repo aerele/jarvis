@@ -2696,7 +2696,9 @@ def send_message(
 	from jarvis.chat.user_agents import refuse_send
 
 	try:
-		refuse_send(conv_doc)
+		# Its plan gate is in this transaction too: no Settings write before the replay below.
+		with no_gate_bookkeeping():
+			refuse_send(conv_doc)
 	except (frappe.ValidationError, frappe.PermissionError) as refusal:
 		# Nothing started yet: answer like the other plain refusals instead of an
 		# exception, which the delivery receipt would report as an interrupted send.
@@ -3017,7 +3019,8 @@ def send_message(
 	# The turn is accepted: only now does a chat bound to a user agent use one of the
 	# person's runs (the guard above only checked). A budget refusal here rolls the
 	# uncommitted user row back with the request.
-	_run_receipt = refuse_send(conv_doc, count=True)
+	with no_gate_bookkeeping():  # reuses this send's admin answer: no second fetch
+		_run_receipt = refuse_send(conv_doc, count=True)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- visible to the job before enqueue
 
 	# R1: the typed reply acts only now that the user row is committed.

@@ -18,6 +18,7 @@ their published names - no duplicates:
 """
 
 import hashlib
+import time
 from contextlib import contextmanager
 
 import frappe
@@ -379,32 +380,65 @@ def no_gate_bookkeeping():
 	the ready marker). ``send_message`` wraps its gate calls in this: a write made there
 	sits in the send's own transaction, and once the transaction holds a write the
 	conversation write can no longer be replayed after a snapshot conflict (1020), so
-	the user's message is lost. The readiness poll and the daily sync keep the mirrors."""
+	the user's message is lost. The readiness poll and the daily sync keep the mirrors.
+
+	Inside, the gate asks admin once: the first call holds admin's answer
+	(``_hold_gate``) and the send's later gate calls reuse it (``_held_gate``)."""
 	previous = frappe.flags.get(_NO_BOOKKEEPING_FLAG)
 	frappe.flags[_NO_BOOKKEEPING_FLAG] = True
-	frappe.local.jarvis_gate_pending = None
 	try:
 		yield
 	finally:
 		frappe.flags[_NO_BOOKKEEPING_FLAG] = previous
 
 
+def _hold_gate(cache_key: str, **values) -> dict:
+	"""Keep admin's answer for the rest of this send: ``conn`` and ``raw`` (written by
+	``flush_gate_bookkeeping``) or the ``verdict`` of an unreachable admin."""
+	held = {"key": cache_key, "at": time.monotonic(), **values}
+	frappe.local.jarvis_gate_pending = held
+	return held
+
+
+def _held_gate(cache_key: str) -> dict | None:
+	"""The answer an earlier gate call of this send held, for the same local settings
+	and no older than the verdict cache; None outside ``no_gate_bookkeeping``."""
+	if not frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		return None
+	held = getattr(frappe.local, "jarvis_gate_pending", None)
+	if not held or held.get("key") != cache_key:
+		return None
+	if time.monotonic() - held["at"] > _CHAT_GATE_CACHE_TTL_S:
+		return None
+	return held
+
+
 def flush_gate_bookkeeping() -> None:
-	"""Write what a gate call held back inside ``no_gate_bookkeeping``. ``send_message``
-	calls it after its conversation write, where the transaction already holds writes
-	and no replay is left to protect. Never raises: bookkeeping must not fail a send.
-	Without it the notices and the redaction rules would stay stale until a poll."""
-	pending = getattr(frappe.local, "jarvis_gate_pending", None)
-	frappe.local.jarvis_gate_pending = None
-	if not pending:
+	"""Write what a gate call held back inside ``no_gate_bookkeeping``, then cache a
+	Ready verdict so the next send asks admin nothing. ``send_message`` calls it after
+	its conversation write, where the transaction already holds writes and no replay is
+	left to protect. A send that exits before it caches nothing, so the next gate call
+	mirrors. Never raises: bookkeeping must not fail a send."""
+	held = getattr(frappe.local, "jarvis_gate_pending", None)
+	if not held or "conn" not in held or held.get("flushed"):
 		return
-	conn, raw = pending
+	held["flushed"] = True  # the send's later gate calls reuse it and write nothing again
+	conn = held["conn"]
 	try:
 		_mirror_connection(conn)
 		if conn.get("chat_readiness") == "Ready":
-			_mark_chat_ready(raw)
+			_mark_chat_ready(held["raw"])
 	except Exception:
+		# Not cached either: the next gate call fetches and mirrors again.
 		frappe.log_error(title="gate bookkeeping after send failed", message=frappe.get_traceback())
+		return
+	if "notice" in held:
+		try:
+			frappe.cache().set_value(
+				held["key"], {"notice": held["notice"]}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S
+			)
+		except Exception:
+			pass  # a missed cache write only costs the next gate call one fetch
 
 
 def _write_is_durable() -> bool:
@@ -635,15 +669,26 @@ def _admin_chat_gate() -> dict:
 		# Tolerate the pre-upgrade shape (a bare 1) rather than re-asking admin.
 		notice = cached.get("notice") if isinstance(cached, dict) else {}
 		return {"ready": True, "reason": None, "billing_notice": notice or {}}
+	held = _held_gate(cache_key)
+	if held and "verdict" in held:
+		return dict(held["verdict"])  # admin did not answer a moment ago in this send
 	try:
-		conn = admin_client.get_connection(timeout_s=8) or {}
+		conn = held["conn"] if held else (admin_client.get_connection(timeout_s=8) or {})
 	except Exception as err:
 		# A site whose account was reconnected elsewhere fails auth here forever, so
 		# failing open sends it into a chat that cannot work. Ask the one question it
 		# can still ask before deciding.
 		moved = _site_replacement()
 		if moved.get("replaced"):
-			return {"ready": False, "reason": "site_replaced", "replaced_notice": moved, "billing_notice": {}}
+			verdict = {
+				"ready": False,
+				"reason": "site_replaced",
+				"replaced_notice": moved,
+				"billing_notice": {},
+			}
+			if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+				_hold_gate(cache_key, verdict=verdict)
+			return verdict
 		diag_code, retryable = _diagnostic_class(err)
 		verdict = _admin_unreachable_verdict(raw, diag_code=diag_code, retryable=retryable)
 		if verdict.get("reason") == _UNCONFIRMED_REASON:
@@ -657,12 +702,16 @@ def _admin_chat_gate() -> dict:
 				{"unconfirmed": True, "diag_code": diag_code, "retryable": retryable},
 				expires_in_sec=_UNCONFIRMED_CACHE_TTL_S,
 			)
+		if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+			# The send's next gate call answers the same, without a second time-out.
+			_hold_gate(cache_key, verdict=verdict)
 		return verdict
 	if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
 		# Inside a send's transaction: keep the payload, and the send writes it once
-		# its own conversation write is down (flush_gate_bookkeeping). Not cached below,
-		# so a send that never gets that far leaves the next gate call to fetch again.
-		frappe.local.jarvis_gate_pending = (conn, raw)
+		# its own conversation write is down (flush_gate_bookkeeping), which also caches
+		# the verdict. A send that never gets that far caches nothing, so the next gate
+		# call outside a send fetches and mirrors.
+		held = held or _hold_gate(cache_key, conn=conn, raw=raw)
 	else:
 		_mirror_connection(conn)
 	notice = conn.get("billing_notice") or {}
@@ -746,7 +795,9 @@ def _admin_chat_gate() -> dict:
 	# must not be promoted into the cohort whose chat survives an outage.
 	if conn.get("chat_readiness") == "Ready":
 		_mark_chat_ready(raw)
-	if not frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+	if held is not None:
+		held["notice"] = notice  # cached by flush_gate_bookkeeping, after the mirrors
+	else:
 		cache.set_value(cache_key, {"notice": notice}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S)
 	return {"ready": True, "reason": None, "billing_notice": notice}
 
