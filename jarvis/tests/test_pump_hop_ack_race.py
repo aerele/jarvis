@@ -26,8 +26,15 @@ import frappe
 
 from jarvis.chat import pump
 from jarvis.chat.relay_mux import RelayMux
+from jarvis.tests._gateway_fixtures import install_synthetic_runtime_profile
 from jarvis.tests.test_pump import MSG, _PumpTestCase, _Recorder
 from jarvis.tests.test_relay_mux import _agent_frame, _chat_final_frame
+
+
+def setUpModule():
+	# Settling a final reads the runtime profile (as in test_pump_pipeline).
+	install_synthetic_runtime_profile()
+
 
 ROOT_KEY = "agent:main:dashboard:jarvis-chat-r2-root"
 AGENT_KEY = "agent:agent-u-0123456789:dashboard:jarvis-chat-r2-agent"
