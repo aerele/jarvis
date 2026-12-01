@@ -9,7 +9,7 @@
 			:class="{ 'trough-target': trough }"
 			:data-date="view.date"
 			:aria-pressed="selected"
-			:aria-label="view.label"
+			:aria-label="phone ? view.phoneLabel : view.label"
 			:aria-current="view.today ? 'date' : undefined"
 			:tabindex="tabbable ? 0 : -1"
 			:disabled="!view.selectable"
@@ -64,6 +64,8 @@ const props = defineProps({
 	view: { type: Object, required: true },
 	selected: { type: Boolean, default: false },
 	tabbable: { type: Boolean, default: false },
+	// The phone month view: the button name holds the status, the net and the visible figure.
+	phone: { type: Boolean, default: false },
 	// The date a "View {date}" jump landed on (outlined until its first blur).
 	trough: { type: Boolean, default: false },
 });
