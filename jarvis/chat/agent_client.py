@@ -41,6 +41,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import frappe
 import websocket
 
 _logger = logging.getLogger(__name__)
@@ -613,6 +614,65 @@ def _chat_final_failed(payload: dict, text: str | None) -> bool:
 	if not isinstance(msg, dict):
 		return True
 	return msg.get("stopReason") == "error"
+
+
+# The runtime's silent-reply token. A model may answer with exactly this when
+# nothing needs saying; the runtime then delivers no text, so the chat final
+# arrives with NO message at all, wire-identical to a failed turn. The token
+# can also reach us as text. Either way a turn that ended normally is not an
+# error: the person still gets one short neutral line.
+SILENT_REPLY_TOKEN = "NO_REPLY"
+
+
+def silent_final_text() -> str:
+	"""The neutral assistant line stored for a turn that ended normally without
+	saying anything. Call it on a thread that has a Frappe site (it translates)."""
+	return frappe._("Okay.")
+
+
+def strip_silent_token(text: str | None) -> str:
+	"""``text`` without the silent token: a whole-text token gives "", a leading
+	or trailing token line is cut, anything else is returned unchanged. Casing
+	and surrounding whitespace around the token line are ignored."""
+	if not text:
+		return ""
+	lines = text.strip().splitlines()
+	if lines and lines[0].strip().upper() == SILENT_REPLY_TOKEN:
+		lines = lines[1:]
+	elif lines and lines[-1].strip().upper() == SILENT_REPLY_TOKEN:
+		lines = lines[:-1]
+	else:
+		return text
+	return "\n".join(lines).strip()
+
+
+def _final_stop_reason(payload: dict) -> str | None:
+	msg = payload.get("message")
+	return payload.get("stopReason") or (msg.get("stopReason") if isinstance(msg, dict) else None)
+
+
+def _chat_final_silent(
+	payload: dict, text: str | None, *, ended_ok: bool, failure_detail: str | None
+) -> bool:
+	"""True when a ``state == "final"`` chat event is a turn that ENDED NORMALLY
+	and chose to say nothing, which is not a failure.
+
+	  * token-only text: the model deliberately answered with the silent token;
+	  * no text at all: silent only when the run's lifecycle ended with the
+	    ``end`` phase (``ended_ok``) and never reported an error
+	    (``failure_detail``). Without that proof a bare final stays a failure.
+
+	Never silent: an error or aborted ``stopReason``, a ``yielded`` terminal, the
+	stream-error sentinel, any real answer text, or attached media."""
+	if payload.get("yielded") or _final_stop_reason(payload) in ("error", "aborted"):
+		return False
+	if isinstance(text, str) and text.strip() == _STREAM_ERROR_SENTINEL:
+		return False
+	if strip_silent_token(text) or _chat_final_media_urls(payload):
+		return False
+	if text and text.strip():
+		return True
+	return bool(ended_ok) and not failure_detail
 
 
 def _is_yield_aborted_final(payload: dict, text: str | None) -> bool:
@@ -1616,6 +1676,8 @@ class AgentSession:
 		# MEDIA_GEN_TOOL_NAMES. Turns a would-be failed_final bare terminal into
 		# a yield instead (the two are wire-identical without this history).
 		saw_media_tool_start = False
+		# True once the run's lifecycle reported its normal ``end`` phase.
+		lifecycle_ended = False
 		while True:
 			remaining = deadline - time.monotonic()
 			if remaining <= 0:
@@ -1661,6 +1723,11 @@ class AgentSession:
 					# A "final" whose assistant turn actually FAILED (stopReason
 					# error / stream-error sentinel) is surfaced as a terminal
 					# error, not a silent empty bubble. See _chat_final_failed.
+					if _chat_final_silent(
+						payload, text, ended_ok=lifecycle_ended, failure_detail=failure_detail
+					):
+						yield {"kind": "relay:final", "text": silent_final_text()}
+						return
 					if failed:
 						yield {
 							"kind": "relay:error",
@@ -1668,6 +1735,7 @@ class AgentSession:
 							"error": failed_final_error(failure_detail),
 						}
 						return
+					text = strip_silent_token(text) if text else text
 					# Not a failed-final -> consume the MEDIA marker, redact the surfaced
 					# reply + fire the once-per-turn tripwire (classification ran on raw
 					# text). media_rels rides the terminal so the worker seeds the image.
@@ -1713,6 +1781,8 @@ class AgentSession:
 				# failed final; a real answer still wins over it (#543).
 				if parsed is not None and parsed.get("phase") == "error" and parsed.get("error"):
 					failure_detail = str(parsed["error"])
+				if parsed is not None and parsed.get("phase") == "end":
+					lifecycle_ended = True
 				continue
 			if (
 				parsed.get("kind") == "tool"
@@ -1774,12 +1844,15 @@ class AgentSession:
 			state = payload.get("state")
 			if state == "final":
 				text = _chat_final_text(payload)
+				if _chat_final_silent(payload, text, ended_ok=False, failure_detail=None):
+					return {"kind": "relay:final", "text": silent_final_text(), "yield_continuation": True}
 				if _chat_final_failed(payload, text):
 					return {
 						"kind": "relay:error",
 						"state": "failed_final",
 						"error": failed_final_error(None),
 					}
+				text = strip_silent_token(text) if text else text
 				_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=payload.get("runId"))
 				out: dict[str, Any] = {"kind": "relay:final", "text": _red}
 				if _rels:

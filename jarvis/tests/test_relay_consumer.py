@@ -276,6 +276,81 @@ class TestRelayTurnEvents(FrappeTestCase):
 			[{"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}],
 		)
 
+	def _end_frames(self):
+		return [
+			_agent_frame("r1", "lifecycle", {"phase": "start"}),
+			_agent_frame("r1", "lifecycle", {"phase": "end"}),
+		]
+
+	def test_bare_final_after_a_normal_lifecycle_end_is_a_silent_turn_not_an_error(self):
+		# The model answered with the silent token; the runtime delivers no text, so the
+		# final has no message at all, wire-identical to a failure except the run ended.
+		sess = self._sess(self._end_frames() + [_chat_frame("r1", "sk", "final")])
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out, [{"kind": "relay:final", "text": "Okay."}])
+
+	def test_bare_final_after_tool_calls_and_a_normal_end_is_the_same_neutral_line(self):
+		tool = {"kind": "tool", "phase": "start", "name": "get_list", "toolCallId": "c1"}
+		sess = self._sess(
+			[_agent_frame("r1", "item", tool)] + self._end_frames() + [_chat_frame("r1", "sk", "final")]
+		)
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out[-1], {"kind": "relay:final", "text": "Okay."})
+
+	def test_the_silent_token_as_text_is_never_shown(self):
+		for token in ("NO_REPLY", " no_reply\n"):
+			with self.subTest(token=token):
+				sess = self._sess(
+					[_chat_frame("r1", "sk", "final", message={"content": [{"type": "text", "text": token}]})]
+				)
+				out = list(sess.relay_turn_events("sk", "r1"))
+				self.assertEqual(out, [{"kind": "relay:final", "text": "Okay."}])
+
+	def test_a_token_line_next_to_an_answer_is_cut_and_the_answer_stays(self):
+		text = "Done.\nNO_REPLY"
+		sess = self._sess(
+			[_chat_frame("r1", "sk", "final", message={"content": [{"type": "text", "text": text}]})]
+		)
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out, [{"kind": "relay:final", "text": "Done."}])
+
+	def test_a_bare_final_after_a_lifecycle_error_is_still_a_failure(self):
+		from jarvis.chat.agent_client import failed_final_error
+
+		sess = self._sess(
+			[
+				_agent_frame("r1", "lifecycle", {"phase": "error", "error": "provider down (503)"}),
+				_agent_frame("r1", "lifecycle", {"phase": "end"}),
+				_chat_frame("r1", "sk", "final"),
+			]
+		)
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(
+			out,
+			[
+				{
+					"kind": "relay:error",
+					"state": "failed_final",
+					"error": failed_final_error("provider down (503)"),
+				}
+			],
+		)
+
+	def test_an_error_stop_reason_is_a_failure_even_after_a_normal_end(self):
+		from jarvis.chat.agent_client import FAILED_FINAL_ERROR
+
+		sess = self._sess(self._end_frames() + [_chat_frame("r1", "sk", "final", stopReason="error")])
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out, [{"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}])
+
+	def test_an_aborted_run_and_an_error_state_keep_their_errors(self):
+		sess = self._sess(self._end_frames() + [_chat_frame("r1", "sk", "final", stopReason="aborted")])
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out, [{"kind": "relay:error", "state": "aborted", "text": ""}])
+		sess = self._sess([_chat_frame("r1", "sk", "error", errorMessage="boom")])
+		out = list(sess.relay_turn_events("sk", "r1"))
+		self.assertEqual(out[0]["state"], "error")
+
 	def test_final_top_level_stop_reason_error_yields_relay_error(self):
 		# The same emitters put ``stopReason`` at the TOP LEVEL of the chat
 		# payload, NOT inside ``message`` - reading it only from the message is

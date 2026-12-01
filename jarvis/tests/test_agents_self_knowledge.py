@@ -286,6 +286,13 @@ class TestPersonaComposer(AbilityCase):
 		self.assertEqual(text.count("at most 40 words unless a list was asked for"), 1)
 		self.assertNotIn("one to three short sentences", text)
 
+	def test_the_persona_tells_the_agent_to_always_answer_the_person(self):
+		rule = "Always answer the person, even with one word."
+		self.assertIn(rule, agent_persona.STYLE)
+		with SiteOffers():
+			for combo in self.combinations():
+				self.assertEqual(framework_of(stand_in(**combo)).count(rule), 1)
+
 	def test_the_summary_line_for_four_configurations_never_names_an_off_capability(self):
 		cases = (
 			(

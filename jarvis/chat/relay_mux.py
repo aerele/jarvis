@@ -88,9 +88,12 @@ from jarvis.chat.agent_client import (
 	_build_request_frame,
 	_chat_final_failed,
 	_chat_final_media_urls,
+	_chat_final_silent,
 	_chat_final_text,
 	_is_yield_aborted_final,
 	failed_final_error,
+	silent_final_text,
+	strip_silent_token,
 	uncut_error_message,
 )
 from jarvis.chat.events import parse_event
@@ -330,6 +333,10 @@ class _Lane:
 		# failed_final, and this in-flight history is the only thing that
 		# tells them apart.
 		self.saw_media_tool_start = False
+		# True once the run's lifecycle reported its normal ``end`` phase
+		# (reader-thread only, like failure_detail). With no error text it is the
+		# proof that a bare final is a turn that chose silence, not a failure.
+		self.lifecycle_ended = False
 		# True once this lane has been adopted onto a fresh runId by
 		# _route_event (the deferred tool's follow-up run on the same
 		# sessionKey). Set at adoption, read in _route_terminal so its
@@ -683,6 +690,7 @@ class RelayMux:
 						lane.run_id = run_id
 						lane.awaiting = False
 						lane.is_continuation = True
+						lane.lifecycle_ended = False
 						self._runs[run_id] = lane
 					self._awaiting.pop(sk, None)
 		if lane is None:
@@ -766,6 +774,8 @@ class RelayMux:
 			# failure, so keep its text on the lane for a failed final (#543).
 			if parsed is not None and parsed.get("phase") == "error" and parsed.get("error"):
 				lane.failure_detail = str(parsed["error"])
+			if parsed is not None and parsed.get("phase") == "end":
+				lane.lifecycle_ended = True
 			return
 		kind = parsed.get("kind")
 		if kind == "assistant":
@@ -1000,9 +1010,16 @@ class RelayMux:
 				# "no signal" guards would otherwise call this a hard failure
 				# instead of a deferred reply.
 				raw: dict = {"kind_hint": "yield_aborted"}
+			elif _chat_final_silent(
+				payload, text, ended_ok=lane.lifecycle_ended, failure_detail=lane.failure_detail
+			):
+				# A turn that ended normally and chose silence: not an error. The
+				# neutral line is translated on the pump thread (_finalize_terminal).
+				raw = {"kind_hint": "silent_final", "is_continuation": lane.is_continuation}
 			elif failed:
 				raw = {"kind_hint": "failed_final", "failure_detail": lane.failure_detail}
 			else:
+				text = strip_silent_token(text) if text else text
 				# Not a failed-final. The pump will detect the MEDIA marker,
 				# step-strip the reply, then redact it once, then may need to
 				# re-show text the live view had hidden - BEFORE the terminal -
@@ -1066,6 +1083,11 @@ class RelayMux:
 		kind_hint = raw["kind_hint"]
 		if kind_hint == "yield_aborted":
 			return "relay:error", {"state": "aborted", "text": ""}, None
+		if kind_hint == "silent_final":
+			silent = {"text": silent_final_text()}
+			if raw["is_continuation"]:
+				silent["yield_continuation"] = True
+			return "relay:final", silent, None
 		if kind_hint == "failed_final":
 			error = failed_final_error(raw["failure_detail"])
 			return "relay:error", {"state": "failed_final", "error": error}, None
