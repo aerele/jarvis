@@ -165,6 +165,7 @@ def save_client(connector: str, discovery: Discovery, creds: ClientCreds, scope:
 
 	fields = {
 		"registration_mode": creds.mode,
+		"fleet_app_key": creds.fleet_app_key or "",
 		"client_id": creds.client_id or "",
 		"auth_method": creds.auth_method or "",
 		"issuer": discovery.issuer,
@@ -245,6 +246,7 @@ def creds_from_client(client) -> ClientCreds:
 		registration_access_token=None,
 		mode=client.get("registration_mode") or "static",
 		auth_method=registration.normalize_auth_method(client.get("auth_method")),
+		fleet_app_key=client.get("fleet_app_key") or "",
 	)
 
 
@@ -273,6 +275,13 @@ def load_token(connector: str, user: str):
 	return frappe.get_doc(TOKEN_DT, name)
 
 
+def is_signed_in(token) -> bool:
+	"""Whether a token row holds a usable sign-in: an access token, or a Fleet connection."""
+	return bool(
+		token and (token.get("fleet_connection") or token.get_password("access_token", raise_exception=False))
+	)
+
+
 def save_token(connector: str, user: str, token_set, resource: str, requested_scope: str = ""):
 	"""Upsert ``(connector, user)``'s tokens from a token response. ``resource``
 	pins the row to the connector address the grant was issued for -
@@ -293,6 +302,10 @@ def save_token(connector: str, user: str, token_set, resource: str, requested_sc
 	is_new = doc is None
 	if is_new:
 		doc = frappe.get_doc({"doctype": TOKEN_DT, "connector": connector, "user": user})
+	# A sign-in with the connector's own app replaces a Fleet one. Left set, the
+	# Fleet connection would win (it is resolved first) and keep the old account.
+	replaced_connection = doc.get("fleet_connection") or ""
+	doc.fleet_connection = ""
 	doc.access_token = token_set.access_token
 	if token_set.refresh_token:
 		# A rotating provider MAY omit refresh_token to mean "unchanged"; the core
@@ -316,6 +329,30 @@ def save_token(connector: str, user: str, token_set, resource: str, requested_sc
 		doc.insert(ignore_permissions=True)
 	else:
 		doc.save(ignore_permissions=True)
+	if replaced_connection:
+		release_fleet_connection_after_commit(replaced_connection)
+	return doc
+
+
+def save_fleet_connection(connector: str, user: str, connection: str, resource: str, scope: str = ""):
+	"""Upsert ``(connector, user)``'s row for a sign-in Fleet keeps: only the Fleet
+	connection name, no tokens. ``resource`` pins it like :func:`save_token` does."""
+	import frappe
+
+	doc = load_token(connector, user) or frappe.get_doc(
+		{"doctype": TOKEN_DT, "connector": connector, "user": user}
+	)
+	doc.fleet_connection = connection
+	doc.access_token = ""
+	doc.refresh_token = ""
+	doc.expires_at = None
+	doc.token_type = ""
+	doc.granted_scopes = scope or ""
+	doc.resource = resource
+	if doc.is_new():
+		doc.insert(ignore_permissions=True)
+	else:
+		doc.save(ignore_permissions=True)
 	return doc
 
 
@@ -326,8 +363,85 @@ def delete_token(connector: str, user: str) -> bool:
 	name = token_name(connector, user)
 	if not frappe.db.exists(TOKEN_DT, name):
 		return False
-	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
+	_delete_token_row(name)
 	return True
+
+
+def lock_registration_mode(connector: str) -> str | None:
+	"""``connector``'s client registration mode, read with a row lock held to the end
+	of the transaction. Switching a client off Fleet and recording a Fleet sign-in
+	both take this lock first, so a sign-in never lands on a client that just left
+	Fleet. ``None`` when there is no client."""
+	import frappe
+
+	return frappe.db.get_value(CLIENT_DT, connector, "registration_mode", for_update=True)
+
+
+def drop_tokens(connector: str) -> None:
+	"""Delete every user's sign-in on ``connector``. Fleet sign-ins are released."""
+	import frappe
+
+	for (name,) in frappe.db.get_values(TOKEN_DT, {"connector": connector}, "name", for_update=True):
+		_delete_token_row(name)
+
+
+def drop_fleet_tokens(connector: str) -> None:
+	"""Delete every user's Fleet sign-in on ``connector``, releasing each on Fleet.
+	A locking read, so a sign-in committed while this transaction waited is seen."""
+	import frappe
+
+	rows = frappe.db.get_values(
+		TOKEN_DT, {"connector": connector, "fleet_connection": ("is", "set")}, "name", for_update=True
+	)
+	for (name,) in rows:
+		_delete_token_row(name)
+
+
+def _delete_token_row(name: str) -> None:
+	"""Delete one token row. A Fleet sign-in is released on Fleet once the delete
+	commits, so Fleet revokes the tokens it keeps rather than holding them for nobody."""
+	import frappe
+
+	connection = frappe.db.get_value(TOKEN_DT, name, "fleet_connection")
+	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
+	if connection:
+		release_fleet_connection_after_commit(connection)
+
+
+def release_fleet_connection_after_commit(connection: str) -> None:
+	"""Release ``connection`` on Fleet in a background job, once this transaction
+	commits. A rollback cancels it, so the site never shows "Connected" on a
+	connection Fleet already revoked, and a request that drops many sign-ins does
+	not wait on one Fleet call per sign-in."""
+	import frappe
+
+	frappe.enqueue(
+		"jarvis.connectors.mcp_oauth_store.release_fleet_connection",
+		queue="short",
+		enqueue_after_commit=True,
+		connection=connection,
+	)
+
+
+def release_fleet_connection(connection: str) -> None:
+	"""Ask Fleet to delete (and, when it can, revoke) a connection. Never raises."""
+	import frappe
+
+	from jarvis import admin_client
+
+	try:
+		admin_client.oauth_gateway_disconnect(connection=connection)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning("releasing a Fleet connection failed", exc_info=True)
+
+
+def forget_fleet_connection(connection: str) -> None:
+	"""Delete the rows holding a connection Fleet says is gone, without calling Fleet,
+	so the person is asked to sign in again rather than shown "Connected"."""
+	import frappe
+
+	for name in frappe.get_all(TOKEN_DT, filters={"fleet_connection": connection}, pluck="name"):
+		frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
 
 
 def purge_connector(connector: str) -> None:
@@ -338,7 +452,7 @@ def purge_connector(connector: str) -> None:
 	import frappe
 
 	for name in frappe.get_all(TOKEN_DT, filters={"connector": connector}, pluck="name"):
-		frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)
+		_delete_token_row(name)
 	if frappe.db.exists(CLIENT_DT, connector):
 		frappe.delete_doc(CLIENT_DT, connector, ignore_permissions=True, force=True, delete_permanently=True)
 

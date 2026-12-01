@@ -253,8 +253,10 @@ class TestConnectorKeyOverridesMirror(FrappeTestCase):
 		self.assertTrue(by_name[KEY_ONLY]["accepts_key"])
 
 	def test_public_catalog_without_overrides_matches_the_shipped_one(self):
-		shipped = [{**row, "coming_soon": False} for row in catalog.to_public()]
-		self.assertEqual(connector_catalogue.public_catalog(), shipped)
+		shipped = [{**row, "coming_soon": False, "fleet_oauth": False} for row in catalog.to_public()]
+		# A dev site may hold real synced Fleet apps; this compares the code defaults.
+		with patch.object(connector_catalogue, "fleet_oauth_apps", return_value={}):
+			self.assertEqual(connector_catalogue.public_catalog(), shipped)
 
 
 SOON_FIELD = "connector_catalogue_coming_soon"
@@ -393,3 +395,43 @@ class TestConnectorComingSoonMirror(FrappeTestCase):
 		with patch("frappe.log_error") as log:
 			self.assertEqual(connector_catalogue.coming_soon_names(), set())
 		log.assert_called_once()
+
+
+FLEET_FIELD = "fleet_oauth_apps"
+FLEET_SYNCED_AT = "fleet_oauth_synced_at"
+FLEET_MARKER = "fleet_oauth_supported"
+GMAIL_META = {"app_key": "google_workspace", "label": "Google Workspace"}
+
+
+class TestFleetOAuthMirror(FrappeTestCase):
+	"""The presets Fleet signs in to, mirrored from get_connection."""
+
+	def setUp(self):
+		self._prev = frappe.db.get_single_value(SETTINGS, FLEET_FIELD)
+		self.addCleanup(self._restore)
+		frappe.db.set_single_value(SETTINGS, FLEET_FIELD, "", update_modified=False)
+
+	def _restore(self):
+		frappe.db.set_single_value(SETTINGS, FLEET_FIELD, self._prev or "", update_modified=False)
+		frappe.clear_cache(doctype=SETTINGS)
+
+	def _apply(self, conn):
+		connector_catalogue.persist_fleet_oauth_from_connection(conn)
+		frappe.clear_cache(doctype=SETTINGS)
+
+	def test_stores_the_map_and_flags_only_static_presets(self):
+		self._apply({FLEET_MARKER: True, FLEET_FIELD: {"Gmail": GMAIL_META, "Linear": GMAIL_META}})
+		self.assertEqual(connector_catalogue.fleet_oauth_for("Gmail"), GMAIL_META)
+		self.assertIsNone(connector_catalogue.fleet_oauth_for("Linear"), "a dcr preset is never Fleet's")
+		flags = {row["name"]: row["fleet_oauth"] for row in connector_catalogue.public_catalog()}
+		self.assertTrue(flags["Gmail"])
+		self.assertFalse(flags["Google Drive"])
+
+	def test_a_malformed_or_unmarked_payload_keeps_the_stored_copy(self):
+		self._apply({FLEET_MARKER: True, FLEET_FIELD: {"Gmail": GMAIL_META}})
+		with patch("frappe.log_error"):
+			self._apply({FLEET_MARKER: True, FLEET_FIELD: {"Gmail": {"label": "no key"}}})
+		self._apply({FLEET_FIELD: {}})
+		self.assertEqual(connector_catalogue.fleet_oauth_apps(), {"Gmail": GMAIL_META})
+		self._apply({FLEET_MARKER: True, FLEET_FIELD: {}})
+		self.assertEqual(connector_catalogue.fleet_oauth_apps(), {})

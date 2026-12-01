@@ -150,4 +150,21 @@ describe("AddConnectorDialog: presets that refuse a key", () => {
 		const wrapper = await opened("GitHub");
 		expect(byLabel(wrapper, "Use a key instead").exists()).toBe(true);
 	});
+
+	it("offers one-click sign-in for a Fleet preset, and your own app on request", async () => {
+		const fleetCatalog = [{ ...entry("Gmail", "gmail", false), fleet_oauth: true }];
+		const wrapper = mount(AddConnectorDialog, {
+			props: { modelValue: false, preset: "Gmail", catalog: fleetCatalog },
+		});
+		await wrapper.setProps({ modelValue: true });
+		await flushPromises();
+		expect(byLabel(wrapper, "Connect").exists()).toBe(true);
+		expect(wrapper.text()).toContain("no app to register");
+		expect(wrapper.text()).not.toContain("Register your Gmail app once");
+
+		await byLabel(wrapper, "Use your own app instead").trigger("click");
+		expect(wrapper.text()).toContain("Register your Gmail app once");
+		await byLabel(wrapper, "Use one-click sign-in instead").trigger("click");
+		expect(wrapper.text()).toContain("no app to register");
+	});
 });

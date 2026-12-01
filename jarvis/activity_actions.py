@@ -239,6 +239,7 @@ CLASSIFICATION = {
 	"jarvis.chat.connectors_api.set_oauth_client_credentials": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.connectors_api.test_connector": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.connectors_api.update_connector": ("LOGGED", "name", "action", "Jarvis Connector", 0),
+	"jarvis.chat.connectors_api.use_fleet_signin": ("LOGGED", "name", "action", "Jarvis Connector", 0),
 	"jarvis.chat.custom_skills_api.apply_custom_skills": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.custom_skills_api.create_custom_skill": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.custom_skills_api.decide_skill_promotion": ("LOGGED", None, "action", None, 0),

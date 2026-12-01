@@ -78,10 +78,11 @@ def is_oauth(row) -> bool:
 		return False
 
 
-def resolve_connector_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S) -> str | None:
+def resolve_connector_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S):
 	"""Return a live access token for ``row``'s sign-in, for the CURRENT
 	impersonated user, or ``None`` when they have not finished connecting - callers
-	map ``None`` to ``connector_not_ready``. Every OAuth row is backed by the
+	map ``None`` to ``connector_not_ready``. A sign-in Fleet keeps returns a
+	``fleet_proxy.FleetCredential`` instead, which the MCP client calls through. Every OAuth row is backed by the
 	sign-in engine, so this is a thin, stable entry point for the broker and the
 	SPA's Test button.
 
@@ -91,7 +92,7 @@ def resolve_connector_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT
 	return resolve_mcp_oauth_token(row, total_timeout=total_timeout)
 
 
-def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S) -> str | None:
+def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT_S):
 	"""Return a live access token for ``row``'s discovery-engine sign-in, for the
 	CURRENT impersonated user, refreshing it first when it is about to expire and
 	a refresh token exists.
@@ -117,6 +118,13 @@ def resolve_mcp_oauth_token(row, *, total_timeout: float = REFRESH_TOTAL_TIMEOUT
 		token = mcp_oauth_store.load_token(connector, frappe.session.user)
 		if token is None:
 			return None
+		if token.get("fleet_connection"):
+			# Fleet keeps this sign-in's tokens: hand over the connection to call through.
+			if (token.get("resource") or "") != mcp_oauth.canonical_resource(row.get("base_url") or ""):
+				return None
+			from jarvis.connectors.fleet_proxy import FleetCredential
+
+			return FleetCredential(token.fleet_connection)
 		access_token = token.get_password("access_token", raise_exception=False)
 		if not access_token:
 			return None

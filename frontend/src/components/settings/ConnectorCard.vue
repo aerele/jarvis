@@ -60,10 +60,11 @@ const props = defineProps({
 
 const emit = defineEmits(["connect"]);
 
-// One tag under the name: "Coming soon", or "Setup required" (orange) for a
-// preset that needs a pasted API key.
+// One tag under the name: "Coming soon", "One click" for a preset Fleet signs in
+// to, or "Setup required" (orange) for a preset that needs a pasted API key.
 const tag = computed(() => {
 	if (props.entry.coming_soon) return { label: "Coming soon", theme: "gray" };
+	if (props.entry.fleet_oauth) return { label: "One click", theme: "blue" };
 	if (props.entry.auth === "token") return { label: "Setup required", theme: "orange" };
 	return null;
 });

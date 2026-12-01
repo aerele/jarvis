@@ -211,6 +211,8 @@
   "connector_catalogue_synced_at",
   "connector_key_overrides",
   "connector_key_overrides_synced_at",
+  "fleet_oauth_apps",
+  "fleet_oauth_synced_at",
   "holiday_policy_section",
   "holiday_policy_disabled",
   "holiday_policy_disabled_designs",
@@ -1570,6 +1572,21 @@
    "fieldname": "connector_key_overrides_synced_at",
    "fieldtype": "Datetime",
    "label": "Connector Key Overrides Synced At",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "fleet_oauth_apps",
+   "fieldtype": "Small Text",
+   "label": "Fleet OAuth Apps",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "JSON object {preset name: {app_key, label}} synced from the control plane via get_connection: the presets Fleet signs in to and keeps the tokens for."
+  },
+  {
+   "fieldname": "fleet_oauth_synced_at",
+   "fieldtype": "Datetime",
+   "label": "Fleet OAuth Synced At",
    "hidden": 1,
    "read_only": 1
   },

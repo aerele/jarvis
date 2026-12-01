@@ -559,6 +559,8 @@ def _sync_connection(timeout_s: int | None = None, prove: bool = False) -> dict:
 	connector_catalogue.persist_key_overrides_from_connection(data)
 	# Same cadence, same rules: the presets the operator marked "Coming soon".
 	connector_catalogue.persist_coming_soon_from_connection(data)
+	# Same cadence, same rules: Fleet-managed OAuth gateway metadata for static presets.
+	connector_catalogue.persist_fleet_oauth_from_connection(data)
 	# Same cadence: mirror the operator's holiday-touch policy. This is the daily path, the
 	# only one that stamps holiday_policy_synced_at (jarvis.holiday_touch.policy). Never raises.
 	holiday_policy.persist(data, daily=True)

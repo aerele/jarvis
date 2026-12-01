@@ -53,6 +53,7 @@ import time
 from collections.abc import Callable
 
 from jarvis.connectors import mcp_wire, ssrf
+from jarvis.connectors.fleet_proxy import FleetCredential
 from jarvis.connectors.mcp_wire import (
 	iter_sse_messages,
 )
@@ -171,7 +172,7 @@ class McpClient:
 	def __init__(
 		self,
 		base_url: str,
-		token: str | None = None,
+		token: str | FleetCredential | None = None,
 		*,
 		protocol_version: str | None = None,
 		connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
@@ -183,7 +184,10 @@ class McpClient:
 		clock: Callable[[], float] = time.monotonic,
 	):
 		self.base_url = base_url
-		self._token = token
+		#: A sign-in Fleet keeps arrives as a FleetCredential, not a token: requests
+		#: then go through Fleet, which adds the token (see fleet_proxy).
+		self._fleet = token if isinstance(token, FleetCredential) else None
+		self._token = None if self._fleet else token
 		# The version to OFFER: a known legacy version keeps the shipped
 		# behaviour; None means "detect" (connect() probes modern first).
 		self._protocol_version = protocol_version
@@ -387,7 +391,7 @@ class McpClient:
 			return
 		try:
 			read_timeout = min(self._remaining(), self._total_timeout)
-			resp, pool, _ = ssrf.open_pinned_request(
+			resp, pool, _ = self._open(
 				self.base_url,
 				method="DELETE",
 				headers=self._headers(is_initialize=False),
@@ -416,6 +420,12 @@ class McpClient:
 		self.close()
 
 	# -- one round trip --------------------------------------------------- #
+	def _open(self, url: str, **kw):
+		"""Open one HTTP request: through Fleet for a Fleet sign-in, else SSRF-guarded."""
+		if self._fleet is not None:
+			return self._fleet.open_request(url, **kw)
+		return ssrf.open_pinned_request(url, **kw)
+
 	def _headers(self, *, is_initialize: bool, method: str | None = None, params: dict | None = None) -> dict:
 		headers = {
 			"Accept": "application/json, text/event-stream",
@@ -479,7 +489,7 @@ class McpClient:
 		read_timeout = min(self._remaining(), self._total_timeout)
 		# A guard rejection (ssrf.SsrfError) propagates as-is: the broker
 		# classifies it, and only a connect failure feeds the circuit breaker.
-		resp, pool, _final = ssrf.open_pinned_request(
+		resp, pool, _final = self._open(
 			self.base_url,
 			method="POST",
 			headers=headers,

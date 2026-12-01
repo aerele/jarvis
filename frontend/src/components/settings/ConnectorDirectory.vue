@@ -143,10 +143,15 @@ const filtered = computed(() => {
 // Shared row only counts once it's past needs_static_client - a plain user
 // browsing sees Add (not a false "Added") for an admin's half-set-up row and
 // can still add their own.
+// A Personal sign-in row that never signed in is not "Connected": its card keeps
+// Connect, which opens that row (ConnectorsPane.openAddDialog).
 function isAdded(entry) {
 	return props.installedRows.some(
 		(row) =>
-			row.preset === entry.name && (row.scope === "Personal" || !row.needs_static_client)
+			row.preset === entry.name &&
+			(row.scope === "Personal"
+				? row.auth_method !== "OAuth" || !!row.oauth_connected
+				: !row.needs_static_client)
 	);
 }
 </script>

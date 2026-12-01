@@ -1335,6 +1335,52 @@ def get_release_notes(track: str, since_version: str, *, timeout_s: int = 8) -> 
 	)
 
 
+def oauth_gateway_start_connect(
+	*, preset: str, user: str, tenant_callback_url: str, local_state: str, timeout_s: int = 15
+) -> dict:
+	"""Start a Fleet one-click sign-in for ``user``. Returns ``{confirm_url}``, the
+	Fleet page the browser opens. Fleet keeps the tokens (``jarvis_admin_v2.oauth_gateway``)."""
+	return _post(
+		path=_m("oauth_gateway.start_connect"),
+		body={
+			"preset": preset,
+			"user": user,
+			"tenant_callback_url": tenant_callback_url,
+			"local_state": local_state,
+		},
+		timeout_s=timeout_s,
+	)
+
+
+def oauth_gateway_claim_connection(
+	*, connection: str, preset: str, user: str, state: str, timeout_s: int = 10
+) -> dict:
+	"""Claim a Fleet connection for ``user`` and ``preset``. Fleet refuses unless the
+	connection came from the sign-in this site started with ``state``, for exactly that
+	preset and user, within the hour."""
+	return _post(
+		path=_m("oauth_gateway.claim_connection"),
+		body={"connection": connection, "preset": preset, "user": user, "state": state},
+		timeout_s=timeout_s,
+	)
+
+
+def oauth_gateway_disconnect(*, connection: str, timeout_s: int = 10) -> dict:
+	"""Ask Fleet to revoke and delete a Fleet connection. Idempotent."""
+	return _post(path=_m("oauth_gateway.disconnect"), body={"connection": connection}, timeout_s=timeout_s)
+
+
+def oauth_gateway_mcp_proxy(*, connection: str, http_method: str, headers: dict, body: str, timeout_s: float):
+	"""Send one MCP HTTP request through a Fleet connection. Returns the streamed
+	``requests.Response``; the vendor's status is in its ``X-Jarvis-Upstream-Status``
+	header (see ``jarvis.connectors.fleet_proxy``)."""
+	return _authenticated_raw(
+		_m("oauth_gateway.mcp_proxy"),
+		{"connection": connection, "http_method": http_method, "headers": headers, "body": body},
+		timeout_s=timeout_s,
+	)
+
+
 # --------------------------------------------------------------------------- #
 # Support panel proxies (Plan 3 B2). The customer bench forwards requesting_user +
 # scope to the control-plane support endpoints, which re-derive the customer from the
@@ -1484,9 +1530,10 @@ def _authenticated_raw(path: str, body: dict, *, timeout_s: int):
 		try:
 			return requests.post(url, json=body, headers=headers, timeout=timeout_s, stream=True)
 		except (requests.ConnectionError, requests.Timeout) as e:
-			# Deliberately NOT the AdminAmbiguousError split _do_post makes (#743): this
-			# path only serves idempotent media reads, so a re-send can never double a
-			# side effect and the caller never needs to tell delivered from not.
+			# Deliberately NOT the AdminAmbiguousError split _do_post makes (#743): nothing
+			# here re-sends after a connection error. The only re-send is after a 401,
+			# which admin returns before it runs the request (media reads, and the Fleet
+			# MCP proxy, whose tool calls must never run twice).
 			raise AdminUnreachableError("admin is unreachable; check network / service status") from e
 
 	bearer = {"Content-Type": "application/json"}

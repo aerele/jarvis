@@ -940,3 +940,57 @@ class TestHttpErrorMessage(unittest.TestCase):
 	def test_other_status_keeps_the_code_and_adds_the_reason(self):
 		exc = self._probe_error(_json_resp({"error": {"code": 404, "message": "No such server"}}, status=404))
 		self.assertEqual(str(exc), "The connector returned an error (HTTP 404). It said: No such server.")
+
+
+class _AdminResponse:
+	"""What admin_client.oauth_gateway_mcp_proxy returns: admin's 200 carrying the
+	vendor's status in a header and its body as a stream."""
+
+	def __init__(self, upstream_status, body, content_type="application/json"):
+		self.headers = {"X-Jarvis-Upstream-Status": str(upstream_status), "Content-Type": content_type}
+		payload = body.encode()
+		self.raw = mock.Mock(stream=mock.Mock(side_effect=lambda *a, **k: iter([payload])))
+		self.closed = False
+
+	def close(self):
+		self.closed = True
+
+
+class TestFleetCredential(unittest.TestCase):
+	"""A sign-in Fleet keeps: the client sends every request through Fleet, with no token."""
+
+	URL = "https://gmailmcp.googleapis.com/mcp/v1"
+
+	def _run(self, proxied):
+		from jarvis.connectors.fleet_proxy import FleetCredential
+
+		with mock.patch("jarvis.admin_client.oauth_gateway_mcp_proxy", **proxied) as proxy:
+			try:
+				return mcp_client.run_tool(
+					self.URL, FleetCredential("conn-1"), "send", {}, protocol_version=MODERN
+				), proxy
+			except mcp_client.McpError as exc:
+				return exc, proxy
+
+	def test_a_call_goes_through_fleet_without_a_token(self):
+		answer = json.dumps(
+			{"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "sent"}]}}
+		)
+		result, proxy = self._run({"return_value": _AdminResponse(200, answer)})
+		self.assertEqual(result["content"][0]["text"], "sent")
+		kwargs = proxy.call_args.kwargs
+		self.assertEqual((kwargs["connection"], kwargs["http_method"]), ("conn-1", "POST"))
+		self.assertNotIn("authorization", {k.lower() for k in kwargs["headers"]})
+		self.assertEqual(json.loads(kwargs["body"])["method"], "tools/call")
+
+	def test_the_vendors_status_is_what_the_client_sees(self):
+		exc, _ = self._run({"return_value": _AdminResponse(401, '{"error": {"message": "Sign in again."}}')})
+		self.assertEqual((exc.kind, exc.code), (mcp_client.ERR_HTTP, 401))
+		self.assertIn("Sign in again", str(exc))
+
+	def test_fleet_unreachable_is_a_transport_error_with_a_plain_message(self):
+		from jarvis.connectors.fleet_proxy import UNREACHABLE_MESSAGE
+
+		exc, _ = self._run({"side_effect": RuntimeError("admin is unreachable")})
+		self.assertEqual(exc.kind, mcp_client.ERR_TRANSPORT)
+		self.assertEqual(str(exc), UNREACHABLE_MESSAGE)

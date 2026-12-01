@@ -63,6 +63,12 @@ describe("ConnectorDirectory coming soon", () => {
 		expect(w.emitted("add")).toEqual([["GitHub"]]);
 	});
 
+	it("tags a preset Fleet signs in to as One click", () => {
+		const fleetCatalog = [{ ...catalog[1], name: "Gmail", fleet_oauth: true }];
+		const w = mount(ConnectorDirectory, { props: { catalog: fleetCatalog } });
+		expect(card(w, "Gmail").find(".badge").text()).toBe("One click");
+	});
+
 	it("lists coming-soon cards after available ones", () => {
 		const names = cards(mountIt()).map((c) => c.find(".jv-card__title").text());
 		expect(names).toEqual(["GitHub", "Stripe", "Linear"]);
@@ -75,6 +81,21 @@ describe("ConnectorDirectory coming soon", () => {
 		await w.find('button[data-label="All"]').trigger("click");
 		await w.find(".search").setValue("lin");
 		expect(cards(w).map((c) => c.find(".jv-card__title").text())).toEqual(["Linear"]);
+	});
+
+	it("keeps Connect on a Personal sign-in row that never signed in", () => {
+		const row = { preset: "GitHub", scope: "Personal", auth_method: "OAuth" };
+		const notSignedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [row] },
+		});
+		expect(card(notSignedIn, "GitHub").text()).not.toContain("Connected");
+		expect(card(notSignedIn, "GitHub").find('button[data-label="Connect"]').exists()).toBe(
+			true
+		);
+		const signedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [{ ...row, oauth_connected: true }] },
+		});
+		expect(card(signedIn, "GitHub").text()).toContain("Connected");
 	});
 
 	it("never shows Connected on a coming-soon card", () => {
