@@ -64,6 +64,8 @@ REQUIRED_KINDS = {
 # A controller error rolls its operation back and is counted. More than this means an operation is broken.
 MAX_FAILURES = 4
 SIDES = ("Receivable", "Payable")
+# The three `frappe.db` methods `write_guards` replaces.
+GUARDED = ("commit", "rollback", "sql")
 
 
 def today_with_lifted_guards(*args):
@@ -234,3 +236,49 @@ class TestReaderDrift(FrappeTestCase):
 		self.assertEqual(guards["transaction_sql"], 1)
 		self.assertEqual(guards["rollbacks"], 1)
 		self.assertEqual(frappe.db.commit, original)
+
+	def set_instance_attributes(self, db, **wanted):
+		"""Make `wanted` the only guarded names in `vars(db)`, and put the start state back after the test.
+
+		An earlier test of the module can leave these names on the shared `frappe.db`, so each test starts
+		from a state it sets itself.
+		"""
+		before = {name: vars(db)[name] for name in GUARDED if name in vars(db)}
+		self.addCleanup(self.restore_instance_attributes, db, before)
+		self.restore_instance_attributes(db, wanted)
+
+	@staticmethod
+	def restore_instance_attributes(db, wanted):
+		for name in GUARDED:
+			vars(db).pop(name, None)
+		vars(db).update(wanted)
+
+	def test_the_write_guard_leaves_no_instance_attribute_on_the_database(self):
+		db = frappe.local.db
+		self.set_instance_attributes(db)
+		with write_guards():
+			with self.assertRaises(GuardError):
+				frappe.db.commit()
+		for name in GUARDED:
+			self.assertNotIn(name, vars(db), f"{name} left on the database after a normal exit")
+		with self.assertRaises(GuardError), write_guards():
+			frappe.db.commit()
+		for name in GUARDED:
+			self.assertNotIn(name, vars(db), f"{name} left on the database after a GuardError exit")
+
+	def test_the_write_guard_puts_back_the_instance_attributes_a_caller_owned(self):
+		db = frappe.local.db
+		own = {
+			"commit": lambda *args, **kwargs: type(db).commit(db, *args, **kwargs),
+			"rollback": lambda *args, **kwargs: type(db).rollback(db, *args, **kwargs),
+			"sql": lambda *args, **kwargs: type(db).sql(db, *args, **kwargs),
+		}
+		self.set_instance_attributes(db, **own)
+		with write_guards():
+			pass
+		for name in GUARDED:
+			self.assertIs(vars(db)[name], own[name], f"{name} not the caller's own after a normal exit")
+		with self.assertRaises(GuardError), write_guards():
+			frappe.db.commit()
+		for name in GUARDED:
+			self.assertIs(vars(db)[name], own[name], f"{name} not the caller's own after a GuardError exit")
