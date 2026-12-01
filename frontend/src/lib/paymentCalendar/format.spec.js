@@ -1,7 +1,6 @@
 import {
 	exactMoney,
 	cellNet,
-	compactAmount,
 	compactMoney,
 	compactSign,
 	netLabel,
@@ -104,21 +103,8 @@ describe("Payment Calendar net label", () => {
 	it("stays exact beyond the float integer range", () => {
 		expect(netLabel("9007199254740993.00")).toBe("+₹900719925.5Cr");
 	});
-	it("shows a value that rounds to zero as a plain zero, with no sign", () => {
-		// The template kept the minus sign of a small negative (\u2212₹0); a rounded zero is neutral now.
-		expect(netLabel("-0.40")).toBe("₹0");
-		expect(netLabel("0.40")).toBe("₹0");
-	});
-	it("keeps every INR label of the template for a value of 0.5 or more", () => {
-		expect(netLabel("9999999.00")).toBe("+₹100.0L");
-		expect(netLabel("-9994999999.00")).toBe("\u2212₹999.5Cr");
-	});
-	it("follows the currency's units (OD-C): k, M, B, T outside INR", () => {
-		expect(netLabel("460000.00", "USD")).toBe("+$460.0k");
-		expect(netLabel("999950.00", "USD")).toBe("+$1.0M");
-		expect(netLabel("999500.00", "USD")).toBe("+$999.5k");
-		expect(netLabel("1234567890.00", "USD")).toBe("+$1.2B");
-		expect(netLabel("-2500000000000.00", "USD")).toBe("\u2212$2.5T");
+	it("keeps the sign of a small negative that rounds to zero, like the template", () => {
+		expect(netLabel("-0.40")).toBe("\u2212₹0");
 	});
 	it.each([null, undefined, "NaN", "1e5", " 1", 123.45, {}])(
 		"returns a dash for %j",
@@ -192,6 +178,34 @@ describe("snapshotMoney", () => {
 		expect(snapshotMoney(snapshot).exact("abc")).toBe("—");
 		expect(snapshotMoney(snapshot).signed(null)).toBe("Unavailable");
 		expect(snapshotMoney({ currency: "INR" }).exact("1.00")).toBe("₹1.00");
+	});
+});
+
+describe("Payment Calendar desktop and list net label stays as on develop (OD-RV1)", () => {
+	// Literal outputs of develop's netLabel: the compact cell ladder (k / M / B / T) is for the
+	// phone cell only, so the desktop pill and the List net keep L / Cr for every currency and
+	// keep the sign of a net that rounds to zero.
+	it.each([
+		["460000.00", "USD", "+$4.6L"],
+		["999950.00", "USD", "+$10.0L"],
+		["999500.00", "USD", "+$10.0L"],
+		["1234567890.00", "USD", "+$123.5Cr"],
+		["-2500000000000.00", "USD", "\u2212$250000.0Cr"],
+		["44202.00", "USD", "+$44.2k"],
+		["-19373.00", "EUR", "\u2212\u20AC19.4k"],
+		["9999999.00", "INR", "+\u20B9100.0L"],
+		["-9994999999.00", "INR", "\u2212\u20B9999.5Cr"],
+		["0.50", "INR", "+\u20B91"],
+	])("netLabel(%s, %s) is %s", (value, currency, label) => {
+		expect(netLabel(value, currency)).toBe(label);
+	});
+	it.each([
+		["-0.40", "INR", "\u2212\u20B90"],
+		["0.40", "INR", "+\u20B90"],
+		["-0.40", "USD", "\u2212$0"],
+		["0.40", "USD", "+$0"],
+	])("keeps the sign of a near-zero net: netLabel(%s, %s) is %s", (value, currency, label) => {
+		expect(netLabel(value, currency)).toBe(label);
 	});
 });
 
@@ -279,29 +293,6 @@ describe("Payment Calendar compact cell net (cellNet)", () => {
 		// 99,949.99 reads 99.9k (one decimal), and 99,950 reads 100k: no double rounding.
 		expect(cellNet("99949.99", "INR")).toBe("+99.9k");
 		expect(cellNet("99950.00", "INR")).toBe("+100k");
-	});
-});
-
-describe("Payment Calendar compact amount options", () => {
-	it("leaves the symbol out when asked and keeps it by default", () => {
-		expect(compactAmount("45812.00", "INR")).toBe("+₹45.8k");
-		expect(compactAmount("45812.00", "INR", { symbol: false })).toBe("+45.8k");
-	});
-	it("keeps today's long Crore figure when no width limit is given", () => {
-		expect(compactAmount("9995000000.00", "INR")).toBe("+₹999.5Cr");
-		expect(compactAmount("9007199254740993.00", "INR")).toBe("+₹900719925.5Cr");
-	});
-	it("returns a cap glyph from a width limit only when no unit can hold the figure", () => {
-		expect(compactAmount("9995000000.00", "INR", { maxChars: 6, symbol: false })).toBe(
-			"\u25B2"
-		);
-		expect(compactAmount("-9995000000.00", "INR", { maxChars: 6, symbol: false })).toBe(
-			"\u25BC"
-		);
-	});
-	it("never drops to one significant digit to fit a narrow limit: it shows a cap instead", () => {
-		expect(compactAmount("150000.00", "INR", { maxChars: 3, symbol: false })).toBe("\u25B2");
-		expect(compactAmount("150000.00", "INR", { maxChars: 5, symbol: false })).toBe("+1.5L");
 	});
 });
 

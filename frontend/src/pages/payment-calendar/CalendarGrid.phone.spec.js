@@ -37,6 +37,20 @@ describe("Payment Calendar phone month grid", () => {
 			expect(button.get(".net-short").attributes("aria-hidden")).toBe("true");
 			expect(button.get(".hotspot").attributes("aria-hidden")).toBe("true");
 		});
+		it("names the phone button with the status, the exact net and the visible figure", () => {
+			phone();
+			const name = trigger("2026-11-11").attributes("aria-label");
+			expect(name).toBe(
+				"Wednesday, 11 Nov, supplier status partial, payable \u20B942,048.00, receivable \u20B986,250.00, net +\u20B944,202.00 (+44.2k)"
+			);
+			expect(name).toContain(trigger("2026-11-11").get(".net-short .value").text());
+		});
+		it("keeps develop's button name on a desktop grid", () => {
+			wrapper = mountGrid({ width: 1200, props: { mode: "month" } });
+			expect(trigger("2026-11-11").attributes("aria-label")).toBe(
+				"Wednesday, 11 Nov, payable \u20B942,048.00, receivable \u20B986,250.00"
+			);
+		});
 		it("uses a different marker shape class for each status", () => {
 			phone();
 			expect(trigger("2026-11-06").get(".mark").classes()).toContain("settled");

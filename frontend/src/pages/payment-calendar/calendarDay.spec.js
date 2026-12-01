@@ -55,7 +55,7 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 			expect(view.netShort).toBe(text);
 			expect(view.netShortSign).toBe(sign);
 		});
-		it("shows a net that rounds to zero as 0, neutral, whatever its sign (N6)", () => {
+		it("shows a net that rounds to zero as 0, neutral, whatever its sign, in the phone cell", () => {
 			const views = build((days) => {
 				days["2026-11-12"].net = "-0.40";
 				days["2026-11-13"].net = "0.40";
@@ -64,15 +64,48 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 				const view = views.view(date);
 				expect(view.netShort).toBe("0");
 				expect(view.netShortSign).toBe("zero");
-				expect(view.net.sign).toBe("zero");
-				expect(view.listNet.negative).toBe(false);
 			}
 		});
-		it("takes the sign class of the pill and the list from the rounded value", () => {
+		it("keeps develop's sign and colour on the desktop pill and the List net (OD-RV1)", () => {
+			const views = build((days) => {
+				days["2026-11-12"].net = "-0.40";
+				days["2026-11-13"].net = "0.40";
+			});
+			// develop: netLabel keeps the sign, the tone follows the unrounded sign
+			expect(views.view("2026-11-12").net.sign).toBe("negative");
+			expect(views.view("2026-11-12").net.text).toBe("Net \u2212\u20B90");
+			expect(views.view("2026-11-12").listNet).toEqual({
+				text: "\u2212\u20B90",
+				negative: true,
+			});
+			expect(views.view("2026-11-13").net.sign).toBe("positive");
+			expect(views.view("2026-11-13").net.text).toBe("Net +\u20B90");
+			expect(views.view("2026-11-13").listNet.negative).toBe(false);
+		});
+		it("keeps L / Cr on the desktop pill and the List net for a non-INR company (OD-RV1)", () => {
+			const views = build((days, snapshot) => {
+				snapshot.currency = "USD";
+				days["2026-11-11"].net = "460000.00";
+			});
+			const view = views.view("2026-11-11");
+			expect(view.net.text).toBe("Net +$4.6L");
+			expect(view.listNet.text).toBe("+$4.6L");
+			// the phone cell uses the k / M / B / T ladder
+			expect(view.netShort).toBe("+460k");
+		});
+		it("takes the sign class of the pill and the list from the net's own sign", () => {
 			const view = build().view("2026-11-23");
 			expect(view.net.sign).toBe("negative");
 			expect(view.listNet.negative).toBe(true);
 			expect(build().view("2026-11-11").listNet.negative).toBe(false);
+		});
+		it("shows a dash and no cap for a malformed net", () => {
+			const view = build((days) => {
+				days["2026-11-11"].net = "abc";
+			}).view("2026-11-11");
+			expect(view.netShort).toBe("\u2014");
+			expect(view.netCap).toBe("");
+			expect(view.netShortSign).toBe("zero");
 		});
 		it("shows n/a for a date with activity and a null net, and a dash with no activity", () => {
 			const views = build((days) => {
@@ -123,17 +156,41 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 		});
 	});
 
-	describe("accessible name of the date button (3.10)", () => {
-		const label = (date, options, edit) => build(edit, options).view(date).label;
+	describe("desktop date button name stays as on develop (OD-RV1)", () => {
+		const label = (date, edit) => build(edit).view(date).label;
+		it("has the full date and both exact amounts, nothing else", () => {
+			expect(label("2026-11-11")).toBe(
+				"Wednesday, 11 Nov, payable \u20B942,048.00, receivable \u20B986,250.00"
+			);
+			expect(label("2026-11-19")).toBe(
+				"Thursday, 19 Nov, payable \u20B91,02,236.00, receivable \u20B90.00, one invoice exceeds half of supplier dues"
+			);
+		});
+		it("says data unavailable for a date with no entry", () => {
+			expect(label("2026-11-03", (days) => delete days["2026-11-03"])).toBe(
+				"Tuesday, 3 Nov, data unavailable"
+			);
+		});
+	});
+
+	describe("accessible name of the phone date button (3.10)", () => {
+		const label = (date, options, edit) => build(edit, options).view(date).phoneLabel;
+		it("holds the visible figure, so the visible text is in the name (WCAG 2.5.3)", () => {
+			const views = build();
+			for (const date of ["2026-11-11", "2026-11-23", "2026-11-06", "2026-11-19"]) {
+				const view = views.view(date);
+				expect(view.phoneLabel).toContain(view.netShort);
+			}
+		});
 		it("lists the status phrase, both exact amounts and the signed net", () => {
 			expect(label("2026-11-11")).toBe(
-				"Wednesday, 11 Nov, supplier status partial, payable \u20B942,048.00, receivable \u20B986,250.00, net +\u20B944,202.00"
+				"Wednesday, 11 Nov, supplier status partial, payable \u20B942,048.00, receivable \u20B986,250.00, net +\u20B944,202.00 (+44.2k)"
 			);
 			expect(label("2026-11-23")).toBe(
-				"Monday, 23 Nov, supplier status unpaid, payable \u20B919,373.00, receivable \u20B90.00, net \u2212\u20B919,373.00"
+				"Monday, 23 Nov, supplier status unpaid, payable \u20B919,373.00, receivable \u20B90.00, net \u2212\u20B919,373.00 (\u221219.4k)"
 			);
 			expect(label("2026-11-06")).toBe(
-				"Friday, 6 Nov, supplier status settled, payable \u20B90.00, receivable \u20B91,22,500.00, net +\u20B91,22,500.00"
+				"Friday, 6 Nov, supplier status settled, payable \u20B90.00, receivable \u20B91,22,500.00, net +\u20B91,22,500.00 (+1.2L)"
 			);
 		});
 		it("says no supplier dues for No dues, and keeps the star sentence last", () => {
@@ -141,12 +198,24 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 				"Wednesday, 25 Nov, no supplier dues, payable \u20B90.00, receivable \u20B90.00, net \u20B90.00"
 			);
 			expect(label("2026-11-19")).toBe(
-				"Thursday, 19 Nov, supplier status unpaid, payable \u20B91,02,236.00, receivable \u20B90.00, net \u2212\u20B91,02,236.00, one invoice exceeds half of supplier dues"
+				"Thursday, 19 Nov, supplier status unpaid, payable \u20B91,02,236.00, receivable \u20B90.00, net \u2212\u20B91,02,236.00 (\u22121.0L), one invoice exceeds half of supplier dues"
 			);
+		});
+		it("keeps the cap glyph out of the name; the exact net carries the value", () => {
+			const views = build((days) => {
+				days["2026-11-11"].net = "99950000000.00";
+				days["2026-11-12"].net = "-99950000000.00";
+			});
+			expect(views.view("2026-11-11").phoneLabel).toContain("net +\u20B999,95,00,00,000.00");
+			expect(views.view("2026-11-11").phoneLabel).not.toMatch(/[\u25B2\u25BC]/);
+			expect(views.view("2026-11-12").phoneLabel).toContain(
+				"net \u2212\u20B999,95,00,00,000.00"
+			);
+			expect(views.view("2026-11-12").phoneLabel).not.toMatch(/[\u25B2\u25BC]/);
 		});
 		it("says net unavailable for a null net", () => {
 			expect(label("2026-11-11", {}, (days) => (days["2026-11-11"].net = null))).toBe(
-				"Wednesday, 11 Nov, supplier status partial, payable \u20B942,048.00, receivable \u20B986,250.00, net unavailable"
+				"Wednesday, 11 Nov, supplier status partial, payable \u20B942,048.00, receivable \u20B986,250.00, net unavailable (n/a)"
 			);
 		});
 		it("says data unavailable for a date with no entry, with the loading phrase while it loads", () => {
@@ -168,7 +237,7 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 				loading: false,
 				loadError: false,
 			});
-			expect(views.view("2026-12-01").label).toBe(
+			expect(views.view("2026-12-01").phoneLabel).toBe(
 				"Tuesday, 1 Dec, supplier status not in the loaded month, data unavailable"
 			);
 		});
@@ -176,11 +245,13 @@ describe("calendar day view (phone month cell and selected-day line)", () => {
 			const unavailable = build((days, snapshot) => {
 				snapshot.projection.payable_settlement_complete = false;
 			});
-			expect(unavailable.view("2026-11-11").label).toContain("supplier status unavailable");
+			expect(unavailable.view("2026-11-11").phoneLabel).toContain(
+				"supplier status unavailable"
+			);
 			const locked = build((days, snapshot) => {
 				snapshot.scope.selectable_end = "2026-11-20";
 			});
-			expect(locked.view("2026-11-25").label).toBe(
+			expect(locked.view("2026-11-25").phoneLabel).toBe(
 				"Wednesday, 25 Nov, payable \u20B90.00, receivable \u20B90.00, net \u20B90.00"
 			);
 		});

@@ -85,6 +85,7 @@
 							:view="views.get(date)"
 							:selected="date === selected"
 							:tabbable="date === focusDate"
+							:phone="phoneMonth"
 							:trough="date === troughDate"
 							@select="onSelect"
 						/>
