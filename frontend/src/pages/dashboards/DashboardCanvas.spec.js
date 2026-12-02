@@ -832,7 +832,7 @@ describe("DashboardCanvas hands the applied filter values to the frame", () => {
 	});
 });
 
-describe("DashboardCanvas page crash", () => {
+describe("DashboardCanvas page error", () => {
 	it("keeps the rendered tiles when its own frame posts a page-error, ignores other sources", async () => {
 		const w = mount(DashboardCanvas, {
 			attachTo: document.body,
