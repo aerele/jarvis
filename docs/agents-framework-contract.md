@@ -1733,7 +1733,7 @@ saved by `update_agent` (`UPDATE_KEYS`), shown in the AgentDTO and in `SYNC_FIEL
 | Computer | `computer` | the nine `computer_*` tools | off (unchanged, its logic is not touched) |
 | Routines | `routines_enabled` | `propose_routine`, `save_routine` (own web thread only) | on |
 | Connected apps | `apps_enabled` | `list_connector_actions`, `call_connector` | on, and given only while the site has an enabled connector (`user_agents.connectors_available`) |
-| Files and exports | `files_enabled` | `read_file`, `export_excel`, `download_pdf` | off |
+| Files and exports | `files_enabled` | `read_file`, `export_excel`, `download_pdf` | always on (Amendments 32) |
 
 The allowlist is built from the agent row and the site, never from the person chatting (one list
 per agent is pushed). The broker still decides per call which apps the person has connected, and
@@ -2577,3 +2577,19 @@ Plugin calls added: `jarvis.api.channel_file_in` (signed with the turn's own key
 the person's own group key). `channel_session` answers `files`; `channel_group` takes `files` (how
 many files the message carries) and answers `files` on a linked run. The `Jarvis Channel Card`
 gains `file` (a send-a-file card; empty for a change card).
+
+## Amendments 32 (files always on; OWNER 2026-12-02)
+
+The "Files and exports" extra is no longer a switch. Every agent has the file tools
+(`read_file`, `export_excel`, `download_pdf`), at every level and on Telegram.
+
+- `user_agents.addon_on(row, ADDON_FILES)` is always true, whatever `files_enabled` holds. The
+  column stays (hidden, default 1); patch `v2_35_agents_files_always_on` sets it to 1 on old rows.
+- A Custom agent keeps its own semantics: its owner's picks are its list, so it has the file
+  tools only if the owner picked them (unchanged). Only the "files are off" refusals are gone.
+- Gone: the "Files are switched off for this agent" tool refusal (Amendments 31) and the
+  Telegram "Files are switched off for me" reply. F2a no longer checks the extra.
+- `my_settings`: "files" is not a switch. Asking to switch it on or off answers "Files are always on
+  for every agent, so there is nothing to switch." The persona no longer says files can be switched on.
+- `update_agent` and create still accept `files_enabled` and ignore it. The sync still sends it.
+- The agent settings dialog has no "Files and exports" switch.

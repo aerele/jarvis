@@ -222,12 +222,12 @@ class TestFilesInPrivate(FilesCase):
 			self.assertTrue(out["ok"], out)
 			self.assertEqual(out["kind"], kind)
 
-	def test_files_off_says_so_in_the_owners_words(self):
+	def test_a_file_is_accepted_whatever_the_stored_files_value(self):
+		# OWNER 2026-12-02: files are always on; the old column value changes nothing.
 		frappe.db.set_value(DOCTYPE, self.agent.name, user_agents.ADDON_FILES, 0, update_modified=False)
 		out = self.file_in(_jpg())
-		self.assertEqual(out, {"ok": False, "text": cf.FILES_OFF_OWNER})
-		self.assertEqual(self.audit()[0].reason, "files_off")
-		self.assertFalse(frappe.get_all("File", filters={"owner": OWNER, "is_folder": 0}))
+		self.assertTrue(out["ok"], out)
+		self.assertNotEqual(self.audit()[0].reason, "files_off")
 
 	def test_too_big_is_refused_by_the_size_alone(self):
 		with patch.dict(frappe.conf, {cf.CONF_IN_MB: 1}):
@@ -470,10 +470,10 @@ class TestToolGateAndTools(FilesCase):
 		for tool in ("export_excel", "download_pdf"):
 			self.assertIsNone(user_agents.tool_refusal(self.key, OWNER, tool))
 
-	def test_files_off_says_so_on_telegram(self):
+	def test_the_file_tools_stay_open_on_telegram_with_a_stored_files_value_of_zero(self):
 		frappe.db.set_value(DOCTYPE, self.agent.name, user_agents.ADDON_FILES, 0, update_modified=False)
-		self.assertEqual(user_agents.tool_refusal(self.key, OWNER, "export_excel"), user_agents.FILES_OFF)
-		self.assertEqual(user_agents.tool_refusal(self.key, OWNER, "read_file"), user_agents.FILES_OFF)
+		for tool in ("export_excel", "download_pdf", "read_file"):
+			self.assertIsNone(user_agents.tool_refusal(self.key, OWNER, tool))
 
 	def test_download_pdf_hands_back_an_existing_readable_file(self):
 		fdoc = self.own_file("terms.pdf", PDF)

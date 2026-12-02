@@ -460,7 +460,8 @@ def _checked_fields(fields: dict) -> dict:
 	unknown = sorted(set(fields) - UPDATE_KEYS)
 	if unknown:
 		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
-	return fields
+	# Files are always on (OWNER 2026-12-02): an old caller may still send it; accepted, ignored.
+	return {k: v for k, v in fields.items() if k != "files_enabled"}
 
 
 def apply_fields(doc, fields: dict) -> None:

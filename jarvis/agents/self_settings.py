@@ -4,7 +4,7 @@ One tool, ``my_settings``, with an ``action``:
 
 * reads, no card: ``show`` (its settings in plain words) and ``apps`` (the person's connected apps,
   whether this agent may use them, and the link where the person connects one);
-* narrowing, no card, owner only: ``off`` (switch off an extra: routines, apps, files, memory, the
+* narrowing, no card, owner only: ``off`` (switch off an extra: routines, apps, memory, the
   computer, the web) and ``sites`` when the new list only removes sites;
 * the person's own sign-in, no card: ``disconnect`` (end their sign-in to one app);
 * widening or changing what later chats do, a confirm card for the owner: ``on`` (an extra),
@@ -37,7 +37,6 @@ ACTIONS = READ_ACTIONS + NO_CARD + CARD + ("sites",)
 SWITCHES = {
 	"routines": "routines_enabled",
 	"apps": "apps_enabled",
-	"files": "files_enabled",
 	"memory": "memory_enabled",
 	"computer": "computer",
 	"web": "web_enabled",
@@ -46,7 +45,6 @@ SWITCHES = {
 SWITCH_WORDS = {
 	"routines": "Routines",
 	"apps": "Connected apps",
-	"files": "Files and exports",
 	"memory": "Memory",
 	"computer": "The computer",
 	"web": "Web search",
@@ -62,6 +60,7 @@ CUSTOM_EXTRA = (
 )
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 UNKNOWN_SWITCH = "Say which: {0}."
+FILES_ALWAYS = "Files are always on for every agent, so there is nothing to switch."
 NO_CHANGE = "Give at least one of: agent_name, instructions, model_ref."
 CHANGED = "My settings changed after the card was made, so nothing was done. Ask me again."
 NOT_AN_APP = "You have no connected app by that name."
@@ -93,6 +92,8 @@ def no_card(args) -> bool:
 		if not access.may_edit(agent, user):
 			return False
 		if action == "off":
+			if args.get("what") == "files":
+				return True  # runs and answers plainly that files are always on
 			return _switch(args, agent) is not None
 		if action == "sites":
 			return not sites_need_card(agent, args)
@@ -338,11 +339,14 @@ def _switches() -> dict:
 
 def _switch(args, agent: str) -> str:
 	what = args.get("what") if isinstance(args, dict) else None
+	if what == "files":
+		# OWNER 2026-12-02: files are always on; answer plainly instead of switching.
+		frappe.throw(_(FILES_ALWAYS))
 	switches = _switches()
 	if what not in switches:
 		frappe.throw(_(UNKNOWN_SWITCH).format(", ".join(switches)))
 	field = SWITCHES[what]
-	if field in (user_agents.ADDON_APPS, user_agents.ADDON_FILES):
+	if field == user_agents.ADDON_APPS:
 		# A Custom agent has only the routines switch of the extras (Amendments 21).
 		level = frappe.db.get_value(DOCTYPE, agent, "ability_level")
 		if user_agents.level_of({"ability_level": level}) == user_agents.LEVEL_CUSTOM:

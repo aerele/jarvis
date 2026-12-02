@@ -22,12 +22,6 @@ export const EXTRAS = [
 		help: "It can use the apps you have connected.",
 	},
 	{
-		key: "files_enabled",
-		label: "Files and exports",
-		on: false,
-		help: "It can read uploaded files and make Excel and PDF files.",
-	},
-	{
 		key: "web_enabled",
 		label: "Web search",
 		on: true,

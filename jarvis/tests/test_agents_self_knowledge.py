@@ -129,7 +129,8 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn("use your apps", text)
 		self.assertIn("You cannot send email", text)
 		self.assertNotIn("you can switch on: routines", text)
-		self.assertIn("files and exports (Extras)", text)
+		self.assertNotIn("files and exports (Extras)", text)
+		self.assertIn("make files and exports", text)
 		self.assertIn(agent_persona.ARRIVES_NO_BOT, text)
 		# Amendments 23: it manages its routines itself and sends nobody to the panel for that.
 		self.assertIn(agent_persona.ROUTINES_CAN, text)
@@ -142,7 +143,7 @@ class TestPersonaComposer(AbilityCase):
 			text = framework_of(row)
 		self.assertIn(
 			"With your owner's card you can switch on: routines (Extras), connected apps "
-			"(Extras), files and exports (Extras) and the computer (Computer).",
+			"(Extras) and the computer (Computer).",
 			text,
 		)
 		self.assertNotIn("manage routines", text)
@@ -298,7 +299,7 @@ class TestPersonaComposer(AbilityCase):
 			(
 				stand_in(),
 				"In short: I read and change your ERP records (each asks you on a card), run "
-				"and manage routines, remember things, and use your apps.",
+				"and manage routines, remember things, use your apps, and make files and exports.",
 			),
 			(
 				stand_in(computer=1, files_enabled=1),
@@ -308,7 +309,8 @@ class TestPersonaComposer(AbilityCase):
 			),
 			(
 				stand_in(memory_enabled=0, routines_enabled=0, apps_enabled=0),
-				"In short: I read and change your ERP records (each asks you on a card).",
+				"In short: I read and change your ERP records (each asks you on a card) and make "
+				"files and exports.",
 			),
 			(
 				stand_in(
@@ -339,7 +341,8 @@ class TestPersonaComposer(AbilityCase):
 						"my own computer (browse the web, run code)" in line, bool(combo["computer"])
 					)
 					self.assertEqual("your apps" in line, bool(combo["apps_enabled"]))
-					self.assertEqual("files and exports" in line, bool(combo["files_enabled"]))
+					# OWNER 2026-12-02: files are always on, whatever the stored switch says
+					self.assertIn("make files and exports", line)
 					self.assertNotIn("Telegram", line)
 					self.assertLessEqual(len(line.split()), 38)
 

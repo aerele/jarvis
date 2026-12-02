@@ -45,7 +45,7 @@ TABLE = (
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(
 		"extras_off",
-		"Switch off an extra (routines, apps, files, memory, computer, web)",
+		"Switch off an extra (routines, apps, memory, computer, web)",
 		CHAT,
 		"my_settings off",
 		"always",

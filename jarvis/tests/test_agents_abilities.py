@@ -18,7 +18,7 @@ from jarvis.agents import api_agents, builder, card, step_registry
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
 from jarvis.exceptions import PermissionDeniedError
-from jarvis.patches import v2_33_user_agent_ability_custom
+from jarvis.patches import v2_33_user_agent_ability_custom, v2_35_agents_files_always_on
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_builder import SALES_ARGS, CardCase
 from jarvis.tests.test_agents_card import CONNECTOR, TELEGRAM_KEY, WEB_KEY, AgentCardCase, data
@@ -131,15 +131,15 @@ class TestAbilityLevels(AbilityCase):
 		self.assertFalse(set(user_agents.level_tools(CHANGE)) & set(user_agents.BUILDER_TOOLS))
 
 	def test_the_default_tool_counts(self):
-		"""One level (Amendments 21): 12 + routines 2 + its own settings 1 = 15 for a stored Read only
-		or Can make changes row alike (Amendments 24); memory adds 2."""
+		"""One level (Amendments 21): 12 + routines 2 + its own settings 1 + files 3 = 18 for a stored
+		Read only or Can make changes row alike (Amendments 24, 32); memory adds 2."""
 		with patch.object(user_agents, "connectors_available", return_value=False):
 			read = {"ability_level": READ, "memory_enabled": 0}
 			change = {"ability_level": CHANGE, "memory_enabled": 0}
-			self.assertEqual(len(user_agents.effective_tools(read)), 15)
-			self.assertEqual(len(user_agents.effective_tools(change)), 15)
+			self.assertEqual(len(user_agents.effective_tools(read)), 18)
+			self.assertEqual(len(user_agents.effective_tools(change)), 18)
 			self.assertEqual(user_agents.effective_tools(read), user_agents.effective_tools(change))
-			self.assertEqual(len(user_agents.effective_tools({**change, "memory_enabled": 1})), 17)
+			self.assertEqual(len(user_agents.effective_tools({**change, "memory_enabled": 1})), 20)
 			self.assertEqual(
 				user_agents.effective_tools({**change, "memory_enabled": 1})[-2:],
 				list(user_agents.MEMORY_TOOLS),
@@ -148,8 +148,10 @@ class TestAbilityLevels(AbilityCase):
 	def test_a_row_without_the_switches_gets_their_defaults(self):
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			tools = user_agents.ability_tools({"ability_level": READ})
-		self.assertEqual(tools, sorted({*CORE_CHANGE, *ROUTINES, "call_connector", "list_connector_actions"}))
-		self.assertNotIn("export_excel", tools)
+		self.assertEqual(
+			tools,
+			sorted({*CORE_CHANGE, *ROUTINES, *user_agents.FILES_TOOLS, "call_connector", "list_connector_actions"}),
+		)
 
 	def test_each_add_on_switch_on_and_off(self):
 		on = {"routines_enabled": 1, "apps_enabled": 1, "files_enabled": 1}
@@ -159,7 +161,8 @@ class TestAbilityLevels(AbilityCase):
 		self.assertEqual(files, ["download_pdf", "export_excel", "read_file"])
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			for level in (READ, CHANGE):
-				core = user_agents.level_tools(level)
+				# OWNER 2026-12-02: the file tools are always there, whatever files_enabled holds.
+				core = sorted(user_agents.level_tools(level) + files)
 				row = {"ability_level": level}
 				self.assertEqual(user_agents.ability_tools({**row, **off}), core)
 				self.assertEqual(
@@ -168,21 +171,18 @@ class TestAbilityLevels(AbilityCase):
 				self.assertEqual(
 					user_agents.ability_tools({**row, **off, "apps_enabled": 1}), sorted(core + apps)
 				)
-				self.assertEqual(
-					user_agents.ability_tools({**row, **off, "files_enabled": 1}), sorted(core + files)
-				)
-				self.assertEqual(
-					user_agents.ability_tools({**row, **on}), sorted(core + ROUTINES + apps + files)
-				)
+				self.assertEqual(user_agents.ability_tools({**row, **off, "files_enabled": 1}), core)
+				self.assertEqual(user_agents.ability_tools({**row, **on}), sorted(core + ROUTINES + apps))
 
 	def test_the_apps_switch_needs_a_connector_on_the_site(self):
 		row = {"ability_level": CHANGE, "apps_enabled": 1, "routines_enabled": 0}
+		core = sorted(CORE_CHANGE + list(user_agents.FILES_TOOLS))
 		with patch.object(user_agents, "connectors_available", return_value=False):
-			self.assertEqual(user_agents.ability_tools(row), CORE_CHANGE)
+			self.assertEqual(user_agents.ability_tools(row), core)
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			self.assertEqual(
 				user_agents.ability_tools(row),
-				sorted(CORE_CHANGE + ["call_connector", "list_connector_actions"]),
+				sorted(core + ["call_connector", "list_connector_actions"]),
 			)
 
 	def test_a_custom_agent_gets_only_the_routines_add_on(self):
@@ -212,18 +212,21 @@ class TestAbilityLevels(AbilityCase):
 		self.assertLessEqual(len(tools), user_agents.MAX_TOOLS)
 		self.assertEqual(len(tools), 12 + 2 + 2 + 3 + 1 + 2)
 
-	def test_the_file_add_on_is_off_by_default_and_turns_the_file_tools_on(self):
+	def test_the_file_tools_are_always_on(self):
 		for tool in ("export_excel", "download_pdf"):
 			self.assertIn(tool, api._WRITE_TOOLS, tool)
 			self.assertNotIn(tool, api._GATED_WRITES, tool)
 		for level in (READ, CHANGE):
 			agent = self.level_agent(level, agent_name=f"Files {level}")
 			key = WEB_KEY.format(agent.agent_id)
-			for tool in user_agents.FILES_TOOLS:
-				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), user_agents.NOT_SET_UP, tool)
-			frappe.db.set_value(DOCTYPE, agent.name, "files_enabled", 1)
-			for tool in user_agents.FILES_TOOLS:
-				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool), tool)
+			# a new agent has them; so does one whose old stored value is 0
+			for stored in (None, 0, 1):
+				if stored is not None:
+					frappe.db.set_value(DOCTYPE, agent.name, "files_enabled", stored)
+				row = frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True)
+				self.assertTrue(set(user_agents.FILES_TOOLS) <= set(user_agents.effective_tools(row)))
+				for tool in user_agents.FILES_TOOLS:
+					self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool), tool)
 
 	def test_a_removed_tool_gets_the_plain_not_set_up_sentence(self):
 		change = self.level_agent(CHANGE)
@@ -297,7 +300,7 @@ class TestAbilityLevels(AbilityCase):
 		self.assertNotIn(user_agents.TOOL_PREFIX + "add_comment", entry["tools_allow"])
 		self.assertNotIn(user_agents.TOOL_PREFIX + "send_email", entry["tools_allow"])
 		# A switch saved on the agent reaches the next push.
-		frappe.db.set_value(DOCTYPE, agent.name, {"files_enabled": 1, "routines_enabled": 0})
+		frappe.db.set_value(DOCTYPE, agent.name, {"files_enabled": 0, "routines_enabled": 0})
 		entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
 		self.assertIn(user_agents.TOOL_PREFIX + "export_excel", entry["tools_allow"])
 		self.assertNotIn(user_agents.TOOL_PREFIX + "save_routine", entry["tools_allow"])
@@ -352,15 +355,15 @@ class TestTelegramReadsOnly(AbilityCase):
 			with self.subTest(tool=tool):
 				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
 
-	def test_a_channel_session_says_the_files_extra_is_off_for_the_export_tools(self):
-		# Amendments 31: with the extra off, the file tools say so (the agent can offer to switch
-		# it on); an export the agent does not have at all stays read only.
+	def test_a_channel_session_opens_the_file_tools_and_keeps_the_other_exports_read_only(self):
+		# OWNER 2026-12-02: files are always on; an export the agent does not have at all stays read only.
 		agent = self.level_agent(READ)
 		key = TELEGRAM_KEY.format(agent.agent_id)
-		for tool in user_agents.EXPORT_TOOLS:
-			with self.subTest(tool=tool):
-				expected = user_agents.FILES_OFF if tool in user_agents.FILES_TOOLS else TELEGRAM_SENTENCE
-				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), expected)
+		with patch("jarvis.agents.channels.link_refusal", return_value=None):
+			for tool in user_agents.EXPORT_TOOLS:
+				with self.subTest(tool=tool):
+					expected = None if tool in user_agents.FILES_TOOLS else TELEGRAM_SENTENCE
+					self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), expected)
 
 	def test_a_custom_agent_on_telegram_reads_only_too(self):
 		agent = self.make_agent(tools_json='["get_list", "send_email"]', enabled=1)
@@ -528,7 +531,7 @@ class TestCreateInTheUi(AbilityCase):
 		self.assertEqual(dto["abilities"][0], "Read records and run reports")
 		self.assertNotIn("Send email", dto["abilities"])
 		self.assertEqual(
-			(dto["routines_enabled"], dto["apps_enabled"], dto["files_enabled"]), (True, True, False)
+			(dto["routines_enabled"], dto["apps_enabled"], dto["files_enabled"]), (True, True, True)
 		)
 		off = self.api(api_agents.create_agent, OWNER, "Quiet", enabled=0)
 		self.assertFalse(off["enabled"])
@@ -826,8 +829,9 @@ class TestAddOnLines(AbilityCase):
 	def test_the_dto_shows_the_switches_and_update_agent_saves_them(self):
 		dto = self.api(api_agents.create_agent, OWNER, "Switches")
 		out = self.api(
-			api_agents.update_agent, OWNER, dto["name"], files_enabled=1, routines_enabled=0, apps_enabled=0
+			api_agents.update_agent, OWNER, dto["name"], files_enabled=0, routines_enabled=0, apps_enabled=0
 		)
+		# an old caller may still send files_enabled: accepted and ignored
 		self.assertEqual(
 			(out["routines_enabled"], out["apps_enabled"], out["files_enabled"]), (False, False, True)
 		)
@@ -838,13 +842,21 @@ class TestAddOnLines(AbilityCase):
 			DOCTYPE, dto["name"], ["files_enabled", "routines_enabled", "sync_status"], as_dict=True
 		)
 		self.assertEqual((row.files_enabled, row.routines_enabled, row.sync_status), (1, 0, "Pending"))
+		self.assertTrue(user_agents.addon_on({"files_enabled": 0}, user_agents.ADDON_FILES))
+
+	def test_the_patch_sets_files_enabled_on_old_rows_and_is_idempotent(self):
+		agent = self.level_agent(READ)
+		frappe.db.set_value(DOCTYPE, agent.name, "files_enabled", 0)
+		v2_35_agents_files_always_on.execute()
+		v2_35_agents_files_always_on.execute()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "files_enabled"), 1)
 
 	def test_a_new_agent_has_the_default_switches(self):
 		agent = self.level_agent(READ)
 		row = frappe.db.get_value(
 			DOCTYPE, agent.name, ["routines_enabled", "apps_enabled", "files_enabled"], as_dict=True
 		)
-		self.assertEqual((row.routines_enabled, row.apps_enabled, row.files_enabled), (1, 1, 0))
+		self.assertEqual((row.routines_enabled, row.apps_enabled, row.files_enabled), (1, 1, 1))
 
 	def test_a_connector_change_sends_level_agents_back_to_pending(self):
 		agent = self.level_agent(CHANGE)

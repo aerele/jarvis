@@ -88,8 +88,6 @@ UNREADABLE = {"xls": ("old_excel", OLD_EXCEL), "heic": ("heic", HEIC_IN)}
 AUDIO_IN = "I cannot listen to voice messages or audio files yet. Please type your message."
 EMPTY_IN = "That file is empty."
 NOT_TAKEN = "I could not take that file right now. Try again in a minute."
-FILES_OFF_OWNER = "Files are switched off for me. Ask me to switch them on, then send the file again."
-FILES_OFF_OTHER = "Files are switched off for me. The agent's owner can switch them on."
 DAY_CAP_IN = "You have sent me {0} files today, which is the daily limit. Try again tomorrow."
 NEUTRAL_PROMPT = "The person sent this file."
 TOO_BIG_OUT = "That file is too big to send here (limit {0} MB). Open it in Jarvis."
@@ -172,8 +170,6 @@ def take_in(signed_key: str, body: dict) -> dict:
 		return log.refused("guest" if place.kind != "request" else "request", GUEST_IN)
 	if _place_refusal(place, user, signed_key):
 		return log.refused("not_linked", GUEST_IN)
-	if not user_agents.addon_on(row, user_agents.ADDON_FILES):
-		return log.refused("files_off", FILES_OFF_OWNER if user == row.owner else FILES_OFF_OTHER)
 	cap = in_cap_bytes()
 	if size > cap:
 		return log.refused("too_big", TOO_BIG_IN.format(cap // MB))

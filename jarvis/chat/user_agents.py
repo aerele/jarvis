@@ -130,7 +130,7 @@ CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
-ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: True, ADDON_FILES: False}
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: True, ADDON_FILES: True}
 # Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
 DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
@@ -139,13 +139,9 @@ DOMAIN_TOOLS: dict[str, tuple] = {}
 # A channel session still refuses them (not pure reads, see ``tool_refusal``).
 EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document", "report_pdf")
 # What the "files" add-on gives a level agent (Amendments 20): read an uploaded file, and make
-# an Excel or PDF file. Off by default.
+# an Excel or PDF file. Always on (OWNER 2026-12-02, Amendments 32): no switch any more.
 FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
-# Amendments 31: on a channel, the file tools while the "Files and exports" extra is off.
-FILES_OFF = (
-	"Files are switched off for this agent. Its owner can switch them on, from this chat or in its settings."
-)
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
 # one per agent and person. The tools follow the agent's ``computer`` switch and the site
 # switch, never a level or a pick, and sit as a reserved block on top of the others like
@@ -409,6 +405,9 @@ def level_tools(level: str) -> list[str]:
 def addon_on(row, field: str) -> bool:
 	"""Whether the add-on switch ``field`` is on for ``row``. A row read without the field
 	(or a stand-in dict) gets the default, so a default-on switch never reads as off."""
+	if field == ADDON_FILES:
+		# OWNER 2026-12-02: files are always on, whatever the stored value (the column stays).
+		return True
 	value = row.get(field) if row is not None else None
 	return ADDON_DEFAULTS[field] if value is None else bool(cint(value))
 
@@ -926,9 +925,6 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	name = normalize_tool(tool)
 	own_tool = name in ROUTINE_TOOLS or name in SETTINGS_TOOLS
 	if name != "recall" and name not in set(effective_tools(row)):
-		if not web and name in FILES_TOOLS and not addon_on(row, ADDON_FILES):
-			# Amendments 31: say what is off, so the agent can offer to switch it on.
-			return FILES_OFF
 		if not web and name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			# On a channel the Telegram sentence wins: whatever the picks, nothing that
 			# changes, sends or makes a file runs there.

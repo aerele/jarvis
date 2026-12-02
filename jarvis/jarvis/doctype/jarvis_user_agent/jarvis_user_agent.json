@@ -218,8 +218,9 @@
    "fieldname": "files_enabled",
    "fieldtype": "Check",
    "label": "Can read and make files",
-   "default": "0",
-   "description": "On: the agent can read uploaded files and make Excel and PDF files. Read only and Can make changes agents only."
+   "default": "1",
+   "hidden": 1,
+   "description": "Always on (owner decision 2026-12-02): every agent can read uploaded files and make Excel and PDF files. Kept for old callers; the value is ignored."
   },
   {
    "fieldname": "web_enabled",

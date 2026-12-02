@@ -229,7 +229,7 @@ class TestGroupMessages(GroupCase):
 				"session_key": key,
 				"prompt": f"@{BOT} what are our sales?",
 				"kind": "linked",
-				"files": False,
+				"files": True,
 			},
 		)
 		self.assertEqual(frappe.db.get_value(SESSION, {"session_key": key}, "user"), OWNER)
