@@ -72,3 +72,20 @@ class TestSignInLimitOnTwoConnections(FrappeTestCase):
 			self.assertTrue(stamp)
 			again, _stamp = computer._claim_attempt(OWNER, HOST)
 		self.assertEqual(again, computer.LOGIN_LIMIT.format(host=HOST))
+
+	def test_an_attempt_survives_a_rollback_of_the_tool_call(self):
+		"""An error after the password went to the pool rolls the tool call back; the attempt
+		and the pause are written again and committed on their own."""
+		frappe.flags.jarvis_keep_attempts_in_test = True
+		try:
+			refusal, stamp = computer._claim_attempt(OWNER, HOST)
+			self.assertIsNone(refusal)
+			computer._keep_if_rolled_back(OWNER, HOST, stamp)
+			frappe.db.rollback()  # the crash after typing
+		finally:
+			frappe.flags.jarvis_keep_attempts_in_test = False
+		with other_connection() as other:
+			raw, failed_at = other.sql(f"SELECT attempts, failed_at FROM {TABLE} WHERE name=%s", self.name)[0]
+		self.assertEqual(json.loads(raw), [stamp])
+		self.assertIsNotNone(failed_at)
+		self.assertEqual(computer.login_limit(OWNER, HOST), computer.LOGIN_PAUSED)

@@ -2783,7 +2783,7 @@ class TestSignInConsent(_SignInBase):
 				host="example.com", username="x", password=CANARY, agent=self.agent_row.name
 			),
 		):
-			with _as(OWNER), patch.object(frappe.local.session, "data", acting):
+			with _as(OWNER), patch.dict(frappe.local.session, {"data": acting}):
 				with self.assertRaises(frappe.PermissionError):
 					run()
 		self.assertEqual(self.pool.logins, [])

@@ -92,7 +92,9 @@ class TestUnreadableIsAudited(QuickLookCase):
 				self.assertNotIn("computer_", line)
 				self.assertNotIn("web_fetch", line)
 				self.assertFalse(set(line) & DASHES)
-		self.assertEqual(web.HINT_COMPUTER, "This page needs a real browser. Open your computer and read it there.")
+		self.assertEqual(
+			web.HINT_COMPUTER, "This page needs a real browser. Open your computer and read it there."
+		)
 		self.assertEqual(
 			web.HINT_OFFER,
 			"This page needs a real browser. Offer to switch on your computer (a card), then read it there.",
@@ -281,7 +283,8 @@ class TestTheNumbers(QuickLookCase):
 		self.assertEqual(total["quick_looks"]["failed"], 0)
 		self.assertEqual(stats["unreadable_why"], {"status_403": 1, "thin": 1})
 		self.assertEqual(
-			stats["unreadable_hosts"], [{"host": "example.com", "count": 1}, {"host": "other.com", "count": 1}]
+			stats["unreadable_hosts"],
+			[{"host": "example.com", "count": 1}, {"host": "other.com", "count": 1}],
 		)
 		today = str(frappe.utils.getdate())
 		self.assertEqual(len(stats["per_day"]), 7)

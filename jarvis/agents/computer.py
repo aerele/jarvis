@@ -1132,7 +1132,7 @@ LOGIN_CONSENT_WAIT = (
 LOGIN_SAVED = "The person saved a login for {host}. Sign in now."
 LOGIN_NOT_SAVED = "No login was saved for {host}, so I did not sign in."
 LOGIN_NONE = "No login is saved for {host}. Use the sign-in action again to ask the person."
-LOGIN_USE_BUTTON = "Use the Sign in button to add your login."
+LOGIN_USE_BUTTON = "Use the Sign in button on the card."
 LOGIN_ASK_FIRST = (
 	"The person must confirm this sign-in in Jarvis on the web. Use the sign-in action again "
 	"and wait for them."
@@ -1349,6 +1349,38 @@ def _claim_locked(person: str, host: str, card: str | None) -> tuple[str | None,
 	return refusal, stamp
 
 
+def _keep_if_rolled_back(person: str, host: str, stamp: float) -> None:
+	"""The attempt (and a pause) must outlive a rollback of the tool call's transaction: an
+	error after the password was sent would otherwise erase the count with it. Not covered:
+	a worker killed mid-call (nothing runs then); the hour and day limits still hold for the
+	attempts committed before."""
+	if frappe.flags.in_test and not frappe.flags.jarvis_keep_attempts_in_test:
+		return  # a test's own rollback must not commit rows into the test site
+
+	def again():
+		import json
+
+		try:
+			with txn.current_reads():
+				row = _limit_row(person, host)
+				attempts = _recent(row.attempts, time.time())
+				if stamp not in attempts:
+					attempts.append(stamp)
+				frappe.db.set_value(
+					LIMIT,
+					row.name,
+					{"attempts": json.dumps(attempts), "failed_at": now_datetime()},
+					update_modified=False,
+				)
+			# The request's transaction was rolled back, so the runtime commits nothing more
+			# for it: the count of a password that may have been sent is committed on its own.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the comment above
+		except Exception:
+			frappe.db.rollback()
+
+	frappe.db.after_rollback.add(again)
+
+
 def _uncount(person: str, host: str, stamp: float) -> None:
 	"""Nothing was typed after all (the person holds control, the window was closed): the
 	attempt is taken back. Still under the row lock of this transaction."""
@@ -1412,6 +1444,7 @@ def _type_login(
 	if refusal:
 		_audit(ctx, row.name, "login", host, started, ok=False, detail="refused")
 		return {"done": False, "message": refusal}
+	_keep_if_rolled_back(ctx.person, host, stamp)
 	password = site_logins.secret_of(saved.name)
 	if not password:
 		_uncount(ctx.person, host, stamp)
