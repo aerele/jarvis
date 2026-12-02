@@ -55,18 +55,18 @@
    "fieldname": "reason",
    "fieldtype": "Data",
    "label": "Reason",
-   "description": "Why it was refused: a guard rule, a switch, the daily limit. Empty when allowed."
+   "description": "Why it was refused: a guard rule, a switch, the daily limit. Empty when allowed. 'unreadable' on a second row of an allowed read the page reader could not read (quick look)."
   },
   {
    "fieldname": "detail",
    "fieldtype": "Small Text",
    "label": "Detail",
-   "description": "For the operator: the number of results and the search engines that did not answer. Never shown to the agent."
+   "description": "For the operator: the number of results and the search engines that did not answer, or 'unreadable: <why>'. Never shown to the agent."
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-01 14:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Web Action",

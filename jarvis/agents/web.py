@@ -25,7 +25,7 @@ import re
 from urllib.parse import urlsplit
 
 import frappe
-from frappe.utils import cint, get_datetime, getdate
+from frappe.utils import add_days, add_to_date, cint, get_datetime, getdate, now_datetime
 
 from jarvis.chat import user_agents
 
@@ -52,6 +52,7 @@ MAX_QUERY = 200
 MAX_TARGET = 200
 MAX_ACTIVITY = 200
 _RULE_RE = re.compile(r"[a-z_]{1,32}")
+_WHY_RE = re.compile(r"[a-z0-9_]{1,32}")
 
 # Every refusal is one plain sentence the model repeats to the person.
 NOT_TO_WEB = "I cannot send that to the web. Search with general words only."
@@ -66,6 +67,16 @@ SEARCH_LIMIT = "This agent has done all the web searches it may do today. Try ag
 READ_LIMIT = "This agent has read all the pages it may read today. Try again tomorrow."
 NOT_THIS_AGENT = "This agent cannot use the web for this person now."
 OWN_SITE = "I cannot read this workspace's own sites from the web."
+
+# Quick look: the plugin tells the site when the page reader could not read a page; the site audits
+# it (so the cases can be counted) and answers which line the agent gets. Never page text.
+UNREADABLE = "unreadable"
+HINT_COMPUTER = "This page needs a real browser. Open your computer and read it there."
+HINT_OFFER = "This page needs a real browser. Offer to switch on your computer (a card), then read it there."
+HINT_NONE = "This page cannot be read here."
+QUICK_LOOK_MINUTES = 5
+QUICK_LOOK = "quick_look"
+DUPLICATE_SECONDS = 30
 
 
 # --------------------------------------------------------------------------- #
@@ -152,21 +163,101 @@ def on_site_switch_changed() -> None:
 # --------------------------------------------------------------------------- #
 # the check (one signed call per event from the plugin's web guard)
 # --------------------------------------------------------------------------- #
-def check(session_key: str, kind: str, target: str, rule: str | None = None) -> dict:
+def check(
+	session_key: str, kind: str, target: str, rule: str | None = None, unreadable: str | None = None
+) -> dict:
 	"""``{allowed, message}`` for one search or page read of a user agent, and one audit row.
 
 	``rule`` is set when the plugin's guard already refused (the row records why; nothing is
 	counted). Otherwise the agent, the person, both switches, search availability, the
-	workspace's own hosts and the daily limit are checked here. Raises only on a session that
-	is not a user agent's or does not resolve to a person (the caller answers 403)."""
+	workspace's own hosts and the daily limit are checked here. ``unreadable`` is set when the
+	page reader already ran and could not read the page: see ``report_unreadable``. Raises only on
+	a session that is not a user agent's or does not resolve to a person (the caller answers 403)."""
 	kind = KINDS.get(str(kind or "").strip().lower(), "")
 	if not kind:
 		frappe.throw("unknown web kind", frappe.ValidationError)
 	row, person = _agent_and_person(session_key)
+	if unreadable:
+		return report_unreadable(row, person, kind, target, unreadable)
 	clean = clean_target(kind, target)
 	reason = _rule(rule) or _refusal(row, person, kind, target)
 	_audit(row.name, person, kind, clean, reason)
 	return {"allowed": not reason, "message": message_for(reason, kind) if reason else ""}
+
+
+# --------------------------------------------------------------------------- #
+# quick look: a page the reader could not read
+# --------------------------------------------------------------------------- #
+def report_unreadable(row, person: str, kind: str, target, why) -> dict:
+	"""One audit row for a page the runtime's reader could not read, and the line for the
+	agent: ``{allowed: True, message}``. The read itself was already audited (and counted
+	against the daily limit) when it started, so this row is a second one of kind ``read``
+	with reason ``unreadable``: the limit, the totals and the person's activity list leave it out.
+	Raises a ValidationError for anything but a read and a short plain ``why``."""
+	why = str(why or "").strip().lower()
+	if kind != READ or not _WHY_RE.fullmatch(why):
+		frappe.throw("unknown unreadable reason", frappe.ValidationError)
+	clean = clean_target(READ, target)
+	detail = f"{UNREADABLE}: {why}"
+	# The plugin reports from two hooks on a runtime that runs both: the same case within seconds is
+	# one row. system context: the server's own audit rows of the person's agent.
+	same = {"agent": row.name, "person": person, "reason": UNREADABLE, "target": clean, "detail": detail}
+	recent = add_to_date(now_datetime(), seconds=-DUPLICATE_SECONDS)
+	if not frappe.db.exists(ACTION, {**same, "creation": [">=", recent]}):
+		frappe.get_doc({"doctype": ACTION, "kind": READ, "allowed": 1, **same}).insert(ignore_permissions=True)
+	return {"allowed": True, "message": hint_for(row)}
+
+
+def hint_for(row) -> str:
+	"""The one line an agent gets when the reader could not read a page: open its computer when
+	it has one, offer to switch it on when it may change its own settings and the site has the
+	computer, else the plain end."""
+	from jarvis.agents import computer
+
+	tools = set(user_agents.effective_tools(row))
+	if set(user_agents.COMPUTER_TOOLS) <= tools:
+		return HINT_COMPUTER
+	if (
+		tools & set(user_agents.SETTINGS_TOOLS)
+		and computer.available()
+		and user_agents.computer_fits(row)
+	):
+		return HINT_OFFER
+	return HINT_NONE
+
+
+def recent_unreadable(agent: str, person: str, host: str = "") -> bool:
+	"""True when this person's agent could not read a page in the last ``QUICK_LOOK_MINUTES``
+	(of ``host`` when given, a leading ``www.`` ignored): a computer page that follows is a
+	"quick look"."""
+	return _recent(agent, person, host, {"reason": UNREADABLE})
+
+
+def recent_read(agent: str, person: str, host: str) -> bool:
+	"""True when this person's agent read a page of ``host`` (allowed) in the last
+	``QUICK_LOOK_MINUTES``. Needs no result text: where no hook reports the reader's result, a
+	computer page of the same host right after a read is still counted as a quick look."""
+	return _recent(agent, person, host, {"allowed": 1, "reason": ["!=", UNREADABLE]})
+
+
+def _recent(agent: str, person: str, host: str, extra: dict) -> bool:
+	since = add_to_date(now_datetime(), minutes=-QUICK_LOOK_MINUTES)
+	# system context: the server's own audit rows of the person's agent.
+	rows = frappe.get_all(
+		ACTION,
+		filters={"agent": agent, "person": person, "kind": READ, "creation": [">=", since], **extra},
+		pluck="target",
+		limit_page_length=50,
+	)
+	if not host:
+		return bool(rows)
+	want = _bare(host)
+	return any(_bare(str(t).split("/", 1)[0]) == want for t in rows)
+
+
+def _bare(host: str) -> str:
+	host = str(host or "").strip().lower()
+	return host[4:] if host.startswith("www.") else host
 
 
 def _agent_and_person(session_key: str):
@@ -232,7 +323,9 @@ def message_for(reason: str, kind: str) -> str:
 def _used_today(agent: str, kind: str) -> int:
 	"""Allowed calls of ``kind`` by the agent since midnight (server time), every person."""
 	start = get_datetime(getdate())
-	return frappe.db.count(ACTION, {"agent": agent, "kind": kind, "allowed": 1, "creation": [">=", start]})
+	# An unreadable-page row is a second row of a read that already counted.
+	filters = {"agent": agent, "kind": kind, "allowed": 1, "creation": [">=", start]}
+	return frappe.db.count(ACTION, {**filters, "reason": ["!=", UNREADABLE]})
 
 
 def _audit(agent: str, person: str, kind: str, target: str, reason: str, detail: str = "") -> None:
@@ -448,7 +541,7 @@ def activity(agent: str, person: str, limit=None) -> list[dict]:
 	# session's person, so only their own rows are read.
 	rows = frappe.get_all(
 		ACTION,
-		filters={"agent": agent, "person": person},
+		filters={"agent": agent, "person": person, "reason": ["!=", UNREADABLE]},
 		fields=["creation", "kind", "target", "allowed"],
 		order_by="creation desc",
 		limit_page_length=n,
@@ -457,3 +550,135 @@ def activity(agent: str, person: str, limit=None) -> list[dict]:
 		{"at": str(r.creation), "kind": r.kind, "target": r.target or "", "allowed": bool(cint(r.allowed))}
 		for r in rows
 	]
+
+
+# --------------------------------------------------------------------------- #
+# the numbers (for operators): read with ``bench --site <site> execute jarvis.agents.web.web_stats``
+# --------------------------------------------------------------------------- #
+MAX_STATS_DAYS = 90
+_ZERO_RESULTS = re.compile(r"results 0(;|$)")
+_TOP_HOSTS = 10
+
+
+def web_stats(days=7) -> dict:
+	"""How the web is used, to decide about a render service or a paid search key. System
+	context, no UI: ``bench --site <site> execute jarvis.agents.web.web_stats --kwargs '{"days": 7}'``.
+
+	Per day and in total (the last ``days`` days, today included, at most 90): ``searches``
+	(``total`` allowed, ``zero_results``, ``engines_down`` = answered with at least one engine
+	down, ``service_down``, ``refused``), ``reads`` (``total`` the reads that started,
+	``unreadable`` the ones the page reader could not read, ``refused``), ``quick_looks``
+	(``total`` computer pages opened within ``QUICK_LOOK_MINUTES`` of an unreadable read,
+	``failed`` of those, ``no_box`` computer opens that failed after one: the pool was busy, out
+	of reach or not allowed). The computer has no queue: a busy pool answers at once, so "had to
+	wait" and "could not get a box" are the same count (``no_box``). Also the ``why`` of the
+	unreadable reads and the ``hosts`` seen most."""
+	days = max(1, min(MAX_STATS_DAYS, cint(days) or 7))
+	first = getdate(add_days(getdate(), -(days - 1)))
+	since = get_datetime(first)
+	day_keys = [str(add_days(first, i)) for i in range(days)]
+	per_day = {d: _empty_day() for d in day_keys}
+	why: dict[str, int] = {}
+	hosts: dict[str, int] = {}
+	# system context: operator numbers over the server's own audit rows.
+	web_rows = frappe.get_all(
+		ACTION,
+		filters={"creation": [">=", since]},
+		fields=["creation", "kind", "allowed", "reason", "detail", "target", "agent", "person"],
+		limit_page_length=0,
+	)
+	for r in web_rows:
+		day = per_day.get(str(r.creation)[:10])
+		if day is not None:
+			_count_web_row(day, r, why, hosts)
+	computer_rows = frappe.get_all(
+		"Jarvis Computer Action",
+		filters={"creation": [">=", since], "detail": ["like", f"{QUICK_LOOK}%"]},
+		fields=["creation", "action", "ok", "detail", "agent", "person", "target"],
+		limit_page_length=0,
+	)
+	for r in computer_rows:
+		day = per_day.get(str(r.creation)[:10])
+		if day is not None:
+			_count_computer_row(day, r)
+	_count_followed(per_day, web_rows, computer_rows)
+	total = _empty_day()
+	for day in per_day.values():
+		for group, counts in day.items():
+			for key, n in counts.items():
+				total[group][key] += n
+	top = sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))[:_TOP_HOSTS]
+	return {
+		"days": days,
+		"from": day_keys[0],
+		"to": day_keys[-1],
+		"total": total,
+		"per_day": per_day,
+		"unreadable_why": dict(sorted(why.items())),
+		"unreadable_hosts": [{"host": h, "count": n} for h, n in top],
+	}
+
+
+def _empty_day() -> dict:
+	return {
+		"searches": {"total": 0, "zero_results": 0, "engines_down": 0, "service_down": 0, "refused": 0},
+		"reads": {"total": 0, "unreadable": 0, "refused": 0, "followed_by_computer": 0},
+		"quick_looks": {"total": 0, "confirmed": 0, "failed": 0, "no_box": 0},
+	}
+
+
+def _count_web_row(day: dict, r, why: dict, hosts: dict) -> None:
+	detail = str(r.detail or "")
+	if r.kind == SEARCH:
+		counts = day["searches"]
+		if not cint(r.allowed):
+			counts["refused"] += 1
+			counts["service_down"] += 1 if r.reason == "service_down" else 0
+			return
+		counts["total"] += 1
+		counts["zero_results"] += 1 if _ZERO_RESULTS.match(detail) else 0
+		counts["engines_down"] += 1 if "engines down:" in detail else 0
+	elif r.kind == READ:
+		counts = day["reads"]
+		if r.reason == UNREADABLE:
+			counts["unreadable"] += 1
+			reason = detail.partition(": ")[2] or "unknown"
+			why[reason] = why.get(reason, 0) + 1
+			host = _bare(str(r.target or "").split("/", 1)[0])
+			if host:
+				hosts[host] = hosts.get(host, 0) + 1
+		elif cint(r.allowed):
+			counts["total"] += 1
+		else:
+			counts["refused"] += 1
+
+
+def _count_computer_row(day: dict, r) -> None:
+	counts = day["quick_looks"]
+	if r.action == "browse":
+		counts["total"] += 1
+		counts["confirmed"] += 1 if r.detail == QUICK_LOOK else 0
+		counts["failed"] += 0 if cint(r.ok) else 1
+	elif r.action == "open" and not cint(r.ok):
+		counts["no_box"] += 1
+
+
+def _count_followed(per_day: dict, web_rows, computer_rows) -> None:
+	"""``reads.followed_by_computer``: reads (not the second, unreadable row) of a host that the
+	same person's same agent opened on its computer within ``QUICK_LOOK_MINUTES`` after. Needs no
+	result text, so it counts where no hook reports the reader's result."""
+	window = QUICK_LOOK_MINUTES * 60
+	looks: dict[tuple, list] = {}
+	for c in computer_rows:
+		if c.action == "browse":
+			looks.setdefault((c.agent, c.person, _bare(str(c.target or ""))), []).append(get_datetime(c.creation))
+	for r in web_rows:
+		if r.kind != READ or r.reason == UNREADABLE or not cint(r.allowed):
+			continue
+		day = per_day.get(str(r.creation)[:10])
+		if day is None:
+			continue
+		key = (r.agent, r.person, _bare(str(r.target or "").split("/", 1)[0]))
+		started = get_datetime(r.creation)
+		if any(0 <= (t - started).total_seconds() <= window for t in looks.get(key, ())):
+			day["reads"]["followed_by_computer"] += 1

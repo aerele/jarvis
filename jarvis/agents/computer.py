@@ -722,9 +722,12 @@ def _note_control(row, holder: str) -> None:
 	txn.replay_on_conflict(unit, label="computer.control_reconcile")
 
 
-def _audit(ctx, session: str | None, kind: str, target: str, started: float, ok: bool) -> None:
+def _audit(
+	ctx, session: str | None, kind: str, target: str, started: float, ok: bool, detail: str = ""
+) -> None:
 	"""One row per action: who, which agent, the kind, the host or the first 200
-	characters of the command or path, how long, and whether it worked."""
+	characters of the command or path, how long, and whether it worked. ``detail`` is for the
+	operator's numbers (a "quick look", see ``quick_look_detail``), never shown to the agent."""
 	# system context: the audit row of the person's own action, written by the server.
 	frappe.get_doc(
 		{
@@ -736,8 +739,34 @@ def _audit(ctx, session: str | None, kind: str, target: str, started: float, ok:
 			"target": (target or "")[:MAX_TARGET],
 			"duration_ms": int((time.monotonic() - started) * 1000),
 			"ok": 1 if ok else 0,
+			"detail": detail[:140],
 		}
 	).insert(ignore_permissions=True)
+
+
+def quick_look_detail(ctx, kind: str, target: str, exc: ComputerError | None = None) -> str:
+	"""``quick_look`` for a computer page open (``browse``) that follows an unreadable read of
+	the same host by the same person and agent within five minutes (``quick_look read`` when it
+	follows only a read of that host: no hook reported the result), and for a computer ``open``
+	that failed right after any unreadable read (``quick_look busy``, ``unreachable``,
+	``not_allowed`` or ``failed``): the owner counts these to decide about a render service.
+	Empty for everything else. Never raises: an audit detail must not stop an action."""
+	from jarvis.agents import web
+
+	if kind not in ("browse", "open"):
+		return ""
+	try:
+		if kind == "browse":
+			if web.recent_unreadable(ctx.agent, ctx.person, target):
+				return web.QUICK_LOOK
+			# no hook reported the reader's result: a read of the same host is still the signal
+			return f"{web.QUICK_LOOK} read" if web.recent_read(ctx.agent, ctx.person, target) else ""
+		if not web.recent_unreadable(ctx.agent, ctx.person):
+			return ""
+	except Exception:
+		return ""
+	code = {BUSY: "busy", UNREACHABLE: "unreachable", ANY_PUBLIC_OFF: "not_allowed"}.get(str(exc), "failed")
+	return f"{web.QUICK_LOOK} {code}"
 
 
 def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError) -> dict:
@@ -754,7 +783,8 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 		# row (and no failure streak) for the agent, and no row of an action that did not happen.
 		pass
 	else:
-		_audit(ctx, row.name if row else None, kind, target, started, ok=False)
+		detail = quick_look_detail(ctx, kind, target, exc)
+		_audit(ctx, row.name if row else None, kind, target, started, ok=False, detail=detail)
 	out = {"done": False, "message": str(exc)}
 	if exc.status == 404:
 		out["closed"] = True
@@ -819,7 +849,7 @@ def _act(
 			exc = refine(row, exc)
 		return None, _failed(ctx, row, kind, target, started, exc)
 	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
-	_audit(ctx, row.name, kind, target, started, ok=True)
+	_audit(ctx, row.name, kind, target, started, ok=True, detail=quick_look_detail(ctx, kind, target))
 	return data, None
 
 

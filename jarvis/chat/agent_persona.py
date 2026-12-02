@@ -85,6 +85,11 @@ WHERE_NO_WEB_CAN_SWITCH = (
 	"For the outside world you need your computer: offer to switch it on in your settings (a card for "
 	"your owner)."
 )
+# With search but no computer: the page reader's own line (``web.HINT_OFFER``) and this agree.
+WHERE_READER_CAN_SWITCH = (
+	"If the reader says a page needs a real browser, offer to switch on your computer (a card for "
+	"your owner)."
+)
 WHERE_NO_WEB = "You cannot reach the outside world; say so."
 WHERE_SETTINGS = (
 	"If your own settings block you, change them "
@@ -154,8 +159,8 @@ COMPUTER = (
 # sites that need clicking.
 WEB_SEARCH = "To find things on the web, search, open the best pages and check them before you answer."
 WEB_WITH_COMPUTER = (
-	"Use your computer only when a site needs clicking or a login, or blocks the reader; on a robot "
-	"check, ask the person to take control."
+	"Use your computer only when a site needs clicking or a login, or the reader says a page needs a "
+	"real browser; on a robot check, ask the person to take control."
 )
 WEB_REPORT = "Report names with the site of each; never invent."
 # After a search (owner's live test 2026-12-01: one search, no page read, a duplicate, a directory as
@@ -260,6 +265,8 @@ def where_block(have: set, *, computer: bool, web: str = "") -> str:
 	parts = [WHERE_DATA]
 	if web == "search":
 		parts.append(WHERE_WEB_SEARCH)
+		if not computer and settings and computer_module.available():
+			parts.append(WHERE_READER_CAN_SWITCH)
 	elif computer:
 		parts.append(WHERE_WEB)
 	elif web == "read":
