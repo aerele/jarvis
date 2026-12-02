@@ -1022,9 +1022,14 @@ has_permission.update(
 # TASK 22: File is a GLOBAL doctype. Core already registers a permissive
 # permission_query_conditions["File"]; Frappe ANDs the hooks, so the Jarvis
 # fragment ONLY restricts rows attached to Jarvis Conversation (owner / linked-
-# conversation-owner) and lets every non-Jarvis file (avatars, print formats,
-# other doctypes' attachments) through. NO has_permission["File"] hook — core's
-# per-doc byte deferral already protects the bytes; a second hook could break it.
+# conversation-owner) and Jarvis Chat Message (linked-conversation-owner only, no
+# File.owner arm) and lets every non-Jarvis file (avatars, print formats, other
+# doctypes' attachments) through. NO has_permission["File"] hook: the private
+# download route calls core's File.has_permission directly and skips app hooks, and
+# core returns True for the File's OWNER before it checks the attached document. So
+# the bytes are protected by writing chat Files as the conversation owner
+# (turn_handler.persist_rich_outputs), not by a hook; a second hook could only break
+# the per-doc deferral.
 # TASK 23/24: Jarvis Macro / Macro Run scoped by the row owner at the ORM (Run's
 # owner is the macro owner by construction); the create arm of the Macro Run hook
 # also blocks attaching a run to another user's macro/conversation.
