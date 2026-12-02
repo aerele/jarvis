@@ -359,7 +359,10 @@ class TestAskTheOwner(GroupCase):
 	def test_allow_after_the_group_was_removed_is_refused(self):
 		_key, _card, token = self.ask_card()
 		self.msg(f"/group@{BOT} off")
-		self.assertEqual(self.allow(token)["text"], telegram_decide.NEUTRAL)
+		# Group off closed the ask: nothing runs and no grant is written.
+		self.assertEqual(self.allow(token)["text"], "This card was already answered.")
+		self.assertEqual(self.ask_row().status, "Expired")
+		self.assertFalse(frappe.db.exists(SESSION, {"session_key": ["like", "%:g-%"]}))
 
 	def test_reject_posts_one_plain_line(self):
 		_key, _card, token = self.ask_card()
