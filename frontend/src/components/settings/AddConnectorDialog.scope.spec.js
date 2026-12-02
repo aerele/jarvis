@@ -19,6 +19,12 @@ vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 	default: { name: "ConnectorLogo", template: `<span />` },
 }));
 vi.mock("frappe-ui", () => ({
+	Checkbox: {
+		name: "Checkbox",
+		props: ["modelValue"],
+		emits: ["update:modelValue"],
+		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
 	Dialog: {
 		name: "Dialog",
 		props: ["modelValue", "options"],
