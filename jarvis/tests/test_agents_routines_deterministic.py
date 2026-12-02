@@ -278,7 +278,9 @@ class TestDeterministicRoutines(_Base):
 		self.assertEqual(row.status, "completed", row.error)
 		self.assertIn("instead of", row.error)
 		self.assertIn('"code":"differs"', row.exceptions_json.replace(" ", ""))
-		self.assertEqual(frappe.db.count("ToDo", {"description": "moved"}), 0)
+		mine = frappe.get_all("ToDo", filters={"description": ["like", f"{self.marker}%"]}, pluck="name")
+		self.assertEqual(frappe.db.count("ToDo", {"description": "moved", "name": ["in", mine]}), 0)
+		self.assertEqual(self.todos(), 3, "the two sources and the other record, all unchanged")
 		self.assertTrue(
 			frappe.db.exists("Jarvis Agent Write", {"outcome": "refused", "provenance_name": run})
 		)
