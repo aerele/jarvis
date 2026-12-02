@@ -294,7 +294,9 @@ class TestAskTheOwner(GroupCase):
 		self.assertNotIn("<script>", card["text"])
 		self.assertIn("‹script›x‹/script›", card["text"])
 		# Shown whole, never cut.
-		self.assertIn("a" * 400 + "</blockquote>\nAllow ", card["text"])
+		owner = tg._owner_first_name(OWNER)
+		self.assertIn("a" * 400 + f"</blockquote>\n{owner}, allow ", card["text"])
+		self.assertTrue(card["text"].endswith(f"<i>Only {owner} can answer.</i>"))
 		self.assertEqual(
 			[b["text"] for b in card["reply_markup"]["inline_keyboard"][0]], ["Allow once", "Reject"]
 		)
@@ -333,23 +335,27 @@ class TestAskTheOwner(GroupCase):
 		# Single use: a second press changes nothing.
 		self.assertEqual(self.allow(token)["text"], "This card was already answered.")
 
-	def test_a_guest_pressing_allow_gets_the_neutral_refusal(self):
+	def only_owner(self):
+		return tg.ONLY_OWNER.format(owner=tg.display_name(OWNER), agent=tg.clean_name(self.agent.agent_name))
+
+	def test_a_guest_pressing_allow_is_told_who_may_answer(self):
 		_key, _card, token = self.ask_card()
 		out = self.allow(token, sender=GUEST)
-		self.assertEqual(out, {"ok": False, "action": "reply", "text": telegram_decide.NEUTRAL})
+		self.assertEqual(out, {"ok": False, "action": "reply", "text": self.only_owner()})
+		self.assertIn(", the owner of ", out["text"])
 		row = self.ask_row()
 		self.assertEqual((row.status, row.refused_presses), ("Waiting", 1))
 
 	def test_a_linked_person_who_is_not_the_owner_cannot_allow(self):
 		self.link(OTHER, OTHER_SENDER)
 		_key, _card, token = self.ask_card()
-		self.assertEqual(self.allow(token, sender=OTHER_SENDER)["text"], telegram_decide.NEUTRAL)
+		self.assertEqual(self.allow(token, sender=OTHER_SENDER)["text"], self.only_owner())
 		self.assertEqual(self.ask_row().status, "Waiting")
 
 	def test_a_revoked_owner_link_cannot_allow(self):
 		_key, _card, token = self.ask_card()
 		frappe.db.set_value(channels.LINK, {"sender_id": SENDER}, "status", "revoked")
-		self.assertEqual(self.allow(token)["text"], telegram_decide.NEUTRAL)
+		self.assertEqual(self.allow(token)["text"], self.only_owner())
 
 	def test_allow_pressed_elsewhere_or_forged_is_refused(self):
 		_key, _card, token = self.ask_card()
@@ -470,7 +476,7 @@ class TestGrantTurn(GroupCase):
 			)
 		finally:
 			frappe.set_user("Administrator")
-		self.assertEqual(guest["text"], telegram_decide.NEUTRAL)
+		self.assertEqual(guest["text"], telegram_decide.ONLY_PERSON.format(tg.display_name(OWNER)))
 		self.assertTrue(owner["ok"], owner)
 		self.assertEqual(len(self.todos()), 1)
 
@@ -511,7 +517,10 @@ class TestGroupCardsAndButtons(GroupCase):
 
 	def test_a_linked_persons_change_card_goes_to_the_group_and_only_they_press_it(self):
 		card, token = self._group_card()
-		self.assertEqual(self._decide(card, token, sender=GUEST)["text"], telegram_decide.NEUTRAL)
+		self.assertEqual(
+			self._decide(card, token, sender=GUEST)["text"],
+			telegram_decide.ONLY_PERSON.format(tg.display_name(OWNER)),
+		)
 		self.assertEqual(
 			self._decide(card, token, chat=SENDER, is_group=False)["text"], telegram_decide.NEUTRAL
 		)
@@ -554,7 +563,7 @@ class TestNames(GroupCase):
 
 	def test_the_card_never_carries_markup_from_telegram(self):
 		text = tg.ask_text("<a href='x'>Eve</a>", "<b>hi</b>", "<i>Agent</i>")
-		markup = re.sub(r"</?(b|blockquote)>", "", text)
+		markup = re.sub(r"</?(b|i|blockquote)>", "", text)
 		self.assertNotIn("<", markup.replace("&lt;", ""))
 
 
@@ -602,8 +611,11 @@ class TestConsent(GroupCase):
 				_key, card, _token = self.ask_card_with(fake)
 				head, quoted, tail = self._parts(card["text"])
 				self.assertEqual(head, "<b>Eve ‹b›Mallory‹/b›</b> asks:")
+				owner = tg._owner_first_name(OWNER)
 				self.assertEqual(
-					tail, f"Allow {self.agent.agent_name} to use your ERP data for this request?"
+					tail,
+					f"{owner}, allow {self.agent.agent_name} to use your ERP data for this request?"
+					f"\n<i>Only {owner} can answer.</i>",
 				)
 				self.assertNotIn("<", quoted.replace("&lt;", ""))
 				self.assertEqual(html.unescape(quoted), self.ask_row().question)
@@ -619,7 +631,11 @@ class TestConsent(GroupCase):
 		self.assertEqual(run["prompt"], row.question)
 		self.assertEqual(run["prompt"], f'@{BOT} sales "this"\nmonth ‹b›x‹/b›')
 		self.assertIn("<blockquote>" + html.escape(run["prompt"]) + "</blockquote>", card["text"])
-		self.assertEqual(card["text"], tg.ask_text(row.guest_name, run["prompt"], self.agent.agent_name))
+		self.assertEqual(
+			card["text"],
+			tg.ask_text(row.guest_name, run["prompt"], self.agent.agent_name, tg._owner_first_name(OWNER)),
+		)
+		self.assertEqual(run["owner_name"], tg._owner_first_name(OWNER))
 
 	def ask_card_with(self, text):
 		key = self.guest_turn(text=text)
@@ -687,7 +703,7 @@ class TestGrantRevocation(GroupCase):
 		_key, _card, token = self.ask_card(sender="5550300")
 		channels.unlink(self.agent.name, OWNER)
 		self.assertEqual(self.ask_row().status, "Expired")
-		self.assertEqual(self.allow(token)["text"], telegram_decide.NEUTRAL)
+		self.assertIn("can answer this", self.allow(token)["text"])
 
 
 class TestStoredPlainText(GroupCase):
@@ -959,3 +975,49 @@ class TestOwnerTurnReachesTheTools(GroupCase):
 		# The same key for a guest stays closed.
 		guest = self.guest_turn()
 		self.assertFalse(self._call(guest, "get_list", {"doctype": "ToDo"})["ok"])
+
+
+class TestOwnerRequests(GroupCase):
+	"""Owner's requests after the live test (2026-12-02): who may answer, the owner on the card,
+	the waiting flag, the owner's name for the grant line, and /reset for one's own conversation."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def test_the_ask_answer_flags_a_waiting_card_and_a_refusal_does_not(self):
+		key = self.guest_turn()
+		first = tg.ask(key)
+		self.assertTrue(first.get("waiting"))
+		self.assertTrue(tg.ask(key).get("waiting"))
+		with patch.dict(frappe.conf, {tg.ASKS_KEY: 0}):
+			other = self.guest_turn(sender="5550400", message_id=30)
+			self.assertFalse(tg.ask(other).get("waiting"))
+
+	def test_a_press_elsewhere_stays_neutral_and_names_nobody(self):
+		_key, _card, token = self.ask_card()
+		for over in ({"chat": OTHER_CHAT}, {"message_id": 9999}):
+			out = self.allow(token, sender=GUEST, **over)
+			self.assertEqual(out["text"], telegram_decide.NEUTRAL)
+		self.assertEqual(self.ask_row().last_refusal, "place")
+
+	def test_the_owner_display_name_is_cleaned(self):
+		frappe.db.set_value("User", OWNER, "full_name", "Kavin\u202e <b>K</b>", update_modified=False)
+		self.addCleanup(frappe.db.rollback)
+		self.assertEqual(tg.display_name(OWNER), "Kavin \u2039b\u203aK\u2039/b\u203a")
+
+	def test_reset_is_for_a_linked_sender_and_their_own_key_only(self):
+		out = self.msg(f"@{BOT} /reset")
+		self.assertEqual(
+			out,
+			{
+				"action": "reset",
+				"session_key": tg.person_key(self.account, CHAT, SENDER),
+				"text": tg.RESET_DONE,
+			},
+		)
+		self.assertEqual(self.msg(f"/new@{BOT}")["action"], "reset")
+		self.assertEqual(
+			self.msg(f"@{BOT} /reset", sender=GUEST), {"action": "reply", "text": tg.RESET_GUEST}
+		)
+		self.assertEqual(self.msg("@{0} /reset {1}".format(BOT, GUEST))["action"], "run")

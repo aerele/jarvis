@@ -87,7 +87,17 @@ LINK_PRIVATE = "Link me in a private chat."
 PRIVATE_ONLY = "Use this in a private chat with me."
 # Three parts, nothing from the guest on a line with the site's words (security review): a
 # header built by the site, the guest's text alone in a blockquote, the site's question.
-ASK_TEXT = "<b>{guest}</b> asks:\n<blockquote>{question}</blockquote>\nAllow {agent} to use your ERP data for this request?"
+ASK_TEXT = (
+	"<b>{guest}</b> asks:\n<blockquote>{question}</blockquote>\n"
+	"{owner}, allow {agent} to use your ERP data for this request?\n<i>Only {owner} can answer.</i>"
+)
+# A press by someone the card is not for, in the card's own chat on the card's own message (the
+# name is already on the card, so nothing new is shown). Elsewhere: the neutral line.
+ONLY_OWNER = "Only {owner}, the owner of {agent}, can answer this."
+RESET_DONE = "Done. We start fresh in this group."
+RESET_GUEST = "Only people linked to Jarvis can start over here."
+RESET_FAILED = "I could not start over right now. Try again in a minute."
+RESET_COMMAND = re.compile(r"^\s*(?:@[A-Za-z0-9_]{1,64}\s+)?/(reset|new)(?:@[A-Za-z0-9_]{1,64})?\s*$", re.I)
 WAITING = "Waiting for {owner} to allow this. Tell them that in one short line and end your turn."
 NO_HELP = (
 	"You cannot use that here for this person. Say you cannot help with that here, in one short line, "
@@ -231,6 +241,12 @@ def handle_message(signed_key: str, msg: dict) -> dict:
 		return ignore
 	if LINK_COMMAND.fullmatch(text):
 		return {"action": "reply", "text": LINK_PRIVATE}
+	if RESET_COMMAND.fullmatch(text):
+		# The sender's own group conversation only (their own key), for a linked person.
+		user = channels.linked_user(channels.CHANNEL, account, sender)
+		if not user or not access.may_use(row.name, user):
+			return {"action": "reply", "text": RESET_GUEST}
+		return {"action": "reset", "session_key": person_key(account, chat, sender), "text": RESET_DONE}
 	if SHORTCUT.fullmatch(text):
 		return {"action": "reply", "text": PRIVATE_ONLY}
 	user = channels.linked_user(channels.CHANNEL, account, sender)
@@ -376,7 +392,7 @@ def ask(signed_key: str) -> dict:
 	waiting = WAITING.format(owner=_owner_first_name(row.owner))
 	if turn.status in WAITING_STATES or _has_waiting(row.name, sender):
 		# One card at a time per guest: a later turn waits on the card already out.
-		return {"ok": False, "kind": "guest", "text": waiting}
+		return {"ok": False, "kind": "guest", "text": waiting, "waiting": True}
 	if turn.status != "Open" or not _under_daily_asks(row.name, sender):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
 	shown = shown_question(turn.question)
@@ -387,7 +403,7 @@ def ask(signed_key: str) -> dict:
 	turn.question = shown
 	if not _send_ask(row, turn):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
-	return {"ok": False, "kind": "guest", "text": waiting}
+	return {"ok": False, "kind": "guest", "text": waiting, "waiting": True}
 
 
 def _latest_turn(agent: str, chat: str, sender: str):
@@ -443,14 +459,16 @@ def shown_question(raw) -> str | None:
 	return text
 
 
-def ask_text(guest: str, question: str, agent_name: str) -> str:
+def ask_text(guest: str, question: str, agent_name: str, owner: str = "the owner") -> str:
 	"""The card, built here only: the header line, the guest's ``shown_question`` alone in a
-	blockquote (line breaks kept), the site's question line. Every piece is HTML-escaped, so
-	no guest text can leave the blockquote or share a line with the site's words."""
+	blockquote (line breaks kept), the site's question to the owner by first name, and a last
+	small line saying only they can answer. Every piece is HTML-escaped, so no guest text can
+	leave the blockquote or share a line with the site's words."""
 	return ASK_TEXT.format(
 		guest=html.escape(clean_name(guest) or SOMEONE),
 		question=html.escape(question),
 		agent=html.escape(clean_name(agent_name) or "this agent"),
+		owner=html.escape(clean_name(owner) or "the owner"),
 	)
 
 
@@ -472,7 +490,7 @@ def _send_ask(row, turn) -> bool:
 	)
 	body = {
 		"chat_id": turn.chat_id,
-		"text": ask_text(guest, turn.question, row.agent_name),
+		"text": ask_text(guest, turn.question, row.agent_name, _owner_first_name(row.owner)),
 		"parse_mode": "HTML",
 		"reply_markup": {
 			"inline_keyboard": [
@@ -510,19 +528,26 @@ def allow(signed_key: str, press: dict) -> dict:
 		return _release(_reply(NEUTRAL))
 	row = agent_row(account)
 	user = channels.linked_user_fresh(account, sender)
-	same = (
+	here = (
 		row is not None
-		and user is not None
 		and ask_row.account == account
 		and ask_row.chat_id == str(press["chat_id"])
 		and bool(ask_row.card_message_id)
 		and ask_row.card_message_id == str(cint(press["message_id"]))
-		and user == row.owner
-		and access.may_use(row.name, user)
 	)
-	if not same:
-		_count_refusal(ask_row.name, "presser")
+	if not here:
+		# Another chat, a forwarded copy, another bot: the neutral line, nothing named.
+		_count_refusal(ask_row.name, "place")
 		return _release(_reply(NEUTRAL))
+	if not (user is not None and user == row.owner and access.may_use(row.name, user)):
+		_count_refusal(ask_row.name, "presser")
+		return _release(
+			_reply(
+				ONLY_OWNER.format(
+					owner=display_name(row.owner), agent=clean_name(row.agent_name) or "this agent"
+				)
+			)
+		)
 	if ask_row.status != "Waiting":
 		busy = ask_row.status in ("Sending", "Deciding")
 		return _release(
@@ -553,7 +578,13 @@ def allow(signed_key: str, press: dict) -> dict:
 		"ok": True,
 		"action": "rerun",
 		"text": ALLOWED,
-		"run": {"session_key": key, "prompt": ask_row.question, "chat_id": ask_row.chat_id},
+		"run": {
+			"session_key": key,
+			"prompt": ask_row.question,
+			"chat_id": ask_row.chat_id,
+			# For the grant turn's one system line: whose access it acts with (plain, cleaned).
+			"owner_name": _owner_first_name(row.owner),
+		},
 	}
 
 
@@ -901,6 +932,12 @@ def _guest_name(agent: str, chat: str, sender: str) -> str:
 		return SOMEONE
 	name = " ".join(str(member.get(k) or "") for k in ("first_name", "last_name"))
 	return clean_name(name) or SOMEONE
+
+
+def display_name(user: str) -> str:
+	"""A user's full name, cleaned (plain text, at most 40 characters)."""
+	name = frappe.db.get_value("User", user, "full_name") or ""
+	return clean_name(name) or "the owner"
 
 
 def _owner_first_name(owner: str) -> str:

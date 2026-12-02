@@ -30,6 +30,7 @@ from jarvis.agents import channels, telegram_cards
 from jarvis.chat import user_agents
 
 NEUTRAL = "This button cannot be used here."
+ONLY_PERSON = "Only {0} can answer this."
 TRY_AGAIN = "This card is busy. Try again in a moment."
 HANDLED = "This card was already answered."
 CANNOT_NOW = "This agent cannot make this change now. Nothing was changed."
@@ -60,7 +61,13 @@ def decide(signed_key: str, press: dict) -> dict:
 		return _release(_reply(NEUTRAL))
 	user = _presser_is_owner(card, press)
 	if not user:
-		_count_refusal(card.name, "presser")
+		if card.chat_id != card.sender_id and _same_place(card, press):
+			# A card in a group (Amendments 29), its own message, the wrong person: say who may
+			# (the card already shows the change; the name adds nothing a member could not see).
+			# A private chat's card keeps the neutral line, exactly as before.
+			_count_refusal(card.name, "presser")
+			return _release(_reply(ONLY_PERSON.format(_display_name(card.user))))
+		_count_refusal(card.name, "place")
 		return _release(_reply(NEUTRAL))
 	if card.chat_id != card.sender_id and _group_refusal(card):
 		_count_refusal(card.name, "group")
@@ -233,6 +240,22 @@ def _group_refusal(card) -> bool:
 	from jarvis.agents import telegram_groups
 
 	return telegram_groups.group_refusal(card.account, card.chat_id)
+
+
+def _same_place(card, press: dict) -> bool:
+	"""The press is in the chat the card was posted in, on the card's own message, on its bot."""
+	return (
+		card.account == press["account"]
+		and card.chat_id == str(press["chat_id"])
+		and bool(card.message_id)
+		and card.message_id == str(cint(press["message_id"]))
+	)
+
+
+def _display_name(user: str) -> str:
+	from jarvis.agents import telegram_groups
+
+	return telegram_groups.display_name(user)
 
 
 def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:
