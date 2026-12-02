@@ -18,6 +18,7 @@ def propose_routine(
 	trigger: dict | None = None,
 	action: str | None = None,
 	routine: str | None = None,
+	ask_first: bool | None = None,
 ) -> dict:
 	return builder.propose_routine(
 		agent=agent,
@@ -28,4 +29,5 @@ def propose_routine(
 		trigger=trigger,
 		action=action,
 		routine=routine,
+		ask_first=ask_first,
 	)
