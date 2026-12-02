@@ -831,3 +831,25 @@ describe("DashboardCanvas hands the applied filter values to the frame", () => {
 		w.unmount();
 	});
 });
+
+describe("DashboardCanvas page crash", () => {
+	it("shows the error state for its own frame's page-error and ignores other sources", async () => {
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		const stray = new MessageEvent("message", {
+			data: { jarvis: 1, type: "page-error", message: "boom" },
+		});
+		window.dispatchEvent(stray);
+		await flushPromises();
+		expect(w.findComponent({ name: "ErrorMessage" }).exists()).toBe(false);
+		sendFrameMessage(w, { type: "page-error", message: "todoRows.map is not a function" });
+		await flushPromises();
+		expect(w.findComponent({ name: "ErrorMessage" }).props("message")).toBe(
+			"This dashboard's page failed to load: todoRows.map is not a function"
+		);
+		w.unmount();
+	});
+});

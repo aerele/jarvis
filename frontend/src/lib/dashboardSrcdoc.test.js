@@ -739,7 +739,7 @@ function bootRuntime(sourceNames) {
 		return { answer };
 	};
 	const load = (name, rows, complete) => ask(name).answer(rows, complete);
-	return { ask, load, advance, children, note: () => children[0] };
+	return { ask, load, advance, children, handlers, posted, note: () => children[0] };
 }
 
 const IDLE = 1500;
@@ -859,4 +859,14 @@ test("partial note: source names are set as text, never parsed as markup", async
 			)
 		)
 	);
+});
+
+test("an uncaught page error is posted to the parent once, capped", () => {
+	const rt = bootRuntime([]);
+	rt.handlers.error({ message: "x".repeat(500) });
+	rt.handlers.unhandledrejection({ reason: new Error("second") });
+	const errs = rt.posted.filter((m) => m.type === "page-error");
+	assert.equal(errs.length, 1);
+	assert.equal(errs[0].jarvis, 1);
+	assert.equal(errs[0].message.length, 300);
 });
