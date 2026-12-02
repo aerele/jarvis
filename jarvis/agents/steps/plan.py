@@ -2,7 +2,7 @@
 
 A routine's writes come last (``step_registry.check_shape``). When a run reaches its first
 write step, ``build`` turns every write step from there on into the exact tool calls, one
-per item, from the step's saved params alone (M-102, Amendments 34):
+per item, from the step's saved params alone (M-102, Amendments 35):
 
 * the record type is the step's ``doctype``;
 * the target is the step's fixed ``name``, or the field ``name_from`` of the FETCHED record

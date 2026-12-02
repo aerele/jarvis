@@ -1,4 +1,4 @@
-"""A routine set to "Ask me first" (M-104, Amendments 34): one card for the whole run.
+"""A routine set to "Ask me first" (M-104, Amendments 35): one card for the whole run.
 
 The run prepares all its changes (``steps.plan.build``), then stops and asks the routine's
 owner ONCE, in every place they may be:

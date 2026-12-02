@@ -15,7 +15,7 @@ on (``Jarvis Routine._validate_steps``), and again when a run starts or is retri
 Every execute and resume re-checks only the tools (``refused_tool``) and the run
 person's access (``may_use``).
 
-Routines are deterministic (M-102, Amendments 34): every write step names its record type,
+Routines are deterministic (M-102, Amendments 35): every write step names its record type,
 its exact target and the exact fields it sets, and ``vague_steps`` lists, as questions for the
 person, every part that is missing or comes from the model. A vague step is never saved. Writes
 come last: no read or think step after the first write, so a run can prepare all its changes

@@ -90,7 +90,7 @@ def decide(signed_key: str, press: dict) -> dict:
 	if card.status != "Pending":
 		return _release(_reply(TRY_AGAIN if card.status in ("Sending", "Deciding") else HANDLED))
 	if card.get("routine_run"):
-		# Amendments 34: an "Ask me first" card of a routine run, one answer for the whole run.
+		# Amendments 35: an "Ask me first" card of a routine run, one answer for the whole run.
 		from jarvis.agents import routine_ask
 
 		telegram_cards._set(card.name, status="Deciding", decided_at=now_datetime())

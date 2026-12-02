@@ -24,7 +24,7 @@ MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
 TRIGGERS = ("manual", "schedule", "document_event")
 EVENTS = ("after_insert", "on_update", "on_submit")
-# ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 34); it
+# ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
 # clears itself when the steps pass the checks again.
 _SERVER_FIELDS = ("version", "next_run_at", "needs_fix")
 

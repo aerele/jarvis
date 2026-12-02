@@ -3,7 +3,7 @@
 Identity (spec section 4, Review Focus 3): every step runs under ``impersonate`` as
 the run person, who is always the routine's owner (a shared user runs their own copy,
 never the owner's routine). Writes run as that owner, with their permissions, and only
-what the saved write steps say (M-102, Amendments 34).
+what the saved write steps say (M-102, Amendments 35).
 
 Before its first write step a run prepares every change (``steps.plan.build``, the
 "Prepare the changes" run step). A routine set to "Ask me first" (``ask_first``, read

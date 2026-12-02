@@ -165,7 +165,7 @@ async function confirmDelete() {
 
 // The muted line under the title: Paused, or when it runs. A template is the owner's routine:
 // it says when it runs, since the switch is not the viewer's. A routine switched off for a
-// step that is not clear says so (Amendments 34); one that asks before its changes says that too.
+// step that is not clear says so (Amendments 35); one that asks before its changes says that too.
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Paused";

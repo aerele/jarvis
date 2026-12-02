@@ -1,5 +1,5 @@
 """Routines are deterministic and "Ask me first" is a per-routine setting (M-102, M-104,
-contract Amendments 34).
+contract Amendments 35).
 
 Fakes only: the model route, the job's commit and enqueue, the backoff sleep, and every
 Telegram call are patched. Writes are real ERP writes (ToDo) through the confirmed-write path,

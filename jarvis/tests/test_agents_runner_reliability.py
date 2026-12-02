@@ -59,7 +59,7 @@ class TestRunnerReliability(_Base):
 	def test_schedule_and_document_event_starts_skip_every_active_status(self):
 		routine = self.enabled_routine()
 		first = runner.start(routine, trigger="manual", run_user=OWNER)
-		# A waiting run is replaced instead (Amendments 34, the test above).
+		# A waiting run is replaced instead (Amendments 35, the test above).
 		for status in ("queued", "running"):
 			frappe.db.set_value(RUN, first, "status", status)
 			for trigger in ("schedule", "document_event"):
@@ -119,7 +119,7 @@ class TestRunnerReliability(_Base):
 		with self.assertRaises(frappe.ValidationError):
 			runner.retry(old, OWNER)
 
-	# R7 (Amendments 34): a retry prepares its changes again and asks again
+	# R7 (Amendments 35): a retry prepares its changes again and asks again
 
 	def failed_after_one_write(self):
 		"""An "Ask me first" run that wrote item 1 and failed on item 2; returns (run, request)."""

@@ -98,7 +98,7 @@
    "fieldtype": "Data",
    "label": "Routine run",
    "search_index": 1,
-   "description": "An Ask me first card (Amendments 34): the routine run waiting for its owner's answer. Empty for a change card."
+   "description": "An Ask me first card (Amendments 35): the routine run waiting for its owner's answer. Empty for a change card."
   },
   {
    "fieldname": "expires_at",

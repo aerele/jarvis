@@ -1,4 +1,4 @@
-"""Routines: step library, runner, checks and "Ask me first" (agents framework F5, Amendments 34).
+"""Routines: step library, runner, checks and "Ask me first" (agents framework F5, Amendments 35).
 
 Model calls are mocked at ``llm_task_client._call_route``. The job's commit, the
 enqueue and the backoff sleep are patched, so nothing here commits or waits."""
@@ -124,7 +124,7 @@ class TestRoutineRunner(UserAgentCase):
 		)
 
 	def gated(self, *extra):
-		"""A routine set to "Ask me first" (Amendments 34: the setting replaced the gate step)."""
+		"""A routine set to "Ask me first" (Amendments 35: the setting replaced the gate step)."""
 		return self.routine(
 			self.list_step(),
 			(

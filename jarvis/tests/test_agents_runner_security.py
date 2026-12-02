@@ -1,4 +1,4 @@
-"""Routine runner security fixes (contract Amendments 7, re-anchored by Amendments 34): what the
+"""Routine runner security fixes (contract Amendments 7, re-anchored by Amendments 35): what the
 card shows is what is written, recipients and targets come from fetched records, the reaper race,
 caps, limits and the run row guard. Each test is named for the attack it stops.
 
