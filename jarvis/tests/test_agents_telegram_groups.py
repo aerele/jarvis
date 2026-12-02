@@ -224,7 +224,7 @@ class TestGroupMessages(GroupCase):
 		key = tg.person_key(self.account, CHAT, SENDER)
 		self.assertEqual(
 			out,
-			{"action": "run", "session_key": key, "prompt": f"@{BOT} what are our sales?", "kind": "linked"},
+			{"action": "run", "session_key": key, "prompt": f"@{BOT} what are our sales?", "kind": "linked", "files": False},
 		)
 		self.assertEqual(frappe.db.get_value(SESSION, {"session_key": key}, "user"), OWNER)
 		# Never the person's private key: private history and group history never meet.

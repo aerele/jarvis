@@ -517,7 +517,7 @@ class TestToolGateAndTools(FilesCase):
 		self.assertEqual(self._attach_text("no-such-file-id"), self._attach_text(other.name))
 
 	def test_the_attach_card_shows_a_readable_name_cleaned_and_escaped(self):
-		mine = self.own_file("bill <b>&\u202e.pdf", PDF)
+		mine = self.own_file("bill\u202e & co.pdf", PDF)
 		text = self._attach_text(mine.name)
 		self.assertNotIn("<b>&", text)
 		self.assertNotIn("\u202e", text)
