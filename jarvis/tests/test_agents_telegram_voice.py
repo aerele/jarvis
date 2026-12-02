@@ -49,6 +49,13 @@ class VoiceCase(FilesCase):
 		self.stt_calls: list[tuple] = []
 		self.transcript = "please create a sales order for Acme"
 		self._start(patch("jarvis.chat.voice.stt_state", return_value=voice.STT_OK))
+		# The real check, on the fake state (the files base case pins it off).
+		self._start(
+			patch(
+				"jarvis.agents.channel_files.voice_ready",
+				side_effect=lambda: voice.stt_state() == voice.STT_OK,
+			)
+		)
 		self._start(patch("jarvis.chat.voice.stt_config", return_value={"api_key": "k", "model": "m"}))
 		self._start(patch("jarvis.chat.voice._openrouter_transcribe", side_effect=self._stt))
 		self._start(patch("jarvis.agents.telegram_files.say", side_effect=self._say))

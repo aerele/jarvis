@@ -81,6 +81,8 @@ class FilesCase(GroupCase):
 		# One fake for every Bot API call: ``requests.post`` is one object, patched once by the base.
 		self.group_key = tg.person_key(self.account, CHAT, SENDER)
 		self.errors: list = []
+		# The files tests never depend on the site's speech-to-text setup.
+		self._start(patch("jarvis.agents.channel_files.voice_ready", return_value=False))
 		self._start(
 			patch(
 				"jarvis.agents.channel_files.frappe.log_error", side_effect=lambda **k: self.errors.append(k)
@@ -539,7 +541,7 @@ class TestToolGateAndTools(FilesCase):
 			out = channels.channel_session(self.key, "telegram", self.account, SENDER)
 		finally:
 			frappe.set_user("Administrator")
-		self.assertEqual(out, {"linked": True, "files": True})
+		self.assertEqual(out, {"linked": True, "files": True, "voice": False})
 
 	def test_the_sender_retries_plain_when_html_is_refused(self):
 		calls = []
