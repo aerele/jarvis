@@ -387,8 +387,8 @@ logger is pinned to INFO, so it shows at the production log level. It is not an 
 Error Log row goes with it.
 
 - A user says "the image did not show": a codex image now arrives only as a gateway `image`
-  block. If the tenant's openclaw does not send that block, the reply text stays and the image
-  does not show. Fix: upgrade openclaw on that tenant. Do not turn the pull back on.
+  block. If the tenant's agent runtime does not send that block, the reply text stays and the
+  image does not show. Fix: upgrade the agent runtime on that tenant. Do not turn the pull back on.
 - A recovered reply (snapshot recovery) has no media-block path, so it shows no inline image.
 - To see how often it runs: `grep -c "imagegen pull skipped" logs/jarvis.chat.generated_media.log`.
 - Do not revert this change to bring the images back. A revert re-opens the leak.
