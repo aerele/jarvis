@@ -145,7 +145,7 @@ class TestGroupRegistration(GroupCase):
 		row = frappe.get_all(tg.GROUP, fields=["*"])[0]
 		self.assertEqual((row.status, row.chat_id, row.registered_by), ("active", CHAT, OWNER))
 		# The title is cleaned (bidi dropped) and kept as sent; it is escaped wherever it is shown.
-		self.assertEqual(row.title, "Sales <team>")
+		self.assertEqual(row.title, "Sales ‹team›")
 		self.assertEqual(row.bot_name, "F0 Bot")
 		self.assertEqual(self.msg(f"/group@{BOT} off"), {"action": "reply", "text": tg.GROUP_OFF})
 		self.assertEqual(frappe.db.get_value(tg.GROUP, row.name, "status"), "removed")
@@ -281,10 +281,10 @@ class TestAskTheOwner(GroupCase):
 		card = next(b for m, b in self.bot_calls if m == "sendMessage")
 		self.assertEqual(card["chat_id"], CHAT)
 		self.assertEqual(card["parse_mode"], "HTML")
-		self.assertIn("Eve &lt;b&gt;Mallory&lt;/b&gt; asks:", card["text"])
+		self.assertIn("Eve ‹b›Mallory‹/b› asks:", card["text"])
 		self.assertNotIn("‮", card["text"])
 		self.assertNotIn("<script>", card["text"])
-		self.assertIn("&lt;script&gt;", card["text"])
+		self.assertIn("‹script›x‹/script›", card["text"])
 		# Shown whole, never cut.
 		self.assertIn("a" * 400 + '". Allow', card["text"])
 		self.assertEqual(
@@ -639,3 +639,51 @@ class TestGrantRevocation(GroupCase):
 		channels.unlink(self.agent.name, OWNER)
 		self.assertEqual(self.ask_row().status, "Expired")
 		self.assertEqual(self.allow(token)["text"], telegram_decide.NEUTRAL)
+
+
+class TestStoredPlainText(GroupCase):
+	"""Review 3: nothing filled from Telegram is stored as markup, and Frappe's sanitizer never
+	changes what the card showed and the allowed run sends."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def test_stored_equals_shown_equals_run_for_markup_inputs(self):
+		inputs = (
+			"<script>alert(1)</script> sales",
+			'<img src=x onerror="alert(1)"> stock',
+			"**bold** _it_ [link](http://x) `code`",
+			"it's \"quoted\" & 'single'",
+		)
+		for i, text in enumerate(inputs):
+			with self.subTest(text=text):
+				frappe.db.delete(tg.ASK)
+				self.bot_calls.clear()
+				key = self.guest_turn(text=f"@{BOT} {text}", message_id=50 + i)
+				tg.ask(key)
+				card = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+				token = card["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 2)[2]
+				run = self.allow(token)["run"]
+				stored = frappe.db.get_value(tg.ASK, self.ask_row().name, "question")
+				self.assertEqual(stored, run["prompt"])
+				self.assertNotRegex(stored, "[<>]")
+				self.assertEqual(stored, tg.clean_name(f"@{BOT} {text}", tg.QUESTION_MAX))
+				self.assertIn(html.escape(json.dumps(stored, ensure_ascii=False)[1:-1]), card["text"])
+				# A Document save (the sanitizer's path) leaves it exactly as stored.
+				doc = frappe.get_doc(tg.ASK, self.ask_row().name)
+				doc.save(ignore_permissions=True)
+				self.assertEqual(frappe.db.get_value(tg.ASK, doc.name, "question"), stored)
+
+	def test_names_and_titles_are_plain_text_of_at_most_40(self):
+		self.assertEqual(tg.clean_name("<b>" + "n" * 60), "‹b›" + "n" * 37)
+		row = frappe.get_all(tg.GROUP, fields=["title", "bot_name"])[0]
+		self.assertNotRegex(row.title + row.bot_name, "[<>]")
+		self.assertLessEqual(len(row.title), tg.NAME_MAX)
+
+	def test_no_telegram_doctype_switches_the_sanitizer_off(self):
+		for dt in (tg.GROUP, tg.ASK, "Jarvis Channel Card", "Jarvis Channel Button", "Jarvis Channel Link"):
+			with self.subTest(dt=dt):
+				self.assertFalse(
+					[f.fieldname for f in frappe.get_meta(dt).fields if f.get("ignore_xss_filter")]
+				)
