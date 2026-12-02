@@ -322,6 +322,16 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	return result
 
 
+def _guest_args(args) -> dict:
+	"""A guest search's arguments as a dict (a JSON string is parsed; anything else is empty)."""
+	if isinstance(args, str):
+		try:
+			args = json.loads(args)
+		except ValueError:
+			return {}
+	return args if isinstance(args, dict) else {}
+
+
 def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | None = None) -> dict:
 	"""Whitelisted entry point for Jarvis tool dispatch.
 
@@ -402,6 +412,15 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 			)
 			frappe.local.response.http_status_code = 403
 			return _error("PermissionError", "Custom App Learning tools are unavailable in shared chats.")
+		if tool == "web_search" and not shared_session:
+			# Amendments 29, slice 2 item 3: a guest in a registered Telegram group has no
+			# session row; only the web search answers that key, never an ERP tool.
+			from jarvis.agents import telegram_groups
+
+			if (guest := telegram_groups.guest_context(session_key)) is not None:
+				from jarvis.agents import web
+
+				return {"ok": True, "data": web.guest_search(guest, _guest_args(args))}
 		try:
 			plugin_user = (
 				resolve_binding(session_key).actor if shared_session else legacy_session_user(session_key)

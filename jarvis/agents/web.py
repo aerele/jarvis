@@ -67,6 +67,12 @@ SEARCH_LIMIT = "This agent has done all the web searches it may do today. Try ag
 READ_LIMIT = "This agent has read all the pages it may read today. Try again tomorrow."
 NOT_THIS_AGENT = "This agent cannot use the web for this person now."
 OWN_SITE = "I cannot read this workspace's own sites from the web."
+# Amendments 29, slice 2 item 3: a guest in a registered Telegram group may search and read, on
+# top of the agent's own daily limits, within a small budget per guest per day.
+GUEST_SEARCHES_CONF, GUEST_SEARCHES = "agents_group_guest_searches_per_day", 10
+GUEST_READS_CONF, GUEST_READS = "agents_group_guest_reads_per_day", 20
+GUEST_SEARCH_LIMIT = "You have done all the web searches you may do here today. Try again tomorrow."
+GUEST_READ_LIMIT = "You have read all the pages you may read here today. Try again tomorrow."
 
 # Quick look: the plugin tells the site when the page reader could not read a page; the site audits
 # it (so the cases can be counted) and answers which line the agent gets. Never page text.
@@ -176,12 +182,21 @@ def check(
 	kind = KINDS.get(str(kind or "").strip().lower(), "")
 	if not kind:
 		frappe.throw("unknown web kind", frappe.ValidationError)
-	row, person = _agent_and_person(session_key)
+	from jarvis.agents import telegram_groups
+
+	guest = telegram_groups.guest_context(session_key)
+	if guest is not None:
+		row, person = guest.row, guest.owner
+		if unreadable:
+			# A guest gets the plain end, never the owner's computer.
+			return {"allowed": True, "message": HINT_NONE}
+	else:
+		row, person = _agent_and_person(session_key)
 	if unreadable:
 		return report_unreadable(row, person, kind, target, unreadable)
 	clean = clean_target(kind, target)
-	reason = _rule(rule) or _refusal(row, person, kind, target)
-	_audit(row.name, person, kind, clean, reason)
+	reason = _rule(rule) or _refusal(row, person, kind, target, guest=guest)
+	_audit(row.name, person, kind, clean, reason, guest=guest)
 	return {"allowed": not reason, "message": message_for(reason, kind) if reason else ""}
 
 
@@ -204,7 +219,9 @@ def report_unreadable(row, person: str, kind: str, target, why) -> dict:
 	same = {"agent": row.name, "person": person, "reason": UNREADABLE, "target": clean, "detail": detail}
 	recent = add_to_date(now_datetime(), seconds=-DUPLICATE_SECONDS)
 	if not frappe.db.exists(ACTION, {**same, "creation": [">=", recent]}):
-		frappe.get_doc({"doctype": ACTION, "kind": READ, "allowed": 1, **same}).insert(ignore_permissions=True)
+		frappe.get_doc({"doctype": ACTION, "kind": READ, "allowed": 1, **same}).insert(
+			ignore_permissions=True
+		)
 	return {"allowed": True, "message": hint_for(row)}
 
 
@@ -217,11 +234,7 @@ def hint_for(row) -> str:
 	tools = set(user_agents.effective_tools(row))
 	if set(user_agents.COMPUTER_TOOLS) <= tools:
 		return HINT_COMPUTER
-	if (
-		tools & set(user_agents.SETTINGS_TOOLS)
-		and computer.available()
-		and user_agents.computer_fits(row)
-	):
+	if tools & set(user_agents.SETTINGS_TOOLS) and computer.available() and user_agents.computer_fits(row):
 		return HINT_OFFER
 	return HINT_NONE
 
@@ -286,7 +299,7 @@ def _rule(rule) -> str:
 	return "guard_" + value if _RULE_RE.fullmatch(value) else "guard"
 
 
-def _refusal(row, person: str, kind: str, target) -> str:
+def _refusal(row, person: str, kind: str, target, guest=None) -> str:
 	from jarvis.agents import access
 
 	if not enabled():
@@ -302,7 +315,28 @@ def _refusal(row, person: str, kind: str, target) -> str:
 	used = _used_today(row.name, kind)
 	if used >= limits()[kind]:
 		return "limit"
+	if guest is not None and _guest_used_today(row.name, guest.sender, kind) >= _guest_limit(kind):
+		return "guest_limit"
 	return ""
+
+
+def _guest_limit(kind: str) -> int:
+	if kind == SEARCH:
+		return cint(frappe.conf.get(GUEST_SEARCHES_CONF) or GUEST_SEARCHES)
+	return cint(frappe.conf.get(GUEST_READS_CONF) or GUEST_READS)
+
+
+def _guest_used_today(agent: str, sender: str, kind: str) -> int:
+	"""Allowed calls of ``kind`` by this guest on this agent since midnight (server time)."""
+	start = get_datetime(getdate())
+	filters = {
+		"agent": agent,
+		"guest_sender_id": sender,
+		"kind": kind,
+		"allowed": 1,
+		"creation": [">=", start],
+	}
+	return frappe.db.count(ACTION, {**filters, "reason": ["!=", UNREADABLE]})
 
 
 _MESSAGES = {
@@ -315,6 +349,8 @@ _MESSAGES = {
 
 
 def message_for(reason: str, kind: str) -> str:
+	if reason == "guest_limit":
+		return GUEST_SEARCH_LIMIT if kind == SEARCH else GUEST_READ_LIMIT
 	if reason == "limit":
 		return SEARCH_LIMIT if kind == SEARCH else READ_LIMIT
 	return _MESSAGES.get(reason, NOT_TO_WEB)
@@ -328,20 +364,24 @@ def _used_today(agent: str, kind: str) -> int:
 	return frappe.db.count(ACTION, {**filters, "reason": ["!=", UNREADABLE]})
 
 
-def _audit(agent: str, person: str, kind: str, target: str, reason: str, detail: str = "") -> None:
+def _audit(
+	agent: str, person: str, kind: str, target: str, reason: str, detail: str = "", guest=None
+) -> None:
 	# system context: the audit row of the person's own agent call, written by the server.
-	frappe.get_doc(
-		{
-			"doctype": ACTION,
-			"agent": agent,
-			"person": person,
-			"kind": kind,
-			"target": target,
-			"allowed": 0 if reason else 1,
-			"reason": reason,
-			"detail": detail[:500],
-		}
-	).insert(ignore_permissions=True)
+	values = {
+		"doctype": ACTION,
+		"agent": agent,
+		"person": person,
+		"kind": kind,
+		"target": target,
+		"allowed": 0 if reason else 1,
+		"reason": reason,
+		"detail": detail[:500],
+	}
+	if guest is not None:
+		# A guest in a Telegram group: the owner pays, the row says who asked and where.
+		values.update(guest=1, guest_sender_id=guest.sender, guest_name=guest.name, group=guest.group)
+	frappe.get_doc(values).insert(ignore_permissions=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -353,36 +393,65 @@ def search(query=None, count=None, site=None, fresh=None) -> dict:
 	switches, the service and the daily limit are checked, the search service is asked and one
 	audit row is written (the engines that answered and those that did not go into its ``detail``,
 	never to the model). Raises a PermissionError outside a user agent's session or routine."""
-	from jarvis.agents import web_search_client
-
 	ctx = user_agents.agent_context()
 	if not ctx or not ctx.agent:
 		frappe.throw(NOT_THIS_AGENT, frappe.PermissionError)
 	row = frappe.db.get_value(user_agents.DOCTYPE, ctx.agent, "*", as_dict=True)
-	person = frappe.session.user
+	return _search(row, frappe.session.user, query, count, site, fresh)
+
+
+def guest_search(guest, args) -> dict:
+	"""The search tool for a guest in a registered Telegram group (``call_tool``'s guest path):
+	the same checks, service and audit as ``search``, with the agent's owner as the person, the
+	guest's own daily budget on top, and the guest on the audit row. Never an ERP read."""
+	args = args if isinstance(args, dict) else {}
+	if not search_for(guest.row) or SEARCH_TOOL not in tools_for(guest.row):
+		_audit(
+			guest.row.name,
+			guest.owner,
+			SEARCH,
+			clean_target(SEARCH, args.get("query")),
+			"no_search",
+			guest=guest,
+		)
+		return _failed(NO_SEARCH)
+	return _search(
+		guest.row,
+		guest.owner,
+		args.get("query"),
+		args.get("count"),
+		args.get("site"),
+		args.get("fresh"),
+		guest=guest,
+	)
+
+
+def _search(row, person: str, query, count, site, fresh, guest=None) -> dict:
+	from jarvis.agents import web_search_client
+
 	q = " ".join(str(query or "").split())
 	if problem := _argument_problem(q, site, fresh):
 		# Refused before the service, and recorded like every other refusal.
-		_audit(row.name, person, SEARCH, clean_target(SEARCH, q), "bad_args")
+		_audit(row.name, person, SEARCH, clean_target(SEARCH, q), "bad_args", guest=guest)
 		return _failed(problem)
 	raw_site = str(site or "").strip().lower()
 	host = public_host(raw_site) if raw_site else ""
 	n = max(1, min(MAX_COUNT, cint(count) or DEFAULT_COUNT))
 	target = clean_target(SEARCH, f"{q} site:{host}" if host else q)
-	if reason := _refusal(row, person, SEARCH, q):
-		_audit(row.name, person, SEARCH, target, reason)
+	if reason := _refusal(row, person, SEARCH, q, guest=guest):
+		_audit(row.name, person, SEARCH, target, reason, guest=guest)
 		return _failed(message_for(reason, SEARCH))
 	try:
 		out = web_search_client.query(q, n, host or None, fresh or None)
 	except web_search_client.SearchUnavailable:
-		_audit(row.name, person, SEARCH, target, "service_down")
+		_audit(row.name, person, SEARCH, target, "service_down", guest=guest)
 		return _failed(web_search_client.NOT_ANSWERING)
 	down = out.get("unresponsive_engines") or []
 	answered = sorted({r["engine"] for r in out["results"] if r.get("engine")})
 	detail = f"results {len(out['results'])}"
 	detail += f"; answered: {', '.join(answered)}" if answered else ""
 	detail += f"; engines down: {', '.join(down)}" if down else ""
-	_audit(row.name, person, SEARCH, target, "", detail)
+	_audit(row.name, person, SEARCH, target, "", detail, guest=guest)
 	if not out["results"]:
 		return {"done": True, "query": q, "results": [], "message": NO_RESULTS}
 	# The engine names are for the operator's audit row: the model gets the list without them.
@@ -671,7 +740,9 @@ def _count_followed(per_day: dict, web_rows, computer_rows) -> None:
 	looks: dict[tuple, list] = {}
 	for c in computer_rows:
 		if c.action == "browse":
-			looks.setdefault((c.agent, c.person, _bare(str(c.target or ""))), []).append(get_datetime(c.creation))
+			looks.setdefault((c.agent, c.person, _bare(str(c.target or ""))), []).append(
+				get_datetime(c.creation)
+			)
 	for r in web_rows:
 		if r.kind != READ or r.reason == UNREADABLE or not cint(r.allowed):
 			continue

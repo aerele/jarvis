@@ -13,7 +13,11 @@
   "target",
   "allowed",
   "reason",
-  "detail"
+  "detail",
+  "guest",
+  "guest_sender_id",
+  "guest_name",
+  "group"
  ],
  "fields": [
   {
@@ -62,6 +66,30 @@
    "fieldtype": "Small Text",
    "label": "Detail",
    "description": "For the operator: the number of results and the search engines that did not answer, or 'unreadable: <why>'. Never shown to the agent."
+  },
+  {
+   "fieldname": "guest",
+   "fieldtype": "Check",
+   "label": "Guest in a Telegram group",
+   "default": "0",
+   "description": "A person in a Telegram group who is not linked to Jarvis; the person above is the agent's owner (accounting)."
+  },
+  {
+   "fieldname": "guest_sender_id",
+   "fieldtype": "Data",
+   "label": "Guest Telegram id",
+   "search_index": 1
+  },
+  {
+   "fieldname": "guest_name",
+   "fieldtype": "Data",
+   "label": "Guest name",
+   "description": "Cleaned plain text from Telegram."
+  },
+  {
+   "fieldname": "group",
+   "fieldtype": "Data",
+   "label": "Telegram group (Jarvis Channel Group)"
   }
  ],
  "index_web_pages_for_search": 0,

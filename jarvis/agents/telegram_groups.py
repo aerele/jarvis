@@ -555,6 +555,46 @@ def _lock_ask(digest: str):
 	return rows[0] if rows else None
 
 
+# --- a guest's web search and page reads (slice 2, item 3) --------------------------------
+
+
+def guest_context(key: str):
+	"""``{row, owner, group, chat, sender, name}`` when ``key`` is a guest's group key now: a
+	person key with NO session row (so not a linked person's), the switches on, the group
+	registered, and a guest turn of this sender admitted in the last ``TURN_MIN`` minutes (the
+	plugin signs with the key ``channel_group`` gave that turn). Else None. The guest's name is
+	read once from the Bot API, cleaned, and kept on the turn row."""
+	match = PERSON_KEY_RE.fullmatch(key or "") if isinstance(key, str) else None
+	if not match or frappe.db.exists(channels.SESSION, {"session_key": key}):
+		return None
+	account, chat, sender = match.groups()
+	row = agent_row(account)
+	group = active_group(account, chat) if groups_on(row) else None
+	if not group:
+		return None
+	turns = frappe.db.get_values(
+		ASK,
+		{
+			"agent": row.name,
+			"chat_id": chat,
+			"guest_sender_id": sender,
+			"creation": [">=", add_to_date(now_datetime(), minutes=-TURN_MIN)],
+		},
+		["name", "guest_name"],
+		as_dict=True,
+		order_by="creation desc",
+		limit=1,
+	)
+	if not turns:
+		return None
+	name = turns[0].guest_name
+	if not name:
+		name = _guest_name(row.name, chat, sender)
+		frappe.db.set_value(ASK, turns[0].name, "guest_name", name, update_modified=False)
+	full = frappe.db.get_value(user_agents.DOCTYPE, row.name, "*", as_dict=True)
+	return frappe._dict(row=full, owner=row.owner, group=group.name, chat=chat, sender=sender, name=name)
+
+
 # --- the tool gate for group keys (``user_agents.tool_refusal``) ------------------------
 
 

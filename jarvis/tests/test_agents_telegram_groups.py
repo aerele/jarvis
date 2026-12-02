@@ -750,3 +750,127 @@ class TestRetention(GroupCase):
 		self.assertEqual(tg.purge_asks(), 2)
 		left = sorted(frappe.get_all(tg.ASK, pluck="status"))
 		self.assertEqual(left, ["Allowed", "Open", "Waiting"])
+
+
+WEB_ON = {
+	"agents_web_enabled": 1,
+	"agents_web_search_url": "http://127.0.0.1:18850",
+	"agents_web_search_token": "t" * 40,
+}
+HITS = {"results": [{"title": "Weather", "url": "https://example.com/w", "snippet": "Sunny", "engine": "e1"}]}
+
+
+class TestGuestWeb(GroupCase):
+	"""Slice 2, item 3: a guest may search and read the web for general questions, on the owner's
+	account, within the guest's own budget, and nothing else."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch.dict(frappe.conf, WEB_ON))
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 1, update_modified=False)
+		self.register()
+		self.key = self.guest_turn(text=f"@{BOT} weather in Chennai today?")
+		self.addCleanup(
+			lambda: frappe.db.delete("Jarvis Web Action", {"agent": self.agent.name}) or frappe.db.commit()
+		)
+
+	def check(self, kind="search", target="weather Chennai", key=None, **kw):
+		from jarvis.agents import web
+
+		frappe.set_user("Guest")
+		try:
+			return web.check(key or self.key, kind, target, **kw)
+		finally:
+			frappe.set_user("Administrator")
+
+	def rows(self):
+		return frappe.get_all(
+			"Jarvis Web Action",
+			filters={"agent": self.agent.name},
+			fields=["person", "kind", "allowed", "reason", "guest", "guest_sender_id", "guest_name", "group"],
+			order_by="creation asc",
+		)
+
+	def test_a_guest_turn_has_a_guest_context_a_linked_or_stale_one_has_none(self):
+		ctx = tg.guest_context(self.key)
+		self.assertEqual((ctx.owner, ctx.sender, ctx.chat), (OWNER, GUEST, CHAT))
+		self.assertEqual(ctx.name, "Eve ‹b›Mallory‹/b›")
+		self.msg(f"@{BOT} hi")
+		self.assertIsNone(tg.guest_context(tg.person_key(self.account, CHAT, SENDER)))
+		self.assertIsNone(tg.guest_context(tg.person_key(self.account, CHAT, "5550777")))
+		self.assertIsNone(tg.guest_context(tg.grant_key(self.account, CHAT, "abcdefghij")))
+		frappe.db.set_value(
+			tg.ASK, {"guest_sender_id": GUEST}, "creation", add_to_date(now_datetime(), minutes=-31)
+		)
+		self.assertIsNone(tg.guest_context(self.key))
+
+	def test_a_guest_search_and_read_are_allowed_and_audited_as_the_guest_on_the_owners_account(self):
+		self.assertEqual(self.check(), {"allowed": True, "message": ""})
+		self.assertEqual(self.check("read", "https://example.com/w")["allowed"], True)
+		for row in self.rows():
+			self.assertEqual((row.person, row.guest, row.guest_sender_id, row.allowed), (OWNER, 1, GUEST, 1))
+			self.assertEqual(row.guest_name, "Eve ‹b›Mallory‹/b›")
+			self.assertTrue(row.group)
+
+	def test_the_guest_web_budget_is_its_own_and_counted_per_guest(self):
+		from jarvis.agents import web
+
+		with patch.dict(frappe.conf, {web.GUEST_SEARCHES_CONF: 1, web.GUEST_READS_CONF: 1}):
+			self.assertTrue(self.check()["allowed"])
+			out = self.check()
+			self.assertEqual(out, {"allowed": False, "message": web.GUEST_SEARCH_LIMIT})
+			self.assertTrue(self.check("read", "https://example.com/a")["allowed"])
+			self.assertEqual(self.check("read", "https://example.com/b")["message"], web.GUEST_READ_LIMIT)
+			other = self.guest_turn(sender="5550300", message_id=12)
+			self.assertTrue(self.check(key=other)["allowed"])
+		self.assertEqual(self.rows()[1].reason, "guest_limit")
+
+	def test_the_site_web_switch_off_or_the_agent_web_off_refuses(self):
+		from jarvis.agents import web
+
+		with patch.dict(frappe.conf, {"agents_web_enabled": 0}):
+			self.assertEqual(self.check()["message"], web.WEB_SITE_OFF)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		self.assertEqual(self.check()["message"], web.WEB_OFF)
+
+	def test_a_page_the_reader_could_not_read_gives_a_guest_the_plain_end(self):
+		from jarvis.agents import web
+
+		out = self.check("read", "https://example.com/x", unreadable="blocked")
+		self.assertEqual(out, {"allowed": True, "message": web.HINT_NONE})
+
+	def test_the_search_tool_answers_a_guest_key_and_no_other_tool_does(self):
+		from jarvis import api
+
+		headers = {"X-Jarvis-Token": "tok", "X-Jarvis-Session": self.key}
+		with (
+			patch("jarvis.api._get_header", side_effect=lambda h: headers.get(h)),
+			patch("jarvis.api.validate_plugin_request", return_value=self.key),
+			patch("jarvis.agents.web_search_client.query", return_value=HITS),
+		):
+			frappe.set_user("Guest")
+			try:
+				found = api._call_tool("web_search", {"query": "weather Chennai"})
+				erp = api._call_tool("get_list", {"doctype": "Customer"})
+				memory = api._call_tool("recall", {})
+			finally:
+				frappe.set_user("Administrator")
+		self.assertTrue(found["ok"], found)
+		self.assertEqual(
+			found["data"]["results"],
+			[{"title": "Weather", "url": "https://example.com/w", "snippet": "Sunny"}],
+		)
+		self.assertFalse(erp["ok"])
+		self.assertFalse(memory["ok"])
+		self.assertEqual(self.rows()[-1].guest, 1)
+
+	def test_a_guest_search_follows_the_query_rules_and_the_switches(self):
+		from jarvis.agents import web
+
+		ctx = tg.guest_context(self.key)
+		self.assertEqual(web.guest_search(ctx, {"query": "!g secret"})["message"], web.BAD_QUERY)
+		with patch.dict(frappe.conf, {"agents_web_search_url": ""}):
+			self.assertEqual(web.guest_search(ctx, {"query": "weather"})["message"], web.NO_SEARCH)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
+		ctx = tg.guest_context(self.key)
+		self.assertFalse(web.guest_search(ctx, {"query": "weather"})["done"])
