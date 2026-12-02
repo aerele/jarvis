@@ -265,9 +265,32 @@
 		</template>
 		<div v-else class="flex-1" />
 
-		<!-- 5. footer: collapse toggle (desktop only — a drawer has nothing to
-		     collapse to, and it closes via the scrim / nav tap) -->
-		<div v-if="!store.mobile" class="m-2 flex items-center gap-1">
+		<!-- 5. connectors shortcut + collapse toggle -->
+		<SidebarLink
+			label="Connectors"
+			class="mx-2 mt-1"
+			:is-collapsed="collapsed"
+			:is-active="store.settingsOpen && store.settingsSection === 'connectors'"
+			:on-click="openConnectors"
+		>
+			<template #icon>
+				<svg
+					class="size-4 shrink-0 text-ink-gray-8"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.7"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M12 22v-5" />
+					<path d="M9 8V2" />
+					<path d="M15 8V2" />
+					<path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+				</svg>
+			</template>
+		</SidebarLink>
+		<div v-if="!store.mobile" class="m-2 mt-1 flex items-center gap-1">
 			<SidebarLink
 				label="Collapse"
 				class="min-w-0 flex-1"
@@ -569,6 +592,11 @@ function resetOrder() {
 	navLinks.value = [...TOP_DEFS];
 	moreLinks.value = [...MORE_DEFS];
 	persistOrder();
+}
+
+function openConnectors() {
+	if (store.mobile) store.mobileDrawerOpen = false;
+	store.openSettings("connectors");
 }
 
 // Starred pinned on top; starred + recent capped at 50 rows total (D6).
