@@ -222,6 +222,9 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 
 	origin = state.get(S.TELEGRAM_KEY) or {}
 	account, sender = origin.get("account"), origin.get("sender")
+	# A run asked for in a registered group goes back to that group (Amendments 29), else the
+	# person's private chat; a group that is no longer registered falls back to the private chat.
+	chat = origin.get("chat") if isinstance(origin.get("chat"), str) else sender
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True)
 	if not routine or not isinstance(account, str) or not isinstance(sender, str):
 		return
@@ -231,6 +234,12 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		return
 	if not access.may_use(routine.agent, row.run_user):
 		return
+	in_group = chat != sender
+	if in_group:
+		from jarvis.agents import telegram_groups
+
+		if telegram_groups.group_refusal(account, chat):
+			chat, in_group = sender, False
 	key = f"{run}:{row.approval_request}" if status == "waiting" else f"{run}:end"
 	if not frappe.cache.set(frappe.cache.make_key(TOLD_KEY.format(key)), 1, ex=TOLD_TTL_SEC, nx=True):
 		return
@@ -243,7 +252,7 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		lines = layout.routine_result(title, _("Waiting for your approval: {0} item(s).").format(count))
 		if not link:
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
-		telegram_buttons.send_with(routine.agent, sender, lines, [], links=[link])
+		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
 		return
 	detail = _plain(row.error or "")
 	if label and status != "completed" and detail:
@@ -257,4 +266,8 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		more = "\n".join(line.plain for line in rest)
 		buttons.append(telegram_buttons.make("show_more", run=run, rest=more, **who))
 	link = telegram_out.url_button(_("Open in Jarvis"), "/jarvis/agents")
+	if in_group:
+		# Buttons in a group could be pressed by anyone and are refused there: the result only.
+		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
+		return
 	telegram_buttons.send_with(routine.agent, sender, first, [buttons], links=[link])

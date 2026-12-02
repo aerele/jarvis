@@ -121,7 +121,7 @@ def _approve(card, user: str) -> dict:
 		shown = frappe.parse_json(row.card) if isinstance(row.card, str) else row.card
 		if not (isinstance(shown, dict) and shown.get("approve") is True):
 			raise _Refused(TOO_LONG)
-		if not telegram_cards.is_full(row.tool, sealed):
+		if row.tool not in telegram_cards.SELF_TOOLS and not telegram_cards.is_full(row.tool, sealed):
 			raise _Refused(TOO_LONG)
 
 	before = frappe.flags.get(_own_records.CONFIRM_FLAG)

@@ -882,7 +882,14 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent is switched off, so it cannot use tools. Its owner can turn it on."
 	if normalize_tool(tool) in AGENT_BUILDER_TOOLS:
 		return "An agent cannot build or change agents. Ask in the main Jarvis chat instead."
-	if normalize_tool(tool) in ROUTINE_TOOLS and not web:
+	# The agent's own routines and settings: its web chat and a linked person's own Telegram chat
+	# (private, or their own turn in a group; owner, 2026-12-02). Their scope checks the person.
+	own_chat = (
+		web
+		or channels.TELEGRAM_KEY_RE.fullmatch(key)
+		or (group and not telegram_groups.GRANT_KEY_RE.fullmatch(key))
+	)
+	if normalize_tool(tool) in ROUTINE_TOOLS and not own_chat:
 		return "An agent adds routines only in its own chat in Jarvis, not here."
 	if (
 		normalize_tool(tool) in ROUTINE_TOOLS
@@ -913,8 +920,9 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	# session-start warm-up of every agent session passes quietly. The runtime allowlist
 	# (``effective_tools``) still hands the model the tool only while memory is on.
 	name = normalize_tool(tool)
+	own_tool = name in ROUTINE_TOOLS or name in SETTINGS_TOOLS
 	if name != "recall" and name not in set(effective_tools(row)):
-		if not web and name not in MEMORY_TOOLS and not is_pure_read(name):
+		if not web and name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			# On a channel the Telegram sentence wins: whatever the picks, nothing that
 			# changes, sends or makes a file runs there.
 			return TELEGRAM_READ_ONLY
@@ -928,7 +936,9 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		# this agent let a change park a Telegram card (Amendments 26: Approve / Reject
 		# buttons in the person's own chat; ``telegram_cards``). The switch is read first,
 		# so the agent's column is read only while it is on.
-		if name not in MEMORY_TOOLS and not is_pure_read(name):
+		# The routine and settings tools decide themselves: reads and run / off / stop act at once,
+		# a widening change parks a Telegram card (``telegram_cards.park`` checks the switches).
+		if name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			from jarvis.agents import telegram_cards
 
 			if not telegram_cards.may_card(row.name, name):

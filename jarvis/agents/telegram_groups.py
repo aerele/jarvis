@@ -124,10 +124,11 @@ TOO_LONG_NOTE = (
 )
 SOMEONE = "Someone"
 
-# Never in a group turn, linked people included (R6).
-GROUP_CLOSED = frozenset(
-	{*user_agents.SETTINGS_TOOLS, *user_agents.COMPUTER_TOOLS, *user_agents.BUILDER_TOOLS}
-)
+# Never in a group turn, linked people included (R6). The agent's own routines and settings are
+# open to a linked person's own turn (owner, 2026-12-02), never to a guest or an allowed request.
+GROUP_CLOSED = frozenset({*user_agents.COMPUTER_TOOLS, *user_agents.AGENT_BUILDER_TOOLS})
+OWN_AFFAIRS = frozenset({*user_agents.ROUTINE_TOOLS, *user_agents.SETTINGS_TOOLS})
+OWNER_AFFAIRS = "Only {owner} can ask me about my routines and settings."
 # A guest's allowed request opens ERP reads only (R3): never memory, connected apps, files or
 # exports, or the web (those are the owner's own, or outside the ERP).
 GRANT_CLOSED = frozenset(
@@ -385,7 +386,18 @@ def _over_limits(agent: str, chat: str, sender: str) -> bool:
 # --- a guest turn tries a tool (``channel_ask``) --------------------------------------
 
 
-def ask(signed_key: str) -> dict:
+def owner_affairs(account: str, chat: str) -> str:
+	"""The honest sentence for a guest or an allowed request asking about the agent's own
+	routines or settings (no card: they are the owner's own affairs)."""
+	row = agent_row(account)
+	if not row:
+		return OWNER_AFFAIRS.format(owner="the owner")
+	sender = owner_sender(account, row.owner)
+	name = telegram_name(row.name, chat, sender, row.owner) if sender else display_name(row.owner)
+	return OWNER_AFFAIRS.format(owner=clean_name(name) or "the owner")
+
+
+def ask(signed_key: str, tool: str | None = None) -> dict:
 	"""``{ok: True, kind}`` for a linked person's or a grant key (the tool goes on to
 	``call_tool``), else ``{ok: False, kind: "guest", text}``: the note the model reads. The
 	first closed tool of a guest turn parks ONE ask card in the group, addressed to the owner."""
@@ -400,6 +412,9 @@ def ask(signed_key: str) -> dict:
 	row = agent_row(account)
 	if not groups_on(row) or not active_group(account, chat):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	if user_agents.normalize_tool(str(tool or "")) in OWN_AFFAIRS:
+		# The owner's own affairs: an honest line, no ask card.
+		return {"ok": False, "kind": "guest", "text": owner_affairs(account, chat)}
 	turn = _latest_turn(row.name, chat, sender)
 	if not turn:
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
@@ -859,6 +874,8 @@ def tool_refusal(key: str, user: str, tool: str) -> str | None:
 	grant = GRANT_KEY_RE.fullmatch(key)
 	if not grant:
 		return None
+	if tool in OWN_AFFAIRS:
+		return owner_affairs(grant.group(1), grant.group(2))
 	if tool in GRANT_CLOSED:
 		return NOT_IN_GROUP
 	row = frappe.db.get_value(

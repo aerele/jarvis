@@ -65,6 +65,9 @@ UNKNOWN_SWITCH = "Say which: {0}."
 NO_CHANGE = "Give at least one of: agent_name, instructions, model_ref."
 CHANGED = "My settings changed after the card was made, so nothing was done. Ask me again."
 NOT_AN_APP = "You have no connected app by that name."
+CONNECT_ON_TELEGRAM = (
+	"Connecting an app needs the person's own sign-in in the browser. Open Jarvis to connect it."
+)
 CONNECT_NOTE = (
 	"Connecting an app needs your own sign-in, so only you can do it: open this link and pick the app."
 )
@@ -112,6 +115,10 @@ def run(args: dict) -> dict:
 	if action == "apps":
 		return apps(agent, user)
 	if action == "connect":
+		context = user_agents.agent_context()
+		if context is not None and context.get("channel"):
+			# Telegram (owner, 2026-12-02): connecting needs the person's own sign-in in the browser.
+			return {"note": CONNECT_ON_TELEGRAM}
 		return {"link": CONNECT_LINK, "note": CONNECT_NOTE}
 	if action == "disconnect":
 		return disconnect(user, args.get("app"))

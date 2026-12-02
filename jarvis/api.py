@@ -869,7 +869,7 @@ def channel_group(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def channel_ask() -> dict:
+def channel_ask(tool: str | None = None) -> dict:
 	"""A guest's turn in a group tried a tool (Amendments 29). Signed like ``call_tool`` with the
 	turn's own key; the site parks one ask card for the agent's owner. Returns ``{ok, kind,
 	text?}`` (``telegram_groups.ask``)."""
@@ -880,7 +880,7 @@ def channel_ask() -> dict:
 		return _error(e.code, e.message)
 	from jarvis.agents import telegram_groups
 
-	return telegram_groups.ask(signed_key)
+	return telegram_groups.ask(signed_key, tool)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])

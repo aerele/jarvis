@@ -59,13 +59,26 @@ STATE_WORDS = {
 # who may
 # --------------------------------------------------------------------------- #
 def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
-	"""``(agent row name, person)`` when the call is an interactive web chat of a user agent
-	with a person who may use it; ``refusal`` otherwise. Fails closed."""
+	"""``(agent row name, person)`` when the call is a person's own interactive chat with a user
+	agent they may use: its web chat, their Telegram private chat, or their own turn in a
+	registered Telegram group (owner, 2026-12-02: "anything can be done via chat also"). A routine
+	run, a scheduled turn, a guest and an allowed request are refused. Fails closed."""
+	scope = person_scope(refusal)
+	return scope.agent, scope.user
+
+
+def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
+	"""``{agent, user, telegram}``: ``telegram`` is None in the web chat, else ``{account, sender,
+	chat}`` of the person's Telegram chat (``chat`` is the group for a group turn). The person is
+	only ever the session row's user (``frappe.session.user`` of the signed call), re-checked
+	fresh against the link and the agent."""
 	from jarvis.tools._agent_run_ctx import get_session_key
 
 	context = user_agents.agent_context()
-	if context is None or not context.agent or context.routine or context.get("channel"):
+	if context is None or not context.agent or context.routine:
 		raise PermissionDeniedError(refusal)
+	if context.get("channel"):
+		return _telegram_scope(context.agent, get_session_key() or "", refusal)
 	key = get_session_key()
 	conversation = frappe.db.get_value(
 		"Jarvis Conversation", {"session_key": key}, ["owner", "agent_initiated"], as_dict=True
@@ -76,7 +89,29 @@ def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
 		raise PermissionDeniedError(refusal)
 	if not access.may_use(context.agent, user):
 		raise PermissionDeniedError(refusal)
-	return context.agent, user
+	return frappe._dict(agent=context.agent, user=user, telegram=None)
+
+
+def _telegram_scope(agent: str, key: str, refusal: str) -> frappe._dict:
+	"""A linked person's own Telegram chat: their private key, or their person key in a registered
+	group with a session row (a guest has none; an allowed request's grant key never counts)."""
+	from jarvis.agents import channels, telegram_groups
+
+	user = frappe.session.user
+	if not user or user == "Guest" or not access.may_use(agent, user):
+		raise PermissionDeniedError(refusal)
+	if parts := channels.sender_of_key(key):
+		account, sender = parts
+		chat = sender
+	elif match := telegram_groups.PERSON_KEY_RE.fullmatch(key):
+		account, chat, sender = match.groups()
+		if not frappe.db.exists(channels.SESSION, {"session_key": key, "user": user}):
+			raise PermissionDeniedError(refusal)
+	else:
+		raise PermissionDeniedError(refusal)
+	if channels.link_refusal(key, user):
+		raise PermissionDeniedError(refusal)
+	return frappe._dict(agent=agent, user=user, telegram={"account": account, "sender": sender, "chat": chat})
 
 
 def _this_chat() -> str | None:
@@ -174,10 +209,16 @@ def run_words(dto: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def change_now(action: str, routine) -> dict:
 	"""``run``, ``off`` or ``stop`` of one of the person's routines on this agent."""
-	agent, user = chat_scope()
+	scope = person_scope()
+	agent, user = scope.agent, scope.user
 	row = _own(agent, user, routine)
 	if action == "run":
-		run = runner.start(row.name, trigger="manual", run_user=user, chat=_this_chat())
+		if scope.telegram:
+			# Asked on Telegram: the result goes back to that chat (the group only for the routine's
+			# owner, which ``_own`` already holds: a routine is run only by its owner).
+			run = runner.start(row.name, trigger="manual", run_user=user, telegram=dict(scope.telegram))
+		else:
+			run = runner.start(row.name, trigger="manual", run_user=user, chat=_this_chat())
 		return {"name": row.name, "run": run, "state": STATE_WORDS["queued"], "note": STARTED}
 	if action == "off":
 		with store_scope():

@@ -112,6 +112,12 @@ def refuse_agent_session(routine: bool = False) -> None:
 		return
 	if routine and context.agent and not context.routine and not context.get("channel"):
 		return
+	if routine and context.agent and not context.routine and context.get("channel"):
+		# A linked person's own Telegram chat (owner, 2026-12-02): the same scope as the web chat.
+		from jarvis.agents import self_routines
+
+		self_routines.person_scope()
+		return
 	raise PermissionDeniedError(
 		"An agent cannot build or change agents. Ask in the main Jarvis chat instead."
 	)

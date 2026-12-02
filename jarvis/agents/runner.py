@@ -210,6 +210,9 @@ def start(
 		state[S.CHAT_KEY] = chat
 	if telegram:
 		state[S.TELEGRAM_KEY] = {"account": telegram["account"], "sender": telegram["sender"]}
+		if isinstance(telegram.get("chat"), str) and telegram["chat"] != telegram["sender"]:
+			# Asked in a registered group (Amendments 29): the result goes back there.
+			state[S.TELEGRAM_KEY]["chat"] = telegram["chat"]
 	first = step_registry.ordered(step_rows)
 	values = {
 		"routine": routine,

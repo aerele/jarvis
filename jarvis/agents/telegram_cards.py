@@ -34,6 +34,9 @@ NAMESPACE = "jv"
 TTL_MIN = 10
 # T-3 (open): the changes a Telegram card may carry. Everything else stays read only there.
 CARD_TOOLS = frozenset({"create_doc", "update_doc"})
+# The agent's own routines and settings (owner, 2026-12-02 "anything can be done via chat also"):
+# a widening change parks a Telegram card whose text is built from the web card of the sealed call.
+SELF_TOOLS = frozenset({"save_routine", "my_settings"})
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
 LIVE = ("Sending", "Pending", "Deciding")
 WAITING = (
@@ -61,7 +64,7 @@ def site_on() -> bool:
 def may_card(agent_name: str, tool: str) -> bool:
 	"""For ``tool_refusal`` on a channel key: may this change park a Telegram card. The
 	site switch is read first, so the agent column is read only once it is on."""
-	if tool not in CARD_TOOLS or not site_on():
+	if (tool not in CARD_TOOLS and tool not in SELF_TOOLS) or not site_on():
 		return False
 	return bool(cint(frappe.db.get_value(user_agents.DOCTYPE, agent_name, AGENT_FIELD)))
 
@@ -98,16 +101,21 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 
 		if telegram_groups.group_refusal(account, chat):
 			return api._error("PermissionError", user_agents.TELEGRAM_READ_ONLY)
-	if special or api._is_bulk_call(args):
+	if tool not in SELF_TOOLS and (special or api._is_bulk_call(args)):
 		return api._error("PermissionError", NOT_HERE)
 	card_name = _reserve(agent, account, sender, user, tool, chat)
 	if not card_name:
 		return api._error("ConfirmationPendingError", ONE_AT_A_TIME)
 	# Decided from the very call that is sealed below; checked again at the press.
 	# The record as the person sees it now (update: title and old values), display only.
-	view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
-	full = is_full(tool, args, view)
-	text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+	if tool in SELF_TOOLS:
+		self_text = self_card_text((preview or {}).get("card") if isinstance(preview, dict) else None)
+		full = bool(self_text)
+		text = self_text or SELF_TOO_LONG
+	else:
+		view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
+		full = is_full(tool, args, view)
+		text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
 	if chat != sender:
 		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
 		# (built by the site from their link), so Telegram notifies them.
@@ -132,6 +140,42 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 	_set(card_name, status="Pending", message_id=str(message_id))
 	note = WAITING if full else NOT_FULL_NOTE
 	return {"ok": True, "data": {"status": "pending_confirmation", "tool": tool, "note": note}}
+
+
+SELF_TOO_LONG = "This change is too long to show here. Open Jarvis to see it all."
+
+
+def self_card_text(card) -> str:
+	"""The Telegram text of a routine or settings card, built from the web card of the sealed
+	call (never model text): the headline in bold, then each row "Label: value", each step, each
+	"will" line; every piece escaped. "" when there is no card or it does not fit one message."""
+	import html
+
+	from jarvis.agents.telegram_card_text import MAX_TEXT
+
+	if not isinstance(card, dict):
+		return ""
+	head = card.get("headline") or (
+		f"New routine {card.get('title')}" if card.get("kind") == "routine" else ""
+	)
+	lines = [f"<b>{html.escape(str(head))}</b>"] if head else []
+	if card.get("kind") == "routine":
+		trigger = card.get("trigger") or {}
+		when = trigger.get("text") or ""
+		if when:
+			lines.append(f"When: {html.escape(str(when))}")
+		lines += [f"{i}. {html.escape(str(step))}" for i, step in enumerate(card.get("steps") or [], 1)]
+		lines += [html.escape(str(w)) for w in card.get("will") or []]
+		lines.append("Saved switched off.")
+	for row in card.get("rows") or []:
+		if isinstance(row, dict):
+			lines.append(
+				f"{html.escape(str(row.get('label') or ''))}: {html.escape(str(row.get('value') or ''))}"
+			)
+	if card.get("text"):
+		lines.append(html.escape(str(card["text"])))
+	text = "\n".join(line for line in lines if line)
+	return text if text and len(text) <= MAX_TEXT else ""
 
 
 def send_card(agent: str, chat_id: str, text: str, token: str, *, approve: bool = True) -> int | None:
