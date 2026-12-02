@@ -582,5 +582,6 @@ class TestFileCards(FilesCase):
 		decided = self.press(message_id=int(self.card().message_id))
 		self.assertTrue(decided["ok"], decided)
 		self.assertTrue(
-			frappe.db.exists("File", {"attached_to_doctype": "ToDo", "attached_to_name": todo.name})
+			frappe.db.exists("File", {"attached_to_doctype": "ToDo", "attached_to_name": todo.name}),
+			(decided, self.pa_status()),
 		)
