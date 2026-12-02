@@ -19,7 +19,16 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.payment_calendar import eligibility, read_log, routing, shadow, snapshot, sources, store
+from jarvis.payment_calendar import (
+	compatibility,
+	eligibility,
+	read_log,
+	routing,
+	shadow,
+	snapshot,
+	sources,
+	store,
+)
 from jarvis.payment_calendar import permissions as calendar_permissions
 from jarvis.payment_calendar.access import ScopeChanged, authorize_scope
 from jarvis.payment_calendar.scope import normalize_scope
@@ -73,13 +82,18 @@ class MatrixCase(TestCase):
 		self.addCleanup(self.settings_patch.stop)
 		# The field gate must not depend on the live permlevels and masks of the shared site.
 		self.masked = {}
-		for target, kwargs in (
-			("jarvis.payment_calendar.eligibility.get_permitted_fields", {"side_effect": permitted_all}),
-			(
-				"frappe.model.meta.Meta.get_masked_fields",
-				{"autospec": True, "side_effect": lambda meta, *a, **k: self.masked.get(meta.name, [])},
-			),
-		):
+		patches = [
+			("jarvis.payment_calendar.eligibility.get_permitted_fields", {"side_effect": permitted_all})
+		]
+		if compatibility.has_native_field_masks():
+			# Frappe 15 has no Meta.get_masked_fields, and the reader does not ask for it there.
+			patches.append(
+				(
+					"frappe.model.meta.Meta.get_masked_fields",
+					{"autospec": True, "side_effect": lambda meta, *a, **k: self.masked.get(meta.name, [])},
+				)
+			)
+		for target, kwargs in patches:
 			patcher = patch(target, **kwargs)
 			patcher.start()
 			self.addCleanup(patcher.stop)
@@ -220,25 +234,34 @@ class MatrixCase(TestCase):
 				self.assertTrue(self.rows(routed[1], side), side)
 		return routed
 
-	def assert_refused_like_today(self, user, restrictions=(), expect_too_large=True, empty_by_today=()):
+	def assert_refused_like_today(
+		self, user, restrictions=(), expect_too_large=True, empty_by_today=(), refused_by_today=None
+	):
 		"""`too_large` as today gives it above the guard; the reader returns no row.
 
 		`empty_by_today`: a side the user sees no voucher of, so today's own guard (a count of the user's
 		vouchers) does not trip and today serves it, empty, with no reader involved.
+		`refused_by_today`: a side -> code that today refuses before its guard (v15 refuses a Receivable read of a
+		Sales Person scoped user with `restricted_obligations`); the router answers the same, no reader involved.
 		"""
+		refused_by_today = refused_by_today or {}
 		with self.spies() as spy:
 			routed = self.collect(user, mode="on", guard="above", restrictions=restrictions)
 		today = self.collect(user, mode="off", guard="above", restrictions=restrictions)
 		self.assert_replies_equal(routed, today, "routed vs today above the guard")
 		self.assertEqual(spy.served, [], "the reader returned rows")
 		for side in SIDES:
+			if side in refused_by_today:
+				self.assertIsNone(routed[1]["sources"][side], side)
+				self.assertEqual(routed[1]["unavailable"][side], refused_by_today[side], side)
+				continue
 			if side in empty_by_today:
 				self.assertEqual(self.rows(routed[1], side), [], side)
 				continue
 			self.assertIsNone(routed[1]["sources"][side], side)
 			if expect_too_large:
 				self.assertEqual(routed[1]["unavailable"][side], "too_large", side)
-		if not empty_by_today:
+		if not empty_by_today and not refused_by_today:
 			spy.assemble.assert_not_called()
 		return routed
 
@@ -253,7 +276,6 @@ class SpyBox:
 		self.served = served  # what the reader returned: rows it served
 
 
-@v16_only(GATE_NO_MASKED_FIELDS)
 class TestRoutedReplyMatchesToday(MatrixCase):
 	def test_an_unrestricted_user_is_served_and_equal(self):
 		self.assert_served_equal(self.new_user())
@@ -357,9 +379,13 @@ class TestRoutedReplyMatchesToday(MatrixCase):
 		self.assert_refused_like_today(self.new_user(permit=("Supplier", self.fx.supplier)))
 
 	def test_a_sales_person_permission_is_refused_like_today(self):
-		self.assert_refused_like_today(
-			self.new_user(permit=("Sales Person", self.sales_person())), empty_by_today=("Receivable",)
-		)
+		"""v16: today serves the Receivable side empty (its report filters by Sales Person); v15: today refuses
+		the side with `restricted_obligations` (`require_obligation_scope`), and the router answers the same."""
+		user = self.new_user(permit=("Sales Person", self.sales_person()))
+		if compatibility.source_profile().major == "15":
+			self.assert_refused_like_today(user, refused_by_today={"Receivable": "restricted_obligations"})
+		else:
+			self.assert_refused_like_today(user, empty_by_today=("Receivable",))
 
 	def test_an_owner_only_user_is_refused_like_today(self):
 		real = calendar_permissions.get_role_permissions
@@ -405,6 +431,7 @@ class TestRoutedReplyMatchesToday(MatrixCase):
 			],
 		)
 
+	@v16_only(GATE_NO_MASKED_FIELDS)
 	def test_a_masked_field_is_refused_like_today(self):
 		self.masked = {"Sales Invoice": [frappe._dict(fieldname="outstanding_amount")]}
 		self.assert_refused_like_today(self.new_user(), expect_too_large=False)
