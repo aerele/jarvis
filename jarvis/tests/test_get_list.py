@@ -1,3 +1,6 @@
+import time
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -6,7 +9,14 @@ from jarvis.exceptions import (
 	PermissionDeniedError,
 	ResultTooLargeError,
 )
-from jarvis.tools.get_list import ROW_GUARD, get_list
+from jarvis.tools.get_list import (
+	ROW_GUARD,
+	RequestedFieldsDeniedError,
+	_entry_fieldnames,
+	_idents,
+	_list_rows,
+	get_list,
+)
 
 
 def _ensure_master_data():
@@ -225,3 +235,192 @@ class TestGetList(FrappeTestCase):
 			parent_doctype="Anything",
 		)
 		self.assertEqual({r["name"] for r in rows}, {"Jarvis List A", "Jarvis List B"})
+
+	# ``_list_rows(probe=True)`` is the dashboard runner's completeness-aware read: it
+	# shares the public tool's validation and permission path and reads one row past
+	# the limit to say whether more rows exist.
+	PROBE_FILTERS = {"customer_name": ["like", "Jarvis List%"]}
+
+	def _probe(self, **kwargs):
+		return _list_rows(
+			"Customer", filters=self.PROBE_FILTERS, probe=True, **{"fields": ["name"], **kwargs}
+		)
+
+	def test_reports_more_rows_when_matches_exceed_the_limit(self):
+		rows, has_more, _ = self._probe(limit=1)
+		self.assertEqual(len(rows), 1)
+		self.assertTrue(has_more)
+
+	def test_reports_no_more_rows_on_an_exact_fit(self):
+		rows, has_more, _ = self._probe(limit=2)
+		self.assertEqual(len(rows), 2)
+		self.assertFalse(has_more)
+
+	def test_public_limit_ceiling_stays_1000_while_the_probe_reads_one_extra(self):
+		with self.assertRaises(InvalidArgumentError):
+			get_list(doctype="Customer", fields=["name"], limit=1001)
+		with patch.object(frappe, "get_list", return_value=[]) as fetch:
+			self._probe(limit=1000)
+		self.assertEqual(fetch.call_args.kwargs["limit"], 1001)
+
+	def test_public_tool_reads_exactly_the_limit_and_keeps_its_shape(self):
+		with patch.object(frappe, "get_list", return_value=[{"name": "a"}]) as fetch:
+			rows = get_list(doctype="Customer", fields=["name"], limit=7)
+		self.assertEqual(fetch.call_args.kwargs["limit"], 7)
+		self.assertEqual(rows, [{"name": "a"}])
+
+	def test_refuses_a_requested_field_the_viewer_cannot_read(self):
+		for fields in (["customer_type"], ["count(customer_type) as total"]):
+			with (
+				patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+				patch.object(frappe, "get_list") as fetch,
+				self.assertRaises(PermissionDeniedError) as denied,
+			):
+				self._probe(fields=fields)
+			self.assertIn("customer_type", str(denied.exception))
+			fetch.assert_not_called()
+
+	def test_runs_the_publics_doctype_permission_check(self):
+		with (
+			patch.object(frappe, "has_permission", return_value=False),
+			self.assertRaises(PermissionDeniedError),
+		):
+			self._probe(limit=1)
+
+	def test_probe_reads_a_child_table_through_its_parent(self):
+		rows, has_more, _ = _list_rows(
+			"Contact Email",
+			fields=["email_id"],
+			filters={"parent": self.contact_name},
+			parent_doctype="Contact",
+			limit=1,
+			probe=True,
+		)
+		self.assertEqual([r["email_id"] for r in rows], ["jarvis-ts@example.com"])
+		self.assertFalse(has_more)
+
+	def test_denied_field_error_carries_the_field_names(self):
+		with (
+			patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+			self.assertRaises(RequestedFieldsDeniedError) as denied,
+		):
+			self._probe(fields=["name", "customer_type"])
+		self.assertEqual(denied.exception.fields, ["customer_type"])
+		self.assertIn("ask again without them", str(denied.exception))
+
+	def test_a_virtual_field_is_refused_not_dropped_into_an_empty_answer(self):
+		# Frappe selects no virtual column: it drops the field and, with it, every row.
+		for kwargs in ({"probe": True}, {"list_mode": "list-page-v1"}):
+			with (
+				patch.object(frappe, "get_list") as fetch,
+				self.assertRaises(InvalidArgumentError) as refused,
+			):
+				_list_rows("Scheduled Job Type", fields=["next_execution"], **kwargs)
+			self.assertIn("next_execution", str(refused.exception))
+			# Loading the DocType meta calls get_list too; the rows themselves must not be read.
+			self.assertEqual([c for c in fetch.call_args_list if c.args[:1] == ("Scheduled Job Type",)], [])
+
+	def test_an_alias_spelling_a_denied_field_is_not_a_read_of_it(self):
+		for kwargs in ({"probe": True}, {"list_mode": "list-page-v1"}):
+			with (
+				patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+				patch.object(frappe, "get_list", return_value=[]),
+			):
+				_list_rows("Customer", fields=["name as customer_type"], **kwargs)
+
+	def test_paged_mode_refuses_a_denied_field_behind_an_alias(self):
+		with (
+			patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+			patch.object(frappe, "get_list") as fetch,
+			self.assertRaises(PermissionDeniedError) as denied,
+		):
+			_list_rows("Customer", fields=["customer_type as ct"], list_mode="list-page-v1")
+		self.assertIn("customer_type", str(denied.exception))
+		fetch.assert_not_called()
+
+	def test_an_aggregate_dict_on_a_denied_field_is_refused(self):
+		with (
+			patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+			patch.object(frappe, "get_list") as fetch,
+			self.assertRaises(PermissionDeniedError) as denied,
+		):
+			self._probe(fields=[{"MAX": "customer_type"}])
+		self.assertIn("customer_type", str(denied.exception))
+		fetch.assert_not_called()
+
+	def test_a_quoted_literal_spelling_a_denied_field_is_not_a_read_of_it(self):
+		with (
+			patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+			patch.object(frappe, "get_list", return_value=[]),
+		):
+			self._probe(fields=["concat(name, 'customer_type') as label"])
+
+	def test_a_quote_trick_in_a_requested_field_is_still_refused(self):
+		for fields in (
+			[{"MAX": '"\'", customer_type, "\'"'}],
+			['sum("\'" , customer_type , "\'")'],
+			["sum(1 -- '\n+ customer_type) -- '"],
+			["1 + -- as\n customer_type"],
+			[{"MAX": "1 + # as\n customer_type"}],
+		):
+			with (
+				self.subTest(fields=fields),
+				patch("jarvis.tools.get_list.get_permitted_fields", return_value=["name"]),
+				patch.object(frappe, "get_list") as fetch,
+				self.assertRaises(PermissionDeniedError) as denied,
+			):
+				_list_rows("Customer", fields=fields, probe=True)
+			self.assertIn("customer_type", str(denied.exception))
+			self.assertEqual([c for c in fetch.call_args_list if c.args[:1] == ("Customer",)], [])
+
+
+class TestSelectEntryFieldnames(FrappeTestCase):
+	def test_reads_the_fields_not_the_functions_or_aliases(self):
+		cases = [
+			("name as n", ["name"]),
+			("name AS `n`", ["name"]),
+			("name", ["name"]),
+			("sum(rate) as total", ["rate"]),
+			("max(rate)", ["rate"]),
+			("`tabItem`.`rate` as r", ["tabItem", "rate"]),
+			("concat(name, 'rate x') as label", ["name"]),
+			("concat(name, 'it''s rate') as label", ["name"]),
+			# Fail closed: a backslash or an unterminated quote may be read differently
+			# by MariaDB, so nothing inside is skipped (the alias too).
+			("concat(name, 'it\\'s rate') as label", ["name", "it", "s", "rate", "as", "label"]),
+			("concat(name, 'unterminated rate", ["name", "unterminated", "rate"]),
+			('concat(name, "rate") as label', ["name", "rate"]),
+			({"MAX": "rate"}, ["rate"]),
+			({"COUNT": "*"}, []),
+			(7, []),
+		]
+		for entry, expected in cases:
+			with self.subTest(entry=entry):
+				self.assertEqual(_entry_fieldnames(entry), expected)
+
+	def test_a_field_run_of_32k_spaces_is_linear(self):
+		for entry in ("name" + " " * 32000, " " * 32000 + "x", "name as" + " " * 32000 + "n"):
+			started = time.monotonic()
+			_entry_fieldnames(entry)
+			self.assertLess(time.monotonic() - started, 0.1)
+
+	def test_a_quote_trick_never_hides_a_field(self):
+		"""Each payload reads ``rate`` in MariaDB; a scanner that took ``"'"`` or a
+		comment's ``'`` as opening a literal would skip it."""
+		payloads = [
+			'"\'", rate, "\'"',
+			'sum("\'" , rate , "\'")',
+			"sum(1 -- '\n+ rate) -- '",
+			"sum(1 /* ' */ + rate) /* ' */",
+			"sum(1 # '\n+ rate) # '",
+			"concat('\\', rate, '\\')",
+			# A comment hides where a trailing alias starts: MariaDB reads rate.
+			"1 + -- as\n rate",
+			"1 + # as\n rate",
+			"sum(1) + -- as\n rate",
+		]
+		for payload in payloads:
+			with self.subTest(payload=payload):
+				self.assertIn("rate", _idents(payload))
+				self.assertIn("rate", _entry_fieldnames({"MAX": payload}))
+				self.assertIn("rate", _entry_fieldnames(payload))

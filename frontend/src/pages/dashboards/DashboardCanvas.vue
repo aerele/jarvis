@@ -84,6 +84,14 @@ import { loadEchartsSource } from "@/lib/dashboardEcharts";
 import { THEMES, DEFAULT_THEME, themeKey } from "@/lib/dashboardThemes";
 import { loadCaptureLib, downloadPng, downloadPdf } from "@/lib/dashboardExport";
 import { runDashboardSource, previewDashboardSource } from "@/api/dashboards";
+import {
+	appliedFilterValues,
+	defsKey,
+	scrubDefs,
+	scrubHtml,
+	specFilterNames,
+} from "@/lib/dashboardFilterDefaults";
+import { LOOKUP_TIMEOUT_MS } from "@/composables/useFilterSnapshot";
 import { errMessage as errMsg } from "@/lib/errors";
 
 const props = defineProps({
@@ -96,6 +104,18 @@ const props = defineProps({
 	// restyle it, the picker does.
 	theme: { type: String, default: DEFAULT_THEME },
 	filters: { type: Object, default: () => ({}) }, // {fieldname: value} from the filter bar
+	// {fieldname: {value, label}}: the bar's display labels of picked Link values,
+	// served to the frame through jarvis.filters(). A value with none shows raw.
+	filterLabels: { type: Object, default: () => ({}) },
+	// Filter snapshot gate. The host settles `$user_default` lookups before the
+	// frame may build: `filtersFor` is the defsKey of the filter set its values
+	// were resolved for ("" while a lookup runs). Absent = no gate (static host).
+	filtersFor: { type: String, default: undefined },
+	// Fieldnames whose default lookup failed and nobody has resolved yet. Sources
+	// that bind one never run; they tell the tile to choose a value instead.
+	filtersFailed: { type: Array, default: () => [] },
+	// view mode: the detail's stored source rows [{source_name, tool, spec: JSON}]
+	storedSources: { type: Array, default: () => [] },
 });
 
 // sources: the parsed #jarvis-sources list (save-dialog preview + payload);
@@ -132,6 +152,10 @@ function postToFrame(msg) {
 // that has been superseded across its await bails instead of clobbering.
 let readyTimer = null;
 let rebuildSeq = 0;
+// True while rebuild() found the filter snapshot unsettled and built nothing.
+let held = false;
+let holdTimer = null;
+const HOLD_LIMIT_MS = LOOKUP_TIMEOUT_MS + 2000;
 // Data-phase loading (the spinner): live dashboards keep spinning past the
 // iframe's DOM-parse `ready` until their first data batch resolves; static
 // dashboards (no declared sources) have nothing more to wait for.
@@ -147,6 +171,8 @@ function stopLoading() {
 
 async function rebuild() {
 	if (!props.html) {
+		held = false;
+		clearTimeout(holdTimer);
 		doc.value = "";
 		emit("state", "empty");
 		return;
@@ -160,14 +186,21 @@ async function rebuild() {
 	pendingData = 0;
 	hasSources = parseSourcesBlock(props.html).length > 0;
 	emit("state", "loading");
+	if (!snapshotReady()) return hold();
+	held = false;
+	clearTimeout(holdTimer);
 	try {
 		const echartsSource = await loadEchartsSource(props.html);
 		// A newer rebuild started while we awaited - drop this stale result so it
 		// can't re-navigate the frame out from under the current document.
 		if (gen !== rebuildSeq) return;
-		doc.value = buildSrcdoc(props.html, {
+		// The snapshot may have been unsettled again while the chunk loaded.
+		if (!snapshotReady()) return hold();
+		doc.value = buildSrcdoc(scrubHtml(props.html, props.filters), {
 			echartsSource,
 			theme: THEMES[themeKey(props.theme)],
+			// from the resolved snapshot only, so the frame never sees the token
+			filters: appliedFilterValues(filterDefs, props.filters, props.filterLabels),
 		});
 		// Force a fresh iframe even if `doc` is unchanged (see frameKey) - this is
 		// what makes a re-drive actually reload a frame that booted blank at 0x0.
@@ -186,6 +219,35 @@ async function rebuild() {
 	}
 }
 
+// No frame and no request until the host has resolved the filters for THIS html.
+// Removing the frame (not keeping the old one) stops a booted frame from asking
+// for data with values that belong to another filter set.
+// A hold is bounded: the host's lookup times out by itself, so a snapshot that is
+// still not settled a little after that has been lost - say so, offer Retry.
+function hold() {
+	held = true;
+	building.value = false;
+	doc.value = "";
+	clearTimeout(readyTimer);
+	clearTimeout(holdTimer);
+	holdTimer = setTimeout(() => {
+		if (!held) return;
+		buildError.value = "Couldn't load the filters for this dashboard.";
+		stopLoading();
+		emit("state", "error");
+	}, HOLD_LIMIT_MS);
+}
+
+function snapshotReady() {
+	return props.filtersFor === undefined || props.filtersFor === defsKey(filterDefs);
+}
+
+// ORDER IS LOAD-BEARING: Vue runs watchers in the order they are created. This
+// one must stay first - it refreshes `filterDefs`, which snapshotReady() reads
+// in the filters/filtersFor watchers below. When html and filtersFor change in
+// the same tick (a new filter set), this one rebuilds once against the new
+// defs; moved after them, they would compare a stale key and hold the frame for
+// a tick (teardown plus a spinner flash).
 watch(
 	() => props.html,
 	(h) => {
@@ -206,19 +268,36 @@ watch(
 
 // Filter value changes re-run the (already built) document's sources against
 // the new values - not immediate, so the initial mount does not double-build.
+// A change in the failed set re-runs them too: a paused source asks again.
+// jarvis.filters() is fixed at boot, so a dashboard that declares filters
+// remounts on a change even without sources.
 watch(
-	() => JSON.stringify(props.filters || {}),
+	() => JSON.stringify([props.filters || {}, props.filtersFailed]),
 	() => {
-		if (!hasSources) return; // static: nothing to re-fetch
+		if (!hasSources && !filterDefs.length) return; // static: nothing to re-fetch
 		rebuild();
+	}
+);
+
+// The host settled the snapshot a held build was waiting for.
+watch(
+	() => props.filtersFor,
+	() => {
+		if (held && snapshotReady()) rebuild();
 	}
 );
 
 // ── data bridge ──────────────────────────────────────────────────────────────
 // run_report results cross as {columns, rows}; the iframe runtime turns them
 // into the rows array carrying .rows/.columns. query/get_list results are the
-// plain rows array (documented in RUNTIME_JS).
+// plain rows array (documented in RUNTIME_JS). postMessage drops non-index array
+// props, so `complete` rides on the message and the runtime re-attaches it. An
+// old server omits it: send nothing, never a guessed true.
 function dataPayload(data) {
+	return { rows: rowsOf(data), ...completeOf(data) };
+}
+
+function rowsOf(data) {
 	if (data && typeof data === "object" && !Array.isArray(data)) {
 		if (data.columns) return { columns: data.columns, rows: data.rows || [] };
 		if (Array.isArray(data.rows)) return data.rows;
@@ -226,45 +305,16 @@ function dataPayload(data) {
 	return data;
 }
 
+function completeOf(data) {
+	return data && typeof data.complete === "boolean" ? { complete: data.complete } : {};
+}
+
 async function handleData(d) {
+	// Never send from a snapshot that is not settled for this html.
+	if (!snapshotReady()) return;
 	const gen = rebuildSeq;
 	pendingData++;
-	let reply;
-	try {
-		const env =
-			props.mode === "view"
-				? await runDashboardSource(
-						props.dashboard && props.dashboard.name,
-						d.name,
-						props.filters || {}
-				  )
-				: await previewDashboardSource(d.tool, d.spec, filterDefs, props.filters || {});
-		if (env && env.ok) {
-			reply = { ok: true, rows: dataPayload(env.data) };
-		} else {
-			const err = (env && env.error) || {};
-			// FilterRequired names the empty field so the bar can highlight it
-			// (the tile itself already shows the message, via renderError).
-			if (err.code === "FilterRequired" && err.fieldname)
-				emit("filter-error", err.fieldname);
-			reply = {
-				ok: false,
-				error: {
-					code: err.code || "InternalError",
-					message: err.message || "Couldn't load this data",
-				},
-			};
-		}
-	} catch (e) {
-		// Thrown (non-envelope) server error - map onto the bridge's codes.
-		const code =
-			e && (e.status === 403 || e.exc_type === "PermissionError")
-				? "PermissionError"
-				: e && (e.status === 404 || e.exc_type === "DoesNotExistError")
-				? "NotFound"
-				: "InternalError";
-		reply = { ok: false, error: { code, message: errMsg(e) } };
-	}
+	const reply = pausedReply(d) || (await fetchReply(d));
 	// A refresh may have replaced the frame while this request was in flight.
 	// Never send an old response (or clear the new spinner) in the new frame.
 	if (gen !== rebuildSeq) return;
@@ -277,6 +327,94 @@ async function handleData(d) {
 	if (readyFired && !firstDataSettled && pendingData === 0) {
 		firstDataSettled = true;
 		stopLoading();
+	}
+}
+
+async function fetchReply(d) {
+	try {
+		const env =
+			props.mode === "view"
+				? await runDashboardSource(
+						props.dashboard && props.dashboard.name,
+						d.name,
+						props.filters || {}
+				  )
+				: await previewDashboardSource(
+						d.tool,
+						d.spec,
+						scrubDefs(filterDefs, props.filters),
+						props.filters || {}
+				  );
+		if (env && env.ok) return { ok: true, ...dataPayload(env.data) };
+		const err = (env && env.error) || {};
+		// FilterRequired names the empty field so the bar can highlight it
+		// (the tile itself already shows the message, via renderError).
+		if (err.code === "FilterRequired" && err.fieldname) emit("filter-error", err.fieldname);
+		return {
+			ok: false,
+			error: {
+				code: err.code || "InternalError",
+				message: err.message || "Couldn't load this data",
+			},
+		};
+	} catch (e) {
+		// Thrown (non-envelope) server error - map onto the bridge's codes.
+		const code =
+			e && (e.status === 403 || e.exc_type === "PermissionError")
+				? "PermissionError"
+				: e && (e.status === 404 || e.exc_type === "DoesNotExistError")
+				? "NotFound"
+				: "InternalError";
+		return { ok: false, error: { code, message: errMsg(e) } };
+	}
+}
+
+// A source that binds a filter whose default could not be loaded makes no
+// request: with the value empty the server would answer for "all", which is not
+// what the viewer asked for. Its tile says what to do instead.
+function pausedReply(d) {
+	const paused = pausedFilters(d);
+	if (!paused.length) return null;
+	for (const f of paused) emit("filter-error", f.fieldname);
+	const f = paused[0];
+	return {
+		ok: false,
+		error: {
+			code: "FilterRequired",
+			message: f.reqd
+				? `Pick a value for ${f.label} above to load this data.`
+				: `Couldn't load your default ${f.label}. Pick one above, or use Clear default, to load this data.`,
+		},
+	};
+}
+
+function pausedFilters(d) {
+	if (!props.filtersFailed.length) return [];
+	const spec = props.mode === "view" ? declaredSpec(d.name) : d.spec;
+	const used = spec == null ? null : specFilterNames(spec); // unknown source: assume it binds all
+	return filterDefs.filter(
+		(f) => props.filtersFailed.includes(f.fieldname) && (!used || used.has(f.fieldname))
+	);
+}
+
+// The server runs the STORED spec, so a saved view reads which filters a source
+// binds from the stored rows; the html's own declaration is only a fallback for
+// a detail that carries none. null = unknown source or unreadable spec.
+function declaredSpec(name) {
+	if (props.storedSources.length) {
+		const row = props.storedSources.find((s) => s.source_name === name);
+		return row ? parseStoredSpec(row.spec) : null;
+	}
+	const row = parseSourcesBlock(props.html).find((s) => s.source_name === name);
+	return row ? row.spec : null;
+}
+
+function parseStoredSpec(spec) {
+	if (typeof spec !== "string") return spec == null ? null : spec;
+	try {
+		return JSON.parse(spec);
+	} catch (e) {
+		return null;
 	}
 }
 
@@ -368,6 +506,7 @@ window.addEventListener("message", onMessage);
 onBeforeUnmount(() => {
 	window.removeEventListener("message", onMessage);
 	clearTimeout(readyTimer);
+	clearTimeout(holdTimer);
 	for (const id of Object.keys(pendingExports)) {
 		clearTimeout(pendingExports[id].timer);
 		delete pendingExports[id];

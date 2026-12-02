@@ -2732,8 +2732,10 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"ONE complete self-contained HTML document per iteration and deliver it "
 			"with ONE jarvis__save_dashboard call (first build: dashboard_title + "
 			"html; revisions: name + html - the tool returns the name); never publish "
-			"a hosted canvas embed or [embed] marker; no external resources. Live "
-			"data sources MUST be "
+			"a hosted canvas embed or [embed] marker; no external resources."
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'
 			'"source_name":"<snake_case>","tool":"query|get_list|run_report",'
