@@ -87,6 +87,23 @@ export const RUNTIME_JS = `(function () {
 		window.parent.postMessage(msg, "*");
 	}
 
+	// Page script errors never reach the parent on their own (the frame is
+	// sandboxed, so the console is the only trace). Report the first one per
+	// load. Runs before author scripts, which come after this runtime.
+	var pageErrorSent = false;
+	function reportPageError(m) {
+		if (pageErrorSent) return;
+		pageErrorSent = true;
+		post({ type: "page-error", message: String(m || "Unknown error").slice(0, 300) });
+	}
+	window.addEventListener("error", function (e) {
+		reportPageError(e.message || (e.error && e.error.message));
+	});
+	window.addEventListener("unhandledrejection", function (e) {
+		var r = e.reason;
+		reportPageError((r && r.message) || r);
+	});
+
 	function parseSources() {
 		var el = document.getElementById("jarvis-sources");
 		if (!el) return;
