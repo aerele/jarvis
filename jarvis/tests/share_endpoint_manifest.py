@@ -116,6 +116,14 @@ _unrelated(
     """,
 )
 
+_unrelated(
+	"jarvis.api",
+	"Plugin-signed web check of a user agent's own session key (may it search or read now, or the page reader could not read a page); it writes only that agent's audit row, never a conversation.",
+	"""
+    web_check
+    """,
+)
+
 
 _unrelated(
 	"jarvis.api",
@@ -172,6 +180,14 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_web",
+	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
+	"""
+    list_web_activity
     """,
 )
 

@@ -13,7 +13,8 @@
   "action",
   "target",
   "duration_ms",
-  "ok"
+  "ok",
+  "detail"
  ],
  "fields": [
   {
@@ -62,11 +63,18 @@
    "fieldtype": "Check",
    "label": "Worked",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "detail",
+   "fieldtype": "Data",
+   "label": "Detail",
+   "length": 140,
+   "description": "For the operator's numbers: quick_look when a computer page follows a page the reader could not read, with busy, unreachable, not_allowed or failed when the open failed. Never shown to the agent."
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-30 10:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Computer Action",

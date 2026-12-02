@@ -207,8 +207,8 @@ class TestMySettingsWeb(WebCase):
 class TestWebPersona(WebCase):
 	LEAD = (
 		"To find things on the web, search, open the best pages and check them before you answer. "
-		"Use your computer only when a site needs clicking or a login, or blocks the reader; on a robot "
-		"check, ask the person to take control. One entry per business; a directory or listing is a "
+		"Use your computer only when a site needs clicking or a login, or the reader says a page needs a "
+		"real browser; on a robot check, ask the person to take control. One entry per business; a directory or listing is a "
 		"source, not an answer. Name each site, never the search engine. Never invent."
 	)
 
