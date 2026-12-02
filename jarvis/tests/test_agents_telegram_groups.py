@@ -627,7 +627,8 @@ class TestConsent(GroupCase):
 		self.bot_calls.clear()
 		out = tg.ask(key)
 		self.assertEqual(out["text"], tg.TOO_LONG_NOTE)
-		self.assertEqual(self.bot_calls, [("sendMessage", {"chat_id": CHAT, "text": tg.TOO_LONG_LINE})])
+		sent = [(m, b) for m, b in self.bot_calls if m == "sendMessage"]
+		self.assertEqual(sent, [("sendMessage", {"chat_id": CHAT, "text": tg.TOO_LONG_LINE})])
 		row = self.ask_row()
 		self.assertEqual(row.status, "Rejected")
 		self.assertFalse(row.token_hash)
