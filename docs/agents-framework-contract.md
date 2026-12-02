@@ -2459,3 +2459,37 @@ private chat.
   routine's own message. The agent says: "I will also send the daily stock report to the Sales group. Please
   approve the card." Card: "Send <routine> to the group <group title> too? Everyone in that group will see
   each run's message." Buttons Approve / Reject.
+
+## Amendments 30 (the computer's work folder is kept between uses; 2026-12-02)
+
+| # | Decision | Status |
+|---|---|---|
+| K1 | Files and data of computer use are stored on the CUSTOMER side (this ERP site), never left in the box or on the pool host; boxes are per (tenant, person, agent) and destroyed after use | OWNER (2026-12-02) |
+| K2 | Auto save without interrupting the agent's requests and without adding latency | OWNER (2026-12-02) |
+| K3 | Where: private Files owned by the person, folder `Home/Agent computer/<agent name>`, plus the index DocType `Jarvis Computer File` (person, agent, path, path_key unique, size, sha256, mtime, file, saved_at, used_at, last_session). The folder is a shared name only; every File in it is private to its owner and nothing relies on the folder | ASSUMED (lead's pick) |
+| K4 | What: regular files under `/work`. Left out silently: any part starting with a dot (HOME is `/work`, so tool caches and settings live there), `__pycache__`, `node_modules`, `/work/uploads` (staging copies for a page's file field), unchanged copies of the person's ERP files hydrated at open (`/work/in`, the pool marks them `erp_copies`). Left out and told: links, unfinished downloads (`.crdownload`), names that cannot be kept, files over the limits. `/work/downloads` IS kept and is restored as the browser uid into its own mount. Sockets, FIFOs and devices are never work. The browser profile, cookies and history live in `/home/browser/profile` (a 0700 tmpfs of uid 21000), outside `/work`, and the agent uid that scans cannot read it | ASSUMED (from the box code) |
+| K5 | Limits (site config): `computer_keep_total_mb` 50, `computer_keep_file_mb` 20, `computer_keep_max_files` 200, `computer_keep_days` 30. Over a limit: newest-modified first, the rest left out, and the agent is told in plain words in the close and the next open (`not_kept`), never as an error. `computer_keep` 0 switches it all off (on by default where the computer is offered) | ASSUMED |
+| K6 | The site PULLS; the pool holds no site credential and never calls the site (design section 4 unchanged). Save: a one-minute cron (`computer_keep.tick`) only enqueues a check per open computer; the check saves when the last save is 5 minutes old (manifest; nothing is read when the generation did not change). Close by the agent or the person: the request asks the pool to hold the box (`closing`, 30 s hard limit, a few ms) and returns; a background job does the final save, then destroys the box. Idle and time limit: the pool holds the box itself for `final_save_s` (90 s) and the next tick sees `closing` and saves. Crash or pool restart: nothing can be saved; the last periodic save (at most 5 minutes old) is what stays | ASSUMED (lead's D4, changed only where the code needs it: the pool cannot deliver) |
+| K7 | Restore: a NEW computer answers the open at once with the kept list (`saved`, `restoring`); a background job copies the files in (sha256 checked here and again at the pool, never over a file the box already has, files 0660 and folders 2770 like everything the agent makes (umask 007, so the person's Files and Terminal windows can edit them), never an exec bit; downloads 0640). An agent file call on a path still being copied waits for that file only, at most 10 s, then "That file is still being copied back to the computer. Try again in a moment." Shell calls never wait. Restore always runs in the background (no inline path for small folders: the added open time is 2 to 5 ms either way) | ASSUMED (0660/2770 instead of the lead's 0644/0755: the box's own sharing model) |
+| K8 | Deletes: a kept file is dropped only when THIS computer held it (restored into it or saved from it) and it is gone now; a cut-short scan drops nothing; an empty work folder that would drop more than half the kept files is a lost computer, not deletes | ASSUMED |
+| K9 | Purges (the index rows at once, the Files in a background job, no final save): agent deleted (everyone), share taken away (that person), person deleted (all their agents), Start over (that person and agent; the open computer closes too), the daily retention for a folder unused 30 days with no open computer. Kept (final save first): the computer switched off, the agent switched off, the sites list changed, close, idle, time limit | ASSUMED (Start over purges as the lead asked; see open decision) |
+| K10 | The person sees and deletes their own kept files in the agent's panel (Computer section, "Kept files": name, size, when, Download, Delete with a confirm). Nobody else's: a shared agent's owner never sees another person's kept files | ASSUMED |
+| K11 | The agent: `computer_file` op `saved` answers from the index with no computer; persona line "Your work folder stays between uses; check the saved list before saying a file is gone." (shortened from the lead's wording; to keep the fullest agent under the 3,800 ceiling (about 3,795 by count) the opening sentence lost "It opens when you use it:" and the attach sentence became "Attach files from /work/uploads.") | ASSUMED |
+| K12 | Audit: one `Jarvis Computer Action` per save (`save_work`) and restore (`restore_work`) with counts and bytes only; the activity list reads "Kept the work folder" and "Brought back the work folder" | ASSUMED |
+
+Pool contract additions (fleet `computer_pool`, all with the bearer, all "not counted as use"):
+
+| Call | Answer |
+|---|---|
+| `POST /v1/computer/{lease}/closing {deadline_s<=120}` | `{state: "closing", closing_reason, deadline_at}`. No more agent actions (404), the lease leaves its key and the cap (an open for the same key gets a NEW box at once), destroyed at the deadline or on DELETE |
+| `GET /v1/computer/{lease}` while closing | `{state: "closing", closing_reason: idle | ttl | closed, deadline_at}` |
+| `GET /v1/computer/{lease}/work/manifest?max_file=` | `{state, generation, files:[{path, size, mtime, sha256}], skipped:[{path, reason}], erp_copies, truncated, restoring}`; hashes only files whose size or mtime changed since the last scan of that box |
+| `GET /v1/computer/{lease}/work/file?path=` | the bytes (`application/octet-stream`, `X-Sha256`); 404, 413 (`save_max_file_bytes`, 20 MB) |
+| `POST /v1/computer/{lease}/work/restore-plan {paths}` | `{restoring}`; the plan stops counting after `restore_wait_s` (120 s) |
+| `PUT /v1/computer/{lease}/work/file?path=&sha256=` (raw body) | `{ok, written}`; 400 `sha_mismatch`, `bad_path`; `written: false` when the box already has that path |
+| file op `read`/`write` on a path still being restored | waits at most `restore_wait_one_s` (10 s), then 409 `restoring`; `list` and `shell` answers carry `restoring: N` |
+| reaper | idle or TTL: `closing` for `final_save_s` (90 s; 0 = destroy at once, as before) |
+
+The helper that scans, reads and writes in the box (`computer_pool/workfolder.py`) is sent with
+`python3 -I -c` on each call, as the agent uid (the browser uid only to write into its own downloads
+mount), so the box image does not change (r3 stays).
