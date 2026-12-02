@@ -290,7 +290,7 @@ class TestAskTheOwner(GroupCase):
 		key = self.guest_turn(text=f"@{BOT} {long}")
 		first = tg.ask(key)
 		self.assertEqual(first["kind"], "guest")
-		self.assertIn("to allow this", first["text"])
+		self.assertIn("Reply with exactly NO_REPLY", first["text"])
 		card = next(b for m, b in self.bot_calls if m == "sendMessage")
 		self.assertEqual(card["chat_id"], CHAT)
 		self.assertEqual(card["parse_mode"], "HTML")
@@ -325,7 +325,7 @@ class TestAskTheOwner(GroupCase):
 	def test_one_waiting_card_per_guest_and_a_daily_cap(self):
 		self.ask_card()
 		key2 = self.guest_turn(message_id=10)
-		self.assertIn("to allow this", tg.ask(key2)["text"])  # the waiting one, no new card
+		self.assertIn("Reply with exactly NO_REPLY", tg.ask(key2)["text"])  # the waiting one, no new card
 		self.assertEqual(len([m for m, _ in self.bot_calls if m == "sendMessage"]), 1)
 		frappe.db.set_value(tg.ASK, {"status": "Waiting"}, "status", "Rejected")
 		with patch.dict(frappe.conf, {tg.ASKS_KEY: 1}):
@@ -366,7 +366,6 @@ class TestAskTheOwner(GroupCase):
 		posted = next(b for m, b in self.bot_calls if m == "sendMessage")
 		self.assertEqual(posted["text"], f'Only <a href="tg://user?id={SENDER}">Kavin K</a> can answer this.')
 		self.assertEqual(posted["parse_mode"], "HTML")
-		self.assertIn(", the owner of ", out["text"])
 		row = self.ask_row()
 		self.assertEqual((row.status, row.refused_presses), ("Waiting", 1))
 

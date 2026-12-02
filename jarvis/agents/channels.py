@@ -374,10 +374,10 @@ def on_agent_update(doc, method=None) -> None:
 	sessions and cached lookups of every linked person who may not use it now."""
 	if doc.flags.get("telegram_token_changed"):
 		frappe.db.set_value(AGENT, doc.name, "telegram_bot_username", None, update_modified=False)
+	changed = getattr(doc, "has_value_changed", None)
 	if cint(doc.get("telegram_enabled")) and (
 		doc.flags.get("telegram_token_changed")
-		or (hasattr(doc, "has_value_changed") and doc.has_value_changed("agent_name"))
-		or (hasattr(doc, "has_value_changed") and doc.has_value_changed("telegram_enabled"))
+		or (callable(changed) and (changed("agent_name") or changed("telegram_enabled")))
 	):
 		# The bot's display name follows the agent's name (owner, 2026-12-02), best effort, after commit.
 		frappe.enqueue(
