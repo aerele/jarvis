@@ -76,6 +76,7 @@ HINT_OFFER = "This page needs a real browser. Offer to switch on your computer (
 HINT_NONE = "This page cannot be read here."
 QUICK_LOOK_MINUTES = 5
 QUICK_LOOK = "quick_look"
+DUPLICATE_SECONDS = 30
 
 
 # --------------------------------------------------------------------------- #
@@ -196,19 +197,14 @@ def report_unreadable(row, person: str, kind: str, target, why) -> dict:
 	why = str(why or "").strip().lower()
 	if kind != READ or not _WHY_RE.fullmatch(why):
 		frappe.throw("unknown unreadable reason", frappe.ValidationError)
-	# system context: the audit row of the person's own agent call, written by the server.
-	frappe.get_doc(
-		{
-			"doctype": ACTION,
-			"agent": row.name,
-			"person": person,
-			"kind": READ,
-			"target": clean_target(READ, target),
-			"allowed": 1,
-			"reason": UNREADABLE,
-			"detail": f"{UNREADABLE}: {why}",
-		}
-	).insert(ignore_permissions=True)
+	clean = clean_target(READ, target)
+	detail = f"{UNREADABLE}: {why}"
+	# The plugin reports from two hooks on a runtime that runs both: the same case within seconds is
+	# one row. system context: the server's own audit rows of the person's agent.
+	same = {"agent": row.name, "person": person, "reason": UNREADABLE, "target": clean, "detail": detail}
+	recent = add_to_date(now_datetime(), seconds=-DUPLICATE_SECONDS)
+	if not frappe.db.exists(ACTION, {**same, "creation": [">=", recent]}):
+		frappe.get_doc({"doctype": ACTION, "kind": READ, "allowed": 1, **same}).insert(ignore_permissions=True)
 	return {"allowed": True, "message": hint_for(row)}
 
 
@@ -234,11 +230,22 @@ def recent_unreadable(agent: str, person: str, host: str = "") -> bool:
 	"""True when this person's agent could not read a page in the last ``QUICK_LOOK_MINUTES``
 	(of ``host`` when given, a leading ``www.`` ignored): a computer page that follows is a
 	"quick look"."""
+	return _recent(agent, person, host, {"reason": UNREADABLE})
+
+
+def recent_read(agent: str, person: str, host: str) -> bool:
+	"""True when this person's agent read a page of ``host`` (allowed) in the last
+	``QUICK_LOOK_MINUTES``. Needs no result text: where no hook reports the reader's result, a
+	computer page of the same host right after a read is still counted as a quick look."""
+	return _recent(agent, person, host, {"allowed": 1, "reason": ["!=", UNREADABLE]})
+
+
+def _recent(agent: str, person: str, host: str, extra: dict) -> bool:
 	since = add_to_date(now_datetime(), minutes=-QUICK_LOOK_MINUTES)
 	# system context: the server's own audit rows of the person's agent.
 	rows = frappe.get_all(
 		ACTION,
-		filters={"agent": agent, "person": person, "kind": READ, "reason": UNREADABLE, "creation": [">=", since]},
+		filters={"agent": agent, "person": person, "kind": READ, "creation": [">=", since], **extra},
 		pluck="target",
 		limit_page_length=50,
 	)
@@ -577,7 +584,7 @@ def web_stats(days=7) -> dict:
 	web_rows = frappe.get_all(
 		ACTION,
 		filters={"creation": [">=", since]},
-		fields=["creation", "kind", "allowed", "reason", "detail", "target"],
+		fields=["creation", "kind", "allowed", "reason", "detail", "target", "agent", "person"],
 		limit_page_length=0,
 	)
 	for r in web_rows:
@@ -587,13 +594,14 @@ def web_stats(days=7) -> dict:
 	computer_rows = frappe.get_all(
 		"Jarvis Computer Action",
 		filters={"creation": [">=", since], "detail": ["like", f"{QUICK_LOOK}%"]},
-		fields=["creation", "action", "ok", "detail"],
+		fields=["creation", "action", "ok", "detail", "agent", "person", "target"],
 		limit_page_length=0,
 	)
 	for r in computer_rows:
 		day = per_day.get(str(r.creation)[:10])
 		if day is not None:
 			_count_computer_row(day, r)
+	_count_followed(per_day, web_rows, computer_rows)
 	total = _empty_day()
 	for day in per_day.values():
 		for group, counts in day.items():
@@ -614,8 +622,8 @@ def web_stats(days=7) -> dict:
 def _empty_day() -> dict:
 	return {
 		"searches": {"total": 0, "zero_results": 0, "engines_down": 0, "service_down": 0, "refused": 0},
-		"reads": {"total": 0, "unreadable": 0, "refused": 0},
-		"quick_looks": {"total": 0, "failed": 0, "no_box": 0},
+		"reads": {"total": 0, "unreadable": 0, "refused": 0, "followed_by_computer": 0},
+		"quick_looks": {"total": 0, "confirmed": 0, "failed": 0, "no_box": 0},
 	}
 
 
@@ -649,6 +657,28 @@ def _count_computer_row(day: dict, r) -> None:
 	counts = day["quick_looks"]
 	if r.action == "browse":
 		counts["total"] += 1
+		counts["confirmed"] += 1 if r.detail == QUICK_LOOK else 0
 		counts["failed"] += 0 if cint(r.ok) else 1
 	elif r.action == "open" and not cint(r.ok):
 		counts["no_box"] += 1
+
+
+def _count_followed(per_day: dict, web_rows, computer_rows) -> None:
+	"""``reads.followed_by_computer``: reads (not the second, unreadable row) of a host that the
+	same person's same agent opened on its computer within ``QUICK_LOOK_MINUTES`` after. Needs no
+	result text, so it counts where no hook reports the reader's result."""
+	window = QUICK_LOOK_MINUTES * 60
+	looks: dict[tuple, list] = {}
+	for c in computer_rows:
+		if c.action == "browse":
+			looks.setdefault((c.agent, c.person, _bare(str(c.target or ""))), []).append(get_datetime(c.creation))
+	for r in web_rows:
+		if r.kind != READ or r.reason == UNREADABLE or not cint(r.allowed):
+			continue
+		day = per_day.get(str(r.creation)[:10])
+		if day is None:
+			continue
+		key = (r.agent, r.person, _bare(str(r.target or "").split("/", 1)[0]))
+		started = get_datetime(r.creation)
+		if any(0 <= (t - started).total_seconds() <= window for t in looks.get(key, ())):
+			day["reads"]["followed_by_computer"] += 1

@@ -746,7 +746,8 @@ def _audit(
 
 def quick_look_detail(ctx, kind: str, target: str, exc: ComputerError | None = None) -> str:
 	"""``quick_look`` for a computer page open (``browse``) that follows an unreadable read of
-	the same host by the same person and agent within five minutes, and for a computer ``open``
+	the same host by the same person and agent within five minutes (``quick_look read`` when it
+	follows only a read of that host: no hook reported the result), and for a computer ``open``
 	that failed right after any unreadable read (``quick_look busy``, ``unreachable``,
 	``not_allowed`` or ``failed``): the owner counts these to decide about a render service.
 	Empty for everything else. Never raises: an audit detail must not stop an action."""
@@ -755,12 +756,15 @@ def quick_look_detail(ctx, kind: str, target: str, exc: ComputerError | None = N
 	if kind not in ("browse", "open"):
 		return ""
 	try:
-		if not web.recent_unreadable(ctx.agent, ctx.person, target if kind == "browse" else ""):
+		if kind == "browse":
+			if web.recent_unreadable(ctx.agent, ctx.person, target):
+				return web.QUICK_LOOK
+			# no hook reported the reader's result: a read of the same host is still the signal
+			return f"{web.QUICK_LOOK} read" if web.recent_read(ctx.agent, ctx.person, target) else ""
+		if not web.recent_unreadable(ctx.agent, ctx.person):
 			return ""
 	except Exception:
 		return ""
-	if kind == "browse":
-		return web.QUICK_LOOK
 	code = {BUSY: "busy", UNREACHABLE: "unreachable", ANY_PUBLIC_OFF: "not_allowed"}.get(str(exc), "failed")
 	return f"{web.QUICK_LOOK} {code}"
 

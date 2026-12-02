@@ -128,6 +128,21 @@ class TestUnreadableIsAudited(QuickLookCase):
 		self.assertEqual(out["message"], web.HINT_COMPUTER)
 		self.assertEqual(self.web_rows(agent)[0].detail, "unreadable: thin")
 
+	def test_the_same_case_twice_within_seconds_is_one_row(self):
+		# the plugin reports from the middleware and from after_tool_call on a runtime that runs both
+		agent = self.agent()
+		key = self.thread(agent)
+		first = self.unreadable(key)
+		again = self.unreadable(key)
+		self.assertEqual(first, again)
+		self.assertEqual(len(self.web_rows(agent, reason="unreadable")), 1)
+		self.unreadable(key, why="thin")
+		self.unreadable(key, "https://example.com/other")
+		self.assertEqual(len(self.web_rows(agent, reason="unreadable")), 3)
+		self.age(web.ACTION, 2)
+		self.unreadable(key)
+		self.assertEqual(len(self.web_rows(agent, reason="unreadable")), 4)
+
 	def test_the_person_never_sees_the_audit_rows(self):
 		agent = self.agent()
 		self.unreadable(self.thread(agent))
@@ -156,6 +171,23 @@ class TestQuickLookIsMarked(QuickLookCase):
 		self.ok(self.call("computer_browse", key, url="https://shop.example.com/b"))
 		details = [r.detail for r in self.computer_rows(agent, action="browse")]
 		self.assertEqual(details, ["quick_look", ""])
+
+	def test_a_read_of_the_host_without_the_reader_result_is_a_quick_look_too(self):
+		# where no hook reports the result (no unreadable row), the read itself is the signal
+		agent = self.agent()
+		key = self.thread(agent)
+		web.check(key, "read", "https://example.com/shop?q=1")
+		web.check(key, "read", "https://other.com/x")
+		self.ok(self.open_and_browse(key))
+		self.ok(self.call("computer_browse", key, url="https://shop.example.com/z"))
+		details = [r.detail for r in self.computer_rows(agent, action="browse")]
+		self.assertEqual(details, ["quick_look read", ""])
+		# a refused read is no signal
+		frappe.db.delete(ACTION)
+		frappe.db.delete(web.ACTION)
+		web.check(key, "read", "https://example.com/?token=abcdefgh12345678", "secret")
+		self.ok(self.call("computer_browse", key, url="https://example.com/q"))
+		self.assertEqual([r.detail for r in self.computer_rows(agent, action="browse")], [""])
 
 	def test_a_browse_with_no_unreadable_read_or_a_stale_one_is_not(self):
 		agent = self.agent()
@@ -240,8 +272,12 @@ class TestTheNumbers(QuickLookCase):
 			total["searches"],
 			{"total": 4, "zero_results": 1, "engines_down": 1, "service_down": 1, "refused": 2},
 		)
-		self.assertEqual(total["reads"], {"total": 2, "unreadable": 2, "refused": 1})
+		self.assertEqual(
+			total["reads"],
+			{"total": 2, "unreadable": 2, "refused": 1, "followed_by_computer": 2},
+		)
 		self.assertEqual(total["quick_looks"]["total"], 1)
+		self.assertEqual(total["quick_looks"]["confirmed"], 1)
 		self.assertEqual(total["quick_looks"]["failed"], 0)
 		self.assertEqual(stats["unreadable_why"], {"status_403": 1, "thin": 1})
 		self.assertEqual(
@@ -258,7 +294,25 @@ class TestTheNumbers(QuickLookCase):
 		self.unreadable(key)
 		self.pool.status_for["acquire"] = 429
 		self.ok(self.call("computer_open", key))
-		self.assertEqual(web.web_stats(1)["total"]["quick_looks"], {"total": 0, "failed": 0, "no_box": 1})
+		self.assertEqual(
+			web.web_stats(1)["total"]["quick_looks"],
+			{"total": 0, "confirmed": 0, "failed": 0, "no_box": 1},
+		)
+
+	def test_reads_followed_by_a_computer_page_of_the_same_host_are_counted_without_the_result(self):
+		agent = self.agent()
+		key = self.thread(agent)
+		web.check(key, "read", "https://example.com/a")
+		web.check(key, "read", "https://www.other.com/b")
+		web.check(key, "read", "https://third.com/c")
+		self.ok(self.call("computer_open", key))
+		self.ok(self.call("computer_browse", key, url="https://example.com/a"))
+		stats = web.web_stats(1)["total"]
+		self.assertEqual(stats["reads"]["total"], 3)
+		self.assertEqual(stats["reads"]["followed_by_computer"], 1)
+		self.assertEqual(stats["reads"]["unreadable"], 0)
+		self.assertEqual(stats["quick_looks"]["total"], 1)
+		self.assertEqual(stats["quick_looks"]["confirmed"], 0)
 
 	def test_days_are_bounded_and_old_rows_fall_out(self):
 		agent = self.agent()
