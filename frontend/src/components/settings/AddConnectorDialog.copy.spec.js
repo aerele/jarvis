@@ -20,6 +20,12 @@ vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 	default: { name: "ConnectorLogo", template: `<span />` },
 }));
 vi.mock("frappe-ui", () => ({
+	Checkbox: {
+		name: "Checkbox",
+		props: ["modelValue"],
+		emits: ["update:modelValue"],
+		template: `<input type="checkbox" :checked="modelValue" @change="$emit('update:modelValue', $event.target.checked)" />`,
+	},
 	Dialog: {
 		name: "Dialog",
 		props: ["modelValue", "options"],
@@ -120,7 +126,7 @@ describe("AddConnectorDialog: sign-in card", () => {
 			return new Promise(() => {});
 		});
 		const wrapper = await opened("Sentry");
-		await wrapper.find('button[data-label="Sign in with Sentry"]').trigger("click");
+		await wrapper.find('button[data-label="Connect"]').trigger("click");
 		await flushPromises();
 		expect(wrapper.text()).toContain("Finish signing in to Sentry in the other tab.");
 		expect(wrapper.find('button[data-label="Try again"]').exists()).toBe(false);
@@ -149,7 +155,7 @@ describe("AddConnectorDialog: sign-in card", () => {
 			return p;
 		});
 		const wrapper = await opened("Sentry");
-		await wrapper.find('button[data-label="Sign in with Sentry"]').trigger("click");
+		await wrapper.find('button[data-label="Connect"]').trigger("click");
 		await flushPromises();
 		tabClosedFns[0]();
 		await flushPromises();
