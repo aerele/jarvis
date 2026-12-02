@@ -201,13 +201,13 @@ def take_in(signed_key: str, body: dict) -> dict:
 		frappe.db.rollback()
 		frappe.log_error(title="jarvis.channel_files.store_failed", message=frappe.get_traceback())
 		return log.refused("store_failed", NOT_TAKEN, status="failed")
-	log.file = fdoc.name
+	log.file, log.file_name = fdoc.name, fdoc.file_name
 	log.write("allowed")
 	note, images = turn_note(user, fdoc, kind, body.get("caption"), images=cint(body.get("images")) == 1)
 	return {
 		"ok": True,
 		"file_id": fdoc.name,
-		"file_name": name,
+		"file_name": fdoc.file_name,
 		"kind": kind,
 		"note": note,
 		"images": images,

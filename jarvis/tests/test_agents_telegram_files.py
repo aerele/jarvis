@@ -103,7 +103,7 @@ class FilesCase(GroupCase):
 
 	# helpers
 
-	def file_in(self, content, name="invoice.jpg", key=None, caption="what is the total?", **over):
+	def file_in(self, data, name="invoice.jpg", key=None, caption="what is the total?", **over):
 		key = key or self.key
 		group = key != self.key and ":tgroup:" in key
 		body = {
@@ -112,8 +112,8 @@ class FilesCase(GroupCase):
 			"sender_id": SENDER,
 			"chat_id": CHAT if group else SENDER,
 			"file_name": name,
-			"size": len(content),
-			"content": base64.b64encode(content).decode(),
+			"size": len(data),
+			"content": base64.b64encode(data).decode(),
 			"caption": caption,
 			"images": "1" if group else "0",
 			**over,
@@ -171,7 +171,7 @@ class TestSniffAndNames(FilesCase):
 	def test_names_are_cleaned(self):
 		self.assertEqual(cf.clean_name("../../etc/passwd.pdf", "pdf"), "passwd.pdf")
 		self.assertEqual(cf.clean_name("C:\\Users\\x\\bill.PDF", "pdf"), "bill.pdf")
-		self.assertEqual(cf.clean_name("in\u202evoice\u200b <b>.jpg", "jpg"), "invoice _b_.jpg")
+		self.assertEqual(cf.clean_name("in\u202evoice\u200b <b>.jpg", "jpg"), "invoice _b.jpg")
 		self.assertEqual(cf.clean_name("..", "pdf"), "file.pdf")
 		self.assertEqual(cf.clean_name("photo.exe", "jpg"), "photo.jpg")
 		self.assertEqual(cf.clean_name("x" * 300 + ".csv", "csv"), "x" * cf.NAME_MAX + ".csv")
@@ -189,7 +189,9 @@ class TestFilesInPrivate(FilesCase):
 			as_dict=True,
 		)
 		self.assertEqual((f.owner, f.is_private, f.attached_to_doctype), (OWNER, 1, None))
-		self.assertEqual((f.folder, f.file_name), ("Home/Telegram", "invoice.jpg"))
+		self.assertEqual(f.folder, "Home/Telegram")
+		self.assertRegex(f.file_name, r"^invoice[0-9a-f]{0,6}\.jpg$")
+		self.assertEqual(out["file_name"], f.file_name)
 		self.assertTrue(out["note"].startswith("what is the total?"))
 		self.assertIn(out["file_id"], out["note"])
 		self.assertIn("is shown to you in this message", out["note"])
@@ -241,7 +243,8 @@ class TestFilesInPrivate(FilesCase):
 
 	def test_a_pdf_named_jpg_is_stored_as_pdf(self):
 		out = self.file_in(PDF, name="scan.jpg")
-		self.assertEqual((out["kind"], out["file_name"]), ("pdf", "scan.pdf"))
+		self.assertEqual(out["kind"], "pdf")
+		self.assertRegex(out["file_name"], r"^scan[0-9a-f]{0,6}\.pdf$")
 
 	def test_daily_cap(self):
 		with patch.dict(frappe.conf, {cf.CONF_IN_DAY: 1}):
@@ -337,7 +340,7 @@ class TestFilesOut(FilesCase):
 		self.assertEqual(out["data"]["note"], cf.NOTE_SENT)
 		method, data, files = self.sent_files[0]
 		self.assertEqual((method, data["chat_id"], data["caption"]), ("sendDocument", SENDER, "Sales Orders"))
-		self.assertEqual(files["document"][0], "Sales Orders.xlsx")
+		self.assertRegex(files["document"][0], r"^Sales Orders[0-9a-f]{0,6}\.xlsx$")
 		row = self.audit()[0]
 		self.assertEqual((row.direction, row.status, row.tool), ("out", "allowed", "export_excel"))
 
@@ -490,13 +493,13 @@ class TestToolGateAndTools(FilesCase):
 		text = telegram_card_text.render(
 			"attach_to_doc", {"file_url": fdoc.file_url, "target_doctype": "ToDo", "target_name": "T-1"}
 		)
-		self.assertIn("Attach bill.pdf to ToDo T-1?", text)
+		self.assertRegex(text, r"Attach bill[0-9a-f]{0,6}\.pdf to ToDo T-1\?")
 		with self.assertRaises(telegram_card_text.NotFull):
 			telegram_card_text.render("attach_to_doc", {"file_url": fdoc.file_url, "target_doctype": "ToDo"})
 
 	def test_a_change_soon_after_a_file_names_the_file(self):
 		self.file_in(PDF, name="bill.pdf")
-		self.assertEqual(cf.source_line(OWNER, self.agent.name), cf.SOURCE_LINE.format("bill.pdf"))
+		self.assertRegex(cf.source_line(OWNER, self.agent.name), r"^Source file: bill[0-9a-f]{0,6}\.pdf$")
 
 	def test_channel_session_says_whether_files_are_on(self):
 		frappe.set_user("Guest")
