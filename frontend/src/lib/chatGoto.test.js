@@ -1167,6 +1167,19 @@ test("requestBefore: a short answer keeps the request it answers", () => {
 	);
 });
 
+test("requestBefore: an ask answered by a record card does not ride along into the builder", () => {
+	const card = "```jarvis-action\n{}\n```";
+	const chat = [
+		{ name: "u1", role: "user", content: "Raise a material request for the seals." },
+		{ name: "a1", role: "assistant", content: card },
+		{ name: "u2", role: "user", content: "4, needed by 14 November" },
+		{ name: "a2", role: "assistant", content: card },
+		{ name: "u3", role: "user", content: "Make this a dashboard, with lanes." },
+		{ name: "a3", role: "assistant", content: goto("Lanes dashboard.") },
+	];
+	assert.equal(requestBefore(chat, "a3"), "Make this a dashboard, with lanes.");
+});
+
 test("requestBefore: at most REQUEST_TURNS_MAX turns, and none from before an earlier hand-off", () => {
 	const many = [1, 2, 3, 4, 5].map((n) => ({
 		name: `u${n}`,
