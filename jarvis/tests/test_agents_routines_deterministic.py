@@ -124,7 +124,7 @@ class TestDeterministicRoutines(_Base):
 				self.assertEqual(asks[0]["step"], 2)
 				self.assertIn("?", asks[0]["ask"])
 				self.assertNotIn("erp.", asks[0]["ask"], "the question never names a step type")
-				self.assertNotIn("—", asks[0]["ask"])
+				self.assertNotIn("\u2014", asks[0]["ask"])
 
 	def test_a_target_or_address_from_the_model_is_vague(self):
 		think = (
