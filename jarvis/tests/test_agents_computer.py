@@ -662,6 +662,11 @@ class TestComputerPoolAnswers(ComputerCase):
 		self.assertEqual(self.ok(self.call("computer_look", key))["message"], computer.UNREACHABLE)
 		self.pool.down = False
 		del self.pool.leases[lease]  # the reaper took it
+		# opened long enough ago to have gone idle (a computer gone minutes after its open says it
+		# stopped instead: test_agents_computer_keep, TestReopenWhileTheCopyIsLate)
+		frappe.db.set_value(
+			SESSION, {"agent": agent.name, "state": "ready"}, "started_at", "2026-01-01 00:00:00"
+		)
 		gone = self.ok(self.call("computer_browse", key, url="https://example.com"))
 		self.assertEqual((gone["message"], gone["closed"]), (computer.GONE, True))
 		self.assertEqual(self.live_rows(agent), [])
@@ -2983,6 +2988,9 @@ class TestBoxRoundThree(ComputerCase):
 		self.assertNotIn("closed", out)
 		self.assertEqual(len(self.live_rows(self.agent_row)), 1)
 		self.pool.status_for[None] = 404  # the status call: the computer is not there any more
+		frappe.db.set_value(
+			SESSION, {"agent": self.agent_row.name, "state": "ready"}, "started_at", "2026-01-01 00:00:00"
+		)
 		out = self.act(action="upload", ref="e7", path="/work/uploads/cv.pdf")
 		self.assertEqual((out["message"], out["closed"]), (computer.GONE, True))
 		self.assertEqual(self.live_rows(self.agent_row), [])
