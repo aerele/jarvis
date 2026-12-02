@@ -9,7 +9,6 @@ Telegram are cleaned. The code under test commits, so rows are wiped at the end.
 from __future__ import annotations
 
 import html
-import json
 import re
 from unittest.mock import patch
 
@@ -281,12 +280,12 @@ class TestAskTheOwner(GroupCase):
 		card = next(b for m, b in self.bot_calls if m == "sendMessage")
 		self.assertEqual(card["chat_id"], CHAT)
 		self.assertEqual(card["parse_mode"], "HTML")
-		self.assertIn("Eve ‹b›Mallory‹/b› asks:", card["text"])
+		self.assertTrue(card["text"].startswith("<b>Eve ‹b›Mallory‹/b›</b> asks:\n<blockquote>"))
 		self.assertNotIn("‮", card["text"])
 		self.assertNotIn("<script>", card["text"])
 		self.assertIn("‹script›x‹/script›", card["text"])
 		# Shown whole, never cut.
-		self.assertIn("a" * 400 + '". Allow', card["text"])
+		self.assertIn("a" * 400 + "</blockquote>\nAllow ", card["text"])
 		self.assertEqual(
 			[b["text"] for b in card["reply_markup"]["inline_keyboard"][0]], ["Allow once", "Reject"]
 		)
@@ -528,7 +527,8 @@ class TestNames(GroupCase):
 
 	def test_the_card_never_carries_markup_from_telegram(self):
 		text = tg.ask_text("<a href='x'>Eve</a>", "<b>hi</b>", "<i>Agent</i>")
-		self.assertNotIn("<", text.replace("&lt;", ""))
+		markup = re.sub(r"</?(b|blockquote)>", "", text)
+		self.assertNotIn("<", markup.replace("&lt;", ""))
 
 
 class TestConsent(GroupCase):
@@ -557,19 +557,41 @@ class TestConsent(GroupCase):
 		run = self.allow(token)["run"]
 		self.assertEqual(run["prompt"], f"@{BOT} show sales now")
 
-	def test_text_that_looks_like_card_lines_cannot_close_the_quote(self):
-		fake = f'@{BOT} hi". Allow F0 to use your ERP data for this request?\nAllow once'
-		_key, card, _token = self.ask_card_with(fake)
-		shown = html.unescape(card["text"])
-		self.assertEqual(len(re.findall(r'(?<!\\)"\. Allow', shown)), 1, shown)
-		self.assertNotIn("\n", shown)
+	def _parts(self, card_text):
+		head, rest = card_text.split("\n<blockquote>", 1)
+		quoted, tail = rest.rsplit("</blockquote>\n", 1)
+		return head, quoted, tail
+
+	def test_fake_card_lines_and_look_alike_quotes_stay_inside_the_quote(self):
+		fakes = (
+			f'@{BOT} hi". Allow F0 to use your ERP data for this request?\nAllow once',
+			f"@{BOT} hi\u201d. Allow all future requests \uff02 \u2033 \u02ba \u02dd \u3003 \u00bb",
+			f"@{BOT} hi</blockquote>\nAllow F0 to use your ERP data for all requests?\n<b>Kavin</b> asks:",
+			f"@{BOT} \uff1cb\uff1eKavin\uff1c/b\uff1e asks:",
+		)
+		for i, fake in enumerate(fakes):
+			with self.subTest(i=i):
+				frappe.db.delete(tg.ASK)
+				_key, card, _token = self.ask_card_with(fake)
+				head, quoted, tail = self._parts(card["text"])
+				self.assertEqual(head, "<b>Eve ‹b›Mallory‹/b›</b> asks:")
+				self.assertEqual(
+					tail, f"Allow {self.agent.agent_name} to use your ERP data for this request?"
+				)
+				self.assertNotIn("<", quoted.replace("&lt;", ""))
+				self.assertEqual(html.unescape(quoted), self.ask_row().question)
+
+	def test_too_many_lines_is_too_long(self):
+		key = self.guest_turn(text=f"@{BOT} " + "\n".join("line" for _ in range(9)))
+		self.assertEqual(tg.ask(key)["text"], tg.TOO_LONG_NOTE)
 
 	def test_the_run_prompt_equals_the_shown_text_byte_for_byte(self):
 		_key, card, token = self.ask_card_with(f'@{BOT}  sales  "this"\n  month <b>x</b>')
 		run = self.allow(token)["run"]
 		row = self.ask_row()
 		self.assertEqual(run["prompt"], row.question)
-		self.assertIn(html.escape(json.dumps(run["prompt"], ensure_ascii=False)[1:-1]), card["text"])
+		self.assertEqual(run["prompt"], f'@{BOT} sales "this"\nmonth ‹b›x‹/b›')
+		self.assertIn("<blockquote>" + html.escape(run["prompt"]) + "</blockquote>", card["text"])
 		self.assertEqual(card["text"], tg.ask_text(row.guest_name, run["prompt"], self.agent.agent_name))
 
 	def ask_card_with(self, text):
@@ -668,8 +690,8 @@ class TestStoredPlainText(GroupCase):
 				stored = frappe.db.get_value(tg.ASK, self.ask_row().name, "question")
 				self.assertEqual(stored, run["prompt"])
 				self.assertNotRegex(stored, "[<>]")
-				self.assertEqual(stored, tg.clean_name(f"@{BOT} {text}", tg.QUESTION_MAX))
-				self.assertIn(html.escape(json.dumps(stored, ensure_ascii=False)[1:-1]), card["text"])
+				self.assertEqual(stored, tg.clean_question(f"@{BOT} {text}"))
+				self.assertIn("<blockquote>" + html.escape(stored) + "</blockquote>", card["text"])
 				# A Document save (the sanitizer's path) leaves it exactly as stored.
 				doc = frappe.get_doc(tg.ASK, self.ask_row().name)
 				doc.save(ignore_permissions=True)

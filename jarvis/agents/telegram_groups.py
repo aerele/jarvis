@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import hashlib
 import html
-import json
 import re
 import secrets
 import unicodedata
@@ -62,6 +61,7 @@ MAX_TEXT = 4000
 # The card shows the guest's whole question or there is no card (consent: what runs is
 # exactly what the owner saw). Lead's pick after the security review.
 QUESTION_MAX = 600
+QUESTION_LINES = 8
 NAME_MAX = 40
 ASK_TTL_MIN = 10
 GRANT_MIN = 15
@@ -81,7 +81,9 @@ GROUP_ON = "Groups are on here. Mention me to ask something."
 GROUP_OFF = "Groups are off here. I will stay quiet."
 LINK_PRIVATE = "Link me in a private chat."
 PRIVATE_ONLY = "Use this in a private chat with me."
-ASK_TEXT = '{guest} asks: "{question}". Allow {agent} to use your ERP data for this request?'
+# Three parts, nothing from the guest on a line with the site's words (security review): a
+# header built by the site, the guest's text alone in a blockquote, the site's question.
+ASK_TEXT = "<b>{guest}</b> asks:\n<blockquote>{question}</blockquote>\nAllow {agent} to use your ERP data for this request?"
 WAITING = "Waiting for {owner} to allow this. Tell them that in one short line and end your turn."
 NO_HELP = (
 	"You cannot use that here for this person. Say you cannot help with that here, in one short line, "
@@ -312,7 +314,7 @@ def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, tex
 			"message_id": message_id,
 			# Cleaned once here (one character over the card's limit is kept, so an ask can
 			# still tell "too long"); the ask stores the shown text, byte for byte.
-			"question": clean_name(text, QUESTION_MAX + 1),
+			"question": clean_question(text, QUESTION_MAX + 1),
 			"status": "Open",
 		}
 	)
@@ -399,22 +401,35 @@ def _under_daily_asks(agent: str, sender: str) -> bool:
 	return asked < cint(frappe.conf.get(ASKS_KEY) or ASKS)
 
 
+def clean_question(raw, limit: int = MAX_TEXT + 1) -> str:
+	"""A guest's question, cleaned once: NFKC-normalised (full-width and compatibility forms
+	fold to plain ones), then line by line as ``clean_name`` (controls, format, bidi and
+	private-use characters dropped, spaces folded, "<" and ">" to look-alikes); empty lines
+	dropped; lines joined by one line break; cut to ``limit`` (callers keep one character over
+	their own limit to tell "too long"). Idempotent."""
+	text = unicodedata.normalize("NFKC", str(raw or "")).replace("\r\n", "\n").replace("\r", "\n")
+	lines = [clean_name(line, MAX_TEXT + 1) for line in text.split("\n")]
+	return "\n".join(line for line in lines if line)[:limit].strip()
+
+
 def shown_question(raw) -> str | None:
-	"""The guest's question exactly as the card shows it and as an allowed run sends it, or
-	None when it cannot be shown whole (over ``QUESTION_MAX`` after cleaning, or nothing
-	left). Cleaning drops control, format (bidi, zero-width), private-use and unassigned
-	characters and folds every line break and space run into one space, so it never cuts."""
-	text = clean_name(raw, MAX_TEXT + 1)
-	return text if text and len(text) <= QUESTION_MAX else None
+	"""The guest's question exactly as the card shows it, as it is stored and as an allowed
+	run sends it (byte for byte), or None when it cannot be shown whole: more than
+	``QUESTION_MAX`` characters or ``QUESTION_LINES`` lines after cleaning, or nothing left.
+	Never cut."""
+	text = clean_question(raw)
+	if not text or len(text) > QUESTION_MAX or text.count("\n") >= QUESTION_LINES:
+		return None
+	return text
 
 
 def ask_text(guest: str, question: str, agent_name: str) -> str:
-	"""The card, built here only. ``question`` is a ``shown_question`` value, shown whole and
-	JSON-quoted (an inner quote shows as \\"), so it can never close the quote and fake a
-	card line; every piece is HTML-escaped."""
+	"""The card, built here only: the header line, the guest's ``shown_question`` alone in a
+	blockquote (line breaks kept), the site's question line. Every piece is HTML-escaped, so
+	no guest text can leave the blockquote or share a line with the site's words."""
 	return ASK_TEXT.format(
 		guest=html.escape(clean_name(guest) or SOMEONE),
-		question=html.escape(json.dumps(question, ensure_ascii=False)[1:-1]),
+		question=html.escape(question),
 		agent=html.escape(clean_name(agent_name) or "this agent"),
 	)
 
