@@ -88,16 +88,32 @@ def _attach(args: dict, ttl_min: int) -> str:
 		"target_name",
 	}:
 		raise NotFull("attach")
-	shown = frappe.db.get_value("File", {"file_url": ref}, "file_name") or frappe.db.get_value(
-		"File", ref, "file_name"
-	)
 	meta = _meta(doctype)
 	lines = [
-		f"<b>{_esc(f'Attach {_text(shown or ref)} to {meta.name} {_text(name)}?')}</b>",
+		f"<b>{_esc(f'Attach {_file_label(ref)} to {meta.name} {_text(name)}?')}</b>",
 		"",
 		f"Approve within {ttl_min} minutes.",
 	]
 	return "\n".join(lines)
+
+
+FILE_PLACEHOLDER = "a file"
+
+
+def _file_label(ref: str) -> str:
+	"""The cleaned name of the File ``ref`` (a file URL or a File id) when the session user (the
+	card's person) may read it; else ``FILE_PLACEHOLDER``. A missing file and a file they may not
+	read look the same, so a card never tells whether a file exists."""
+	from jarvis.agents.channel_files import clean_name
+	from jarvis.tools._file_source import resolve_file
+
+	try:
+		doc = resolve_file(file_url=ref) if ref.startswith("/") else resolve_file(file_id=ref)
+		if doc.is_folder or not frappe.has_permission("File", "read", doc=doc.name):
+			return FILE_PLACEHOLDER
+		return clean_name(doc.file_name) or FILE_PLACEHOLDER
+	except Exception:
+		return FILE_PLACEHOLDER
 
 
 def too_long(tool: str, args) -> str:

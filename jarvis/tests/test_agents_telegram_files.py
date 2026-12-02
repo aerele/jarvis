@@ -82,7 +82,9 @@ class FilesCase(GroupCase):
 		self.group_key = tg.person_key(self.account, CHAT, SENDER)
 		self.errors: list = []
 		self._start(
-			patch("jarvis.agents.channel_files.frappe.log_error", side_effect=lambda **k: self.errors.append(k))
+			patch(
+				"jarvis.agents.channel_files.frappe.log_error", side_effect=lambda **k: self.errors.append(k)
+			)
 		)
 
 	def _wipe_files(self):
@@ -175,7 +177,8 @@ class TestSniffAndNames(FilesCase):
 		self.assertEqual(cf.clean_name("..", "pdf"), "file.pdf")
 		self.assertEqual(cf.clean_name("photo.exe", "jpg"), "photo.jpg")
 		self.assertEqual(cf.clean_name("x" * 300 + ".csv", "csv"), "x" * cf.NAME_MAX + ".csv")
-		self.assertEqual(cf.clean_name("report.weird-ext!"), "report.weird-ext_")
+		self.assertEqual(cf.clean_name("report.weird-ext!"), "report")
+		self.assertEqual(cf.clean_name("stock.XLSX"), "stock.xlsx")
 
 
 class TestFilesInPrivate(FilesCase):
@@ -490,12 +493,35 @@ class TestToolGateAndTools(FilesCase):
 
 	def test_the_attach_card_names_the_file_and_the_record(self):
 		fdoc = self.own_file("bill.pdf", PDF)
-		text = telegram_card_text.render(
-			"attach_to_doc", {"file_url": fdoc.file_url, "target_doctype": "ToDo", "target_name": "T-1"}
-		)
+		text = self._attach_text(fdoc.file_url)
 		self.assertRegex(text, r"Attach bill[0-9a-f]{0,6}\.pdf to ToDo T-1\?")
 		with self.assertRaises(telegram_card_text.NotFull):
 			telegram_card_text.render("attach_to_doc", {"file_url": fdoc.file_url, "target_doctype": "ToDo"})
+
+	def _attach_text(self, ref, user=OWNER):
+		with _as(user):
+			return telegram_card_text.render(
+				"attach_to_doc", {"file_url": ref, "target_doctype": "ToDo", "target_name": "T-1"}
+			)
+
+	def test_the_attach_card_never_names_a_file_the_person_may_not_read(self):
+		other = self.own_file("salaries 2026.pdf", PDF, user=OTHER)
+		for ref in (other.file_url, other.name):
+			text = self._attach_text(ref)
+			self.assertIn("Attach a file to ToDo T-1?", text)
+			self.assertNotIn("salaries", text)
+		# A missing file reads exactly like a file they may not read: no probing.
+		self.assertEqual(
+			self._attach_text("/private/files/nothing-here.pdf"), self._attach_text(other.file_url)
+		)
+		self.assertEqual(self._attach_text("no-such-file-id"), self._attach_text(other.name))
+
+	def test_the_attach_card_shows_a_readable_name_cleaned_and_escaped(self):
+		mine = self.own_file("bill <b>&\u202e.pdf", PDF)
+		text = self._attach_text(mine.name)
+		self.assertNotIn("<b>&", text)
+		self.assertNotIn("\u202e", text)
+		self.assertRegex(text, r"Attach bill _b_[0-9a-f]{0,6}\.pdf to ToDo T-1\?")
 
 	def test_a_change_soon_after_a_file_names_the_file(self):
 		self.file_in(PDF, name="bill.pdf")

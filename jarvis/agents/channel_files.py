@@ -366,9 +366,8 @@ def send_out(place: Place, key: str, user: str, file_id: str, *, tool: str, titl
 	fdoc = frappe.db.get_value(
 		"File", file_id, ["name", "file_name", "file_size", "file_url", "is_folder"], as_dict=True
 	)
-	log = _Audit(
-		row, user, place, "out", (fdoc or {}).get("file_name") or "", cint((fdoc or {}).get("file_size"))
-	)
+	# The name and size are recorded only once the person may read the file.
+	log = _Audit(row, user, place, "out", "", 0)
 	log.tool = tool
 	log.file = file_id
 	if not row or not fdoc or cint(fdoc.is_folder):
@@ -377,6 +376,7 @@ def send_out(place: Place, key: str, user: str, file_id: str, *, tool: str, titl
 	if _place_refusal(place, user, key) or not frappe.has_permission("File", "read", doc=file_id, user=user):
 		log.refused("not_allowed", GUEST_IN)
 		return {"sent_to_chat": False, "note": NOTE_NOT_SENT.format(GUEST_IN)}
+	log.file_name, log.size = clean_name(fdoc.file_name), cint(fdoc.file_size)
 	cap = limit(CONF_OUT_MB) * MB
 	if cint(fdoc.file_size) > cap:
 		text = TOO_BIG_OUT.format(cap // MB)
@@ -420,9 +420,7 @@ def decide_card(card, user: str, approve: bool) -> dict:
 	place = Place("group", card.account, card.sender_id, card.chat_id)
 	row = _agent(card.account)
 	fdoc = frappe.db.get_value("File", card.file, ["name", "file_name", "file_size"], as_dict=True)
-	log = _Audit(
-		row, user, place, "out", (fdoc or {}).get("file_name") or "", cint((fdoc or {}).get("file_size"))
-	)
+	log = _Audit(row, user, place, "out", "", 0)
 	log.file, log.tool = card.file, card.tool
 	if not approve:
 		telegram_cards._set(card.name, status="Rejected", receipt="rejected")
