@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import frappe
@@ -111,6 +112,34 @@ _YIELD_MEDIA_POLL_INTERVAL_S = 2.0
 _YIELD_MEDIA_POLL_TIMEOUT_S = 20.0
 
 
+@contextmanager
+def _keep_request_locals():
+	"""Hand the same ``local.cache`` / ``form_dict`` / ``role_permissions`` objects back after the
+	block. ``frappe.set_user`` (inside ``impersonate``) replaces all three with empty ones and
+	neither switch back restores them; the shared ``impersonate`` seam stays as it is.
+
+	Known, accepted: a cache delete made inside the block (``clear_document_cache`` after a
+	commit) lands in the temporary ``local.cache``, so the restored dict can still hold a value
+	the block deleted from Redis. Nothing here reads a cached doc of the doctypes written in
+	the block, and the delete runs again at the next commit."""
+	local = frappe.local
+	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
+	try:
+		yield
+	finally:
+		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+
+
+@contextmanager
+def _as_turn_owner(user: str):
+	"""Run the block AS ``user`` (``impersonate``: restores session user, sid, data; a no-op when
+	``user`` is already the session user) and keep the request locals (see above)."""
+	from jarvis._session import impersonate
+
+	with _keep_request_locals(), impersonate(user):
+		yield
+
+
 def persist_rich_outputs(
 	assistant_msg_name: str,
 	conversation_id: str,
@@ -121,9 +150,14 @@ def persist_rich_outputs(
 	media_urls: list[dict] | None = None,
 	yield_continuation: bool = False,
 ) -> None:
-	"""Best-effort canvas + generated-image persistence and publish for one
+	"""Best-effort canvas + media persistence and publish for one
 	finished turn. Shared by the worker's clean exit and snapshot recovery
 	(a recovered long turn is exactly the kind that produced charts).
+
+	The private Files are written AS ``user``, which must be the turn owner (the
+	conversation owner), never the user whose pump chain happens to serve the turn: Frappe
+	gives a File's owner every right on it. An empty or ``Guest`` ``user`` writes nothing,
+	makes no gateway call and logs one Error Log.
 
 	``media_rels`` (native ``MEDIA:`` marker paths, detected + stripped upstream
 	before egress) is passed on the delivering transports (direct relay inline;
@@ -136,8 +170,42 @@ def persist_rich_outputs(
 	media_urls landed on the terminal itself, poll the transcript for the
 	image that arrives moments later (see ``_harvest_post_yield_media``).
 	Never raises."""
+	# First statement: before the FEFO gate and the (up to 20 s) transcript harvest.
+	if not user or user == "Guest":
+		frappe.log_error(
+			title="chat worker: rich outputs skipped, no turn owner",
+			message=(
+				f"run={run_id!r} message={assistant_msg_name!r} conversation={conversation_id!r} "
+				f"user={user!r} chain_user={frappe.session.user!r}"
+			),
+		)
+		return
+	with _as_turn_owner(user):
+		_persist_rich_outputs(
+			assistant_msg_name,
+			conversation_id,
+			user,
+			run_id,
+			turn_start_ms,
+			media_rels,
+			media_urls,
+			yield_continuation,
+		)
+
+
+def _persist_rich_outputs(
+	assistant_msg_name: str,
+	conversation_id: str,
+	user: str,
+	run_id: str,
+	turn_start_ms: int,
+	media_rels: list[str] | None,
+	media_urls: list[dict] | None,
+	yield_continuation: bool,
+) -> None:
+	"""The body of :func:`persist_rich_outputs`, run as the turn owner."""
 	# All four blocks below persist private Files/canvas metadata.  Do one server
-	# proof gate before any gateway fetch, generated-image pull, native MEDIA seed,
+	# proof gate before any gateway fetch, the (disabled) generated-image pull, native MEDIA seed,
 	# or gateway media-block seed.  ``persist_canvases`` has its own gate because it
 	# is callable independently; this gate covers the later generated-media paths.
 	try:
@@ -194,11 +262,11 @@ def persist_rich_outputs(
 			message=frappe.get_traceback(),
 		)
 
-	# Generated images: codex imagegen writes them on the container disk (not
-	# the canvas dir, and agent neither streams nor serves them), so pull
-	# any produced this turn via the fleet agent + persist as ERP Files so
-	# they show inline. Gated on the imagegen skill badge to avoid a fleet
-	# round-trip on every turn. Failure never fails a turn.
+	# Generated images (jarvis OD-7): the tenant-wide fleet pull is OFF. It carries no
+	# session or turn id, so it could attach another user's image. persist_generated_images
+	# is a deliberate no-op that writes one INFO line (logs/jarvis.chat.generated_media.log);
+	# a codex image arrives through the gateway media block below. Removed in the OD-5
+	# clean-up. Failure never fails a turn.
 	try:
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
 		if "imagegen" in final_content:
@@ -1182,16 +1250,10 @@ def _visible_as_uncached(chat_user: str) -> bool:
 	ones and neither switch back restores them, which would cold-start the rest of the
 	prompt assembly (and drop what a shared-conversation ``actor_permissions`` put there).
 	Snapshot and put the same objects back; the shared ``impersonate`` seam stays as is."""
-	from jarvis._session import impersonate
 	from jarvis.payment_calendar.visibility import can_view_payment_calendar
 
-	local = frappe.local
-	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
-	try:
-		with impersonate(chat_user):
-			return bool(can_view_payment_calendar())
-	finally:
-		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+	with _as_turn_owner(chat_user):
+		return bool(can_view_payment_calendar())
 
 
 def _record_pc_handoff_goto(final: dict, conversation: str | None = None, run_id: str | None = None) -> None:
@@ -1793,8 +1855,8 @@ def handle_chat_send(payload: dict) -> None:
 			title="chat asks: resolve_on_user_message failed",
 			message=frappe.get_traceback(),
 		)
-	# Wall-clock turn start (epoch ms) - scopes codex imagegen output produced
-	# during this turn (compared against the generated image files' mtime).
+	# Wall-clock turn start (epoch ms), passed on to persist_rich_outputs (and the
+	# post-yield media harvest). The imagegen pull that used it is off (OD-7).
 	turn_start_ms = int(time.time() * 1000)
 
 	# Create the assistant placeholder row up-front so the browser has a
@@ -2312,7 +2374,7 @@ def handle_chat_send(payload: dict) -> None:
 		txn.replay_on_conflict(_write_terminal_content, label=f"turn_handler terminal content {run_id}")
 		_maybe_apply_llm_switch()
 
-		# Canvas + generated-image persistence and publish (extracted so
+		# Canvas + media persistence and publish (extracted so
 		# snapshot recovery can deliver the same rich outputs for a turn
 		# that finished via _finalize instead of this clean exit).
 		persist_rich_outputs(
@@ -2802,8 +2864,10 @@ def _prepend_doc_context(user_message: str, context, conversation_id: str = "") 
 			"ONE complete self-contained HTML document per iteration and deliver it "
 			"with ONE jarvis__save_dashboard call (first build: dashboard_title + "
 			"html; revisions: name + html - the tool returns the name); never publish "
-			"a hosted canvas embed or [embed] marker; no external resources. Live "
-			"data sources MUST be "
+			"a hosted canvas embed or [embed] marker; no external resources."
+			" Exception: when the jarvis-dashboards skill routes the request to a Desk report or the Payment Calendar because the figure needs an exact source, answer with the reason and the link only, and do not call jarvis__save_dashboard."
+			" A one-off figure question asked here (for example an account balance as of a date) also follows the jarvis-dashboards skill: answer with the exact figure and the Desk report link from that skill, and do not call jarvis__save_dashboard."
+			" Live data sources MUST be "
 			"declared inside the HTML exactly as "
 			'<script type="application/json" id="jarvis-sources">{"sources":[{'
 			'"source_name":"<snake_case>","tool":"query|get_list|run_report",'

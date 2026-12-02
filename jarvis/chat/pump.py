@@ -5306,11 +5306,20 @@ def _recovery_budget_exhausted(r: dict, now) -> bool:
 
 
 def _backoff_reconnect(attempt: int) -> None:
-	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn,
-	sleeps (capped), and probes the connection. Never spins: the caller counts
-	consecutive failures and parks after DB_BACKOFF_ATTEMPTS."""
+	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn, closes
+	the old connection, sleeps (capped), and installs a fresh connection (it opens at
+	the next query). Never spins: the caller counts consecutive failures and parks
+	after DB_BACKOFF_ATTEMPTS."""
 	try:
 		frappe.db.rollback()
+	except Exception:
+		pass
+	# PF-1: frappe.connect() does not close the connection it replaces. Close it here,
+	# so its session ends now - with any transaction a failed rollback left open, and
+	# that transaction's locks - and not when the garbage collector frees it. Keep it
+	# after the rollback: on a closed Database, rollback() would open a new connection.
+	try:
+		frappe.db.close()
 	except Exception:
 		pass
 	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))

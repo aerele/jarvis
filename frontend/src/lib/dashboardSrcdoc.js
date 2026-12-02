@@ -27,9 +27,20 @@ export const CSP_META =
 //                              with the rows array too, which also carries
 //                              non-enumerable `.rows` (itself) and `.columns`,
 //                              so `.filter/.map` and `const {rows, columns} =
-//                              await jarvis.data(n)` both work. Rejections carry .code
+//                              await jarvis.data(n)` both work. Either shape also
+//                              carries non-enumerable `.complete` (true: every
+//                              row is here; false: cut at the limit); undefined
+//                              when the server did not say. A page that never reads
+//                              `.complete` of a cut source gets one runtime-drawn
+//                              "Partial data" note (see partialNote). Rejections carry .code
 //                              ("PermissionError"|"NotFound"|"Timeout"
 //                              |"FilterRequired"|...).
+//   jarvis.filters()         → a fresh copy of the applied filter values,
+//                              {fieldname: {value, label}}; synchronous at boot,
+//                              {} for a dashboard that declares no filters. A
+//                              filter change remounts the frame, so there is no
+//                              change event. Values may come from the URL: treat
+//                              them as untrusted text (textContent, never innerHTML).
 //   jarvis.ready()           → tells the parent boot finished (auto-posted on
 //                              DOMContentLoaded too).
 //   jarvis.renderError(el,e) → quiet inline per-widget error block.
@@ -37,7 +48,7 @@ export const CSP_META =
 //   |"export:result"|"link", ...}  ("link" = {href}: a clicked <a href>, which
 //   the sandbox cannot navigate itself; the parent decides whether to open it)
 // Frames IN (validated e.source === window.parent && d.jarvis === 1):
-//   {type:"data:result", id, ok, rows|error} · {type:"theme", dark} ·
+//   {type:"data:result", id, ok, rows|error, complete?} · {type:"theme", dark} ·
 //   {type:"export", id, format:"png"|"slides", lib, pixelRatio}
 // Make the active theme's palette ECharts' default: a config that sets no `color`
 // would otherwise get ECharts' built-in colours. A non-empty explicit theme arg still wins.
@@ -58,6 +69,14 @@ export const RUNTIME_JS = `(function () {
 	"use strict";
 	${ECHARTS_THEME_JS}
 	var sources = {}; // name -> {tool, spec}
+	// Applied filter values, written by the parent before this script. Taken
+	// into the closure and removed from window so page code cannot rewrite them.
+	var filterValues = window.JARVIS_FILTER_VALUES || {};
+	try {
+		delete window.JARVIS_FILTER_VALUES;
+	} catch (e) {
+		/* a non-configurable global stays; the closure copy is the one served */
+	}
 	var pending = {}; // data request id -> {resolve, reject, timer}
 	var seq = 0;
 	var exportLibInjected = false;
@@ -135,10 +154,13 @@ export const RUNTIME_JS = `(function () {
 						e.code = "Timeout";
 						reject(e);
 					}, 30000);
-					pending[id] = { resolve: resolve, reject: reject, timer: timer };
+					pending[id] = { resolve: resolve, reject: reject, timer: timer, name: name };
 					post({ type: "data", id: id, name: name, tool: src.tool, spec: src.spec });
 				});
 			});
+		},
+		filters: function () {
+			return JSON.parse(JSON.stringify(filterValues));
 		},
 		ready: function () {
 			post({ type: "ready" });
@@ -321,13 +343,105 @@ export const RUNTIME_JS = `(function () {
 
 	// A run_report source arrives as {columns, rows}; hand it back as the rows
 	// array (so .filter/.map work) that also answers to .rows and .columns.
-	function asRows(r) {
-		if (!r || Array.isArray(r) || !Array.isArray(r.rows)) return r;
-		var a = r.rows;
-		Object.defineProperty(a, "rows", { value: a });
-		Object.defineProperty(a, "columns", { value: r.columns || [] });
+	// complete comes from the message (clone drops array props); hidden like
+	// the rest, and absent unless the server sent it. With onRead, complete is
+	// a getter that reports each read; the value it returns is the same boolean.
+	function asRows(r, complete, onRead) {
+		var a = r;
+		if (r && !Array.isArray(r) && Array.isArray(r.rows)) {
+			a = r.rows;
+			Object.defineProperty(a, "rows", { value: a });
+			Object.defineProperty(a, "columns", { value: r.columns || [] });
+		}
+		if (Array.isArray(a) && typeof complete === "boolean") {
+			if (onRead)
+				Object.defineProperty(a, "complete", {
+					get: function () {
+						onRead();
+						return complete;
+					},
+				});
+			else Object.defineProperty(a, "complete", { value: complete });
+		}
 		return a;
 	}
+
+	// Safety net for cut sources. When a result arrives with complete === false
+	// and the page never reads the complete flag on it, the runtime draws ONE small
+	// "Partial data" note at the end of the body naming those sources.
+	// Timing: the check runs once no data request is in flight and IDLE_MS (1.5 s)
+	// have passed since the last result arrived - long enough for the page's own
+	// then-callbacks (microtasks) and follow-up awaits to have run. A later read
+	// of the flag removes that source from the note. The newest result of a
+	// source wins, so a later complete (or flag-less) result clears its entry.
+	var partialNote = {
+		IDLE_MS: 1500,
+		recs: {}, // source name -> {n: rows returned, read: page read the flag}
+		el: null,
+		timer: 0,
+
+		// A record for a result cut at its limit; null for any other result.
+		begin: function (complete) {
+			if (complete !== false) return null;
+			var self = this;
+			var rec = { n: 0, read: false };
+			rec.onRead = function () {
+				rec.read = true;
+				if (self.el) self.render();
+			};
+			return rec;
+		},
+
+		arrive: function (name, rec, rows) {
+			if (rec && Array.isArray(rows)) {
+				rec.n = rows.length;
+				this.recs[name] = rec;
+			} else {
+				delete this.recs[name];
+			}
+			if (rec || this.el) this.settleSoon();
+		},
+
+		settleSoon: function () {
+			var self = this;
+			clearTimeout(this.timer);
+			this.timer = setTimeout(function () {
+				if (Object.keys(pending).length) self.settleSoon();
+				else self.render();
+			}, this.IDLE_MS);
+		},
+
+		render: function () {
+			var parts = [];
+			for (var name in this.recs) {
+				var rec = this.recs[name];
+				if (rec.read) continue;
+				parts.push(name + " returned only the first " + rec.n + (rec.n === 1 ? " row" : " rows"));
+			}
+			if (!parts.length) {
+				if (this.el && this.el.parentNode) this.el.parentNode.removeChild(this.el);
+				return;
+			}
+			if (!document.body) return;
+			if (!this.el) this.el = this.create();
+			this.el.textContent = "Partial data: " + parts.join("; ") + "; more exist.";
+			if (!this.el.parentNode) document.body.appendChild(this.el);
+		},
+
+		// Theme tokens with neutral fallbacks; a normal-flow block, so it never
+		// covers content. Text only (textContent), the names come from the page.
+		create: function () {
+			var el = document.createElement("div");
+			el.id = "jarvis-partial-note";
+			el.setAttribute("role", "status");
+			el.setAttribute("aria-live", "polite");
+			el.style.cssText =
+				"box-sizing:border-box;margin:0;padding:8px 16px;font-size:12px;line-height:1.4;" +
+				"font-family:var(--jd-font,system-ui,sans-serif);color:var(--jd-muted,inherit);" +
+				"border-top:1px solid var(--jd-line,currentColor);";
+			return el;
+		},
+	};
 
 	window.addEventListener("message", function (e) {
 		if (e.source !== window.parent) return;
@@ -338,8 +452,12 @@ export const RUNTIME_JS = `(function () {
 			if (!p) return;
 			delete pending[d.id];
 			clearTimeout(p.timer);
-			if (d.ok) p.resolve(asRows(d.rows));
-			else {
+			if (d.ok) {
+				var rec = partialNote.begin(d.complete);
+				var rows = asRows(d.rows, d.complete, rec && rec.onRead);
+				partialNote.arrive(p.name, rec, rows);
+				p.resolve(rows);
+			} else {
 				var err = new Error((d.error && d.error.message) || "Couldn't load this data");
 				err.code = (d.error && d.error.code) || "InternalError";
 				p.reject(err);
@@ -394,6 +512,22 @@ function escInline(js) {
 	return String(js || "").replace(/<\/script/gi, "<\\/script");
 }
 
+// JSON that is safe inside a <script> block: `<` can never close the tag or open
+// a comment, and the two line separators never end a JS string early.
+function jsonForScript(value) {
+	return JSON.stringify(value)
+		.replace(/</g, "\\u003c")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+}
+
+// The applied filter values as a script that runs before the runtime; nothing for
+// a dashboard with no declared filters.
+function filterValuesBlock(filters) {
+	if (!filters || !Object.keys(filters).length) return "";
+	return `<script>window.JARVIS_FILTER_VALUES=${jsonForScript(filters)}<\/script>`;
+}
+
 // Split author HTML into (headInner, bodyInner). We NEVER re-emit the author's
 // own <html>/<head>/<body> tags or anything before them — see buildSrcdoc for
 // why (CSP-ordering: markup before <head> would execute pre-CSP). Anything
@@ -417,7 +551,9 @@ function splitAuthorHtml(src) {
 	return { headInner: "", bodyInner: body };
 }
 
-// buildSrcdoc(html, {dark, echartsSource, theme}) → the full srcdoc string.
+// buildSrcdoc(html, {dark, echartsSource, theme, filters}) → the full srcdoc string.
+// `filters` is {fieldname: {value, label}} - the resolved values the frame boots
+// with (never a `$user_default` token), served by jarvis.filters().
 // Sync + pure: the caller dynamic-imports echarts.min.js?raw only when the
 // html references echarts, so the 1MB source never rides the main chunk.
 //
@@ -432,7 +568,7 @@ function splitAuthorHtml(src) {
 // bridged data. Wrapping guarantees nothing author-supplied precedes the CSP.)
 export function buildSrcdoc(
 	html,
-	{ dark = false, echartsSource = "", theme: themeSpec = null } = {}
+	{ dark = false, echartsSource = "", theme: themeSpec = null, filters = null } = {}
 ) {
 	// A named dashboard theme (from lib/dashboardThemes) owns the canvas look
 	// when provided: its --jd-* variables + named component classes are emitted
@@ -466,6 +602,7 @@ export function buildSrcdoc(
 		: "";
 	const scripts =
 		themeBlock +
+		filterValuesBlock(filters) +
 		(echartsSource ? `<script>${escInline(echartsSource)}<\/script>` : "") +
 		`<script>${escInline(RUNTIME_JS)}<\/script>`;
 
@@ -808,16 +945,19 @@ export function parseSourcesBlock(html) {
 	}
 }
 
+// The #jarvis-filters block as (open tag)(json body)(close tag); one regex for
+// the parser here and the token rewrite in dashboardFilterDefaults.
+export const FILTERS_BLOCK_RE =
+	/(<script[^>]*\bid\s*=\s*["']jarvis-filters["'][^>]*>)([\s\S]*?)(<\/script>)/i;
+
 // Declared filters: <script type="application/json" id="jarvis-filters">
 // {"filters":[{fieldname,label,fieldtype,options,default?,reqd?}]}</script>.
 // Malformed -> [] here; the server rejects the block on save.
 export function parseFiltersBlock(html) {
-	const m = /<script[^>]*\bid\s*=\s*["']jarvis-filters["'][^>]*>([\s\S]*?)<\/script>/i.exec(
-		String(html || "")
-	);
+	const m = FILTERS_BLOCK_RE.exec(String(html || ""));
 	if (!m) return [];
 	try {
-		const parsed = JSON.parse(m[1]);
+		const parsed = JSON.parse(m[2]);
 		const list = (parsed && parsed.filters) || [];
 		return list
 			.filter((f) => f && f.fieldname)

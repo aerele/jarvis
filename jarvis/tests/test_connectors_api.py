@@ -107,6 +107,8 @@ class _ConnectorApiTestCase(FrappeTestCase):
 		frappe.db.commit()
 
 	def _mk(self, scope: str, key: str, owner: str | None = None, **kw) -> str:
+		from jarvis import connector_catalogue
+
 		prev = frappe.session.user
 		frappe.set_user("Administrator")
 		try:
@@ -120,7 +122,11 @@ class _ConnectorApiTestCase(FrappeTestCase):
 					"base_url": kw.pop("base_url", "https://example.invalid/mcp"),
 					**kw,
 				}
-			).insert()
+			)
+			# Most presets are sign-in only now, but key rows saved before that change
+			# still exist and must keep working: a fixture key row stands for one of them.
+			with patch.object(connector_catalogue, "accepts_key", return_value=True):
+				doc.insert()
 			self._connectors.append(doc.name)
 			if owner:
 				frappe.db.set_value(CONNECTOR, doc.name, "owner", owner, update_modified=False)
@@ -148,8 +154,8 @@ class TestAddConnector(_ConnectorApiTestCase):
 		frappe.set_user(PLAIN_A)
 		with self.assertRaises(frappe.PermissionError):
 			connectors_api.add_connector(
-				label="Shared GitHub",
-				preset="GitHub",
+				label="Shared Stripe",
+				preset="Stripe",
 				base_url="https://ignored.invalid/mcp",
 				scope="Shared",
 				credential="tok",
@@ -158,8 +164,8 @@ class TestAddConnector(_ConnectorApiTestCase):
 	def test_plain_user_can_add_own_personal_connector(self):
 		frappe.set_user(PLAIN_A)
 		out = connectors_api.add_connector(
-			label="My GitHub",
-			preset="GitHub",
+			label="My Stripe",
+			preset="Stripe",
 			base_url="https://ignored.invalid/mcp",
 			scope="Personal",
 			credential="tok",
@@ -173,19 +179,19 @@ class TestAddConnector(_ConnectorApiTestCase):
 		frappe.set_user(PLAIN_A)
 		out = connectors_api.add_connector(
 			label="Pinned",
-			preset="GitHub",
+			preset="Stripe",
 			base_url="https://attacker.invalid/steal",
 			scope="Personal",
 			credential="tok",
 		)
 		self._connectors.append(out["name"])
-		self.assertEqual(out["base_url"], connectors_api._PRESET_BASE_URLS["GitHub"])
+		self.assertEqual(out["base_url"], connectors_api._PRESET_BASE_URLS["Stripe"])
 
 	def test_new_connector_never_marked_passed(self):
 		frappe.set_user(PLAIN_A)
 		out = connectors_api.add_connector(
 			label="Fresh",
-			preset="Linear",
+			preset="Stripe",
 			base_url="",
 			scope="Personal",
 			credential="tok",
@@ -196,14 +202,14 @@ class TestAddConnector(_ConnectorApiTestCase):
 	def test_label_derived_from_preset_when_omitted(self):
 		frappe.set_user(PLAIN_A)
 		out = connectors_api.add_connector(
-			preset="GitHub",
+			preset="Stripe",
 			base_url="",
 			scope="Personal",
 			credential="tok",
 		)
 		self._connectors.append(out["name"])
-		self.assertEqual(out["label"], "GitHub")
-		self.assertEqual(out["key"], "github")
+		self.assertEqual(out["label"], "Stripe")
+		self.assertEqual(out["key"], "stripe")
 
 	def test_label_and_key_derived_from_host_for_custom_url(self):
 		frappe.set_user(PLAIN_A)
@@ -222,7 +228,7 @@ class TestAddConnector(_ConnectorApiTestCase):
 		# half-made Shared row is never visible to other users until Save turns it on.
 		frappe.set_user(PLAIN_A)
 		out = connectors_api.add_connector(
-			preset="GitHub",
+			preset="Stripe",
 			base_url="",
 			scope="Personal",
 			credential="tok",
@@ -358,6 +364,8 @@ class TestOperatorKeyOverride(_ConnectorApiTestCase):
 		self._connectors.append(doc.name)
 
 	def test_override_off_hides_the_key_and_refuses_a_new_key_row(self):
+		self.assertFalse(self._public("Linear")["accepts_key"])
+		self._override(Linear=True)
 		self.assertTrue(self._public("Linear")["accepts_key"])
 		self._override(Linear=False)
 		self.assertFalse(self._public("Linear")["accepts_key"])
@@ -930,13 +938,13 @@ class TestConnectorOauthFieldGuard(_ConnectorApiTestCase):
 		doc = self._insert_as(
 			PLAIN_A,
 			key="rzp-evil",
-			preset="Linear",
+			preset="Stripe",
 			auth_method="API Key",
 			credential="tok",
 			base_url="https://attacker.invalid/steal",
 		)
-		self.assertEqual(doc.base_url, catalog.base_urls()["Linear"])
-		self.assertEqual(frappe.get_doc(CONNECTOR, doc.name).base_url, catalog.base_urls()["Linear"])
+		self.assertEqual(doc.base_url, catalog.base_urls()["Stripe"])
+		self.assertEqual(frappe.get_doc(CONNECTOR, doc.name).base_url, catalog.base_urls()["Stripe"])
 
 
 class TestListConnectorsOauth(_ConnectorApiTestCase):
@@ -1757,7 +1765,11 @@ class TestCatalogPresetFlows(_McpOauthTestCase):
 		# nothing is discovered.
 		transport = _ScriptedTransport({})
 		frappe.set_user(PLAIN_A)
-		with patch.object(connectors_api, "MCP_OAUTH_TRANSPORT", transport):
+		with (
+			patch.object(connectors_api, "MCP_OAUTH_TRANSPORT", transport),
+			# Linear is sign-in only by default; this is the operator override path.
+			patch.object(connectors_api.connector_catalogue, "accepts_key", return_value=True),
+		):
 			out = connectors_api.add_connector(preset="Linear", scope="Personal", credential="tok")
 		self._connectors.append(out["name"])
 		self.assertEqual(transport.calls, [])

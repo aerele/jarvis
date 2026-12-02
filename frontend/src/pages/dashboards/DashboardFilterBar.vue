@@ -24,7 +24,11 @@
 						:options="optionsFor(d)"
 						:loading="loadingFor(d)"
 						:modelValue="modelFor(d)"
-						:placeholder="`Search ${d.options}…`"
+						:placeholder="
+							loading[d.fieldname]
+								? `Loading your default ${d.label}...`
+								: `Search ${d.options}…`
+						"
 						bodyClasses="min-w-[16rem]"
 						@update:query="(q) => onQuery(d, q)"
 						@update:modelValue="(opt) => pick(d.fieldname, opt)"
@@ -38,6 +42,30 @@
 						@click="pick(d.fieldname, null)"
 					/>
 				</div>
+			</div>
+			<!-- a failed default lookup is not "no default": the sources that use
+			     this filter stay paused until the viewer retries, picks or clears -->
+			<div
+				v-if="failed[d.fieldname] && !modelFor(d)"
+				class="flex flex-wrap items-center gap-1 text-p-xs text-ink-red-4"
+				role="alert"
+			>
+				<span
+					>{{ retryFailed[d.fieldname] ? "Still couldn't" : "Couldn't" }} load your
+					default {{ d.label }}.</span
+				>
+				<span v-if="reasons[d.fieldname]" class="text-ink-gray-6">{{
+					reasons[d.fieldname]
+				}}</span>
+				<!-- Visible text plus a screen-reader suffix, in the slot: frappe-ui's Button
+				     writes its `label` prop over any aria-label (undefined when there is no
+				     label), so the accessible name has to come from the content. -->
+				<Button variant="ghost" size="sm" :loading="retrying" @click="emit('retry')"
+					>Retry<span class="sr-only"> loading default {{ d.label }}</span></Button
+				>
+				<Button variant="ghost" size="sm" @click="emit('clear-default', d.fieldname)"
+					>Clear default<span class="sr-only"> for {{ d.label }}</span></Button
+				>
 			</div>
 		</div>
 	</div>
@@ -59,11 +87,16 @@ const props = defineProps({
 	defs: { type: Array, default: () => [] }, // [{fieldname,label,fieldtype,options,default,reqd}]
 	modelValue: { type: Object, default: () => ({}) }, // {fieldname: value}
 	errors: { type: Object, default: () => ({}) }, // {fieldname: true} for required-empty
+	failed: { type: Object, default: () => ({}) }, // {fieldname: true} default lookup failed
+	retrying: { type: Boolean, default: false }, // a Retry is in flight
+	retryFailed: { type: Object, default: () => ({}) }, // {fieldname: true} a Retry failed again
+	reasons: { type: Object, default: () => ({}) }, // {fieldname: message} the server's reason
+	loading: { type: Object, default: () => ({}) }, // {fieldname: true} default lookup in flight
 });
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits(["update:modelValue", "update:labels", "retry", "clear-default"]);
 
-// fieldname -> { linkSearch, label, target }. `label` is the last-picked
-// title, kept here (not derivable from the value alone) so the Autocomplete
+// fieldname -> { linkSearch, label, pickedValue, target }. `label` is the last-picked
+// title (of `pickedValue`), kept here (not derivable from the value alone) so the Autocomplete
 // can show it without a round trip back to the server. `target` is the
 // DocType (def.options) this instance currently searches - read by the
 // fetcher AT CALL TIME (not captured once at creation) so a def that changes
@@ -111,8 +144,27 @@ function onQuery(d, q) {
 function pick(name, opt) {
 	const v = opt && opt.value != null ? String(opt.value) : "";
 	const entry = searches.get(name);
-	if (entry) entry.label = (opt && opt.label) || "";
-	emit("update:modelValue", { ...props.modelValue, [name]: v });
+	if (entry) {
+		entry.label = (opt && opt.label) || "";
+		entry.pickedValue = v;
+	}
+	const next = { ...props.modelValue, [name]: v };
+	emit("update:modelValue", next);
+	emit("update:labels", pickedLabels(next));
+}
+
+// {fieldname: {value, label}} for every field whose current value has a picked
+// title. The page hands it on so the frame can show the title, not the id.
+function pickedLabels(values) {
+	const out = {};
+	for (const [name, entry] of searches) {
+		// only a title picked for the value the field holds NOW (a default or URL
+		// value may have replaced the pick since)
+		if (entry.label && values[name] && entry.pickedValue === values[name]) {
+			out[name] = { value: values[name], label: entry.label };
+		}
+	}
+	return out;
 }
 defineExpose({ pick });
 
@@ -142,7 +194,9 @@ watch(
 				entry.target = d.options;
 				entry.label = "";
 				entry.linkSearch.reprime();
-				cleared.push(d.fieldname);
+				// the host already recomputes the value for a revised set: what it holds
+				// now may be the new target's own declared default - not stale
+				if (props.modelValue[d.fieldname] !== d.default) cleared.push(d.fieldname);
 			}
 			entry.linkSearch.prime();
 		}

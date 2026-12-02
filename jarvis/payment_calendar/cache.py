@@ -15,8 +15,9 @@ Day refreshes run only on the dedicated lane (`cache_state.lane_live`). The nigh
 per (company, side) per night, from `PREWARM_FROM` + a jitter of the company digest to `PREWARM_UNTIL`; the job
 checks the window again when it starts. RQ arguments and Redis keys hold the company digest only.
 
-The tick also purges a company once after a Transaction Deletion Record completed (`purge_after_deletion`, a backstop
-for the doc event of `lifecycle`) and writes the Error Log rows of `cache_alerts`. A web request remembers the
+The tick also purges a company once after a Transaction Deletion Record that reaches it completed
+(`purge_after_deletion`, a backstop for the doc event of `lifecycle`; a record that deletes by a field other than
+`company` reaches every company) and writes the Error Log rows of `cache_alerts`. A web request remembers the
 lane probe for `LANE_MEMO_S` seconds, so it does not probe the lane for each stale side.
 
 Everything here reads `cache_state.effective_mode` / `active`, never the raw mode: `on` acts as `shadow` until the cache serves.
@@ -233,17 +234,27 @@ def purge_after_deletion() -> None:
 	The main path is the doc event: ERPNext sets the record's status with `db_set`, which runs `on_change`, and
 	`lifecycle.on_deletion_record` purges on Queued, Running and Completed. This tick catches what that path
 	misses: a purge job lost after the commit, a record completed while the hooks were not installed or the cache
-	was off, or a build that finished after the event. The refresh preflight refuses while one is Queued or
-	Running (`deletion_running`). A purge clears the current generation, so the join finds the company only once.
+	was off, or a build that finished after the event. The refresh preflight refuses while one that reaches the
+	company is Queued or Running (`deletion_running`). A purge clears the current generation, so the join finds the
+	company only once.
+
+	A record reaches its own company, and every company with a head when any row deletes by a field other than
+	`company` (`cache_store.SITE_WIDE_TDR`). Without the To Delete table (ERPNext 16.0-16.3) every record does.
 	Commits (it is the tick); a database error rolls back and propagates.
 	"""
+	# Without the To Delete table every record is site-wide: the join has no company term.
+	reaches = (
+		f" AND (t.company = h.company OR {cache_store.SITE_WIDE_TDR})"
+		if cache_store._has_to_delete_table()
+		else ""
+	)
 	# `t.modified` is site time and `g.as_of` is database time: `g.as_of` is moved to site time first.
 	companies = [
 		row[0]
 		for row in frappe.db.sql(
 			f"SELECT DISTINCT h.company FROM `tab{HEAD}` h JOIN `tab{GENERATION}` g ON g.name=h.current_generation "
-			"JOIN `tabTransaction Deletion Record` t ON t.company=h.company AND t.status='Completed' "
-			"AND t.docstatus=1 AND t.modified > g.as_of + INTERVAL %s SECOND",
+			"JOIN `tabTransaction Deletion Record` t ON t.status='Completed' "
+			f"AND t.docstatus=1 AND t.modified > g.as_of + INTERVAL %s SECOND{reaches}",
 			(cache_store.site_clock_offset_s(),),
 		)
 	]

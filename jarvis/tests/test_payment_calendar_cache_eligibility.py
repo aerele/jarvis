@@ -195,13 +195,13 @@ class TestIneligibilityReasons(TestCase):
 		self.assertEqual(set(hooks), {"permission_query_conditions", "has_permission"})
 		self.assertTrue(all(isinstance(paths, frozenset) and paths for paths in hooks.values()))
 		self.assertEqual(
-			eligibility._AUDITED_SOURCE_NAMES, tuple(sorted(p for paths in hooks.values() for p in paths))
+			eligibility.AUDITED_SOURCE_NAMES, tuple(sorted(p for paths in hooks.values() for p in paths))
 		)
 		self.assertIsInstance(eligibility.GUARDED_DOCTYPES, tuple)
 		self.assertIn("*", eligibility.GUARDED_DOCTYPES)
 		with patch.object(compatibility, "reader_pin_drift", return_value=[]) as drift:
 			self.assertTrue(cache_eligibility.audited_sources_ok())
-		drift.assert_called_once_with(eligibility._AUDITED_SOURCE_NAMES)
+		drift.assert_called_once_with(eligibility.AUDITED_SOURCE_NAMES)
 
 
 def generation(side="Receivable", company="Acme", **payload):
