@@ -61,6 +61,7 @@ vi.mock("@/api/dashboards", () => ({
 	getDashboardsCaps: vi.fn(async () => ({ can_manage: true })),
 	getDashboard: vi.fn(async () => ({})),
 	getDashboardConversation: vi.fn(async () => ({})),
+	resolveFilterDefaults: vi.fn(),
 	listDashboardsPage: vi.fn(async () => ({ ok: true, data: { rows: [], total: 0 } })),
 }));
 vi.mock("@/api", () => ({
