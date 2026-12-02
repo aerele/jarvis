@@ -8,18 +8,13 @@ export const ABILITY_LINES = [
 
 // The extras of an agent: a switch each, saved with the agent.
 // `key` is the field of update_agent and the AgentDTO; `on` is the default. A legacy custom agent has only the routines switch.
+// Apps are not a switch: each agent has its own list of apps (AgentDTO.apps).
 export const EXTRAS = [
 	{
 		key: "routines_enabled",
 		label: "Routines",
 		on: true,
 		help: "It can set up routines for itself in its own chat.",
-	},
-	{
-		key: "apps_enabled",
-		label: "Connected apps",
-		on: true,
-		help: "It can use the apps you have connected.",
 	},
 	{
 		key: "web_enabled",

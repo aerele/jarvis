@@ -5,41 +5,54 @@
 			<Button variant="ghost" label="Connect apps" @click="connect" />
 		</div>
 		<div
-			v-if="connected.length"
+			v-if="listed.length"
 			class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
 		>
 			<div
-				v-for="a in connected"
-				:key="a.connector"
+				v-for="a in listed"
+				:key="a.key"
+				:data-app="a.key"
 				class="flex items-center gap-3 px-4 py-3"
 			>
 				<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
 					a.label
 				}}</span>
-				<Badge variant="subtle" theme="green" label="Connected" />
+				<Badge
+					variant="subtle"
+					:theme="a.connected ? 'green' : 'gray'"
+					:label="a.connected ? 'Connected' : 'Not connected'"
+				/>
 			</div>
 		</div>
-		<p class="px-1 text-p-sm text-ink-gray-5">
-			Connect an app once. All your agents can use it.
+		<p v-else class="px-1 text-p-sm text-ink-gray-5" data-apps-empty>
+			{{ agent.is_owner ? "No apps yet. Tick them in its settings." : "No apps yet." }}
 		</p>
 	</section>
 </template>
 
 <script setup>
-// Apps the person has connected (connect once, every agent can use them) and the way to
-// connect more: the existing connector catalogue.
+// The apps this agent may use (its own list, AgentDTO.apps), each marked Connected when the
+// viewer has connected it, and the way to connect more: the existing connector catalogue.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Badge, Button } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { useShellStore } from "@/stores/shell";
 
+const props = defineProps({
+	agent: { type: Object, required: true },
+});
+
 const router = useRouter();
 const shell = useShellStore();
 const apps = ref([]);
 const catalogueRoute = ref("");
 
-const connected = computed(() => apps.value.filter((a) => a.connected));
+// The agent's list, in its order, with the viewer's own connection state.
+const listed = computed(() => {
+	const mine = new Set(apps.value.filter((a) => a.connected).map((a) => a.key));
+	return (props.agent.apps || []).map((a) => ({ ...a, connected: mine.has(a.key) }));
+});
 
 async function load() {
 	try {

@@ -62,7 +62,7 @@
 						<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
 					</template>
 				</AgentRunsSection>
-				<AgentAppsSection />
+				<AgentAppsSection :key="'apps-' + agent.name" :agent="agent" />
 				<AgentTelegramSection
 					v-if="agent.is_owner"
 					:key="'telegram-' + agent.name"

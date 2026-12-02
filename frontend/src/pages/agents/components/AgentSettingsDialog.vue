@@ -116,6 +116,51 @@
 										/>
 									</div>
 								</div>
+								<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
+								<div
+									v-if="!isCustom"
+									data-section="apps"
+									class="flex flex-col gap-2"
+								>
+									<span class="text-sm text-ink-gray-7">Apps</span>
+									<template v-if="appRows.length">
+										<div
+											v-for="a in appRows"
+											:key="a.key"
+											:data-app="a.key"
+											class="flex items-center gap-3"
+										>
+											<Checkbox
+												:label="a.label"
+												:modelValue="draft.apps.includes(a.key)"
+												:disabled="!editable"
+												@update:modelValue="(v) => tickApp(a.key, v)"
+											/>
+											<Badge
+												v-if="!a.connected"
+												variant="subtle"
+												theme="gray"
+												label="Not connected"
+											/>
+										</div>
+										<p class="text-p-sm text-ink-gray-5">
+											It uses only the apps you tick.
+										</p>
+									</template>
+									<div v-else data-apps-empty class="flex items-center gap-2">
+										<span class="text-p-sm text-ink-gray-5">{{
+											agent.is_owner
+												? "You have no connected apps."
+												: "No apps."
+										}}</span>
+										<Button
+											v-if="agent.is_owner"
+											variant="ghost"
+											label="Connect apps"
+											@click="openConnectors"
+										/>
+									</div>
+								</div>
 								<ErrorMessage :message="errors.abilities" />
 							</div>
 
@@ -378,7 +423,7 @@
 
 <script setup>
 // The settings of one agent behind the gear of the panel, in tabs: About (name, look, what it is
-// for, model, Switched on), Abilities (the extras), Computer (the owner's), Logins (the viewer's
+// for, model, Switched on), Abilities (the extras and the agent's apps, one tick each), Computer (the owner's), Logins (the viewer's
 // own saved site logins), Telegram (the owner's bot) and Memory (the viewer's own). Start over
 // and Delete agent sit at the bottom. The owner edits; a shared person reads the same things and
 // manages only their own memory and logins.
@@ -386,12 +431,23 @@
 // on the tab it belongs to and selects it. The draft is a copy: a fresh agent from the server
 // updates only the fields the person has not touched, so a toggle never discards typed text.
 import { computed, reactive, ref, watch } from "vue";
-import { Button, Dialog, ErrorMessage, FormControl, Switch, Tabs, toast } from "frappe-ui";
+import {
+	Badge,
+	Button,
+	Checkbox,
+	Dialog,
+	ErrorMessage,
+	FormControl,
+	Switch,
+	Tabs,
+	toast,
+} from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { waitForAgentSync } from "@/lib/agentSync";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { EXTRAS } from "@/lib/agentAbility";
 import { errMessage } from "@/lib/errors";
+import { useShellStore } from "@/stores/shell";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
 import SavedLoginsList from "./SavedLoginsList.vue";
@@ -421,6 +477,7 @@ const FIELDS = [
 	"telegram_enabled",
 	"telegram_bot_token",
 	"telegram_groups",
+	"apps",
 	...EXTRAS.map((x) => x.key),
 ];
 // What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
@@ -440,6 +497,7 @@ const TAB_OF = {
 	telegram_enabled: "telegram",
 	telegram_bot_token: "telegram",
 	telegram_groups: "telegram",
+	apps: "abilities",
 	...Object.fromEntries(EXTRAS.map((x) => [x.key, "abilities"])),
 };
 const REFUSAL_ORDER = ["computer", "telegram", "abilities", "about"];
@@ -467,6 +525,8 @@ function fromAgent(a) {
 		// typed by the owner and sent once; the saved token is never read back
 		telegram_bot_token: "",
 		telegram_groups: a.telegram && a.telegram.groups_enabled ? 1 : 0,
+		// the keys of the apps on the agent's list, in its order
+		apps: (a.apps || []).map((x) => x.key),
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -494,6 +554,7 @@ function openFresh() {
 	replacingToken.value = false;
 	moreOpen.value = false;
 	loadModels();
+	loadMyApps();
 	activeKey.value =
 		props.section === "computer" && tabs.value.some((t) => t.key === "computer")
 			? "computer"
@@ -508,9 +569,44 @@ watch(
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
-		for (const k of FIELDS) if (draft[k] === old[k]) draft[k] = fresh[k];
+		for (const k of FIELDS) if (same(draft[k], old[k])) draft[k] = fresh[k];
 	}
 );
+
+// The apps list is an array: compared by value, never by identity.
+function same(a, b) {
+	return Array.isArray(a) || Array.isArray(b)
+		? JSON.stringify(a) === JSON.stringify(b)
+		: a === b;
+}
+
+// The owner's connected apps, to tick for this agent (a shared person sees the agent's list only).
+const shell = useShellStore();
+const myApps = ref([]);
+async function loadMyApps() {
+	if (!props.agent.is_owner) return (myApps.value = []);
+	try {
+		myApps.value = ((await api.listMyApps()) || {}).apps || [];
+	} catch {
+		myApps.value = [];
+	}
+}
+// Every connected app, then any app on the list the owner no longer has connected.
+const appRows = computed(() => {
+	const rows = myApps.value.map((a) => ({ key: a.key, label: a.label, connected: true }));
+	const known = new Set(rows.map((r) => r.key));
+	for (const a of props.agent.apps || [])
+		if (!known.has(a.key)) rows.push({ key: a.key, label: a.label, connected: false });
+	return rows;
+});
+function tickApp(key, on) {
+	const rest = draft.apps.filter((k) => k !== key);
+	draft.apps = on ? [...rest, key] : rest;
+}
+function openConnectors() {
+	emit("update:modelValue", false);
+	shell.openSettings("connectors", { browse: true });
+}
 
 // One or zero models: nothing to choose, the row is hidden. A list that fails to load hides it too.
 async function loadModels() {
@@ -520,7 +616,10 @@ async function loadModels() {
 		models.value = [];
 	}
 }
-if (props.modelValue) loadModels();
+if (props.modelValue) {
+	loadModels();
+	loadMyApps();
+}
 
 // A legacy custom agent has the routines switch only: its other abilities are its own picks.
 // The web is its own switch for every agent, shown only while the workspace offers it.
@@ -617,7 +716,7 @@ const changed = computed(() => {
 		if (k === "telegram_bot_token")
 			return !!draft.telegram_enabled && !!draft.telegram_bot_token.trim();
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
-		return draft[k] !== base[k];
+		return !same(draft[k], base[k]);
 	});
 });
 

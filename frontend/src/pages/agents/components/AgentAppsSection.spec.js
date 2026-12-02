@@ -11,8 +11,17 @@ vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentAppsSection from "./AgentAppsSection.vue";
 
-const mountSection = async () => {
-	const w = mount(AgentAppsSection);
+const agent = (extra = {}) => ({
+	name: "UA-1",
+	is_owner: true,
+	apps: [
+		{ key: "gmail", label: "Gmail" },
+		{ key: "zoom", label: "Zoom" },
+	],
+	...extra,
+});
+const mountSection = async (a = agent()) => {
+	const w = mount(AgentAppsSection, { props: { agent: a } });
 	await flushPromises();
 	return w;
 };
@@ -24,20 +33,32 @@ beforeEach(() => {
 	shell.openSettings.mockReset();
 	api.listMyApps.mockResolvedValue({
 		apps: [
-			{ connector: "gmail", label: "Gmail", connected: true },
-			{ connector: "slack", label: "Slack", connected: false },
+			{ connector: "C-1", key: "gmail", label: "Gmail", connected: true },
+			{ connector: "C-2", key: "slack", label: "Slack", connected: true },
 		],
 		catalogue_route: "/connectors",
 	});
 });
 
 describe("AgentAppsSection", () => {
-	it("lists connected apps with a Connected Badge and says it once", async () => {
+	it("lists the agent's own apps, each Connected or not for the viewer", async () => {
 		const w = await mountSection();
-		expect(w.text()).toContain("Gmail");
+		expect(w.findAll("[data-app]").map((r) => r.attributes("data-app"))).toEqual([
+			"gmail",
+			"zoom",
+		]);
 		expect(w.text()).not.toContain("Slack");
-		expect(w.find(".badge").text()).toBe("Connected");
-		expect(w.text()).toContain("Connect an app once. All your agents can use it.");
+		expect(w.find("[data-app='gmail'] .badge").text()).toBe("Connected");
+		expect(w.find("[data-app='zoom'] .badge").text()).toBe("Not connected");
+		expect(w.text()).not.toContain("All your agents can use it.");
+		expect(w.text()).not.toMatch(/[\u2013\u2014]/);
+	});
+
+	it("says there are no apps yet, and where the owner ticks them", async () => {
+		let w = await mountSection(agent({ apps: [] }));
+		expect(w.find("[data-apps-empty]").text()).toBe("No apps yet. Tick them in its settings.");
+		w = await mountSection(agent({ apps: [], is_owner: false }));
+		expect(w.find("[data-apps-empty]").text()).toBe("No apps yet.");
 	});
 
 	it("Connect apps goes to the catalogue route when the router knows it", async () => {
