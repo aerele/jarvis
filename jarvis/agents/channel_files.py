@@ -77,12 +77,14 @@ _TEXT_PROBE = 65536
 
 # --- the words a person sees (plain, short; never a tool name) ------------------------------
 
-ALLOWED_LINE = (
-	"I can read photos (JPG, PNG, WEBP, HEIC), PDF, Excel (XLSX, XLS), CSV, Word (DOCX) and text files."
-)
+ALLOWED_LINE = "I can read photos (JPG, PNG, WEBP), PDF, Excel (XLSX), CSV, Word (DOCX) and text files."
 GUEST_IN = "Only people linked to Jarvis can send me files here."
 TOO_BIG_IN = "That file is too big (limit {0} MB)."
 BAD_TYPE = "I cannot read that kind of file. " + ALLOWED_LINE
+# Kinds the gate knows but the readers cannot read yet: refused with what to do instead.
+OLD_EXCEL = "I cannot read old Excel files (.xls). Save it as .xlsx and send it again."
+HEIC_IN = "I cannot read HEIC photos sent as a file. Send it as a photo instead."
+UNREADABLE = {"xls": ("old_excel", OLD_EXCEL), "heic": ("heic", HEIC_IN)}
 AUDIO_IN = "I cannot listen to voice messages or audio files yet. Please type your message."
 EMPTY_IN = "That file is empty."
 NOT_TAKEN = "I could not take that file right now. Try again in a minute."
@@ -90,11 +92,6 @@ FILES_OFF_OWNER = "Files are switched off for me. Ask me to switch them on, then
 FILES_OFF_OTHER = "Files are switched off for me. The agent's owner can switch them on."
 DAY_CAP_IN = "You have sent me {0} files today, which is the daily limit. Try again tomorrow."
 NEUTRAL_PROMPT = "The person sent this file."
-HEIC_NOTE = (
-	"[Attached HEIC photo `{0}` is saved, but it cannot be viewed here. Ask the person to send it "
-	"again as a photo, not as a file.]"
-)
-
 TOO_BIG_OUT = "That file is too big to send here (limit {0} MB). Open it in Jarvis."
 DAY_CAP_OUT = "I have sent you {0} files today, which is the daily limit. Open them in Jarvis."
 GROUP_CARD = "{who}, send <b>{file}</b> to the group <b>{title}</b>? Everyone there will see it."
@@ -110,6 +107,10 @@ NOTE_CARD = (
 	"was sent: tell them to press Approve on the card."
 )
 NOTE_NOT_SENT = "The file could not be sent here. Say exactly: '{0}'"
+NOTE_BUSY = (
+	"A card for an earlier file or change is still waiting in this group. Tell them to answer it "
+	"first, then ask again."
+)
 NOTE_FAILED = (
 	"The file was made but could not be sent to this chat. Say it could not be sent and to open it in Jarvis."
 )
@@ -189,6 +190,8 @@ def take_in(signed_key: str, body: dict) -> dict:
 		return log.refused("audio", AUDIO_IN)
 	if kind is None:
 		return log.refused("bad_type", BAD_TYPE)
+	if kind in UNREADABLE:
+		return log.refused(*UNREADABLE[kind])
 	log.kind = kind
 	name = clean_name(raw_name, kind)
 	log.file_name = name
@@ -216,10 +219,12 @@ def take_in(signed_key: str, body: dict) -> dict:
 
 def in_cap_bytes() -> int:
 	"""The size cap for a file sent in: the site's setting, never above what this site accepts as
-	one file (``max_file_size``, the web chat upload's own limit)."""
+	one file (``max_file_size``, the web chat upload's own limit), and never above what fits the
+	request as base64 (4/3 larger) under the site's request limit."""
 	from frappe.utils.file_manager import get_max_file_size
 
-	return max(0, min(limit(CONF_IN_MB) * MB, cint(get_max_file_size())))
+	request = cint(frappe.conf.get("max_file_size")) or 25 * MB
+	return max(0, min(limit(CONF_IN_MB) * MB, cint(get_max_file_size()), int(request * 0.72)))
 
 
 def limit(key: str) -> int:
@@ -294,11 +299,6 @@ def turn_note(user: str, fdoc, kind: str, caption, *, images: bool) -> tuple[str
 
 	text = caption.strip() if isinstance(caption, str) and caption.strip() else NEUTRAL_PROMPT
 	attachment = {"file_url": fdoc.file_url, "file_name": fdoc.file_name, "file_id": fdoc.name}
-	if kind == "heic":
-		with impersonate(user):
-			note, _parts = turn_handler._prepare_attachments("", [attachment], False)
-		note = note.split("\n\n[Attached file", 1)[0] + "\n\n" + HEIC_NOTE.format(fdoc.file_name)
-		return _without_url(text + note, fdoc), []
 	if kind in PHOTO_KINDS and not images:
 		with impersonate(user):
 			note, _parts = turn_handler._prepare_attachments("", [attachment], False)
@@ -398,9 +398,10 @@ def send_out(place: Place, key: str, user: str, file_id: str, *, tool: str, titl
 	name = clean_name(fdoc.file_name, kind if kind in KINDS else None)
 	log.file_name, log.size, log.kind = name, len(content), kind or ""
 	if place.kind == "group":
-		if not _park_card(row, place, user, file_id, name, tool):
-			log.refused("card_not_sent", NOT_TAKEN, status="failed")
-			return {"sent_to_chat": False, "note": NOTE_FAILED}
+		parked = _park_card(row, place, user, file_id, name, tool)
+		if parked != "sent":
+			log.refused(f"card_{parked}", NOT_TAKEN, status="failed")
+			return {"sent_to_chat": False, "note": NOTE_BUSY if parked == "busy" else NOTE_FAILED}
 		log.write("carded")
 		return {"sent_to_chat": False, "waiting_for_approval": True, "note": NOTE_CARD}
 	caption = _caption(title, name)
@@ -585,22 +586,20 @@ def _lock_person(place: Place, user: str) -> None:
 
 
 def _count_today(user: str, agent: str, direction: str) -> int:
-	return frappe.db.count(
-		DOCTYPE,
-		{
-			"user": user,
-			"agent": agent,
-			"direction": direction,
-			"status": ["in", ("allowed", "carded")],
-			"creation": [">=", today()],
-		},
+	"""Files this person moved this way today. A group file out counts once: its card
+	(``carded``); the send after the approve is not counted again."""
+	base = {"user": user, "agent": agent, "direction": direction, "creation": [">=", today()]}
+	if direction == "in":
+		return frappe.db.count(DOCTYPE, {**base, "status": "allowed"})
+	return frappe.db.count(DOCTYPE, {**base, "status": "carded"}) + frappe.db.count(
+		DOCTYPE, {**base, "status": "allowed", "chat_kind": "private"}
 	)
 
 
 def _bytes(fdoc) -> bytes:
 	from jarvis import compat
 
-	return compat.file_bytes(frappe.get_doc("File", fdoc.name))
+	return compat.file_bytes(frappe.get_cached_doc("File", fdoc.name))
 
 
 def _caption(title, name: str) -> str:
@@ -610,13 +609,13 @@ def _caption(title, name: str) -> str:
 	return html.escape(" ".join(_INVISIBLE.sub("", shown).split())[:200])
 
 
-def _park_card(row, place: Place, user: str, file_id: str, name: str, tool: str) -> bool:
+def _park_card(row, place: Place, user: str, file_id: str, name: str, tool: str) -> str:
 	"""The group's send-a-file card: only the person who asked may press it (Amendments 29)."""
 	from jarvis.agents import telegram_cards, telegram_groups
 
 	card = telegram_cards._reserve(row.name, place.account, place.sender, user, tool, place.chat)
 	if not card:
-		return False
+		return "busy"
 	token = secrets.token_urlsafe(16)
 	telegram_cards._set(card, file=file_id, token_hash=telegram_cards.token_hash(token))
 	who = telegram_groups.ping(
@@ -636,9 +635,9 @@ def _park_card(row, place: Place, user: str, file_id: str, name: str, tool: str)
 	message_id = telegram_cards.send_card(row.name, place.chat, text, token)
 	if not message_id:
 		telegram_cards._set(card, status="Not sent")
-		return False
+		return "not_sent"
 	telegram_cards._set(card, status="Pending", message_id=str(message_id))
-	return True
+	return "sent"
 
 
 def _card_done(card, text: str) -> dict:

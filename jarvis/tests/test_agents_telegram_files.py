@@ -588,3 +588,100 @@ class TestFileCards(FilesCase):
 			frappe.db.exists("File", {"attached_to_doctype": "ToDo", "attached_to_name": todo.name}),
 			(decided, self.pa_status()),
 		)
+
+
+class TestReviewFixes(FilesCase):
+	def test_old_excel_and_heic_are_refused_with_what_to_do(self):
+		self.assertEqual(self.file_in(OLE, name="old.xls"), {"ok": False, "text": cf.OLD_EXCEL})
+		self.assertEqual(self.file_in(HEIC, name="p.heic"), {"ok": False, "text": cf.HEIC_IN})
+		self.assertNotIn("HEIC", cf.ALLOWED_LINE)
+		self.assertNotIn("XLS)", cf.ALLOWED_LINE)
+
+	def test_the_in_cap_fits_the_request_as_base64(self):
+		with patch.dict(frappe.conf, {cf.CONF_IN_MB: 50, "max_file_size": 20 * cf.MB}):
+			self.assertLessEqual(cf.in_cap_bytes() * 4 / 3, 20 * cf.MB)
+
+	def test_a_group_file_out_counts_once_against_the_day(self):
+		key = self.in_group()
+		self.export(key)
+		self.assertEqual(cf._count_today(OWNER, self.agent.name, "out"), 1)
+		card = frappe.get_all(telegram_cards.CARD, fields=["*"])[0]
+		sent = [b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b][0]
+		token = sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 2)[2]
+		frappe.set_user("Guest")
+		try:
+			telegram_decide.decide(
+				channels.session_key_for(self.account, SENDER),
+				{
+					"channel": "telegram",
+					"account": self.account,
+					"sender_id": SENDER,
+					"chat_id": CHAT,
+					"message_id": int(card.message_id),
+					"decision": "a",
+					"token": token,
+					"is_group": True,
+				},
+			)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertEqual(len(self.sent_files), 1)
+		self.assertEqual(cf._count_today(OWNER, self.agent.name, "out"), 1)
+
+	def test_a_second_file_while_a_card_waits_says_answer_it_first(self):
+		key = self.in_group()
+		self.export(key)
+		out = self.export(key)
+		self.assertEqual(out["data"]["note"], cf.NOTE_BUSY)
+
+	def test_the_signed_endpoint_stores_a_file_for_the_signed_key_only(self):
+		frappe.set_user("Guest")
+		try:
+			with patch("jarvis.api.validate_plugin_request", return_value=self.key):
+				out = api.channel_file_in(
+					channel="telegram",
+					account=self.account,
+					sender_id=SENDER,
+					chat_id=SENDER,
+					file_name="bill.pdf",
+					size=len(PDF),
+					content=base64.b64encode(PDF).decode(),
+					caption="read",
+				)
+				other = api.channel_file_in(
+					channel="telegram",
+					account=self.account,
+					sender_id="5550102",
+					chat_id="5550102",
+					file_name="bill.pdf",
+					size=len(PDF),
+					content=base64.b64encode(PDF).decode(),
+				)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertTrue(out["ok"], out)
+		self.assertEqual(other, {"ok": False, "text": cf.NOT_TAKEN})
+
+	def test_call_tool_sends_an_export_on_a_telegram_key(self):
+		frappe.set_user("Guest")
+		try:
+			channels.channel_session(self.key, "telegram", self.account, SENDER)
+		finally:
+			frappe.set_user("Administrator")
+		fdoc = self.own_file()
+		result = {"ok": True, "data": {"file_url": fdoc.file_url, "name": fdoc.name, "title": "Orders"}}
+		headers = {"X-Jarvis-Token": "plugin-token"}
+		frappe.set_user("Guest")
+		try:
+			with (
+				patch("jarvis.api._get_header", side_effect=lambda name: headers.get(name, "")),
+				patch("jarvis.api._request_body_bytes", return_value=b"{}"),
+				patch("jarvis.api.validate_plugin_request", return_value=self.key),
+				patch("jarvis.api._dispatch_from_session", return_value=result),
+			):
+				out = api._call_tool("export_excel", {})
+		finally:
+			frappe.set_user("Administrator")
+		self.assertTrue(out["data"]["sent_to_chat"], out)
+		self.assertNotIn("file_url", out["data"])
+		self.assertEqual(self.sent_files[0][1]["chat_id"], SENDER)
