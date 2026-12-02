@@ -48,6 +48,16 @@ _DISABLED_MESSAGE = (
 # Part of an error message that repeats what the code printed before it failed.
 _PRINT_IN_ERROR = 500
 
+# A TypeError from mixing a date with text (``getdate(x) < "2026-09-01"``, ``today() -
+# r.due_date``) or a date with a datetime. Dates the reads return compare with ISO text
+# already (``_compute_dates``); a date the code built still fails like this. "date" and
+# "datetime" with or without the module prefix.
+_DATE_MIX = re.compile(
+	r"'(?:datetime\.)?date(?:time)?' and 'str'|'str' and '(?:datetime\.)?date(?:time)?'"
+	r"|compare (?:datetime\.)?date(?:time)? to (?:datetime\.)?date|"
+	r"'(?:datetime\.)?date' and '(?:datetime\.)?datetime'|'(?:datetime\.)?datetime' and '(?:datetime\.)?date'"
+)
+
 
 def compute(code: str, description: str) -> dict:
 	"""Run ``code`` (read-only Python, no imports) and return the value it assigns to
@@ -225,6 +235,17 @@ def _hint(error: BaseException) -> str:
 		)
 	if isinstance(error, TypeError) and "NoneType" in text:
 		return " A value is empty (None): wrap numbers with flt(x) and text with cstr(x)."
+	if isinstance(error, TypeError) and _DATE_MIX.search(text):
+		return (
+			" A date was compared or combined with text, or a date with a date and time. Convert first: "
+			"getdate(x) for a date, get_datetime(x) for a date and time, e.g. getdate(d) < getdate(today()) "
+			"or date_diff(today(), r.due_date) for days."
+		)
+	if isinstance(error, TypeError) and "for -: 'str' and 'str'" in text:
+		return (
+			" Text cannot be subtracted. If these are dates (today() is text), use date_diff(a, b) for "
+			"the days between them, or getdate(a) - getdate(b)."
+		)
 	if isinstance(error, ZeroDivisionError):
 		return " Check the divisor before dividing."
 	if isinstance(error, NameError):
