@@ -2438,7 +2438,16 @@ private chat.
   this slice (routine tools stay web-chat only). (2) `my_settings` `groups` on (card) / off (at once), owner
   only, offered only while the site switch is on; the settings dialog control is not built yet. (4) Daily
   `purge_asks` deletes settled ask rows older than 30 days. Forum topics stay ignored (no reply).
-  Guest web search and page reader (3) are not built.
+  (3) Guests may search the web and read pages, for general questions, and nothing else: the plugin
+  lets exactly `jarvis__web_search` and `web_fetch` through for a guest turn (the web guard still checks
+  every query and address); the site's `web.check` and `call_tool` (`web_search` only) answer a guest's
+  group key through `telegram_groups.guest_context` (a person key with no session row and a guest turn of
+  that sender admitted in the last 30 minutes). The agent's owner is the `person` (accounting); both web
+  switches and the agent's daily limits apply, plus the guest's own budget per agent per day (site config
+  `agents_group_guest_searches_per_day` 10, `agents_group_guest_reads_per_day` 20; "You have done all the
+  web searches you may do here today. Try again tomorrow."). Every `Jarvis Web Action` row of a guest
+  carries `guest`, `guest_sender_id`, the cleaned `guest_name` and the `group`. A page the reader cannot
+  read gives a guest the plain end, never the owner's computer.
 - **Slice 2, first item (ASSUMED rules, owner question 2026-12-02 "can my bot able to send the same summary to
   groups").** A routine's message (the `notify.owner` step and the run result) may also go to a REGISTERED
   group of that agent. Only the agent's owner chooses it, only a group registered for that agent; choosing
