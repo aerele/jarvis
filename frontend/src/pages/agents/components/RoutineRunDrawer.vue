@@ -25,7 +25,7 @@
 				</p>
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
-					<div class="text-base font-medium text-ink-gray-8">Approve these items?</div>
+					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
 					<ul
 						v-if="gate.will && gate.will.length"
 						data-gate-will

@@ -75,6 +75,19 @@ describe("AgentRoutinesSection", () => {
 		expect(w.text()).not.toContain("Paused");
 	});
 
+	it("a routine that needs a clearer step or asks first says so in its line", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { needs_fix: "Step 2: which ToDo should it update?" }),
+			routine("r2", { enabled: true, ask_first: 1 }),
+		]);
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		expect(w.text()).toContain("Needs a clearer step");
+		expect(w.text()).toContain("When you run it. Asks you before changes");
+	});
+
 	it("a row is a clock, the title, a muted line, the Switch and a More menu, as a soft card", async () => {
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },
