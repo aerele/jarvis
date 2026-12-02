@@ -833,7 +833,7 @@ describe("DashboardCanvas hands the applied filter values to the frame", () => {
 });
 
 describe("DashboardCanvas page crash", () => {
-	it("shows the error state for its own frame's page-error and ignores other sources", async () => {
+	it("keeps the rendered tiles when its own frame posts a page-error, ignores other sources", async () => {
 		const w = mount(DashboardCanvas, {
 			attachTo: document.body,
 			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
@@ -847,8 +847,9 @@ describe("DashboardCanvas page crash", () => {
 		expect(w.findComponent({ name: "ErrorMessage" }).exists()).toBe(false);
 		sendFrameMessage(w, { type: "page-error", message: "todoRows.map is not a function" });
 		await flushPromises();
+		expect(w.find("iframe").exists()).toBe(true);
 		expect(w.findComponent({ name: "ErrorMessage" }).props("message")).toBe(
-			"This dashboard's page failed to load: todoRows.map is not a function"
+			"This dashboard's page hit an error: todoRows.map is not a function"
 		);
 		w.unmount();
 	});
