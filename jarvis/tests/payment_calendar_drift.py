@@ -99,13 +99,16 @@ class GuardError(BaseException):
 def write_guards() -> Iterator[dict]:
 	"""Fail on commit, full rollback and transaction SQL; count RQ enqueues instead of queueing them.
 
-	A savepoint rollback is allowed. Everything is restored in `finally`. Yields the live counters.
+	A savepoint rollback is allowed. Everything is restored in `finally`, to the exact start state: an instance
+	attribute the guard added is removed, one that the caller already had comes back as the same object.
+	Yields the live counters.
 	"""
 	import frappe.utils.background_jobs as background_jobs
 
-	db = frappe.db
+	db = frappe.local.db  # the object, not the `frappe.db` proxy: the restore must act on the same one
 	counters = {"commits": 0, "rollbacks": 0, "transaction_sql": 0, "enqueued": 0}
 	original = {"commit": db.commit, "rollback": db.rollback, "sql": db.sql}
+	owned = {name: vars(db)[name] for name in original if name in vars(db)}
 	original_queue, original_in_test = background_jobs.get_queue, frappe.flags.in_test
 
 	def commit(*args, **kwargs):
@@ -139,7 +142,11 @@ def write_guards() -> Iterator[dict]:
 	try:
 		yield counters
 	finally:
-		db.commit, db.rollback, db.sql = original["commit"], original["rollback"], original["sql"]
+		for name in original:
+			if name in owned:
+				setattr(db, name, owned[name])
+			else:
+				delattr(db, name)  # the guard set it; the bound method it read is the class function
 		background_jobs.get_queue = original_queue
 		frappe.flags.in_test = original_in_test
 
