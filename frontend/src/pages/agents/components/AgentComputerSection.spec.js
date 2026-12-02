@@ -8,6 +8,8 @@ const api = vi.hoisted(() => ({
 	takeControl: vi.fn(),
 	handBack: vi.fn(),
 	closeComputer: vi.fn(),
+	listSavedFiles: vi.fn(),
+	deleteSavedFile: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
@@ -342,5 +344,39 @@ describe("polling", () => {
 		expect(api.getComputer).toHaveBeenCalledTimes(2);
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(api.getComputer).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("kept work folder (Amendments 30)", () => {
+	it("shows Kept files only when the site keeps work folders, also while closed", async () => {
+		let w = await mountSection();
+		expect(w.find("[data-kept-toggle]").exists()).toBe(false);
+		api.getComputer.mockResolvedValue(info({ state: "closed", keeps_work: true }));
+		api.listSavedFiles.mockResolvedValue({
+			files: [
+				{
+					name: "k1",
+					path: "a.csv",
+					size: 3,
+					saved_at: "",
+					file_url: "/private/files/a.csv",
+				},
+			],
+			count: 1,
+		});
+		w = await mountSection();
+		await w.find("[data-kept-toggle]").trigger("click");
+		await flushPromises();
+		expect(api.listSavedFiles).toHaveBeenCalledWith("UA-1");
+		expect(w.findAll("[data-saved-row]")).toHaveLength(1);
+	});
+
+	it("the close confirm says the work folder is kept", async () => {
+		api.getComputer.mockResolvedValue(info({ keeps_work: true }));
+		const w = await mountSection();
+		const dialog = w
+			.findAllComponents({ name: "AgentConfirmDialog" })
+			.find((d) => d.props("title") === "Close the computer?");
+		expect(dialog.props("message")).toContain("kept for next time");
 	});
 });

@@ -103,6 +103,10 @@ export const closeComputer = (name) => post(CP + "close_computer", { name });
 // -> [{at, kind, target, ok}] the person's own recent computer actions, newest first
 export const listComputerActivity = (name, limit = 20) =>
 	post(CP + "list_computer_activity", { name, limit });
+// -> {files: [{name, path, size, saved_at, file_url}], count, bytes} the person's own kept work folder
+export const listSavedFiles = (name) => post(CP + "list_saved_files", { name });
+// -> the listSavedFiles shape after the delete
+export const deleteSavedFile = (name, file) => post(CP + "delete_saved_file", { name, file });
 
 // ── saved logins (the person's own; never read back with the password) ───────
 // -> [{name, host, username, label, last_used}]
