@@ -57,13 +57,17 @@ export function parseGoto(content) {
 export const REQUEST_WORDS_MAX = 2000;
 export const REQUEST_TURNS_MAX = 3;
 
+const RECORD_CARD_FENCE_RE = /```(?:jarvis-action|confirm)[ \t]*(?:\n|$)/;
 const MACRO_ROW = "▶ Running macro";
 const ATTACHMENT_LINE = /^📎 .*$/gm;
 
 /**
  * The user's words a goto answers: up to REQUEST_TURNS_MAX user turns before it,
- * oldest first, stopping at an earlier Dashboards hand-off. Macro rows and the "📎 file"
- * marker are not the user's words.
+ * oldest first, stopping at an earlier Dashboards hand-off or at an assistant turn that
+ * offered a record card (draft or confirm): that turn finished a different job, so the
+ * asks before it are not this hand-off's request. A plain reply ("Shall I build it?")
+ * or a clarifying question does not stop the walk, so a bare "yes" keeps its request.
+ * Macro rows and the "📎 file" marker are not the user's words.
  * @param {Array<{name: string, role: string, content: string}>} messages
  * @param {string} messageId the assistant message carrying the goto block
  * @returns {string} "" when the message is not in the list or no user words precede it
@@ -79,6 +83,7 @@ export function requestBefore(messages, messageId) {
 		// to the builder. A payment-calendar hand-off never reaches the builder, so
 		// the request behind it is still the user's ask if they go on to Dashboards.
 		if (m.role === "assistant" && parseGoto(m.content)?.page === DASHBOARDS_PAGE) break;
+		if (m.role === "assistant" && RECORD_CARD_FENCE_RE.test(String(m.content || ""))) break;
 		if (m.role !== "user" || !m.content || m.content.startsWith(MACRO_ROW)) continue;
 		const words = String(m.content).replace(ATTACHMENT_LINE, "").trim();
 		if (words) turns.unshift(words);
