@@ -672,6 +672,20 @@ describe("AgentSettingsDialog apps", () => {
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { apps: [] });
 	});
 
+	it("an untick and re-tick in another order is no change", async () => {
+		const w = await mountAt("abilities", {
+			agent: agent({
+				apps: [
+					{ key: "gmail", label: "Gmail" },
+					{ key: "slack", label: "Slack" },
+				],
+			}),
+		});
+		await w.find("[data-app='gmail'] .check").setValue(false);
+		await w.find("[data-app='gmail'] .check").setValue(true);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
 	it("keeps an app the owner no longer has connected, marked Not connected", async () => {
 		const w = await mountAt("abilities", {
 			agent: agent({ apps: [{ key: "zoom", label: "Zoom" }] }),

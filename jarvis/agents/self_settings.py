@@ -68,6 +68,7 @@ CHANGED = "My settings changed after the card was made, so nothing was done. Ask
 NOT_AN_APP = "You have no connected app by that name."
 # Amendments 34: the agent's own app list, changed from its chat with ``on`` / ``off`` ``apps``.
 APP_WHICH = "Say which app to add: {0}."
+APP_NONE_CONNECTED = "You have no connected apps yet. Connect one first: {0}"
 APP_NONE_TO_ADD = (
 	"Every app you have connected is already on my list. To use another app, connect it first: {0}"
 )
@@ -214,6 +215,8 @@ def _app_to_add(agent: str, ref) -> tuple[str, str]:
 	connected = {a["key"]: a["label"] for a in agent_apps.connected_apps()}
 	addable = {k: v for k, v in connected.items() if k not in listed}
 	if not str(ref or "").strip():
+		if not connected:
+			frappe.throw(_(APP_NONE_CONNECTED).format(CONNECT_LINK))
 		if not addable:
 			frappe.throw(_(APP_NONE_TO_ADD).format(CONNECT_LINK))
 		frappe.throw(_(APP_WHICH).format(", ".join(addable.values())))

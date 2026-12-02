@@ -435,7 +435,12 @@ class JarvisUserAgent(NotRenamable, Document):
 		if new:
 			# Permission checked: only apps the person saving can see.
 			known = set(
-				frappe.get_list(agent_apps.CONNECTOR, filters={"key": ["in", new], "enabled": 1}, pluck="key")
+				frappe.get_list(
+					agent_apps.CONNECTOR,
+					filters={"key": ["in", new], "enabled": 1},
+					pluck="key",
+					limit_page_length=0,
+				)
 			)
 			missing = [k for k in new if k not in known]
 			if missing:

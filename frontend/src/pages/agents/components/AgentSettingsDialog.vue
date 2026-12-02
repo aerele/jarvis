@@ -573,11 +573,10 @@ watch(
 	}
 );
 
-// The apps list is an array: compared by value, never by identity.
+// The apps list is an array: compared by value and in any order, never by identity.
 function same(a, b) {
-	return Array.isArray(a) || Array.isArray(b)
-		? JSON.stringify(a) === JSON.stringify(b)
-		: a === b;
+	if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+	return JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 }
 
 // The owner's connected apps, to tick for this agent (a shared person sees the agent's list only).

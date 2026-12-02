@@ -69,6 +69,7 @@ def labels(app_keys: list[str]) -> dict[str, str]:
 		filters={"key": ["in", list(app_keys)]},
 		fields=["key", "label"],
 		order_by="scope asc",
+		limit_page_length=0,
 	)
 	found: dict[str, str] = {}
 	for row in rows:
