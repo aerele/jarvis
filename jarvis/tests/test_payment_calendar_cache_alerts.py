@@ -152,6 +152,48 @@ class TestEvaluate(TestCase):
 		self.assertEqual(found[0].detail, "count=4")
 		self.assertEqual(run({}, {}, skips={"off": 9}), [])
 
+	def test_a_bucket_coupling_failure_raises_one_alert_for_the_company_before_the_failures_alert(self):
+		found = run(
+			{("Acme", "Receivable"): head(last_failure="bucket_coupling")},
+			{("Acme", "Receivable"): metric(failures=5)},
+		)
+		self.assertEqual(klasses(found), ["bucket_coupling"])
+		self.assertEqual(found[0].sides, ("Receivable",))
+		self.assertEqual(found[0].detail, "class=bucket_coupling")
+		self.assertIn("pcal_cache_buckets = 0", found[0].title)
+
+	def test_the_three_site_level_bucket_skips_raise_one_alert_each_with_counts_only(self):
+		found = run(
+			{},
+			{},
+			skips={
+				"not_buildable:bucket_collation": 2,
+				"not_buildable:spill_unsupported": 1,
+				"spill_no_disk": 4,
+				"no_disk": 9,
+			},
+		)
+		self.assertEqual(klasses(found), ["bucket_collation", "spill_no_disk", "spill_unsupported"])
+		self.assertEqual({alert.digest for alert in found}, {"site"})
+		self.assertEqual(
+			{alert.klass: alert.detail for alert in found},
+			{"bucket_collation": "count=2", "spill_unsupported": "count=1", "spill_no_disk": "count=4"},
+		)
+
+	def test_the_query_hook_alert_stays_the_query_hook_alert_and_the_plain_disk_skip_raises_none(self):
+		self.assertEqual(klasses(run({}, {}, skips={"no_disk": 9})), [])
+		self.assertEqual(klasses(run({}, {}, skips={"not_buildable:query_hook": 1})), ["not_buildable"])
+
+	def test_a_hinted_night_only_side_raises_no_stale_risk(self):
+		old = head(age_s=cache.MAX_AGE_S + 600)
+		self.assertEqual(klasses(run({("Acme", "Receivable"): old}, {})), ["stale_risk"])
+		hinted = head(age_s=cache.MAX_AGE_S + 600, bucket_hint=True)
+		self.assertEqual(klasses(run({("Acme", "Receivable"): hinted}, {})), [])
+
+	def test_with_the_flag_off_the_output_for_an_ordinary_state_is_unchanged(self):
+		found = run({("Acme", "Receivable"): head(last_failure="readback")}, {}, skips={"off": 3})
+		self.assertEqual(klasses(found), ["readback"])
+
 	def test_a_drifted_pin_raises_pin_drift_for_the_site(self):
 		found = run({}, {}, pin_drift=3)
 		self.assertEqual(klasses(found), ["pin_drift"])
@@ -173,6 +215,10 @@ class TestEvaluate(TestCase):
 				"pin_drift",
 				"tick",
 				"janitor_lag",
+				"bucket_coupling",
+				"bucket_collation",
+				"spill_unsupported",
+				"spill_no_disk",
 			},
 		)
 		for title in cache_alerts.TITLES.values():
@@ -239,6 +285,35 @@ class AlertCase(status_tests.StableCase):
 
 	def raise_alerts(self):
 		return cache_alerts.alerts(self.settings, cache.heads_of(), today=self.day)
+
+
+class TestBucketAlertRows(AlertCase):
+	"""AC-B17: one Error Log row per company (coupling) or per site (the three skips) and day, counts and words only."""
+
+	def test_a_bucket_coupling_failure_writes_one_row_per_company_and_day_and_no_name(self):
+		self.make_head()
+		_sql(f"update `tab{HEAD}` set last_failure='bucket_coupling', failures=1")
+		frappe.db.commit()
+		self.assertEqual(klasses(self.raise_alerts()), ["bucket_coupling"])
+		self.raise_alerts()
+		rows = self.rows("bucket_coupling")
+		self.assertEqual(len(rows), 1)
+		self.assertIn(f"company={self.digest}", rows[0].error)
+		self.assertNotIn(self.company, rows[0].error)
+
+	def test_a_site_level_bucket_skip_writes_one_row_a_day(self):
+		with patch.object(
+			cache_status,
+			"skip_counts",
+			return_value={"not_buildable:bucket_collation": 3, "spill_no_disk": 1},
+		):
+			self.raise_alerts()
+			self.raise_alerts()
+		for klass in ("bucket_collation", "spill_no_disk"):
+			self.assertEqual(len(self.rows(klass)), 1, klass)
+		self.assertEqual(self.rows("spill_unsupported"), [])
+		for row in self.rows("bucket_collation"):
+			self.assertIn("count=3", row.error)
 
 
 class TestAlertsWrite(AlertCase):

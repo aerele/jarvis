@@ -1608,8 +1608,7 @@ extra worker is needed.
    bench-wide Redis slot. Redis only admits work. The durable claim on the head row is the fence.
 3. **Preflight.** A skip has a counted reason and makes no generation: `off`, `not_listed`, `no_slot`,
    `unsupported_major`, `no_encryption_key`, `company_gone`, `scheduler_inactive`, **`deletion_running`** (a
-   Queued or Running Transaction Deletion Record of the company, or of any company when a row deletes by a field
-   other than `company`),
+   Queued or Running Transaction Deletion Record that reaches this company),
    `no_disk`, `memo`, `generation_bound`, `not_buildable:query_hook` and others. A query hook or Server Script
    query that could shrink an Administrator read refuses the build.
 4. **Claim, read, write, read back, swap.** The read runs as Administrator in one consistent view: statement cap
@@ -1623,7 +1622,10 @@ extra worker is needed.
 6. **Failure.** A failed generation keeps its class and the frames of the error (`failure_trace`: class and frames,
    no message, no name, at most 2,000 characters). The classes:
    - `history_too_large`: a statement that ran past the 60 s cap (MariaDB error 1969), the read deadline, too many
-     lines, or a memory error. It backs off 6 h, then 12 h, then 24 h.
+     lines, or a memory error. It backs off 6 h, then 12 h, then 24 h. The first line of `failure_trace` says
+     which limit (`detail=<word>`, for example `component_too_large`, `bucket_memory`, `generation_rows`,
+     `driver_names`, `driver_invoices`, `driver_bytes:<step>`, `bucket_files`); the class stays the same, because
+     the backoff depends on it.
    - `write_deadline`: the write, read-back and swap took over 120 s (a slow database, not a big history).
    - `worker_lost`: a job that left a `building` generation past its deadline and no trace (a kill, a reboot). Only
      counted when nothing newer decides the head (no later generation, no success since).
@@ -1665,6 +1667,86 @@ The switch must be on and the company listed. It holds one generic worker's slot
 on purpose. Run it with
 `bench --site <site> execute jarvis.payment_calendar.cache_refresh.rebuild --kwargs "{'company': '<company>', 'side': 'Receivable', 'use_night_slot': True}"`.
 
+### Bucket mode (flag off by default)
+
+A side too large for one pass (generic lines or the estimate of lines to fetch above 349,525, the one-pass limit)
+can be read in buckets (S4 B5, `refresh_reader.py`, `cache_spill.py`). It is dormant: the flag is off, S5 serves no
+company, and a bucket generation earns no night evidence (it is `above_measured`, see the size gate).
+
+- **The flag.** `pcal_cache_buckets` in `site_config.json` of the site (default 0; absent is 0). Set it per site, only
+  after the owner's GO (the plan's section 13 record). Never put it in `common_site_config.json`: `frappe.conf` merges
+  that file, so the flag would turn bucket mode on for every site of the bench. **Migrate first:** at flag 1 the code reads and writes the Head columns
+  `bucket_next`, `bucket_next_build` and the Generation columns `build_mode`, `bucket_count`, `bucket_merges`,
+  `max_bucket_mb`, `spill_bytes` (Long Int), so run `bench migrate` before the restart and before you set the flag.
+  Scheduled work stays in single-pass mode until the site's bucket columns exist. A single-pass generation leaves
+  `build_mode` empty. Run the migration before using the operator's `force_buckets` option.
+- **Rule.** At preflight, a side whose generic lines (from the kept per-pair counts) pass the limit, or that has a live
+  hint, is `bucketed`; a bucketed side is built at night only (by day it skips with `night_only_bucketed`, a 1 h memo,
+  before the claim). In the view, after the discovery, the build hands over to the bucket driver when the generic
+  lines or the estimate pass the limit (a day view that meets this ends with the uncounted class `night_only_bucketed`).
+  The bank is never bucketed.
+- **The hint** (`bucket_next` on the Head, tied to the `cache_build`). It only stops day work: no day refresh, no
+  `stale` while the generation is younger than about two nights (`cache.HINT_MAX_AGE_S`); older, the side is stale again and
+  `stale_risk` alerts. The pre-warm queues a hinted unit only when the night slot is free and no refresh job of this
+  site is queued or started on `long`; each deferral is counted (`bucket_unit_deferred`) and a failing queue read is
+  logged by class. A night single pass clears the hint.
+- **Memory.** Bin capacity is `(0.95 A - 64 MiB) / 1.21 / BUCKET_BYTES_PER_LINE` lines, `A` = the address space left after
+  the pre-pass, `BUCKET_BYTES_PER_LINE` = 3686 (the planner's figure; the one-pass `BYTES_PER_LINE` stays 3072). At most
+  512 open line files of 64 KiB each (`cache_spill.MAX_LINE_FILES`) stay inside the 64 MiB Phase G allowance;
+  `force_buckets` is limited to 200. Measured (test data, 57k-170k lines): VmPeak growth about 0.9-1.0 of the
+  prediction, ratio last/largest bucket 1.00-1.004 (`ac_m2_r2_*.out`). Not proven at size: database time,
+  statement caps, the history list, the ERPNext oracle at a 250k-line party (AC-M9).
+- **The pre-pass keeps no party string and no per-class object (B5-R2).** P1 is ordered by the class key in SQL, so a
+  class id is a counter. A party is found through a sorted array of keyed BLAKE2b digests (16 bytes per party, a
+  random key per build, in memory only); every pair of parties with equal digests is joined into one component, so
+  the bucket assignment is exact. A party that P1 did not return is `reader_error` (digest-based: 1 in 10^28 for a
+  foreign string). U3', U4, routing and the planner run on packed arrays; U3' keeps its candidates in a private
+  unnamed disk file; the statements that can return a large fan-out are streamed with an in-statement
+  `COUNT(*) OVER ()` (a count that differs from the rows is `stream_count`). The budget (`DriverBudget`) charges real
+  sizes and refuses with `history_too_large` (detail `driver_bytes:<p1|u3|routing|planning>`) BEFORE a step that
+  would pass `DRIVER_MAX_BYTES` = 88 MiB; `DRIVER_MAX_NAMES` and `DRIVER_MAX_INVOICES` are 1,000,000. Other fixed
+  words: `driver_pairs`, `driver_weight`, `bucket_count`, `bucket_plan`, `p1_order`, `p1_sort_length`. Party-less
+  lines (`party IS NULL`) form the null class (class 0). Their open and settled lines stay in one bucket.
+  The visibility check drops rows with a missing party. In each bucket, if the all-dates pass adds
+  `filtered_obligations` to the scope reasons, the window guard ends the build with `reader_error` and detail
+  `window_filtered`. For a successful build, `merge_payloads` combines the scope reasons of the buckets. Measured
+  (`ac_m3r2_*.out`, fresh strings, tracemalloc): 250k parties with 250k invoice names, 140-character names, 50 %
+  candidates: driver peak 31.4 MiB (P1 binds), 37.7 MiB the budget's highest figure; 500k: 64.0 MiB; 25k parties
+  with 900k invoice names: 42.1 MiB; 900k parties: refused at the P1 step, traced peak 45.3 MiB. The discovery sets
+  (the reader's own list, outside the cap) were 36.8 MiB at 250k (40-character names); driver plus discovery 68.2
+  MiB. The 100 MB test limit applies to traced driver allocations. P1 needs `@@max_sort_length` of at least 4 times the party length (else
+  `p1_sort_length`; a class key cut by the server sort is still caught by the run-time order check, `p1_order`).
+  P1 writes each exact nonempty party string with its class ID to a private unnamed file. The oracle reads the
+  strings for the chosen components from that file and uses their full P1 ledger counts for the memory check.
+  The planner's transient and the 16 MiB sample reservation are part of `P0'` for bin capacity and the memory guard.
+  Client time (`ac_r2_time.out`, no tracing, other test sessions running): a party look-up takes 3.3 µs (median); P1 4.0
+  µs per group row; Phase G 5.6 µs per generic line in the small-row test (rev 8: 2.0 µs). For full-width rows,
+  Phase G has an estimated limit of 4–5 million lines per generic type. The 60 s statement cap includes the
+  server scan. At about 0.2 ms per line on the test data, the whole build can reach the 720 s night view cap at
+  about 3.6–3.8 million lines. The view clock stops starting statements when less than 60 s remain. AC-M9
+  remains unproven at volume.
+- **Disk.** Spill files use `O_TMPFILE` in `private/`. The kernel discards them when the process exits.
+  Each spill file group checks the free disk floor every 8 MiB written.
+- **Failure classes** (all with a `detail=` word in `failure_trace` where the reader gave one): `night_only_bucketed`,
+  `spill_no_disk` and `refused:table_changed` are uncounted; `bucket_coupling` and `not_buildable:*` count or memo as
+  listed in the alerts table. For a bucket view, `detail=deadline` marks the view cap and `detail=statement_time`
+  marks the MariaDB statement cap. A proof violation keeps `bucket=<index> foreign_lines=<count>` in the
+  failure log and trace. Day counters: `night_only`, `night_only_bucketed`, `bucket_unit_deferred`,
+  `spill_no_disk`, `not_buildable:bucket_collation`, `not_buildable:bucket_schema`,
+  `not_buildable:bucket_not_mariadb`, `not_buildable:spill_unsupported`, `not_buildable:peak_unmeasured`. A hinted side that has no generation yet is not held by the hint (it has no age to
+  bound it); the skip memo keeps the day path quiet and the night builds it.
+- **A forced run that fails** with `too_many_lines` (for example `bucket_files`: K x generic types above 512) is a
+  `history_too_large` on the production head, like any other: it walks the 6/12/24 h backoff of the side. After such
+  a test run, clear it with `cache.reset` (below).
+- **Rollback.** Set the flag to 0 (or remove it): bucketed sides go back to `history_too_large` and the hint is
+  ignored. Generations built in buckets are ordinary generations. A revert changes `cache_build`: the OD8 shadow nights
+  restart (a merge restarts them too, flag 0 or not, on develop and again on the hotfix branch).
+- **Residuals, not defects.** Party names that are casefold-equal but not collation-equal and are reached only
+  through master names (U4) are a documented exotic residual.
+- **Out of memory during a read.** `snapshot.release_failed_read` clears traceback frames that hold rows before
+  cursor or view cleanup. Both the bucket stream and the buffered read use it. A refresh read that fails with
+  `MemoryError` ends as `history_too_large`, and the refresh reopens its database connection.
+
 ### Purge and janitor
 
 - A Company delete, a Company rename (the old name), and a Transaction Deletion Record (submit, and a change to
@@ -1698,6 +1780,11 @@ the full legacy window when the ledger has at most 100,000 lines, else a sample 
 ledger (20 random, the 5 largest, every name shared by two party types). The bank unit compares each stored
 balance with `get_balance_on`. The record (`compared`, `compared_sample`, `open_equal_window_refusal`, `diff`,
 `not_compared:<reason>`, with counts and at most 20 HMAC digests, no name) is stored in `Generation.shadow`.
+`rebuild(company, side, use_night_slot=True, force_buckets=K)` builds the side in K buckets (1 to 200), at any value
+of the flag `pcal_cache_buckets` (see "Bucket mode" above). It needs `use_night_slot=True`
+(`skipped:force_buckets_needs_night_slot`), refuses a K outside 1..200 (`skipped:force_buckets_out_of_range`) and the
+Bank (`skipped:not_bucketable`), writes an operator record, earns no night and never sets the scheduling hint.
+
 The gate for S5 counts, per company and side, the nights on the deployed `cache_build` with `compared` or
 `compared_sample`, and no diff.
 
@@ -1707,12 +1794,13 @@ No measurement exists for a company larger than the measured playground company 
 large-data measurement). So no night of a larger generation may count as evidence. Each generation stores
 `ledger_lines`, the size it was built from: for Receivable and Payable the line total of the preflight's control
 pairs (the ledger aggregate that runs before the read), for Bank the GL rows of the bank and cash accounts (not
-cancelled, up to the anchor). `cache_state.within_measured_size(side, ledger_lines, rows)` is the one rule:
+cancelled, up to the anchor). `cache_state.within_measured_size(side, ledger_lines, rows, build_mode)` is the one rule:
 
 | Side | Within when |
 | --- | --- |
 | Receivable and Payable | at most 33,621 ledger lines (`MEASURED_LEDGER_LINES`) and at most 2,962 stored rows (`MEASURED_STORED_ROWS`) |
 | Bank | at most 20,416 GL rows (`MEASURED_BANK_GL_ROWS`) |
+| A generation built in buckets (`build_mode = 'buckets'`) | never: it is above the measured size whatever its lines and rows (no measurement exists for the bucket build at size). An empty `build_mode` is a single pass. |
 
 A limit itself is within. The numbers are the measured size (partial T0, 2026-11-26); raise them only with a new
 T0. The cache still builds and compares a larger side, and its record still shows as `last` in `cache_status()`,
@@ -1721,14 +1809,20 @@ operator record, and the side shows `size_gate: "above_measured"` (from its curr
 Any gate in S5 must use the same helper. The S5 card rule (only a company above 100,000 ledger rows) and this gate
 exclude each other, so **S5 serves no company until a large-company measurement exists.** A generation built before
 the column existed has `ledger_lines` 0 and counts as within.
+Large-company measurements also need to cover the 720 s night view cap. On test data the estimate reaches
+that cap at about 3.6–3.8 million lines.
 
 ### Status and alerts
 
 `cache_status()` (System Manager; also `bench --site <site> execute jarvis.payment_calendar.cache_status.cache_status`)
 returns, per company digest and side: the state (`fresh`, `due`, `running`, `memo`, `backoff`), age, rows, bytes,
 last outcome and failure class, failure count, backoff level, generation counts, the duration p95, the
-next due time, `max_age_s_today`, the last oracle outcome with the nights counted on this build, and the `size_gate`. At the top it
-shows the switch, the build, the lane (`day_lane` is `live` or `absent`; `refresh` is `day+night` or
+next due time, `max_age_s_today`, the last oracle outcome with the nights counted on this build, and the `size_gate`.
+With the bucket columns present (after the migrate) a side also shows `bucket_build` (its newest bucket generation:
+number, state, buckets, merges, largest bucket in MB, spill bytes, or None), `bucket_hint` (the stored hint is live
+for this build) and `bucket_hint_holds` (live and the generation not older than about two nights); its state is
+`night_pending` while a hinted side waits for its night. At the top it
+shows `buckets_flag` (the flag `pcal_cache_buckets` as the code reads it), the switch, the build, the lane (`day_lane` is `live` or `absent`; `refresh` is `day+night` or
 `night-only`), and the skip counters of today and yesterday (`cache.count_skip`, one
 Redis counter per reason, no names). A company name appears only when the caller can read that Company; the sides of a Company that the caller cannot
 read are left out, and a Company that no longer exists (still listed, or its head waits for the janitor) shows as
@@ -1752,15 +1846,19 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
 | Error Log title | Meaning | What to do |
 | --- | --- | --- |
 | jarvis.payment_calendar.cache: shadow diff | The night oracle found a difference. | Set the mode `off`, find the cause from the digest and build, fix, restart the nights. |
-| jarvis.payment_calendar.cache: history too large | Two refreshes in a row were too big for the caps (backoff 12 h or more). | Read the T0 numbers; the side needs buckets or higher caps. After a change, `cache.reset` (below), or ship the new build: it lifts the backoff. |
+| jarvis.payment_calendar.cache: history too large | Two refreshes in a row were too big for the caps (backoff 12 h or more). | Read the first line of `failure_trace` (`detail=`). A side that is not in bucket mode needs it (flag `pcal_cache_buckets`, "Bucket mode" below) or higher caps; a side that already builds in buckets and fails with `component_too_large` has one party or name group above one bucket (the concentrated party): it stays on the night shadow only. After a change, `cache.reset` (below), or ship the new build: it lifts the backoff. |
 | jarvis.payment_calendar.cache: read-back mismatch | The stored rows differ from the build. | Treat as a bug. Mode `off`; keep the generation metadata. |
 | jarvis.payment_calendar.cache: repeated refresh failures | Three failures in a row (class in the message; the frames of the last one are in `cache_status()` as `failure_trace`). | Fix the class, then wait out the 1 h memo or clear it with `cache.reset` (below). |
 | jarvis.payment_calendar.cache: stale generation risk | At full cadence, on a bench with a configured lane, a company in use has a generation older than 14 minutes. | Check the lane (next row), the slot count and the refresh duration. |
 | jarvis.payment_calendar.cache: lane not live | The lane is configured (`workers.jarvis_pcal`), a company is in use, and no worker serves it. A site with no lane configured (night pre-warm only) writes no row. | Start the lane workers (`supervisorctl update`), or remove the lane block. |
-| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running (its `creation`, not `modified`: ERPNext bumps `modified` at every step). It blocks the refresh of its company, or of every company when a row deletes by a field other than `company`. | Finish or cancel the record; refreshes resume by themselves. |
+| jarvis.payment_calendar.cache: deletion record blocks refresh | A Transaction Deletion Record was created more than an hour ago and is still Queued or Running. The alert uses `creation` because ERPNext updates `modified` at each step. The record blocks refresh for each company it reaches. See "Purge and janitor" for the scope rules. | Finish or cancel the record. Refreshes resume by themselves. |
 | jarvis.payment_calendar.cache: query hook blocks build | A query hook or Server Script query is on a stored DocType and is not audited. ERPNext's own Company Restriction hook on Customer and Supplier is audited and passes (errata E6; it is part of the hook fingerprint). | Audit the hook (OD7) or leave the company on the night shadow only. |
 | jarvis.payment_calendar.cache: tick is late (scheduler or worker down) | The 5-minute tick has not run for 15 minutes. A web request raises it (a stopped scheduler cannot). With no tick ever seen, the 15 minutes count from the first request. | Check the scheduler (`bench doctor`, `is_scheduler_inactive`) and the default queue workers. |
 | jarvis.payment_calendar.cache: janitor is behind | 200 or more generations wait for the janitor, or the oldest waits over an hour. | Check disk and the 20 s / 20,000-row budget; run `cache_store.janitor` from the bench; the status `janitor` section shows the backlog. |
+| jarvis.payment_calendar.cache: bucket proof violation (pcal_cache_buckets = 0 stops bucket builds) | A bucket read a ledger line of another bucket's party class (`bucket_coupling`), one company and side. The build stored nothing. It is a bug of the partition proof. | Set `pcal_cache_buckets` to 0 in `site_config.json` (an operator `force_buckets` run at flag 0 can also raise it), keep the failed generation row, and report it with the digest and the build. |
+| jarvis.payment_calendar.cache: bucket mode needs one collation | A side was sent to bucket mode and the party and name columns of the ledger and the invoices do not share one `utf8mb4` collation (`not_buildable:bucket_collation`). Site level; the side is skipped for 1 h at a time. | Make the columns share one collation, or set the flag to 0. The side stays on the one pass (and `history_too_large`). |
+| jarvis.payment_calendar.cache: bucket mode needs unnamed temporary files | The site's `private` folder cannot make an unnamed file (`O_TMPFILE`: an old kernel, or a filesystem such as NFS or overlayfs without it; `not_buildable:spill_unsupported`). Site level. | Put `sites/<site>/private` on a local ext4 or xfs disk, or set the flag to 0. |
+| jarvis.payment_calendar.cache: bucket spill disk is full | A bucket build hit the disk floor or ENOSPC while writing its spill files (`spill_no_disk`). Site level; uncounted, the current generation stays. | Free disk (the floor is the larger of 5 GiB and 3 x the last generation) and let the next night build it. |
 | jarvis.payment_calendar.cache: reader pin drift | The installed source of a pinned ERPNext or Frappe function no longer matches an accepted hash (after an upgrade). | Audit the changed definitions, add the new hashes, restart the workers (a pin bump restarts the S2 and cache nights). |
 
 ### Operations
@@ -1796,9 +1894,10 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
 
   | Constant | Value | Reason (T0, partial) |
   |---|---|---|
-  | `BYTES_PER_LINE` | 3072 | The traced peak is 2.55-2.6 KB per ledger line. 2048 was 16 % too low. |
+  | `BYTES_PER_LINE` | 3072 | The traced peak is 2.55-2.6 KB per ledger line. 2048 was 16 % too low. It sets the one-pass limits and stays as on develop (S4 B5 did not change it). |
+  | `BUCKET_BYTES_PER_LINE` | 3686 | The bucket planner only (`refresh_reader`): 3.3-3.55 KB per line measured at the process peak of a bucket build, times 1.2. |
   | `LINES_PER_INVOICE` | 10 | Measured 5.7 (Receivable) and 8.8 (Payable) lines per invoice. 8 was too low. |
-  | `REFRESH_GENERIC_LINE_CAP` | 349,525 | Derived: `RSS_CAP_MB` x 1 MiB / `BYTES_PER_LINE`. It follows `BYTES_PER_LINE`. |
+  | `REFRESH_GENERIC_LINE_CAP` | 349,525 | Derived: `RSS_CAP_MB` x 1 MiB / `BYTES_PER_LINE`. It follows `BYTES_PER_LINE`. `cache_refresh.SINGLE_PASS_LINE_LIMIT` (bucket mode takes over above it) equals it. |
   | `REFRESH_MAX_ROWS` | 150,000 | The rows list takes 3.1-4.6 KB per row, so memory binds near 150k rows (was 2,000,000). |
   | `JANITOR_TIME_BUDGET_S` | 40 | 400k rows at 20k rows per s take 20 s. 40 s allows a factor 2 for load (was 20). |
 
