@@ -58,6 +58,9 @@ export const REQUEST_WORDS_MAX = 2000;
 export const REQUEST_TURNS_MAX = 3;
 
 const RECORD_CARD_FENCE_RE = /```(?:jarvis-action|confirm)[ \t]*(?:\n|$)/;
+// Context, not instructions: earlier asks may already be done (a record card answered them).
+const EARLIER_WORDS =
+	"My earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: ";
 const MACRO_ROW = "▶ Running macro";
 const ATTACHMENT_LINE = /^📎 .*$/gm;
 
@@ -106,7 +109,7 @@ export function builderSeed(prompt, request) {
 			? "…" + chars.slice(-REQUEST_WORDS_MAX).join("")
 			: chars.join("");
 	if (!words || brief.includes(words)) return brief;
-	return `${brief}\n\nIn my own words: ${words}`;
+	return `${brief}\n\n${EARLIER_WORDS}${words}`;
 }
 
 // ── the "fired" stamp (jarvis#912) ───────────────────────────────────────────
