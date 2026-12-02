@@ -314,8 +314,10 @@ _READER_PINS["15"] = {
 	# The ledger query, the header update and the report filter differ from v16 only in code the reader does
 	# not copy (a settings read, a lazy document, the masked-field step): no reader change.
 	_RPR + "prepare_ple_query": ("94b47138ad673ff5e0c5b680dc8a56a8e1ff2bfb727db0dbb68c56c861a89c2f",),
+	# ERPNext 15.128.0 adds update_payment_schedule=False and a payment-schedule write behind it: the header outstanding is unchanged.
 	"erpnext.accounts.utils.update_voucher_outstanding": (
 		"b9d1661975d5d923ae72bae2216847dcf45a4b11d7dc9e61fe4e32398c079461",
+		"87e5f389d7bdac5fe0b2203080b9b401e94a3d25ac970b5c8a1d7ae66b7488b2",
 	),
 	"frappe.desk.query_report.get_filtered_data": (
 		"e7de6960c554461e44bab4fc3cb7571bb9bb1b1e4e45f23818d55deb1a541258",
