@@ -725,7 +725,10 @@ class TestGrantRevocation(GroupCase):
 		_key, _card, token = self.ask_card(sender="5550300")
 		channels.unlink(self.agent.name, OWNER)
 		self.assertEqual(self.ask_row().status, "Expired")
-		self.assertIn("can answer this", self.allow(token)["text"])
+		# A closed card pings nobody (security review): the press is answered quietly.
+		self.bot_calls.clear()
+		self.assertEqual(self.allow(token)["action"], "done")
+		self.assertFalse([b for m, b in self.bot_calls if m == "sendMessage"])
 
 
 class TestStoredPlainText(GroupCase):
