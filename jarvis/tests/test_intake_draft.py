@@ -391,6 +391,9 @@ class TestIntakeDraft(FrappeTestCase):
 		)
 		self.assertIn("Qty, row 1: unreadable", comment)
 		self.assertIn("Title: unreadable", comment)
+		self.assertIn("Notes: blank", comment)
+		self.assertIn("Rate: blank in row 2", comment)
+		self.assertNotIn("Rate, row", comment)
 		self.assertIn("BRK-2299: not found, closest", comment)
 		self.assertEqual(
 			frappe.db.count(
@@ -418,17 +421,48 @@ class TestIntakeDraft(FrappeTestCase):
 		}
 		draft.finish(row, reading)
 		state = self._state(row)
-		# Mandatory Title and optional Notes (no default) are listed; Urgency is not.
-		self.assertIn("(2 field(s) to check)", state.summary)
+		# Mandatory Title is counted; optional Notes (no default) is listed as blank but not
+		# counted; Urgency is not listed.
+		self.assertIn("(1 field(s) to check)", state.summary)
 		comment = frappe.db.get_value(
 			"Comment",
 			{"reference_doctype": PARENT, "reference_name": state.draft_name, "comment_type": "Comment"},
 			"content",
 		)
 		self.assertIn("Title: unreadable", comment)
-		self.assertIn("Notes: unreadable", comment)
+		self.assertIn("Notes: blank", comment)
 		self.assertNotIn("Urgency", comment)
 		self.assertEqual(frappe.db.get_value(PARENT, state.draft_name, "urgency"), "Medium")
+
+	def test_only_optional_blanks_are_not_fields_to_check(self):
+		rule = self._rule(
+			{
+				"fields": ["title", "notes"],
+				"table": {"fieldname": "items", "columns": ["item_name", "qty", "rate"]},
+			}
+		)
+		row = self._row(rule)
+		draft.finish(
+			row,
+			{
+				"title": "T",
+				"notes": None,
+				"items": [
+					{"item_name": "a", "qty": 1, "rate": None},
+					{"item_name": "b", "qty": 2, "rate": None},
+				],
+			},
+		)
+		state = self._state(row)
+		self.assertEqual(state.status, "Success")
+		self.assertEqual(state.summary, f"Draft ready: {PARENT} {state.draft_name}")
+		comment = frappe.db.get_value(
+			"Comment",
+			{"reference_doctype": PARENT, "reference_name": state.draft_name, "comment_type": "Comment"},
+			"content",
+		)
+		self.assertIn("Notes: blank", comment)
+		self.assertIn("Rate: blank in rows 1, 2", comment)
 
 	def test_complete_reading_is_success(self):
 		rule = self._rule()
