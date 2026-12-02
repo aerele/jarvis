@@ -675,6 +675,71 @@ def close_for(account: str, *, user: str | None = None, chat: str | None = None)
 	).run()
 
 
+# --- routine messages to a group (slice 2, item 1) ----------------------------------------
+
+GROUP_OWNER_ONLY = "Only this agent's owner can send a routine to a Telegram group."
+NO_SUCH_GROUP = (
+	"This agent has no Telegram group by that name. Its owner turns a group on by sending /group on in it."
+)
+GROUP_FELL_BACK = "The Telegram group is not available now, so the message went to the owner only."
+
+
+def agent_groups(agent: str) -> list[dict]:
+	"""The agent's registered groups, ``{name, title}``, newest first."""
+	# system context: group rows are server-written; the caller checked who may see them.
+	return frappe.get_all(
+		GROUP,
+		filters={"agent": agent, "status": ACTIVE},
+		fields=["name", "title"],
+		order_by="registered_at desc",
+	)
+
+
+def group_by_title(agent: str, title: str) -> str | None:
+	"""The registered group of ``agent`` whose title is ``title`` (case and spaces folded)."""
+	want = " ".join(str(title or "").split()).lower()
+	for row in agent_groups(agent):
+		if " ".join((row.title or "").split()).lower() == want and want:
+			return row.name
+	return None
+
+
+def routine_group_refusal(agent: str, routine_owner: str, group: str) -> str | None:
+	"""None when ``group`` may get ``agent``'s routine messages now: the routine's owner owns
+	the agent, the switches are on, and the group is registered for this very agent."""
+	row = frappe.db.get_value(user_agents.DOCTYPE, agent, ["agent_id"], as_dict=True) if agent else None
+	full = agent_row(row.agent_id) if row else None
+	if not full or full.owner != routine_owner:
+		return GROUP_OWNER_ONLY
+	if not groups_on(full):
+		return NO_SUCH_GROUP
+	ok = frappe.db.get_value(GROUP, {"name": group, "agent": agent, "status": ACTIVE}, "name")
+	return None if ok else NO_SUCH_GROUP
+
+
+def send_routine_message(routine: str, subject: str, text: str) -> str | None:
+	"""Also send a routine's message to its group, when it has one: ``None`` when it has none,
+	``"sent"``, or ``GROUP_FELL_BACK`` (re-checked now: a removed group, a switch off or a new
+	owner sends nothing to the group). The same layout as the owner's notice: the subject in
+	bold, then the text one line each, escaped; no buttons (a press in a group is refused)."""
+	from jarvis.agents import telegram_layouts as layout
+	from jarvis.agents import telegram_out
+
+	row = frappe.db.get_value(
+		"Jarvis Routine", routine, ["agent", "routine_owner", "deliver_to_group"], as_dict=True
+	)
+	if not row or not row.get("deliver_to_group"):
+		return None
+	if routine_group_refusal(row.agent, row.routine_owner, row.deliver_to_group):
+		return GROUP_FELL_BACK
+	chat = frappe.db.get_value(GROUP, row.deliver_to_group, "chat_id")
+	body = [layout.text(line) for line in str(text or "").splitlines() if line.strip()]
+	lines = ([layout.bold(subject)] if subject and subject.strip() else []) + body
+	if not chat or not lines or not telegram_out.send(row.agent, chat, lines):
+		return GROUP_FELL_BACK
+	return "sent"
+
+
 # --- cron -------------------------------------------------------------------------------
 
 
@@ -695,6 +760,27 @@ def expire_asks() -> int:
 			done += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the row lock per ask
 	return done
+
+
+RETAIN_DAYS = 30
+
+
+def purge_asks() -> int:
+	"""Daily: delete ask rows older than ``RETAIN_DAYS`` that are settled (never a waiting card
+	or a live grant), with the session rows of their grants. Returns the count."""
+	cutoff = add_to_date(now_datetime(), days=-RETAIN_DAYS)
+	# system context (scheduler): ask rows are server-written; nobody owns the purge.
+	rows = frappe.get_all(
+		ASK,
+		filters={"creation": ["<", cutoff], "status": ["not in", (*WAITING_STATES, "Allowed")]},
+		fields=["name", "grant_key"],
+		limit=5000,
+	)
+	if not rows:
+		return 0
+	channels._drop_rows([r.grant_key for r in rows if r.grant_key])
+	frappe.db.delete(ASK, {"name": ("in", [r.name for r in rows])})
+	return len(rows)
 
 
 def _expire(ask_row) -> None:

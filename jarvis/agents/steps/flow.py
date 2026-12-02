@@ -93,16 +93,25 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 		if not body and not text:
 			raise StepError("invalid_input", _("The summary step did not give any text to send."))
 		text = f"{text}\n{body}".strip() if text and body else (body or text)
-	runner._notify(
+	group = runner._notify(
 		ctx.run_user,
 		ctx.agent,
 		_("Routine {0}").format(ctx.title),
 		text[:MAX_NOTICE],
 		# A run a Telegram button started gets its whole result there at the end (``run_reply``).
 		channel=not runner.from_telegram(ctx.run),
+		routine=ctx.routine,
 	)
 	# the text is kept so a run started from the chat can show it in the chat (``run_reply``)
-	return {"sent_to": ctx.run_user, "text": text[:MAX_NOTICE]}
+	out = {"sent_to": ctx.run_user, "text": text[:MAX_NOTICE]}
+	if group:
+		# The run log: the step's output says where the message went (Amendments 29, slice 2).
+		from jarvis.agents import telegram_groups
+
+		out["group"] = (
+			"Also sent to the Telegram group." if group == "sent" else telegram_groups.GROUP_FELL_BACK
+		)
+	return out
 
 
 def notice_text(value) -> str:

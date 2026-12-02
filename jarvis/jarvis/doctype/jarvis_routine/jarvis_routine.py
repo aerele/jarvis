@@ -36,6 +36,19 @@ class JarvisRoutine(NotRenamable, Document):
 		self._clamp_limits()
 		self._validate_trigger()
 		self._validate_steps()
+		self._validate_group()
+
+	def _validate_group(self):
+		"""Amendments 29, slice 2: a routine may also send its message to a REGISTERED group of
+		its own agent, and only when the routine's owner owns the agent."""
+		if not self.get("deliver_to_group"):
+			return
+		from jarvis.agents import telegram_groups
+
+		if refusal := telegram_groups.routine_group_refusal(
+			self.agent, self.routine_owner, self.deliver_to_group
+		):
+			frappe.throw(_(refusal), frappe.PermissionError)
 
 	def on_update(self):
 		from jarvis.agents import triggers

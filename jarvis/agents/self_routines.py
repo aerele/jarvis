@@ -30,7 +30,9 @@ from jarvis.exceptions import PermissionDeniedError
 ROUTINE = "Jarvis Routine"
 READ_ACTIONS = ("list", "runs")
 NO_CARD = ("run", "off", "stop")
-CARD = ("on", "schedule", "delete")
+# ``send_to`` (Amendments 29, slice 2): also send each run's message to a registered Telegram
+# group of the agent (``deliver_to`` "group:<title>"), or only to the owner again ("me").
+CARD = ("on", "schedule", "delete", "send_to")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 MAX_LIST = 20
@@ -40,6 +42,7 @@ TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set
 CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
+DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
 SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
 NOTHING_RUNNING = "This routine has no run in progress."
 STARTED = "Started. The result will appear in this chat."
@@ -210,6 +213,8 @@ def precheck(action: str, args: dict) -> dict:
 	elif action == "schedule":
 		call["trigger"] = _schedule_of(args.get("trigger"))
 		_draft(row.name, _trigger_fields(call["trigger"]))
+	elif action == "send_to":
+		call["group"] = _group_of(agent, user, args.get("deliver_to"))
 	elif routine_store.run_in_progress([row.name]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	return call
@@ -230,6 +235,13 @@ def apply(call: dict) -> dict:
 			routine_store.set_enabled(row.name, True, owner=user)
 			when = frappe.db.get_value(ROUTINE, row.name, "next_run_at")
 			return {"name": row.name, "enabled": 1, "note": "Switched on." + _next(when)}
+		if action == "send_to":
+			group = call.get("group") or ""
+			if group:
+				# Again at Confirm: still the owner, still a registered group of this agent.
+				_group_check(row.agent, user, group)
+			routine_store.save_routine({"deliver_to_group": group}, owner=user, name=row.name)
+			return {"name": row.name, "note": _sent_to_words(row.agent, group)}
 		if action == "schedule":
 			routine_store.save_routine(_trigger_fields(call["trigger"]), owner=user, name=row.name)
 			fields = frappe.db.get_value(ROUTINE, row.name, ["enabled", "next_run_at"], as_dict=True)
@@ -258,6 +270,18 @@ def card(call: dict) -> dict:
 		rows.append({"label": "Now", "value": _when_row(row)})
 		rows.append({"label": "New", "value": _when(call["trigger"])})
 		rows.append({"label": "Switched on", "value": "Yes" if cint(row.enabled) else "No"})
+	elif action == "send_to":
+		group = call.get("group") or ""
+		title = frappe.db.get_value("Jarvis Channel Group", group, "title") if group else ""
+		if group:
+			headline = f"Send {row.title} to the group {title} too?"
+			rows.append({"label": "Telegram group", "value": title})
+			rows.append(
+				{"label": "Who sees it", "value": "Everyone in that group will see each run's message."}
+			)
+		else:
+			headline = f"Send {row.title} only to you?"
+			rows.append({"label": "Telegram group", "value": "None"})
 	else:
 		headline = f"Delete routine {row.title}"
 		rows.append({"label": "Also removed", "value": "Its past runs"})
@@ -282,6 +306,7 @@ def describe(call: dict) -> str:
 		"run": "Run routine",
 		"off": "Switch off routine",
 		"stop": "Stop the run of routine",
+		"send_to": "Change where it sends the message of routine",
 	}
 	return f"{verb.get(call.get('action'), 'Change routine')} {title}".strip()
 
@@ -321,6 +346,39 @@ def _own(agent: str, user: str, ref):
 		frappe.throw(_(TEMPLATE), frappe.PermissionError)
 	# A report name is not a routine: say so (only for a report the person may read).
 	frappe.throw(routine_names.routine_hint_for_report(ref) or _(NOT_FOUND), frappe.DoesNotExistError)
+
+
+def _group_of(agent: str, user: str, deliver_to) -> str:
+	"""``deliver_to`` ("me", or "group:<title>") as the group row to store ("" for me). Only
+	the agent's owner, and only a group registered for this agent."""
+	from jarvis.agents import telegram_groups
+
+	value = str(deliver_to or "").strip()
+	if value.lower() == "me":
+		return ""
+	if not value.lower().startswith("group:"):
+		frappe.throw(_(DELIVER_TO))
+	if frappe.db.get_value(user_agents.DOCTYPE, agent, "owner") != user:
+		frappe.throw(_(telegram_groups.GROUP_OWNER_ONLY), frappe.PermissionError)
+	group = telegram_groups.group_by_title(agent, value.split(":", 1)[1])
+	if not group:
+		frappe.throw(_(telegram_groups.NO_SUCH_GROUP))
+	_group_check(agent, user, group)
+	return group
+
+
+def _group_check(agent: str, user: str, group: str) -> None:
+	from jarvis.agents import telegram_groups
+
+	if refusal := telegram_groups.routine_group_refusal(agent, user, group):
+		frappe.throw(_(refusal), frappe.PermissionError)
+
+
+def _sent_to_words(agent: str, group: str) -> str:
+	if not group:
+		return "Its message now goes only to you."
+	title = frappe.db.get_value("Jarvis Channel Group", group, "title") or "the group"
+	return f"Each run's message now also goes to the Telegram group {title}."
 
 
 def _sealed_row(call: dict, user: str):

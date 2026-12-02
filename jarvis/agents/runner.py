@@ -727,6 +727,7 @@ def _notify_done(run: str, line: str) -> None:
 		_("Routine {0} finished").format(routine.title or row.routine),
 		line,
 		channel=not from_telegram(run),
+		routine=row.routine,
 	)
 
 
@@ -755,9 +756,24 @@ def from_telegram(run: str) -> bool:
 	return isinstance(state, dict) and bool(state.get(S.TELEGRAM_KEY))
 
 
-def _notify(user: str, agent: str | None, subject: str, text: str, *, channel: bool = True) -> None:
+def _notify(
+	user: str, agent: str | None, subject: str, text: str, *, channel: bool = True, routine: str | None = None
+) -> str | None:
 	"""A notice in the person's bell, plus their linked channel (unless ``channel`` is off)
-	when the channels module has ``send``. Best effort: never raises."""
+	when the channels module has ``send``, plus the routine's Telegram group when it has one
+	(Amendments 29, slice 2: ``None``, ``"sent"`` or the fall-back sentence). Best effort:
+	never raises."""
+	group = None
+	if routine:
+		try:
+			from jarvis.agents import telegram_groups
+
+			group = telegram_groups.send_routine_message(routine, subject, text)
+		except Exception:
+			frappe.log_error(title="Routine group message failed")
+			group = "failed"
+		if group not in (None, "sent"):
+			frappe.log_error(title="Routine group message fell back", message=f"routine={routine}")
 	try:
 		frappe.get_doc(
 			{
@@ -774,14 +790,15 @@ def _notify(user: str, agent: str | None, subject: str, text: str, *, channel: b
 	try:
 		from jarvis.agents import channels
 	except ImportError:
-		return
+		return group
 	send = getattr(channels, "send", None)
 	if send is None or not agent or not channel:
-		return
+		return group
 	try:
 		send(user, agent, text, subject=subject)
 	except Exception:
 		frappe.log_error(title="Routine channel notice failed")
+	return group
 
 
 def reap_stuck_runs() -> None:

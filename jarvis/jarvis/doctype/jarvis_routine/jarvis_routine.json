@@ -11,6 +11,7 @@
   "agent",
   "routine_owner",
   "enabled",
+  "deliver_to_group",
   "version",
   "trigger_section",
   "trigger_type",
@@ -64,6 +65,13 @@
    "default": "0",
    "in_list_view": 1,
    "description": "Off until the owner switches it on."
+  },
+  {
+   "fieldname": "deliver_to_group",
+   "fieldtype": "Data",
+   "label": "Also send to Telegram group",
+   "read_only": 1,
+   "description": "A registered Telegram group of this agent (Jarvis Channel Group) that also gets each run's message. Set only by the agent's owner, with a card from the chat. Empty: only the owner."
   },
   {
    "fieldname": "version",
