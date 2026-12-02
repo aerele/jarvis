@@ -39,6 +39,8 @@ class FakeKeepPool(FakePool):
 		self.tamper: dict[str, bytes] = {}  # path -> bytes the read returns instead
 		self.clock = 1000.0
 		self.saving_previous = False
+		self.pending: dict[str, set] = {}
+		self.missing_code = "file_not_found"  # "not_found": an older pool, the same as a gone computer
 
 	def put_file(self, lease, path, data):
 		self.clock += 1
@@ -72,7 +74,23 @@ class FakeKeepPool(FakePool):
 				}
 			if segs[5] == "restore-plan":
 				self.plans[lease] = list(body["paths"])
+				self.pending.setdefault(lease, set()).update(body["paths"])
 				return 200, {"restoring": len(body["paths"])}
+		if len(segs) == 5 and segs[4] == "file" and body and body.get("op") in ("read", "write"):
+			lease = segs[3]
+			if lease in self.leases and lease not in self.closing:
+				self.calls.append((method, path, body, headers, timeout))
+				rel = body["path"][len("/work/") :] if body["path"].startswith("/work/") else body["path"]
+				if rel in self.pending.get(lease, set()):
+					# the real pool waits 10 s for a planned file, then says so
+					return 409, {"error": "restoring"}
+				if body["op"] == "write":
+					self.put_file(lease, rel, __import__("base64").b64decode(body.get("b64") or ""))
+					return 200, {"ok": True}
+				if rel in self.work.get(lease, {}):
+					data = self.work[lease][rel][0]
+					return 200, {"b64": __import__("base64").b64encode(data).decode()}
+				return 404, {"error": self.missing_code}
 		if method == "GET" and len(segs) == 4 and segs[3] in self.closing:
 			self.calls.append((method, path, body, headers, timeout))
 			return 200, {"state": "closing", "closing_reason": "idle"}
@@ -105,6 +123,7 @@ class FakeKeepPool(FakePool):
 		if sha(blob) != digest:
 			return 400, {"error": "sha_mismatch"}
 		self.puts.append((lease, rel))
+		self.pending.get(lease, set()).discard(rel)
 		if rel in self.work.get(lease, {}):
 			return 200, {"ok": True, "written": False}
 		self.put_file(lease, rel, blob)
@@ -383,9 +402,12 @@ class TestOpenAndRestore(KeepCase):
 		key, opened, row2 = self.open_box(agent)
 		self.assertEqual([f["path"] for f in opened["saved"]], ["sales.xlsx"])
 		self.assertEqual(opened["restoring"], 1)
-		# The open made no restore call itself: only the acquire.
-		new = [c[1] for c in self.pool.calls[calls_before:]]
-		self.assertFalse([p for p in new if "/work/" in p], new)
+		# The open copies nothing itself: it only hands the pool the plan (one call).
+		new = [(c[0], c[1]) for c in self.pool.calls[calls_before:]]
+		self.assertEqual(
+			[p for m, p in new if "/work/" in p], [f"/v1/computer/{row2.lease}/work/restore-plan"]
+		)
+		self.assertFalse([m for m, p in new if m == "PUT"])
 		self.assertEqual(len(self.queued("restore_job")), 1)
 		self.run_jobs()
 		self.assertEqual(self.pool.plans[row2.lease], ["sales.xlsx"])
@@ -498,7 +520,9 @@ class TestPurges(KeepCase):
 		self.pool.put_file(row.lease, "made-today.txt", b"new")
 		with _as(OWNER):
 			user_agents_api.reset_user_agent_chat(agent.name)
-		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, ["state", "keep_state"]), ("closed", "final"))
+		self.assertEqual(
+			frappe.db.get_value(computer.SESSION, row.name, ["state", "keep_state"]), ("closed", "final")
+		)
 		self.assertEqual([k["session"] for k in self.queued("final_job")], [row.name])
 		self.run_jobs()
 		self.assertEqual(set(self.kept(agent)), {f"{OWNER}.txt", "made-today.txt"})
@@ -633,3 +657,103 @@ class TestAccessAtStoreTime(KeepCase):
 		self.assertEqual(opened["restoring"], 1)  # nothing kept yet, still restored after the save
 		self.run_jobs()
 		self.assertEqual(self.pool.plans[row.lease], [])  # the empty plan releases the pool's wait
+
+
+class TestReopenWhileTheCopyIsLate(KeepCase):
+	"""Live defect 2026-12-02: "Open your computer again and read /work/hello.txt" about 30 s after
+	the close; the restore job ran 29 s late (a busy worker). The pool answered the read 404
+	``not_found`` (the same answer as a gone computer), the site closed the computer ("gone"), and
+	the late job then restored nothing. Here the job is never run inside the turn (late)."""
+
+	def kept_hello(self, agent):
+		key, _, row = self.open_box(agent)
+		self.pool.put_file(row.lease, "hello.txt", b"hello\n")
+		self.ok(self.call("computer_close", key))
+		self.run_jobs()
+		self.assertEqual(set(self.kept(agent)), {"hello.txt"})
+
+	def reopen_without_jobs(self, agent):
+		key, opened, row = self.open_box(agent)
+		self.jobs = [j for j in self.jobs if "restore_job" not in j[0]]  # the job is late
+		return key, opened, row
+
+	def test_the_exact_sequence_reads_the_file_and_never_closes(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		key, opened, row = self.reopen_without_jobs(agent)
+		self.assertEqual(opened["restoring"], 1)
+		self.assertEqual(self.pool.plans[row.lease], ["hello.txt"])  # the plan went at open
+		out = self.ok(self.call("computer_file", key, op="read", path="/work/hello.txt"))
+		self.assertEqual(out["text"], "hello\n")  # copied in this request
+		state = frappe.db.get_value(computer.SESSION, row.name, ["state", "keep_state"], as_dict=True)
+		self.assertEqual((state.state, state.keep_state or ""), ("ready", ""))
+		self.assertEqual(self.kept(agent)["hello.txt"].last_session, row.name)
+
+	def test_a_file_that_cannot_be_copied_yet_says_still_copying_and_the_computer_stays(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		key, _, row = self.reopen_without_jobs(agent)
+		with patch("jarvis.agents.computer_keep.restore_one"):  # the inline copy did not happen
+			out = self.ok(self.call("computer_file", key, op="read", path="hello.txt"))
+		self.assertEqual(out["message"], computer.RESTORING)
+		self.assertEqual(computer.RESTORING, "Your files are still being copied back. Try again in a moment.")
+		self.assertNotIn("closed", out)
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "state"), "ready")
+
+	def test_a_missing_file_is_not_a_gone_computer(self):
+		agent = self.agent()
+		key, _, row = self.open_box(agent)
+		out = self.ok(self.call("computer_file", key, op="read", path="nope.txt"))
+		self.assertEqual(out["message"], computer.FILE_MISSING)
+		self.assertNotIn("closed", out)
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "state"), "ready")
+		# an older pool answers "not_found" for both: the site asks the computer
+		self.pool.missing_code = "not_found"
+		out = self.ok(self.call("computer_file", key, op="read", path="nope.txt"))
+		self.assertEqual(out["message"], computer.FILE_MISSING)
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "state"), "ready")
+
+	def test_a_computer_gone_minutes_after_the_open_does_not_say_idle(self):
+		agent = self.agent()
+		key, _, row = self.open_box(agent)
+		del self.pool.leases[row.lease]
+		out = self.ok(self.call("computer_file", key, op="read", path="nope.txt"))
+		self.assertEqual((out["message"], out["closed"]), (computer.STOPPED, True))
+		self.assertNotIn("idle", out["message"])
+
+	def test_a_save_after_a_restore_that_never_ran_drops_nothing(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		key, _, row = self.reopen_without_jobs(agent)
+		self.ok(self.call("computer_close", key))  # the box still has an empty folder
+		self.jobs = [j for j in self.jobs if "restore_job" not in j[0]]
+		self.run_jobs()  # the final save of an empty folder
+		self.assertEqual(set(self.kept(agent)), {"hello.txt"})
+
+	def test_the_copy_state_never_stays_restoring(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		key, _, row = self.reopen_without_jobs(agent)
+		self.ok(self.call("computer_close", key))
+		computer_keep.restore_job(row.name)  # the late job finds the computer gone
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "restore_state"), "failed")
+
+	def test_the_tick_requeues_a_late_copy_and_clears_a_closed_one(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		_, _, row = self.reopen_without_jobs(agent)
+		frappe.db.set_value(computer.SESSION, row.name, "started_at", add_days(now_datetime(), -1))
+		self.jobs = []
+		computer_keep.tick()
+		self.assertEqual([k["session"] for k in self.queued("restore_job")], [row.name])
+		self.assertEqual([k.get("queue") for m, k in self.jobs if m.endswith("restore_job")], ["long"])
+		frappe.db.set_value(computer.SESSION, row.name, "state", "closed")
+		computer_keep.tick()
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "restore_state"), "failed")
+
+	def test_the_restore_job_runs_on_the_long_queue(self):
+		agent = self.agent()
+		self.kept_hello(agent)
+		self.jobs = []
+		self.open_box(agent)
+		self.assertEqual([k.get("queue") for m, k in self.jobs if m.endswith("restore_job")], ["long"])

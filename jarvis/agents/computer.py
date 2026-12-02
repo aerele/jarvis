@@ -49,6 +49,7 @@ SEARCH_CONF = "computer_search"
 SEARCH_SITES = ("google", "bing", "duckduckgo")
 
 ACQUIRE_TIMEOUT_S = 30
+IDLE_S = 600  # the pool's idle time (its idle_s)
 ACTION_TIMEOUT_S = 130
 STATUS_TIMEOUT_S = 15
 MAX_SHELL_S = 120
@@ -174,7 +175,10 @@ _SENTENCES = {429: BUSY, 423: PERSON_IN_CONTROL, 404: GONE}
 # The pool's codes that read as their own sentence whatever the status. Neither is a failure
 # of the agent: the first means the person closed the window, the second that it is starting.
 RESTORING_NOTE = "Some kept files are still being copied back to the computer; they appear in a moment."
-RESTORING = "That file is still being copied back to the computer. Try again in a moment."
+RESTORING = "Your files are still being copied back. Try again in a moment."
+FILE_MISSING = "There is no such file in the work folder."
+# A computer the pool no longer has, minutes after it opened: not "idle or its time ran out".
+STOPPED = "The computer stopped. Open it again to continue."
 # The box refuses a click that would show a typed password on the screen (S5).
 REVEAL_REFUSED = "That would show the typed password on the screen, so I did not click it."
 _CODE_SENTENCES = {
@@ -843,6 +847,8 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 	a close of a computer that is gone are kept."""
 	if exc.status == 404 and row:
 		_close_row(row.name, "gone")
+		if str(exc) == GONE and _young(row.name):
+			exc = ComputerError(STOPPED, status=404, code=exc.code)
 	if exc.status == 423 and row:
 		# The person holds control: the action never reached the page, so it is not a
 		# failure of the agent and not a row in the person's activity list.
@@ -861,6 +867,31 @@ def _failed(ctx, row, kind: str, target: str, started: float, exc: ComputerError
 		out["instruction"] = f"The computer could not be opened. {NOT_NOW}"
 		_note_open_refusal(ctx, str(exc))
 	return out
+
+
+def _young(session: str) -> bool:
+	"""The computer opened less than the idle time ago: it cannot have gone for being idle."""
+	started = frappe.db.get_value(SESSION, session, "started_at")
+	return bool(started) and (now_datetime() - started).total_seconds() < IDLE_S
+
+
+def _file_refusal(row, exc: ComputerError) -> ComputerError:
+	"""A file call's refusal. A file that is not there is NOT a computer that is gone (live
+	defect 2026-12-02: a read of a file still being copied back closed the computer): the pool
+	says ``file_not_found``; an older pool says ``not_found`` for both, so the computer is asked.
+	While the kept folder is still being copied back, a missing file reads as "still copying"."""
+	if exc.status != 404 or exc.code not in ("not_found", "file_not_found"):
+		return exc
+	if exc.code == "not_found":
+		try:
+			pool_status(row.lease)
+		except ComputerError:
+			return exc
+	from jarvis.agents import computer_keep
+
+	if computer_keep.restoring(row.name):
+		return ComputerError(RESTORING, status=409, code="restoring")
+	return ComputerError(FILE_MISSING, status=400, code="file_not_found")
 
 
 def _refusal_key(agent: str, person: str) -> str:
@@ -2024,7 +2055,8 @@ def file(op, path, content=None) -> dict:
 		if len(raw) > MAX_WRITE_BYTES:
 			raise InvalidArgumentError("content is larger than 1 MB.")
 		body["b64"] = base64.b64encode(raw).decode("ascii")
-	data, failed = _act("file", "file", body, f"{op} {where}")
+	ctx = _bring_back(where) if op != "list" else None
+	data, failed = _act("file", "file", body, f"{op} {where}", ctx=ctx, refine=_file_refusal)
 	if failed:
 		return failed
 	if op == "list":
@@ -2053,6 +2085,19 @@ def file(op, path, content=None) -> dict:
 SAVED_NONE = "Nothing is kept from your computer's work folder with this agent."
 
 
+def _bring_back(where: str):
+	"""Before a file call: while the kept folder is still being copied back, copy THIS file now,
+	in this request (one file, only while restoring), so the call never waits on a busy worker.
+	Returns the call's context for ``_act``."""
+	from jarvis.agents import computer_keep
+
+	ctx = _context()
+	row = _live(ctx.agent, ctx.person)
+	if row:
+		computer_keep.restore_one(row.name, where)
+	return ctx
+
+
 def saved() -> dict:
 	"""The kept work folder (names, sizes, dates), read from this site: no computer call."""
 	from jarvis.agents import computer_keep
@@ -2078,7 +2123,9 @@ def save(path, file_name=None) -> dict:
 	"""Save a file from the work folder as a private File of the person. Not a record
 	write: the File belongs to the person only and is attached to nothing (like an export)."""
 	where = _path(path)
-	data, failed = _act("save", "file", {"op": "read", "path": where}, where)
+	data, failed = _act(
+		"save", "file", {"op": "read", "path": where}, where, ctx=_bring_back(where), refine=_file_refusal
+	)
 	if failed:
 		return failed
 	blob = _decode(data.get("b64"))

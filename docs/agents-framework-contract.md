@@ -2523,3 +2523,16 @@ Pool contract additions (fleet `computer_pool`, all with the bearer, all "not co
 The helper that scans, reads and writes in the box (`computer_pool/workfolder.py`) is sent with
 `python3 -I -c` on each call, as the agent uid (the browser uid only to write into its own downloads
 mount), so the box image does not change (r3 stays).
+
+Live check fix (2026-12-02, after the first deploy): a reopen whose restore job ran late (a busy worker)
+read a kept file before it was copied; the pool answered 404 `not_found` (also its answer for a gone
+computer) and the site closed the new computer. Now: (1) the pool answers a missing file in a live box
+404 `file_not_found`; the site also asks the computer when an older pool says `not_found`; a missing
+file never closes a computer ("There is no such file in the work folder."). (2) The open hands the pool
+the restore PLAN inline (one call), so from the first read the pool waits for a planned file instead of
+answering "no such file"; while restoring, a file call copies THAT file in its own request first, so it
+never waits on a worker; a planned file that still is not there reads "Your files are still being copied
+back. Try again in a moment." (3) The background copy runs on the `long` queue; the tick queues it again
+after 2 minutes and a closed computer never stays `restoring`. (4) A computer gone within its idle time
+of opening says "The computer stopped. Open it again to continue.", not "idle or its time ran out".
+A save after a restore that never ran drops nothing (only files this computer held can be deleted).
