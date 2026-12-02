@@ -160,6 +160,14 @@ class TestGroupRegistration(GroupCase):
 		self.assertFalse(frappe.get_all(tg.GROUP))
 		self.assertFalse(self.bot_calls)
 
+	def test_group_on_works_with_the_runtimes_stripped_command_and_a_lazy_bot_name(self):
+		# The runtime strips "@<bot>" from a command; an agent row without the bot's name reads it once.
+		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_bot_username", None, update_modified=False)
+		with patch("jarvis.agents.channels._bot_username", return_value=BOT) as lookup:
+			self.assertEqual(self.msg("/group on"), {"action": "reply", "text": tg.GROUP_ON})
+			self.assertEqual(self.msg(f"@{BOT} /group off"), {"action": "reply", "text": tg.GROUP_OFF})
+		self.assertTrue(lookup.called)
+
 	def test_group_on_naming_another_bot_is_silent(self):
 		self.assertEqual(self.msg("/group@other_bot on"), {"action": "ignore"})
 		self.assertEqual(self.msg("@other_bot /group on"), {"action": "ignore"})
@@ -197,12 +205,11 @@ class TestGroupMessages(GroupCase):
 		super().setUp()
 		self.register()
 
-	def test_only_a_message_that_names_the_bot_or_replies_to_it_runs(self):
-		self.assertEqual(self.msg("what are sales?"), {"action": "ignore"})
-		self.assertEqual(self.msg("what are sales? @f0_sales_botx"), {"action": "ignore"})
-		self.assertEqual(self.msg("what are sales?", reply_to_sender="Somebody")["action"], "ignore")
+	def test_the_runtime_mention_rule_is_trusted_and_not_rechecked(self):
+		# The runtime admits only mentions and replies (requireMention; nobody may turn it off:
+		# commands.allowFrom.telegram is empty). The text may have a command's @bot stripped.
+		self.assertEqual(self.msg("what are sales?")["action"], "run")
 		self.assertEqual(self.msg("what are sales?", reply_to_sender="F0 Bot")["action"], "run")
-		self.assertEqual(self.msg(f"@{BOT.upper()} sales?")["action"], "run")
 
 	def test_the_owner_runs_on_their_own_group_key_with_their_rights(self):
 		out = self.msg(f"@{BOT} what are our sales?")
@@ -408,7 +415,19 @@ class TestGrantTurn(GroupCase):
 		self.assertIn("get_list", row.tools_used)
 
 	def test_memory_and_the_closed_tools_stay_closed(self):
-		for tool in ("recall", "remember", "my_settings", "computer_open", "save_routine"):
+		for tool in (
+			"recall",
+			"remember",
+			"my_settings",
+			"computer_open",
+			"save_routine",
+			"call_connector",
+			"list_connector_actions",
+			"read_file",
+			"export_excel",
+			"download_pdf",
+			"web_search",
+		):
 			with self.subTest(tool=tool):
 				self.assertEqual(user_agents.tool_refusal(self.grant, OWNER, tool), tg.NOT_IN_GROUP)
 
@@ -503,7 +522,7 @@ class TestGroupCardsAndButtons(GroupCase):
 		self.assertEqual(self._decide(card, token)["text"], telegram_decide.NEUTRAL)
 		self.assertFalse(self.todos())
 
-	def test_a_next_step_button_pressed_in_a_group_is_refused(self):
+	def test_a_next_step_button_pressed_in_a_group_is_refused_by_the_group_rule(self):
 		req = {
 			"channel": "telegram",
 			"account": self.account,
@@ -520,6 +539,9 @@ class TestGroupCardsAndButtons(GroupCase):
 		finally:
 			frappe.set_user("Administrator")
 		self.assertFalse(out["ok"])
+		# The refusal is the shape rule (a group press), whatever the token.
+		self.assertFalse(telegram_buttons._shape_ok(req))
+		self.assertTrue(telegram_buttons._shape_ok({**req, "is_group": False, "chat_id": GUEST}))
 
 
 class TestNames(GroupCase):

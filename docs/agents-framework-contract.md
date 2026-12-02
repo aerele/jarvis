@@ -2345,8 +2345,8 @@ private chat.
   - a grant key `agent:<agent>:tgroup:<chat id>:g-<ask id>` (one per allowed request, used once).
   Topics (forum groups) are ignored in this slice (no reply).
 - **Switches (ASSUMED).** Site config `jarvis_telegram_groups` (default off) AND the agent's `telegram_groups`
-  (Check, default off; owner only: the settings dialog `update_agent`, or `my_settings` `groups` from the
-  agent's own web chat: off at once, on with a card). Telegram itself (`telegram_enabled`) must be on.
+  (Check, default off; owner only: `update_agent` (`UPDATE_KEYS`), no dialog control yet). From the chat
+  (`my_settings` `groups`: off at once, on with a card) is slice 2: the tool's schema lists its switch words. Telegram itself (`telegram_enabled`) must be on.
 - **Registration (R1).** Groups are opt-in twice: the switches, and each group by its owner. The agent's
   OWNER, linked to this bot, sends `/group on` (or `/group@<bot> on`) in the group: the site stores a
   `Jarvis Channel Group` (account, agent, chat id, title from the Bot API `getChat`, bot name from `getMe`,
@@ -2354,8 +2354,9 @@ private chat.
   every other message in a group that is not registered (or while a switch is off), gets NO reply at all.
   Answers: "Groups are on here. Mention me to ask something." / "Groups are off here. I will stay quiet."
 - **Mention only (R2).** The runtime's `requireMention` (fleet) admits only a message that mentions the bot or
-  replies to it; the site checks again that the text names `@<bot username>` or that it replies to a message
-  whose sender is the bot. The model gets only the current message (the clean text of this message); no
+  replies to it. Nobody may switch that off from the chat: the runtime's `/activation` is a command, and
+  `commands.allowFrom.telegram` is empty for these bots (fleet), so no Telegram sender is authorized for it.
+  The site does not check the mention again (the text it gets may have the command's `@bot` stripped). The model gets only the current message (the clean text of this message); no
   group history (fleet `historyLimit: 0`) and no quoted reply text in this slice.
 - **Who is speaking (R3), decided by the site on every message (`channel_group`).**
   - A LINKED sender (an active link on this bot, may use the agent, passes the door) gets a session row for
@@ -2383,8 +2384,9 @@ private chat.
     and under 10 minutes; single use under the row lock. The site writes the grant: a session row for the
     grant key mapped to the OWNER, bound to the ask row (group, guest id, message id). The plugin then starts
     the turn with the guest's ORIGINAL message as the site stored it at the ask (never model text). In that
-    turn: reads run with the owner's rights, at most 12 tool calls; a change parks its own Approve card in
-    the group, addressed to the owner; memory, routines, the computer and settings stay closed. The grant
+    turn: ERP reads run with the owner's rights, at most 12 tool calls; a change parks its own Approve card
+    in the group, addressed to the owner; memory, connected apps, files and exports, web search and the page
+    reader, routines, the computer and settings stay closed. The grant
     lives 15 minutes and ends early when the owner's link (the Telegram id that pressed Allow) is no longer
     active, the owner is disabled, a switch goes off or the group is removed: unlink, revoke, a disabled user,
     agent or group switches off and `/group off` close waiting asks and drop live grants. The answer goes to

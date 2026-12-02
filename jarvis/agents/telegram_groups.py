@@ -106,6 +106,16 @@ SOMEONE = "Someone"
 GROUP_CLOSED = frozenset(
 	{*user_agents.SETTINGS_TOOLS, *user_agents.COMPUTER_TOOLS, *user_agents.BUILDER_TOOLS}
 )
+# A guest's allowed request opens ERP reads only (R3): never memory, connected apps, files or
+# exports, or the web (those are the owner's own, or outside the ERP).
+GRANT_CLOSED = frozenset(
+	{
+		*user_agents.MEMORY_TOOLS,
+		*user_agents._CONNECTOR_TOOLS,
+		*user_agents.FILES_TOOLS,
+		"web_search",
+	}
+)
 
 
 # --- switches and keys --------------------------------------------------------------
@@ -202,8 +212,6 @@ def handle_message(signed_key: str, msg: dict) -> dict:
 		return {"action": "reply", "text": LINK_PRIVATE}
 	if SHORTCUT.fullmatch(text):
 		return {"action": "reply", "text": PRIVATE_ONLY}
-	if not _addressed(row, group, text, msg.get("reply_to_sender")):
-		return ignore
 	user = channels.linked_user(channels.CHANNEL, account, sender)
 	if user and access.may_use(row.name, user):
 		return _admit_linked(row, account, chat, sender, user, text)
@@ -231,21 +239,12 @@ def _message_parts(signed_key: str, msg: dict) -> tuple[str, str, str, str] | No
 	return account, chat, sender, text
 
 
-def _addressed(row, group, text: str, reply_to_sender) -> bool:
-	"""R2 again, after the runtime's own mention rule: the text names ``@<bot username>``, or it
-	replies to a message whose sender is the bot."""
-	username = (row.get("telegram_bot_username") or "").strip().lower()
-	if username and re.search(rf"@{re.escape(username)}(?![A-Za-z0-9_])", text, re.IGNORECASE):
-		return True
-	sender = str(reply_to_sender or "").strip().lstrip("@").lower()
-	names = {username, (group.get("bot_name") or "").strip().lower()} - {""}
-	return bool(sender) and sender in names
-
-
 def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
 	"""``/group on|off``: only the agent's OWNER, linked to this bot. Anyone else: silence."""
 	ignore = {"action": "ignore"}
-	username = (row.get("telegram_bot_username") or "").lower()
+	username = (
+		row.get("telegram_bot_username") or channels._bot_username(row.name, channels._token(row.name)) or ""
+	).lower()
 	named = {n.lower() for n in command.groups()[:2] if n}
 	if named and named != {username}:
 		return ignore
@@ -607,7 +606,7 @@ def tool_refusal(key: str, user: str, tool: str) -> str | None:
 	grant = GRANT_KEY_RE.fullmatch(key)
 	if not grant:
 		return None
-	if tool in user_agents.MEMORY_TOOLS:
+	if tool in GRANT_CLOSED:
 		return NOT_IN_GROUP
 	row = frappe.db.get_value(
 		ASK, grant.group(3), ["name", "tool_calls", "tools_used"], as_dict=True, for_update=True

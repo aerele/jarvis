@@ -41,7 +41,6 @@ SWITCHES = {
 	"memory": "memory_enabled",
 	"computer": "computer",
 	"web": "web_enabled",
-	"groups": "telegram_groups",
 }
 SWITCH_WORDS = {
 	"routines": "Routines",
@@ -50,7 +49,6 @@ SWITCH_WORDS = {
 	"memory": "Memory",
 	"computer": "The computer",
 	"web": "Web search",
-	"groups": "Answer in Telegram groups",
 }
 CHANGE_FIELDS = {"agent_name": "Name", "instructions": "Instructions", "model_ref": "Model"}
 CONNECT_LINK = api_agents.CATALOGUE_ROUTE
@@ -320,12 +318,9 @@ def _fields_of(call: dict) -> dict:
 
 def _switches() -> dict:
 	"""The extras of this site: the web only while the operator offers it."""
-	from jarvis.agents import telegram_groups, web
+	from jarvis.agents import web
 
-	hidden = set() if web.enabled() else {"web"}
-	if not telegram_groups.site_on():
-		hidden.add("groups")
-	return {k: v for k, v in SWITCHES.items() if k not in hidden}
+	return SWITCHES if web.enabled() else {k: v for k, v in SWITCHES.items() if k != "web"}
 
 
 def _switch(args, agent: str) -> str:
