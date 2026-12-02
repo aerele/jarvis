@@ -352,12 +352,15 @@ class TestTelegramReadsOnly(AbilityCase):
 			with self.subTest(tool=tool):
 				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
 
-	def test_a_channel_session_still_refuses_the_export_tools(self):
+	def test_a_channel_session_says_the_files_extra_is_off_for_the_export_tools(self):
+		# Amendments 31: with the extra off, the file tools say so (the agent can offer to switch
+		# it on); an export the agent does not have at all stays read only.
 		agent = self.level_agent(READ)
 		key = TELEGRAM_KEY.format(agent.agent_id)
 		for tool in user_agents.EXPORT_TOOLS:
 			with self.subTest(tool=tool):
-				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), TELEGRAM_SENTENCE)
+				expected = user_agents.FILES_OFF if tool in user_agents.FILES_TOOLS else TELEGRAM_SENTENCE
+				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), expected)
 
 	def test_a_custom_agent_on_telegram_reads_only_too(self):
 		agent = self.make_agent(tools_json='["get_list", "send_email"]', enabled=1)
