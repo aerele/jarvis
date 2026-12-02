@@ -2365,10 +2365,19 @@ private chat.
     unknown key) and the plugin's `before_tool_call` closes every tool of a guest turn (an empty allow list,
     runtime tools included). The key is only claimed, so the session gate admits the run. On the first tool
     try the plugin calls `channel_ask`: the site parks ONE ask card in the group, addressed to the agent's
-    owner, built by the site only: "<guest name> asks: "<their message, cut to 300 characters>". Allow <agent
-    name> to use your ERP data for this request?" with Allow once / Reject (`jv:o:<id>` / `jv:x:<id>`). The
-    model reads "Waiting for <owner first name> to allow this. Tell them that in one short line and end your
-    turn." The guest name comes from the Bot API `getChatMember`; a failed lookup says "Someone".
+    owner, built by the site only, in three parts so nothing from the guest shares a line with the site's
+    words (security review): a header line "<b><guest name></b> asks:", the guest's question alone in a
+    `<blockquote>` (line breaks kept), then "Allow <agent name> to use your ERP data for this request?", with
+    Allow once / Reject (`jv:o:<id>` / `jv:x:<id>`). The model reads "Waiting for <owner first name> to allow
+    this. Tell them that in one short line and end your turn." The guest name comes from the Bot API
+    `getChatMember`; a failed lookup says "Someone".
+  - **What runs is exactly what the owner saw (security review).** The question is cleaned ONCE (NFKC, then
+    per line: control, format, bidi, private-use and unassigned characters dropped, spaces folded, "<" and ">"
+    replaced by the look-alikes U+2039 / U+203A, empty lines dropped). The card shows it whole or there is
+    no card: over 600 characters or 8 lines, the group gets "That is too long to ask here. Ask in fewer
+    words." The same stored bytes are shown (HTML-escaped), kept on the ask row and sent as the allowed run's
+    prompt. Frappe's XSS sanitizer stays on for every Telegram-filled field (it acts only on "<" or ">", so it
+    never changes the cleaned text). Names and titles: the same cleaning, at most 40 characters.
   - **Allow once** (owner presses): the presser's Telegram id maps fresh to an ACTIVE link whose ERP user is
     the agent's OWNER; the press is in the registered group, on the very message sent; the card is waiting
     and under 10 minutes; single use under the row lock. The site writes the grant: a session row for the
@@ -2376,7 +2385,10 @@ private chat.
     the turn with the guest's ORIGINAL message as the site stored it at the ask (never model text). In that
     turn: reads run with the owner's rights, at most 12 tool calls; a change parks its own Approve card in
     the group, addressed to the owner; memory, routines, the computer and settings stay closed. The grant
-    lives 15 minutes. The answer goes to the group.
+    lives 15 minutes and ends early when the owner's link (the Telegram id that pressed Allow) is no longer
+    active, the owner is disabled, a switch goes off or the group is removed: unlink, revoke, a disabled user,
+    agent or group switches off and `/group off` close waiting asks and drop live grants. The answer goes to
+    the group.
   - **Reject or expiry:** the card says "Not allowed." / "This request expired." and the group gets one plain
     line: "I cannot help with that here."
   - A guest, or a linked person who is not the owner, pressing Allow, Approve, Reject or any button gets
@@ -2393,7 +2405,7 @@ private chat.
   silence). The site's shortcuts (`/routines`, `/start`, `/help`) answer "Use this in a private chat with me."
   A press on a next-step button in a group is refused as today.
 - **Copy (R7).** Everything the site posts in a group is built by the site and HTML-escaped. A name from
-  Telegram is untrusted: control, format and bidi characters are dropped, spaces folded, cut to 40 characters.
+  Telegram is untrusted: cleaned as above, cut to 40 characters.
 - **Audit.** `Jarvis Channel Ask` (who asked, the question, the card, who allowed or rejected and when, the
   grant key, the tool calls and tool names of the granted turn, refused presses). Approve cards and their
   `Jarvis Agent Write` rows as in Amendments 27, with the group's chat id on the card.
@@ -2404,8 +2416,9 @@ private chat.
   `channel_allow` (signed with the presser's own direct key, like `channel_decide`): `{ok, action: "edit" |
   "reply" | "rerun", text, run?: {session_key, prompt, chat_id}}`. `channel_decide` takes a press in a
   registered group for a card whose chat is that group.
-- **Capability.** Plugin `capabilities.json` `telegram_groups: 1`. Fleet capability
-  `user_agent_telegram_groups`: while the mounted plugin carries it (and the image is 2026.11.10 or newer),
+- **Capability.** Plugin `capabilities.json` `telegram_groups: 1`. The fleet renders groups (no wire
+  capability and no contract bump: a render gate only) while the mounted plugin carries it and the image is
+  2026.11.10 or newer:
   every bot account is rendered with `groupPolicy: "open"`, `groups: {"*": {requireMention: true,
   systemPrompt}}` (the Telegram style rule plus "You are in a group. Other people may ask you things. Use only
   what your tools allow."), `historyLimit: 0`, `joinIntro: false` and `capabilities.inlineButtons: "all"`.
