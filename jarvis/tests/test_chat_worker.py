@@ -1028,12 +1028,14 @@ class TestRunAgentTurnAgentYield(FrappeTestCase):
 		self.assertEqual(row["streaming"], 0)
 		self.assertFalse(row["error"])
 
-	def test_continuation_media_rels_seed_the_image_on_the_same_message(self):
+	def test_continuation_media_urls_seed_the_image_on_the_same_message(self):
+		block = {"url": "/api/chat/media/outgoing/sk/12345678-1234-1234-1234-123456789012/full"}
 		fake_sess = self._fake_sess(
 			yield_result={
 				"kind": "relay:final",
 				"text": "here it is",
-				"media_rels": ["/srv/test-gateway/media/tool-image-generation/x.png"],
+				"media_urls": [block],
+				"marker_stripped": True,
 			}
 		)
 		with patch("jarvis.chat.agent_session_pool.AgentSession.connect", return_value=fake_sess):
@@ -1044,10 +1046,8 @@ class TestRunAgentTurnAgentYield(FrappeTestCase):
 		rich.assert_called_once()
 		assistant_name = frappe.db.get_value(MSG, {"conversation": self.conv, "role": "assistant"}, "name")
 		self.assertEqual(rich.call_args.args[0], assistant_name)  # the SAME message
-		self.assertEqual(
-			rich.call_args.kwargs.get("media_rels"),
-			["/srv/test-gateway/media/tool-image-generation/x.png"],
-		)
+		self.assertEqual(rich.call_args.kwargs.get("media_urls"), [block])
+		self.assertIs(rich.call_args.kwargs.get("marker_stripped"), True)
 
 	def test_continuation_that_itself_fails_uses_failed_final_handling(self):
 		fake_sess = self._fake_sess(
