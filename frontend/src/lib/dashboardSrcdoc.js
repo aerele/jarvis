@@ -24,23 +24,15 @@ export const CSP_META =
 // window.jarvis API for dashboard HTML:
 //   jarvis.data(name)        → Promise; `query`/`get_list` sources resolve with
 //                              the rows array; `run_report` sources resolve
-<<<<<<< HEAD
-//                              with {columns, rows}. Rejections carry .code
-=======
 //                              with the rows array too, which also carries
 //                              non-enumerable `.rows` (itself) and `.columns`,
 //                              so `.filter/.map` and `const {rows, columns} =
 //                              await jarvis.data(n)` both work. Either shape also
 //                              carries non-enumerable `.complete` (true: every
 //                              row is here; false: cut at the limit); undefined
-<<<<<<< HEAD
-//                              when the server did not say. Rejections carry .code
->>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
-=======
 //                              when the server did not say. A page that never reads
 //                              `.complete` of a cut source gets one runtime-drawn
 //                              "Partial data" note (see partialNote). Rejections carry .code
->>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)
 //                              ("PermissionError"|"NotFound"|"Timeout"
 //                              |"FilterRequired"|...).
 //   jarvis.filters()         → a fresh copy of the applied filter values,
@@ -349,8 +341,6 @@ export const RUNTIME_JS = `(function () {
 		true
 	);
 
-<<<<<<< HEAD
-=======
 	// A run_report source arrives as {columns, rows}; hand it back as the rows
 	// array (so .filter/.map work) that also answers to .rows and .columns.
 	// complete comes from the message (clone drops array props); hidden like
@@ -376,9 +366,6 @@ export const RUNTIME_JS = `(function () {
 		return a;
 	}
 
-<<<<<<< HEAD
->>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
-=======
 	// Safety net for cut sources. When a result arrives with complete === false
 	// and the page never reads the complete flag on it, the runtime draws ONE small
 	// "Partial data" note at the end of the body naming those sources.
@@ -456,7 +443,6 @@ export const RUNTIME_JS = `(function () {
 		},
 	};
 
->>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)
 	window.addEventListener("message", function (e) {
 		if (e.source !== window.parent) return;
 		var d = e.data;
@@ -466,21 +452,12 @@ export const RUNTIME_JS = `(function () {
 			if (!p) return;
 			delete pending[d.id];
 			clearTimeout(p.timer);
-<<<<<<< HEAD
-<<<<<<< HEAD
-			if (d.ok) p.resolve(d.rows);
-=======
-			if (d.ok) p.resolve(asRows(d.rows, d.complete));
->>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
-			else {
-=======
 			if (d.ok) {
 				var rec = partialNote.begin(d.complete);
 				var rows = asRows(d.rows, d.complete, rec && rec.onRead);
 				partialNote.arrive(p.name, rec, rows);
 				p.resolve(rows);
 			} else {
->>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)
 				var err = new Error((d.error && d.error.message) || "Couldn't load this data");
 				err.code = (d.error && d.error.code) || "InternalError";
 				p.reject(err);

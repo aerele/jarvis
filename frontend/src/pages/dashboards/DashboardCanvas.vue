@@ -288,16 +288,11 @@ watch(
 );
 
 // ── data bridge ──────────────────────────────────────────────────────────────
-<<<<<<< HEAD
-// run_report results resolve inside the iframe as {columns, rows}; query/
-// get_list results resolve as the plain rows array (documented in RUNTIME_JS).
-=======
 // run_report results cross as {columns, rows}; the iframe runtime turns them
 // into the rows array carrying .rows/.columns. query/get_list results are the
 // plain rows array (documented in RUNTIME_JS). postMessage drops non-index array
 // props, so `complete` rides on the message and the runtime re-attaches it. An
 // old server omits it: send nothing, never a guessed true.
->>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
 function dataPayload(data) {
 	return { rows: rowsOf(data), ...completeOf(data) };
 }

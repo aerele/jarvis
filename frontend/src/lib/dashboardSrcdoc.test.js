@@ -491,8 +491,6 @@ test("ECharts default theme: no-op without echarts or a theme", () => {
 	new Function("window", ECHARTS_THEME_JS)({});
 	new Function("window", ECHARTS_THEME_JS)({ JARVIS_THEME: { palette: ["#fff"] } });
 });
-<<<<<<< HEAD
-=======
 
 // Pull asRows out of the runtime text and run it (the runtime itself needs a
 // browser, so there is no harness that executes all of RUNTIME_JS).
@@ -663,9 +661,6 @@ test("filters: the author cannot reach the values through a window global", () =
 		false
 	);
 });
-<<<<<<< HEAD
->>>>>>> 1e8295b (feat(dashboards): completeness flag, user-default filters and jarvis.filters())
-=======
 
 // ── partial-data note: a cut source whose `complete` the page never read ──────
 // A small fake DOM + manual clock around the real runtime, so the 1.5 s idle
@@ -865,4 +860,3 @@ test("partial note: source names are set as text, never parsed as markup", async
 		)
 	);
 });
->>>>>>> a8b6d75 (feat(dashboards): runtime partial-data note for unread incomplete sources)
