@@ -217,7 +217,10 @@
 								data-section="logins"
 								class="flex flex-col gap-4"
 							>
-								<SavedLoginsList :available="!!agent.logins_available" />
+								<SavedLoginsList
+									:agent="agent.name"
+									:available="!!agent.logins_available"
+								/>
 							</div>
 
 							<!-- Telegram: only the owner sets the bot up -->

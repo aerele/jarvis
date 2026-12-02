@@ -6,6 +6,9 @@ const api = vi.hoisted(() => ({
 	saveSiteLogin: vi.fn(),
 	listSiteLogins: vi.fn(),
 	deleteSiteLogin: vi.fn(),
+	allowSiteLogin: vi.fn(),
+	askBeforeSignIn: vi.fn(),
+	confirmSiteLogin: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
@@ -198,6 +201,8 @@ describe("saved logins (the Logins tab)", () => {
 			label: "",
 			last_used: "",
 			created: "2026-11-30 10:00:00",
+			allowed: true,
+			no_ask: false,
 		},
 		{
 			name: "SL-2",
@@ -206,11 +211,13 @@ describe("saved logins (the Logins tab)", () => {
 			label: "Work",
 			last_used: "2026-11-29 09:00:00",
 			created: "2026-11-28 08:00:00",
+			allowed: true,
+			no_ask: false,
 		},
 	];
 	const INTRO =
-		"Logins for websites this agent uses for you. Only you can see yours. The agent never sees a password.";
-	const list = async (props = { available: true }) => {
+		"Logins this agent may use for you. Only you can see yours. The agent never sees a password.";
+	const list = async (props = { available: true, agent: "UA-1" }) => {
 		const w = mount(SavedLoginsList, { props });
 		await flushPromises();
 		return w;
@@ -249,7 +256,7 @@ describe("saved logins (the Logins tab)", () => {
 	});
 
 	it("while saved logins are off: the intro and one line, no list call and no Add", async () => {
-		const w = await list({ available: false });
+		const w = await list({ available: false, agent: "UA-1" });
 		expect(w.text()).toContain(INTRO);
 		expect(w.find("[data-logins-off]").text()).toBe(
 			"Saved logins are not switched on for this site yet."
@@ -271,7 +278,9 @@ describe("saved logins (the Logins tab)", () => {
 		const w = await list();
 		await w.find("[data-delete='SL-1']").trigger("click");
 		expect(w.find(".dialog").text()).toContain("Delete this login?");
-		expect(w.find(".dialog").text()).toContain("The saved login for example.com is removed.");
+		expect(w.find(".dialog").text()).toContain(
+			"The saved login for example.com is removed for all your agents."
+		);
 		expect(api.deleteSiteLogin).not.toHaveBeenCalled();
 		await w.find(".dialog [data-confirm]").trigger("click");
 		await flushPromises();
@@ -306,8 +315,10 @@ describe("saved logins (the Logins tab)", () => {
 			label: "",
 			card: "",
 			conversation: "",
+			agent: "UA-1",
 		});
 		expect(api.listSiteLogins).toHaveBeenCalledTimes(2);
+		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
 		expect(w.html()).not.toContain(SECRET);
 	});
 
@@ -332,6 +343,7 @@ describe("saved logins (the Logins tab)", () => {
 			label: "Work",
 			card: "",
 			conversation: "",
+			agent: "UA-1",
 		});
 		expect(api.listSiteLogins).toHaveBeenCalledTimes(2);
 		expect(w.find(".dialog").exists()).toBe(false);
@@ -347,5 +359,128 @@ describe("saved logins (the Logins tab)", () => {
 		expect(field(w, "User name").element.value).toBe("");
 		expect(field(w, "User name").attributes("disabled")).toBeUndefined();
 		expect(field(w, "Site").exists()).toBe(true);
+	});
+});
+
+describe("saved logins of other agents and asking first", () => {
+	const mine = {
+		name: "SL-1",
+		host: "example.com",
+		username: "ann",
+		label: "",
+		created: "2026-11-30 10:00:00",
+		allowed: true,
+		no_ask: true,
+	};
+	const other = {
+		name: "SL-9",
+		host: "mail.test",
+		username: "ann@mail.test",
+		label: "",
+		created: "2026-11-01 10:00:00",
+		allowed: false,
+		no_ask: false,
+	};
+	const list = async () => {
+		api.listSiteLogins.mockResolvedValue([mine, other]);
+		const w = mount(SavedLoginsList, { props: { available: true, agent: "UA-1" } });
+		await flushPromises();
+		return w;
+	};
+
+	it("shows only this agent's logins as its own, the others below with Use for this agent", async () => {
+		const w = await list();
+		expect(w.findAll("[data-login-row]")).toHaveLength(1);
+		expect(w.find("[data-other-logins]").text()).toContain("Your other saved logins");
+		expect(w.findAll("[data-other-row]")).toHaveLength(1);
+		expect(w.find("[data-allow='SL-9']").text()).toBe("Use for this agent");
+	});
+
+	it("Use for this agent asks first in a dialog, then allows the login for this agent", async () => {
+		api.allowSiteLogin.mockResolvedValue({ ...other, allowed: true });
+		const w = await list();
+		await w.find("[data-allow='SL-9']").trigger("click");
+		expect(w.find(".dialog h2").text()).toBe("Use my saved login for mail.test?");
+		expect(w.find("[data-allow-message]").text()).toBe(
+			"This agent may then sign in to mail.test as ann@mail.test. It asks you each time."
+		);
+		expect(api.allowSiteLogin).not.toHaveBeenCalled();
+		await w.find("[data-allow-confirm]").trigger("click");
+		await flushPromises();
+		expect(api.allowSiteLogin).toHaveBeenCalledWith("UA-1", "SL-9");
+		expect(w.findAll("[data-login-row]")).toHaveLength(2);
+		expect(w.find("[data-other-logins]").exists()).toBe(false);
+	});
+
+	it("Cancel allows nothing", async () => {
+		const w = await list();
+		await w.find("[data-allow='SL-9']").trigger("click");
+		await w.find(".dialog [data-label='Cancel']").trigger("click");
+		await flushPromises();
+		expect(api.allowSiteLogin).not.toHaveBeenCalled();
+	});
+
+	it("a login that signs in without asking says so, and Ask first turns asking back on", async () => {
+		api.askBeforeSignIn.mockResolvedValue({ ...mine, no_ask: false });
+		const w = await list();
+		expect(w.find("[data-no-ask='SL-1']").text()).toContain("Signs in without asking.");
+		await w.find("[data-ask-first='SL-1']").trigger("click");
+		await flushPromises();
+		expect(api.askBeforeSignIn).toHaveBeenCalledWith("UA-1", "SL-1");
+		expect(w.find("[data-no-ask='SL-1']").exists()).toBe(false);
+	});
+});
+
+describe("the consent card (a saved login this agent may use)", () => {
+	const consent = {
+		kind: "login_consent",
+		headline: "Sign in to example.com as alice?",
+		host: "example.com",
+		username: "alice",
+		origin: "https://example.com",
+		agent: "UA-1",
+		conversation: "CONV-1",
+	};
+
+	it("asks with the site and the user name, never a password", () => {
+		const w = mount(PendingCard, { props: { card: consent, itemId: TOKEN } });
+		expect(w.find("[data-consent-head]").text()).toBe("Sign in to example.com as alice?");
+		expect(w.find("[data-origin]").text()).toBe("https://example.com");
+		expect(w.text()).toContain("Do not ask again for this site and this agent");
+		expect(w.find("input[type='password']").exists()).toBe(false);
+	});
+
+	it("Sign in answers only this card, without do-not-ask unless ticked", async () => {
+		api.confirmSiteLogin.mockResolvedValue({ continued: true });
+		const w = mount(PendingCard, { props: { card: consent, itemId: TOKEN } });
+		expect(api.confirmSiteLogin).not.toHaveBeenCalled();
+		await w.find("[data-consent-yes]").trigger("click");
+		await flushPromises();
+		expect(api.confirmSiteLogin).toHaveBeenCalledWith({
+			card: TOKEN,
+			conversation: "CONV-1",
+			remember: false,
+		});
+		expect(w.text()).toContain("Signing in.");
+	});
+
+	it("the tick sends do not ask again", async () => {
+		api.confirmSiteLogin.mockResolvedValue({ continued: true });
+		const w = mount(PendingCard, { props: { card: consent, itemId: TOKEN } });
+		await w.find("[data-no-ask] input").setValue(true);
+		await w.find("[data-consent-yes]").trigger("click");
+		await flushPromises();
+		expect(api.confirmSiteLogin.mock.calls[0][0].remember).toBe(true);
+	});
+
+	it("shows the server's sentence when the sign-in is refused", async () => {
+		api.confirmSiteLogin.mockRejectedValue({
+			messages: ["This sign-in request is no longer open."],
+		});
+		const w = mount(PendingCard, { props: { card: consent, itemId: TOKEN } });
+		await w.find("[data-consent-yes]").trigger("click");
+		await flushPromises();
+		expect(w.text()).toContain("This sign-in request is no longer open.");
+		expect(w.text()).not.toContain("Signing in.");
 	});
 });

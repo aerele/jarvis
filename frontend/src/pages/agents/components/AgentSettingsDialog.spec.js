@@ -488,7 +488,7 @@ describe("AgentSettingsDialog computer section", () => {
 
 describe("AgentSettingsDialog Logins tab", () => {
 	const INTRO =
-		"Logins for websites this agent uses for you. Only you can see yours. The agent never sees a password.";
+		"Logins this agent may use for you. Only you can see yours. The agent never sees a password.";
 	const rows = [
 		{
 			name: "SL-1",
@@ -497,6 +497,8 @@ describe("AgentSettingsDialog Logins tab", () => {
 			label: "",
 			last_used: "",
 			created: "2026-11-30 10:00:00",
+			allowed: true,
+			no_ask: false,
 		},
 	];
 	const withLogins = (extra = {}) =>
@@ -512,9 +514,9 @@ describe("AgentSettingsDialog Logins tab", () => {
 		expect(panel.find("[data-replace='SL-1']").exists()).toBe(true);
 		expect(panel.find("[data-delete='SL-1']").exists()).toBe(true);
 		expect(panel.find("[data-add-login]").exists()).toBe(true);
-		// the list is always the caller's own: no agent, owner or person goes with the call
+		// the caller's own logins, marked for THIS agent: only the agent's name goes with the call
 		expect(api.listSiteLogins).toHaveBeenCalledTimes(1);
-		expect(api.listSiteLogins).toHaveBeenCalledWith();
+		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
 	});
 
 	it("a shared person sees the same tab with their own logins only", async () => {
@@ -526,7 +528,7 @@ describe("AgentSettingsDialog Logins tab", () => {
 		const panel = w.find("[data-tab-panel='logins']");
 		expect(panel.findAll("[data-login-row]")).toHaveLength(1);
 		expect(panel.find("[data-add-login]").exists()).toBe(true);
-		expect(api.listSiteLogins).toHaveBeenCalledWith();
+		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
 		expect(w.find(".dialog-actions [data-label='Save']").exists()).toBe(false);
 	});
 

@@ -106,7 +106,8 @@ export const listComputerActivity = (name, limit = 20) =>
 
 // ── saved logins (the person's own; never read back with the password) ───────
 // -> [{name, host, username, label, last_used, created}]
-export const listSiteLogins = () => post(CP + "list_site_logins");
+// With an agent name each row also has {allowed, no_ask} for that agent.
+export const listSiteLogins = (name) => post(CP + "list_site_logins", name ? { name } : {});
 // The password goes ONLY here. card = the id of the sign-in card it answers (optional).
 // card = the token of the waiting sign-in card (it has no id of its own); conversation = its chat.
 // -> {name, host, username, label, last_used, created, continued}; continued: the agent's turn goes on.
@@ -117,6 +118,7 @@ export const saveSiteLogin = ({
 	label = "",
 	card = "",
 	conversation = "",
+	agent = "",
 }) =>
 	post(CP + "save_site_login", {
 		host,
@@ -125,5 +127,17 @@ export const saveSiteLogin = ({
 		label,
 		card,
 		...(card && conversation ? { conversation } : {}),
+		...(agent ? { agent } : {}),
+	});
+// The agent `name` may use the caller's saved login `login` (it still asks before each sign-in).
+export const allowSiteLogin = (name, login) => post(CP + "allow_site_login", { name, login });
+// The agent `name` asks again before each sign-in with `login` (undoes "Do not ask again").
+export const askBeforeSignIn = (name, login) => post(CP + "ask_before_sign_in", { name, login });
+// The person's yes on a "Sign in to <host> as <user>?" card. remember = do not ask again.
+export const confirmSiteLogin = ({ card, conversation = "", remember = false }) =>
+	post(CP + "confirm_site_login", {
+		card,
+		...(conversation ? { conversation } : {}),
+		remember: remember ? 1 : 0,
 	});
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });

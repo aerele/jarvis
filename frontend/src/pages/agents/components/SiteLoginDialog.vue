@@ -92,6 +92,8 @@ const props = defineProps({
 	presetUsername: { type: String, default: "" },
 	presetLabel: { type: String, default: "" },
 	title: { type: String, default: "" },
+	// the agent (name) a login saved from its Logins tab is allowed for; a card carries its own
+	agent: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue", "saved"]);
 
@@ -136,6 +138,7 @@ async function submit() {
 			label: label.value.trim(),
 			card: props.card,
 			conversation: props.conversation,
+			...(props.card ? {} : { agent: props.agent }),
 		});
 		toast.success(res && res.continued ? "Saved. The agent is signing in." : "Saved.");
 		emit("saved", res);
