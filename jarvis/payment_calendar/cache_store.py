@@ -930,7 +930,9 @@ def _set_meta(claim_, meta, as_of, stats, **extra) -> None:
 	written only for a bucket build, which exists only at flag 1 or with `force_buckets`: a site whose code runs
 	before its migrate keeps building single-pass generations (an empty `build_mode` means single).
 	"""
-	columns = (
+	# nosemgrep: frappe-sql-format-injection -- constant table name; every value is bound
+	query = (
+		f"UPDATE `tab{GENERATION}` SET "
 		"as_of=%s, row_count=%s, residue_count=%s, excluded_count=%s, bytes=%s, "
 		"checksum=%s, payload=%s, hook_fingerprint=%s, duration_ms=%s, peak_rss_mb=%s, read_view_ms=%s, "
 		"ledger_lines=%s, max_write_txn_ms=%s"
@@ -951,7 +953,7 @@ def _set_meta(claim_, meta, as_of, stats, **extra) -> None:
 		extra.get("max_write_txn_ms", 0),
 	]
 	if stats.build_mode == "buckets":
-		columns += ", build_mode=%s, bucket_count=%s, bucket_merges=%s, max_bucket_mb=%s, spill_bytes=%s"
+		query += ", build_mode=%s, bucket_count=%s, bucket_merges=%s, max_bucket_mb=%s, spill_bytes=%s"
 		values += [
 			stats.build_mode,
 			stats.bucket_count,
@@ -959,7 +961,8 @@ def _set_meta(claim_, meta, as_of, stats, **extra) -> None:
 			stats.max_bucket_mb,
 			stats.spill_bytes,
 		]
-	frappe.db.sql(f"UPDATE `tab{GENERATION}` SET {columns} WHERE name=%s", (*values, claim_.generation))
+	query += " WHERE name=%s"
+	frappe.db.sql(query, (*values, claim_.generation))
 
 
 def bucket_columns_exist() -> bool:

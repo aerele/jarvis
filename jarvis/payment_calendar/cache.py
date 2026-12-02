@@ -561,13 +561,18 @@ def _write_hint(company: str, side: str, on: bool) -> None:
 	if not cache_state.buckets_enabled():
 		return
 	build = routing.cache_build() if on else None
-	frappe.db.sql(
-		f"UPDATE `tab{HEAD}` SET bucket_next=%s, bucket_next_build=%s WHERE name=%s "
-		"AND (COALESCE(bucket_next, 0) != %s OR COALESCE(bucket_next_build, '') != COALESCE(%s, ''))",
-		(1 if on else 0, build, cache_store.head_name(company, side), 1 if on else 0, build),
-	)
-	changed = bool(frappe.db.sql("SELECT ROW_COUNT()")[0][0])
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- refresh job, outside any view
+	try:
+		frappe.db.sql(
+			f"UPDATE `tab{HEAD}` SET bucket_next=%s, bucket_next_build=%s WHERE name=%s "
+			"AND (COALESCE(bucket_next, 0) != %s OR COALESCE(bucket_next_build, '') != COALESCE(%s, ''))",
+			(1 if on else 0, build, cache_store.head_name(company, side), 1 if on else 0, build),
+		)
+		changed = bool(frappe.db.sql("SELECT ROW_COUNT()")[0][0])
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- refresh job, outside any view
+	except BaseException:
+		with contextlib.suppress(Exception):
+			frappe.db.rollback()
+		raise
 	if changed:
 		frappe.logger("payment_calendar").info(
 			"cache_hint %s digest=%s side=%s",

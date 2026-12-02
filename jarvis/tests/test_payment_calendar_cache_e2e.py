@@ -89,6 +89,10 @@ class TestRealRqRefresh(FrappeTestCase):
 
 	def setUp(self):
 		frappe.set_user("Administrator")
+		self.encryption_key = frappe.conf.get("encryption_key") or "k" * 44
+		patcher = patch.dict(frappe.local.conf, {"encryption_key": self.encryption_key})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		self.digest = read_log.company_digest(self.company)
 		self.queue_name = f"jarvis_pcal_e2e_{secrets.token_hex(4)}"
 		self.connection = get_redis_conn()
@@ -131,10 +135,19 @@ class TestRealRqRefresh(FrappeTestCase):
 
 	def burst(self):
 		"""Run every job of the private queue to its end, in this process."""
+		# The worker reloads the config and needs the same key as the code that queued the job.
+		get_site_config = frappe.get_site_config
+
+		def site_config(*args, **kwargs):
+			config = get_site_config(*args, **kwargs)
+			config["encryption_key"] = self.encryption_key
+			return config
+
 		# `execute_job` drops `frappe.local.db` without closing it; an open transaction there keeps metadata locks.
 		frappe.db.rollback()
 		frappe.db.close()
-		SimpleWorker([self.queue], connection=self.connection).work(burst=True)
+		with patch.object(frappe, "get_site_config", site_config):
+			SimpleWorker([self.queue], connection=self.connection).work(burst=True)
 		self.reconnect()
 
 	def head_and_generation(self):

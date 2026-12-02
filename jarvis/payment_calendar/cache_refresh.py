@@ -58,7 +58,7 @@ import frappe
 from frappe.core.doctype.server_script.server_script_utils import get_server_script_map
 from frappe.utils import getdate, nowdate
 
-from jarvis import _failure_kind
+from jarvis import _failure_kind, payment_calendar
 from jarvis.payment_calendar import (
 	builtin_reader,
 	cache,
@@ -248,7 +248,8 @@ def rebuild(
 
 	`force_buckets=K` (needs `use_night_slot=True`; Receivable and Payable only) builds the side in K buckets,
 	whatever the flag `pcal_cache_buckets` says. It is an operator record (`source: operator`), earns no night, and
-	never sets the scheduling hint. Bank is `skipped:not_bucketable`. Run it as
+	never sets the scheduling hint. Without the bucket columns it returns `skipped:not_buildable:bucket_schema`.
+	Bank is `skipped:not_bucketable`. Run it as
 	`bench --site <site> execute jarvis.payment_calendar.cache_refresh.rebuild --kwargs "{'company': '<company>', 'side': 'Receivable', 'use_night_slot': True}"`.
 	"""
 	if force_buckets is not None:
@@ -258,6 +259,8 @@ def rebuild(
 			return {"outcome": "skipped:force_buckets_needs_night_slot", "iterations": 0}
 		if not 1 <= force_buckets <= MAX_FORCE_BUCKETS:
 			return {"outcome": "skipped:force_buckets_out_of_range", "iterations": 0}
+		if side in _INVOICE and not cache_store.bucket_columns_exist():
+			return {"outcome": "skipped:not_buildable:bucket_schema", "iterations": 0}
 	digest = read_log.company_digest_or(company)
 	if digest is None:
 		return {"outcome": "skipped:no_encryption_key", "iterations": 0}
@@ -429,8 +432,9 @@ class _Chain:
 
 	def _iterate(self) -> str:
 		held, began = self.held, _clock()
+		fields = {"forced": self.force_buckets or 0} if self._bucket_mode else {}
 		as_of = _db_now()
-		_log("start", self.digest, self.side, night=int(self.night), forced=self.force_buckets or 0)
+		_log("start", self.digest, self.side, night=int(self.night), **fields)
 		try:
 			build = self._build()
 		except TIMEOUTS:
@@ -479,13 +483,20 @@ class _Chain:
 		return build
 
 	def _read_failed(self, held, exc: BaseException) -> str:
-		klass = failure_class(exc)
-		if _is_memory_error(exc):
+		bucket_mode = self._bucket_mode
+		klass = failure_class(exc, bucket_mode=bucket_mode)
+		if _is_memory_error(exc, bucket_mode=bucket_mode):
 			_reopen_connection()
 		self._record(held, klass, exc)
-		_log("failed", self.digest, self.side, klass=klass, detail=failure_detail(exc))
+		fields = {"detail": failure_detail(exc)} if bucket_mode else {}
+		_log("failed", self.digest, self.side, klass=klass, **fields)
 		self._after_bucket_failure(klass)
 		return f"failed:{klass}"
+
+	@functools.cached_property
+	def _bucket_mode(self) -> bool:
+		"""Resolve the mode before the read, while the database connection is healthy."""
+		return bool(self.force_buckets or cache_state.buckets_enabled())
 
 	def _after_bucket_failure(self, klass: str) -> None:
 		"""The day counter, the skip memo and the hint for the bucket classes, after the view (the view refuses writes)."""
@@ -505,7 +516,7 @@ class _Chain:
 		starts the memo after three in a row and shows in the status. Without a claim there is no head to count on:
 		the day counter and the log line (class and frames, no name) are what is left.
 		"""
-		klass = failure_class(exc)
+		klass = failure_class(exc, bucket_mode=self._bucket_mode)
 		cache.count_skip(f"failed:{klass}")
 		if self.held is not None:
 			self._record(self.held, klass, exc)
@@ -513,9 +524,10 @@ class _Chain:
 		return RunResult(f"failed:{klass}", self.iterations, self.oracle)
 
 	def _record(self, held, klass: str, exc: BaseException | None = None) -> None:
-		"""Fail the generation with `klass`; the trace starts with the fallback's fixed detail word, if it has one."""
+		"""Fail the generation with `klass` and include the fallback detail when buckets are enabled."""
 		try:
-			cache_store.fail(held, klass, _trace(exc) if exc else None)
+			trace_of = _trace if exc and self._bucket_mode else cache_store.trace_of
+			cache_store.fail(held, klass, trace_of(exc) if exc else None)
 		except TIMEOUTS:
 			raise
 		except Exception as exc:
@@ -624,6 +636,7 @@ class _Chain:
 		"""True when generation `generation` was built in the mode of this build (an empty mode is single)."""
 		if not cache_store.bucket_columns_exist():
 			return (build_mode or "single") == "single"
+		# nosemgrep: frappe-sql-format-injection -- constant table name; every value is bound
 		row = frappe.db.sql(
 			f"SELECT build_mode FROM `tab{cache_store.GENERATION}` WHERE name=%s", (generation,)
 		)
@@ -705,8 +718,10 @@ def _db_error_code(exc: BaseException) -> int | None:
 	return None
 
 
-def _is_memory_error(exc: BaseException) -> bool:
-	"""A `MemoryError`, or mysqlclient's out-of-memory client error 2008, anywhere in the chain."""
+def _is_memory_error(exc: BaseException, *, bucket_mode: bool) -> bool:
+	"""With buckets enabled, also check chained errors and mysqlclient's out-of-memory client error 2008."""
+	if not bucket_mode:
+		return isinstance(exc, MemoryError)
 	return any(
 		isinstance(item, MemoryError) or _db_error_code(item) == _MEMORY_ERROR_2008 for item in _chain(exc)
 	)
@@ -752,9 +767,10 @@ def _trace(exc: BaseException) -> str:
 	return prefix + text[-(cache_store.TRACE_CHARS - len(prefix)) :]
 
 
-def failure_class(exc: BaseException, *, bucket_view: bool = False) -> str:
+def failure_class(exc: BaseException, *, bucket_mode: bool | None = None, bucket_view: bool = False) -> str:
 	"""The failure class of a reader-side error (class names only, never a message).
 
+	Jobs pass `bucket_mode` for the site flag or an operator's forced build.
 	`bucket_view` (or the tag of `mark_bucket_view` on the error or one of its causes) says the error came after the
 	build handed over to bucket mode: a table that changed in such a view (MariaDB 1412) is the uncounted
 	`refused:table_changed`. The class of a `ReaderFallback` stays the reader's own (`history_too_large` for the
@@ -763,14 +779,18 @@ def failure_class(exc: BaseException, *, bucket_view: bool = False) -> str:
 	"""
 	if isinstance(exc, LeaseLost):
 		return "lease_lost"
-	special = _bucket_class(exc)
-	if special:
-		return special
-	if _is_memory_error(exc) or _failure_kind.too_slow(exc):
+	if bucket_mode is None:
+		bucket_mode = bucket_view or cache_state.buckets_enabled()
+	if bucket_mode:
+		special = _bucket_class(exc)
+		if special:
+			return special
+	if _is_memory_error(exc, bucket_mode=bucket_mode) or _failure_kind.too_slow(exc):
 		return "history_too_large"
-	tagged = bucket_view or any(getattr(item, BUCKET_VIEW_MARK, False) for item in _chain(exc))
-	if tagged and any(_db_error_code(item) == _TABLE_DEF_CHANGED for item in _chain(exc)):
-		return "refused:table_changed"
+	if bucket_mode:
+		tagged = bucket_view or any(getattr(item, BUCKET_VIEW_MARK, False) for item in _chain(exc))
+		if tagged and any(_db_error_code(item) == _TABLE_DEF_CHANGED for item in _chain(exc)):
+			return "refused:table_changed"
 	if isinstance(exc, ReaderFallback):
 		return "history_too_large" if exc.reason in _TOO_BIG else f"reader_fallback:{exc.reason}"
 	if isinstance(exc, CalendarSourceUnavailable):
@@ -1053,7 +1073,10 @@ def build_generation(
 def _entry_gap() -> int:
 	from jarvis.payment_calendar import refresh_reader
 
-	return refresh_reader.peak_gap()
+	try:
+		return refresh_reader.peak_gap()
+	except OSError:
+		return 0  # No process status to compare with the current size.
 
 
 def _run_oracle(oracle: Callable, company: str, side: str, anchor: date, build: Build, check=None):
@@ -1192,9 +1215,9 @@ def _engine_class():
 
 def _bucket_may_take_over():
 	"""The bucket context of this build, or None: flag 0 without `force_buckets` is today's single pass."""
-	from jarvis.payment_calendar import refresh_reader
-
-	return refresh_reader.current_context()
+	# _read_side imports refresh_reader before it sets a bucket context.
+	reader = getattr(payment_calendar, "refresh_reader", None)
+	return reader.current_context() if reader is not None else None
 
 
 def _hand_over(engine, control, discovery, context) -> None:

@@ -157,6 +157,64 @@ class TestFlagOff(BucketRunCase):
 		for klass in ("refused:source_changed", "history_too_large", "readback", "reader_fallback:pin_drift"):
 			self.assertNotIn(klass, cache_store.UNCOUNTED_FAILURES)
 
+	def test_client_error_2008_counts_as_an_operational_error_without_reconnecting(self):
+		self.script.append(frappe.db.OperationalError(2008, "MySQL client ran out of memory"))
+		with patch.object(cache_refresh, "_reopen_connection") as reopen:
+			result = self.go()
+		self.assertEqual(result.outcome, "failed:error:OperationalError")
+		self.assertEqual(self.head_row()["failures"], 1)
+		self.assertEqual(self.generations()[-1]["failure_class"], "error:OperationalError")
+		reopen.assert_not_called()
+
+	def test_a_memory_error_in_the_cause_counts_as_the_outer_error_without_reconnecting(self):
+		error = ValueError("outer")
+		error.__cause__ = MemoryError()
+		self.script.append(error)
+		with patch.object(cache_refresh, "_reopen_connection") as reopen:
+			result = self.go()
+		self.assertEqual(result.outcome, "failed:error:ValueError")
+		self.assertEqual(self.head_row()["failures"], 1)
+		reopen.assert_not_called()
+
+	def test_a_direct_memory_error_still_reconnects(self):
+		self.script.append(MemoryError())
+		with patch.object(cache_refresh, "_reopen_connection") as reopen:
+			result = self.go()
+		self.assertEqual(result.outcome, "failed:history_too_large")
+		self.assertEqual(self.head_row()["failures"], 0)
+		reopen.assert_called_once()
+
+	def test_a_reader_failure_keeps_the_trace_and_log_format_without_importing_refresh_reader(self):
+		error = ReaderFallback("reader_error", ("class_map",))
+		self.script.append(error)
+		imports = []
+		import_module = __import__
+
+		def track_import(name, namespace=None, local_namespace=None, fromlist=(), level=0):
+			if name == refresh_reader.__name__ or (
+				name == "jarvis.payment_calendar" and "refresh_reader" in (fromlist or ())
+			):
+				imports.append(name)
+			return import_module(name, namespace, local_namespace, fromlist, level)
+
+		logger = MagicMock()
+		with patch("builtins.__import__", track_import), patch.object(frappe, "logger", return_value=logger):
+			result = self.go()
+		self.assertEqual(result.outcome, "failed:reader_fallback:reader_error")
+		self.assertEqual(imports, [])
+		trace = cache_status.latest_generations()[(self.company, self.side)]["failure_trace"]
+		self.assertEqual(trace, cache_store.trace_of(error))
+		lines = [
+			call.args[0] for call in logger.info.call_args_list if call.args[0].startswith("cache_refresh ")
+		]
+		self.assertEqual(
+			lines,
+			[
+				f"cache_refresh start digest={self.digest} side={self.side} night=0",
+				f"cache_refresh failed digest={self.digest} side={self.side} klass=reader_fallback:reader_error",
+			],
+		)
+
 	def test_force_buckets_works_at_flag_zero_and_never_sets_the_hint(self):
 		self.first_generation()
 		self.script.append(
@@ -173,6 +231,23 @@ class TestFlagOff(BucketRunCase):
 		self.probe.assert_called()
 		self.assertEqual(self.head_row()["bucket_next"] or 0, 0)
 		self.assertEqual(self.generations()[-1]["build_mode"], "buckets")
+
+	def test_force_buckets_uses_bucket_failure_handling_at_flag_zero(self):
+		self.script.append(frappe.db.OperationalError(2008, "MySQL client ran out of memory"))
+		with patch.object(cache_refresh, "_reopen_connection") as reopen:
+			result = cache_refresh.rebuild(self.company, self.side, use_night_slot=True, force_buckets=3)
+		self.assertEqual(result["outcome"], "failed:history_too_large")
+		self.assertEqual(self.head_row()["failures"], 0)
+		reopen.assert_called_once()
+
+	def test_force_buckets_skips_before_the_build_when_the_schema_is_missing(self):
+		with (
+			patch.object(cache_store, "bucket_columns_exist", return_value=False),
+			patch.object(cache_refresh, "run") as run,
+		):
+			result = cache_refresh.rebuild(self.company, self.side, use_night_slot=True, force_buckets=3)
+		self.assertEqual(result, {"outcome": "skipped:not_buildable:bucket_schema", "iterations": 0})
+		run.assert_not_called()
 
 	def test_force_buckets_outside_one_to_the_limit_is_refused(self):
 		for value in (0, -1, cache_refresh.MAX_FORCE_BUCKETS + 1):
@@ -367,6 +442,17 @@ class TestFlagOn(BucketRunCase):
 		lines = [str(call) for call in logger.info.call_args_list]
 		self.assertEqual(len(lines), 2, "a write that changes nothing logs nothing")
 		self.assertTrue(all(self.digest in line and self.company not in line for line in lines))
+
+	def test_a_failed_hint_commit_rolls_back_the_write(self):
+		self.first_generation()
+		with (
+			patch.object(frappe.db, "commit", side_effect=RuntimeError),
+			patch.object(frappe.db, "rollback", wraps=frappe.db.rollback) as rollback,
+			self.assertRaises(RuntimeError),
+		):
+			cache.set_bucket_hint(self.company, self.side)
+		rollback.assert_called_once()
+		self.assertEqual(self.head_row()["bucket_next"] or 0, 0)
 
 	def test_a_new_cache_build_makes_the_hint_not_live_without_a_write(self):
 		self.first_generation()
@@ -639,8 +725,9 @@ class TestBucketFailures(BucketRunCase):
 
 	def assert_history_too_large_and_reopened(self, error):
 		with patch.object(cache_refresh, "_reopen_connection") as reopen:
-			result = self.fail_with(error, bucket_view=True)
+			result = self.fail_with(error)
 		self.assertEqual(result.outcome, "failed:history_too_large")
+		self.assertEqual(self.head_row()["failures"], 0)
 		reopen.assert_called_once()
 
 	def test_a_memory_error_is_history_too_large_and_reopens_the_connection(self):
@@ -650,6 +737,11 @@ class TestBucketFailures(BucketRunCase):
 		self.assert_history_too_large_and_reopened(
 			frappe.db.OperationalError(2008, "MySQL client ran out of memory")
 		)
+
+	def test_a_memory_error_in_the_cause_is_history_too_large_and_reopens_the_connection(self):
+		error = ValueError("outer")
+		error.__cause__ = MemoryError()
+		self.assert_history_too_large_and_reopened(error)
 
 	def test_failure_class_follows_the_cause_and_the_context(self):
 		try:
@@ -847,6 +939,16 @@ class TestBuildGeneration(TestCase):
 			"Acme", "Receivable", date(2026, 11, 24), night=True, slot=None, token="t", **kwargs
 		)
 
+	def test_a_missing_proc_status_does_not_stop_a_build(self):
+		build = canned()
+		with (
+			self.view(build, Clock()),
+			patch.object(refresh_reader, "peak_gap", side_effect=FileNotFoundError) as gap,
+		):
+			result = self.built(force_buckets=2)
+		gap.assert_called_once()
+		self.assertIs(result, build)
+
 	def test_in_bucket_mode_read_view_ms_covers_the_oracle_and_in_single_pass_it_does_not(self):
 		spill = cache_spill.RowSpill("Receivable", 0)
 		self.addCleanup(spill.close)
@@ -930,8 +1032,8 @@ class TestWiring(TestCase):
 		with patch.object(frappe, "conf", frappe._dict(pcal_cache_buckets=1)):
 			self.assertTrue(cache_state.buckets_enabled())
 
-	def test_the_single_pass_limit_is_the_generic_cap(self):
-		self.assertEqual(cache_refresh.SINGLE_PASS_LINE_LIMIT, cache_refresh.REFRESH_GENERIC_LINE_CAP)
+	def test_the_bucket_threshold_pins_the_original_single_pass_limit(self):
+		self.assertEqual(cache_refresh.SINGLE_PASS_LINE_LIMIT, 349_525)
 
 	def test_the_generation_and_the_head_have_the_new_fields(self):
 		generation = frappe.get_meta(GENERATION)

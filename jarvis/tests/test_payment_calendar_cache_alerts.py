@@ -63,6 +63,9 @@ def klasses(alerts):
 
 class TestEvaluate(TestCase):
 	def setUp(self):
+		patcher = patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		self.digest = read_log.company_digest("Acme")
 
 	def one(self, **fields):

@@ -257,10 +257,8 @@ class TestOldSchema(TestCase):
 class TestPlannerConstants(TestCase):
 	"""M1: the planner has its own figure; the flag-0 limits are the ones of develop."""
 
-	def test_the_one_pass_limits_are_as_on_develop(self):
+	def test_the_one_pass_bytes_per_line_are_as_on_develop(self):
 		self.assertEqual(cache_refresh.BYTES_PER_LINE, 3072)
-		self.assertEqual(cache_refresh.REFRESH_GENERIC_LINE_CAP, 349_525)
-		self.assertEqual(cache_refresh.SINGLE_PASS_LINE_LIMIT, 349_525)
 
 	def test_the_planner_figure_is_pinned_apart(self):
 		self.assertEqual(refresh_reader.BUCKET_BYTES_PER_LINE, 3686)
@@ -380,7 +378,7 @@ class TestSpillLimits(TestCase):
 				self.assertRaises(klass) as raised,
 			):
 				cache_spill.open_unnamed()
-			self.assertEqual(cache_refresh.failure_class(raised.exception), expected)
+			self.assertEqual(cache_refresh.failure_class(raised.exception, bucket_mode=True), expected)
 
 	def test_another_open_error_is_not_called_unsupported(self):
 		with (

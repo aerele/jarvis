@@ -53,6 +53,9 @@ class TestEndToEnd(TestCase):
 		self.case.close()  # the contract checks of the real view stay real here
 		frappe.db.commit()
 		self.company = self.case.fx.company
+		patcher = patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44})
+		patcher.start()
+		self.addCleanup(patcher.stop)
 		self.digest = read_log.company_digest(self.company)
 		self.flag = False
 		self.settings = cache_state.CacheSettings("shadow", (self.company,), False)
