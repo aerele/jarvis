@@ -1,26 +1,34 @@
 <template>
 	<span
-		class="agent-avatar inline-flex shrink-0 items-center justify-center"
+		class="agent-avatar relative inline-flex shrink-0 items-center justify-center"
 		:class="[
 			avatarShapeClass(avatar && avatar.shape),
 			SIZE[size],
-			{ 'agent-avatar-thinking': thinking, 'agent-avatar-done': done && !thinking },
+			{
+				'agent-avatar-animated': animated && !thinking && !done,
+				'agent-avatar-thinking': thinking,
+				'agent-avatar-done': done && !thinking,
+			},
 		]"
 		:style="avatarStyle(avatar)"
 		aria-hidden="true"
 	>
-		<svg class="agent-avatar-spark size-[56%]" viewBox="0 0 24 24" fill="#fff">
-			<path :d="BRAND_STAR_PATH" />
-		</svg>
+		<span class="agent-avatar-face">
+			<span class="agent-avatar-eyes">
+				<i class="agent-avatar-eye" />
+				<i class="agent-avatar-eye" />
+			</span>
+			<span class="agent-avatar-mouth" />
+		</span>
 	</span>
 </template>
 
 <script setup>
-// The badge of an agent: the white Jarvis spark on a tile. The owner picks only the
-// tile's shape and colour. In the chat it stands where the Jarvis mark stands (size "chat",
+// The badge of an agent: a glossy bubble with a face (two white eyes). The owner picks only the
+// bubble's shape and colour. In the chat it stands where the Jarvis mark stands (size "chat",
 // 28px) and lives the way the mark does: `thinking` while the agent writes or works, `done`
-// for a moment when the answer lands.
-import { BRAND_STAR_PATH } from "@/lib/brand";
+// for a moment when the answer lands. At rest it is still; `animated` adds a calm blink, for
+// the one avatar that is the focus of a page (many blinking avatars would be noise).
 import { avatarShapeClass, avatarStyle } from "@/lib/agentAvatar";
 
 defineProps({
@@ -28,52 +36,132 @@ defineProps({
 	size: { type: String, default: "md" },
 	thinking: { type: Boolean, default: false },
 	done: { type: Boolean, default: false },
+	animated: { type: Boolean, default: false },
 });
 
+// The font-size equals the pixel size, so the em lengths of the look scale with it.
 // xs: the page header; chat: beside an answer (the Jarvis mark's 28px); xl: the panel head and
 // the create dialog preview (72px).
 const SIZE = {
-	xs: "size-5",
-	sm: "size-6",
-	chat: "size-7",
-	md: "size-9",
-	lg: "size-12",
-	xl: "size-[72px]",
+	xs: "size-5 text-[20px]",
+	sm: "size-6 text-[24px]",
+	chat: "size-7 text-[28px]",
+	md: "size-9 text-[36px]",
+	lg: "size-12 text-[48px]",
+	xl: "size-[72px] text-[72px]",
 };
 </script>
 
 <style scoped>
-/* Only the spark moves, so the tile keeps its shape and the clip of a hexagon or a burst never
-   cuts the motion. The 3.4 s breath is the brand mark's "thinking" cycle (JarvisMark.vue). */
-.agent-avatar-thinking .agent-avatar-spark {
-	animation: agent-avatar-breathe 3.4s ease-in-out infinite;
+.agent-avatar {
+	line-height: 1;
 }
-.agent-avatar-done .agent-avatar-spark {
-	animation: agent-avatar-glow 1.5s ease-in-out 1 both;
+.agent-avatar-face {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	/* the eyes sit a little above the centre */
+	padding-bottom: 0.04em;
 }
-@keyframes agent-avatar-breathe {
+.agent-avatar-eyes {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.19em;
+}
+.agent-avatar-eye {
+	display: block;
+	width: 0.135em;
+	height: 0.2em;
+	background: #fff;
+	border-radius: 999px;
+	transform-origin: center;
+}
+.agent-avatar-mouth {
+	display: none;
+	width: 0.42em;
+	height: 0.3em;
+	margin-top: -0.12em;
+	border: solid transparent;
+	border-width: 0 0 0.07em;
+	border-bottom-color: #fff;
+	border-radius: 50%;
+}
+
+/* rest: a calm blink every ~4.6 s, only when asked for */
+.agent-avatar-animated .agent-avatar-eye {
+	animation: agent-avatar-rest-blink 4.6s infinite;
+}
+/* thinking: the brand mark's cycle (JarvisMark.vue), look around and blink */
+.agent-avatar-thinking .agent-avatar-eyes {
+	animation: agent-avatar-lookaround 3.4s ease-in-out infinite;
+}
+.agent-avatar-thinking .agent-avatar-eye {
+	animation: agent-avatar-blink 3.4s infinite;
+}
+/* done: a short smile, once */
+.agent-avatar-done .agent-avatar-face {
+	animation: agent-avatar-cheer 1.5s ease-in-out 1 both;
+}
+.agent-avatar-done .agent-avatar-eye {
+	transform: scale(0.75);
+}
+.agent-avatar-done .agent-avatar-mouth {
+	display: block;
+}
+
+@keyframes agent-avatar-rest-blink {
+	0%,
+	92%,
+	100% {
+		transform: scaleY(1);
+	}
+	95%,
+	97% {
+		transform: scaleY(0.14);
+	}
+}
+@keyframes agent-avatar-lookaround {
+	0%,
+	28%,
+	100% {
+		transform: translate(-16%, -8%);
+	}
+	52% {
+		transform: translate(18%, -4%);
+	}
+	70% {
+		transform: translate(0, -12%) scale(0.96, 1.04);
+	}
+}
+@keyframes agent-avatar-blink {
+	0%,
+	46%,
+	100% {
+		transform: scaleY(1);
+	}
+	49%,
+	52% {
+		transform: scaleY(0.14);
+	}
+}
+@keyframes agent-avatar-cheer {
 	0%,
 	100% {
-		opacity: 1;
-		transform: scale(1);
+		transform: translateY(3%) scale(1);
 	}
 	50% {
-		opacity: 0.55;
-		transform: scale(0.88);
-	}
-}
-@keyframes agent-avatar-glow {
-	0%,
-	100% {
-		transform: scale(1);
-	}
-	40% {
-		transform: scale(1.12);
+		transform: translateY(-12%) scale(1.05);
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.agent-avatar-thinking .agent-avatar-spark,
-	.agent-avatar-done .agent-avatar-spark {
+	.agent-avatar-animated .agent-avatar-eye,
+	.agent-avatar-thinking .agent-avatar-eyes,
+	.agent-avatar-thinking .agent-avatar-eye,
+	.agent-avatar-done .agent-avatar-face {
 		animation: none;
 	}
 }

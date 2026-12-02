@@ -28,7 +28,7 @@ describe("AgentLookFields", () => {
 			expect(tile.attributes("aria-label")).toBe(s.label);
 		}
 		expect(w.find("[data-shape='hexagon'] .agent-avatar").attributes("style")).toContain(
-			"clip-path"
+			"58% 42% 52% 48% / 50% 46% 54% 50%"
 		);
 	});
 
@@ -64,7 +64,7 @@ describe("AgentLookFields", () => {
 		);
 		const preview = w.find("[data-look-preview]");
 		expect(preview.classes()).toContain("size-[72px]");
-		expect(preview.classes()).toContain("rounded-md");
+		expect(preview.attributes("style")).toContain("border-radius: 36%");
 		expect(preview.attributes("style")).toContain("#7c3aed");
 		const html = w.html();
 		expect(html.indexOf("data-look-preview")).toBeLessThan(html.indexOf('class="name"'));
