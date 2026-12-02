@@ -12,6 +12,8 @@
   "routine_owner",
   "enabled",
   "deliver_to_group",
+  "ask_first",
+  "needs_fix",
   "version",
   "trigger_section",
   "trigger_type",
@@ -72,6 +74,20 @@
    "label": "Also send to Telegram group",
    "read_only": 1,
    "description": "A registered Telegram group of this agent (Jarvis Channel Group) that also gets each run's message. Set only by the agent's owner, with a card from the chat. Empty: only the owner."
+  },
+  {
+   "default": "0",
+   "fieldname": "ask_first",
+   "fieldtype": "Check",
+   "label": "Ask me before changes",
+   "description": "Off: the routine makes its ERP changes by itself, exactly as its saved steps say. On: each run prepares its changes and asks you once (Jarvis and Telegram) before it writes anything."
+  },
+  {
+   "fieldname": "needs_fix",
+   "fieldtype": "Small Text",
+   "label": "Needs a clearer step",
+   "read_only": 1,
+   "description": "Set by the server when a step is not clear enough to run. The routine stays off until it is saved again with clear steps."
   },
   {
    "fieldname": "version",
@@ -191,7 +207,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 10:00:00.000000",
+ "modified": "2026-12-02 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",

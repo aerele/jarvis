@@ -1,10 +1,12 @@
 """The result of a run the person asked for in the agent's chat comes back to that chat.
 
 ``save_routine`` with ``run`` starts a run with ``chat`` (``runner.start``), which keeps the
-conversation in the run's state (``steps.CHAT_KEY``). When the run ends or waits for approval,
-``tell`` writes ONE assistant message into that conversation. The app writes it: no model turn,
-no cost, no delay. Panel runs, schedules, document triggers and retries carry no chat and
-stay silent here.
+conversation in the run's state (``steps.CHAT_KEY``). When the run ends or waits for the owner's
+answer ("Ask me first", ``routine_ask``), ``tell`` writes ONE assistant message into that
+conversation. The app writes it: no model turn, no cost, no delay. A run that waits for an answer
+and carries no chat (a schedule, a document trigger) posts its one message into the owner's
+thread with the agent, so the card is in the agent's web chat too. Other panel runs, schedules,
+document triggers and retries stay silent here.
 
 A run started by a Telegram button (Run again, Run now; ``telegram_buttons``) carries that chat
 instead (``steps.TELEGRAM_KEY``): the result goes there as ONE message built by the app (title,
@@ -59,6 +61,8 @@ def _tell(run: str, status: str, label: str | None) -> None:
 		_tell_telegram(run, row, state, status, label)
 		return
 	conversation = state.get(S.CHAT_KEY) if row else None
+	if not conversation and row and status == "waiting":
+		conversation = _thread(row)
 	if not conversation:
 		return
 	conv = frappe.db.get_value(CONVERSATION, conversation, ["owner", "status"], as_dict=True)
@@ -77,12 +81,21 @@ def _tell(run: str, status: str, label: str | None) -> None:
 	_post(conversation, conv.owner, content, key, title, status)
 
 
+def _thread(row) -> str | None:
+	"""The run person's thread with the routine's agent (one thread per agent per person)."""
+	from jarvis.chat import user_agents
+
+	agent = frappe.db.get_value(ROUTINE, row.routine, "agent")
+	agent_id = frappe.db.get_value(user_agents.DOCTYPE, agent, "agent_id") if agent else None
+	return user_agents.thread_of(agent_id, row.run_user) if agent_id else None
+
+
 def _waiting(row, state: dict, title: str) -> str:
 	gate = (state.get(S.GATE_KEY) or {}).get(str(_gate_no(row, state))) or {}
 	count = len(gate.get("items") or [])
-	head = _("{0} is waiting for your approval: {1} item(s).").format(title, count)
+	head = _("{0} is waiting for your answer before it changes anything: {1} change(s).").format(title, count)
 	url = frappe.utils.get_url(f"/jarvis/approvals/{row.approval_request}")
-	return f"{_cap(head)} [{_('Open the approval')}]({url})"
+	return f"{_cap(head)} [{_('Open it to approve or reject')}]({url})"
 
 
 def _gate_no(row, state: dict) -> int:
@@ -130,12 +143,20 @@ def report_lines(run: str, summary: str) -> list[str]:
 	)
 	texts = [_text_of(r.output_json) for r in steps if r.step == "notify.owner"]
 	body = [t for t in texts if t]
+	notes = _notes(run)
 	if not body and summary:
 		body = [summary]
+		notes = []  # the summary already carries them (``runner._with_notes``)
 	if not body:
 		later = [_text_of(r.output_json) for r in steps]
 		body = [t for t in later[-1:] if t]
-	return [line for t in body for line in _plain(t).splitlines() if line.strip()]
+	return [line for t in [*body, *notes] for line in _plain(t).splitlines() if line.strip()]
+
+
+def _notes(run: str) -> list[str]:
+	"""The changes the run refused or skipped, one plain line each (``steps.plan.note``)."""
+	state = _state(frappe.db.get_value(RUN, run, "state_json"))
+	return [n for n in state.get(S.NOTES_KEY) or [] if isinstance(n, str)]
 
 
 def _text_of(raw) -> str:
@@ -191,7 +212,7 @@ def _post(conversation: str, owner: str, content: str, key: str, title: str, sta
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before publish
 	if not message:
 		return
-	state_word = "is waiting for approval" if status == "waiting" else f"ended: {status}"
+	state_word = "is waiting for the person's answer" if status == "waiting" else f"ended: {status}"
 	agent_notes.append(
 		conversation,
 		f"the routine {title} {state_word}; the person was already shown the result in this chat.",
@@ -245,11 +266,15 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		return
 	title = _plain(routine.title or row.routine)
 	if status == "waiting":
+		if frappe.db.exists(
+			"Jarvis Channel Card", {"routine_run": run, "status": ["in", ["Sending", "Pending"]]}
+		):
+			return  # the "Ask me first" card itself is in this chat (``routine_ask``)
 		gate = (state.get(S.GATE_KEY) or {}).get(str(_gate_no(row, state))) or {}
 		count = len(gate.get("items") or [])
 		path = f"/jarvis/approvals/{row.approval_request}"
 		link = telegram_out.url_button(_("Open the approval"), path)
-		lines = layout.routine_result(title, _("Waiting for your approval: {0} item(s).").format(count))
+		lines = layout.routine_result(title, _("Waiting for your answer: {0} change(s).").format(count))
 		if not link:
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
 		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])

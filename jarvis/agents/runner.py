@@ -1,17 +1,20 @@
-"""The routine runner: start, execute, the approval gate, resume, retry and the reaper.
+"""The routine runner: start, execute, prepare the changes, ask, resume, retry and the reaper.
 
 Identity (spec section 4, Review Focus 3): every step runs under ``impersonate`` as
 the run person, who is always the routine's owner (a shared user runs their own copy,
-never the owner's routine). Write steps come after an approved gate and run as the
-approver, who must also be the routine owner and must still be allowed to use the
-agent when the run resumes.
+never the owner's routine). Writes run as that owner, with their permissions, and only
+what the saved write steps say (M-102, Amendments 34).
+
+Before its first write step a run prepares every change (``steps.plan.build``, the
+"Prepare the changes" run step). A routine set to "Ask me first" (``ask_first``, read
+fresh at that moment) then waits for the owner's one answer (``routine_ask``); one set to
+"Run by itself" writes at once.
 
 Never twice: a run started with a dedupe key exists once (unique index), and every
 item a write step commits leaves a key ``<step_no>:<item>`` in the run's
 ``state_json`` in the same transaction as the write. A retry is a NEW run that copies
 the old run's state (outputs before the failed step, the committed keys, the step
-list and the approval) and starts at the failed step, so a committed item is never
-written again.
+list) and starts at the failed step, so a committed item is never written again.
 
 The run keeps a copy of the routine's steps (``__steps__``) from its start, so an edit
 to the routine never changes what an approved run writes.
@@ -27,12 +30,13 @@ runner does instead:
 
 * ``tool_refusal`` (agent tool list): ``step_registry.check_steps`` at save, at start
   and at retry; ``step_registry.refused_tool`` at every execute and resume.
-* The confirm card: the ``gate.approval`` step; write steps refuse to run without an
-  approval from the routine owner.
+* The confirm card: the saved routine is the person's confirmation (its save card); with
+  "Ask me first" the run asks once more before it writes (``routine_ask``).
 * The write-risk guard (structure refused, sensitive records, no-commit fence): writes
   go through ``api.dispatch_confirmed(..., uncarded=True)``, which runs it.
 * Error envelope, the write's savepoint, the audit line, the Agent Write row
-  (provenance ``approval``, name = run) and the activity events: reads go through
+  (provenance ``approval`` after an answer, else ``auto_apply``; name = run) and the
+  activity events: reads go through
   ``api._dispatch_and_wrap``, writes through ``dispatch_confirmed`` (which calls it).
 * The statement time limit of agent reads: ``api._agent_read_time_limit``.
 * ``impersonate``: every step.
@@ -52,7 +56,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, run_reply, step_registry
+from jarvis.agents import access, door, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import erp, flow, plan, think
 from jarvis.chat import txn
@@ -85,13 +89,18 @@ HANDLERS = {
 	"erp.get": erp.erp_get,
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
-	"gate.approval": flow.gate,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
+NOT_OWNER = "Only the routine owner can make its changes."
+# The run step that prepares every change before the first write (not a saved step type).
+PREPARE = "prepare"
+PREPARE_LABEL = "Prepare the changes"
+PREPARE_SPEC = step_registry.StepSpec(PREPARE, "prepare", PREPARE_LABEL, {}, "object")
+NOTHING = "Nothing to change."
 LOST_ACCESS = "The run person cannot use this agent now, so the run stopped."
 APPROVER_LOST = "The approver cannot use this agent now, so the run stopped."
 NO_APPROVAL = "This step needs an approval first."
@@ -140,12 +149,16 @@ def _claim_start(routine: str, key: str | None) -> str | None:
 		# Lock wait timeout: only the statement rolled back (innodb_rollback_on_timeout is
 		# off), the caller's transaction stands. Another start or the run holds the routine.
 		frappe.throw(_(BUSY), RoutineBusy)
+	if busy and busy.status == "waiting_approval":
+		# M-104: no stacking. The waiting run's card closes and the new run goes ahead.
+		routine_ask.supersede(busy.name)
+		return None
 	if busy:
 		frappe.throw(_(BUSY), RoutineBusy)
 	return None
 
 
-def _active_run(routine: str) -> str | None:
+def _active_run(routine: str):
 	"""A queued, running or waiting run of ``routine``, read with a lock. Forced onto the
 	``routine`` index: through ``status`` the lock would also take the active runs of
 	every other routine, whose jobs write their rows all the time."""
@@ -153,11 +166,11 @@ def _active_run(routine: str) -> str | None:
 	rows = (
 		frappe.qb.from_(Run)
 		.force_index("routine")
-		.select(Run.name)
+		.select(Run.name, Run.status)
 		.where((Run.routine == routine) & Run.status.isin(list(ACTIVE)))
 		.limit(1)
 		.for_update()
-		.run(pluck=True)
+		.run(as_dict=True)
 	)
 	return rows[0] if rows else None
 
@@ -294,7 +307,7 @@ def execute(run: str) -> None:
 	if not row or row.status != "queued":
 		return
 	if row.approval_request:
-		resume(run)  # a queued run with a request is an approved gate
+		resume(run)  # a queued run with a request is an approved "Ask me first" run
 		return
 	token = frappe.generate_hash(length=16)
 	if not _claim(
@@ -306,9 +319,13 @@ def execute(run: str) -> None:
 
 
 def resume(run: str, decided_by: str | None = None) -> None:
-	"""The job after an approved gate. The approver is read from the request row, never
-	from the job: it must be the routine owner and the run person, and may still use
-	the agent; else the run fails and nothing is written."""
+	"""The job after the owner approved an "Ask me first" run. The approver is read from the
+	request row, never from the job: it must be the routine owner and the run person, and may
+	still use the agent; else the run fails and nothing is written. Every target is checked
+	again first (``plan.recheck``): a change whose record moved on is skipped and reported.
+	The run goes on at the write step it waited at."""
+	from jarvis._session import impersonate
+
 	row = _run_row(run)
 	if not row or row.status != "queued" or not row.approval_request:
 		return
@@ -334,11 +351,20 @@ def resume(run: str, decided_by: str | None = None) -> None:
 	if problem:
 		_finish(run, "failed", problem)
 		return
-	gate_no = cint(row.current_step)
-	frappe.db.set_value(RUN_STEP, {"run": run, "step_no": gate_no, "status": "waiting"}, "status", "ok")
+	no = cint(row.current_step)
+	frappe.db.set_value(RUN_STEP, {"run": run, "step_no": no, "status": "waiting"}, "status", "ok")
 	state[S.APPROVER_KEY] = approver
-	nxt = _next_step_no(state, gate_no)
-	frappe.db.set_value(RUN, run, {"state_json": S.dumps(state), "current_step": nxt})
+	with impersonate(approver):
+		changed = plan.recheck(state)
+	exceptions = _loads(row.exceptions_json) or []
+	for line in changed:
+		plan.note(state, line)
+		exceptions.append({"step_no": no, "code": "changed", "errors": [line]})
+	frappe.db.set_value(
+		RUN,
+		run,
+		{"state_json": S.dumps(state), "exceptions_json": S.dumps(exceptions) if exceptions else None},
+	)
 	_commit()
 	_drive(run, token)
 
@@ -379,28 +405,35 @@ def _drive(run: str, token: str | None = None) -> None:
 				# unshared, switched off or disabled since the last step: read nothing more
 				_finish(run, "failed", _(LOST_ACCESS))
 				return
-			ctx = S.StepContext(
-				run=run,
-				routine=row.routine,
-				title=routine.title or "",
-				agent=routine.agent,
-				run_user=row.run_user,
-				step_no=cint(step_row.get("step_no")),
-				label=step_row.get("label") or step_registry.STEPS[step_row["step"]].label,
-				state=state,
-				max_items=cint(limits.get("max_items")) or 50,
-				max_model_calls=cint(limits.get("max_model_calls")) or 60,
-				model_calls=model_calls,
-				exceptions=exceptions,
-				job_token=token,
-			)
-			outcome = _run_step(ctx, step_row)
-			model_calls = ctx.model_calls
-			summary_line = ctx.summary_line or summary_line
-			if outcome != "ok":
-				return
+			spec = step_registry.STEPS[step_row["step"]]
+			todo = [(step_row, spec)]
+			if spec.kind == "commit" and plan.snapshot(state)[1] is None:
+				# Before the first write: prepare every change once (and ask, when set).
+				todo.insert(0, ({"step_no": step_row.get("step_no"), "step": PREPARE}, PREPARE_SPEC))
+			for this_row, this_spec in todo:
+				ctx = S.StepContext(
+					run=run,
+					routine=row.routine,
+					title=routine.title or "",
+					agent=routine.agent,
+					run_user=row.run_user,
+					step_no=cint(this_row.get("step_no")),
+					label=this_row.get("label") or _(this_spec.label),
+					state=state,
+					max_items=cint(limits.get("max_items")) or 50,
+					max_model_calls=cint(limits.get("max_model_calls")) or 60,
+					model_calls=model_calls,
+					exceptions=exceptions,
+					job_token=token,
+				)
+				outcome = _run_step(ctx, this_row, this_spec)
+				model_calls = ctx.model_calls
+				summary_line = ctx.summary_line or summary_line
+				if outcome != "ok":
+					return
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
+			summary_line = _with_notes(state, summary_line)
 			_finish(run, "completed", summary_line)
 			if summary_line:
 				_notify_done(run, summary_line)
@@ -408,12 +441,52 @@ def _drive(run: str, token: str | None = None) -> None:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
 
-def _run_step(ctx: S.StepContext, step_row: dict) -> str:
+def _with_notes(state: dict, line: str | None) -> str | None:
+	"""The run's closing line plus the changes it refused or skipped (``steps.plan.note``)."""
+	notes = [n for n in state.get(S.NOTES_KEY) or [] if isinstance(n, str)]
+	if not notes:
+		return line
+	return " ".join([line, *notes] if line else notes)
+
+
+def _prepare(ctx: S.StepContext, params: dict) -> dict:
+	"""Build every change the write steps from here on will make (``steps.plan.build``) and
+	keep it as the run's plan. "Ask me first" (read fresh) with changes: ask and park. No
+	change: the writes write nothing and the run ends "Nothing to change."."""
+	ask = bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
+	before = len(ctx.exceptions)
+	entries = plan.build(ctx)
+	snapshot = {
+		"run": ctx.run,
+		"ask": bool(ask and entries),
+		"request": None,
+		"items": entries,
+		"digest": None,
+		"will": plan.will(ctx.state, entries, ctx.step_no),
+		"skipped": [],
+	}
+	ctx.state.setdefault(S.GATE_KEY, {})[str(ctx.step_no)] = snapshot
+	if not entries:
+		ctx.summary_line = _nothing(len(ctx.exceptions) - before)
+	elif snapshot["ask"]:
+		routine_ask.ask(ctx, snapshot, len(ctx.exceptions) - before)
+	return {"changes": len(entries), "ask": snapshot["ask"], "will": snapshot["will"]}
+
+
+def _nothing(set_aside: int) -> str:
+	if not set_aside:
+		return _(NOTHING)
+	if set_aside == 1:
+		return _("Nothing to change. 1 item was set aside.")
+	return _("Nothing to change. {0} items were set aside.").format(set_aside)
+
+
+def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 	"""Run one step and record it. Returns ``ok``, or ``parked``/``failed``/``stopped``
 	after the run row says so."""
 	from jarvis._session import impersonate
 
-	spec = step_registry.STEPS[step_row["step"]]
+	spec = spec or step_registry.STEPS[step_row["step"]]
 	params = step_registry.params_of(step_row) or {}
 	ctx.run_as = ctx.run_user
 	started = time.monotonic()
@@ -429,7 +502,7 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 	)
 	try:
 		with impersonate(ctx.run_user):
-			output = HANDLERS[spec.name](ctx, params)
+			output = (_prepare if spec.name == PREPARE else HANDLERS[spec.name])(ctx, params)
 		if len(S.dumps(output).encode()) > S.MAX_OUTPUT_BYTES:
 			raise S.StepError("too_much_data", S.TOO_MUCH)
 	except S.GateParked as parked:
@@ -441,11 +514,12 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 				"status": "waiting_approval",
 				"approval_request": parked.request,
 				"current_step": ctx.step_no,
-				"state_json": S.dumps(ctx.state),  # the gate's approved-values snapshot
+				"state_json": S.dumps(ctx.state),  # the plan the card shows
 				**_progress(ctx),
 			},
 		)
 		_commit()
+		routine_ask.announce(ctx.run)
 		run_reply.tell(ctx.run, "waiting")
 		return "parked"
 	except S.RunLost:
@@ -476,7 +550,8 @@ def _run_step(ctx: S.StepContext, step_row: dict) -> str:
 		for suffix, pointers in ctx.out_sources.items():
 			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
 	_record(ctx, base, "ok", started, output=output)
-	nxt = _next_step_no(ctx.state, ctx.step_no)
+	# The prepare step stays on its write step: that step runs next.
+	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
 	frappe.db.set_value(
 		RUN,
 		ctx.run,
@@ -530,51 +605,29 @@ def _next_step_no(state: dict, step_no: int) -> int:
 
 
 def decide_gate(request, decision: str, approve: bool) -> dict:
-	"""The Routine branch of ``approvals_api.decide``. Only the run's request counts
-	(``Run.approval_request``), only the routine owner (who is the run person) may
-	decide, and only while the run waits. Approve queues ``resume``; reject stops."""
-	run = frappe.db.get_value(
-		RUN, {"approval_request": request.name}, ["name", "run_user", "routine"], as_dict=True
-	)
-	if not run or request.get("routine_run") != run.name:
+	"""The Routine branch of ``approvals_api.decide`` (the approvals page and the run view):
+	one answer for the whole run (``routine_ask.decide``), only from the routine owner."""
+	run = frappe.db.get_value(RUN, {"approval_request": request.name}, "name")
+	if not run or request.get("routine_run") != run:
 		frappe.throw(_("This approval does not belong to a routine run."))
-	user = frappe.session.user
-	owner = frappe.db.get_value(ROUTINE, run.routine, "routine_owner")
-	if user != run.run_user or user != owner:
-		frappe.throw(_(NOT_APPROVER), frappe.PermissionError)
-	if frappe.db.get_value(APPROVAL, request.name, "status", for_update=True) != "Pending":
-		frappe.throw(_("This approval is already decided."))
-	if frappe.db.get_value(RUN, run.name, "status", for_update=True) != "waiting_approval":
-		frappe.throw(_("This run is not waiting for approval."))
-	status = "Approved" if approve else "Rejected"
-	frappe.db.set_value(
-		APPROVAL,
-		request.name,
-		{"status": status, "decision": decision[:140], "decided_by": user, "decided_at": now_datetime()},
-	)
-	if approve:
-		frappe.db.set_value(RUN, run.name, "status", "queued")
-		_enqueue("jarvis.agents.runner.resume", run=run.name, decided_by=user)
-	else:
-		frappe.db.set_value(RUN_STEP, {"run": run.name, "status": "waiting"}, "status", "skipped")
-		_finish(run.name, "stopped", _(REJECTED), commit=False)
+	out = routine_ask.decide(run, frappe.session.user, approve, decision=decision, via="web")
 	request.reload()
 	request.run_method("on_update")
-	return {"ok": True, "status": status, "resumed": False, "queued": bool(approve)}
+	return out
 
 
-def _check_approver(ctx: S.StepContext) -> str:
-	"""The approver a write step runs as: the run's approval, given by the routine owner
-	(who is the run person), who may still use the agent."""
-	approver = ctx.state.get(S.APPROVER_KEY)
-	if not approver:
-		raise S.StepError("not_approved", _(NO_APPROVAL))
+def _check_writer(ctx: S.StepContext) -> str:
+	"""Who a write step writes as: the routine owner (who is the run person), who may still
+	use the agent; after "Ask me first", only once that owner approved the run."""
 	owner = frappe.db.get_value(ROUTINE, ctx.routine, "routine_owner")
-	if approver != ctx.run_user or approver != owner:
-		raise S.StepError("not_approved", _(NOT_APPROVER))
-	if not access.may_use(ctx.agent, approver):
-		raise S.StepError("access_lost", _(APPROVER_LOST))
-	return approver
+	if ctx.run_user != owner:
+		raise S.StepError("not_owner", _(NOT_OWNER))
+	if not access.may_use(ctx.agent, owner):
+		raise S.StepError("access_lost", _(LOST_ACCESS))
+	_no, snap = plan.snapshot(ctx.state)
+	if (snap or {}).get("ask") and ctx.state.get(S.APPROVER_KEY) != owner:
+		raise S.StepError("not_approved", _(NO_APPROVAL))
+	return owner
 
 
 def _persist_committed(ctx: S.StepContext) -> None:
@@ -595,10 +648,9 @@ def retry(run: str, by: str) -> str:
 	"""Start a failed or stopped run again as a NEW run, from its failed step, and return
 	the new run's name. Only the run person may retry; the new run passes the door and
 	the tool check again. It copies the old run's step list, the outputs of the steps
-	before the failed one, the committed keys and the approval, so no item is written
-	twice; a run stopped at its gate asks for approval again. A stopped run, and a run
-	whose approval is more than 24 hours old, start again at the gate and ask again
-	(``_retry_start``). A second retry of the same run returns the first retry."""
+	before the failed one and the committed keys, so no item is written twice. Its changes
+	are prepared again (and, with "Ask me first", asked again). A second retry of the same
+	run returns the first retry."""
 	row = _run_row(run)
 	if not row or row.run_user != by:
 		frappe.throw(_(RUN_NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
@@ -617,8 +669,7 @@ def retry(run: str, by: str) -> str:
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
 	receipt = door.admit(routine.agent, by, kind="routine")
-	failed_no = cint(row.current_step)
-	start_no = _retry_start(row, old, failed_no)
+	start_no = cint(row.current_step)
 	before = {
 		(r.get("out") or "").strip()
 		for r in rows
@@ -631,16 +682,12 @@ def retry(run: str, by: str) -> str:
 			S.COMMITTED_KEY: list(old.get(S.COMMITTED_KEY) or []),
 			S.LIMITS_KEY: old.get(S.LIMITS_KEY) or {},
 			S.ORIGIN_KEY: old.get(S.ORIGIN_KEY) or run,
-			# the approved snapshots of the gates before the first step to run, and the
-			# lineage of the outputs kept
-			S.GATE_KEY: {k: v for k, v in (old.get(S.GATE_KEY) or {}).items() if cint(k) < start_no},
+			# the lineage of the outputs kept
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
 		}
 	)
-	if start_no == failed_no and old.get(S.APPROVER_KEY) == by:
-		state[S.APPROVER_KEY] = by  # a gate that asks again sets its own approver
 	values = {
 		"routine": row.routine,
 		"routine_version": cint(row.routine_version),
@@ -653,30 +700,12 @@ def retry(run: str, by: str) -> str:
 	return _insert_run(values, state, key, receipt)
 
 
-def _retry_start(row, old: dict, failed_no: int) -> int:
-	"""The step a retry starts at: the failed step, unless its approval may not be used
-	again. A stopped run never reuses its gate (the person pressed Stop in the middle of
-	the writes), and an approval older than 24 hours is not used either: the retry
-	starts at that gate, which asks again. Items already written stay in the committed
-	keys, so they are not written twice."""
-	gate_no = plan.gate_before(old, failed_no)
-	if gate_no is None:
-		return failed_no
-	if row.status != "stopped":
-		request = ((old.get(S.GATE_KEY) or {}).get(str(gate_no)) or {}).get("request")
-		if not request:
-			return failed_no  # the gate had nothing to approve, so there is no approval to age
-		if plan.approval_fresh(frappe.db.get_value(APPROVAL, request, "decided_at")):
-			return failed_no
-	return gate_no
-
-
 # Stop
 
 
 def stop(run: str, by: str, *, commit: bool = True) -> None:
 	"""The run person stops a queued, running or waiting run. The run becomes ``stopped``,
-	a waiting gate request is dismissed and no later step runs (``_drive`` and ``resume``
+	a waiting request is dismissed, its Telegram card closed, and no later step runs (``_drive`` and ``resume``
 	check the status). Raises ``frappe.PermissionError`` for another person's run and
 	``frappe.ValidationError`` for a run that is already over. ``commit=False`` leaves the
 	commit to the caller's request (a stop from the agent's chat runs inside a tool call)."""
@@ -699,6 +728,7 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 				"decided_at": now_datetime(),
 			},
 		)
+		routine_ask.close_card(run, "Expired", _(STOPPED))
 	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	frappe.db.set_value(RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(STOPPED)})
 	if commit:
@@ -708,12 +738,14 @@ def stop(run: str, by: str, *, commit: bool = True) -> None:
 # Finish, notices, the reaper
 
 
-def _finish(run: str, status: str, error: str | None = None, *, ctx=None, label=None, commit=True) -> None:
+def _finish(
+	run: str, status: str, error: str | None = None, *, ctx=None, label=None, commit=True, notify=True
+) -> None:
 	values = {"status": status, "finished_at": now_datetime(), "error": error}
 	if ctx is not None:
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
-	if status in ("failed", "stopped"):
+	if status in ("failed", "stopped") and notify:
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
@@ -721,7 +753,8 @@ def _finish(run: str, status: str, error: str | None = None, *, ctx=None, label=
 
 
 def _notify_done(run: str, line: str) -> None:
-	"""Tell the owner a run that finished with nothing to approve, in the same words as the run."""
+	"""Tell the owner how a run ended when it has a closing line (nothing to change, changes
+	refused or skipped), in the same words as the run."""
 	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
 	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
 	_notify(
@@ -807,8 +840,8 @@ def _notify(
 def reap_stuck_runs() -> None:
 	"""Scheduler: a ``running`` run with no step or item progress (``heartbeat_at``) for
 	30 minutes fails; a ``waiting_approval`` run is never reaped as stuck. A run waiting
-	or queued for 7 days stops and its pending request is closed. A run whose approval
-	was dismissed stops."""
+	for its answer gets one reminder and ends unanswered after a day (``routine_ask.sweep``).
+	A run queued for 7 days stops. A run whose request was dismissed stops."""
 	cutoff = now_datetime() - timedelta(minutes=STUCK_MINUTES)
 	run, request = frappe.qb.DocType(RUN), frappe.qb.DocType(APPROVAL)
 	quiet = (run.heartbeat_at < cutoff) | (run.heartbeat_at.isnull() & (run.modified < cutoff))
@@ -822,6 +855,7 @@ def reap_stuck_runs() -> None:
 		beat = row.heartbeat_at or row.modified
 		if row.status == "running" and beat and beat < cutoff:
 			_finish(name, "failed", _(STUCK))
+	routine_ask.sweep()
 	_expire(now_datetime() - timedelta(days=EXPIRE_DAYS))
 	dismissed = (
 		frappe.qb.from_(run)
@@ -875,13 +909,14 @@ def _read(tool: str, args: dict) -> dict:
 		return api._dispatch_and_wrap(tool, args, False)
 
 
-def _write(tool: str, args: dict, run: str) -> dict:
+def _write(tool: str, args: dict, run: str, provenance: str = "approval") -> dict:
 	"""A write tool as the session user through the confirmed-write path: the write-risk
 	guard (uncarded: sensitive and structure writes are refused), the savepoint, the
-	audit line and the Agent Write row (provenance ``approval``, name = the run)."""
+	audit line and the Agent Write row (``provenance``: ``approval`` after the owner's
+	answer, ``auto_apply`` for "Run by itself"; name = the run)."""
 	from jarvis import api
 
-	return api.dispatch_confirmed(tool, args, provenance="approval", provenance_name=run, uncarded=True)
+	return api.dispatch_confirmed(tool, args, provenance=provenance, provenance_name=run, uncarded=True)
 
 
 def _commit() -> None:

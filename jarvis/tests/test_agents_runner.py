@@ -1,4 +1,4 @@
-"""Routines: step library, runner, checks and the approval gate (agents framework F5).
+"""Routines: step library, runner, checks and "Ask me first" (agents framework F5, Amendments 34).
 
 Model calls are mocked at ``llm_task_client._call_route``. The job's commit, the
 enqueue and the backoff sleep are patched, so nothing here commits or waits."""
@@ -124,15 +124,16 @@ class TestRoutineRunner(UserAgentCase):
 		)
 
 	def gated(self, *extra):
+		"""A routine set to "Ask me first" (Amendments 34: the setting replaced the gate step)."""
 		return self.routine(
 			self.list_step(),
-			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			(
 				"erp.create_draft",
 				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
 				"made",
 			),
 			*extra,
+			ask_first=1,
 		)
 
 	def todos(self) -> int:
@@ -225,8 +226,11 @@ class TestRoutineRunner(UserAgentCase):
 		fake, calls = model_route(wrong, wrong, _mail(OPPS[1]))
 		routine = self.routine(
 			self.think_step(OPPS),
-			("gate.approval", {"show": ["customer", "subject"], "input_from": "mails"}),
-			("erp.create_draft", {"doctype": "ToDo", "values_from": "mails", "fields": ["subject"]}),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "mails", "defaults": {"description": "Follow up"}},
+			),
+			ask_first=1,
 		)
 		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
 			run = self.run_now(routine, context={"opps": OPPS})
@@ -241,9 +245,10 @@ class TestRoutineRunner(UserAgentCase):
 		args = calls[0]["args"]
 		self.assertIn("Return ONLY a JSON object of the form", args["prompt"])
 		self.assertIs(args["schema"]["additionalProperties"], False)
-		# Only the good mail reaches the gate.
+		# Only the good mail reaches the card: one change.
 		self.assertEqual(row.status, "waiting_approval")
-		self.assertNotIn("Acme", frappe.db.get_value(APPROVAL, row.approval_request, "context_md"))
+		self.assertIn("Change 1", frappe.db.get_value(APPROVAL, row.approval_request, "context_md"))
+		self.assertNotIn("Change 2", frappe.db.get_value(APPROVAL, row.approval_request, "context_md"))
 
 	def think_step(self, items, **over):
 		params = {
@@ -417,11 +422,11 @@ class TestRoutineRunner(UserAgentCase):
 				},
 				"rows",
 			),
-			("gate.approval", {"show": ["name", "description"], "input_from": "rows"}),
 			(
 				"erp.update",
 				{"doctype": "ToDo", "name_from": "name", "values_from": "rows", "fields": ["description"]},
 			),
+			ask_first=1,
 		)
 		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
 			run = self.run_now(routine)
@@ -449,8 +454,8 @@ class TestRoutineRunner(UserAgentCase):
 				{"doctype": "ToDo", "filters": {"name": todo}, "fields": ["name", "owner", "description"]},
 				"todos",
 			),
-			("gate.approval", {"show": ["owner", "description", "name"], "input_from": "todos"}),
 			("erp.send_email", params),
+			ask_first=1,
 		)
 		run = self.run_now(routine)
 		row = self.approve_and_resume(run)
@@ -461,14 +466,14 @@ class TestRoutineRunner(UserAgentCase):
 		runner.resume(run, OWNER)
 		self.assertLessEqual(frappe.db.count("Communication", {"subject": subject}), 1)
 
-	def test_notify_owner_after_the_gate(self):
+	def test_notify_owner_never_asks(self):
 		routine = self.routine(
 			self.list_step(),
-			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			("notify.owner", {"template": "Done {count} for {title}", "input_from": "todos"}),
+			ask_first=1,
 		)
 		run = self.run_now(routine)
-		self.assertEqual(self.approve_and_resume(run).status, "completed")
+		self.assertEqual(self.run_row(run).status, "completed")
 		self.assertTrue(
 			frappe.db.exists(
 				"Notification Log", {"for_user": OWNER, "email_content": "Done 2 for AF routine"}
@@ -491,7 +496,6 @@ class TestRoutineRunner(UserAgentCase):
 			with self.subTest(doctype):
 				fields = list(values)
 				routine = self.routine(
-					("gate.approval", {"show": fields, "input_from": "context.rows"}),
 					(
 						"erp.create_draft",
 						{
@@ -505,8 +509,6 @@ class TestRoutineRunner(UserAgentCase):
 					agent=agent.name,
 				)
 				run = self.run_now(routine, user=SM_USER, context={"rows": [values]})
-				self.approve(self.run_row(run).approval_request, user=SM_USER)
-				runner.resume(run, SM_USER)
 				self.assertEqual(self.run_row(run).status, "failed")
 				self.assertEqual(self.steps_of(run)[-1].error_code, "write_refused")
 		self.assertFalse(frappe.db.exists("Custom Field", {"dt": "ToDo", "fieldname": "af_routine_x"}))
@@ -548,17 +550,17 @@ class TestRoutineRunner(UserAgentCase):
 		real = runner._write
 		calls = []
 
-		def second_fails(tool, args, run_name):
+		def second_fails(tool, args, run_name, *rest):
 			calls.append(args)
 			if len(calls) == 2:
 				return {"ok": False, "error": {"code": "InvalidArgumentError", "message": "Bad value."}}
-			return real(tool, args, run_name)
+			return real(tool, args, run_name, *rest)
 
 		with patch("jarvis.agents.runner._write", side_effect=second_fails):
 			runner.resume(run, OWNER)
 		row = self.run_row(run)
 		self.assertEqual(row.status, "failed")
-		self.assertEqual(row.current_step, 3)
+		self.assertEqual(row.current_step, 2)
 		self.assertEqual(self.todos(), 3)
 		self.forget_budget(self.agent.name)
 		with _as(OWNER):
@@ -567,10 +569,15 @@ class TestRoutineRunner(UserAgentCase):
 		self.assertNotEqual(retry, run)
 		self.assertEqual(frappe.db.get_value(RUN, retry, "dedupe_key"), f"retry:{run}")
 		runner.execute(retry)
-		self.assertEqual(self.run_row(retry).status, "completed")
+		# The retry prepares its changes again and, as the routine asks first, asks again: only
+		# the item not made yet is on the new card.
+		self.assertEqual(self.run_row(retry).status, "waiting_approval")
+		self.assertEqual(self.run_row(self.approve_and_resume(retry).name).status, "completed")
 		self.assertEqual(self.todos(), 4)  # the first item was not made again
 		retry_steps = self.steps_of(retry)
-		self.assertEqual([s.step_no for s in retry_steps], [3])
+		self.assertEqual(
+			[(s.step_no, s.step) for s in retry_steps], [(2, "prepare"), (2, "erp.create_draft")]
+		)
 		with _as(OWNER):
 			self.assertEqual(api_routines.retry_run(run)["data"]["name"], retry)
 		with _as(OTHER), self.assertRaises(frappe.PermissionError):
@@ -604,30 +611,30 @@ class TestRoutineRunner(UserAgentCase):
 		self.assertIn("erp.drop_table", str(raised.exception))
 		with self.assertRaises(frappe.ValidationError):
 			self.routine(("erp.list", {"doctype": "ToDo", "nope": 1}, "rows"))
-		with self.assertRaises(frappe.ValidationError):  # a write with no gate before it
+		with self.assertRaises(frappe.ValidationError):  # a write that does not say what it sets
 			self.routine(
 				self.list_step(),
 				("erp.create_draft", {"doctype": "ToDo", "values_from": "todos"}),
 			)
 		with self.assertRaises(frappe.ValidationError):  # an input that no earlier step makes
-			self.routine(("gate.approval", {"show": ["x"], "input_from": "later"}))
+			self.routine(("notify.owner", {"body_from": "later.text"}))
+		with self.assertRaises(frappe.ValidationError):  # the retired approval step
+			self.routine(self.list_step(), ("gate.approval", {"show": ["x"], "input_from": "todos"}))
 
-	def test_write_step_writes_only_what_the_gate_showed(self):
-		gate = ("gate.approval", {"show": ["description"], "input_from": "todos"})
+	def test_write_step_sets_only_fields_its_items_give(self):
 		cases = {
-			"field not shown": {"doctype": "ToDo", "values_from": "todos", "fields": ["priority"]},
+			"field not read": {"doctype": "ToDo", "values_from": "todos", "fields": ["priority"]},
 			"no field list": {"doctype": "ToDo", "values_from": "todos"},
 		}
 		for label, params in cases.items():
-			with self.subTest(label), self.assertRaises(frappe.ValidationError):
-				self.routine(self.list_step(), gate, ("erp.create_draft", params))
+			with self.subTest(label), self.assertRaises(step_registry.VagueSteps):
+				self.routine(self.list_step(), ("erp.create_draft", params))
 		fetch_again = ("erp.list", {"doctype": "ToDo", "fields": ["name", "description"]}, "other")
-		with self.assertRaises(frappe.ValidationError):  # not the items the gate showed
+		with self.assertRaises(frappe.ValidationError):  # a read after a change
 			self.routine(
 				self.list_step(),
-				gate,
+				("erp.create_draft", {"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}),
 				fetch_again,
-				("erp.create_draft", {"doctype": "ToDo", "values_from": "other", "fields": ["description"]}),
 			)
 
 	def test_step_tool_not_on_agent_refused_at_save_and_run(self):
@@ -755,7 +762,6 @@ class TestRoutineRunner(UserAgentCase):
 				},
 				"mails",
 			),
-			("gate.approval", {"input_from": "mails", "show": keys}),
 			(
 				"erp.send_email",
 				{
@@ -767,6 +773,7 @@ class TestRoutineRunner(UserAgentCase):
 					"name_from": "name",
 				},
 			),
+			ask_first=1,
 		)
 
 	def run_invoices(self, rows, *replies):
@@ -815,17 +822,17 @@ class TestRoutineRunner(UserAgentCase):
 			row.error, "The model did not answer for any of the 2 items. Try the run again later."
 		)
 
-	def test_nothing_to_approve_completes_with_plain_line(self):
+	def test_nothing_to_change_completes_with_plain_line(self):
 		row, calls = self.run_invoices("BD")
 		self.assertEqual(calls, [])
 		self.assertEqual(row.model_calls, 0)
 		self.assertEqual(row.status, "completed")
-		self.assertEqual(row.error, "Nothing to approve. 2 items were set aside.")
+		self.assertEqual(row.error, "Nothing to change. 2 items were set aside.")
 		self.assertFalse(row.approval_request)
 		self.assertEqual(len(json.loads(row.exceptions_json)), 2)
 		note = frappe.db.exists(
 			"Notification Log",
-			{"for_user": OWNER, "email_content": ["like", "%Nothing to approve. 2 items were set aside.%"]},
+			{"for_user": OWNER, "email_content": ["like", "%Nothing to change. 2 items were set aside.%"]},
 		)
 		self.assertTrue(note)
 

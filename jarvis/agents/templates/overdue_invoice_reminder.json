@@ -1,11 +1,20 @@
 {
 	"key": "overdue_invoice_reminder",
 	"title": "Overdue invoice reminder",
-	"summary": "Every Monday, find overdue sales invoices, write a polite payment reminder for each, and send them after you approve.",
-	"roles": ["Accounts User", "Accounts Manager"],
-	"tools": ["get_list", "send_email"],
+	"summary": "Every Monday, find overdue sales invoices, write a polite payment reminder for each, and email the invoice's contact after you approve.",
+	"roles": [
+		"Accounts User",
+		"Accounts Manager"
+	],
+	"tools": [
+		"get_list",
+		"send_email"
+	],
 	"questions": [],
-	"trigger": {"type": "schedule", "cron": "0 9 * * 1"},
+	"trigger": {
+		"type": "schedule",
+		"cron": "0 9 * * 1"
+	},
 	"steps": [
 		{
 			"step": "erp.list",
@@ -13,8 +22,17 @@
 			"out": "invoices",
 			"params": {
 				"doctype": "Sales Invoice",
-				"filters": {"status": "Overdue", "docstatus": 1},
-				"fields": ["name", "customer", "contact_email", "outstanding_amount", "due_date"],
+				"filters": {
+					"status": "Overdue",
+					"docstatus": 1
+				},
+				"fields": [
+					"name",
+					"customer",
+					"contact_email",
+					"outstanding_amount",
+					"due_date"
+				],
 				"order_by": "due_date asc",
 				"limit": 20
 			}
@@ -24,35 +42,35 @@
 			"label": "Write a reminder for each invoice",
 			"out": "mails",
 			"params": {
-				"prompt": "Write a short, polite payment reminder about this overdue invoice. Name the invoice and the amount due. Do not threaten and do not promise a discount or a new due date. Copy name, customer, contact_email and outstanding_amount exactly from the input.",
+				"prompt": "Write a short, polite payment reminder about this overdue invoice. Name the invoice and the amount due. Do not threaten and do not promise a discount or a new due date.",
 				"input_from": "invoices",
 				"for_each": true,
 				"output_schema": {
 					"type": "object",
-					"required": ["name", "customer", "contact_email", "outstanding_amount", "subject", "body"],
+					"required": [
+						"subject",
+						"body"
+					],
 					"properties": {
-						"name": {"type": "string"},
-						"customer": {"type": "string"},
-						"contact_email": {"type": "string"},
-						"outstanding_amount": {"type": "number"},
-						"subject": {"type": "string"},
-						"body": {"type": "string"}
+						"subject": {
+							"type": "string"
+						},
+						"body": {
+							"type": "string"
+						}
 					}
 				},
-				"validators": ["required_fields", "names_and_numbers_from_input", "no_price_promises", "max_length:1500"]
-			}
-		},
-		{
-			"step": "gate.approval",
-			"label": "You approve the reminders",
-			"params": {
-				"input_from": "mails",
-				"show": ["name", "customer", "contact_email", "outstanding_amount", "subject", "body"]
+				"validators": [
+					"required_fields",
+					"names_and_numbers_from_input",
+					"no_price_promises",
+					"max_length:1500"
+				]
 			}
 		},
 		{
 			"step": "erp.send_email",
-			"label": "Send the approved reminders",
+			"label": "Email each reminder to the invoice's contact",
 			"params": {
 				"input_from": "mails",
 				"to_from": "contact_email",
@@ -62,5 +80,6 @@
 				"name_from": "name"
 			}
 		}
-	]
+	],
+	"ask_first": true
 }

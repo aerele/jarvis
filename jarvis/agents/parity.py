@@ -41,6 +41,22 @@ TABLE = (
 		"",
 	),
 	("routine_new", "Create a routine", CARD, "save_routine save", "routines", ""),
+	(
+		"routine_ask_first",
+		"Make a routine ask before its changes",
+		CHAT,
+		"save_routine ask_first",
+		"routines",
+		"",
+	),
+	(
+		"routine_by_itself",
+		"Let a routine make its changes by itself",
+		CARD,
+		"save_routine by_itself",
+		"routines",
+		"",
+	),
 	("routine_approve", "Approve a routine's changes", PERSON, "", "routines", "approve routine changes"),
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(

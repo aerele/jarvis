@@ -233,10 +233,15 @@ def close_action(pa_name: str, reason_code: str) -> None:
 
 def expire_cards() -> int:
 	"""Cron: cards past their time are closed and their message says so. Returns the count."""
-	# system context (scheduler): card rows are server-written; nobody owns the sweep.
+	# system context (scheduler): card rows are server-written; nobody owns the sweep. A routine's
+	# "Ask me first" card ends with its run (``routine_ask.sweep``), never here.
 	names = frappe.get_all(
 		CARD,
-		filters={"status": ["in", LIVE[:2]], "expires_at": ["<", now_datetime()]},
+		filters={
+			"status": ["in", LIVE[:2]],
+			"expires_at": ["<", now_datetime()],
+			"routine_run": ["is", "not set"],
+		},
 		pluck="name",
 		limit=50,
 	)
@@ -281,8 +286,16 @@ def _reserve(
 		"name",
 		for_update=True,
 	)
+	# A routine's "Ask me first" card waits up to a day and never blocks a chat change card.
 	live = frappe.db.exists(
-		CARD, {"account": account, "user": user, "status": ["in", LIVE], "expires_at": [">", now_datetime()]}
+		CARD,
+		{
+			"account": account,
+			"user": user,
+			"status": ["in", LIVE],
+			"expires_at": [">", now_datetime()],
+			"routine_run": ["is", "not set"],
+		},
 	)
 	if live:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the link lock

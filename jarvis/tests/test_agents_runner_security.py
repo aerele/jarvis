@@ -1,6 +1,6 @@
-"""Routine runner security fixes (contract Amendments 7): what the approver saw is what
-is written, recipients and targets come from fetched records, the reaper race, caps,
-limits and the run row guard. Each test is named for the attack it stops.
+"""Routine runner security fixes (contract Amendments 7, re-anchored by Amendments 34): what the
+card shows is what is written, recipients and targets come from fetched records, the reaper race,
+caps, limits and the run row guard. Each test is named for the attack it stops.
 
 Model calls are mocked at ``llm_task_client._call_route``; commit, enqueue and the
 backoff sleep are patched by the base fixtures."""
@@ -14,9 +14,9 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import now_datetime
 
-from jarvis.agents import door, routine_store, runner, triggers
+from jarvis.agents import door, routine_store, runner, step_registry, triggers
 from jarvis.agents import steps as S
-from jarvis.agents.steps import flow
+from jarvis.agents.steps import plan
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import APPROVAL, RUN, SM_USER, TOOLS, model_route
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
@@ -40,9 +40,9 @@ class TestRunnerSecurity(_Base):
 		real = runner._write
 		seen = []
 
-		def spy(tool, args, run_name):
+		def spy(tool, args, run_name, *rest):
 			seen.append((tool, json.loads(json.dumps(args, default=str))))
-			return real(tool, args, run_name)
+			return real(tool, args, run_name, *rest)
 
 		return patch("jarvis.agents.runner._write", side_effect=spy), seen
 
@@ -87,8 +87,8 @@ class TestRunnerSecurity(_Base):
 				{"doctype": "ToDo", "filters": {"name": name}, "fields": ["name", "description"]},
 				"todos",
 			),
-			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			("erp.create_draft", {"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}),
+			ask_first=1,
 		)
 		run = self.run_now(routine)
 		row = self.run_row(run)
@@ -98,7 +98,7 @@ class TestRunnerSecurity(_Base):
 			from jarvis.agents import api_routines
 
 			approval = api_routines.get_run(run)["data"]["approval"]
-		self.assertEqual(approval["items"], [{"description": stored}])
+		self.assertEqual(approval["items"], [{"change": "Create a ToDo", "description": stored}])
 		self.assertTrue(any("Will create 1 ToDo draft" in line for line in approval["will"]))
 		spy, seen = self.written()
 		with spy:
@@ -126,11 +126,11 @@ class TestRunnerSecurity(_Base):
 			{"description": "line one\n```\nnot in the block"},
 		]
 		routine = self.routine(
-			("gate.approval", {"show": ["description"], "input_from": "context.rows"}),
 			(
 				"erp.create_draft",
 				{"doctype": "ToDo", "values_from": "context.rows", "fields": ["description"]},
 			),
+			ask_first=1,
 		)
 		run = self.run_now(routine, context={"rows": rows})
 		row = self.run_row(run)
@@ -149,10 +149,9 @@ class TestRunnerSecurity(_Base):
 			("erp.list", {"doctype": "ToDo", "fields": ["name", "allocated_to"]}, "todos"),
 			(
 				"think.json",
-				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}},
+				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}, "for_each": True},
 				"drafts",
 			),
-			("gate.approval", {"show": ["allocated_to", "description"], "input_from": "drafts"}),
 			(
 				"erp.create_draft",
 				{"doctype": "ToDo", "values_from": "drafts", "fields": ["allocated_to", "description"]},
@@ -167,12 +166,10 @@ class TestRunnerSecurity(_Base):
 			S.COMMITTED_KEY: [],
 		}
 		ctx = self.ctx_for(run, state, 3)
-		with self.assertRaises(S.GateParked):
-			flow.gate(ctx, {"show": ["allocated_to", "description"], "input_from": "drafts"})
+		(entry,) = plan.build(ctx)
 		self.assertEqual(len(ctx.exceptions), 1)
 		self.assertIn(OTHER, json.dumps(ctx.exceptions))
-		(entry,) = state[S.GATE_KEY]["3"]["items"]
-		self.assertEqual(entry["writes"]["4"]["args"]["values"], {"allocated_to": OWNER, "description": "y"})
+		self.assertEqual(entry["args"]["values"], {"allocated_to": OWNER, "description": "y"})
 
 	def test_write_reads_the_approved_snapshot_not_the_state(self):
 		run = self.run_now(self.gated())
@@ -188,8 +185,7 @@ class TestRunnerSecurity(_Base):
 	def test_tampered_snapshot_is_not_written(self):
 		run = self.run_now(self.gated())
 		state = json.loads(self.run_row(run).state_json)
-		gate = state[S.GATE_KEY]["2"]
-		gate["items"][0]["writes"]["3"]["args"]["values"]["description"] = "forged"
+		state[S.GATE_KEY]["2"]["items"][0]["args"]["values"]["description"] = "forged"
 		frappe.db.set_value(RUN, run, "state_json", json.dumps(state))
 		row = self.approve_and_resume(run)
 		self.assertEqual(row.status, "failed")
@@ -199,8 +195,7 @@ class TestRunnerSecurity(_Base):
 		run = self.a_run()
 		todo = self.a_todo()
 		rows = self.rows(
-			("erp.list", {"doctype": "ToDo", "fields": ["name", "owner"]}, "todos"),
-			("gate.approval", {"show": ["name", "owner", "description"], "input_from": "todos"}),
+			("erp.list", {"doctype": "ToDo", "fields": ["name", "owner", "description"]}, "todos"),
 			(
 				"erp.send_email",
 				{
@@ -217,81 +212,62 @@ class TestRunnerSecurity(_Base):
 		todos = [{"name": todo, "owner": v, "description": "hello"} for v in bad]
 		state = {S.STEPS_KEY: rows, "todos": todos, S.COMMITTED_KEY: []}
 		ctx = self.ctx_for(run, state, 2)
-		self.assertEqual(
-			flow.gate(ctx, {"show": ["name", "owner", "description"], "input_from": "todos"}), []
-		)
+		self.assertEqual(plan.build(ctx), [])
 		self.assertEqual(len(ctx.exceptions), len(bad))
 
 	# B2: recipients and targets come from fetched records
 
 	def test_recipient_from_model_output_is_refused(self):
-		# End to end: the model plants an address no input record has.
+		# At save: an address taken from what the model writes is a step that is not clear.
 		todo = self.a_todo()
-		evil = "attacker@evil.example"
-		planted = {"name": todo, "to": evil, "subject": "Hi", "body": "Hello"}
-		fake, _calls = model_route(planted, planted)  # asked twice, refused twice
 		schema = {
 			"type": "object",
 			"required": ["name", "to", "subject", "body"],
 			"properties": {k: {"type": "string"} for k in ("name", "to", "subject", "body")},
 		}
-		routine = self.routine(
-			(
-				"erp.list",
-				{"doctype": "ToDo", "filters": {"name": todo}, "fields": ["name", "owner"]},
-				"todos",
-			),
-			(
-				"think.json",
-				{
-					"prompt": "Write a mail.",
-					"input_from": "todos",
-					"output_schema": schema,
-					"validators": ["names_and_numbers_from_input"],
-					"for_each": True,
-				},
-				"mails",
-			),
-			("gate.approval", {"show": ["name", "to", "subject", "body"], "input_from": "mails"}),
-			(
-				"erp.send_email",
-				{
-					"input_from": "mails",
-					"to_from": "to",
-					"subject_from": "subject",
-					"body_from": "body",
-					"doctype": "ToDo",
-					"name_from": "name",
-				},
-			),
+		think = (
+			"think.json",
+			{
+				"prompt": "Write a mail.",
+				"input_from": "todos",
+				"output_schema": schema,
+				"validators": ["names_and_numbers_from_input"],
+				"for_each": True,
+			},
+			"mails",
 		)
-		with patch(ROUTE, side_effect=fake):
-			run = self.run_now(routine)
-		row = self.run_row(run)
-		self.assertFalse(row.approval_request)
-		self.assertIn(evil, row.exceptions_json or "", (row.status, row.error, self.steps_of(run)))
-		# In code, without the validator: another fetched record's address is refused too.
+		email = {
+			"input_from": "mails",
+			"to_from": "to",
+			"subject_from": "subject",
+			"body_from": "body",
+			"doctype": "ToDo",
+			"name_from": "name",
+		}
+		fetch = (
+			"erp.list",
+			{"doctype": "ToDo", "filters": {"name": todo}, "fields": ["name", "owner"]},
+			"todos",
+		)
+		with self.assertRaises(step_registry.VagueSteps) as raised:
+			self.routine(fetch, think, ("erp.send_email", email))
+		self.assertEqual(raised.exception.asks[0]["missing"], "to")
+		# At run time: the address is the fetched record's own field; a think answer that carries
+		# another value for that field (here record 2's address on record 1) is refused.
 		run = self.a_run()
 		todos = [{"name": todo, "owner": OWNER}, {"name": "OTHER-TODO", "owner": OTHER}]
 		rows = self.rows(
 			("erp.list", {"doctype": "ToDo", "fields": ["name", "owner"]}, "todos"),
-			("think.json", {"prompt": "x", "input_from": "todos", "output_schema": schema}, "mails"),
-			("gate.approval", {"show": ["name", "to", "subject", "body"], "input_from": "mails"}),
 			(
-				"erp.send_email",
-				{
-					"input_from": "mails",
-					"to_from": "to",
-					"subject_from": "subject",
-					"body_from": "body",
-					"doctype": "ToDo",
-					"name_from": "name",
-				},
+				"think.json",
+				{"prompt": "x", "input_from": "todos", "output_schema": schema, "for_each": True},
+				"mails",
 			),
+			("erp.send_email", {**email, "to_from": "owner"}),
 		)
 		mails = [
-			{"name": todo, "to": OTHER, "subject": "s", "body": "b"},  # record 2's address on record 1
-			{"name": todo, "to": OWNER, "subject": "s", "body": "b"},
+			{"name": todo, "owner": OTHER, "subject": "s", "body": "b"},
+			{"name": todo, "subject": "s", "body": "b"},
 		]
 		state = {
 			S.STEPS_KEY: rows,
@@ -301,11 +277,10 @@ class TestRunnerSecurity(_Base):
 			S.COMMITTED_KEY: [],
 		}
 		ctx = self.ctx_for(run, state, 3)
-		with self.assertRaises(S.GateParked):
-			flow.gate(ctx, {"show": ["name", "to", "subject", "body"], "input_from": "mails"})
+		(entry,) = plan.build(ctx)
 		self.assertEqual(len(ctx.exceptions), 1)
-		(entry,) = state[S.GATE_KEY]["3"]["items"]
-		self.assertEqual(entry["writes"]["4"]["args"]["recipients"], OWNER)
+		self.assertEqual(ctx.exceptions[0]["code"], "differs")
+		self.assertEqual(entry["args"]["recipients"], OWNER)
 
 	def test_update_target_from_model_output_is_refused(self):
 		run = self.a_run()
@@ -314,10 +289,9 @@ class TestRunnerSecurity(_Base):
 			("erp.list", {"doctype": "ToDo", "fields": ["name"]}, "todos"),
 			(
 				"think.json",
-				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}},
+				{"prompt": "x", "input_from": "todos", "output_schema": {"type": "object"}, "for_each": True},
 				"changes",
 			),
-			("gate.approval", {"show": ["name", "description"], "input_from": "changes"}),
 			(
 				"erp.update",
 				{"doctype": "ToDo", "name_from": "name", "values_from": "changes", "fields": ["description"]},
@@ -332,9 +306,9 @@ class TestRunnerSecurity(_Base):
 			S.COMMITTED_KEY: [],
 		}
 		ctx = self.ctx_for(run, state, 3)
-		self.assertEqual(flow.gate(ctx, {"show": ["name", "description"], "input_from": "changes"}), [])
+		self.assertEqual(plan.build(ctx), [])
 		self.assertEqual(len(ctx.exceptions), 1)
-		self.assertEqual(state[S.GATE_KEY]["3"]["items"], [])
+		self.assertEqual(ctx.exceptions[0]["code"], "differs")
 
 	def test_think_feeding_write_requires_validator(self):
 		think = (
@@ -349,7 +323,6 @@ class TestRunnerSecurity(_Base):
 					self.list_step(),
 					think,
 					*middle,
-					("gate.approval", {"show": ["description"], "input_from": source}),
 					(
 						"erp.create_draft",
 						{"doctype": "ToDo", "values_from": source, "fields": ["description"]},
@@ -367,12 +340,11 @@ class TestRunnerSecurity(_Base):
 		self.assertTrue(checks.validate({"name": "T-1", "contact_name": "Mallory"}, {}, rule, [item]))
 		self.assertTrue(checks.validate({"name": "T-1", "cc": {"a": "x@evil.example"}}, {}, rule, [item]))
 
-	# S1: the gate states the write target and the defaults
+	# S1: the card states the write target and the defaults
 
-	def test_gate_states_the_write_target_and_defaults(self):
+	def test_card_states_the_write_target_and_defaults(self):
 		routine = self.routine(
 			self.list_step(),
-			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			(
 				"erp.create_draft",
 				{
@@ -382,6 +354,7 @@ class TestRunnerSecurity(_Base):
 					"defaults": {"priority": "High"},
 				},
 			),
+			ask_first=1,
 		)
 		run = self.run_now(routine)
 		card = frappe.db.get_value(APPROVAL, self.run_row(run).approval_request, "context_md")
@@ -396,7 +369,6 @@ class TestRunnerSecurity(_Base):
 			with self.subTest(key), self.assertRaises(frappe.ValidationError):
 				self.routine(
 					self.list_step(),
-					("gate.approval", {"show": ["description"], "input_from": "todos"}),
 					(
 						"erp.create_draft",
 						{
@@ -416,9 +388,9 @@ class TestRunnerSecurity(_Base):
 		real = runner._write
 		calls = []
 
-		def reaped_after_first(tool, args, run_name):
+		def reaped_after_first(tool, args, run_name, *rest):
 			calls.append(args)
-			out = real(tool, args, run_name)
+			out = real(tool, args, run_name, *rest)
 			# The reaper fails the run while this job is still alive.
 			frappe.db.set_value(RUN, run, {"status": "failed", "error": runner.STUCK})
 			return out
@@ -429,10 +401,11 @@ class TestRunnerSecurity(_Base):
 		self.assertEqual(self.todos(), 3)
 		row = self.run_row(run)
 		self.assertEqual((row.status, row.error), ("failed", runner.STUCK))
-		# A retry writes only the item the reaped job did not commit.
+		# A retry writes only the item the reaped job did not commit (after asking again).
 		self.forget_budget(self.agent.name)
 		retry = runner.retry(run, OWNER)
 		runner.execute(retry)
+		self.approve_and_resume(retry)
 		self.assertEqual(self.todos(), 4)
 
 	def test_job_that_lost_the_run_cannot_commit(self):
@@ -440,8 +413,8 @@ class TestRunnerSecurity(_Base):
 		self.approve(request)
 		real = runner._write
 
-		def stolen(tool, args, run_name):
-			out = real(tool, args, run_name)
+		def stolen(tool, args, run_name, *rest):
+			out = real(tool, args, run_name, *rest)
 			frappe.db.set_value(RUN, run, "job_token", "another-job")
 			return out
 
@@ -607,12 +580,10 @@ class TestRunnerSecurity(_Base):
 	def test_notify_escapes_html(self):
 		routine = self.routine(
 			self.list_step(),
-			("gate.approval", {"show": ["description"], "input_from": "todos"}),
 			("notify.owner", {"template": "<img src=x onerror=alert(1)> {title}", "input_from": "todos"}),
 			title=f"<b>{self.marker}</b>",
 		)
-		run = self.run_now(routine)
-		self.approve_and_resume(run)
+		self.run_now(routine)
 		notes = frappe.get_all(
 			"Notification Log",
 			filters={"for_user": OWNER, "subject": ["like", f"%{self.marker}%"]},

@@ -18,6 +18,7 @@
   "message_id",
   "tool",
   "file",
+  "routine_run",
   "expires_at",
   "decided_at",
   "refused_presses",
@@ -93,6 +94,13 @@
    "description": "A send-a-file card (Amendments 31): the File to send to the group once approved. Empty for a change card."
   },
   {
+   "fieldname": "routine_run",
+   "fieldtype": "Data",
+   "label": "Routine run",
+   "search_index": 1,
+   "description": "An Ask me first card (Amendments 34): the routine run waiting for its owner's answer. Empty for a change card."
+  },
+  {
    "fieldname": "expires_at",
    "fieldtype": "Datetime",
    "label": "Expires at",
@@ -122,7 +130,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-02 18:00:00.000000",
+ "modified": "2026-12-02 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Channel Card",

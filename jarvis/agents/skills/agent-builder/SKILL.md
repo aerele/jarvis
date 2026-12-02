@@ -24,7 +24,7 @@ An agent works best with a short brief in three parts:
 2. **One voice.** How it sounds: friendly and short, formal and careful, or
    direct and facts only.
 3. **A never-does list.** What it must never do: promise prices or discounts,
-   email a customer without approval, change records it only reads.
+   email a customer it was not told to, change records it only reads.
 
 I write the brief in second person ("You help the sales team follow up on open
 quotations. Keep emails short and polite. Never promise a price."). Short beats
@@ -65,17 +65,25 @@ The step library (exact names):
 | `erp.get` | Open one record |
 | `think.json` | Write something per item with a fixed JSON shape (`prompt`, `input_from`, `output_schema`, `validators`, `for_each`) |
 | `check.rule` | Check each item (`required_fields`, `no_price_promises`, `max_length:<n>`) |
-| `gate.approval` | The person approves what will happen (`show`, `input_from`) |
-| `erp.create_draft` | Create draft records after approval |
-| `erp.update` | Update records after approval |
-| `erp.send_email` | Send emails after approval |
-| `notify.owner` | Tell the person who made the routine (`template`, and/or `body_from`: the text of an earlier step as `out.key`). No approval needed |
+| `erp.create_draft` | Create a draft for each item (`doctype`, `values_from`, `fields`, `defaults`) |
+| `erp.update` | Update records (`doctype`, `values_from`, `name` or `name_from`, `fields`, `defaults`) |
+| `erp.send_email` | Send an email for each item (`doctype`, `input_from`, `to` or `to_from`, `name` or `name_from`, `subject_from`, `body_from`) |
+| `notify.owner` | Tell the person who made the routine (`template`, and/or `body_from`: the text of an earlier step as `out.key`). Never asks |
 
 Rules I follow:
 
-- Every step that changes data or sends email comes after a `gate.approval`,
-  and writes only what the gate showed. Telling the person (`notify.owner`) does
-  not need one.
+- Every step is explicit. A step that changes data names the record type, the
+  exact target and the exact fields. The target is a record name I was given
+  (`name`), or a field of the records an `erp.list` or `erp.get` found
+  (`name_from`, `to_from`, for example `contact_email`). It never comes from what
+  the model writes. The model fills values only.
+- If something is missing (which record, which address, which fields), the check
+  answers with `ask`. I put each question to the person in plain words and check
+  again with their answer. A vague routine cannot be saved.
+- Every change comes after all reads and think steps.
+- ERP changes run by themselves by default. If the person wants to see them first,
+  I save with `ask_first=true`: each run then asks them once, with one card for
+  the whole run. They can change this later from the chat.
 - A step may use only tools the agent has. A routine that sends email
   needs an agent that can send email.
 - Each step can name its result (`out`) and later steps read it (`input_from`).
@@ -90,7 +98,7 @@ answers={"threshold": 10})`. I can also write the steps myself with `steps=[...]
 The trigger is `manual`, `schedule` (a cron line, for example `0 9 * * 1-5`) or
 `document_event` (a `event_doctype`, an `event` and an optional
 `event_condition` as a field filter). I show the `when` and `plain_steps`
-lines to the person, then call `jarvis__save_routine` with the same arguments.
+and `changes` lines to the person, then call `jarvis__save_routine` with the same arguments.
 
 ## When something fails
 

@@ -36,6 +36,7 @@ from jarvis.agents import (
 	schedule_text,
 	self_routines,
 	step_registry,
+	step_words,
 	templates,
 	triggers,
 )
@@ -63,6 +64,7 @@ SPEC_KEYS = (
 	"answers",
 	"steps",
 	"trigger",
+	"ask_first",
 )
 GUIDE_FILE = Path(__file__).parent / "skills" / "agent-builder" / "SKILL.md"
 TRIGGER_KEYS = (
@@ -443,6 +445,14 @@ def propose_routine(**spec) -> dict:
 		}
 	try:
 		draft = _routine_draft(user, spec)
+	except step_registry.VagueSteps as e:
+		return {
+			"valid": False,
+			"problems": [a["ask"] for a in e.asks],
+			"ask": e.asks,
+			"plain_steps": [],
+			"note": _ASK_FIRST_NOTE,
+		}
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		return {"valid": False, "problems": [_plain(e)], "plain_steps": [], "note": _NOT_SAVED}
 	return {
@@ -451,6 +461,7 @@ def propose_routine(**spec) -> dict:
 		"title": draft["values"]["title"],
 		"agent": draft["values"]["agent"],
 		"when": _when_words(draft["values"]),
+		"changes": step_words.changes_words(draft["values"]["ask_first"]),
 		"plain_steps": _plain_steps(draft["steps"]),
 		"steps": [
 			{"step": s["step"], "label": s["label"], "params": json.loads(s["params_json"]), "out": s["out"]}
@@ -488,6 +499,11 @@ def save_routine(**spec) -> dict:
 
 
 _NOT_SAVED = "Nothing is saved."
+# A vague step: the model asks the person, in plain words, before it tries again.
+_ASK_FIRST_NOTE = (
+	"Nothing is saved. Some steps are not clear. Ask the person each question in ask, in plain "
+	"words and without step names, then check again with their answers."
+)
 # What an agent in its own chat reads to build a routine: it cannot reach the builder guide
 # (that comes from ``propose_agent``, refused there), so ``propose_routine`` with nothing to
 # check hands over the shapes (Amendments 21). Plain, no more than a few lines each.
@@ -498,16 +514,23 @@ GUIDE_TRIGGER = (
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
-	"from an earlier output; gate.approval {show, input_from} asks the person; erp.create_draft, "
-	"erp.update and erp.send_email change things and must come after gate.approval; "
+	"from an earlier output (the model fills values only). Changes, always explicit: "
+	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
+	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
+	"name or name_from, subject_from, body_from}. values_from/input_from is the step whose items it "
+	"works on; name_from and to_from are fields of the records an erp.list or erp.get found (never "
+	"of a think answer); fields are what it sets from each item; defaults are fixed values. "
 	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
 	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
 )
 GUIDE_RULES = (
-	"A routine is saved switched off; switch it on with the on action when the person asks. Reading and telling the person "
-	"needs no approval. To send the person a summary: erp.list, then think.json with "
-	"output_schema {text: string}, then notify.owner with body_from 'summary.text' (the out of "
-	"the think step is 'summary')."
+	"A routine is saved switched off; switch it on with the on action when the person asks. Every "
+	"change comes after all reads and think steps. If a change is not clear (which record, which "
+	"address, which fields), the check answers with ask: put those questions to the person. "
+	"ask_first: true makes each run ask the person once before it changes anything; the default "
+	"runs by itself. Reading and telling the person never asks. To send the person a summary: "
+	"erp.list, then think.json with output_schema {text: string}, then notify.owner with body_from "
+	"'summary.text' (the out of the think step is 'summary')."
 )
 
 
@@ -556,6 +579,7 @@ def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
 			for r in draft["steps"]
 		],
 		"trigger": {k: v for k, v in trigger.items() if v not in (None, "")},
+		"ask_first": bool(values["ask_first"]),
 	}
 	return call, draft
 
@@ -567,7 +591,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	saved)."""
 	agent = _own_agent(_text(spec.get("agent"), _("The agent")))
 	_require_agent(agent, user)
-	steps, trigger, title = _plan(spec)
+	steps, trigger, title, ask_first = _plan(spec)
 	rows = [
 		{
 			"step_no": n,
@@ -579,7 +603,13 @@ def _routine_draft(user: str, spec: dict) -> dict:
 		for n, s in enumerate(steps, start=1)
 	]
 	step_registry.check_steps(rows, agent=agent)
-	values = {"agent": agent, "title": title, "steps": rows, **_trigger_values(trigger)}
+	values = {
+		"agent": agent,
+		"title": title,
+		"steps": rows,
+		"ask_first": ask_first,
+		**_trigger_values(trigger),
+	}
 	if values["trigger_type"] == "document_event":
 		if not values.get("event_doctype") or not frappe.db.exists("DocType", values["event_doctype"]):
 			frappe.throw(_("Pick the document type that starts the routine."))
@@ -606,9 +636,10 @@ def _require_agent(agent: str, user: str) -> None:
 	frappe.throw(_(NOT_FOUND), frappe.PermissionError)
 
 
-def _plan(spec: dict) -> tuple[list[dict], dict, str]:
-	"""``(steps, trigger, title)`` from a template, or from steps the caller wrote. Steps
-	the caller wrote replace the template's; a trigger the caller wrote replaces its."""
+def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
+	"""``(steps, trigger, title, ask_first)`` from a template, or from steps the caller wrote.
+	Steps the caller wrote replace the template's; a trigger or ``ask_first`` the caller gave
+	replaces its."""
 	template = (
 		templates.render(templates.get_template(spec["template"]), spec.get("answers"))
 		if spec.get("template")
@@ -627,7 +658,12 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str]:
 	title = clean_label(title, MAX_TITLE, _("The title"))
 	if not title:
 		raise InvalidArgumentError("title is required")
-	return steps, trigger, title
+	ask_first = spec.get("ask_first")
+	if ask_first is None:
+		ask_first = (template or {}).get("ask_first")
+	if ask_first is not None and not isinstance(ask_first, bool | int):
+		frappe.throw(_("ask_first must be true or false."))
+	return steps, trigger, title, 1 if ask_first else 0
 
 
 def _step(n: int, item) -> dict:
@@ -696,18 +732,8 @@ def _when_words(values: dict) -> str:
 
 
 def _plain_steps(rows: list[dict]) -> list[str]:
-	"""One plain line per step: the step's own label, else the registry's, plus what it
-	touches."""
-	out = []
-	for row in rows:
-		spec = step_registry.spec(row["step"])
-		params = json.loads(row["params_json"])
-		label = row["label"] or spec.label
-		touches = params.get("doctype")
-		suffix = f" ({touches})" if touches else ""
-		note = " Waits for the person to approve." if spec.kind == "gate" else ""
-		out.append(f"{row['step_no']}. {label}{suffix}.{note}")
-	return out
+	"""One plain line per step, built from its saved params (``step_words``)."""
+	return step_words.plain_steps(rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -894,6 +920,10 @@ def _routine_card(user: str, call: dict) -> dict:
 		for r in draft["steps"]
 		if r["step"] in plan.WRITE_TOOLS
 	]
+	changes = step_words.changes_words(values["ask_first"])
+	if wills:
+		# Reads never ask: the setting is shown only for a routine that changes data.
+		wills.append(changes + ".")
 	return {
 		"kind": "routine",
 		"title": values["title"],
@@ -901,24 +931,19 @@ def _routine_card(user: str, call: dict) -> dict:
 		"agent_name": agent.agent_name,
 		"agent_owner": owner,
 		"trigger": _trigger_card(values),
-		"steps": [_card_step(row) for row in draft["steps"]],
+		"steps": [_card_step(n, row, draft["steps"]) for n, row in enumerate(draft["steps"], start=1)],
 		"will": wills,
+		"changes": changes if len(wills) else "",
 		"max_items": MAX_ITEMS,
 		"max_model_calls": MAX_MODEL_CALLS,
 		"enabled": False,
 	}
 
 
-def _card_step(row: dict) -> str:
-	"""One step in plain words. A label the model wrote never hides what the step is:
-	the registry's own name for it is shown beside a label that differs."""
-	spec = step_registry.spec(row["step"])
-	parts = [spec.label] if row["label"] and row["label"] != spec.label else []
-	doctype = json.loads(row["params_json"]).get("doctype")
-	if doctype:
-		parts.append(str(doctype))
-	line = (row["label"] or spec.label) + (f" ({', '.join(parts)})" if parts else "")
-	return line + (" Waits for you to approve." if spec.kind == "gate" else "")
+def _card_step(n: int, row: dict, rows: list[dict]) -> str:
+	"""One step in plain words, built from its saved params: what it finds or changes, on
+	which records, which fields. A label the model wrote is shown beside them, never instead."""
+	return step_words.step_line(n, row, step_registry.ordered(rows)[: n - 1])
 
 
 def _trigger_card(values: dict) -> dict:
@@ -1004,7 +1029,8 @@ def describe_save(tool: str, args: dict) -> str:
 		else ""
 	)
 	title = _shown(a.get("title") or a.get("template"), MAX_TITLE)
-	return f"Save routine {title}{extra}, switched off".strip()
+	asks = ", asks you before changes" if a.get("ask_first") else ""
+	return f"Save routine {title}{extra}{asks}, switched off".strip()
 
 
 def _shown(value, limit: int) -> str:

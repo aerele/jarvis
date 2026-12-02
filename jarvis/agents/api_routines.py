@@ -46,6 +46,8 @@ _ROUTINE_FIELDS = (
 	"max_items",
 	"max_model_calls",
 	"next_run_at",
+	"ask_first",
+	"needs_fix",
 )
 # What a copy takes from the template (never the owner, the switch or server fields).
 _COPY_FIELDS = (
@@ -61,6 +63,8 @@ _COPY_FIELDS = (
 	"event_condition",
 	"max_items",
 	"max_model_calls",
+	# A copy keeps "Ask me first": a copy never asks less than its template.
+	"ask_first",
 )
 _RUN_FIELDS = (
 	"name",
@@ -272,6 +276,7 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 				"step_no": s["step_no"],
 				"step": s["step"],
 				"label": s["label"],
+				"out": s.get("out") or "",
 				"params": step_registry.params_of(s) or {},
 			}
 			for s in steps
@@ -281,6 +286,10 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 		"routine_owner": row.routine_owner,
 		"is_owner": is_owner,
 		"is_template": not is_owner,
+		# M-104: "Run by itself" (0) or "Ask me first" (1) for ERP changes.
+		"ask_first": cint(row.get("ask_first")),
+		# A plain note when the routine was switched off for a step that is not clear.
+		"needs_fix": row.get("needs_fix") or "",
 	}
 
 
@@ -387,59 +396,49 @@ def _run_dtos(rows: list) -> list[dict]:
 
 
 def _gates(rows: list) -> dict:
-	"""``{run name: {name, status, can_act, items, labels, will}}`` for the runs waiting at their
-	gate. ``items`` are the exact values the gate stored for approval (the same snapshot
-	the write steps replay, in full, at most ``MAX_GATE_ITEMS``); ``will`` is the plain
-	words of what approving does; ``labels`` maps each item key to the DocType's field label
-	(display only, beside the snapshot)."""
+	"""``{run name: {name, status, can_act, items, labels, will}}`` for the runs waiting for
+	their owner's answer ("Ask me first"). ``items`` are the changes exactly as the card shows
+	them (``shown`` of the run's plan, the same plan the write steps replay, at most
+	``MAX_GATE_ITEMS``); ``will`` is the plain words of what approving does; ``labels`` maps
+	each key to the field label (display only)."""
 	waiting = {
 		r.approval_request: r.name for r in rows if r.status == "waiting_approval" and r.approval_request
 	}
 	if not waiting:
 		return {}
 	request, run = frappe.qb.DocType(APPROVAL_REQUEST), frappe.qb.DocType(RUN)
-	# system context: the gate requests of the caller's own waiting runs (rows filtered above)
+	# system context: the requests of the caller's own waiting runs (rows filtered above)
 	found = (
 		frappe.qb.from_(request)
 		.join(run)
 		.on(run.name == request.routine_run)
-		.select(request.name, request.status, run.state_json, run.current_step)
+		.select(request.name, request.status, run.state_json)
 		.where(request.name.isin(list(waiting)) & (run.name.isin(list(waiting.values()))))
 		.run(as_dict=True)
 	)
 	out = {}
 	for g in found:
-		snapshot = _snapshot(g.state_json, g.current_step, g.name)
-		items = [e.get("shown") or {} for e in snapshot.get("items") or []][:MAX_GATE_ITEMS]
+		from jarvis.agents.steps import plan
+
+		snapshot = _snapshot(g.state_json, g.name)
+		entries = (snapshot.get("items") or [])[:MAX_GATE_ITEMS]
 		out[waiting[g.name]] = {
 			"name": g.name,
 			"status": g.status,
 			"can_act": 1,  # the run person is the routine owner: _own_runs only returns their runs
-			"items": items,
-			"labels": _labels(g.state_json, g.current_step, items),
+			"items": [e.get("shown") or {} for e in entries],
+			"labels": plan.entry_labels(entries),
 			"will": list(snapshot.get("will") or []),
 		}
 	return out
 
 
-def _labels(state_json, gate_no, items: list) -> dict:
-	"""Field labels for the keys the approved items show (see ``plan.field_labels``)."""
+def _snapshot(state_json, request: str) -> dict:
+	"""The run's plan when it belongs to ``request``, else empty."""
 	from jarvis.agents.steps import plan
 
-	keys = list(dict.fromkeys(k for item in items if isinstance(item, dict) for k in item))
-	if not keys:
-		return {}
-	doctype = plan.items_doctype(_loads(state_json) or {}, cint(gate_no))
-	return plan.field_labels(doctype, keys)
-
-
-def _snapshot(state_json, gate_no, request: str) -> dict:
-	"""The gate's stored snapshot when it belongs to ``request``, else empty."""
-	from jarvis.agents.steps import GATE_KEY
-
-	state = _loads(state_json) or {}
-	snapshot = (state.get(GATE_KEY) or {}).get(str(cint(gate_no))) or {}
-	return snapshot if snapshot.get("request") == request else {}
+	_no, snapshot = plan.snapshot(_loads(state_json) or {})
+	return snapshot if snapshot and snapshot.get("request") == request else {}
 
 
 def _step_dto(s) -> dict:

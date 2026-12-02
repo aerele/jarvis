@@ -4,9 +4,9 @@ A handler is ``fn(ctx: StepContext, params: dict) -> output``. It runs under the
 run person's identity (the runner opens ``impersonate``), reads earlier outputs
 through ``ctx``, calls ERP tools only through ``ctx.read`` and ``ctx.commit`` (never
 direct DocType writes) and raises ``StepError`` with one plain sentence when it cannot
-finish. ``ctx.commit`` is the only way a step writes: it checks the approval, skips an
-item a run of this lineage already committed (``__committed__`` keys), and records the
-key in the same transaction as the write.
+finish. ``ctx.commit`` is the only way a step writes: it checks the call against the saved
+step (``plan.match_saved``) and who may write, skips an item a run of this lineage already
+committed (``__committed__`` keys), and records the key in the same transaction as the write.
 """
 
 from __future__ import annotations
@@ -27,8 +27,11 @@ CHAT_KEY = "__chat__"
 # The Telegram chat a run was started from by a button (``telegram_buttons``): ``{account,
 # sender}``. Its result goes back to that chat (``run_reply``); a retry does not keep it.
 TELEGRAM_KEY = "__telegram__"
-# The gate's approved write plan per gate step_no (``steps.plan``).
+# The run's write plan, at the step_no of its first write step (``steps.plan``). The key name
+# is kept from the retired approval gate so stored runs and the run view read the same.
 GATE_KEY = "__gate__"
+# Plain lines for the run result: changes refused or skipped (``steps.plan.note``).
+NOTES_KEY = "__notes__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
 META_KEYS = (
@@ -41,6 +44,7 @@ META_KEYS = (
 	SOURCES_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
+	NOTES_KEY,
 )
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.
@@ -80,7 +84,7 @@ class RunLost(Exception):
 
 
 class GateParked(Exception):
-	"""The gate created an approval request; the run waits for it."""
+	"""The run prepared its changes and asked the routine owner ("Ask me first"); it waits."""
 
 	def __init__(self, request: str):
 		super().__init__(request)
@@ -113,7 +117,7 @@ class StepContext:
 	job_token: str | None = None
 	# Lineage of this step's output, ``{"" or key: [sources per item]}`` (``steps.plan``).
 	out_sources: dict = field(default_factory=dict)
-	# A plain line the run ends with when the gate had nothing to offer.
+	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
 
 	# reading earlier outputs
@@ -163,24 +167,32 @@ class StepContext:
 				continue
 			raise tool_error(envelope)
 
-	def commit(self, index: int, tool: str, args: dict):
-		"""Run a write tool for item ``index`` as the approver, once per run lineage.
-		Returns the tool's data, or None when an earlier run already committed it."""
+	def commit(self, index: int, entry: dict, row: dict):
+		"""Make one prepared change (``entry`` of the plan) for item ``index`` as the routine
+		owner, once per run lineage. Returns the tool's data, or None when an earlier run already
+		committed it, or when it was refused: a call that is not what the saved step ``row``
+		allows (``plan.match_saved``) or one the owner has no permission for. A refused change
+		goes to the exceptions and the run notes, and an audit row records it."""
 		from jarvis._session import impersonate
 		from jarvis.agents import runner
+		from jarvis.agents.steps import plan
 
 		key = f"{self.step_no}:{index}"
 		if key in self.state.setdefault(COMMITTED_KEY, []):
 			return None
-		approver = runner._check_approver(self)
-		self.run_as = approver
+		tool, args = entry.get("tool"), entry.get("args") or {}
+		if problem := plan.match_saved(row, entry):
+			self.refuse(index, entry, _differs(self.step_no, problem))
+			return None
+		writer = runner._check_writer(self)
+		self.run_as = writer
 		for attempt in range(len(BACKOFF_S) + 1):
 			self.hold_run()
 			savepoint = f"routine_item_{frappe.generate_hash(length=8)}"
 			frappe.db.savepoint(savepoint)
 			try:
-				with impersonate(approver):
-					envelope = runner._write(tool, args, self.run)
+				with impersonate(writer):
+					envelope = runner._write(tool, args, self.run, self.provenance())
 			except Exception:
 				_rollback_to(savepoint)
 				raise
@@ -195,7 +207,44 @@ class StepContext:
 					return None
 				runner._sleep(BACKOFF_S[attempt])
 				continue
-			raise tool_error(envelope)
+			error = tool_error(envelope)
+			if error.code == "permission_denied":
+				self.skip(index, entry, _no_permission(tool, args))
+				return None
+			raise error
+
+	def provenance(self) -> str:
+		"""``approval`` for a run the owner approved ("Ask me first"), else ``auto_apply``."""
+		from jarvis.agents.steps import plan
+
+		_no, snap = plan.snapshot(self.state)
+		return "approval" if (snap or {}).get("ask") else "auto_apply"
+
+	def refuse(self, index: int, entry: dict, line: str) -> None:
+		"""A change that differs from its saved step: never written, logged, listed."""
+		from jarvis import agent_audit
+		from jarvis.agents.steps import plan
+
+		agent_audit.record_write(
+			actor=self.run_user,
+			tool=entry.get("tool") or "",
+			args=entry.get("args") if isinstance(entry.get("args"), dict) else {},
+			result=None,
+			outcome="refused",
+			provenance=self.provenance(),
+			provenance_name=self.run,
+		)
+		self.exceptions.append({"step_no": self.step_no, "item": index, "code": "differs", "errors": [line]})
+		plan.note(self.state, line)
+
+	def skip(self, index: int, entry: dict, line: str) -> None:
+		"""A change the owner may not make: not written, one plain line in the run result."""
+		from jarvis.agents.steps import plan
+
+		self.exceptions.append(
+			{"step_no": self.step_no, "item": index, "code": "permission_denied", "errors": [line]}
+		)
+		plan.note(self.state, line)
 
 	def hold_run(self) -> None:
 		"""Lock the run row and require that it is still ``running`` and still this
@@ -208,6 +257,19 @@ class StepContext:
 		)
 		if not row or row.status != "running" or row.job_token != self.job_token:
 			raise RunLost()
+
+
+def _differs(step_no: int, problem: str) -> str:
+	return plain(f"Step {step_no}: a change was refused because {problem}.")
+
+
+def _no_permission(tool: str, args: dict) -> str:
+	doctype, name = args.get("doctype") or "", args.get("name") or ""
+	if tool == "create_doc":
+		return plain(f"You may not create a {doctype}, so it was not created.")
+	if tool == "send_email":
+		return plain(f"You may not send email about {doctype} {name}, so it was not sent.")
+	return plain(f"You may not change {doctype} {name}, so it was not changed.")
 
 
 def _mark_touched(tool: str, args: dict, data) -> None:

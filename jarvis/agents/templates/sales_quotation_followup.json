@@ -1,11 +1,20 @@
 {
 	"key": "sales_quotation_followup",
 	"title": "Sales quotation follow-up",
-	"summary": "Each weekday morning, find open quotations, write a short follow-up email for each, and send them after you approve.",
-	"roles": ["Sales User", "Sales Manager"],
-	"tools": ["get_list", "send_email"],
+	"summary": "Each weekday morning, find open quotations, write a short follow-up email for each, and email the quotation's contact after you approve.",
+	"roles": [
+		"Sales User",
+		"Sales Manager"
+	],
+	"tools": [
+		"get_list",
+		"send_email"
+	],
 	"questions": [],
-	"trigger": {"type": "schedule", "cron": "0 9 * * 1-5"},
+	"trigger": {
+		"type": "schedule",
+		"cron": "0 9 * * 1-5"
+	},
 	"steps": [
 		{
 			"step": "erp.list",
@@ -13,8 +22,17 @@
 			"out": "quotes",
 			"params": {
 				"doctype": "Quotation",
-				"filters": {"status": "Open", "docstatus": 1},
-				"fields": ["name", "party_name", "contact_email", "grand_total", "transaction_date"],
+				"filters": {
+					"status": "Open",
+					"docstatus": 1
+				},
+				"fields": [
+					"name",
+					"party_name",
+					"contact_email",
+					"grand_total",
+					"transaction_date"
+				],
 				"order_by": "transaction_date asc",
 				"limit": 20
 			}
@@ -24,31 +42,35 @@
 			"label": "Write a follow-up for each quotation",
 			"out": "mails",
 			"params": {
-				"prompt": "Write a short, polite follow-up email about this open quotation. Ask if the customer has questions. Do not promise a price, discount or delivery date. Copy name, party_name and contact_email exactly from the input.",
+				"prompt": "Write a short, polite follow-up email about this open quotation. Ask if the customer has questions. Do not promise a price, discount or delivery date.",
 				"input_from": "quotes",
 				"for_each": true,
 				"output_schema": {
 					"type": "object",
-					"required": ["name", "party_name", "contact_email", "subject", "body"],
+					"required": [
+						"subject",
+						"body"
+					],
 					"properties": {
-						"name": {"type": "string"},
-						"party_name": {"type": "string"},
-						"contact_email": {"type": "string"},
-						"subject": {"type": "string"},
-						"body": {"type": "string"}
+						"subject": {
+							"type": "string"
+						},
+						"body": {
+							"type": "string"
+						}
 					}
 				},
-				"validators": ["required_fields", "names_and_numbers_from_input", "no_price_promises", "max_length:1500"]
+				"validators": [
+					"required_fields",
+					"names_and_numbers_from_input",
+					"no_price_promises",
+					"max_length:1500"
+				]
 			}
 		},
 		{
-			"step": "gate.approval",
-			"label": "You approve the emails",
-			"params": {"input_from": "mails", "show": ["name", "party_name", "contact_email", "subject", "body"]}
-		},
-		{
 			"step": "erp.send_email",
-			"label": "Send the approved emails",
+			"label": "Email each follow-up to the quotation's contact",
 			"params": {
 				"input_from": "mails",
 				"to_from": "contact_email",
@@ -58,5 +80,6 @@
 				"name_from": "name"
 			}
 		}
-	]
+	],
+	"ask_first": true
 }

@@ -1,10 +1,10 @@
-"""ERP steps: read with the person's permissions, write only after the gate.
+"""ERP steps: read with the person's permissions, write exactly what the saved step says.
 
 Every call goes through an existing tool (``get_list``, ``get_doc``, ``create_doc``,
 ``update_doc``, ``send_email``), never a direct DocType write, so the tool's own
 permission checks, the write-risk guard and the audit rows apply. A write step never
-reads the items: it replays the arguments its gate built and the owner approved
-(``steps.plan.approved``)."""
+reads the items: it replays the calls the run prepared from its saved params
+(``steps.plan.planned``), each checked against the saved step once more in ``commit``."""
 
 from __future__ import annotations
 
@@ -48,5 +48,7 @@ def send_email(ctx: StepContext, params: dict) -> list:
 
 
 def _replay(ctx: StepContext, step: str) -> list:
-	tool = plan.WRITE_TOOLS[step]
-	return [ctx.commit(i, tool, args) for i, args in plan.approved(ctx, step)]
+	row = next(
+		r for r in plan.write_rows(ctx.state, ctx.step_no) if int(r.get("step_no") or 0) == ctx.step_no
+	)
+	return [ctx.commit(entry["i"], entry, row) for entry in plan.planned(ctx, step)]

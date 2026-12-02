@@ -24,7 +24,9 @@ MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
 TRIGGERS = ("manual", "schedule", "document_event")
 EVENTS = ("after_insert", "on_update", "on_submit")
-_SERVER_FIELDS = ("version", "next_run_at")
+# ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 34); it
+# clears itself when the steps pass the checks again.
+_SERVER_FIELDS = ("version", "next_run_at", "needs_fix")
 
 
 class JarvisRoutine(NotRenamable, Document):
@@ -111,7 +113,8 @@ class JarvisRoutine(NotRenamable, Document):
 			)
 
 	def _keep_server_fields(self):
-		"""``version`` and ``next_run_at`` are written by the server with ``db.set_value``."""
+		"""``version``, ``next_run_at`` and ``needs_fix`` are written by the server with
+		``db.set_value``."""
 		before = self.get_doc_before_save()
 		for field in _SERVER_FIELDS:
 			if before:
@@ -197,10 +200,11 @@ class JarvisRoutine(NotRenamable, Document):
 
 	def _validate_steps(self):
 		"""Each step names a registry step with good params, reads only outputs made
-		before it, writes only after a gate, and calls only tools on the agent's list
-		(``step_registry.check_steps``). Checked when the steps or the agent change or
-		the routine is switched on, so a routine whose agent later lost a tool can still
-		be switched off or saved; the runner checks the tools again on every run."""
+		before it, every write step is explicit and comes last, and only tools on the
+		agent's list are called (``step_registry.check_steps``). Checked when the steps or
+		the agent change or the routine is switched on, so a routine whose agent later lost
+		a tool can still be switched off or saved; the runner checks the tools again on
+		every run. Steps that pass clear the ``needs_fix`` note."""
 		from jarvis.agents import step_registry
 
 		for row in self.steps or []:
@@ -217,6 +221,7 @@ class JarvisRoutine(NotRenamable, Document):
 		):
 			return
 		step_registry.check_steps([row.as_dict() for row in self.steps or []], agent=self.agent)
+		self.needs_fix = None
 
 
 def _steps_of(doc) -> list[tuple]:
