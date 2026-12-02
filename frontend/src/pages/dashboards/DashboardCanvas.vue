@@ -473,7 +473,8 @@ function onMessage(e) {
 		}
 	} else if (d.type === "page-error") {
 		// The page's own script crashed: the tile would sit on "Loading..." forever.
-		buildError.value = `This dashboard's page failed to load: ${String(d.message || "").slice(0, 300)}`;
+		const reason = String(d.message || "").slice(0, 300);
+		buildError.value = `This dashboard's page failed to load: ${reason}`;
 		stopLoading();
 		emit("state", "error");
 	} else if (d.type === "height") {
