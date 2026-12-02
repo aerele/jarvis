@@ -48,6 +48,8 @@ DAYS_CONF = "computer_keep_days"
 DEFAULTS = {TOTAL_CONF: 50, FILE_CONF: 20, COUNT_CONF: 200, DAYS_CONF: 30}
 
 SAVE_EVERY_S = 300
+RESTORE_STALE_S = 120
+RESTORE_PLAN_MAX = 1000
 TTL_CONF = "computer_pool_ttl_s"  # the pool's time limit (its ttl_s), 3600 unless set
 POOL_TTL_S = 3600
 NEAR_TTL_S = 330
@@ -232,7 +234,14 @@ def after_open(agent: str, person: str, session: str, saving_previous: bool = Fa
 	if kept["count"] or saving_previous:
 		out["restoring"] = max(kept["count"], 1)
 		frappe.db.set_value(SESSION, session, "restore_state", "restoring", update_modified=False)
-		_enqueue("jarvis.agents.computer_keep.restore_job", f"restore-{session}", session=session)
+		if kept["count"] and not saving_previous:
+			# The PLAN goes to the pool now (one call, a few ms): from the first read the pool
+			# knows which files are still coming and waits for them instead of answering "no
+			# such file". The copy itself runs in the background (live defect 2026-12-02).
+			_plan_now(session, agent, person)
+		_enqueue(
+			"jarvis.agents.computer_keep.restore_job", f"restore-{session}", queue="long", session=session
+		)
 	note = say_not_kept(not_kept_last_time(agent, person))
 	if note:
 		out["not_kept"] = note
@@ -263,11 +272,64 @@ def close_note(name: str) -> str:
 	return f"{text} {note}" if note else text
 
 
-def _enqueue(method: str, key: str, **kw) -> None:
+def _plan_now(session: str, agent: str, person: str) -> None:
+	"""Hand the pool the restore plan inline. Best effort: the background job sends it too."""
+	from jarvis.agents import computer
+
+	lease = frappe.db.get_value(SESSION, session, "lease")
+	paths = [r.path for r in _rows(agent, person, ["path", "mtime"])][:RESTORE_PLAN_MAX]
+	try:
+		computer.pool_call(
+			"POST",
+			f"/v1/computer/{lease}/work/restore-plan",
+			{"paths": paths},
+			timeout=computer.STATUS_TIMEOUT_S,
+		)
+	except computer.ComputerError:
+		pass
+
+
+def restoring(session: str) -> bool:
+	"""The session's kept folder is still being copied back."""
+	return frappe.db.get_value(SESSION, session, "restore_state") == "restoring"
+
+
+def restore_one(session: str, path: str) -> None:
+	"""Copy ONE kept file into the computer now (an agent call needs it before the background
+	copy got to it). Only while restoring; nothing when the box has it already. Never raises."""
+	from jarvis.agents import computer
+
+	try:
+		row = frappe.db.get_value(
+			SESSION, session, ["name", "agent", "person", "lease", "restore_state"], as_dict=True
+		)
+		if not row or row.restore_state != "restoring" or not enabled():
+			return
+		rel = path[len("/work/") :] if path.startswith("/work/") else path
+		kept = frappe.db.get_value(
+			FILE_DT,
+			{"agent": row.agent, "person": row.person, "path": rel},
+			["name", "file", "sha256", "last_session"],
+			as_dict=True,
+		)
+		if not kept or kept.last_session == session or not may_keep(row.agent, row.person):
+			return
+		blob = _file_bytes(kept.file)
+		if blob is None or hashlib.sha256(blob).hexdigest() != kept.sha256:
+			return
+		_put(row.lease, rel, blob, kept.sha256)
+		frappe.db.set_value(
+			FILE_DT, kept.name, {"last_session": session, "used_at": now_datetime()}, update_modified=False
+		)
+	except computer.ComputerError:
+		return
+
+
+def _enqueue(method: str, key: str, queue: str = "short", **kw) -> None:
 	try:
 		frappe.enqueue(
 			method,
-			queue="short",
+			queue=queue,
 			job_id=f"jarvis-computer-keep-{key}",
 			deduplicate=True,
 			enqueue_after_commit=True,
@@ -287,9 +349,27 @@ def tick() -> None:
 	if not enabled():
 		return
 	# system context: the scheduler looks at every person's open computer.
-	for name in frappe.get_all(SESSION, filters={"state": "ready"}, pluck="name"):
-		_enqueue("jarvis.agents.computer_keep.check_job", f"check-{name}", session=name)
 	now = now_datetime()
+	for row in frappe.get_all(
+		SESSION, filters={"state": "ready"}, fields=["name", "restore_state", "started_at"]
+	):
+		_enqueue("jarvis.agents.computer_keep.check_job", f"check-{row.name}", session=row.name)
+		if (
+			row.restore_state == "restoring"
+			and (now - get_datetime(row.started_at)).total_seconds() > RESTORE_STALE_S
+		):
+			# A copy that has not finished in time (a lost or late job): queue it again.
+			_enqueue(
+				"jarvis.agents.computer_keep.restore_job",
+				f"restore-{row.name}",
+				queue="long",
+				session=row.name,
+			)
+	# A computer that closed while its copy was owed never stays "restoring".
+	for name in frappe.get_all(
+		SESSION, filters={"state": "closed", "restore_state": "restoring"}, pluck="name"
+	):
+		_set(name, restore_state="failed")
 	for row in frappe.get_all(
 		SESSION, filters={"state": "closed", "keep_state": "final"}, fields=["name", "closed_at"]
 	):
@@ -381,7 +461,10 @@ def restore_job(session: str) -> None:
 	from jarvis.agents import computer
 
 	row = _session(session)
-	if not row or row.state != "ready" or row.restore_state != "restoring":
+	if not row or row.restore_state != "restoring":
+		return
+	if row.state != "ready":
+		_set(session, restore_state="failed")  # the computer went first: never leave "restoring"
 		return
 	_wait_for_final_saves(row)
 	started = time.monotonic()
