@@ -237,7 +237,8 @@ class TestFilesInPrivate(FilesCase):
 
 	def test_the_cap_never_passes_the_sites_own_upload_limit(self):
 		with patch.dict(frappe.conf, {cf.CONF_IN_MB: 50, "max_file_size": 5 * cf.MB}):
-			self.assertEqual(cf.in_cap_bytes(), 5 * cf.MB)
+			# The request limit is max_file_size too, and the bytes go base64.
+			self.assertEqual(cf.in_cap_bytes(), int(5 * cf.MB * 0.72))
 
 	def test_bad_types_and_audio_are_refused_plainly(self):
 		self.assertEqual(self.file_in(EXE, name="invoice.pdf"), {"ok": False, "text": cf.BAD_TYPE})
