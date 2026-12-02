@@ -573,7 +573,10 @@ class TestFileCards(FilesCase):
 			update_modified=False,
 		)
 		fdoc = self.own_file("bill.pdf", PDF)
-		todo = frappe.get_doc({"doctype": "ToDo", "description": "tg-approve attach"}).insert(ignore_permissions=True)
+		with _as(OWNER):
+			todo = frappe.get_doc(
+				{"doctype": "ToDo", "description": "tg-approve attach", "allocated_to": OWNER}
+			).insert()
 		frappe.db.commit()
 		args = {"file_url": fdoc.file_url, "target_doctype": "ToDo", "target_name": todo.name}
 		out = self.park(tool="attach_to_doc", args=args)
