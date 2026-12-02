@@ -32,7 +32,7 @@ def _wav(seconds: int = 3) -> bytes:
 	rate = 16000 * 2
 	return (
 		b"RIFF" + struct.pack("<I", 36 + rate * seconds) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, rate, 2, 16)
-		+ b"data" + struct.pack("<I", rate * seconds) + b"\x00" * 64
+		+ b"data" + struct.pack("<I", rate * seconds) + b"\x00" * (rate * seconds)
 	)
 
 

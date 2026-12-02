@@ -365,7 +365,7 @@ def _voice_in(log: _Audit, place: Place, user: str, row, content: bytes, raw_nam
 	``agents_channel_voice_per_day`` provider calls per person and agent."""
 	from jarvis.chat import voice
 
-	log.kind = VOICE
+	log.kind, log.file_name = VOICE, ""  # the sender's file name is not kept for a voice note
 	log.duration = audio_seconds(content) or 0
 	if not voice_ready():
 		_voice_log("stt_off", row)
