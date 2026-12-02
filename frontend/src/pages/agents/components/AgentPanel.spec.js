@@ -5,16 +5,37 @@ const fw = vi.hoisted(() => ({ deleteAgent: vi.fn() }));
 const ua = vi.hoisted(() => ({ resetUserAgentChat: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => fw);
 vi.mock("@/api/userAgents", () => ua);
-vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+// TabButtons: one radio-like button per option; the model is the option's value.
+vi.mock("frappe-ui", async () => ({
+	...(await import("./frappeUiStubs.js")).stubs,
+	TabButtons: {
+		props: ["buttons", "modelValue"],
+		emits: ["update:modelValue"],
+		template: `<div class="tab-buttons"><button v-for="b in buttons" :key="b.value" class="tab" :data-tab="b.value" :aria-selected="modelValue === b.value" @click="$emit('update:modelValue', b.value)">{{ b.label }}</button></div>`,
+	},
+}));
+const runsSection = vi.hoisted(() => ({ hasRuns: true, openRuns: vi.fn() }));
 vi.mock("./AgentRunsSection.vue", () => ({
-	default: { template: "<div data-section='runs'><slot name='routines' /></div>" },
+	default: {
+		template:
+			"<div data-section='runs'><slot :has-runs='runsSection.hasRuns' :open-runs='runsSection.openRuns' /></div>",
+		setup: () => ({ runsSection }),
+	},
+}));
+vi.mock("./AgentLibrarySection.vue", () => ({
+	default: {
+		props: ["agent", "active"],
+		emits: ["count"],
+		template:
+			"<div data-section='library' :data-active='String(active)'><button class='lib-count' @click=\"$emit('count', 11)\" /></div>",
+	},
 }));
 vi.mock("./AgentRoutinesSection.vue", () => ({
 	default: {
-		props: ["agent", "thread"],
-		emits: ["ask"],
+		props: ["agent", "thread", "hasRuns"],
+		emits: ["ask", "view-runs"],
 		template:
-			"<div data-section='routines' :data-thread='thread'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /></div>",
+			"<div data-section='routines' :data-thread='thread' :data-has-runs='String(hasRuns)'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='view-runs' @click=\"$emit('view-runs')\" /></div>",
 	},
 }));
 vi.mock("./AgentAppsSection.vue", () => ({
@@ -53,39 +74,84 @@ beforeEach(() => {
 	ua.resetUserAgentChat.mockReset();
 });
 
-describe("AgentPanel as an Activity column", () => {
-	it("is one scrollable column with no tabs and no brief", () => {
+describe("AgentPanel as one column with an Activity | Library switch", () => {
+	it("is one scrollable column with the two-view switch and no brief", () => {
 		const w = mountPanel();
 		expect(w.find("[data-activity]").classes()).toContain("overflow-y-auto");
-		expect(w.find(".tabs").exists()).toBe(false);
+		expect(w.find("[data-panel-tabs]").exists()).toBe(true);
+		expect(w.findAll(".tab").map((t) => t.text())).toEqual(["Activity", "Library"]);
 		expect(w.text()).not.toMatch(/Brief|Integrations|Memories/);
 		expect(w.find("h2.sr-only").text()).toBe("Activity");
 	});
 
-	it("shows runs (with the routines and the computer in between), apps and Telegram to the owner", () => {
+	it("shows runs, routines, computer, one Connections card with Apps and Telegram to the owner", () => {
 		expect(sections(mountPanel())).toEqual([
 			"runs",
 			"routines",
 			"computer",
+			"connections",
+			"apps",
+			"telegram",
+			"library",
+		]);
+		const conn = mountPanel().find("[data-section='connections']");
+		expect(conn.find("h3").text()).toBe("Connections");
+		expect(conn.findAll("[data-section]").map((n) => n.attributes("data-section"))).toEqual([
 			"apps",
 			"telegram",
 		]);
-		expect(mountPanel().find("[data-section='runs'] [data-section='routines']").exists()).toBe(
-			true
-		);
 	});
 
-	it("keeps runs for a shared person: they run their own copies and may approve a waiting one", () => {
+	it("keeps runs for a shared person but no Telegram row", () => {
 		const w = mountPanel({ agent: agent({ is_owner: false, can_edit: false }) });
-		expect(sections(w)).toEqual(["runs", "routines", "computer", "apps"]);
+		expect(sections(w)).toEqual([
+			"runs",
+			"routines",
+			"computer",
+			"connections",
+			"apps",
+			"library",
+		]);
 	});
 
-	it("adds the Computer placeholder directly below Routines and no other placeholder", () => {
+	it("has no Recent runs list and no Waiting for you label", () => {
 		const w = mountPanel();
-		const runs = w.find("[data-section='runs']");
-		const inner = runs.findAll("[data-section]").map((s) => s.attributes("data-section"));
-		expect(inner).toEqual(["routines", "computer"]);
-		expect(w.text()).not.toMatch(/Library|Voice|Suggested/);
+		expect(w.find("[data-section='recent']").exists()).toBe(false);
+		expect(w.text()).not.toMatch(/Recent runs|Waiting for you/);
+	});
+
+	it("switches views with v-show: both stay mounted and nothing remounts", async () => {
+		const w = mountPanel();
+		// v-show only sets display: none, so the views stay in the DOM
+		const hidden = (view) =>
+			/display: none/.test(w.find(`[data-view='${view}']`).attributes("style") || "");
+		const lib = w.find("[data-section='library']").element;
+		const routines = w.find("[data-section='routines']").element;
+		expect([hidden("activity"), hidden("library")]).toEqual([false, true]);
+		expect(w.find("[data-section='library']").attributes("data-active")).toBe("false");
+		await w.find("[data-tab='library']").trigger("click");
+		await flushPromises();
+		expect([hidden("activity"), hidden("library")]).toEqual([true, false]);
+		expect(w.find("[data-section='library']").attributes("data-active")).toBe("true");
+		await w.find("[data-tab='activity']").trigger("click");
+		await flushPromises();
+		expect([hidden("activity"), hidden("library")]).toEqual([false, true]);
+		expect(w.find("[data-section='library']").element).toBe(lib);
+		expect(w.find("[data-section='routines']").element).toBe(routines);
+	});
+
+	it("shows the Library item count in its label once there are items", async () => {
+		const w = mountPanel();
+		expect(w.find("[data-tab='library']").text()).toBe("Library");
+		await w.find(".lib-count").trigger("click");
+		expect(w.find("[data-tab='library']").text()).toBe("Library 11");
+	});
+
+	it("hands the run count and View runs between the routines and the runs section", async () => {
+		const w = mountPanel();
+		expect(w.find("[data-section='routines']").attributes("data-has-runs")).toBe("true");
+		await w.find(".view-runs").trigger("click");
+		expect(runsSection.openRuns).toHaveBeenCalledTimes(1);
 	});
 
 	it("passes a sentence from New routine up to the frame", async () => {
@@ -137,6 +203,14 @@ describe("AgentPanel header", () => {
 		const w = mountPanel({ agent: agent({ is_owner: false }) });
 		expect(w.find("[data-label='Share']").exists()).toBe(false);
 		expect(w.text()).toContain("Shared with you");
+	});
+
+	it("puts the Shared with you badge under the name, where Share sits for the owner", () => {
+		const w = mountPanel({ agent: agent({ is_owner: false }) });
+		const head = w.find("[data-panel-head]");
+		const html = head.html();
+		expect(html.indexOf("Sales bot")).toBeLessThan(html.indexOf("Shared with you"));
+		expect(head.find("[data-agent-name]").text()).not.toContain("Shared with you");
 	});
 
 	it("gives everyone the gear, a shared person too, and opens the settings", async () => {

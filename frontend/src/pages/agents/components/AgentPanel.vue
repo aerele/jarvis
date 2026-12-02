@@ -24,51 +24,77 @@
 					/>
 				</Tooltip>
 			</div>
-			<AgentAvatar :avatar="agent.avatar" size="xl" />
-			<div class="flex max-w-full min-w-0 items-center justify-center gap-2">
-				<span class="truncate text-lg font-medium text-ink-gray-9">{{
-					agent.agent_name
-				}}</span>
-				<Badge
-					v-if="!agent.is_owner"
-					variant="subtle"
-					theme="gray"
-					label="Shared with you"
-				/>
-			</div>
+			<AgentAvatar :avatar="agent.avatar" size="xl" animated />
+			<span
+				class="max-w-full min-w-0 truncate text-lg font-medium text-ink-gray-9"
+				data-agent-name
+				>{{ agent.agent_name }}</span
+			>
+			<!-- Under the name: Share for the owner, "Shared with you" for everyone else. -->
 			<Button
 				v-if="agent.is_owner"
 				label="Share"
 				iconLeft="users"
 				@click="accessOpen = true"
 			/>
+			<Badge v-else variant="subtle" theme="gray" label="Shared with you" />
 		</div>
 
-		<!-- One column, no tabs: what is waiting, the routines, the latest runs, the apps. -->
+		<!-- One scrollable column: Needs you, the Activity | Library switch, then the view. Both
+		     views stay mounted (v-show), so switching refetches nothing. -->
 		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
 			<h2 class="sr-only">Activity</h2>
 			<div class="flex flex-col gap-6 px-5 pb-6 pt-3">
 				<!-- A shared person has runs too (their own copies of routines): the run view with
 				     its Approve and Reject must stay reachable for them. -->
 				<AgentRunsSection :key="'runs-' + agent.name" :agent="agent" :tick="tick">
-					<template #routines>
-						<AgentRoutinesSection
-							:key="'routines-' + agent.name"
-							:agent="agent"
-							:thread="thread"
-							:tick="tick"
-							@ask="(text) => emit('ask', text)"
+					<template #default="{ hasRuns, openRuns }">
+						<TabButtons
+							data-panel-tabs
+							class="w-full [&>div]:flex [&>div]:w-full"
+							:buttons="tabButtons"
+							v-model="tab"
 						/>
-						<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
+						<div
+							v-show="tab === 'activity'"
+							data-view="activity"
+							class="flex flex-col gap-6"
+						>
+							<AgentRoutinesSection
+								:key="'routines-' + agent.name"
+								:agent="agent"
+								:thread="thread"
+								:tick="tick"
+								:has-runs="hasRuns"
+								@ask="(text) => emit('ask', text)"
+								@view-runs="openRuns"
+							/>
+							<AgentComputerSection :agent="agent" @setup="openComputerSettings" />
+							<section data-section="connections" class="flex flex-col gap-2">
+								<h3 class="px-1 text-sm text-ink-gray-7">Connections</h3>
+								<div
+									class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
+								>
+									<AgentAppsSection />
+									<AgentTelegramSection
+										v-if="agent.is_owner"
+										:key="'telegram-' + agent.name"
+										:agent="agent"
+										@updated="(a) => emit('updated', a)"
+									/>
+								</div>
+							</section>
+						</div>
+						<div v-show="tab === 'library'" data-view="library">
+							<AgentLibrarySection
+								:key="'library-' + agent.name"
+								:agent="agent"
+								:active="tab === 'library'"
+								@count="(n) => (libraryCount = n)"
+							/>
+						</div>
 					</template>
 				</AgentRunsSection>
-				<AgentAppsSection />
-				<AgentTelegramSection
-					v-if="agent.is_owner"
-					:key="'telegram-' + agent.name"
-					:agent="agent"
-					@updated="(a) => emit('updated', a)"
-				/>
 			</div>
 		</div>
 
@@ -106,18 +132,21 @@
 </template>
 
 <script setup>
-// The selected agent as a column beside its chat: a head (large avatar, name, Share, the gear for
-// its settings, a hide control) and one scrollable Activity column: Waiting for you, Routines, Recent runs,
-// Apps and, for the owner, Telegram. The settings Dialog holds the rest (name, look, brief,
+// The selected agent as a column beside its chat: a head (large avatar, name, Share for the owner
+// or "Shared with you" for a shared person, the gear for its settings, a hide control), then one
+// scrollable column: Needs you (only when a run waits), an Activity | Library switch, and the
+// view. Activity = Routines (2 rows, View all, View runs), Computer and Connections (Apps and,
+// for the owner, Telegram); Library = what the agent made or kept. Both views stay mounted. The settings Dialog holds the rest (name, look, brief,
 // what it may do, model, memory, Enabled, Start over, Delete). The chat itself is the page.
-import { ref, watch } from "vue";
-import { Badge, Button, Tooltip, toast } from "frappe-ui";
+import { computed, ref, watch } from "vue";
+import { Badge, Button, TabButtons, Tooltip, toast } from "frappe-ui";
 import { deleteAgent } from "@/api/agentsFramework";
 import { resetUserAgentChat } from "@/api/userAgents";
 import { errHtml } from "@/lib/errors";
 import { useAgentRefresh } from "@/lib/agentRefresh";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentAppsSection from "./AgentAppsSection.vue";
+import AgentLibrarySection from "./AgentLibrarySection.vue";
 import AgentComputerSection from "./AgentComputerSection.vue";
 import AgentRoutinesSection from "./AgentRoutinesSection.vue";
 import AgentRunsSection from "./AgentRunsSection.vue";
@@ -143,6 +172,18 @@ const tick = ref(0);
 const bump = () => tick.value++;
 watch(() => props.refreshKey, bump);
 useAgentRefresh(bump, { intervalMs: 30000 });
+
+// Activity (routines, computer, connections) or Library; the Library label carries its count.
+const tab = ref("activity");
+const libraryCount = ref(0);
+const tabButtons = computed(() => [
+	{ label: "Activity", value: "activity", class: "flex-1" },
+	{
+		label: libraryCount.value > 0 ? `Library ${libraryCount.value}` : "Library",
+		value: "library",
+		class: "flex-1",
+	},
+]);
 
 const settingsOpen = ref(false);
 // the part of the settings to scroll to when they open from a card ("computer")

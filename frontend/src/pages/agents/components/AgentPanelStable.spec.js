@@ -32,8 +32,8 @@ const agent = {
 const Host = {
 	components: { AgentRunsSection, AgentRoutinesSection, AgentComputerSection },
 	props: ["agent", "tick"],
-	template: `<div id="root"><AgentRunsSection :agent="agent" :tick="tick"><template #routines>
-		<AgentRoutinesSection :agent="agent" :tick="tick" /><AgentComputerSection :agent="agent" />
+	template: `<div id="root"><AgentRunsSection :agent="agent" :tick="tick"><template #default="{ hasRuns, openRuns }">
+		<AgentRoutinesSection :agent="agent" :tick="tick" :has-runs="hasRuns" @view-runs="openRuns" /><AgentComputerSection :agent="agent" />
 	</template></AgentRunsSection></div>`,
 };
 const run = (name, status = "completed") => ({
@@ -120,13 +120,13 @@ describe("the panel columns on background refreshes", () => {
 	});
 
 	it("a changed run list changes only the changed row text", async () => {
-		let runs = [run("a")];
+		let runs = [run("a", "waiting_approval")];
 		api.listAgentRuns.mockImplementation(async () => JSON.parse(JSON.stringify(runs)));
 		api.listRoutines.mockResolvedValue([]);
 		await setup({ state: "closed", control: "agent" });
-		const first = w.find("[data-section=recent] [data-run=a]").element;
+		const first = w.find("[data-section=needs-you] [data-run=a]").element;
 		const dom = watchDom(w.element);
-		runs = [{ ...run("a"), routine_title: "Renamed" }];
+		runs = [{ ...run("a", "waiting_approval"), routine_title: "Renamed" }];
 		await w.setProps({ tick: 1 });
 		await flushPromises();
 		dom.flush();
@@ -139,7 +139,7 @@ describe("the panel columns on background refreshes", () => {
 					r.target.parentElement?.textContent.trim() === "Renamed"
 			)
 		).toBe(true);
-		expect(w.find("[data-section=recent] [data-run=a]").element).toBe(first);
+		expect(w.find("[data-section=needs-you] [data-run=a]").element).toBe(first);
 	});
 
 	it("an open computer keeps the same picture element across ticks with new data", async () => {

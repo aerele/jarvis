@@ -10,7 +10,17 @@ const api = vi.hoisted(() => ({
 	deleteRoutine: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
-vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+// A run stamped "TODAY" formats like the current day (dayjs() formats ""), any other stamp does not.
+vi.mock("frappe-ui", async () => {
+	const { stubs } = await import("./frappeUiStubs.js");
+	return {
+		...stubs,
+		dayjsLocal: (d) => ({
+			fromNow: () => "5 minutes ago",
+			format: () => (d === "TODAY" ? "" : String(d)),
+		}),
+	};
+});
 import { confirmCalls } from "./frappeUiStubs.js";
 import { toast } from "frappe-ui";
 vi.mock("./RoutineRunDrawer.vue", () => ({
@@ -298,5 +308,87 @@ describe("AgentRoutinesSection", () => {
 		drawer.vm.$emit("update:modelValue", false);
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalled();
+	});
+});
+
+describe("AgentRoutinesSection card: rows, footers, failed runs", () => {
+	const four = () => [
+		routine("late", { enabled: 1, next_run_at: "2026-12-05 09:00:00", title: "Late" }),
+		routine("off", { enabled: 0, next_run_at: null, title: "Off" }),
+		routine("soon", { enabled: 1, next_run_at: "2026-12-03 09:00:00", title: "Soon" }),
+		routine("none", { enabled: 1, next_run_at: null, title: "Manual" }),
+	];
+	const mountFour = async (props = {}) => {
+		api.listRoutines.mockResolvedValue(four());
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true }, ...props },
+		});
+		await flushPromises();
+		return w;
+	};
+	const titles = (w) =>
+		w
+			.findAll("[data-section='routines'] .truncate.text-base")
+			.map((n) => n.text())
+			.filter((t) => ["Late", "Off", "Soon", "Manual"].includes(t));
+
+	it("shows 2 rows by default, the soonest next run first", async () => {
+		const w = await mountFour();
+		expect(titles(w)).toEqual(["Soon", "Late"]);
+	});
+
+	it("View all N routines opens the rest in place, paused last, and Show less folds them", async () => {
+		const w = await mountFour();
+		const all = w.find("[data-view-all]");
+		expect(all.text()).toBe("View all 4 routines");
+		await all.trigger("click");
+		expect(titles(w)).toEqual(["Soon", "Late", "Manual", "Off"]);
+		expect(w.find("[data-view-all]").text()).toBe("Show less");
+		await w.find("[data-view-all]").trigger("click");
+		expect(titles(w)).toEqual(["Soon", "Late"]);
+	});
+
+	it("has no View all with two routines or fewer", async () => {
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.find("[data-view-all]").exists()).toBe(false);
+	});
+
+	it("View runs shows only when the agent has a run, and asks the panel for the Dialog", async () => {
+		const none = await mountFour();
+		expect(none.find("[data-view-runs]").exists()).toBe(false);
+		const w = await mountFour({ hasRuns: true });
+		expect(w.find("[data-view-runs]").text()).toBe("View runs");
+		await w.find("[data-view-runs]").trigger("click");
+		expect(w.emitted("view-runs")).toHaveLength(1);
+	});
+
+	it("a failed last run turns the clock into a red x and the line into 'Last run failed today'", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("f", {
+				enabled: 1,
+				last_run: { status: "failed", finished_at: "TODAY" },
+			}),
+			routine("ok", { enabled: 1, last_run: { status: "completed" } }),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		const rows = w.findAll("[data-section='routines'] .divide-y > div");
+		expect(rows[0].find("i[aria-label='Last run failed']").classes()).toContain(
+			"text-ink-red-4"
+		);
+		expect(rows[0].text()).toContain("Last run failed today");
+		expect(rows[0].text()).not.toContain("When you run it");
+		expect(rows[1].find("i[aria-label='Last run failed']").exists()).toBe(false);
+		expect(rows[1].text()).toContain("When you run it");
+	});
+
+	it("a failure from an earlier day says how long ago", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("f", { last_run: { status: "failed", finished_at: "2026-11-20 09:00:00" } }),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("Last run failed 5 minutes ago");
 	});
 });

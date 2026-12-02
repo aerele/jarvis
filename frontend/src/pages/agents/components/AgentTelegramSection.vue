@@ -1,31 +1,44 @@
 <template>
-	<section class="flex flex-col gap-2" data-section="telegram">
-		<h3 class="px-1 text-sm text-ink-gray-5">Telegram</h3>
-		<div class="flex items-center gap-3 rounded-xl bg-surface-gray-1 px-4 py-3">
-			<Badge
-				variant="subtle"
-				:theme="linked ? 'green' : 'gray'"
-				:label="linked ? 'Linked' : 'Not linked'"
-			/>
-			<Button
-				v-if="linked"
-				label="Unlink Telegram"
-				:loading="busy === 'unlink'"
-				@click="unlink"
-			/>
+	<!-- One row of the Connections card: the Telegram mark, its state, and Link or a More menu. -->
+	<div data-section="telegram" class="flex flex-col gap-1 px-4 py-3">
+		<div class="flex items-center gap-3">
+			<span
+				data-telegram-mark
+				class="flex size-6 shrink-0 items-center justify-center rounded-full"
+				style="background: #229ed9"
+			>
+				<FeatherIcon name="send" aria-label="Telegram" class="size-3 text-white" />
+			</span>
+			<div class="min-w-0 flex-1">
+				<div class="truncate text-base text-ink-gray-9">Telegram</div>
+				<div class="truncate text-p-sm text-ink-gray-7">
+					{{ linked ? "Linked" : "Not linked" }}
+				</div>
+			</div>
+			<Dropdown v-if="linked" placement="right" :options="menu">
+				<Button
+					variant="ghost"
+					icon="more-horizontal"
+					label="More"
+					:loading="busy === 'unlink'"
+				/>
+			</Dropdown>
 			<Button v-else label="Link Telegram" :loading="busy === 'link'" @click="link" />
 		</div>
-		<p v-if="linkInfo" class="px-1 text-p-base text-ink-gray-8">
-			Send <b>/link {{ linkInfo.code }}</b> to @{{ linkInfo.bot_username }} on Telegram.
-		</p>
-	</section>
+		<div v-if="linkInfo" data-link-code class="flex items-center gap-2 pl-9">
+			<p class="min-w-0 flex-1 text-p-sm text-ink-gray-8">
+				Send <b>/link {{ linkInfo.code }}</b> to @{{ linkInfo.bot_username }} on Telegram.
+			</p>
+			<Button variant="ghost" label="Copy" @click="copyCode" />
+		</div>
+	</div>
 </template>
 
 <script setup>
-// The owner's Telegram link of the agent: link (shows the code to send to the bot, then
+// The Telegram row of the owner's Connections card: link (shows the code to send to the bot, then
 // asks every 5 s for up to 10 minutes whether it arrived) and unlink.
-import { onBeforeUnmount, ref } from "vue";
-import { Badge, Button, toast } from "frappe-ui";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { Button, Dropdown, FeatherIcon, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errHtml } from "@/lib/errors";
 
@@ -34,6 +47,7 @@ const emit = defineEmits(["updated"]);
 
 const busy = ref("");
 const linkInfo = ref(null);
+const menu = computed(() => [{ label: "Unlink Telegram", icon: "link-2", onClick: unlink }]);
 const linked = ref(!!(props.agent.telegram && props.agent.telegram.linked));
 
 async function link() {
@@ -45,6 +59,16 @@ async function link() {
 		toast.error(errHtml(e));
 	} finally {
 		busy.value = "";
+	}
+}
+
+// The code is shown to be sent to the bot as `/link CODE`: Copy puts that text on the clipboard.
+async function copyCode() {
+	try {
+		await navigator.clipboard.writeText(`/link ${linkInfo.value.code}`);
+		toast.success("Copied");
+	} catch (e) {
+		toast.error("Could not copy. Select the text instead.");
 	}
 }
 

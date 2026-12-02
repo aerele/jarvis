@@ -1,72 +1,65 @@
 <template>
 	<div class="flex flex-col gap-6" data-section="runs">
-		<section v-if="waiting.length" class="flex flex-col gap-2" data-section="waiting">
-			<h3 class="px-1 text-sm text-ink-gray-5">Waiting for you</h3>
-			<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
-				<div v-for="r in waiting" :key="r.name" class="flex items-center gap-3 px-4 py-3">
-					<!-- The agent's accent; the panel can sit outside the themed chat, so it has a fallback. -->
-					<span
-						data-accent-dot
-						class="size-2 shrink-0 rounded-full"
-						:style="{ background: 'var(--agent-accent, #4b5563)' }"
-					/>
-					<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">
-						{{ r.routine_title || "Routine" }}
-					</span>
-					<Button variant="ghost" :data-run="r.name" @click="open(r)">
-						<Badge variant="subtle" theme="orange" label="Waiting for you" />
-					</Button>
-				</div>
-			</div>
-		</section>
-
-		<!-- Routines sit between the two run lists: Waiting for you, Routines, Recent runs. -->
-		<slot name="routines" />
-
-		<section class="flex flex-col gap-2" data-section="recent">
-			<div class="flex items-center justify-between gap-2 px-1">
-				<h3 class="text-sm text-ink-gray-5">Recent runs</h3>
-				<Button
-					v-if="runs.length > RECENT"
-					variant="ghost"
-					label="See all"
-					@click="allOpen = true"
-				/>
-			</div>
-			<div v-if="!loaded" class="px-1 text-sm text-ink-gray-5">Loading…</div>
-			<div v-else-if="error" class="flex items-center gap-3 px-1 text-sm text-ink-red-4">
-				{{ error }}
-				<Button label="Try again" @click="load" />
-			</div>
-			<p v-else-if="!runs.length" class="px-1 text-p-sm text-ink-gray-5">No runs yet.</p>
-			<div v-else class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
-				<div v-for="r in recent" :key="r.name" class="flex items-center gap-3 px-4 py-3">
+		<!-- Needs you: the runs held at an approval, one soft card tinted with the agent's accent. -->
+		<section v-if="waiting.length" class="flex flex-col gap-2" data-section="needs-you">
+			<h3 class="px-1 text-sm text-ink-gray-7">Needs you</h3>
+			<div
+				data-needs-card
+				class="divide-y rounded-xl border"
+				:style="{
+					background: 'color-mix(in srgb, var(--agent-accent, #4b5563) 8%, transparent)',
+					borderColor:
+						'color-mix(in srgb, var(--agent-accent, #4b5563) 25%, transparent)',
+				}"
+			>
+				<div
+					v-for="r in waiting"
+					:key="r.name"
+					class="flex items-center gap-3 px-4 py-3"
+					:style="{
+						borderColor:
+							'color-mix(in srgb, var(--agent-accent, #4b5563) 25%, transparent)',
+					}"
+				>
 					<div class="min-w-0 flex-1">
 						<div class="truncate text-base text-ink-gray-9">
 							{{ r.routine_title || "Routine" }}
 						</div>
-						<div class="truncate text-p-sm text-ink-gray-5">
-							{{ timeAgo(r.started_at) || "-" }}
+						<div class="truncate text-p-sm text-ink-gray-7">
+							Waiting since {{ waitingSince(r.started_at) }}
 						</div>
 					</div>
-					<Button variant="ghost" :data-run="r.name" @click="open(r)">
-						<Badge
-							variant="subtle"
-							:theme="runStatusTheme(r.status)"
-							:label="runStatusLabel(r.status)"
-						/>
-					</Button>
+					<!-- The solid accent keeps 4.5:1 with its label colour (lib/agentTheme.js). -->
+					<Button
+						variant="solid"
+						label="Review"
+						:data-run="r.name"
+						:style="{
+							background: 'var(--agent-accent, #4b5563)',
+							color: 'var(--agent-on-accent, #ffffff)',
+						}"
+						@click="open(r)"
+					/>
 				</div>
 			</div>
 		</section>
 
-		<!-- The full list (the last 50) opens in a Dialog; a click opens the run. -->
-		<Dialog v-model="allOpen" :options="{ title: 'Recent runs', size: '3xl' }">
+		<!-- Everything under Needs you: the tabs and their views. The panel fills it in. -->
+		<slot :has-runs="runs.length > 0" :open-runs="openRuns" />
+
+		<!-- The last 50 runs open in a Dialog (View runs), filtered by routine; a click opens the run. -->
+		<Dialog v-model="allOpen" :options="{ title: 'Runs', size: '3xl' }">
 			<template #body-content>
+				<Select
+					v-if="routineOptions.length > 2"
+					v-model="routineFilter"
+					class="mb-3"
+					:options="routineOptions"
+				/>
 				<ListView
 					class="!w-full"
 					:columns="COLUMNS"
-					:rows="runs"
+					:rows="shownRuns"
 					row-key="name"
 					:options="{
 						selectable: false,
@@ -118,10 +111,12 @@
 </template>
 
 <script setup>
-// Waiting for you (runs held at an approval) and Recent runs (the last 5, See all opens the
-// last 50 in a Dialog) of this agent's routines, the caller's own. A click opens the run in
-// RoutineRunDrawer, which holds approve, reject, stop and retry. The run is read again
-// (get_run) before it opens, since a list row may lack the items to approve.
+// Needs you (runs held at an approval, one row each with a Review button) and the Runs Dialog
+// (the last 50 runs of this agent's routines, the caller's own, filtered by routine). Review or a
+// row opens the run in RoutineRunDrawer, which holds approve, reject, stop and retry. The run is
+// read again (get_run) before it opens, since a list row may lack the items to approve. The
+// default slot is everything under Needs you; it gets `hasRuns` and `openRuns` for the
+// View runs row of the routines card.
 import { onMounted, ref, watch, computed } from "vue";
 import {
 	Badge,
@@ -131,13 +126,14 @@ import {
 	ListHeaderItem,
 	ListRows,
 	ListView,
+	Select,
 	toast,
 } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
-import { errHtml, errMessage } from "@/lib/errors";
+import { errHtml } from "@/lib/errors";
 import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
-import { timeAgo } from "@/utils/datetime";
+import { formatDate, timeAgo } from "@/utils/datetime";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
 const props = defineProps({
@@ -146,7 +142,6 @@ const props = defineProps({
 	tick: { type: Number, default: 0 },
 });
 
-const RECENT = 5;
 const COLUMNS = [
 	{ label: "Routine", key: "routine_title", width: "14rem" },
 	{ label: "Status", key: "status", width: "9rem" },
@@ -155,24 +150,33 @@ const COLUMNS = [
 ];
 
 const runs = ref([]);
-// the first read only: a background read never shows "Loading…" or blanks the list
-const loaded = ref(false);
-const error = ref("");
 const allOpen = ref(false);
 const drawerOpen = ref(false);
 const selected = ref(null);
+const routineFilter = ref("");
 
 const waiting = computed(() => runs.value.filter((r) => r.status === "waiting_approval"));
-const recent = computed(() => runs.value.slice(0, RECENT));
+const titleOf = (r) => r.routine_title || "Routine";
+const routineOptions = computed(() => [
+	{ label: "All routines", value: "" },
+	...[...new Set(runs.value.map(titleOf))].map((t) => ({ label: t, value: t })),
+]);
+const shownRuns = computed(() =>
+	routineFilter.value ? runs.value.filter((r) => titleOf(r) === routineFilter.value) : runs.value
+);
+
+const waitingSince = (d) => formatDate(d, "MMM D, h:mm A");
+
+function openRuns() {
+	routineFilter.value = "";
+	allOpen.value = true;
+}
 
 async function load() {
 	try {
 		setIfChanged(runs, (await api.listAgentRuns(props.agent.name, 50)) || []);
-		error.value = "";
-	} catch (e) {
-		error.value = errMessage(e);
-	} finally {
-		loaded.value = true;
+	} catch {
+		// a background read; the list keeps what it had
 	}
 }
 
