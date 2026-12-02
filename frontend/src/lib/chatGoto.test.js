@@ -1250,7 +1250,9 @@ test("builderSeed: no repeat when the restatement already quotes the request, no
 });
 
 test("the chat's answer and method reach the builder, without its cards, capped at the start", () => {
-	const answer = "7 items run short, site-wide, net of open POs.\n```jarvis-chart\n{}\n```\n" + "x".repeat(ANSWER_CHARS_MAX);
+	const answer =
+		"7 items run short, site-wide, net of open POs.\n```jarvis-chart\n{}\n```\n" +
+		"x".repeat(ANSWER_CHARS_MAX);
 	const chat = [
 		{ name: "u1", role: "user", content: "What will run short?" },
 		{ name: "a1", role: "assistant", content: answer },
