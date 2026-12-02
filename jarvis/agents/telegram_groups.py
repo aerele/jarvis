@@ -87,18 +87,26 @@ LINK_PRIVATE = "Link me in a private chat."
 PRIVATE_ONLY = "Use this in a private chat with me."
 # Three parts, nothing from the guest on a line with the site's words (security review): a
 # header built by the site, the guest's text alone in a blockquote, the site's question.
+# The bot IS the agent in the group (owner, 2026-12-02): it speaks as "me", never its own name.
+# ``owner_mention`` is a Telegram mention by id built here from the owner's link (it notifies him).
 ASK_TEXT = (
-	"<b>{guest}</b> asks:\n<blockquote>{question}</blockquote>\n"
-	"{owner}, allow {agent} to use your ERP data for this request?\n<i>Only {owner} can answer.</i>"
+	"<b>{guest}</b> asks:\n{quoted}\n"
+	"{owner_mention}, allow me to use your ERP data for this request?\n<i>Only {owner} can answer.</i>"
 )
+EARLIER_MIN = 10
 # A press by someone the card is not for, in the card's own chat on the card's own message (the
 # name is already on the card, so nothing new is shown). Elsewhere: the neutral line.
-ONLY_OWNER = "Only {owner}, the owner of {agent}, can answer this."
+ONLY_OWNER = "Only {owner} can answer this."
 RESET_DONE = "Done. We start fresh in this group."
 RESET_GUEST = "Only people linked to Jarvis can start over here."
 RESET_FAILED = "I could not start over right now. Try again in a minute."
 RESET_COMMAND = re.compile(r"^\s*(?:@[A-Za-z0-9_]{1,64}\s+)?/(reset|new)(?:@[A-Za-z0-9_]{1,64})?\s*$", re.I)
-WAITING = "Waiting for {owner} to allow this. Tell them that in one short line and end your turn."
+# Live round 2: a "tell them" note made the model post a waiting line after the card. The card
+# says everything; the plugin also drops the text of a turn that parked a card.
+WAITING = (
+	"A card for {owner} is now in the group and says everything. "
+	"Reply with exactly NO_REPLY and nothing else."
+)
 NO_HELP = (
 	"You cannot use that here for this person. Say you cannot help with that here, in one short line, "
 	"and end your turn."
@@ -407,6 +415,7 @@ def ask(signed_key: str) -> dict:
 		_post(row.name, turn.chat_id, TOO_LONG_LINE)
 		return {"ok": False, "kind": "guest", "text": TOO_LONG_NOTE}
 	turn.question = shown
+	turn.earlier = _earlier(turn)
 	if not _send_ask(row, turn):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
 	return {"ok": False, "kind": "guest", "text": waiting, "waiting": True}
@@ -421,7 +430,17 @@ def _latest_turn(agent: str, chat: str, sender: str):
 			"guest_sender_id": sender,
 			"creation": [">=", add_to_date(now_datetime(), minutes=-TURN_MIN)],
 		},
-		["name", "status", "question", "message_id", "agent", "account", "chat_id", "guest_sender_id"],
+		[
+			"name",
+			"status",
+			"question",
+			"message_id",
+			"agent",
+			"account",
+			"chat_id",
+			"guest_sender_id",
+			"creation",
+		],
 		as_dict=True,
 		order_by="creation desc",
 		limit=1,
@@ -465,17 +484,113 @@ def shown_question(raw) -> str | None:
 	return text
 
 
-def ask_text(guest: str, question: str, agent_name: str, owner: str = "the owner") -> str:
-	"""The card, built here only: the header line, the guest's ``shown_question`` alone in a
-	blockquote (line breaks kept), the site's question to the owner by first name, and a last
-	small line saying only they can answer. Every piece is HTML-escaped, so no guest text can
-	leave the blockquote or share a line with the site's words."""
+def ask_text(
+	guest: str, question: str, owner: str = "the owner", owner_mention: str | None = None, earlier: str = ""
+) -> str:
+	"""The card, built here only: the header line, the guest's earlier message (when the question
+	follows it) and the question, each alone in its blockquote (line breaks kept), the site's
+	question to the owner (``owner_mention``: HTML built by ``mention``; else the escaped name),
+	and a last small line saying only they can answer. Every piece of text is HTML-escaped, so no
+	guest text can leave a blockquote or share a line with the site's words."""
+	name = html.escape(clean_name(owner) or "the owner")
+	if earlier:
+		quoted = (
+			f"<i>Earlier:</i>\n<blockquote>{html.escape(earlier)}</blockquote>\n"
+			f"<i>Now:</i>\n<blockquote>{html.escape(question)}</blockquote>"
+		)
+	else:
+		quoted = f"<blockquote>{html.escape(question)}</blockquote>"
 	return ASK_TEXT.format(
 		guest=html.escape(clean_name(guest) or SOMEONE),
-		question=html.escape(question),
-		agent=html.escape(clean_name(agent_name) or "this agent"),
-		owner=html.escape(clean_name(owner) or "the owner"),
+		quoted=quoted,
+		owner=name,
+		owner_mention=owner_mention or name,
 	)
+
+
+def run_prompt(question: str, earlier: str = "") -> str:
+	"""What an allowed run sends: exactly the shown text(s), labelled as the card labels them."""
+	return f"Earlier: {earlier}\nNow: {question}" if earlier else question
+
+
+def mention(sender, name: str) -> str:
+	"""A Telegram mention by user id (``<a href="tg://user?id=...">``), so the person is notified;
+	``sender`` comes only from a link record. The name is escaped; a bad id gives the plain name."""
+	shown = html.escape(clean_name(name) or "the owner")
+	return (
+		f'<a href="tg://user?id={sender}">{shown}</a>'
+		if channels.SENDER_RE.fullmatch(str(sender or ""))
+		else shown
+	)
+
+
+def telegram_name(agent: str, chat: str, sender, user: str | None = None) -> str:
+	"""A person's Telegram name in this group (first name, and the last name when short), read
+	once from the Bot API and kept 10 minutes; else their ERP full name; never a login id."""
+	key = frappe.cache.make_key(f"jarvis:tgname:{agent}:{chat}:{sender}")
+	try:
+		cached = frappe.cache.get(key)
+	except Exception:
+		cached = None
+	if cached:
+		return cached.decode() if isinstance(cached, bytes) else str(cached)
+	name = ""
+	if channels.SENDER_RE.fullmatch(str(sender or "")):
+		from jarvis.agents import telegram_cards
+
+		result = telegram_cards._bot(agent, "getChatMember", {"chat_id": chat, "user_id": cint(sender)})
+		member = result.get("user") if isinstance(result, dict) else None
+		if isinstance(member, dict):
+			first = clean_name(member.get("first_name"))
+			last = clean_name(member.get("last_name"))
+			name = clean_name(f"{first} {last}" if last and len(last) <= 20 else first)
+	if name:
+		try:
+			frappe.cache.set(key, name, ex=600)
+		except Exception:
+			pass
+		return name
+	return display_name(user) if user else "the owner"
+
+
+def owner_sender(account: str, owner: str) -> str | None:
+	"""The owner's Telegram id on this bot, from their ACTIVE link (never from text)."""
+	return frappe.db.get_value(
+		channels.LINK,
+		{"channel": channels.CHANNEL, "account": account, "user": owner, "status": channels.ACTIVE},
+		"sender_id",
+	)
+
+
+def owner_mention(row, account: str, chat: str) -> tuple[str, str]:
+	"""``(plain name, mention HTML)`` of the agent's owner in this group."""
+	sender = owner_sender(account, row.owner)
+	name = telegram_name(row.name, chat, sender, row.owner) if sender else display_name(row.owner)
+	return name, mention(sender, name) if sender else html.escape(name)
+
+
+def _earlier(turn) -> str:
+	"""The guest's one previous message in this group in the last ``EARLIER_MIN`` minutes, when it
+	fits on the card with the question (shown whole, else left out)."""
+	rows = frappe.db.get_values(
+		ASK,
+		{
+			"agent": turn.agent,
+			"chat_id": turn.chat_id,
+			"guest_sender_id": turn.guest_sender_id,
+			"name": ["!=", turn.name],
+			"creation": ["between", [add_to_date(now_datetime(), minutes=-EARLIER_MIN), now_datetime()]],
+		},
+		["question"],
+		as_dict=True,
+		order_by="creation desc",
+		limit=1,
+	)
+	earlier = shown_question(rows[0].question) if rows else None
+	if not earlier:
+		return ""
+	both = f"{earlier}\n{turn.question}"
+	return earlier if len(both) <= QUESTION_MAX and both.count("\n") < QUESTION_LINES else ""
 
 
 def _send_ask(row, turn) -> bool:
@@ -490,13 +605,19 @@ def _send_ask(row, turn) -> bool:
 		guest_name=guest,
 		# What the card shows is what an allowed run sends, byte for byte.
 		question=turn.question,
+		earlier=turn.earlier or "",
 		token_hash=token_hash(token),
 		asked_at=now,
 		expires_at=add_to_date(now, minutes=ASK_TTL_MIN),
 	)
 	body = {
 		"chat_id": turn.chat_id,
-		"text": ask_text(guest, turn.question, row.agent_name, _owner_first_name(row.owner)),
+		"text": ask_text(
+			guest,
+			turn.question,
+			*owner_mention(row, row.get("agent_id") or turn.account, turn.chat_id),
+			earlier=turn.earlier,
+		),
 		"parse_mode": "HTML",
 		"reply_markup": {
 			"inline_keyboard": [
@@ -547,11 +668,10 @@ def allow(signed_key: str, press: dict) -> dict:
 		return _release(_reply(NEUTRAL))
 	if not (user is not None and user == row.owner and access.may_use(row.name, user)):
 		_count_refusal(ask_row.name, "presser")
+		name, tagged = owner_mention(row, account, ask_row.chat_id)
 		return _release(
-			_reply(
-				ONLY_OWNER.format(
-					owner=display_name(row.owner), agent=clean_name(row.agent_name) or "this agent"
-				)
+			say_in_group(
+				row.name, ask_row.chat_id, ONLY_OWNER.format(owner=tagged), ONLY_OWNER.format(owner=name)
 			)
 		)
 	if ask_row.status != "Waiting":
@@ -586,7 +706,7 @@ def allow(signed_key: str, press: dict) -> dict:
 		"text": ALLOWED,
 		"run": {
 			"session_key": key,
-			"prompt": ask_row.question,
+			"prompt": run_prompt(ask_row.question, ask_row.get("earlier") or ""),
 			"chat_id": ask_row.chat_id,
 			# For the grant turn's one system line: whose access it acts with (plain, cleaned).
 			"owner_name": _owner_first_name(row.owner),
@@ -967,6 +1087,17 @@ def _count_refusal(name: str, why: str) -> None:
 def _release(out: dict) -> dict:
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the ask row lock
 	return out
+
+
+def say_in_group(agent: str, chat: str, html_text: str, plain: str) -> dict:
+	"""Post ``html_text`` (with a mention) in the group as the site's own message and answer the
+	press with "done"; when Telegram refuses it, the plugin shows ``plain`` instead."""
+	from jarvis.agents import telegram_cards
+
+	sent = telegram_cards._bot(
+		agent, "sendMessage", {"chat_id": chat, "text": html_text, "parse_mode": "HTML"}
+	)
+	return {"ok": False, "action": "done", "text": plain} if sent else _reply(plain)
 
 
 def _reply(text: str) -> dict:

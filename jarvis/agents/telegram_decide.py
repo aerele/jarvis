@@ -66,7 +66,15 @@ def decide(signed_key: str, press: dict) -> dict:
 			# (the card already shows the change; the name adds nothing a member could not see).
 			# A private chat's card keeps the neutral line, exactly as before.
 			_count_refusal(card.name, "presser")
-			return _release(_reply(ONLY_PERSON.format(_display_name(card.user))))
+			from jarvis.agents import telegram_groups
+
+			name = telegram_groups.telegram_name(card.agent, card.chat_id, card.sender_id, card.user)
+			tagged = telegram_groups.mention(card.sender_id, name)
+			return _release(
+				telegram_groups.say_in_group(
+					card.agent, card.chat_id, ONLY_PERSON.format(tagged), ONLY_PERSON.format(name)
+				)
+			)
 		_count_refusal(card.name, "place")
 		return _release(_reply(NEUTRAL))
 	if card.chat_id != card.sender_id and _group_refusal(card):
@@ -250,12 +258,6 @@ def _same_place(card, press: dict) -> bool:
 		and bool(card.message_id)
 		and card.message_id == str(cint(press["message_id"]))
 	)
-
-
-def _display_name(user: str) -> str:
-	from jarvis.agents import telegram_groups
-
-	return telegram_groups.display_name(user)
 
 
 def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:

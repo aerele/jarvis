@@ -71,6 +71,22 @@ OWN_SITE = "I cannot read this workspace's own sites from the web."
 # top of the agent's own daily limits, within a small budget per guest per day.
 GUEST_SEARCHES_CONF, GUEST_SEARCHES = "agents_group_guest_searches_per_day", 10
 GUEST_READS_CONF, GUEST_READS = "agents_group_guest_reads_per_day", 20
+USE_SEARCH = "Use your web search for this, not a search site's page."
+# General search engines' own pages (live 2026-12-02: a guest turn read google.com/search and
+# duckduckgo html pages instead of using the search tool; they block automated reads). Refused for
+# a read while the agent HAS the search tool; allowed when it has none. A small explicit list.
+SEARCH_SITES = (
+	"google",  # any google.<tld> or google.co.<cc>, matched by label below
+	"bing.com",
+	"duckduckgo.com",
+	"search.yahoo.com",
+	"search.brave.com",
+	"yandex.com",
+	"yandex.ru",
+	"baidu.com",
+	"startpage.com",
+	"ecosia.org",
+)
 GUEST_SEARCH_LIMIT = "You have done all the web searches you may do here today. Try again tomorrow."
 GUEST_READ_LIMIT = "You have read all the pages you may read here today. Try again tomorrow."
 
@@ -312,6 +328,8 @@ def _refusal(row, person: str, kind: str, target, guest=None) -> str:
 		return "no_search"
 	if kind == READ and (problem := _address_problem(target)):
 		return problem
+	if kind == READ and is_search_site(target) and search_for(row) and SEARCH_TOOL in tools_for(row):
+		return "use_search"
 	used = _used_today(row.name, kind)
 	if used >= limits()[kind]:
 		return "limit"
@@ -341,12 +359,32 @@ def _guest_used_today(agent: str, sender: str, kind: str) -> int:
 	return frappe.db.count(ACTION, {**filters, "reason": ["!=", UNREADABLE]})
 
 
+def is_search_site(target) -> bool:
+	"""True for a page of a general search engine (``SEARCH_SITES``): any ``google.<tld>`` or
+	``google.co.<cc>`` host (``www.`` and other subdomains too), and the others with their
+	subdomains (``html.duckduckgo.com``, ``lite.duckduckgo.com``)."""
+	try:
+		host = (urlsplit(str(target or "")).hostname or "").lower().rstrip(".")
+	except ValueError:
+		return False
+	if not host:
+		return False
+	labels = host.split(".")
+	# google.com, www.google.co.in, news.google.de: a "google" label followed only by a TLD part.
+	if "google" in labels:
+		tail = labels[labels.index("google") + 1 :]
+		if 1 <= len(tail) <= 2 and all(len(t) <= 3 for t in tail):
+			return True
+	return any(host == site or host.endswith("." + site) for site in SEARCH_SITES if site != "google")
+
+
 _MESSAGES = {
 	"site_off": WEB_SITE_OFF,
 	"not_this_agent": NOT_THIS_AGENT,
 	"agent_off": WEB_OFF,
 	"no_search": NO_SEARCH,
 	"own_site": OWN_SITE,
+	"use_search": USE_SEARCH,
 }
 
 

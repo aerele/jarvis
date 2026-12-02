@@ -108,6 +108,13 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 	view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
 	full = is_full(tool, args, view)
 	text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+	if chat != sender:
+		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
+		# (built by the site from their link), so Telegram notifies them.
+		from jarvis.agents import telegram_groups
+
+		name = telegram_groups.telegram_name(agent, chat, sender, user)
+		text = f"{telegram_groups.mention(sender, name)}, approve this change?\n" + text
 	try:
 		pa_name = _park_action(tool, args, preview, user, text, full)
 	except Exception:

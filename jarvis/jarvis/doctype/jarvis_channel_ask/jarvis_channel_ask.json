@@ -14,6 +14,7 @@
   "guest_name",
   "message_id",
   "question",
+  "earlier",
   "status",
   "token_hash",
   "card_message_id",
@@ -69,6 +70,12 @@
    "fieldtype": "Long Text",
    "label": "Question",
    "description": "Plain text cleaned by the site: no control or bidi characters, < and > replaced by look-alikes."
+  },
+  {
+   "fieldname": "earlier",
+   "fieldtype": "Long Text",
+   "label": "Earlier message",
+   "description": "The guest's previous message in this group, shown on the card and sent with the question when it fits. Plain text cleaned by the site."
   },
   {
    "fieldname": "status",

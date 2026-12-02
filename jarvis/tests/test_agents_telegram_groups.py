@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import html
 import re
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.utils import add_to_date, now_datetime
@@ -22,6 +22,7 @@ from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER
 from jarvis.tests.test_agents_telegram_approve import (
 	OTHER_SENDER,
 	SENDER,
+	TOKEN,
 	TelegramApproveCase,
 	_resp,
 )
@@ -44,6 +45,7 @@ class GroupCase(TelegramApproveCase):
 			update_modified=False,
 		)
 		self.next_id = 100
+		frappe.cache.delete_keys("jarvis:tgname:")
 		self.addCleanup(self._wipe_groups)
 
 	def _wipe_groups(self):
@@ -64,6 +66,8 @@ class GroupCase(TelegramApproveCase):
 		if method == "getMe":
 			return _resp({"first_name": "F0 Bot"})
 		if method == "getChatMember":
+			if str((json or {}).get("user_id")) == SENDER:
+				return _resp({"user": {"first_name": "Kavin", "last_name": "K"}})
 			return _resp({"user": {"first_name": "Eve‮​", "last_name": "<b>Mallory</b>"}})
 		return _resp(True)
 
@@ -295,8 +299,13 @@ class TestAskTheOwner(GroupCase):
 		self.assertIn("‹script›x‹/script›", card["text"])
 		# Shown whole, never cut.
 		owner = tg._owner_first_name(OWNER)
-		self.assertIn("a" * 400 + f"</blockquote>\n{owner}, allow ", card["text"])
-		self.assertTrue(card["text"].endswith(f"<i>Only {owner} can answer.</i>"))
+		self.assertIn(
+			"a" * 400 + f'</blockquote>\n<a href="tg://user?id={SENDER}">Kavin K</a>, allow me to use',
+			card["text"],
+		)
+		self.assertTrue(card["text"].endswith("<i>Only Kavin K can answer.</i>"))
+		self.assertNotIn(self.agent.agent_name, card["text"])
+		del owner
 		self.assertEqual(
 			[b["text"] for b in card["reply_markup"]["inline_keyboard"][0]], ["Allow once", "Reject"]
 		)
@@ -344,12 +353,18 @@ class TestAskTheOwner(GroupCase):
 		self.assertEqual(self.allow(token)["text"], "This card was already answered.")
 
 	def only_owner(self):
-		return tg.ONLY_OWNER.format(owner=tg.display_name(OWNER), agent=tg.clean_name(self.agent.agent_name))
+		return "Only Kavin K can answer this."
 
 	def test_a_guest_pressing_allow_is_told_who_may_answer(self):
 		_key, _card, token = self.ask_card()
+		self.bot_calls.clear()
 		out = self.allow(token, sender=GUEST)
-		self.assertEqual(out, {"ok": False, "action": "reply", "text": self.only_owner()})
+		# The site posts the line with a real mention of the owner (built from his link) and the
+		# plugin shows nothing more; the plain line is the fallback.
+		self.assertEqual(out, {"ok": False, "action": "done", "text": self.only_owner()})
+		posted = next(b for m, b in self.bot_calls if m == "sendMessage")
+		self.assertEqual(posted["text"], f'Only <a href="tg://user?id={SENDER}">Kavin K</a> can answer this.')
+		self.assertEqual(posted["parse_mode"], "HTML")
 		self.assertIn(", the owner of ", out["text"])
 		row = self.ask_row()
 		self.assertEqual((row.status, row.refused_presses), ("Waiting", 1))
@@ -363,7 +378,8 @@ class TestAskTheOwner(GroupCase):
 	def test_a_revoked_owner_link_cannot_allow(self):
 		_key, _card, token = self.ask_card()
 		frappe.db.set_value(channels.LINK, {"sender_id": SENDER}, "status", "revoked")
-		self.assertEqual(self.allow(token)["text"], self.only_owner())
+		# No active link: no mention can be built; the ERP full name is the fallback.
+		self.assertEqual(self.allow(token)["text"], f"Only {tg.display_name(OWNER)} can answer this.")
 
 	def test_allow_pressed_elsewhere_or_forged_is_refused(self):
 		_key, _card, token = self.ask_card()
@@ -484,7 +500,7 @@ class TestGrantTurn(GroupCase):
 			)
 		finally:
 			frappe.set_user("Administrator")
-		self.assertEqual(guest["text"], telegram_decide.ONLY_PERSON.format(tg.display_name(OWNER)))
+		self.assertEqual(guest["text"], telegram_decide.ONLY_PERSON.format("Kavin K"))
 		self.assertTrue(owner["ok"], owner)
 		self.assertEqual(len(self.todos()), 1)
 
@@ -527,7 +543,7 @@ class TestGroupCardsAndButtons(GroupCase):
 		card, token = self._group_card()
 		self.assertEqual(
 			self._decide(card, token, sender=GUEST)["text"],
-			telegram_decide.ONLY_PERSON.format(tg.display_name(OWNER)),
+			telegram_decide.ONLY_PERSON.format("Kavin K"),
 		)
 		self.assertEqual(
 			self._decide(card, token, chat=SENDER, is_group=False)["text"], telegram_decide.NEUTRAL
@@ -619,11 +635,10 @@ class TestConsent(GroupCase):
 				_key, card, _token = self.ask_card_with(fake)
 				head, quoted, tail = self._parts(card["text"])
 				self.assertEqual(head, "<b>Eve ‹b›Mallory‹/b›</b> asks:")
-				owner = tg._owner_first_name(OWNER)
 				self.assertEqual(
 					tail,
-					f"{owner}, allow {self.agent.agent_name} to use your ERP data for this request?"
-					f"\n<i>Only {owner} can answer.</i>",
+					f'<a href="tg://user?id={SENDER}">Kavin K</a>, allow me to use your ERP data for this request?'
+					"\n<i>Only Kavin K can answer.</i>",
 				)
 				self.assertNotIn("<", quoted.replace("&lt;", ""))
 				self.assertEqual(html.unescape(quoted), self.ask_row().question)
@@ -640,8 +655,7 @@ class TestConsent(GroupCase):
 		self.assertEqual(run["prompt"], f'@{BOT} sales "this"\nmonth ‹b›x‹/b›')
 		self.assertIn("<blockquote>" + html.escape(run["prompt"]) + "</blockquote>", card["text"])
 		self.assertEqual(
-			card["text"],
-			tg.ask_text(row.guest_name, run["prompt"], self.agent.agent_name, tg._owner_first_name(OWNER)),
+			card["text"], tg.ask_text(row.guest_name, run["prompt"], "Kavin K", tg.mention(SENDER, "Kavin K"))
 		)
 		self.assertEqual(run["owner_name"], tg._owner_first_name(OWNER))
 
@@ -1029,3 +1043,164 @@ class TestOwnerRequests(GroupCase):
 			self.msg(f"@{BOT} /reset", sender=GUEST), {"action": "reply", "text": tg.RESET_GUEST}
 		)
 		self.assertEqual(self.msg("@{0} /reset {1}".format(BOT, GUEST))["action"], "run")
+
+
+class TestLiveRound2(GroupCase):
+	"""Live round 2 and the owner's requests (2026-12-02)."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def test_the_waiting_note_asks_for_silence_not_a_line(self):
+		key = self.guest_turn()
+		note = tg.ask(key)["text"]
+		self.assertIn("Reply with exactly NO_REPLY", note)
+		self.assertNotIn("Tell them", note)
+
+	def test_a_follow_up_carries_the_guests_earlier_message_shown_and_run(self):
+		self.guest_turn(text=f"@{BOT} which polo makers are in Tirupur?", message_id=40)
+		key = self.guest_turn(text=f"@{BOT} can you check our stock for that?", message_id=41)
+		tg.ask(key)
+		card = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		self.assertIn(
+			"<i>Earlier:</i>\n<blockquote>@f0_sales_bot which polo makers are in Tirupur?</blockquote>",
+			card["text"],
+		)
+		self.assertIn(
+			"<i>Now:</i>\n<blockquote>@f0_sales_bot can you check our stock for that?</blockquote>",
+			card["text"],
+		)
+		token = card["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 2)[2]
+		run = self.allow(token)["run"]
+		self.assertEqual(
+			run["prompt"],
+			"Earlier: @f0_sales_bot which polo makers are in Tirupur?\nNow: @f0_sales_bot can you check our stock for that?",
+		)
+
+	def test_an_earlier_message_that_does_not_fit_is_left_out(self):
+		self.guest_turn(text=f"@{BOT} " + "x" * 500, message_id=42)
+		key = self.guest_turn(text=f"@{BOT} " + "y" * 200, message_id=43)
+		tg.ask(key)
+		card = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		self.assertNotIn("Earlier:", card["text"])
+
+	def test_a_mention_is_built_only_from_a_link_record_id(self):
+		self.assertEqual(
+			tg.mention("5550101", "Kavin <b>"), '<a href="tg://user?id=5550101">Kavin \u2039b\u203a</a>'
+		)
+		for bad in ("5550101 onclick", '1"><b', "", None, "-5"):
+			self.assertNotIn("<a", tg.mention(bad, "Kavin"))
+		# A guest's name full of markup stays text on the card; the only link is the owner's.
+		key = self.guest_turn()
+		with patch.object(tg, "_guest_name", return_value='<a href="tg://user?id=1">Boss</a>'):
+			tg.ask(key)
+		card = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		self.assertEqual(card["text"].count("<a "), 1)
+		self.assertIn(f'tg://user?id={SENDER}"', card["text"])
+
+	def test_a_change_card_in_the_group_asks_its_person_by_mention(self):
+		self.msg(f"@{BOT} make a todo")
+		self.bot_calls.clear()
+		out = self.park(key=tg.person_key(self.account, CHAT, SENDER))
+		self.assertTrue(out["ok"], out)
+		sent = next(b for m, b in self.bot_calls if m == "sendMessage")
+		self.assertTrue(
+			sent["text"].startswith(f'<a href="tg://user?id={SENDER}">Kavin K</a>, approve this change?\n')
+		)
+
+	def test_a_private_change_card_has_no_mention(self):
+		self.bot_calls.clear()
+		out = self.park()
+		self.assertTrue(out["ok"], out)
+		sent = next(b for m, b in self.bot_calls if m == "sendMessage")
+		self.assertNotIn("tg://user", sent["text"])
+
+
+class TestSearchSites(GroupCase):
+	def test_search_engine_pages_are_known(self):
+		from jarvis.agents import web
+
+		for url in (
+			"https://www.google.com/search?q=x",
+			"https://google.co.in/search?q=x",
+			"https://news.google.de/",
+			"https://www.bing.com/search?q=x",
+			"https://html.duckduckgo.com/html?q=x",
+			"https://lite.duckduckgo.com/lite/?q=x",
+			"https://search.yahoo.com/search?p=x",
+			"https://search.brave.com/search?q=x",
+			"https://yandex.ru/search/?text=x",
+			"https://www.baidu.com/s?wd=x",
+			"https://www.startpage.com/do/search?q=x",
+			"https://www.ecosia.org/search?q=x",
+		):
+			with self.subTest(url=url):
+				self.assertTrue(web.is_search_site(url))
+		for url in (
+			"https://www.exportersindia.com/x",
+			"https://googleblog.example.com/",
+			"https://example.com/google",
+			"not a url",
+		):
+			with self.subTest(url=url):
+				self.assertFalse(web.is_search_site(url))
+
+	def test_reading_a_search_page_is_refused_only_while_the_agent_can_search(self):
+		from jarvis.agents import web
+
+		row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
+		with (
+			patch.object(web, "search_for", return_value=True),
+			patch.object(web, "tools_for", return_value=[web.READ_TOOL, web.SEARCH_TOOL]),
+			patch.object(web, "enabled", return_value=True),
+		):
+			self.assertEqual(
+				web._refusal(row, OWNER, web.READ, "https://www.google.com/search?q=x"), "use_search"
+			)
+			self.assertEqual(web.message_for("use_search", web.READ), web.USE_SEARCH)
+			self.assertEqual(web._refusal(row, OWNER, web.READ, "https://example.com/makers"), "")
+		with (
+			patch.object(web, "search_for", return_value=False),
+			patch.object(web, "tools_for", return_value=[web.READ_TOOL]),
+			patch.object(web, "enabled", return_value=True),
+		):
+			self.assertEqual(web._refusal(row, OWNER, web.READ, "https://www.google.com/search?q=x"), "")
+
+
+class TestBotName(GroupCase):
+	def test_the_bot_takes_the_agents_name_and_the_shown_name_is_stored(self):
+		calls = []
+
+		def fake(url, json=None, timeout=None):
+			method = url.rsplit("/", 1)[-1]
+			calls.append((method, json))
+			return _resp({"name": "Overdue invoices"} if method == "getMyName" else True)
+
+		with patch("jarvis.agents.channels.requests.post", side_effect=fake):
+			self.assertEqual(channels.sync_bot_name(self.agent.name), "Overdue invoices")
+		self.assertEqual(calls[0], ("setMyName", {"name": "Overdue invoices"}))
+		self.assertEqual(calls[1][0], "setMyShortDescription")
+		self.assertEqual(
+			frappe.db.get_value(DOCTYPE, self.agent.name, "telegram_bot_name"), "Overdue invoices"
+		)
+
+	def test_a_refused_rename_keeps_the_old_name_and_logs_once(self):
+		def refuse(url, json=None, timeout=None):
+			resp = MagicMock(status_code=429)
+			resp.json.return_value = {"ok": False, "error_code": 429}
+			return resp
+
+		with (
+			patch("jarvis.agents.channels.requests.post", side_effect=refuse),
+			patch("frappe.log_error") as log,
+		):
+			self.assertIsNone(channels.sync_bot_name(self.agent.name))
+		self.assertEqual(log.call_count, 1)
+		self.assertNotIn(TOKEN, str(log.call_args))
+
+	def test_nothing_happens_for_an_agent_without_telegram(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_enabled", 0)
+		with patch("jarvis.agents.channels.requests.post") as post:
+			self.assertIsNone(channels.sync_bot_name(self.agent.name))
+		post.assert_not_called()

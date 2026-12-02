@@ -374,6 +374,15 @@ def on_agent_update(doc, method=None) -> None:
 	sessions and cached lookups of every linked person who may not use it now."""
 	if doc.flags.get("telegram_token_changed"):
 		frappe.db.set_value(AGENT, doc.name, "telegram_bot_username", None, update_modified=False)
+	if cint(doc.get("telegram_enabled")) and (
+		doc.flags.get("telegram_token_changed")
+		or (hasattr(doc, "has_value_changed") and doc.has_value_changed("agent_name"))
+		or (hasattr(doc, "has_value_changed") and doc.has_value_changed("telegram_enabled"))
+	):
+		# The bot's display name follows the agent's name (owner, 2026-12-02), best effort, after commit.
+		frappe.enqueue(
+			"jarvis.agents.channels.sync_bot_name", agent=doc.name, queue="short", enqueue_after_commit=True
+		)
 	if (
 		not cint(doc.get("enabled"))
 		or not cint(doc.get("telegram_enabled"))
@@ -570,6 +579,50 @@ def _token_in_use(token: str, own_name: str | None) -> bool:
 		if _token(name) == token:
 			return True
 	return False
+
+
+BOT_NAME_MAX = 64
+BOT_SHORT_MAX = 120
+
+
+def sync_bot_name(agent: str) -> str | None:
+	"""Background job: set the agent's bot display name to the agent's name (Bot API ``setMyName``,
+	at most 64 characters) and its short description to "<name>, a Jarvis agent." Best effort:
+	Telegram limits how often a name may change; on any refusal the old name stays and one Error
+	Log line says so (never the token). Stores the name Telegram now shows (``getMyName``). The
+	@username never changes (BotFather owns it). Returns the stored name, or None."""
+	row = frappe.db.get_value(AGENT, agent, ["name", "agent_name", "telegram_enabled"], as_dict=True)
+	if not row or not cint(row.telegram_enabled):
+		return None
+	token = _token(agent)
+	if not token or not TOKEN_RE.fullmatch(token):
+		return None
+	name = " ".join(str(row.agent_name or "").split())[:BOT_NAME_MAX]
+	if not name:
+		return None
+	ok = _bot_call(token, "setMyName", {"name": name})
+	_bot_call(
+		token, "setMyShortDescription", {"short_description": f"{name}, a Jarvis agent."[:BOT_SHORT_MAX]}
+	)
+	if ok is None:
+		frappe.log_error(title="Jarvis: Telegram bot name not changed", message=f"agent={agent}")
+	shown = _bot_call(token, "getMyName", {})
+	current = shown.get("name") if isinstance(shown, dict) else None
+	if isinstance(current, str):
+		current = current[:BOT_NAME_MAX]
+		frappe.db.set_value(AGENT, agent, "telegram_bot_name", current, update_modified=False)
+		return current
+	return None
+
+
+def _bot_call(token: str, method: str, body: dict):
+	"""The Bot API ``result`` or None (never raises, never logs the URL or the token)."""
+	try:
+		resp = requests.post(BOT_API.format(token=token, method=method), json=body, timeout=BOT_API_TIMEOUT_S)
+		data = resp.json() if resp.status_code == 200 else None
+		return data.get("result") if isinstance(data, dict) and data.get("ok") else None
+	except Exception:
+		return None
 
 
 def _bot_username(agent_name: str, token: str) -> str:

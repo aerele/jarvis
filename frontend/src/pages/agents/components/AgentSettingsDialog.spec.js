@@ -1020,3 +1020,27 @@ describe("AgentSettingsDialog Telegram groups", () => {
 		expect(sec(w).find("[data-group-hint]").text()).toContain("@your_bot /group on");
 	});
 });
+
+describe("AgentSettingsDialog bot name", () => {
+	const tg = (telegram) =>
+		agent({ telegram: { enabled: true, bot_username: "f0_bot", linked: true, ...telegram } });
+	const sec = (w) => w.find("[data-section='telegram']");
+
+	it("tells the owner to give the bot the agent's name next to the token field", async () => {
+		const w = await mountAt("telegram", { agent: tg({ token_set: false }) });
+		expect(sec(w).find("[data-bot-name-help]").text()).toContain(
+			"Give the bot the same name as this agent in BotFather, so people know who they are talking to."
+		);
+	});
+
+	it("shows the bot's name on Telegram with its @username, read only", async () => {
+		const w = await mountAt("telegram", {
+			agent: tg({ token_set: true, bot_name: "Sales Helper" }),
+		});
+		expect(sec(w).find("[data-bot-name]").text()).toBe(
+			"Bot name on Telegram: Sales Helper (@f0_bot)"
+		);
+		const none = await mountAt("telegram", { agent: tg({ token_set: true, bot_name: "" }) });
+		expect(sec(none).find("[data-bot-name]").exists()).toBe(false);
+	});
+});

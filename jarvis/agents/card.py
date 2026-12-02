@@ -205,6 +205,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"telegram": {
 				"enabled": bool(cint(row.telegram_enabled)),
 				"bot_username": row.telegram_bot_username or "",
+				# The bot's display name as Telegram shows it (set to the agent's name by the site).
+				"bot_name": row.get("telegram_bot_name") or "",
 				"linked": row.agent_id in extras["linked"],
 				# Only whether the owner saved a bot token, never the token (owner only).
 				"token_set": is_owner and row.name in extras["tokens"],

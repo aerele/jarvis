@@ -271,7 +271,19 @@
 										<p class="text-p-sm text-ink-gray-5">
 											Paste the token from BotFather. It is stored encrypted.
 										</p>
+										<p class="text-p-sm text-ink-gray-5" data-bot-name-help>
+											Give the bot the same name as this agent in BotFather,
+											so people know who they are talking to. Jarvis also
+											sets the bot's name to this agent's name.
+										</p>
 									</div>
+									<p
+										v-if="botNameLine"
+										class="text-p-sm text-ink-gray-8"
+										data-bot-name
+									>
+										{{ botNameLine }}
+									</p>
 									<p class="text-p-sm text-ink-gray-5">
 										On Telegram this agent can only read. People link their own
 										Telegram from the panel.
@@ -520,6 +532,12 @@ const extras = computed(() =>
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
+// The bot's display name as Telegram shows it, and its fixed @username (read only).
+const botNameLine = computed(() => {
+	const t = props.agent.telegram || {};
+	const user = /^[A-Za-z0-9_]{5,64}$/.test(t.bot_username || "") ? ` (@${t.bot_username})` : "";
+	return t.bot_name ? `Bot name on Telegram: ${t.bot_name}${user}` : "";
+});
 // Telegram groups (Amendments 29): offered only while the site switch is on; the owner sees the
 // registered groups by title and can remove one at once (as /group off there).
 const groupsOffered = computed(
