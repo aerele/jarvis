@@ -6,7 +6,6 @@ Real users (A = the chain user, B = the conversation owner, C = an unrelated use
 Fixtures are committed (the code under test commits) and removed in ``tearDown``.
 """
 
-import base64
 import json
 import os
 import struct
@@ -506,7 +505,7 @@ class TestChatFileOwner(FileOwnerCase):
 	# ---- T2 ----------------------------------------------------------------- #
 
 	def test_t2_each_writer_saves_as_turn_owner(self):
-		for kind in ("canvas", "imagegen", "native media", "media url block"):
+		for kind in ("canvas", "native media", "media url block"):
 			with self.subTest(kind=kind):
 				tag = self.tag()
 				path, data = self.media(tag)
@@ -514,12 +513,6 @@ class TestChatFileOwner(FileOwnerCase):
 				if kind == "canvas":
 					content = f"chart at canvas/pf3{tag}.svg"
 					gateway = {"svg": {f"pf3{tag}.svg": make_svg(tag)}}
-				elif kind == "imagegen":
-					# OD-7 (tenant-wide imagegen pull) will make persist_generated_images return []:
-					# whichever PR merges second must adapt or drop this subTest.
-					content = "imagegen done"
-					filename = f"{tag}.png"
-					gateway = {"generated": [{"filename": filename, "b64": base64.b64encode(data).decode()}]}
 				elif kind == "native media":
 					kwargs["media_rels"] = [path]
 					gateway = {"media": {path: data}}
