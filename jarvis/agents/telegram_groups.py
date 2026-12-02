@@ -284,7 +284,17 @@ def handle_message(signed_key: str, msg: dict) -> dict:
 		return {"action": "reply", "text": PRIVATE_ONLY}
 	user = channels.linked_user(channels.CHANNEL, account, sender)
 	if user and access.may_use(row.name, user):
-		return _admit_linked(row, account, chat, sender, user, text)
+		out = _admit_linked(row, account, chat, sender, user, text)
+		if out.get("action") == "run":
+			# Amendments 31: files may come and go in this person's turn (the extra is on).
+			full = frappe.db.get_value(user_agents.DOCTYPE, row.name, user_agents.ADDON_FILES)
+			out["files"] = user_agents.addon_on({user_agents.ADDON_FILES: full}, user_agents.ADDON_FILES)
+		return out
+	if cint(msg.get("files")) > 0:
+		# Amendments 31: a guest never sends the agent a file; no turn, no ask.
+		from jarvis.agents import channel_files
+
+		return {"action": "reply", "text": channel_files.GUEST_IN}
 	return _admit_guest(row, account, chat, sender, str(cint(msg.get("message_id"))), text)
 
 

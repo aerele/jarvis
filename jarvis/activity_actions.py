@@ -142,6 +142,7 @@ CLASSIFICATION = {
 	"jarvis.api.channel_ask": ("SKIPPED", "auth"),
 	"jarvis.api.channel_command": ("SKIPPED", "auth"),
 	"jarvis.api.channel_decide": ("SKIPPED", "auth"),
+	"jarvis.api.channel_file_in": ("SKIPPED", "auth"),
 	"jarvis.api.channel_group": ("SKIPPED", "auth"),
 	"jarvis.api.channel_link_claim": ("SKIPPED", "auth"),
 	"jarvis.api.channel_press": ("SKIPPED", "auth"),

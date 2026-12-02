@@ -33,7 +33,7 @@ CARD = "Jarvis Channel Card"
 NAMESPACE = "jv"
 TTL_MIN = 10
 # T-3 (open): the changes a Telegram card may carry. Everything else stays read only there.
-CARD_TOOLS = frozenset({"create_doc", "update_doc"})
+CARD_TOOLS = frozenset({"create_doc", "update_doc", "attach_to_doc"})
 # The agent's own routines and settings (owner, 2026-12-02 "anything can be done via chat also"):
 # a widening change parks a Telegram card whose text is built from the web card of the sealed call.
 SELF_TOOLS = frozenset({"save_routine", "my_settings"})
@@ -113,9 +113,15 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 		full = bool(self_text)
 		text = self_text or SELF_TOO_LONG
 	else:
-		view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
+		view = record_view(args.get("doctype"), args.get("name")) if tool == "update_doc" else None
 		full = is_full(tool, args, view)
 		text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+		if full and tool != "attach_to_doc":
+			# Amendments 31: a change made soon after the person sent a file names that file.
+			from jarvis.agents import channel_files
+
+			if source := channel_files.source_line(user, agent):
+				text += "\n" + source
 	if chat != sender:
 		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
 		# (built by the site from their link), so Telegram notifies them.

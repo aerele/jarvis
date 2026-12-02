@@ -57,6 +57,8 @@ def render(tool: str, args, ttl_min: int = 10, view: dict | None = None) -> str:
 	and the action in plain words."""
 	if tool not in _HEADS or not isinstance(args, dict):
 		raise NotFull("tool")
+	if tool == "attach_to_doc":
+		return _attach(args, ttl_min)
 	meta = _meta(args.get("doctype"))
 	view = view or {}
 	main = _MAIN.get(tool)
@@ -73,6 +75,28 @@ def render(tool: str, args, ttl_min: int = 10, view: dict | None = None) -> str:
 	for key in sorted((k for k in args if k not in shown), key=str):
 		lines.append(f"{_esc(_text(key))}: {_esc(json.dumps(args[key], sort_keys=True, default=str))}")
 	lines += ["", f"Approve within {ttl_min} minutes."]
+	return "\n".join(lines)
+
+
+def _attach(args: dict, ttl_min: int) -> str:
+	"""Amendments 31: "Attach <file> to <record>?" The file by its stored name (display only;
+	what runs is the sealed call), the record by type and name. Every piece escaped."""
+	ref, doctype, name = args.get("file_url"), args.get("target_doctype"), args.get("target_name")
+	if not all(isinstance(v, str) and v.strip() for v in (ref, doctype, name)) or set(args) - {
+		"file_url",
+		"target_doctype",
+		"target_name",
+	}:
+		raise NotFull("attach")
+	shown = frappe.db.get_value("File", {"file_url": ref}, "file_name") or frappe.db.get_value(
+		"File", ref, "file_name"
+	)
+	meta = _meta(doctype)
+	lines = [
+		f"<b>{_esc(f'Attach {_text(shown or ref)} to {meta.name} {_text(name)}?')}</b>",
+		"",
+		f"Approve within {ttl_min} minutes.",
+	]
 	return "\n".join(lines)
 
 
@@ -110,6 +134,7 @@ def record_view(doctype, name) -> dict:
 
 
 _HEADS = {
+	"attach_to_doc": "Attach",
 	"create_doc": "New",
 	"update_doc": "Change",
 	"delete_doc": "Delete",

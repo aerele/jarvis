@@ -96,6 +96,11 @@ def decide(signed_key: str, press: dict) -> dict:
 		_count_refusal(card.name, "agent")
 		return _release(_reply(CANNOT_NOW))
 	telegram_cards._set(card.name, status="Deciding", decided_at=now_datetime())
+	if card.get("file"):
+		# Amendments 31: a send-a-file card in a group; the file goes to the card's own chat.
+		from jarvis.agents import channel_files
+
+		return _release(channel_files.decide_card(card, user, press["decision"] == "a"))
 	return _approve(card, user) if press["decision"] == "a" else _reject(card, user)
 
 
@@ -303,7 +308,7 @@ def _receipt(card) -> str:
 	row = frappe.db.get_value(
 		"Jarvis Pending Action", card.pending_action, ["tool", "result_doctype", "result_name"], as_dict=True
 	)
-	verb = "Created" if row and row.tool == "create_doc" else "Updated"
+	verb = {"create_doc": "Created", "attach_to_doc": "Attached to"}.get((row or {}).get("tool"), "Updated")
 	what = " ".join(x for x in ((row or {}).get("result_doctype"), (row or {}).get("result_name")) if x)
 	return f"{verb} {what}." if what else f"{verb}."
 

@@ -49,7 +49,13 @@ def download_pdf(
 	Returns ``{file_url, filename, mime_type, size_bytes, name}`` where
 	``name`` is the File doc id (so a follow-up attach_to_doc can reuse
 	it instead of re-rendering).
+
+	``doctype`` "File" (Amendments 31): no print; ``name`` is an existing File the caller may
+	read (one attached to a record, or a file they keep), handed back in the same shape so a
+	channel can send it as it is.
 	"""
+	if doctype == "File":
+		return _existing_file(name)
 	require_doctype_and_name(doctype, name)
 
 	if not frappe.db.exists(doctype, name):
@@ -100,4 +106,30 @@ def download_pdf(
 		"mime_type": "application/pdf",
 		"size_bytes": int(file_doc.file_size or len(pdf_bytes)),
 		"name": file_doc.name,
+	}
+
+
+def _existing_file(file_id) -> dict:
+	"""An existing File the caller may read, in ``download_pdf``'s shape. Never a folder, a
+	prepared report's stored output (those are read with query_report), or a file of Jarvis's
+	own records."""
+	import mimetypes
+
+	from jarvis.tools._file_source import MISSING, prepared_handoff, require_file_read, resolve_file
+
+	if not isinstance(file_id, str) or not file_id.strip():
+		raise InvalidArgumentError("name must be the File id of the file to send")
+	doc = resolve_file(file_id=file_id.strip())
+	if doc.is_folder or prepared_handoff(doc) is not None:
+		raise PermissionDeniedError(MISSING)
+	if str(doc.attached_to_doctype or "").startswith("Jarvis "):
+		raise PermissionDeniedError(MISSING)
+	require_file_read(doc)
+	return {
+		"file_url": doc.file_url,
+		"filename": doc.file_name,
+		"title": doc.file_name,
+		"mime_type": mimetypes.guess_type(doc.file_name or "")[0] or "application/octet-stream",
+		"size_bytes": int(doc.file_size or 0),
+		"name": doc.name,
 	}

@@ -175,7 +175,9 @@ def channel_session(session_key: str, channel: str, account: str, sender_id: str
 	if not user:
 		_drop_rows([session_key])
 		return {"linked": False, "hint": HINT}
-	agent = frappe.db.get_value(AGENT, {"agent_id": account}, ["name", "telegram_enabled"], as_dict=True)
+	agent = frappe.db.get_value(
+		AGENT, {"agent_id": account}, ["name", "telegram_enabled", user_agents.ADDON_FILES], as_dict=True
+	)
 	if not agent or not cint(agent.telegram_enabled):
 		_drop_rows([session_key])
 		return {"linked": False, "hint": _("This agent is not set up for Telegram now.")}
@@ -184,7 +186,8 @@ def channel_session(session_key: str, channel: str, account: str, sender_id: str
 		_drop_rows([session_key])
 		return {"linked": False, "hint": refusal}
 	_write_row(session_key, user)
-	return {"linked": True}
+	# Amendments 31: whether files may come and go in this chat (the plugin's per-turn line).
+	return {"linked": True, "files": user_agents.addon_on(agent, user_agents.ADDON_FILES)}
 
 
 def channel_link_claim(code: str, channel: str, account: str, sender_id: str) -> dict:

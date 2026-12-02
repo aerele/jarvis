@@ -142,6 +142,10 @@ EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document
 # an Excel or PDF file. Off by default.
 FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
+# Amendments 31: on a channel, the file tools while the "Files and exports" extra is off.
+FILES_OFF = (
+	"Files are switched off for this agent. Its owner can switch them on, from this chat or in its settings."
+)
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
 # one per agent and person. The tools follow the agent's ``computer`` switch and the site
 # switch, never a level or a pick, and sit as a reserved block on top of the others like
@@ -922,6 +926,9 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 	name = normalize_tool(tool)
 	own_tool = name in ROUTINE_TOOLS or name in SETTINGS_TOOLS
 	if name != "recall" and name not in set(effective_tools(row)):
+		if not web and name in FILES_TOOLS and not addon_on(row, ADDON_FILES):
+			# Amendments 31: say what is off, so the agent can offer to switch it on.
+			return FILES_OFF
 		if not web and name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			# On a channel the Telegram sentence wins: whatever the picks, nothing that
 			# changes, sends or makes a file runs there.
@@ -941,6 +948,11 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		if name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			from jarvis.agents import telegram_cards
 
+			# Amendments 31: an export only turns what the linked person may read into a file;
+			# its file then goes to this chat (a private chat at once, a group after the
+			# person's card; ``channel_files.after_tool``). Never for an allowed request.
+			if name in EXPORT_TOOLS and not telegram_groups.GRANT_KEY_RE.fullmatch(key):
+				return None
 			if not telegram_cards.may_card(row.name, name):
 				return TELEGRAM_READ_ONLY
 	return None

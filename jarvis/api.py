@@ -610,7 +610,14 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 			return dispatch(session_key, tool, args, (_get_header("X-Jarvis-Tool-Call-Id") or "").strip())
 		if result_mode is not None:
 			return _dispatch_from_session(plugin_user, session_key, tool, args, result_mode=result_mode)
-		return _dispatch_from_session(plugin_user, session_key, tool, args)
+		result = _dispatch_from_session(plugin_user, session_key, tool, args)
+		if session_key.startswith("agent:agent-u-") and ":dashboard:" not in session_key:
+			# Amendments 31: an export on a Telegram key delivers its file to that chat (a card
+			# in a group); any other key keeps the result as it is (the web chat's link).
+			from jarvis.agents import channel_files
+
+			result = channel_files.after_tool(session_key, plugin_user, tool, result)
+		return result
 
 	# Standard Frappe auth path - Guest is rejected; everything else dispatches
 	# under the current Frappe session user.
@@ -844,8 +851,10 @@ def channel_group(
 	message_id: str | int | None = None,
 	text: str | None = None,
 	reply_to_sender: str | None = None,
+	files: int | str | None = None,
 ) -> dict:
-	"""A message in a Telegram group (Amendments 29). Signed like ``call_tool`` with the
+	"""A message in a Telegram group (Amendments 29; ``files``: how many files it carries,
+	Amendments 31). Signed like ``call_tool`` with the
 	runtime's own group key (``agent:<agent>:telegram:group:<chat>``); the fields are the
 	runtime's own event fields. Returns ``{action: "ignore" | "reply" | "run", ...}``
 	(``telegram_groups.handle_message``)."""
@@ -864,6 +873,7 @@ def channel_group(
 		"message_id": message_id,
 		"text": text,
 		"reply_to_sender": reply_to_sender,
+		"files": files,
 	}
 	return telegram_groups.handle_message(signed_key, msg)
 
@@ -943,6 +953,43 @@ def channel_command(
 		"is_group": is_group,
 	}
 	return telegram_commands.command(signed_key, req)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_file_in(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	file_name: str | None = None,
+	size: int | str | None = None,
+	content: str | None = None,
+	caption: str | None = None,
+	images: str | int | None = None,
+) -> dict:
+	"""A file a person sent to an agent on Telegram (Amendments 31). Signed like ``call_tool``
+	with the turn's own key (a private chat's direct key, or the person's own group key); the
+	bytes are the file the agent server downloaded, base64. Returns ``{ok, file_id, file_name,
+	kind, note, images}`` or ``{ok: False, text}`` (``channel_files.take_in``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channel_files
+
+	body = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"file_name": file_name,
+		"size": size,
+		"content": content,
+		"caption": caption,
+		"images": images,
+	}
+	return channel_files.take_in(signed_key, body)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])

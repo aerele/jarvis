@@ -1,0 +1,651 @@
+"""Files in and out through a channel (Amendments 31). Channel-neutral rules; the Telegram
+specific parts (who a key is, how bytes are sent, the card in a group) sit behind small calls
+(``_place``, ``telegram_files.send``, ``_park_card``) so a second channel adds an adapter only.
+
+IN: the agent server already downloads a file a person sends (the Bot API gives the plugin no
+file id, so the site cannot fetch it). The plugin reads those bytes and posts them, signed with
+the turn's own key, to ``jarvis.api.channel_file_in``. ``take_in`` decides who is sending (a
+linked person in a private chat, or in their own turn in a registered group; never a guest or
+an allowed request), checks the agent's "Files and exports" extra, the size cap, the daily cap
+and the content (sniffed from the bytes, never trusted from the name), then stores it as a
+PRIVATE, unattached File of that person in ``Home/Telegram`` (the same File rules as a web chat
+upload: extension allow list, JPEG metadata strip when the site has it on, intake hooks) and
+returns the note a web chat attachment gets (``turn_handler._prepare_attachments``), so the same
+file tools read it. Every file in, allowed or refused, writes one ``Jarvis Channel File`` row.
+
+OUT: the export tools (Excel, PDF of a record's print format, a report, an existing File the
+person may read) run as in the web chat. On a Telegram key ``after_tool`` then delivers the
+file to the chat the turn came from (never another chat; the model never names a chat): in a
+private chat at once, in a group only after the person who asked approves a card, because the
+whole group receives it. The private file URL is dropped from what the model sees, so it is
+never posted; only the bytes go. Caps: size (``agents_channel_file_out_mb``) and a daily count.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import html
+import io
+import re
+import secrets
+import unicodedata
+import zipfile
+from dataclasses import dataclass
+
+import frappe
+from frappe.utils import add_to_date, cint, now_datetime, today
+
+from jarvis.agents import access, channels
+from jarvis.chat import user_agents
+
+DOCTYPE = "Jarvis Channel File"
+FOLDER = "Telegram"
+MB = 1024 * 1024
+
+CONF_IN_MB = "agents_channel_file_in_mb"
+CONF_OUT_MB = "agents_channel_file_out_mb"
+CONF_IN_DAY = "agents_channel_files_in_per_day"
+CONF_OUT_DAY = "agents_channel_files_out_per_day"
+DEFAULTS = {CONF_IN_MB: 20, CONF_OUT_MB: 20, CONF_IN_DAY: 30, CONF_OUT_DAY: 30}
+# How long a file sent in names itself on the next change card ("Source file: ...").
+SOURCE_MIN = 30
+NAME_MAX = 80
+AUDIO = "audio"
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# What a person may send in: kind -> (extension, mime). Anything else is refused.
+KINDS = {
+	"jpg": ("jpg", "image/jpeg"),
+	"png": ("png", "image/png"),
+	"webp": ("webp", "image/webp"),
+	"heic": ("heic", "image/heic"),
+	"pdf": ("pdf", "application/pdf"),
+	"xlsx": ("xlsx", _XLSX),
+	"xls": ("xls", "application/vnd.ms-excel"),
+	"csv": ("csv", "text/csv"),
+	"docx": ("docx", _DOCX),
+	"txt": ("txt", "text/plain"),
+}
+# Sent back as a photo (Telegram shows it inline); everything else as a document.
+PHOTO_KINDS = frozenset({"jpg", "png", "webp"})
+_HEIC_BRANDS = frozenset({b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"})
+_AUDIO_BRANDS = frozenset({b"M4A ", b"M4B ", b"M4P "})
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_TEXT_PROBE = 65536
+
+# --- the words a person sees (plain, short; never a tool name) ------------------------------
+
+ALLOWED_LINE = (
+	"I can read photos (JPG, PNG, WEBP, HEIC), PDF, Excel (XLSX, XLS), CSV, Word (DOCX) and text files."
+)
+GUEST_IN = "Only people linked to Jarvis can send me files here."
+TOO_BIG_IN = "That file is too big (limit {0} MB)."
+BAD_TYPE = "I cannot read that kind of file. " + ALLOWED_LINE
+AUDIO_IN = "I cannot listen to voice messages or audio files yet. Please type your message."
+EMPTY_IN = "That file is empty."
+NOT_TAKEN = "I could not take that file right now. Try again in a minute."
+FILES_OFF_OWNER = "Files are switched off for me. Ask me to switch them on, then send the file again."
+FILES_OFF_OTHER = "Files are switched off for me. The agent's owner can switch them on."
+DAY_CAP_IN = "You have sent me {0} files today, which is the daily limit. Try again tomorrow."
+NEUTRAL_PROMPT = "The person sent this file."
+HEIC_NOTE = (
+	"[Attached HEIC photo `{0}` is saved, but it cannot be viewed here. Ask the person to send it "
+	"again as a photo, not as a file.]"
+)
+
+TOO_BIG_OUT = "That file is too big to send here (limit {0} MB). Open it in Jarvis."
+DAY_CAP_OUT = "I have sent you {0} files today, which is the daily limit. Open them in Jarvis."
+GROUP_CARD = "{who}, send <b>{file}</b> to the group <b>{title}</b>? Everyone there will see it."
+CARD_SENT = "Sent: {0}"
+CARD_NOT_SENT = "Not sent."
+CARD_FAILED = "The file could not be sent. Open it in Jarvis."
+SOURCE_LINE = "Source file: {0}"
+
+# What the model is told after an export on Telegram (it repeats the gist, never a link).
+NOTE_SENT = "The file was sent to the person in this chat. Do not paste a link; just say it is sent."
+NOTE_CARD = (
+	"A card in this group asks the person to approve sending the file to everyone here. Do not say it "
+	"was sent: tell them to press Approve on the card."
+)
+NOTE_NOT_SENT = "The file could not be sent here. Say exactly: '{0}'"
+NOTE_FAILED = (
+	"The file was made but could not be sent to this chat. Say it could not be sent and to open it in Jarvis."
+)
+
+
+@dataclass(frozen=True)
+class Place:
+	"""Where a turn came from: ``kind`` private | group | request (an allowed request)."""
+
+	kind: str
+	account: str
+	sender: str
+	chat: str
+
+
+# --- the channel adapter (Telegram today) ---------------------------------------------------
+
+
+def _place(key: str) -> Place | None:
+	"""The chat a Telegram key speaks for, or None for any other key (the web chat, a routine)."""
+	from jarvis.agents import telegram_groups
+
+	if parts := channels.sender_of_key(key):
+		return Place("private", parts[0], parts[1], parts[1])
+	if match := telegram_groups.PERSON_KEY_RE.fullmatch(key or ""):
+		return Place("group", match.group(1), match.group(3), match.group(2))
+	if match := telegram_groups.GRANT_KEY_RE.fullmatch(key or ""):
+		return Place("request", match.group(1), "", match.group(2))
+	return None
+
+
+def _place_refusal(place: Place, user: str | None, key: str) -> str | None:
+	"""None while ``user`` is the linked person this key speaks for now (fresh reads)."""
+	if place.kind == "request" or not user:
+		return GUEST_IN
+	return channels.link_refusal(key, user)
+
+
+# --- IN -------------------------------------------------------------------------------------
+
+
+def take_in(signed_key: str, body: dict) -> dict:
+	"""One file a person sent. ``body``: channel, account, sender_id, chat_id, file_name, size,
+	content (base64; absent when the plugin did not send the bytes, e.g. over its own cap),
+	caption, images ("1": hand the model the picture as an attachment, a group turn).
+	``{ok: True, file_id, file_name, kind, note, images}`` or ``{ok: False, text}`` (the line the
+	person sees)."""
+	place = _place(signed_key) if isinstance(signed_key, str) else None
+	raw_name = body.get("file_name") if isinstance(body.get("file_name"), str) else ""
+	size = max(0, cint(body.get("size")))
+	if place is None or not _body_matches(place, body):
+		return {"ok": False, "text": NOT_TAKEN}
+	row = _agent(place.account)
+	user = channels.linked_user_fresh(place.account, place.sender) if place.kind != "request" else None
+	log = _Audit(row, user, place, "in", raw_name, size)
+	if not row:
+		return log.refused("no_agent", NOT_TAKEN)
+	if place.kind == "request" or not user or not access.may_use(row.name, user):
+		return log.refused("guest" if place.kind != "request" else "request", GUEST_IN)
+	if _place_refusal(place, user, signed_key):
+		return log.refused("not_linked", GUEST_IN)
+	if not user_agents.addon_on(row, user_agents.ADDON_FILES):
+		return log.refused("files_off", FILES_OFF_OWNER if user == row.owner else FILES_OFF_OTHER)
+	cap = in_cap_bytes()
+	if size > cap:
+		return log.refused("too_big", TOO_BIG_IN.format(cap // MB))
+	content = _decode(body.get("content"))
+	if content is None:
+		return log.refused("no_content", NOT_TAKEN)
+	log.size = len(content)
+	if not content:
+		return log.refused("empty", EMPTY_IN)
+	if len(content) > cap:
+		return log.refused("too_big", TOO_BIG_IN.format(cap // MB))
+	kind = sniff(content, raw_name)
+	if kind == AUDIO:
+		return log.refused("audio", AUDIO_IN)
+	if kind is None:
+		return log.refused("bad_type", BAD_TYPE)
+	log.kind = kind
+	name = clean_name(raw_name, kind)
+	log.file_name = name
+	_lock_person(place, user)
+	if _count_today(user, row.name, "in") >= limit(CONF_IN_DAY):
+		return log.refused("day_cap", DAY_CAP_IN.format(limit(CONF_IN_DAY)))
+	try:
+		fdoc = _store(user, name, content)
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="jarvis.channel_files.store_failed", message=frappe.get_traceback())
+		return log.refused("store_failed", NOT_TAKEN, status="failed")
+	log.file = fdoc.name
+	log.write("allowed")
+	note, images = turn_note(user, fdoc, kind, body.get("caption"), images=cint(body.get("images")) == 1)
+	return {
+		"ok": True,
+		"file_id": fdoc.name,
+		"file_name": name,
+		"kind": kind,
+		"note": note,
+		"images": images,
+	}
+
+
+def in_cap_bytes() -> int:
+	"""The size cap for a file sent in: the site's setting, never above what this site accepts as
+	one file (``max_file_size``, the web chat upload's own limit)."""
+	from frappe.utils.file_manager import get_max_file_size
+
+	return max(0, min(limit(CONF_IN_MB) * MB, cint(get_max_file_size())))
+
+
+def limit(key: str) -> int:
+	"""A site config number; 0 is a real limit, only a missing key is the default."""
+	value = frappe.conf.get(key)
+	return DEFAULTS[key] if value is None or value == "" else max(0, cint(value))
+
+
+def sniff(content: bytes, name: str = "") -> str | None:
+	"""The kind of ``content`` from its own bytes (a ``KINDS`` key, ``AUDIO``, or None). The name's
+	extension only picks between kinds the bytes cannot tell apart (text: CSV or plain; OLE: XLS)."""
+	ext = _ext(name)
+	head = content[:16]
+	if head.startswith(b"\xff\xd8\xff"):
+		return "jpg"
+	if head.startswith(b"\x89PNG\r\n\x1a\n"):
+		return "png"
+	if head[:4] == b"RIFF" and content[8:12] == b"WEBP":
+		return "webp"
+	if head[:4] == b"RIFF" and content[8:12] == b"WAVE":
+		return AUDIO
+	if content[4:8] == b"ftyp":
+		brand = content[8:12]
+		if brand in _HEIC_BRANDS:
+			return "heic"
+		return AUDIO if brand in _AUDIO_BRANDS else None
+	if head.startswith(b"%PDF-"):
+		return "pdf"
+	if head.startswith(b"PK\x03\x04"):
+		return _zip_kind(content)
+	if head.startswith(_OLE):
+		return "xls" if ext == "xls" else None
+	if head.startswith((b"OggS", b"ID3", b"fLaC")) or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+		return AUDIO
+	if _is_text(content):
+		if ext in ("csv", "tsv"):
+			return "csv"
+		return "txt" if ext in ("txt", "") else None
+	return None
+
+
+_INVISIBLE = re.compile(r"[\x00-\x1f\x7f­​-‏‪-‮⁠-⁩﻿]")
+_UNSAFE = re.compile(r"[^\w .()+,-]")
+
+
+def clean_name(raw, kind: str | None = None) -> str:
+	"""A file name safe to store and to show: the last path part only (no traversal), no control,
+	invisible or direction characters, only word characters and ``.()+,-`` and spaces, at most
+	``NAME_MAX`` characters, and the extension of the sniffed ``kind`` (or its own short one)."""
+	text = unicodedata.normalize("NFC", raw if isinstance(raw, str) else "")
+	text = re.split(r"[\\/]", text)[-1]
+	text = _INVISIBLE.sub("", text)
+	text = _UNSAFE.sub("_", text)
+	text = " ".join(text.split()).strip(" ._")
+	stem, _dot, own = text.rpartition(".") if "." in text else (text, "", "")
+	stem = stem.strip(" ._")[:NAME_MAX].strip(" ._") or "file"
+	if kind in KINDS:
+		ext = KINDS[kind][0]
+	else:
+		ext = own.lower() if re.fullmatch(r"[a-z0-9]{1,8}", own.lower() or "-") else ""
+	return f"{stem}.{ext}" if ext else stem
+
+
+def turn_note(user: str, fdoc, kind: str, caption, *, images: bool) -> tuple[str, list]:
+	"""What the model reads with the file: the person's caption (or a neutral line), then the
+	SAME attachment note a web chat upload gets (``_prepare_attachments``, read as the person),
+	without the private file URL. ``images``: hand pictures and PDF pages over as attachments (a
+	group turn the plugin starts); else a picture is named as shown in the message itself (the
+	private chat's own turn already carries it)."""
+	from jarvis._session import impersonate
+	from jarvis.chat import turn_handler
+
+	text = caption.strip() if isinstance(caption, str) and caption.strip() else NEUTRAL_PROMPT
+	attachment = {"file_url": fdoc.file_url, "file_name": fdoc.file_name, "file_id": fdoc.name}
+	if kind == "heic":
+		with impersonate(user):
+			note, _parts = turn_handler._prepare_attachments("", [attachment], False)
+		note = note.split("\n\n[Attached file", 1)[0] + "\n\n" + HEIC_NOTE.format(fdoc.file_name)
+		return _without_url(text + note, fdoc), []
+	if kind in PHOTO_KINDS and not images:
+		with impersonate(user):
+			note, _parts = turn_handler._prepare_attachments("", [attachment], False)
+		note = note.replace(
+			f"[Attached image `{turn_handler._safe_label_name(fdoc.file_name)}` couldn't be viewed (image input unavailable here).]",
+			f"[Attached image `{turn_handler._safe_label_name(fdoc.file_name)}` is shown to you in this message.]",
+		)
+		return _without_url(text + note, fdoc), []
+	with impersonate(user):
+		note, parts = turn_handler._prepare_attachments("", [attachment], images)
+	managed = turn_handler._to_managed_attachments(parts) if parts else []
+	return _without_url(text + note, fdoc), managed
+
+
+def source_line(user: str, agent: str) -> str:
+	""" "Source file: <name>" (escaped) for a change card made soon after this person sent a file
+	to this agent, else ""."""
+	name = frappe.db.get_value(
+		DOCTYPE,
+		{
+			"user": user,
+			"agent": agent,
+			"direction": "in",
+			"status": "allowed",
+			"creation": [">=", add_to_date(now_datetime(), minutes=-SOURCE_MIN)],
+		},
+		"file_name",
+		order_by="creation desc",
+	)
+	return SOURCE_LINE.format(html.escape(name)) if name else ""
+
+
+# --- OUT ------------------------------------------------------------------------------------
+
+
+def after_tool(session_key, user: str, tool: str, result):
+	"""After an export tool on a Telegram key: deliver its file to the chat (or park the group
+	card) and tell the model what happened, without the private URL. Any other key or tool:
+	``result`` untouched (the web chat keeps its download link). Never raises."""
+	name = user_agents.normalize_tool(tool)
+	if name not in user_agents.EXPORT_TOOLS or not isinstance(session_key, str):
+		return result
+	place = _place(session_key)
+	if place is None or not isinstance(result, dict) or not result.get("ok"):
+		return result
+	data = result.get("data")
+	if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+		return result
+	shown = {k: v for k, v in data.items() if k != "file_url"}
+	try:
+		shown.update(send_out(place, session_key, user, data["name"], tool=name, title=data.get("title")))
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(title="jarvis.channel_files.send_failed", message=frappe.get_traceback())
+		shown.update({"sent_to_chat": False, "note": NOTE_FAILED})
+	return {**result, "data": shown}
+
+
+def send_out(place: Place, key: str, user: str, file_id: str, *, tool: str, title=None) -> dict:
+	"""Send File ``file_id`` to ``place``'s chat as ``user`` (who must be allowed to read it).
+	Returns ``{sent_to_chat, note}`` for the model."""
+	from jarvis.agents import telegram_files
+
+	row = _agent(place.account)
+	fdoc = frappe.db.get_value(
+		"File", file_id, ["name", "file_name", "file_size", "file_url", "is_folder"], as_dict=True
+	)
+	log = _Audit(
+		row, user, place, "out", (fdoc or {}).get("file_name") or "", cint((fdoc or {}).get("file_size"))
+	)
+	log.tool = tool
+	log.file = file_id
+	if not row or not fdoc or cint(fdoc.is_folder):
+		log.refused("no_file", NOT_TAKEN)
+		return {"sent_to_chat": False, "note": NOTE_FAILED}
+	if _place_refusal(place, user, key) or not frappe.has_permission("File", "read", doc=file_id, user=user):
+		log.refused("not_allowed", GUEST_IN)
+		return {"sent_to_chat": False, "note": NOTE_NOT_SENT.format(GUEST_IN)}
+	cap = limit(CONF_OUT_MB) * MB
+	if cint(fdoc.file_size) > cap:
+		text = TOO_BIG_OUT.format(cap // MB)
+		telegram_files.say(row.name, place.chat, text)
+		log.refused("too_big", text)
+		return {"sent_to_chat": False, "note": NOTE_NOT_SENT.format(text)}
+	_lock_person(place, user)
+	if _count_today(user, row.name, "out") >= limit(CONF_OUT_DAY):
+		text = DAY_CAP_OUT.format(limit(CONF_OUT_DAY))
+		log.refused("day_cap", text)
+		return {"sent_to_chat": False, "note": NOTE_NOT_SENT.format(text)}
+	content = _bytes(fdoc)
+	if len(content) > cap:
+		text = TOO_BIG_OUT.format(cap // MB)
+		telegram_files.say(row.name, place.chat, text)
+		log.refused("too_big", text)
+		return {"sent_to_chat": False, "note": NOTE_NOT_SENT.format(text)}
+	kind = sniff(content, fdoc.file_name)
+	name = clean_name(fdoc.file_name, kind if kind in KINDS else None)
+	log.file_name, log.size, log.kind = name, len(content), kind or ""
+	if place.kind == "group":
+		if not _park_card(row, place, user, file_id, name, tool):
+			log.refused("card_not_sent", NOT_TAKEN, status="failed")
+			return {"sent_to_chat": False, "note": NOTE_FAILED}
+		log.write("carded")
+		return {"sent_to_chat": False, "waiting_for_approval": True, "note": NOTE_CARD}
+	caption = _caption(title, name)
+	if not telegram_files.send(row.name, place.chat, content, name, kind, caption):
+		log.refused("send_failed", NOT_TAKEN, status="failed")
+		return {"sent_to_chat": False, "note": NOTE_FAILED}
+	log.write("allowed")
+	return {"sent_to_chat": True, "note": NOTE_SENT}
+
+
+def decide_card(card, user: str, approve: bool) -> dict:
+	"""A press on a send-a-file card in a group, already checked by ``telegram_decide.decide``
+	(the right person, the right message, still pending, the agent and the link fine now). The
+	file goes only to the card's own chat. Returns the plugin answer."""
+	from jarvis.agents import telegram_cards, telegram_files
+
+	place = Place("group", card.account, card.sender_id, card.chat_id)
+	row = _agent(card.account)
+	fdoc = frappe.db.get_value("File", card.file, ["name", "file_name", "file_size"], as_dict=True)
+	log = _Audit(
+		row, user, place, "out", (fdoc or {}).get("file_name") or "", cint((fdoc or {}).get("file_size"))
+	)
+	log.file, log.tool = card.file, card.tool
+	if not approve:
+		telegram_cards._set(card.name, status="Rejected", receipt="rejected")
+		log.refused("rejected", CARD_NOT_SENT)
+		return _card_done(card, CARD_NOT_SENT)
+	if not row or not fdoc or not frappe.has_permission("File", "read", doc=card.file, user=user):
+		telegram_cards._set(card.name, status="Failed", receipt="not_allowed")
+		log.refused("not_allowed", CARD_FAILED)
+		return _card_done(card, CARD_FAILED)
+	content = _bytes(fdoc)
+	cap = limit(CONF_OUT_MB) * MB
+	kind = sniff(content, fdoc.file_name)
+	name = clean_name(fdoc.file_name, kind if kind in KINDS else None)
+	log.file_name, log.size, log.kind = name, len(content), kind or ""
+	if len(content) > cap or not telegram_files.send(
+		card.agent, card.chat_id, content, name, kind, _caption(None, name)
+	):
+		telegram_cards._set(card.name, status="Failed", receipt="send_failed")
+		log.refused("send_failed", CARD_FAILED, status="failed")
+		return _card_done(card, CARD_FAILED)
+	text = CARD_SENT.format(name)
+	telegram_cards._set(card.name, status="Approved", receipt=text)
+	log.write("allowed")
+	return _card_done(card, text)
+
+
+# --- internals ------------------------------------------------------------------------------
+
+
+class _Audit:
+	"""One ``Jarvis Channel File`` row per file, written once (allowed, carded, refused or failed)."""
+
+	def __init__(self, row, user, place: Place, direction: str, name: str, size: int):
+		self.row, self.user, self.place, self.direction = row, user, place, direction
+		self.file_name = clean_name(name) if name else ""
+		self.size, self.kind, self.file, self.tool = size, "", "", ""
+
+	def refused(self, reason: str, text: str, *, status: str = "refused") -> dict:
+		self.write(status, reason)
+		return {"ok": False, "text": text}
+
+	def write(self, status: str, reason: str = "") -> None:
+		try:
+			doc = frappe.new_doc(DOCTYPE)
+			doc.update(
+				{
+					"user": self.user or None,
+					"sender_id": self.place.sender,
+					"agent": (self.row or {}).get("name") or self.place.account,
+					"channel": channels.CHANNEL,
+					"chat_kind": "private" if self.place.kind == "private" else "group",
+					"direction": self.direction,
+					"status": status,
+					"reason": reason,
+					"file_name": self.file_name[:140],
+					"size": self.size,
+					"kind": self.kind,
+					"file": self.file,
+					"tool": self.tool,
+				}
+			)
+			# system context: a server-written audit row; the signed plugin call has no user.
+			# The request's own commit keeps it (a POST commits at its end).
+			doc.insert(ignore_permissions=True)
+		except Exception:
+			frappe.log_error(title="jarvis.channel_files.audit_failed", message=frappe.get_traceback())
+
+
+def _body_matches(place: Place, body: dict) -> bool:
+	"""The body's own ids must be the signed key's (a sender can never speak for another)."""
+	if body.get("channel") not in (None, "", channels.CHANNEL):
+		return False
+	if place.kind == "request":
+		return body.get("account") == place.account
+	if body.get("account") != place.account or str(body.get("sender_id") or "") != place.sender:
+		return False
+	return place.kind == "private" or str(body.get("chat_id") or "") == place.chat
+
+
+def _agent(account: str):
+	if not isinstance(account, str) or not user_agents.ID_RE.fullmatch(account):
+		return None
+	return frappe.db.get_value(
+		user_agents.DOCTYPE,
+		{"agent_id": account},
+		["name", "owner", "enabled", "telegram_enabled", user_agents.ADDON_FILES],
+		as_dict=True,
+	)
+
+
+def _decode(value) -> bytes | None:
+	if not isinstance(value, str):
+		return None
+	try:
+		return base64.b64decode(value, validate=True)
+	except (binascii.Error, ValueError):
+		return None
+
+
+def _ext(name) -> str:
+	name = name if isinstance(name, str) else ""
+	return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _zip_kind(content: bytes) -> str | None:
+	try:
+		with zipfile.ZipFile(io.BytesIO(content)) as zf:
+			names = set(zf.namelist())
+	except (zipfile.BadZipFile, ValueError, OSError):
+		return None
+	if "[Content_Types].xml" not in names:
+		return None
+	if "xl/workbook.xml" in names:
+		return "xlsx"
+	if "word/document.xml" in names:
+		return "docx"
+	return None
+
+
+def _is_text(content: bytes) -> bool:
+	probe = content[:_TEXT_PROBE]
+	if b"\x00" in probe:
+		return False
+	try:
+		probe.decode("utf-8")
+	except UnicodeDecodeError as exc:
+		# A multi-byte character cut by the probe's end is still text.
+		return len(content) > _TEXT_PROBE and exc.start >= len(probe) - 4
+	return True
+
+
+def _store(user: str, name: str, content: bytes):
+	"""A private, unattached File of ``user`` in ``Home/Telegram`` (created once)."""
+	from frappe.utils.file_manager import save_file
+
+	from jarvis._session import impersonate
+
+	folder = f"Home/{FOLDER}"
+	if not frappe.db.exists("File", {"name": folder, "is_folder": 1}):
+		doc = frappe.new_doc("File")
+		doc.update({"file_name": FOLDER, "is_folder": 1, "folder": "Home"})
+		# system context: a shared folder like Home/Attachments; its files stay private per owner.
+		doc.insert(ignore_permissions=True)
+	with impersonate(user):
+		fdoc = save_file(fname=name, content=content, dt=None, dn=None, folder=folder, is_private=1)
+	return fdoc
+
+
+def _without_url(note: str, fdoc) -> str:
+	"""The note with the private file URL taken out (the file id stays: the tools take it)."""
+	return note.replace(fdoc.file_url, "") if fdoc.file_url else note
+
+
+def _lock_person(place: Place, user: str) -> None:
+	"""Serialise one person's files on one bot (the daily count below is then exact)."""
+	frappe.db.get_value(
+		channels.LINK,
+		{"channel": channels.CHANNEL, "account": place.account, "sender_id": place.sender, "user": user},
+		"name",
+		for_update=True,
+	)
+
+
+def _count_today(user: str, agent: str, direction: str) -> int:
+	return frappe.db.count(
+		DOCTYPE,
+		{
+			"user": user,
+			"agent": agent,
+			"direction": direction,
+			"status": ["in", ("allowed", "carded")],
+			"creation": [">=", today()],
+		},
+	)
+
+
+def _bytes(fdoc) -> bytes:
+	from jarvis import compat
+
+	return compat.file_bytes(frappe.get_doc("File", fdoc.name))
+
+
+def _caption(title, name: str) -> str:
+	"""The short caption under a file: the record's title from the tool, else the file name;
+	invisible characters dropped, one line, escaped for Telegram HTML."""
+	shown = title if isinstance(title, str) and title.strip() else name
+	return html.escape(" ".join(_INVISIBLE.sub("", shown).split())[:200])
+
+
+def _park_card(row, place: Place, user: str, file_id: str, name: str, tool: str) -> bool:
+	"""The group's send-a-file card: only the person who asked may press it (Amendments 29)."""
+	from jarvis.agents import telegram_cards, telegram_groups
+
+	card = telegram_cards._reserve(row.name, place.account, place.sender, user, tool, place.chat)
+	if not card:
+		return False
+	token = secrets.token_urlsafe(16)
+	telegram_cards._set(card, file=file_id, token_hash=telegram_cards.token_hash(token))
+	who = telegram_groups.ping(
+		row.name,
+		place.chat,
+		place.sender,
+		telegram_groups.telegram_name(row.name, place.chat, place.sender, user),
+	)
+	title = (
+		frappe.db.get_value(telegram_groups.GROUP, {"account": place.account, "chat_id": place.chat}, "title")
+		or "this group"
+	)
+	text = (
+		GROUP_CARD.format(who=who, file=html.escape(name), title=html.escape(title))
+		+ f"\n\nApprove within {telegram_cards.TTL_MIN} minutes."
+	)
+	message_id = telegram_cards.send_card(row.name, place.chat, text, token)
+	if not message_id:
+		telegram_cards._set(card, status="Not sent")
+		return False
+	telegram_cards._set(card, status="Pending", message_id=str(message_id))
+	return True
+
+
+def _card_done(card, text: str) -> dict:
+	from jarvis.agents import telegram_cards
+
+	if card.message_id and telegram_cards.edit_message(card.agent, card.chat_id, card.message_id, text):
+		return {"ok": True, "action": "done", "text": text}
+	return {"ok": True, "action": "edit", "text": text}
