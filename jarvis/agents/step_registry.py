@@ -293,15 +293,15 @@ class VagueSteps(frappe.ValidationError):
 	def __init__(self, asks: list[dict]):
 		self.asks = asks
 		lines = [a["ask"] for a in asks]
-		super().__init__(_("This routine is not clear yet. Ask the person: {0}").format(" ".join(lines)))
+		super().__init__(_("This routine is not clear yet. {0}").format(" ".join(lines)))
 
 
 WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email")
 FETCH_STEPS = ("erp.list", "erp.get")
 RETIRED = {
 	"gate.approval": (
-		"Step {0} is an approval step, and those are gone. Leave it out. To have the person approve "
-		"every change first, save the routine with ask_first."
+		"Step {0} is an old approval step, which routines no longer have. Save the routine again "
+		'without it, and choose "Ask me first" to be asked before its changes.'
 	)
 }
 WRITES_LAST = (

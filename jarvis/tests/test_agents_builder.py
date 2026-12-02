@@ -386,14 +386,13 @@ class TestRoutineTools(BuilderCase):
 			self.tool("save_routine", agent=reader.name, **SALES_ARGS)
 		self.assertEqual(self.routines(), 0)
 
-	def test_save_refuses_a_write_with_no_approval_step(self):
+	def test_save_refuses_an_email_with_no_address_and_says_what_to_ask(self):
 		steps = [
 			{"step": "erp.list", "out": "q", "params": {"doctype": "Quotation", "fields": ["name"]}},
 			{
 				"step": "erp.send_email",
 				"params": {
 					"input_from": "q",
-					"to_from": "name",
 					"subject_from": "name",
 					"body_from": "name",
 					"doctype": "Quotation",
@@ -401,8 +400,11 @@ class TestRoutineTools(BuilderCase):
 				},
 			},
 		]
-		with self.assertRaisesRegex(frappe.ValidationError, "approval step must come before"):
-			self.tool("save_routine", agent=self.agent.name, title="No gate", steps=steps)
+		with self.assertRaisesRegex(frappe.ValidationError, "which email address should it send to"):
+			self.tool("save_routine", agent=self.agent.name, title="No address", steps=steps)
+		out = self.tool("propose_routine", agent=self.agent.name, title="No address", steps=steps)
+		self.assertFalse(out["valid"])
+		self.assertEqual(out["ask"][0]["missing"], "to")
 
 	def test_save_refuses_a_condition_on_a_field_the_user_cannot_read(self):
 		frappe.make_property_setter(

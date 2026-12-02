@@ -170,7 +170,7 @@ class TestDeterministicRoutines(_Base):
 		list_row = _row(1, "erp.list", self.list_step()[1], "todos")
 		with self.assertRaises(frappe.ValidationError) as caught:
 			step_registry.check_steps([list_row, gate], agent=self.agent.name)
-		self.assertIn("ask_first", str(caught.exception))
+		self.assertIn("Ask me first", str(caught.exception))
 		with self.assertRaises(frappe.ValidationError) as caught:
 			self.routine(
 				self.list_step(),
@@ -245,9 +245,10 @@ class TestDeterministicRoutines(_Base):
 		self.assertIn("permission_denied", row.exceptions_json)
 
 	def test_a_think_answer_naming_another_target_is_refused_and_reported(self):
-		todos = frappe.get_all(
-			"ToDo", filters={"description": ["like", f"{self.marker} source%"]}, pluck="name"
-		)
+		with _as(OWNER):
+			elsewhere = (
+				frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} elsewhere"}).insert().name
+			)
 		think = (
 			"think.json",
 			{
@@ -269,7 +270,7 @@ class TestDeterministicRoutines(_Base):
 		)
 		# The names check would catch it first; with it missed, the plan still refuses.
 		fake, _calls = model_route(
-			{"name": todos[1], "description": "moved"}, {"name": todos[0], "description": "moved"}
+			{"name": elsewhere, "description": "moved"}, {"name": elsewhere, "description": "moved"}
 		)
 		with patch(ROUTE, side_effect=fake), patch("jarvis.agents.checks.validate", return_value=[]):
 			run = self.run_now(routine)
@@ -466,6 +467,24 @@ class TestDeterministicRoutines(_Base):
 		self.assertEqual(frappe.db.get_value(CARD, {"routine_run": first}, "status"), "Expired")
 		self.assertEqual(self.run_row(second).status, "waiting_approval")
 		self.assertEqual(frappe.db.count(CARD, {"routine_run": second, "status": "Pending"}), 1)
+
+	def test_a_refused_new_start_leaves_the_waiting_run_waiting(self):
+		routine = self.ask_routine()
+		waiting = self.run_now(routine)
+		with patch("jarvis.agents.door.admit", side_effect=frappe.ValidationError("budget used")):
+			with self.assertRaises(frappe.ValidationError):
+				runner.start(routine, trigger="manual", run_user=OWNER)
+		self.assertEqual(self.run_row(waiting).status, "waiting_approval")
+		self.assertEqual(frappe.db.count(RUN, {"routine": routine}), 1)
+
+	def test_changes_over_the_cap_wait_for_the_next_run_and_are_reported(self):
+		with patch("jarvis.agents.steps.plan.MAX_CHANGES", 1):
+			run = self.run_now(self.routine(self.list_step(), self.create_step()))
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed", row.error)
+		self.assertEqual(self.todos(), 3)
+		self.assertIn("over the limit of 1 per run", row.error)
+		self.assertIn("too_many", row.exceptions_json)
 
 	def test_only_the_person_who_saved_it_can_answer(self):
 		run = self.run_now(self.ask_routine())

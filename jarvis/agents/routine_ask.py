@@ -289,7 +289,10 @@ def _edit(card, text: str) -> None:
 
 def supersede(run: str) -> None:
 	"""A new run of the same routine starts: the waiting one ends first, nothing written, no
-	notice (its card is closed; the new run brings its own). Inside the caller's transaction."""
+	notice (its card is closed; the new run brings its own). Inside the caller's transaction.
+	Only a run that still waits (read under its row lock)."""
+	if frappe.db.get_value(RUN, run, "status", for_update=True) != "waiting_approval":
+		return
 	request = frappe.db.get_value(RUN, run, "approval_request")
 	if request:
 		frappe.db.set_value(

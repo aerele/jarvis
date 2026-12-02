@@ -42,16 +42,28 @@
 			"label": "Write a follow-up for each quotation",
 			"out": "mails",
 			"params": {
-				"prompt": "Write a short, polite follow-up email about this open quotation. Ask if the customer has questions. Do not promise a price, discount or delivery date.",
+				"prompt": "Write a short, polite follow-up email about this open quotation. Ask if the customer has questions. Do not promise a price, discount or delivery date. Copy name, party_name and contact_email exactly from the input.",
 				"input_from": "quotes",
 				"for_each": true,
 				"output_schema": {
 					"type": "object",
 					"required": [
+						"name",
+						"party_name",
+						"contact_email",
 						"subject",
 						"body"
 					],
 					"properties": {
+						"name": {
+							"type": "string"
+						},
+						"party_name": {
+							"type": "string"
+						},
+						"contact_email": {
+							"type": "string"
+						},
 						"subject": {
 							"type": "string"
 						},

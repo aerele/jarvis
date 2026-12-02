@@ -42,16 +42,32 @@
 			"label": "Write a reminder for each invoice",
 			"out": "mails",
 			"params": {
-				"prompt": "Write a short, polite payment reminder about this overdue invoice. Name the invoice and the amount due. Do not threaten and do not promise a discount or a new due date.",
+				"prompt": "Write a short, polite payment reminder about this overdue invoice. Name the invoice and the amount due. Do not threaten and do not promise a discount or a new due date. Copy name, customer, contact_email and outstanding_amount exactly from the input.",
 				"input_from": "invoices",
 				"for_each": true,
 				"output_schema": {
 					"type": "object",
 					"required": [
+						"name",
+						"customer",
+						"contact_email",
+						"outstanding_amount",
 						"subject",
 						"body"
 					],
 					"properties": {
+						"name": {
+							"type": "string"
+						},
+						"customer": {
+							"type": "string"
+						},
+						"contact_email": {
+							"type": "string"
+						},
+						"outstanding_amount": {
+							"type": "number"
+						},
 						"subject": {
 							"type": "string"
 						},

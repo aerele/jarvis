@@ -69,6 +69,7 @@ WRITE_TOOLS = {"erp.create_draft": "create_doc", "erp.update": "update_doc", "er
 FETCH_STEPS = ("erp.list", "erp.get")
 EMAIL_KEYS = frozenset(("recipients", "subject", "content", "doctype", "name"))
 NOT_PREPARED = "The changes of this run were not prepared, so nothing was written."
+TOO_MANY = "This run has more changes than one run may make. This one waits for the next run."
 NO_APPROVAL = "This run needs your answer first."
 CHANGED = "What you approved does not match what this step would write, so nothing was written."
 _ADDRESS_RE = re.compile(
@@ -235,10 +236,12 @@ def build(ctx: StepContext) -> list[dict]:
 	"""The changes ``[{step, i, tool, args, shown, target, check}]`` of every write step from
 	``ctx.step_no`` on, items already committed by this run's lineage left out. An item that
 	fails a check goes to ``ctx.exceptions``; one whose think answer names another target goes
-	there as ``differs`` and to the run notes."""
+	there as ``differs`` and to the run notes. Past ``MAX_CHANGES`` an item is left for the
+	next run, with an exception and one note."""
 	committed = set(ctx.state.get(COMMITTED_KEY) or [])
 	metas: dict = {}
 	entries: list[dict] = []
+	over = 0
 	for row in write_rows(ctx.state, ctx.step_no):
 		no, params = int(row["step_no"]), _params(row)
 		source = source_of(row)
@@ -250,6 +253,7 @@ def build(ctx: StepContext) -> list[dict]:
 			pointers = src[i] if src and i < len(src) else []
 			plan = _Item(row["step"], no, params, item, _record_of(ctx, pointers), caps)
 			plan.names = _origin(ctx, pointers, metas)
+			plan.source = _source_check(ctx, pointers, plan.record)
 			entry = plan.build()
 			if plan.refused:
 				ctx.exceptions.append(
@@ -269,8 +273,27 @@ def build(ctx: StepContext) -> list[dict]:
 				)
 			elif len(entries) < MAX_CHANGES:
 				entries.append({"step": no, "i": i, **entry})
+			else:
+				over += 1
+				ctx.exceptions.append({"step_no": no, "item": i, "code": "too_many", "errors": [_(TOO_MANY)]})
+	if over:
+		note(
+			ctx.state,
+			_("{0} more change(s) were over the limit of {1} per run and wait for the next run.").format(
+				over, MAX_CHANGES
+			),
+		)
 	_fingerprint(entries)
 	return entries
+
+
+def _source_check(ctx: StepContext, pointers: list, record: dict | None) -> dict | None:
+	"""The fetched record an item came from, as ``{doctype, name}``, so a draft made from it is
+	rechecked too; None when unknown."""
+	if not record or not isinstance(record.get("name"), str) or len(pointers or []) != 1:
+		return None
+	doctype = _fetch_doctype(ctx.state, pointers[0][0])
+	return {"doctype": doctype, "name": record["name"]} if doctype else None
 
 
 class _Item:
@@ -289,6 +312,7 @@ class _Item:
 		self.errors: list[str] = []
 		self.refused: list[str] = []
 		self.names: set = set()
+		self.source: dict | None = None
 		self.tool = WRITE_TOOLS[step]
 		self.args: dict = {}
 
@@ -397,7 +421,12 @@ class _Item:
 			)
 
 	def _entry(self, head: str, values: dict, target: str | None) -> dict:
-		check = {"doctype": self.doctype, "name": target, "modified": None} if target else None
+		# What the recheck compares: the target (update, the record an email is about), or for a
+		# draft the fetched record it is made from.
+		if target:
+			check = {"doctype": self.doctype, "name": target, "modified": None}
+		else:
+			check = {**self.source, "modified": None} if self.source else None
 		return {
 			"tool": self.tool,
 			"args": self.args,

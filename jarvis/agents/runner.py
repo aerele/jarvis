@@ -128,9 +128,12 @@ def _lock_routine(routine: str) -> None:
 	frappe.db.get_value(ROUTINE, routine, "name", for_update=True)
 
 
-def _claim_start(routine: str, key: str | None) -> str | None:
-	"""One run of a routine at a time, for every trigger and for retry. Returns the run
-	that already holds ``key``; raises ``RoutineBusy`` while a run is active.
+def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]:
+	"""One run of a routine at a time, for every trigger and for retry. Returns ``(the run
+	that already holds key, a run that waits for its owner's answer)``; raises
+	``RoutineBusy`` while a run is queued or running. The waiting run is ended by the
+	caller only once the new run exists (``_replace_waiting``, M-104: no stacking), so a
+	start refused after this point leaves it waiting.
 
 	Decided on the rows as committed NOW. A start that waited on the routine lock still
 	reads its old snapshot with a plain read, so it would miss the run the start before
@@ -143,19 +146,25 @@ def _claim_start(routine: str, key: str | None) -> str | None:
 		with txn.current_reads():
 			_lock_routine(routine)  # parallel starts of one routine queue up here
 			if key and (existing := frappe.db.get_value(RUN, {"dedupe_key": key}, "name", for_update=True)):
-				return existing
+				return existing, None
 			busy = _active_run(routine)
 	except frappe.QueryTimeoutError:
 		# Lock wait timeout: only the statement rolled back (innodb_rollback_on_timeout is
 		# off), the caller's transaction stands. Another start or the run holds the routine.
 		frappe.throw(_(BUSY), RoutineBusy)
 	if busy and busy.status == "waiting_approval":
-		# M-104: no stacking. The waiting run's card closes and the new run goes ahead.
-		routine_ask.supersede(busy.name)
-		return None
+		return None, busy.name
 	if busy:
 		frappe.throw(_(BUSY), RoutineBusy)
-	return None
+	return None, None
+
+
+def _replace_waiting(waiting: str | None, new_run: str) -> str:
+	"""M-104, no stacking: once the new run is queued, the run that waited for an answer ends
+	(nothing written) and its card closes. Same transaction as the new run's row."""
+	if waiting and waiting != new_run:
+		routine_ask.supersede(waiting)
+	return new_run
 
 
 def _active_run(routine: str):
@@ -204,7 +213,8 @@ def start(
 	if trigger in ("schedule", "document_event") and not cint(row.enabled):
 		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
-	if existing := _claim_start(routine, key):
+	existing, waiting = _claim_start(routine, key)
+	if existing:
 		return existing
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
@@ -234,7 +244,7 @@ def start(
 		"trigger": trigger,
 		"current_step": cint(first[0]["step_no"]) if first else 0,
 	}
-	return _insert_run(values, state, key, receipt)
+	return _replace_waiting(waiting, _insert_run(values, state, key, receipt))
 
 
 def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
@@ -663,7 +673,8 @@ def retry(run: str, by: str) -> str:
 	routine = _routine_row(row.routine)
 	if not routine or routine.routine_owner != by:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)
-	if existing := _claim_start(row.routine, key):
+	existing, waiting = _claim_start(row.routine, key)
+	if existing:
 		return existing
 	_count_start(row.routine)
 	old = _state(row)
@@ -698,7 +709,7 @@ def retry(run: str, by: str) -> str:
 		# a run stopped for its model budget never retries into a fresh budget
 		"model_calls": cint(row.model_calls),
 	}
-	return _insert_run(values, state, key, receipt)
+	return _replace_waiting(waiting, _insert_run(values, state, key, receipt))
 
 
 # Stop
