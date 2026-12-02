@@ -107,8 +107,9 @@ def incomplete_scope_reasons() -> list[str]:
 
 
 def visible_names(doctype: str, names, filters: dict | None = None) -> set[str]:
-	"""Use Frappe's read-or-select query gate, including custom party scopes."""
-	names = sorted(set(names))
+	"""Use Frappe's read-or-select query gate, including custom party scopes. A missing name (None or "")
+	names no document, so it is never visible."""
+	names = sorted({name for name in names if name})
 	allowed = set()
 	try:
 		for offset in range(0, len(names), 500):
