@@ -2478,6 +2478,21 @@ private chat.
   web searches you may do here today. Try again tomorrow."). Every `Jarvis Web Action` row of a guest
   carries `guest`, `guest_sender_id`, the cleaned `guest_name` and the `group`. A page the reader cannot
   read gives a guest the plain end, never the owner's computer.
+- **Live rounds (2026-12-02), owner's requests.** In a group the bot speaks as "me", never its agent name. A person
+  shown in a group is named by their Telegram name (first name, last name when short; read with `getChatMember`
+  for their linked id, kept 10 minutes), the ERP full name only as the fallback, never a login id. Where the bot
+  needs the owner (the ask card, the one refusal line to a wrong presser, a change card in a group) it MENTIONS
+  him by id (`<a href="tg://user?id=...">`, the id only from his link record, the name escaped), so Telegram
+  notifies him. Privacy: the mention shows his Telegram name to the group he registered (accepted). Flood rules
+  (security review): one public line per card, for its first refused press while it waits and is not expired;
+  later wrong presses post nothing; at most `agents_group_mentions_per_hour` (6) owner mentions per group per
+  hour, then the plain name. A guest turn is started without runtime delivery: the plugin posts its final text
+  (gateway `send`) only when the turn parked no ask card, and "I have nothing to add." when it ended silent; the
+  ask note tells the model to reply NO_REPLY. A follow-up guest message carries the guest's one earlier message
+  (last 10 minutes) on the card ("Earlier:" / "Now:" blocks) and in the allowed run, when both fit whole. The web
+  check refuses reading a general search engine's page while the agent has the search tool (`use_search`). The
+  bot's Telegram display name follows the agent's name (`setMyName`, best effort; the @username stays BotFather's).
+  `/reset` (or `/new`) with the mention starts a linked sender's own group conversation over.
 - **Slice 2, first item (ASSUMED rules, owner question 2026-12-02 "can my bot able to send the same summary to
   groups").** A routine's message (the `notify.owner` step and the run result) may also go to a REGISTERED
   group of that agent. Only the agent's owner chooses it, only a group registered for that agent; choosing
