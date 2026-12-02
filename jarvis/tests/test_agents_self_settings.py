@@ -189,14 +189,14 @@ class TestWideningAsksTheOwner(SettingsCase):
 class TestOnlyInItsOwnChat(SettingsCase):
 	def test_telegram_a_routine_run_a_scheduled_turn_and_the_main_chat_change_nothing(self):
 		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 1)
+		# A linked person's own Telegram chat now has the web chat's rules (owner, 2026-12-02;
+		# test_agents_telegram_self): narrowing acts at once there too.
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			key = TELEGRAM_KEY.format(self.agent.agent_id)
-			self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "my_settings"))
+			self.assertIsNone(user_agents.tool_refusal(key, OWNER, "my_settings"))
 			_agent_run_ctx.set_session_key(key)
 			with _as(OWNER):
-				self.assertFalse(self_settings.no_card({"action": "off", "what": "memory"}))
-				with self.assertRaisesRegex(PermissionDeniedError, "change my settings only in my own chat"):
-					self_settings.run({"action": "off", "what": "memory"})
+				self.assertTrue(self_settings.no_card({"action": "off", "what": "memory"}))
 		_agent_run_ctx.clear_session_key()
 		frappe.flags.in_agent_routine = True
 		frappe.flags.agent_routine_agent = self.agent.name

@@ -47,6 +47,7 @@ class GroupCase(TelegramApproveCase):
 		self.next_id = 100
 		frappe.cache.delete_keys("jarvis:tgname:")
 		frappe.cache.delete_keys("jarvis:tgmention:")
+		frappe.cache.delete_keys("jarvis:tgcap:")
 		self.addCleanup(self._wipe_groups)
 
 	def _wipe_groups(self):
@@ -262,19 +263,34 @@ class TestGroupMessages(GroupCase):
 	def test_never_in_a_group_even_for_the_owner(self):
 		key = tg.person_key(self.account, CHAT, SENDER)
 		self.msg(f"@{BOT} hi")
-		for tool in ("my_settings", "computer_open", "save_routine", "propose_agent"):
+		self.assertEqual(
+			user_agents.tool_refusal(key, OWNER, "computer_open"),
+			"Say exactly: 'I cannot use my computer in a group.'",
+		)
+		self.assertEqual(
+			user_agents.tool_refusal(key, OWNER, "propose_agent"),
+			"Say exactly: 'I cannot build or change agents.'",
+		)
+		# His own routines and settings are open in his own group turn (owner, 2026-12-02).
+		for tool in ("my_settings", "save_routine", "propose_routine"):
 			with self.subTest(tool=tool):
-				self.assertEqual(user_agents.tool_refusal(key, OWNER, tool), tg.NOT_IN_GROUP)
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, tool))
 
 	def test_guest_limits(self):
 		with patch.dict(frappe.conf, {tg.GUEST_TURNS_KEY: 2}):
 			self.guest_turn(message_id=1)
 			self.guest_turn(message_id=2)
-			self.assertEqual(self.msg(f"@{BOT} again", sender=GUEST), {"action": "ignore"})
+			# Over the cap: one plain line the first time, then silence (no flood).
+			self.assertEqual(
+				self.msg(f"@{BOT} again", sender=GUEST), {"action": "reply", "text": tg.GUEST_TURN_CAP}
+			)
+			self.assertEqual(self.msg(f"@{BOT} again 2", sender=GUEST), {"action": "ignore"})
 			# Another guest still has their own allowance.
 			self.guest_turn(sender="5550200")
 		with patch.dict(frappe.conf, {tg.GROUP_TURNS_KEY: 3}):
-			self.assertEqual(self.msg(f"@{BOT} hi", sender="5550201"), {"action": "ignore"})
+			self.assertEqual(
+				self.msg(f"@{BOT} hi", sender="5550201"), {"action": "reply", "text": tg.GROUP_TURN_CAP}
+			)
 		# Linked people keep their own limits (the door), not the group's.
 		with patch.dict(frappe.conf, {tg.GROUP_TURNS_KEY: 1}):
 			self.assertEqual(self.msg(f"@{BOT} hi")["kind"], "linked")
@@ -330,7 +346,10 @@ class TestAskTheOwner(GroupCase):
 		frappe.db.set_value(tg.ASK, {"status": "Waiting"}, "status", "Rejected")
 		with patch.dict(frappe.conf, {tg.ASKS_KEY: 1}):
 			key3 = self.guest_turn(message_id=11)
-			self.assertEqual(tg.ask(key3)["text"], tg.NO_HELP)
+			text = tg.ask(key3)["text"]
+			self.assertIn("1 times today, which is the daily limit here", text)
+			self.assertIn("Say exactly: 'I have reached today's limit of requests to", text)
+			self.assertEqual(self.ask_row().last_refusal, "ask_cap")
 
 	def test_the_owner_allows_once_and_the_original_message_runs_on_a_grant_key(self):
 		_key, _card, token = self.ask_card()
@@ -461,7 +480,9 @@ class TestGrantTurn(GroupCase):
 			"web_search",
 		):
 			with self.subTest(tool=tool):
-				self.assertEqual(user_agents.tool_refusal(self.grant, OWNER, tool), tg.NOT_IN_GROUP)
+				refusal = user_agents.tool_refusal(self.grant, OWNER, tool)
+				self.assertTrue(refusal.startswith("Say exactly: '"), refusal)
+				self.assertNotIn(" here", refusal)
 
 	def test_a_grant_is_bound_to_its_key_its_owner_and_its_time(self):
 		row = self.ask_row()
@@ -1272,3 +1293,49 @@ class TestNoFlood(GroupCase):
 		finally:
 			frappe.set_user("Administrator")
 		self.assertEqual(len(self.group_lines()), 1)
+
+
+class TestHonestRefusals(GroupCase):
+	"""Live 2026-12-02: each refusal says its own reason and the line to repeat, never a vague
+	"here"; the ask row records why."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def test_the_last_allowed_ask_of_the_day_says_so_on_the_card(self):
+		with patch.dict(frappe.conf, {tg.ASKS_KEY: 1}):
+			_key, card, _token = self.ask_card()
+		self.assertTrue(
+			card["text"].endswith(
+				"<i>This was Eve \u2039b\u203aMallory\u2039/b\u203a's last request for today.</i>"
+			)
+		)
+
+	def test_the_default_is_ten_asks_per_guest_per_day(self):
+		self.assertEqual(tg.ASKS, 10)
+		self.assertEqual(tg.GUEST_TURNS, 20)
+
+	def test_owner_affairs_and_closed_tools_have_their_own_words_and_no_card(self):
+		key = self.guest_turn()
+		self.assertEqual(
+			tg.ask(key, "propose_routine")["text"],
+			"Say exactly: 'Only Kavin K can ask me about my routines and settings.'",
+		)
+		self.assertEqual(
+			tg.ask(key, "jarvis__computer_open")["text"],
+			"Say exactly: 'I cannot use my computer in a group.'",
+		)
+		self.assertFalse([b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b])
+
+	def test_no_refusal_blames_the_chat(self):
+		for text in (
+			tg.NO_HELP,
+			tg.ASK_CAP,
+			tg.ASKED_ALREADY,
+			tg.CANNOT_ASK,
+			tg.GRANT_ONLY_ERP,
+			tg.OWNER_AFFAIRS,
+		):
+			self.assertNotIn("this chat", text)
+			self.assertNotIn("own chat", text)

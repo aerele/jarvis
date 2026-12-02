@@ -71,7 +71,7 @@ TURN_MIN = 30
 # Limits (R4), site config, ASSUMED.
 GUEST_TURNS_KEY, GUEST_TURNS = "agents_group_guest_turns_per_day", 20
 GROUP_TURNS_KEY, GROUP_TURNS = "agents_group_turns_per_day", 100
-ASKS_KEY, ASKS = "agents_group_asks_per_day", 5
+ASKS_KEY, ASKS = "agents_group_asks_per_day", 10
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
 NAMESPACE = "jv"
 ALLOW, REJECT = "o", "x"
@@ -108,14 +108,32 @@ WAITING = (
 	"Reply with exactly NO_REPLY and nothing else."
 )
 NO_HELP = (
-	"You cannot use that here for this person. Say you cannot help with that here, in one short line, "
-	"and end your turn."
+	"This group is not set up for that now (groups are off, or this group was removed). "
+	"Say exactly: 'I cannot help with that in this group right now.'"
 )
 NO_HELP_LINE = "I cannot help with that here."
 ALLOWED = "Allowed once. Working on it."
 REJECTED = "Not allowed."
 EXPIRED = "This request expired."
 NOT_IN_GROUP = "That does not work in a group. Answer without it."
+# Live 2026-12-02: one vague sentence for every refusal ("you cannot use that here") made the model
+# invent "that needs my own chat". Each refusal now says its real reason and the line to repeat.
+SAY = "Say exactly: '{0}'"
+COMPUTER_IN_GROUP = "I cannot use my computer in a group."
+BUILD_IN_GROUP = "I cannot build or change agents."
+GRANT_ONLY_ERP = "{owner} allowed me to read ERP records for this request only, so I cannot use that for it."
+ASK_CAP = "This person has asked for ERP data {n} times today, which is the daily limit here. " + SAY.format(
+	"I have reached today's limit of requests to {owner}. Try again tomorrow."
+)
+ASKED_ALREADY = "This message was already put to {owner}. " + SAY.format(
+	"I already asked {owner} about this."
+)
+CANNOT_ASK = "The owner cannot be asked about this right now. " + SAY.format(
+	"I cannot ask {owner} about this right now."
+)
+GUEST_TURN_CAP = "You have reached today's limit of questions to me here. Try again tomorrow."
+GROUP_TURN_CAP = "This group has reached today's limit of questions to me. Try again tomorrow."
+LAST_ASK = "<i>This was {guest}'s last request for today.</i>"
 GRANT_DONE = "This request used all it may. Answer with what you have."
 TOO_LONG_LINE = "That is too long to ask here. Ask in fewer words."
 TOO_LONG_NOTE = (
@@ -347,8 +365,15 @@ def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, tex
 	key = person_key(account, chat, sender)
 	# Serialise this group's admissions so two messages cannot both pass a limit.
 	active_group(account, chat, for_update=True)
-	if _over_limits(row.name, chat, sender):
-		return {"action": "ignore"}
+	if over := _over_limits(row.name, chat, sender):
+		_refused_log(over, row.name)
+		# Said once per guest per day (no flood); later messages over the cap get no reply.
+		text = GUEST_TURN_CAP if over == "guest_turn_cap" else GROUP_TURN_CAP
+		return (
+			{"action": "reply", "text": text}
+			if _first_today(f"{over}:{row.name}:{chat}:{sender}")
+			else {"action": "ignore"}
+		)
 	if channels._admit(row.name, row.owner):
 		return {"action": "ignore"}
 	channels._drop_rows([key])
@@ -374,13 +399,27 @@ def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, tex
 	return {"action": "run", "session_key": key, "prompt": text, "kind": "guest"}
 
 
-def _over_limits(agent: str, chat: str, sender: str) -> bool:
+def _over_limits(agent: str, chat: str, sender: str) -> str:
+	"""The cap this guest turn hits (``guest_turn_cap`` / ``group_turn_cap``), or ""."""
 	today = getdate(now_datetime())
 	guest = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "creation": [">=", today]})
 	if guest >= conf_limit(GUEST_TURNS_KEY, GUEST_TURNS):
-		return True
+		return "guest_turn_cap"
 	group = frappe.db.count(ASK, {"agent": agent, "chat_id": chat, "creation": [">=", today]})
-	return group >= conf_limit(GROUP_TURNS_KEY, GROUP_TURNS)
+	return "group_turn_cap" if group >= conf_limit(GROUP_TURNS_KEY, GROUP_TURNS) else ""
+
+
+def _first_today(what: str) -> bool:
+	key = frappe.cache.make_key(f"jarvis:tgcap:{what}")
+	try:
+		return bool(frappe.cache.set(key, 1, ex=86400, nx=True))
+	except Exception:
+		return False
+
+
+def _refused_log(code: str, agent: str) -> None:
+	"""One log line per refusal: its code and the agent, never any content."""
+	frappe.logger("jarvis.telegram_groups").info(f"group refusal code={code} agent={agent}")
 
 
 # --- a guest turn tries a tool (``channel_ask``) --------------------------------------
@@ -411,19 +450,33 @@ def ask(signed_key: str, tool: str | None = None) -> dict:
 	account, chat, sender = match.groups()
 	row = agent_row(account)
 	if not groups_on(row) or not active_group(account, chat):
+		_refused_log("group_off", account)
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
-	if user_agents.normalize_tool(str(tool or "")) in OWN_AFFAIRS:
+	owner = clean_name(_owner_name(row, account, chat)) or "the owner"
+	name = user_agents.normalize_tool(str(tool or ""))
+	if name in OWN_AFFAIRS:
 		# The owner's own affairs: an honest line, no ask card.
-		return {"ok": False, "kind": "guest", "text": owner_affairs(account, chat)}
+		_refused_log("owner_affairs", row.name)
+		return {"ok": False, "kind": "guest", "text": SAY.format(owner_affairs(account, chat))}
+	if closed := _closed_sentence(name):
+		_refused_log("closed_in_group", row.name)
+		return {"ok": False, "kind": "guest", "text": SAY.format(closed)}
 	turn = _latest_turn(row.name, chat, sender)
 	if not turn:
-		return {"ok": False, "kind": "guest", "text": NO_HELP}
-	waiting = WAITING.format(owner=_owner_first_name(row.owner))
+		_refused_log("no_turn", row.name)
+		return {"ok": False, "kind": "guest", "text": CANNOT_ASK.format(owner=owner)}
+	waiting = WAITING.format(owner=owner)
 	if turn.status in WAITING_STATES or _has_waiting(row.name, sender):
 		# One card at a time per guest: a later turn waits on the card already out.
 		return {"ok": False, "kind": "guest", "text": waiting, "waiting": True}
-	if turn.status != "Open" or not _under_daily_asks(row.name, sender):
-		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	if turn.status != "Open":
+		_refused_log("asked_already", row.name)
+		return {"ok": False, "kind": "guest", "text": ASKED_ALREADY.format(owner=owner)}
+	if not _under_daily_asks(row.name, sender):
+		_set(turn.name, last_refusal="ask_cap")
+		_refused_log("ask_cap", row.name)
+		n = conf_limit(ASKS_KEY, ASKS)
+		return {"ok": False, "kind": "guest", "text": ASK_CAP.format(n=n, owner=owner)}
 	shown = shown_question(turn.question)
 	if shown is None:
 		_set(turn.name, status="Rejected", last_refusal="too_long")
@@ -432,8 +485,23 @@ def ask(signed_key: str, tool: str | None = None) -> dict:
 	turn.question = shown
 	turn.earlier = _earlier(turn)
 	if not _send_ask(row, turn):
-		return {"ok": False, "kind": "guest", "text": NO_HELP}
+		_refused_log("not_sent", row.name)
+		return {"ok": False, "kind": "guest", "text": CANNOT_ASK.format(owner=owner)}
 	return {"ok": False, "kind": "guest", "text": waiting, "waiting": True}
+
+
+def _owner_name(row, account: str, chat: str) -> str:
+	sender = owner_sender(account, row.owner)
+	return telegram_name(row.name, chat, sender, row.owner) if sender else display_name(row.owner)
+
+
+def _closed_sentence(tool: str) -> str:
+	"""The plain reason a tool is closed in every group turn, or ""."""
+	if tool in user_agents.COMPUTER_TOOLS:
+		return COMPUTER_IN_GROUP
+	if tool in user_agents.AGENT_BUILDER_TOOLS:
+		return BUILD_IN_GROUP
+	return ""
 
 
 def _latest_turn(agent: str, chat: str, sender: str):
@@ -633,6 +701,15 @@ def _earlier(turn) -> str:
 	return earlier if len(both) <= QUESTION_MAX and both.count("\n") < QUESTION_LINES else ""
 
 
+def _last_ask_line(agent: str, sender: str, guest: str) -> str:
+	""" "This was <guest>'s last request for today." when this card uses the guest's last ask."""
+	today = getdate(now_datetime())
+	asked = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "asked_at": [">=", today]})
+	if asked + 1 >= conf_limit(ASKS_KEY, ASKS):
+		return "\n" + LAST_ASK.format(guest=html.escape(clean_name(guest) or SOMEONE))
+	return ""
+
+
 def _send_ask(row, turn) -> bool:
 	from jarvis.agents import telegram_cards
 
@@ -657,7 +734,8 @@ def _send_ask(row, turn) -> bool:
 			turn.question,
 			*owner_mention(row, row.get("agent_id") or turn.account, turn.chat_id),
 			earlier=turn.earlier,
-		),
+		)
+		+ _last_ask_line(row.name, turn.guest_sender_id, guest),
 		"parse_mode": "HTML",
 		"reply_markup": {
 			"inline_keyboard": [
@@ -868,16 +946,18 @@ def tool_refusal(key: str, user: str, tool: str) -> str | None:
 	a grant's limits (reads with the owner's rights; memory closed; ``GRANT_MAX_CALLS``
 	calls, counted under the ask row lock)."""
 	if tool in GROUP_CLOSED:
-		return NOT_IN_GROUP
+		return SAY.format(_closed_sentence(tool) or NOT_IN_GROUP)
+	grant = GRANT_KEY_RE.fullmatch(key)
+	if grant and tool in OWN_AFFAIRS:
+		return SAY.format(owner_affairs(grant.group(1), grant.group(2)))
 	if refusal := key_refusal(key, user):
 		return refusal
-	grant = GRANT_KEY_RE.fullmatch(key)
 	if not grant:
 		return None
-	if tool in OWN_AFFAIRS:
-		return owner_affairs(grant.group(1), grant.group(2))
 	if tool in GRANT_CLOSED:
-		return NOT_IN_GROUP
+		row = agent_row(grant.group(1))
+		owner = clean_name(_owner_name(row, grant.group(1), grant.group(2))) if row else "The owner"
+		return SAY.format(GRANT_ONLY_ERP.format(owner=owner))
 	row = frappe.db.get_value(
 		ASK, grant.group(3), ["name", "tool_calls", "tools_used"], as_dict=True, for_update=True
 	)

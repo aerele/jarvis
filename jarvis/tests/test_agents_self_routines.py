@@ -289,15 +289,16 @@ class TestWhoMay(SelfRoutineCase):
 		self.assertEqual(self.runs(elsewhere), [])
 
 	def test_telegram_a_routine_run_a_scheduled_turn_and_the_main_chat_are_refused(self):
-		# Telegram (read only): the limiter refuses, and the scope refuses on its own too
+		# Telegram (owner, 2026-12-02 "anything can be done via chat also"): a linked person's own
+		# Telegram chat now has the web chat's rules (test_agents_telegram_self); the rest below
+		# stays refused.
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			key = TELEGRAM_KEY.format(self.agent.agent_id)
-			self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
+			self.assertIsNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
 			_agent_run_ctx.set_session_key(key)
 			with _as(OWNER):
-				self.assertFalse(self_routines.no_card({"action": "run", "routine": self.mine}))
-				with self.assertRaises(PermissionDeniedError):
-					self_routines.chat_scope()
+				self.assertTrue(self_routines.no_card({"action": "run", "routine": self.mine}))
+				self.assertEqual(self_routines.chat_scope()[1], OWNER)
 		# a routine run
 		_agent_run_ctx.clear_session_key()
 		frappe.flags.in_agent_routine = True

@@ -227,7 +227,7 @@ class TestOtherActors(TelegramSelfCase):
 	def test_a_guest_gets_an_honest_line_and_no_card(self):
 		key = tg.person_key(self.account, CHAT, GUEST)
 		out = tg.ask(key, "jarvis__propose_routine")
-		self.assertEqual(out["text"], "Only Kavin can ask me about my routines and settings.")
+		self.assertEqual(out["text"], "Say exactly: 'Only Kavin can ask me about my routines and settings.'")
 		self.assertEqual(tg.ask(key, "my_settings")["text"], out["text"])
 		self.assertFalse(self.cards())
 		self.assertEqual(ua.tool_refusal(key, OWNER, "propose_routine"), channels.NOT_LINKED)
@@ -238,7 +238,7 @@ class TestOtherActors(TelegramSelfCase):
 			with self.subTest(tool=tool):
 				self.assertEqual(
 					tg.tool_refusal(grant, OWNER, tool),
-					"Only Kavin can ask me about my routines and settings.",
+					"Say exactly: 'Only Kavin can ask me about my routines and settings.'",
 				)
 
 	def test_a_routine_run_never_uses_them(self):
