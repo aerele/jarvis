@@ -489,17 +489,21 @@ class TestPurges(KeepCase):
 		self.assertEqual(out["count"], 0)
 		self.assertFalse(frappe.db.exists("File", fname))
 
-	def test_start_over_closes_without_a_save_and_purges(self):
+	def test_start_over_keeps_the_folder_and_saves_the_open_computer_first(self):
+		"""Owner 2026-12-02: Start over keeps the kept work folder."""
 		agent = self.agent()
 		fname = self.keep_one(agent)
 		key, _, row = self.open_box(agent)
+		self.run_jobs()  # the restore
+		self.pool.put_file(row.lease, "made-today.txt", b"new")
 		with _as(OWNER):
 			user_agents_api.reset_user_agent_chat(agent.name)
-		self.assertEqual(self.kept(agent), {})
-		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, "keep_state"), "skip")
-		self.assertEqual(self.queued("final_job"), [])
-		self.run_jobs()  # the File deletes
-		self.assertFalse(frappe.db.exists("File", fname))
+		self.assertEqual(frappe.db.get_value(computer.SESSION, row.name, ["state", "keep_state"]), ("closed", "final"))
+		self.assertEqual([k["session"] for k in self.queued("final_job")], [row.name])
+		self.run_jobs()
+		self.assertEqual(set(self.kept(agent)), {f"{OWNER}.txt", "made-today.txt"})
+		self.assertTrue(frappe.db.exists("File", fname))
+		self.assertIn(row.lease, self.deletes())
 
 	def test_unshare_purges_only_that_persons_folder(self):
 		agent = self.agent()

@@ -2026,9 +2026,9 @@ def release_for_person(person: str, reason: str) -> None:
 
 
 def close_for_person_agent(agent: str, person: str, reason: str) -> None:
-	"""Close the person's open computer with the agent without saving its work folder."""
+	"""Close the person's open computer with the agent; its work folder gets its final save."""
 	# system context: the person's own row, after the caller's access check.
-	_close_and_release({"agent": agent, "person": person, "state": "ready"}, reason)
+	_close_and_release({"agent": agent, "person": person, "state": "ready"}, reason, keep=True)
 
 
 def release_everything(reason: str) -> None:
