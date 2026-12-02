@@ -21,6 +21,7 @@ The ERPNext computations themselves are tested upstream.
 from __future__ import annotations
 
 import contextlib
+import unittest
 from datetime import date as _date
 from unittest.mock import patch
 
@@ -187,6 +188,151 @@ class TestGetBalanceOn(FrappeTestCase):
 		self.assertEqual(out["balance"], 1500.0)
 		self.assertEqual(out["account"], "_T-Acct")
 		self.assertEqual(out["date"], "2026-06-18")
+
+	def test_default_basis_is_account_currency_and_is_echoed(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
+			patch("frappe.db.get_value", return_value="USD"),
+		):
+			out = get_balance_on(account="_T-Acct")
+		self.assertIs(helper.call_args.kwargs["in_account_currency"], True)
+		self.assertIs(out["in_account_currency"], True)
+		self.assertEqual(out["currency"], "USD")
+
+	def test_false_is_passed_through_and_echoes_the_company_currency(self):
+		for flag in (False, 0, "false", "0"):
+			with (
+				_all_exist(),
+				patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
+				patch("frappe.db.get_value", return_value="INR"),
+			):
+				out = get_balance_on(account="_T-Acct", company="_T-Co", in_account_currency=flag)
+			self.assertIs(helper.call_args.kwargs["in_account_currency"], False, flag)
+			self.assertIs(out["in_account_currency"], False)
+			self.assertEqual(out["currency"], "INR")
+
+	def test_true_spellings_keep_the_default(self):
+		for flag in (True, 1, "true", "1", None):
+			with (
+				_all_exist(),
+				patch("erpnext.accounts.utils.get_balance_on", return_value=10.0) as helper,
+				patch("frappe.db.get_value", return_value="USD"),
+			):
+				get_balance_on(account="_T-Acct", in_account_currency=flag)
+			self.assertIs(helper.call_args.kwargs["in_account_currency"], True, flag)
+
+	def test_bad_flag_is_rejected_before_the_helper_runs(self):
+		for flag in (2, -1, 1.5, "maybe", "", [], {}):
+			with (
+				_all_exist(),
+				patch("erpnext.accounts.utils.get_balance_on") as helper,
+				self.assertRaises(InvalidArgumentError),
+			):
+				get_balance_on(account="_T-Acct", in_account_currency=flag)
+			helper.assert_not_called()
+
+	def test_party_balance_without_company_has_no_currency(self):
+		with _all_exist(), patch("erpnext.accounts.utils.get_balance_on", return_value=5.0):
+			in_party_currency = get_balance_on(party_type="Customer", party="_T-Cust")
+			in_company_currency = get_balance_on(
+				party_type="Customer", party="_T-Cust", in_account_currency=False
+			)
+		self.assertIsNone(in_party_currency["currency"])
+		self.assertIsNone(in_company_currency["currency"])
+
+	def test_party_balance_currency_is_the_party_account_currency(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("erpnext.accounts.party.get_party_account_currency", return_value="USD") as lookup,
+		):
+			out = get_balance_on(party_type="Customer", party="_T-Cust", company="_T-Co")
+		lookup.assert_called_once_with("Customer", "_T-Cust", "_T-Co")
+		self.assertEqual(out["currency"], "USD")
+
+	def test_party_currency_lookup_failure_gives_null(self):
+		with (
+			_all_exist(),
+			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
+			patch("erpnext.accounts.party.get_party_account_currency", side_effect=frappe.ValidationError),
+		):
+			out = get_balance_on(party_type="Customer", party="_T-Cust", company="_T-Co")
+		self.assertIsNone(out["currency"])
+
+
+class TestGetBalanceOnCurrencyBasis(FrappeTestCase):
+	"""A USD account with two GL Entries booked at 83 / 85: ERPNext sums the account
+	currency columns by default and the company currency columns when asked."""
+
+	COMPANY = "_J2A Failure Kind Co"
+	ACCOUNT = "_JBO USD Debtors - JBO"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.set_user("Administrator")
+		if not frappe.db.exists("Company", cls.COMPANY):
+			raise unittest.SkipTest("test company missing on this site")
+		frappe.get_doc(
+			{
+				"doctype": "Account",
+				"name": cls.ACCOUNT,
+				"account_name": "_JBO USD Debtors",
+				"company": cls.COMPANY,
+				"account_currency": "USD",
+				"account_type": "Receivable",
+				"root_type": "Asset",
+				"report_type": "Balance Sheet",
+				"is_group": 0,
+			}
+		).db_insert()
+		gl = {
+			"account": cls.ACCOUNT,
+			"company": cls.COMPANY,
+			"account_currency": "USD",
+			"posting_date": "2026-06-18",
+			"is_cancelled": 0,
+			"docstatus": 1,
+		}
+		for name, debit, credit, debit_ac, credit_ac in (
+			("_JBO-GLE-1", 8300, 0, 100, 0),  # 100 USD at 83
+			("_JBO-GLE-2", 0, 1700, 0, 20),  # 20 USD at 85
+		):
+			frappe.get_doc(
+				{
+					"doctype": "GL Entry",
+					"name": name,
+					"debit": debit,
+					"credit": credit,
+					"debit_in_account_currency": debit_ac,
+					"credit_in_account_currency": credit_ac,
+					**gl,
+				}
+			).db_insert()
+
+	def test_default_is_the_account_currency_balance(self):
+		out = get_balance_on(account=self.ACCOUNT, date="2026-06-30", company=self.COMPANY)
+		self.assertEqual(out["balance"], 80.0)
+		self.assertIs(out["in_account_currency"], True)
+		self.assertEqual(out["currency"], "USD")
+
+	def test_false_is_the_company_currency_balance(self):
+		out = get_balance_on(
+			account=self.ACCOUNT, date="2026-06-30", company=self.COMPANY, in_account_currency=False
+		)
+		self.assertEqual(out["balance"], 6600.0)
+		self.assertIs(out["in_account_currency"], False)
+		self.assertEqual(out["currency"], "INR")
+
+	def test_company_defaults_to_the_accounts_company(self):
+		out = get_balance_on(account=self.ACCOUNT, date="2026-06-30", in_account_currency=False)
+		self.assertEqual(out["balance"], 6600.0)
+		self.assertEqual(out["currency"], "INR")
+
+	def test_bad_flag_is_rejected(self):
+		with self.assertRaises(InvalidArgumentError):
+			get_balance_on(account=self.ACCOUNT, in_account_currency="no thanks")
 
 
 # ---------------------------------------------------------------------
