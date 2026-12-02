@@ -120,7 +120,10 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Everyone's memory of this agent goes with it (it would block the delete as a link).
 		memory.delete_for_agent(self.name)
-		from jarvis.agents import computer
+		from jarvis.agents import computer, site_logins
+
+		# No saved login stays allowed for it (a link would block the delete); the logins stay.
+		site_logins.delete_for_agent(self.name)
 
 		# Every person's open computer with it closes; their computer log stays theirs.
 		computer.safely(lambda: computer.close_all_for_agent(self.name, "the agent was deleted"))

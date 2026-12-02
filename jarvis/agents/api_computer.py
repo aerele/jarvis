@@ -8,6 +8,7 @@ close their own computer. Each returns ``{"ok": True, "data": ...}`` or throws.
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 from jarvis.agents import access, computer, site_logins
 from jarvis.chat import user_agents
@@ -16,6 +17,7 @@ from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 _FIELDS = ["name", "agent_id", "owner", "enabled", "visibility", "computer"]
 LOGINS_OFF_SAVE = "Saved logins are not switched on for this workspace."
+NOT_YOURSELF = "Only the person themselves can do this, not someone acting as them."
 _NOT_FOUND = "This agent was not found, or it is not shared with you."
 _OFF = {
 	"available": False,
@@ -123,13 +125,16 @@ def list_computer_activity(name: str, limit: int | None = 50) -> dict:
 # --------------------------------------------------------------------------- #
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
-def list_site_logins() -> dict:
+def list_site_logins(name: str | None = None) -> dict:
 	"""``data``: ``[{name, host, username, label, last_used, created}]``, the caller's own saved
-	logins. Never the password. An empty list while the operator has saved logins off."""
+	logins. With ``name`` (an agent the caller may use) each row also has ``allowed`` (that
+	agent may use it) and ``no_ask`` (it signs in there without asking). Never the password.
+	An empty list while the operator has saved logins off."""
 	refuse_in_tool_dispatch()
 	if not computer.logins_enabled():
 		return _ok([])
-	return _ok(site_logins.list_for(frappe.session.user))
+	agent = _usable(name).name if name else None
+	return _ok(site_logins.list_for(frappe.session.user, agent))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -141,9 +146,12 @@ def save_site_login(
 	label: str | None = None,
 	card: str | None = None,
 	conversation: str | None = None,
+	agent: str | None = None,
 ) -> dict:
 	"""Save the caller's login for a website (https only), or replace its password.
-	``data``: ``{name, host, username, label, last_used, created, continued}``.
+	``data``: ``{name, host, username, label, last_used, created, allowed, no_ask, continued}``.
+	The login is allowed for ONE agent: the card's agent, or ``agent`` (the Logins tab of an
+	agent the caller may use; required without ``card``).
 
 	With ``card`` (the token of the caller's own waiting ``login_request`` card) the website
 	is the card's sealed one: a ``host`` that differs is refused, and so is a card of
@@ -153,17 +161,23 @@ def save_site_login(
 	address. The password is never returned or logged: Frappe hides a request value named
 	``password`` in its error records, and this app logs no request values."""
 	refuse_in_tool_dispatch()
+	_refuse_impersonated()
 	user_agents.require_enabled()
 	if not computer.available():
 		frappe.throw(_(computer.SITE_OFF), computer.ComputerUnavailable)
 	if not computer.logins_enabled():
 		frappe.throw(_(LOGINS_OFF_SAVE), frappe.PermissionError)
 	user = frappe.session.user
-	request = _login_request(card, user, conversation) if card else None
+	request = _login_request(card, user, conversation, "login_request") if card else None
+	allowed_for = request.agent if request else (_usable(agent).name if agent else None)
+	if not allowed_for:
+		frappe.throw(_(_NOT_FOUND), frappe.PermissionError)
 	try:
 		if request and host not in (None, "") and site_logins.login_host(host) != request.host:
 			frappe.throw(_("This login is for another website than the one asking."), frappe.PermissionError)
-		saved = site_logins.save(user, request.host if request else host, username, password, label)
+		saved = site_logins.save(
+			user, request.host if request else host, username, password, label, agent=allowed_for
+		)
 	except JarvisError as exc:
 		frappe.throw(_(str(exc)))
 	finally:
@@ -190,9 +204,63 @@ def delete_site_login(name: str) -> dict:
 	return _ok({"name": name})
 
 
-def _login_request(card, user: str, conversation) -> frappe._dict:
-	"""The caller's own waiting sign-in request card: ``{host, conversation}`` as sealed at
-	park, or a refusal."""
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def allow_site_login(name: str, login: str) -> dict:
+	"""The caller lets the agent ``name`` use their saved login ``login`` ("Use my saved
+	login for <site>" in that agent's Logins tab). Each sign-in still asks first.
+	``data``: the login as ``list_site_logins(name)`` shows it."""
+	refuse_in_tool_dispatch()
+	_refuse_impersonated()
+	user_agents.require_enabled()
+	if not computer.logins_enabled():
+		frappe.throw(_(LOGINS_OFF_SAVE), frappe.PermissionError)
+	agent = _usable(name).name
+	user = frappe.session.user
+	site_logins.allow(user, login, agent)
+	return _ok(next(r for r in site_logins.list_for(user, agent) if r["name"] == login))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def ask_before_sign_in(name: str, login: str) -> dict:
+	"""The agent ``name`` asks the caller again before each sign-in with ``login`` (undoes
+	"Do not ask again"). ``data``: the login as ``list_site_logins(name)`` shows it."""
+	refuse_in_tool_dispatch()
+	agent = _usable(name).name
+	user = frappe.session.user
+	site_logins.set_no_ask(user, login, agent, False)
+	return _ok(next(r for r in site_logins.list_for(user, agent) if r["name"] == login))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def confirm_site_login(card: str, conversation: str | None = None, remember: int = 0) -> dict:
+	"""The caller says yes on their own waiting sign-in card (``login_consent``): the saved
+	login is typed on that page now. ``remember`` = "Do not ask again for this site and this
+	agent". Only the person the card is for, from the app (never from a tool call or the
+	chat). ``data``: ``{continued}``."""
+	refuse_in_tool_dispatch()
+	_refuse_impersonated()
+	user_agents.require_enabled()
+	if not computer.logins_enabled():
+		frappe.throw(_(LOGINS_OFF_SAVE), frappe.PermissionError)
+	request = _login_request(card, frappe.session.user, conversation, "login_consent")
+	from jarvis.chat.actions_api import _confirm_core
+
+	frappe.flags.jarvis_login_card_save = card
+	frappe.flags.jarvis_login_remember = bool(cint(remember))
+	try:
+		answer = _confirm_core(card, request.conversation)
+	finally:
+		frappe.flags.jarvis_login_card_save = None
+		frappe.flags.jarvis_login_remember = None
+	return _ok({"continued": bool(isinstance(answer, dict) and answer.get("ok"))})
+
+
+def _login_request(card, user: str, conversation, kind: str) -> frappe._dict:
+	"""The caller's own waiting sign-in card of ``kind``: ``{host, agent, conversation}`` as
+	sealed at park, or a refusal."""
 	from jarvis.chat import pending_confirm
 
 	record = pending_confirm.peek(card) if isinstance(card, str) else None
@@ -203,12 +271,16 @@ def _login_request(card, user: str, conversation) -> frappe._dict:
 		or record.get("owner") != user
 		or record.get("tool") != "computer_act"
 		or not isinstance(shown, dict)
-		or shown.get("kind") != "login_request"
+		or shown.get("kind") != kind
 		or not shown.get("host")
 		or (conversation and conversation != record.get("conversation"))
 	):
 		frappe.throw(_("This sign-in request is no longer open."), frappe.PermissionError)
-	return frappe._dict(host=str(shown["host"]), conversation=record.get("conversation") or None)
+	return frappe._dict(
+		host=str(shown["host"]),
+		agent=str(shown.get("agent") or ""),
+		conversation=record.get("conversation") or None,
+	)
 
 
 def _usable(name: str) -> frappe._dict:
@@ -217,6 +289,14 @@ def _usable(name: str) -> frappe._dict:
 	if not row or not access.row_allows(row, frappe.session.user):
 		frappe.throw(_(_NOT_FOUND), frappe.PermissionError)
 	return row
+
+
+def _refuse_impersonated() -> None:
+	"""S7 of the saved logins review: an admin acting as the person (Frappe's impersonation)
+	can neither save, allow nor say yes to a sign-in with the person's saved logins."""
+	data = getattr(frappe.session, "data", None) or {}
+	if data.get("impersonated_by"):
+		frappe.throw(_(NOT_YOURSELF), frappe.PermissionError)
 
 
 def _ok(data) -> dict:

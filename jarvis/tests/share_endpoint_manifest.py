@@ -165,6 +165,9 @@ _unrelated(
     list_site_logins
     save_site_login
     delete_site_login
+    allow_site_login
+    ask_before_sign_in
+    confirm_site_login
     """,
 )
 

@@ -109,6 +109,8 @@ FIELDS = {
 	"Jarvis Computer Action": ("session", "agent", "person", "action", "target", "duration_ms", "ok"),
 	"Jarvis Web Action": ("agent", "person", "kind", "target", "allowed", "reason"),
 	"Jarvis Site Login": ("person", "host", "username", "secret", "label", "last_used"),
+	"Jarvis Site Login Agent": ("login", "person", "host", "agent", "no_ask", "no_ask_at"),
+	"Jarvis Site Login Limit": ("person", "host", "attempts", "failed_at", "used_cards"),
 	"Jarvis Approval Request": ("routine_run",),
 }
 
@@ -151,6 +153,9 @@ ENDPOINTS = {
 		"list_site_logins",
 		"save_site_login",
 		"delete_site_login",
+		"allow_site_login",
+		"ask_before_sign_in",
+		"confirm_site_login",
 	),
 	"api_web": ("list_web_activity",),
 }
@@ -167,12 +172,15 @@ PRIVATE = (
 	("Jarvis Computer Action", "person"),
 	("Jarvis Web Action", "person"),
 	("Jarvis Site Login", "person"),
+	("Jarvis Site Login Agent", "person"),
+	("Jarvis Site Login Limit", "person"),
 )
 
 UNIQUE_INDEXES = (
 	("Jarvis Agent Memory", ("agent", "user")),
 	("Jarvis Channel Link", ("channel", "account", "sender_id")),
 	("Jarvis Site Login", ("person", "host", "username")),
+	("Jarvis Site Login Agent", ("login", "agent")),
 )
 
 
@@ -209,6 +217,13 @@ def _seed_for_user_a() -> dict[str, str]:
 			"username": f"a-{frappe.generate_hash(length=8)}",
 			"secret": "********",
 		},
+		"Jarvis Site Login Agent": {
+			"login": f"afc-login-{frappe.generate_hash(length=8)}",
+			"person": USER_A,
+			"host": "example.com",
+			"agent": agent,
+		},
+		"Jarvis Site Login Limit": {"person": USER_A, "host": "example.com", "attempts": "[]"},
 	}
 	names = {}
 	for doctype, fields in values.items():
@@ -513,6 +528,8 @@ class TestAgentsContract(FrappeTestCase):
 					"Jarvis Computer Action",
 					"Jarvis Web Action",
 					"Jarvis Site Login",
+					"Jarvis Site Login Agent",
+					"Jarvis Site Login Limit",
 				)
 				self.assertEqual(frappe.get_attr(hook)(doc, "write", USER_A), may_write)
 				self.assertTrue(frappe.has_permission(doctype, "read", doc=name, user="Administrator"))
