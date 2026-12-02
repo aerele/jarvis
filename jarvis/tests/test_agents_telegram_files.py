@@ -565,6 +565,13 @@ class TestFileCards(FilesCase):
 		self.assertRegex(self.sent()["text"], r"Source file: bill[0-9a-f]{0,6}\.pdf")
 
 	def test_attach_parks_a_card_and_approve_attaches(self):
+		# A level agent has no attach tool (an open decision, Amendments 31 F3); one that picked it.
+		frappe.db.set_value(
+			DOCTYPE,
+			self.agent.name,
+			{"ability_level": user_agents.LEVEL_CUSTOM, "tools_json": '["attach_to_doc", "get_list"]'},
+			update_modified=False,
+		)
 		fdoc = self.own_file("bill.pdf", PDF)
 		todo = frappe.get_doc({"doctype": "ToDo", "description": "tg-approve attach"}).insert(ignore_permissions=True)
 		frappe.db.commit()
