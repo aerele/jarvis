@@ -119,7 +119,9 @@ export function answerBefore(messages, messageId) {
 		const goto = parseGoto(m.content);
 		if (goto?.page === DASHBOARDS_PAGE) break;
 		if (goto) continue;
-		const text = String(m.content || "").replace(FENCED_BLOCK, "").trim();
+		const text = String(m.content || "")
+			.replace(FENCED_BLOCK, "")
+			.trim();
 		if (text) return Array.from(text).slice(0, ANSWER_CHARS_MAX).join("");
 	}
 	return "";
