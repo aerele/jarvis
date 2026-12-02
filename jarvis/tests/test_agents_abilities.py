@@ -204,7 +204,8 @@ class TestAbilityLevels(AbilityCase):
 			self.assertIn("get_stock_balance", user_agents.ability_tools(row))
 
 	def test_the_core_and_its_extras_fit_the_cap_with_everything_on(self):
-		row = {"ability_level": CHANGE, "memory_enabled": 1, "files_enabled": 1}
+		# apps_enabled: the flag the controller keeps on while the agent's app list has an app
+		row = {"ability_level": CHANGE, "memory_enabled": 1, "files_enabled": 1, "apps_enabled": 1}
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			tools = user_agents.effective_tools(row)
 		self.assertLessEqual(len(tools), user_agents.MAX_TOOLS)

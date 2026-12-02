@@ -175,11 +175,10 @@ def show(agent: str, user: str) -> dict:
 def apps(agent: str, user: str) -> dict:
 	"""The agent's own list, which of the PERSON's connected apps it does not have, and the
 	link to connect more. A legacy Custom agent has its owner's picked actions instead."""
-	scope = agent_apps.agent_scope(agent)
+	if agent_apps.agent_scope(agent) is None:
+		return {"custom": CUSTOM_EXTRA, "connect_link": CONNECT_LINK, "note": CONNECT_NOTE}
 	connected = agent_apps.connected_apps()
 	ready = {a["key"] for a in connected}
-	if scope is None:
-		return {"custom": CUSTOM_EXTRA, "connect_link": CONNECT_LINK, "note": CONNECT_NOTE}
 	listed = agent_apps.keys(agent)
 	names = agent_apps.labels(listed)
 	return {
