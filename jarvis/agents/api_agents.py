@@ -52,6 +52,7 @@ UPDATE_KEYS = frozenset(
 		"web_enabled",
 		"telegram_enabled",
 		"telegram_bot_token",
+		"telegram_groups",
 		"computer",
 		"computer_ask_first",
 		"computer_sites",

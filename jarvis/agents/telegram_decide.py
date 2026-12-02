@@ -6,7 +6,8 @@ with the presser's own direct message key (like ``channel_link_claim``), so a pl
 can never press for another sender. Every check reads the tables fresh, never a cache:
 
 1. the presser has an ACTIVE link on this bot, to the person who owns the card;
-2. the press is in that person's private chat, on the very message the site sent;
+2. the press is in the chat the card was posted in (that person's private chat, or a
+   registered group, Amendments 29), on the very message the site sent;
 3. the card is live and not past its 10 minutes (single use: it moves to ``Deciding``
    under its row lock before anything runs, and the pending action's own claim backs it);
 4. the agent may still make this change for this person (``user_agents.tool_refusal`` on
@@ -60,6 +61,9 @@ def decide(signed_key: str, press: dict) -> dict:
 	user = _presser_is_owner(card, press)
 	if not user:
 		_count_refusal(card.name, "presser")
+		return _release(_reply(NEUTRAL))
+	if card.chat_id != card.sender_id and _group_refusal(card):
+		_count_refusal(card.name, "group")
 		return _release(_reply(NEUTRAL))
 	if card.status != "Pending":
 		return _release(_reply(TRY_AGAIN if card.status in ("Sending", "Deciding") else HANDLED))
@@ -183,11 +187,21 @@ def _shape_ok(press: dict) -> bool:
 		and press.get("decision") in ("a", "r")
 		and isinstance(press.get("token"), str)
 		and bool(telegram_cards.TOKEN_RE.fullmatch(press["token"]))
-		and press.get("is_group") in (False, 0, "0", "false", None)
-		# A private chat's id is the person's own Telegram id.
-		and str(press.get("chat_id") or "") == press.get("sender_id")
+		and _chat_ok(press)
 		and cint(press.get("message_id")) > 0
 	)
+
+
+def _chat_ok(press: dict) -> bool:
+	"""A private chat's id is the person's own Telegram id. A group press (Amendments 29) is
+	in a group (a negative id); the card must have been posted in that very group, which is
+	checked against the card row (``_presser_is_owner``) and the registration (``decide``)."""
+	from jarvis.agents import telegram_groups
+
+	chat = str(press.get("chat_id") or "")
+	if press.get("is_group") in (False, 0, "0", "false", None):
+		return chat == press.get("sender_id")
+	return press.get("is_group") in (True, 1, "1", "true") and bool(telegram_groups.CHAT_RE.fullmatch(chat))
 
 
 def _presser_is_owner(card, press: dict) -> str | None:
@@ -212,6 +226,13 @@ def _presser_is_owner(card, press: dict) -> str | None:
 		and card.message_id == str(cint(press["message_id"]))
 	)
 	return user if same else None
+
+
+def _group_refusal(card) -> bool:
+	"""A card posted in a group: the group must still be registered and groups still on."""
+	from jarvis.agents import telegram_groups
+
+	return telegram_groups.group_refusal(card.account, card.chat_id)
 
 
 def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:

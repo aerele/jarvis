@@ -1,0 +1,172 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-02 12:00:00.000000",
+ "description": "A guest's message to an agent in a Telegram group, and the owner's answer when it needed the owner's ERP data. Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "agent",
+  "account",
+  "chat_id",
+  "guest_sender_id",
+  "guest_name",
+  "message_id",
+  "question",
+  "status",
+  "token_hash",
+  "card_message_id",
+  "asked_at",
+  "expires_at",
+  "decided_at",
+  "decided_by_sender",
+  "decided_by_user",
+  "grant_key",
+  "grant_expires_at",
+  "tool_calls",
+  "tools_used",
+  "refused_presses",
+  "last_refusal"
+ ],
+ "fields": [
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "label": "Agent",
+   "search_index": 1
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Data",
+   "label": "Agent id (bot account)"
+  },
+  {
+   "fieldname": "chat_id",
+   "fieldtype": "Data",
+   "label": "Telegram group",
+   "search_index": 1
+  },
+  {
+   "fieldname": "guest_sender_id",
+   "fieldtype": "Data",
+   "label": "Guest Telegram id",
+   "search_index": 1
+  },
+  {
+   "fieldname": "guest_name",
+   "fieldtype": "Data",
+   "label": "Guest name"
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "label": "Guest message"
+  },
+  {
+   "fieldname": "question",
+   "fieldtype": "Long Text",
+   "label": "Question"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Open\nSending\nWaiting\nDeciding\nAllowed\nRejected\nExpired\nNot sent",
+   "default": "Open",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "token_hash",
+   "fieldtype": "Data",
+   "label": "Token hash",
+   "unique": 1,
+   "description": "sha256 of the opaque id on the buttons."
+  },
+  {
+   "fieldname": "card_message_id",
+   "fieldtype": "Data",
+   "label": "Card message"
+  },
+  {
+   "fieldname": "asked_at",
+   "fieldtype": "Datetime",
+   "label": "Asked at",
+   "search_index": 1
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires at",
+   "search_index": 1
+  },
+  {
+   "fieldname": "decided_at",
+   "fieldtype": "Datetime",
+   "label": "Decided at"
+  },
+  {
+   "fieldname": "decided_by_sender",
+   "fieldtype": "Data",
+   "label": "Decided by (Telegram id)"
+  },
+  {
+   "fieldname": "decided_by_user",
+   "fieldtype": "Data",
+   "label": "Decided by"
+  },
+  {
+   "fieldname": "grant_key",
+   "fieldtype": "Data",
+   "label": "Grant session",
+   "search_index": 1
+  },
+  {
+   "fieldname": "grant_expires_at",
+   "fieldtype": "Datetime",
+   "label": "Grant expires at"
+  },
+  {
+   "fieldname": "tool_calls",
+   "fieldtype": "Int",
+   "label": "Tool calls",
+   "default": "0"
+  },
+  {
+   "fieldname": "tools_used",
+   "fieldtype": "Small Text",
+   "label": "Tools used"
+  },
+  {
+   "fieldname": "refused_presses",
+   "fieldtype": "Int",
+   "label": "Refused presses",
+   "default": "0"
+  },
+  {
+   "fieldname": "last_refusal",
+   "fieldtype": "Data",
+   "label": "Last refusal"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Channel Ask",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

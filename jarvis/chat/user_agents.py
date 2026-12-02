@@ -845,10 +845,16 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return None
 	match = SESSION_RE.match(key)
 	web = DASHBOARD_RE.fullmatch(key) is not None
-	if not match or key != key.lower() or not (web or channels.TELEGRAM_KEY_RE.fullmatch(key)):
+	from jarvis.agents import telegram_groups
+
+	group = telegram_groups.is_group_key(key)
+	if not match or key != key.lower() or not (web or group or channels.TELEGRAM_KEY_RE.fullmatch(key)):
 		return "This agent session is not valid. Start a new chat with the agent."
 	if not is_enabled():
 		return "Custom agents are turned off on this site, so this agent cannot use tools."
+	if group and (refusal := telegram_groups.tool_refusal(key, user, normalize_tool(tool))):
+		# Amendments 29: what never runs in a group, and an allowed request's limits.
+		return refusal
 	row = frappe.db.get_value(
 		DOCTYPE,
 		{"agent_id": match.group(1)},

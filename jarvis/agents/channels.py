@@ -131,13 +131,27 @@ def sender_of_key(session_key: str) -> tuple[str, str] | None:
 	return (match.group(1), match.group(2)) if match else None
 
 
+def linked_user_fresh(account: str, sender_id: str) -> str | None:
+	"""The user of the ACTIVE link of this sender on this bot, read fresh (never the cache)."""
+	if not _ids_ok(CHANNEL, account, sender_id):
+		return None
+	return frappe.db.get_value(
+		LINK, {"channel": CHANNEL, "account": account, "sender_id": sender_id, "status": ACTIVE}, "user"
+	)
+
+
 def link_refusal(session_key: str, user: str) -> str | None:
 	"""For ``tool_refusal``, on a channel key: a sentence unless the key is a valid
 	Telegram key, the agent has Telegram on, and the sender has an ACTIVE link to ``user``
 	now. Both are read fresh (two indexed reads), never from the 5-minute cache, so a link
-	revoked or deleted in Desk, or Telegram switched off, stops the very next tool call."""
+	revoked or deleted in Desk, or Telegram switched off, stops the very next tool call.
+	A group key (Amendments 29) is checked by ``telegram_groups.key_refusal``."""
 	parts = sender_of_key(session_key)
 	if parts is None:
+		from jarvis.agents import telegram_groups
+
+		if telegram_groups.is_group_key(session_key):
+			return telegram_groups.key_refusal(session_key, user)
 		return NOT_LINKED
 	account, sender_id = parts
 	if not cint(frappe.db.get_value(AGENT, {"agent_id": account}, "telegram_enabled")):

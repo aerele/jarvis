@@ -810,6 +810,88 @@ def channel_press(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_group(
+	channel: str | None = None,
+	account: str | None = None,
+	chat_id: str | None = None,
+	sender_id: str | None = None,
+	message_id: str | int | None = None,
+	text: str | None = None,
+	reply_to_sender: str | None = None,
+) -> dict:
+	"""A message in a Telegram group (Amendments 29). Signed like ``call_tool`` with the
+	runtime's own group key (``agent:<agent>:telegram:group:<chat>``); the fields are the
+	runtime's own event fields. Returns ``{action: "ignore" | "reply" | "run", ...}``
+	(``telegram_groups.handle_message``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	msg = {
+		"channel": channel,
+		"account": account,
+		"chat_id": chat_id,
+		"sender_id": sender_id,
+		"message_id": message_id,
+		"text": text,
+		"reply_to_sender": reply_to_sender,
+	}
+	return telegram_groups.handle_message(signed_key, msg)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_ask() -> dict:
+	"""A guest's turn in a group tried a tool (Amendments 29). Signed like ``call_tool`` with the
+	turn's own key; the site parks one ask card for the agent's owner. Returns ``{ok, kind,
+	text?}`` (``telegram_groups.ask``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	return telegram_groups.ask(signed_key)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_allow(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	decision: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a group ask card, Allow once or Reject (Amendments 29). Signed like
+	``channel_decide`` with the presser's own direct key. Returns ``{ok, action: "edit" |
+	"reply" | "rerun", text, run?}`` (``telegram_groups.allow``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	press = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"decision": decision,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_groups.allow(signed_key, press)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def channel_command(
 	command: str | None = None,
 	channel: str | None = None,

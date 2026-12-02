@@ -297,6 +297,8 @@ scheduler_events = {
 		"*/5 * * * *": [
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
 			"jarvis.agents.telegram_cards.expire_cards",
+			# Telegram group ask cards past their 10 minutes: closed, one line in the group (Amendments 29).
+			"jarvis.agents.telegram_groups.expire_asks",
 			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
 			# enqueues; with the cache off and no cache rows it returns after one Singles read.
 			"jarvis.payment_calendar.cache.tick",

@@ -66,11 +66,15 @@ def may_card(agent_name: str, tool: str) -> bool:
 	return bool(cint(frappe.db.get_value(user_agents.DOCTYPE, agent_name, AGENT_FIELD)))
 
 
-def session_parts() -> tuple[str, str] | None:
-	"""``(account, sender)`` when this call is a user agent's Telegram session, else None."""
+def session_parts() -> tuple[str, ...] | None:
+	"""``(account, sender)`` when this call is a user agent's Telegram private session,
+	``(account, sender, chat)`` for a group key (Amendments 29: the card goes to the group and
+	only ``sender`` may press it), else None."""
+	from jarvis.agents import telegram_groups
 	from jarvis.tools._agent_run_ctx import get_session_key
 
-	return channels.sender_of_key(get_session_key() or "")
+	key = get_session_key() or ""
+	return channels.sender_of_key(key) or telegram_groups.card_parts(key)
 
 
 def token_hash(token: str) -> str:
@@ -82,14 +86,21 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 	``special``: a bulk, sensitive or structure write (web only)."""
 	from jarvis import api
 
-	account, sender = parts
+	account, sender = parts[0], parts[1]
+	# A private chat's id is the sender's own id; a group card goes to the group.
+	chat = parts[2] if len(parts) > 2 else sender
 	agent = frappe.db.get_value(user_agents.DOCTYPE, {"agent_id": account}, "name")
 	key = channels.session_key_for(account, sender)
 	if not agent or not may_card(agent, tool) or channels.link_refusal(key, user):
 		return api._error("PermissionError", user_agents.TELEGRAM_READ_ONLY)
+	if chat != sender:
+		from jarvis.agents import telegram_groups
+
+		if telegram_groups.group_refusal(account, chat):
+			return api._error("PermissionError", user_agents.TELEGRAM_READ_ONLY)
 	if special or api._is_bulk_call(args):
 		return api._error("PermissionError", NOT_HERE)
-	card_name = _reserve(agent, account, sender, user, tool)
+	card_name = _reserve(agent, account, sender, user, tool, chat)
 	if not card_name:
 		return api._error("ConfirmationPendingError", ONE_AT_A_TIME)
 	# Decided from the very call that is sealed below; checked again at the press.
@@ -106,7 +117,7 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 		return api._error("ConfirmationUnavailableError", NOT_SENT)
 	token = secrets.token_urlsafe(16)
 	_set(card_name, pending_action=pa_name, token_hash=token_hash(token))
-	message_id = send_card(agent, sender, text, token, approve=full)
+	message_id = send_card(agent, chat, text, token, approve=full)
 	if not message_id:
 		_set(card_name, status="Not sent")
 		close_action(pa_name, "not_sent")
@@ -202,7 +213,9 @@ def lock_card(filters: dict, *, skip_locked: bool = False):
 # --- internals ---------------------------------------------------------------------
 
 
-def _reserve(agent: str, account: str, sender: str, user: str, tool: str) -> str | None:
+def _reserve(
+	agent: str, account: str, sender: str, user: str, tool: str, chat: str | None = None
+) -> str | None:
 	"""A new ``Sending`` card row, or None while this person has a live card on this bot.
 	The link row lock serialises two calls of the same sender."""
 	frappe.db.get_value(
@@ -228,7 +241,7 @@ def _reserve(agent: str, account: str, sender: str, user: str, tool: str) -> str
 			"agent": agent,
 			"account": account,
 			"sender_id": sender,
-			"chat_id": sender,
+			"chat_id": chat or sender,
 			"tool": tool,
 			"expires_at": add_to_date(now_datetime(), minutes=TTL_MIN),
 		}

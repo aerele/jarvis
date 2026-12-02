@@ -2326,3 +2326,99 @@ picks for the spike) until the owner signs it off. Off by default; nothing chang
   `FRAMEWORK_CEILING` for every combination.
 - **Fleet.** Capability `user_agent_web_tools`: the web ids are rendered only while the mounted plugin carries
   `web_guard`, and `jarvis__web_search` only through the agents plugin's full gate plus `web_search_tool`.
+
+## Amendments 29 (Telegram groups, slice 1; 2026-12-02)
+
+Status: **OWNER** (2026-12-02): "go groups. bot can answer for others if they mention it, if anything they ask
+related to erp tools then it will ask my approval on same." Every number, word and mechanism below that the
+owner did not say is **ASSUMED** (the lead's pick) until he signs it off. Off by default; nothing changes in a
+private chat.
+
+- **Runtime fact that drives the design.** The agent server keys a group conversation as ONE session per group
+  (`agent:<agent>:telegram:group:<chat id>`, a forum topic adds `:topic:<n>`); its only group scopes are
+  per-group and main, never per sender. A turn in that session would see every earlier turn of the group,
+  tool results included. So **no model turn ever runs in the group session.** The plugin answers every group
+  message in `before_dispatch` (handled, no model turn) and, when the site admits it, starts the turn itself
+  through the gateway `agent` method on a key of its own, with delivery to the group:
+  - a person's key `agent:<agent>:tgroup:<chat id>:<sender id>` (one per person per group: a linked person's
+    group history and a guest's never meet, and neither meets the person's private chat);
+  - a grant key `agent:<agent>:tgroup:<chat id>:g-<ask id>` (one per allowed request, used once).
+  Topics (forum groups) are ignored in this slice (no reply).
+- **Switches (ASSUMED).** Site config `jarvis_telegram_groups` (default off) AND the agent's `telegram_groups`
+  (Check, default off; owner only: the settings dialog `update_agent`, or `my_settings` `groups` from the
+  agent's own web chat: off at once, on with a card). Telegram itself (`telegram_enabled`) must be on.
+- **Registration (R1).** Groups are opt-in twice: the switches, and each group by its owner. The agent's
+  OWNER, linked to this bot, sends `/group on` (or `/group@<bot> on`) in the group: the site stores a
+  `Jarvis Channel Group` (account, agent, chat id, title from the Bot API `getChat`, bot name from `getMe`,
+  registered by, status `active`). `/group off` by the owner sets it `removed`. Anyone else's `/group`, and
+  every other message in a group that is not registered (or while a switch is off), gets NO reply at all.
+  Answers: "Groups are on here. Mention me to ask something." / "Groups are off here. I will stay quiet."
+- **Mention only (R2).** The runtime's `requireMention` (fleet) admits only a message that mentions the bot or
+  replies to it; the site checks again that the text names `@<bot username>` or that it replies to a message
+  whose sender is the bot. The model gets only the current message (the clean text of this message); no
+  group history (fleet `historyLimit: 0`) and no quoted reply text in this slice.
+- **Who is speaking (R3), decided by the site on every message (`channel_group`).**
+  - A LINKED sender (an active link on this bot, may use the agent, passes the door) gets a session row for
+    their person key mapped to their own ERP user: the same powers as their private chat. Reads are free; a
+    change parks an Approve card (Amendments 27) posted IN THE GROUP that only they can press.
+  - A guest (anyone else) gets NO session row: every tool is closed by absence (`call_tool` refuses an
+    unknown key) and the plugin's `before_tool_call` closes every tool of a guest turn (an empty allow list,
+    runtime tools included). The key is only claimed, so the session gate admits the run. On the first tool
+    try the plugin calls `channel_ask`: the site parks ONE ask card in the group, addressed to the agent's
+    owner, built by the site only: "<guest name> asks: "<their message, cut to 300 characters>". Allow <agent
+    name> to use your ERP data for this request?" with Allow once / Reject (`jv:o:<id>` / `jv:x:<id>`). The
+    model reads "Waiting for <owner first name> to allow this. Tell them that in one short line and end your
+    turn." The guest name comes from the Bot API `getChatMember`; a failed lookup says "Someone".
+  - **Allow once** (owner presses): the presser's Telegram id maps fresh to an ACTIVE link whose ERP user is
+    the agent's OWNER; the press is in the registered group, on the very message sent; the card is waiting
+    and under 10 minutes; single use under the row lock. The site writes the grant: a session row for the
+    grant key mapped to the OWNER, bound to the ask row (group, guest id, message id). The plugin then starts
+    the turn with the guest's ORIGINAL message as the site stored it at the ask (never model text). In that
+    turn: reads run with the owner's rights, at most 12 tool calls; a change parks its own Approve card in
+    the group, addressed to the owner; memory, routines, the computer and settings stay closed. The grant
+    lives 15 minutes. The answer goes to the group.
+  - **Reject or expiry:** the card says "Not allowed." / "This request expired." and the group gets one plain
+    line: "I cannot help with that here."
+  - A guest, or a linked person who is not the owner, pressing Allow, Approve, Reject or any button gets
+    "This button cannot be used here." and nothing changes (the refusal is counted on the row).
+- **Limits (R4, site config).** Per guest per agent per day `agents_group_guest_turns_per_day` 20; per group
+  per day `agents_group_turns_per_day` 100 (guest turns); per guest per day
+  `agents_group_asks_per_day` 5 ask cards, at most 1 waiting at a time. A guest over a limit gets no reply.
+  Linked people keep their own limits (the door).
+- **Sessions and memory (R5).** (a) Above: separate keys by construction; the group session is never used for
+  a turn. (b) The memory tools are keyed by the ERP user; a guest key maps to no user, and a grant turn
+  refuses them.
+- **Not in groups (R6).** The computer, the browser, saved logins, the agent's own settings, routine tools and
+  linking. `/link <code>` in a group answers "Link me in a private chat." (only in a registered group; else
+  silence). The site's shortcuts (`/routines`, `/start`, `/help`) answer "Use this in a private chat with me."
+  A press on a next-step button in a group is refused as today.
+- **Copy (R7).** Everything the site posts in a group is built by the site and HTML-escaped. A name from
+  Telegram is untrusted: control, format and bidi characters are dropped, spaces folded, cut to 40 characters.
+- **Audit.** `Jarvis Channel Ask` (who asked, the question, the card, who allowed or rejected and when, the
+  grant key, the tool calls and tool names of the granted turn, refused presses). Approve cards and their
+  `Jarvis Agent Write` rows as in Amendments 27, with the group's chat id on the card.
+- **Expiry.** The `*/5` cron `telegram_groups.expire_asks` closes waiting asks past 10 minutes.
+- **Endpoints (signed like `call_tool`).** `channel_group` (signed with the group key the runtime gives:
+  `agent:<agent>:telegram:group:<chat id>`): `{action: "ignore" | "reply" | "run", text?, session_key?,
+  prompt?, kind?}`. `channel_ask` (signed with the person key of the turn): `{ok, kind, text?}`.
+  `channel_allow` (signed with the presser's own direct key, like `channel_decide`): `{ok, action: "edit" |
+  "reply" | "rerun", text, run?: {session_key, prompt, chat_id}}`. `channel_decide` takes a press in a
+  registered group for a card whose chat is that group.
+- **Capability.** Plugin `capabilities.json` `telegram_groups: 1`. Fleet capability
+  `user_agent_telegram_groups`: while the mounted plugin carries it (and the image is 2026.11.10 or newer),
+  every bot account is rendered with `groupPolicy: "open"`, `groups: {"*": {requireMention: true,
+  systemPrompt}}` (the Telegram style rule plus "You are in a group. Other people may ask you things. Use only
+  what your tools allow."), `historyLimit: 0`, `joinIntro: false` and `capabilities.inlineButtons: "all"`.
+  There is no per-agent flag on the wire in this slice (that would change the admin payload): the agent and
+  site switches and the registration are enforced by the site and the plugin.
+- **Slice 2, first item (ASSUMED rules, owner question 2026-12-02 "can my bot able to send the same summary to
+  groups").** A routine's message (the `notify.owner` step and the run result) may also go to a REGISTERED
+  group of that agent. Only the agent's owner chooses it, only a group registered for that agent; choosing
+  or changing it is a widening change with a card (web chat, Telegram private chat, or the group by the
+  owner). It is stored on the routine (`deliver_to`: `me` or `group:<group row>`), validated at save and again
+  at send. At send the site re-checks the group is still registered and the agent's group switch is on, else
+  it sends to the owner's private chat and says so in the run log. Same layout as the routine result (title
+  in bold, body, Run again / Show more working only for the owner); the bell still gets it; nothing beyond the
+  routine's own message. The agent says: "I will also send the daily stock report to the Sales group. Please
+  approve the card." Card: "Send <routine> to the group <group title> too? Everyone in that group will see
+  each run's message." Buttons Approve / Reject.

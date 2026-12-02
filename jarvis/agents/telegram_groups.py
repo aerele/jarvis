@@ -1,0 +1,686 @@
+"""Telegram groups, slice 1 (Amendments 29; owner decision 2026-12-02).
+
+The agent server keeps ONE session per Telegram group, so a turn there would see every
+earlier turn of the group, tool results included. No model turn ever runs in it: the
+plugin answers every group message itself (``before_dispatch``) after asking this site
+(``channel_group``), and starts the turn on a key of its own, with delivery to the group:
+
+* ``agent:<agent>:tgroup:<chat>:<sender>``: one key per person per group. A linked person
+  gets a session row mapped to their own ERP user (their private chat's powers, cards in
+  the group); a guest gets NO row, so ``call_tool`` refuses every tool of the key.
+* ``agent:<agent>:tgroup:<chat>:g-<ask>``: one key per request the agent's OWNER allowed
+  once from the ask card, mapped to the owner, bound to the ``Jarvis Channel Ask`` row:
+  reads only (a change parks its own card), at most ``GRANT_MAX_CALLS`` tool calls, for
+  ``GRANT_MIN`` minutes; memory, routines, settings and the computer stay closed.
+
+A group answers only after its owner registered it (``/group on``) while the site switch
+``jarvis_telegram_groups``, the agent's ``telegram_groups`` and ``telegram_enabled`` are on.
+Anything else in a group gets no reply at all. Everything posted in a group is built
+here and escaped; names from Telegram are untrusted (``clean_name``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+import secrets
+import unicodedata
+
+import frappe
+from frappe.utils import add_to_date, cint, get_datetime, getdate, now_datetime
+
+from jarvis.agents import access, channels
+from jarvis.chat import user_agents
+
+SITE_FLAG = "jarvis_telegram_groups"
+AGENT_FIELD = "telegram_groups"
+GROUP = "Jarvis Channel Group"
+ASK = "Jarvis Channel Ask"
+ACTIVE = "active"
+REMOVED = "removed"
+
+# The runtime's own group key (what the plugin signs a group message with). A Telegram
+# group or supergroup id is negative. A forum topic adds ``:topic:<n>`` and never matches.
+NATIVE_KEY_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):telegram:group:(-[1-9][0-9]{0,19})")
+PERSON_KEY_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):tgroup:(-[1-9][0-9]{0,19}):([1-9][0-9]{0,19})")
+GRANT_KEY_RE = re.compile(r"agent:(agent-u-[0-9a-f]{10}):tgroup:(-[1-9][0-9]{0,19}):g-([0-9a-z]{10})")
+CHAT_RE = re.compile(r"-[1-9][0-9]{0,19}\Z")
+# The whole message: an optional leading mention, the command (optionally @bot), on or off.
+GROUP_COMMAND = re.compile(
+	r"^\s*(?:@([A-Za-z0-9_]{1,64})\s+)?/group(?:@([A-Za-z0-9_]{1,64}))?\s+(on|off)\s*$", re.IGNORECASE
+)
+LINK_COMMAND = re.compile(
+	r"^\s*(?:@[A-Za-z0-9_]{1,64}\s+)?/link(?:@[A-Za-z0-9_]{1,64})?(?:\s+\S+)?\s*$", re.I
+)
+SHORTCUT = re.compile(
+	r"^\s*(?:@[A-Za-z0-9_]{1,64}\s+)?/(routines|start|help)(?:@[A-Za-z0-9_]{1,64})?\s*$", re.I
+)
+
+MAX_TEXT = 4000
+QUESTION_SHOWN = 300
+NAME_MAX = 40
+ASK_TTL_MIN = 10
+GRANT_MIN = 15
+GRANT_MAX_CALLS = 12
+# An ask belongs to the guest's turn that is still running: a turn older than this asks nothing.
+TURN_MIN = 30
+# Limits (R4), site config, ASSUMED.
+GUEST_TURNS_KEY, GUEST_TURNS = "agents_group_guest_turns_per_day", 20
+GROUP_TURNS_KEY, GROUP_TURNS = "agents_group_turns_per_day", 100
+ASKS_KEY, ASKS = "agents_group_asks_per_day", 5
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
+NAMESPACE = "jv"
+ALLOW, REJECT = "o", "x"
+WAITING_STATES = ("Sending", "Waiting", "Deciding")
+
+GROUP_ON = "Groups are on here. Mention me to ask something."
+GROUP_OFF = "Groups are off here. I will stay quiet."
+LINK_PRIVATE = "Link me in a private chat."
+PRIVATE_ONLY = "Use this in a private chat with me."
+ASK_TEXT = '{guest} asks: "{question}". Allow {agent} to use your ERP data for this request?'
+WAITING = "Waiting for {owner} to allow this. Tell them that in one short line and end your turn."
+NO_HELP = (
+	"You cannot use that here for this person. Say you cannot help with that here, in one short line, "
+	"and end your turn."
+)
+NO_HELP_LINE = "I cannot help with that here."
+ALLOWED = "Allowed once. Working on it."
+REJECTED = "Not allowed."
+EXPIRED = "This request expired."
+NOT_IN_GROUP = "That does not work in a group. Answer without it."
+GRANT_DONE = "This request used all it may. Answer with what you have."
+SOMEONE = "Someone"
+
+# Never in a group turn, linked people included (R6).
+GROUP_CLOSED = frozenset(
+	{*user_agents.SETTINGS_TOOLS, *user_agents.COMPUTER_TOOLS, *user_agents.BUILDER_TOOLS}
+)
+
+
+# --- switches and keys --------------------------------------------------------------
+
+
+def site_on() -> bool:
+	return bool(cint(frappe.conf.get(SITE_FLAG)))
+
+
+def agent_row(account: str):
+	"""The agent row by its id with the fields a group check needs, or None."""
+	if not isinstance(account, str) or not user_agents.ID_RE.fullmatch(account):
+		return None
+	fields = ["name", "owner", "agent_name", "enabled", "telegram_enabled", "telegram_bot_username"]
+	if frappe.db.has_column(user_agents.DOCTYPE, AGENT_FIELD):
+		fields.append(AGENT_FIELD)
+	return frappe.db.get_value(user_agents.DOCTYPE, {"agent_id": account}, fields, as_dict=True)
+
+
+def groups_on(row) -> bool:
+	"""The site switch first (no agent read while it is off), then the agent's three switches."""
+	return bool(
+		site_on()
+		and row
+		and cint(row.get("enabled"))
+		and cint(row.get("telegram_enabled"))
+		and cint(row.get(AGENT_FIELD))
+	)
+
+
+def is_group_key(key) -> bool:
+	return isinstance(key, str) and bool(PERSON_KEY_RE.fullmatch(key) or GRANT_KEY_RE.fullmatch(key))
+
+
+def person_key(account: str, chat: str, sender: str) -> str:
+	return f"agent:{account}:tgroup:{chat}:{sender}"
+
+
+def grant_key(account: str, chat: str, ask: str) -> str:
+	return f"agent:{account}:tgroup:{chat}:g-{ask}"
+
+
+def active_group(account: str, chat: str, *, for_update: bool = False):
+	return frappe.db.get_value(
+		GROUP,
+		{"account": account, "chat_id": chat, "status": ACTIVE},
+		["name", "title", "bot_name", "agent"],
+		as_dict=True,
+		for_update=for_update,
+	)
+
+
+def clean_name(raw, limit: int = NAME_MAX) -> str:
+	"""An untrusted name or text from Telegram, safe to show (R7): control, format (bidi,
+	zero-width) and private-use characters dropped, spaces folded, cut to ``limit``. Not
+	escaped: the caller escapes for HTML."""
+	text = str(raw or "")
+	kept = "".join(" " if ch.isspace() else ch for ch in text if unicodedata.category(ch)[0] != "C")
+	return " ".join(kept.split())[:limit].strip()
+
+
+def token_hash(token: str) -> str:
+	return hashlib.sha256(token.encode()).hexdigest()
+
+
+# --- the plugin's call for every group message (``channel_group``) ------------------
+
+
+def handle_message(signed_key: str, msg: dict) -> dict:
+	"""What to do with one group message: ``{action: "ignore"}`` (no reply at all),
+	``{action: "reply", text}``, or ``{action: "run", session_key, prompt, kind}``."""
+	ignore = {"action": "ignore"}
+	parts = _message_parts(signed_key, msg)
+	if parts is None:
+		return ignore
+	account, chat, sender, text = parts
+	row = agent_row(account)
+	if not groups_on(row):
+		return ignore
+	command = GROUP_COMMAND.fullmatch(text)
+	if command:
+		return _group_command(row, account, chat, sender, command)
+	group = active_group(account, chat)
+	if not group:
+		return ignore
+	if LINK_COMMAND.fullmatch(text):
+		return {"action": "reply", "text": LINK_PRIVATE}
+	if SHORTCUT.fullmatch(text):
+		return {"action": "reply", "text": PRIVATE_ONLY}
+	if not _addressed(row, group, text, msg.get("reply_to_sender")):
+		return ignore
+	user = channels.linked_user(channels.CHANNEL, account, sender)
+	if user and access.may_use(row.name, user):
+		return _admit_linked(row, account, chat, sender, user, text)
+	return _admit_guest(row, account, chat, sender, str(cint(msg.get("message_id"))), text)
+
+
+def _message_parts(signed_key: str, msg: dict) -> tuple[str, str, str, str] | None:
+	match = NATIVE_KEY_RE.fullmatch(signed_key or "")
+	if not match or msg.get("channel") != channels.CHANNEL:
+		return None
+	account, chat = match.group(1), match.group(2)
+	sender = msg.get("sender_id")
+	text = msg.get("text")
+	if (
+		msg.get("account") != account
+		or str(msg.get("chat_id") or "") != chat
+		or not isinstance(sender, str)
+		or not channels.SENDER_RE.fullmatch(sender)
+		or not isinstance(text, str)
+		or not text.strip()
+		or len(text) > MAX_TEXT
+		or cint(msg.get("message_id")) <= 0
+	):
+		return None
+	return account, chat, sender, text
+
+
+def _addressed(row, group, text: str, reply_to_sender) -> bool:
+	"""R2 again, after the runtime's own mention rule: the text names ``@<bot username>``, or it
+	replies to a message whose sender is the bot."""
+	username = (row.get("telegram_bot_username") or "").strip().lower()
+	if username and re.search(rf"@{re.escape(username)}(?![A-Za-z0-9_])", text, re.IGNORECASE):
+		return True
+	sender = str(reply_to_sender or "").strip().lstrip("@").lower()
+	names = {username, (group.get("bot_name") or "").strip().lower()} - {""}
+	return bool(sender) and sender in names
+
+
+def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
+	"""``/group on|off``: only the agent's OWNER, linked to this bot. Anyone else: silence."""
+	ignore = {"action": "ignore"}
+	username = (row.get("telegram_bot_username") or "").lower()
+	named = {n.lower() for n in command.groups()[:2] if n}
+	if named and named != {username}:
+		return ignore
+	user = channels.linked_user(channels.CHANNEL, account, sender)
+	if not user or user != row.owner or not access.may_use(row.name, user):
+		return ignore
+	on = command.group(3).lower() == "on"
+	name = frappe.db.get_value(GROUP, {"account": account, "chat_id": chat}, "name", for_update=True)
+	if on:
+		values = {
+			"status": ACTIVE,
+			"agent": row.name,
+			"registered_by": user,
+			"registered_at": now_datetime(),
+			"removed_at": None,
+			"title": clean_name(_chat_title(row.name, chat), 140),
+			"bot_name": clean_name(_bot_first_name(row.name), 64),
+		}
+		if name:
+			frappe.db.set_value(GROUP, name, values)
+		else:
+			doc = frappe.new_doc(GROUP)
+			doc.update({"account": account, "chat_id": chat, **values})
+			# system context: the signed plugin call has no Frappe user; the link proved the owner.
+			doc.insert(ignore_permissions=True)
+		return {"action": "reply", "text": GROUP_ON}
+	if name:
+		frappe.db.set_value(GROUP, name, {"status": REMOVED, "removed_at": now_datetime()})
+	return {"action": "reply", "text": GROUP_OFF}
+
+
+def _admit_linked(row, account: str, chat: str, sender: str, user: str, text: str) -> dict:
+	key = person_key(account, chat, sender)
+	refusal = channels._admit(row.name, user)
+	if refusal:
+		channels._drop_rows([key])
+		return {"action": "reply", "text": refusal}
+	channels._write_row(key, user)
+	return {"action": "run", "session_key": key, "prompt": text, "kind": "linked"}
+
+
+def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, text: str) -> dict:
+	"""A guest's turn: no session row (every tool closed by absence), only a claim so the
+	session gate admits the run; one ``Open`` ask row (the limits count them, and an ask
+	later shows and re-runs exactly this text). Over a limit: silence. The turn is charged
+	to the agent's owner (the door), as every run of the agent is theirs."""
+	key = person_key(account, chat, sender)
+	# Serialise this group's admissions so two messages cannot both pass a limit.
+	active_group(account, chat, for_update=True)
+	if _over_limits(row.name, chat, sender):
+		return {"action": "ignore"}
+	if channels._admit(row.name, row.owner):
+		return {"action": "ignore"}
+	channels._drop_rows([key])
+	from jarvis.chat import session_claims
+
+	session_claims.claim(key)
+	doc = frappe.new_doc(ASK)
+	doc.update(
+		{
+			"agent": row.name,
+			"account": account,
+			"chat_id": chat,
+			"guest_sender_id": sender,
+			"message_id": message_id,
+			"question": text,
+			"status": "Open",
+		}
+	)
+	# system context: server-written audit row; the signed plugin call has no Frappe user.
+	doc.insert(ignore_permissions=True)
+	return {"action": "run", "session_key": key, "prompt": text, "kind": "guest"}
+
+
+def _over_limits(agent: str, chat: str, sender: str) -> bool:
+	today = getdate(now_datetime())
+	guest = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "creation": [">=", today]})
+	if guest >= cint(frappe.conf.get(GUEST_TURNS_KEY) or GUEST_TURNS):
+		return True
+	group = frappe.db.count(ASK, {"agent": agent, "chat_id": chat, "creation": [">=", today]})
+	return group >= cint(frappe.conf.get(GROUP_TURNS_KEY) or GROUP_TURNS)
+
+
+# --- a guest turn tries a tool (``channel_ask``) --------------------------------------
+
+
+def ask(signed_key: str) -> dict:
+	"""``{ok: True, kind}`` for a linked person's or a grant key (the tool goes on to
+	``call_tool``), else ``{ok: False, kind: "guest", text}``: the note the model reads. The
+	first closed tool of a guest turn parks ONE ask card in the group, addressed to the owner."""
+	if GRANT_KEY_RE.fullmatch(signed_key or ""):
+		return {"ok": True, "kind": "grant"}
+	match = PERSON_KEY_RE.fullmatch(signed_key or "")
+	if not match:
+		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	if frappe.db.exists(channels.SESSION, {"session_key": signed_key}):
+		return {"ok": True, "kind": "linked"}
+	account, chat, sender = match.groups()
+	row = agent_row(account)
+	if not groups_on(row) or not active_group(account, chat):
+		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	turn = _latest_turn(row.name, chat, sender)
+	if not turn:
+		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	waiting = WAITING.format(owner=_owner_first_name(row.owner))
+	if turn.status in WAITING_STATES or _has_waiting(row.name, sender):
+		# One card at a time per guest: a later turn waits on the card already out.
+		return {"ok": False, "kind": "guest", "text": waiting}
+	if turn.status != "Open" or not _under_daily_asks(row.name, sender):
+		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	if not _send_ask(row, turn):
+		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	return {"ok": False, "kind": "guest", "text": waiting}
+
+
+def _latest_turn(agent: str, chat: str, sender: str):
+	rows = frappe.db.get_values(
+		ASK,
+		{
+			"agent": agent,
+			"chat_id": chat,
+			"guest_sender_id": sender,
+			"creation": [">=", add_to_date(now_datetime(), minutes=-TURN_MIN)],
+		},
+		["name", "status", "question", "message_id", "agent", "account", "chat_id", "guest_sender_id"],
+		as_dict=True,
+		order_by="creation desc",
+		limit=1,
+		for_update=True,
+	)
+	return rows[0] if rows else None
+
+
+def _has_waiting(agent: str, sender: str) -> bool:
+	return bool(
+		frappe.db.exists(ASK, {"agent": agent, "guest_sender_id": sender, "status": ["in", WAITING_STATES]})
+	)
+
+
+def _under_daily_asks(agent: str, sender: str) -> bool:
+	"""At most ``ASKS`` cards per guest per agent per day."""
+	today = getdate(now_datetime())
+	asked = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "asked_at": [">=", today]})
+	return asked < cint(frappe.conf.get(ASKS_KEY) or ASKS)
+
+
+def ask_text(guest: str, question: str, agent_name: str) -> str:
+	"""The card, built here only: every piece cleaned, cut and HTML-escaped."""
+	shown = clean_name(question, QUESTION_SHOWN)
+	if len(clean_name(question, MAX_TEXT)) > QUESTION_SHOWN:
+		shown = shown[: QUESTION_SHOWN - 3].rstrip() + "..."
+	return ASK_TEXT.format(
+		guest=html.escape(clean_name(guest) or SOMEONE),
+		question=html.escape(shown),
+		agent=html.escape(clean_name(agent_name) or "this agent"),
+	)
+
+
+def _send_ask(row, turn) -> bool:
+	from jarvis.agents import telegram_cards
+
+	guest = _guest_name(row.name, turn.chat_id, turn.guest_sender_id)
+	token = secrets.token_urlsafe(16)
+	now = now_datetime()
+	_set(
+		turn.name,
+		status="Sending",
+		guest_name=guest,
+		token_hash=token_hash(token),
+		asked_at=now,
+		expires_at=add_to_date(now, minutes=ASK_TTL_MIN),
+	)
+	body = {
+		"chat_id": turn.chat_id,
+		"text": ask_text(guest, turn.question, row.agent_name),
+		"parse_mode": "HTML",
+		"reply_markup": {
+			"inline_keyboard": [
+				[
+					{"text": "Allow once", "callback_data": f"{NAMESPACE}:{ALLOW}:{token}"},
+					{"text": "Reject", "callback_data": f"{NAMESPACE}:{REJECT}:{token}"},
+				]
+			]
+		},
+	}
+	result = telegram_cards._bot(row.name, "sendMessage", body)
+	message_id = result.get("message_id") if isinstance(result, dict) else None
+	if not isinstance(message_id, int):
+		_set(turn.name, status="Not sent")
+		return False
+	_set(turn.name, status="Waiting", card_message_id=str(message_id))
+	return True
+
+
+# --- the owner presses Allow once / Reject (``channel_allow``) -------------------------
+
+
+def allow(signed_key: str, press: dict) -> dict:
+	"""``{ok, action: "edit" | "reply" | "rerun", text, run?}``. ``run`` (Allow once):
+	``{session_key, prompt, chat_id}`` for the plugin's turn with the grant."""
+	from jarvis.agents.telegram_decide import NEUTRAL
+
+	account, sender = press.get("account"), press.get("sender_id")
+	if not _press_ok(press) or signed_key != channels.session_key_for(account, sender):
+		return _reply(NEUTRAL)
+	if not site_on():
+		return _reply(NEUTRAL)
+	ask_row = _lock_ask(token_hash(press["token"]))
+	if not ask_row:
+		return _release(_reply(NEUTRAL))
+	row = agent_row(account)
+	user = channels.linked_user_fresh(account, sender)
+	same = (
+		row is not None
+		and user is not None
+		and ask_row.account == account
+		and ask_row.chat_id == str(press["chat_id"])
+		and bool(ask_row.card_message_id)
+		and ask_row.card_message_id == str(cint(press["message_id"]))
+		and user == row.owner
+		and access.may_use(row.name, user)
+	)
+	if not same:
+		_count_refusal(ask_row.name, "presser")
+		return _release(_reply(NEUTRAL))
+	if ask_row.status != "Waiting":
+		busy = ask_row.status in ("Sending", "Deciding")
+		return _release(
+			_reply("This card is busy. Try again in a moment." if busy else "This card was already answered.")
+		)
+	if get_datetime(ask_row.expires_at) <= now_datetime():
+		_expire(ask_row)
+		return _edit(EXPIRED)
+	if not groups_on(row) or not active_group(account, ask_row.chat_id):
+		_count_refusal(ask_row.name, "group")
+		return _release(_reply(NEUTRAL))
+	decided = {"decided_at": now_datetime(), "decided_by_sender": sender, "decided_by_user": user}
+	if press["decision"] == REJECT:
+		_set(ask_row.name, status="Rejected", **decided)
+		_post(row.name, ask_row.chat_id, NO_HELP_LINE)
+		return _edit(REJECTED)
+	key = grant_key(account, ask_row.chat_id, ask_row.name)
+	channels._write_row(key, row.owner)
+	_set(
+		ask_row.name,
+		status="Allowed",
+		grant_key=key,
+		grant_expires_at=add_to_date(now_datetime(), minutes=GRANT_MIN),
+		tool_calls=0,
+		**decided,
+	)
+	return {
+		"ok": True,
+		"action": "rerun",
+		"text": ALLOWED,
+		"run": {"session_key": key, "prompt": ask_row.question, "chat_id": ask_row.chat_id},
+	}
+
+
+def _press_ok(press: dict) -> bool:
+	chat = str(press.get("chat_id") or "")
+	return (
+		press.get("channel") == channels.CHANNEL
+		and channels._ids_ok(press.get("channel"), press.get("account"), press.get("sender_id"))
+		and press.get("decision") in (ALLOW, REJECT)
+		and isinstance(press.get("token"), str)
+		and bool(TOKEN_RE.fullmatch(press["token"]))
+		and press.get("is_group") in (True, 1, "1", "true")
+		and bool(CHAT_RE.fullmatch(chat))
+		and cint(press.get("message_id")) > 0
+	)
+
+
+def _lock_ask(digest: str):
+	rows = frappe.db.get_values(ASK, {"token_hash": digest}, "*", as_dict=True, for_update=True, limit=1)
+	return rows[0] if rows else None
+
+
+# --- the tool gate for group keys (``user_agents.tool_refusal``) ------------------------
+
+
+def key_refusal(key: str, user: str) -> str | None:
+	"""For ``channels.link_refusal`` on a group key: None only while the agent's switches are
+	on, the group is registered, and the key still maps to ``user``: a person key's sender
+	has an ACTIVE link to ``user``; a grant key is a live grant of the agent's owner. Fresh
+	reads, never the cache."""
+	match = PERSON_KEY_RE.fullmatch(key or "")
+	grant = GRANT_KEY_RE.fullmatch(key or "") if not match else None
+	if not match and not grant:
+		return channels.NOT_LINKED
+	account, chat = (match or grant).group(1), (match or grant).group(2)
+	row = agent_row(account)
+	if not groups_on(row) or not active_group(account, chat):
+		return channels.NOT_LINKED
+	if match:
+		return None if channels.linked_user_fresh(account, match.group(3)) == user else channels.NOT_LINKED
+	live = frappe.db.get_value(
+		ASK,
+		{
+			"name": grant.group(3),
+			"grant_key": key,
+			"status": "Allowed",
+			"grant_expires_at": [">", now_datetime()],
+		},
+		"name",
+	)
+	return None if live and user == row.owner else channels.NOT_LINKED
+
+
+def tool_refusal(key: str, user: str, tool: str) -> str | None:
+	"""The group rules on top of the channel rules (R3, R6): what never runs in a group, and
+	a grant's limits (reads with the owner's rights; memory closed; ``GRANT_MAX_CALLS``
+	calls, counted under the ask row lock)."""
+	if tool in GROUP_CLOSED:
+		return NOT_IN_GROUP
+	if refusal := key_refusal(key, user):
+		return refusal
+	grant = GRANT_KEY_RE.fullmatch(key)
+	if not grant:
+		return None
+	if tool in user_agents.MEMORY_TOOLS:
+		return NOT_IN_GROUP
+	row = frappe.db.get_value(
+		ASK, grant.group(3), ["name", "tool_calls", "tools_used"], as_dict=True, for_update=True
+	)
+	if not row or cint(row.tool_calls) >= GRANT_MAX_CALLS:
+		return GRANT_DONE
+	used = ((row.tools_used or "") + "\n" + tool).strip()[-2000:]
+	frappe.db.set_value(
+		ASK, row.name, {"tool_calls": cint(row.tool_calls) + 1, "tools_used": used}, update_modified=False
+	)
+	return None
+
+
+def card_parts(key: str) -> tuple[str, str, str] | None:
+	"""``(account, sender, chat)`` for an Approve card parked from a group key: the card goes
+	to the group, and only ``sender`` may press it (a person key: that person; a grant key:
+	the owner's linked Telegram id on this bot)."""
+	match = PERSON_KEY_RE.fullmatch(key or "")
+	if match:
+		return match.group(1), match.group(3), match.group(2)
+	grant = GRANT_KEY_RE.fullmatch(key or "")
+	if not grant:
+		return None
+	account, chat = grant.group(1), grant.group(2)
+	row = agent_row(account)
+	if not row:
+		return None
+	sender = frappe.db.get_value(
+		channels.LINK,
+		{"channel": channels.CHANNEL, "account": account, "user": row.owner, "status": channels.ACTIVE},
+		"sender_id",
+	)
+	return (account, sender, chat) if sender else None
+
+
+def group_refusal(account: str, chat: str) -> bool:
+	"""True when a card may NOT go to (or be pressed in) this group now."""
+	return not (groups_on(agent_row(account)) and active_group(account, chat))
+
+
+# --- cron -------------------------------------------------------------------------------
+
+
+def expire_asks() -> int:
+	"""Every 5 minutes: waiting asks past their time are closed, the card says so and the
+	group gets one plain line. Returns the count."""
+	# system context (scheduler): ask rows are server-written; nobody owns the sweep.
+	names = frappe.get_all(
+		ASK, filters={"status": "Waiting", "expires_at": ["<", now_datetime()]}, pluck="name", limit=50
+	)
+	done = 0
+	for name in names:
+		rows = frappe.db.get_values(
+			ASK, {"name": name, "status": "Waiting"}, "*", as_dict=True, for_update=True
+		)
+		if rows:
+			_expire(rows[0])
+			done += 1
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the row lock per ask
+	return done
+
+
+def _expire(ask_row) -> None:
+	from jarvis.agents import telegram_cards
+
+	_set(ask_row.name, status="Expired", decided_at=now_datetime())
+	if ask_row.card_message_id:
+		telegram_cards.edit_message(ask_row.agent, ask_row.chat_id, ask_row.card_message_id, EXPIRED)
+	_post(ask_row.agent, ask_row.chat_id, NO_HELP_LINE)
+
+
+# --- Bot API and small helpers -----------------------------------------------------------
+
+
+def _post(agent: str, chat: str, text: str) -> None:
+	from jarvis.agents import telegram_cards
+
+	telegram_cards._bot(agent, "sendMessage", {"chat_id": chat, "text": text})
+
+
+def _chat_title(agent: str, chat: str) -> str:
+	from jarvis.agents import telegram_cards
+
+	result = telegram_cards._bot(agent, "getChat", {"chat_id": chat})
+	return (result.get("title") or "") if isinstance(result, dict) else ""
+
+
+def _bot_first_name(agent: str) -> str:
+	from jarvis.agents import telegram_cards
+
+	result = telegram_cards._bot(agent, "getMe", {})
+	return (result.get("first_name") or "") if isinstance(result, dict) else ""
+
+
+def _guest_name(agent: str, chat: str, sender: str) -> str:
+	from jarvis.agents import telegram_cards
+
+	result = telegram_cards._bot(agent, "getChatMember", {"chat_id": chat, "user_id": cint(sender)})
+	member = result.get("user") if isinstance(result, dict) else None
+	if not isinstance(member, dict):
+		return SOMEONE
+	name = " ".join(str(member.get(k) or "") for k in ("first_name", "last_name"))
+	return clean_name(name) or SOMEONE
+
+
+def _owner_first_name(owner: str) -> str:
+	name = frappe.db.get_value("User", owner, "first_name") or "the owner"
+	return clean_name(name) or "the owner"
+
+
+def _set(name: str, **values) -> None:
+	frappe.db.set_value(ASK, name, values, update_modified=True)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- each ask step is its own fact (Telegram is outside the transaction)
+
+
+def _count_refusal(name: str, why: str) -> None:
+	row = frappe.db.get_value(ASK, name, "refused_presses")
+	frappe.db.set_value(
+		ASK, name, {"refused_presses": cint(row) + 1, "last_refusal": why}, update_modified=False
+	)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the audit count outlives the refusal
+
+
+def _release(out: dict) -> dict:
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the ask row lock
+	return out
+
+
+def _reply(text: str) -> dict:
+	return {"ok": False, "action": "reply", "text": text}
+
+
+def _edit(text: str) -> dict:
+	return {"ok": True, "action": "edit", "text": text}
