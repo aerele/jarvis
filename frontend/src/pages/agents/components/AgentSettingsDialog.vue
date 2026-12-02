@@ -300,12 +300,14 @@
 											</div>
 										</div>
 										<p
-											v-else-if="draft.telegram_groups"
+											v-if="draft.telegram_groups"
 											class="text-p-sm text-ink-gray-5"
-											data-group-empty
+											data-group-hint
 										>
-											No groups yet. Add the bot to a group and send /group
-											on there.
+											<template v-if="!groupRows.length"
+												>No groups yet. </template
+											>Add the bot to a group, then in the group send:
+											<b>{{ groupCommand }}</b>
 										</p>
 									</template>
 								</template>
@@ -519,6 +521,12 @@ const groupRows = computed(() =>
 	)
 );
 const removing = ref("");
+// The form the runtime lets through in a group: the command WITH the bot's mention (live,
+// 2026-12-02: a bare "/group on" never reaches the bot).
+const groupCommand = computed(() => {
+	const name = (props.agent.telegram && props.agent.telegram.bot_username) || "";
+	return /^[A-Za-z0-9_]{5,64}$/.test(name) ? `@${name} /group on` : "@your_bot /group on";
+});
 async function removeGroup(g) {
 	removing.value = g.name;
 	try {

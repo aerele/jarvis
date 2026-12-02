@@ -892,7 +892,10 @@ describe("AgentSettingsDialog Telegram groups", () => {
 			"It answers when mentioned. Other people's ERP questions ask you first."
 		);
 		await groupSwitch(w).setValue(true);
-		expect(sec(w).find("[data-group-empty]").text()).toContain("send /group on there");
+		expect(sec(w).find("[data-group-hint]").text()).toContain("No groups yet.");
+		expect(sec(w).find("[data-group-hint]").text()).toContain(
+			"Add the bot to a group, then in the group send: @f0_bot /group on"
+		);
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_groups: 1 });
@@ -919,5 +922,14 @@ describe("AgentSettingsDialog Telegram groups", () => {
 		expect(list().text()).not.toContain("Sales team");
 		expect(list().text()).toContain("Stores");
 		expect(api.updateAgent).not.toHaveBeenCalled();
+		expect(sec(w).find("[data-group-hint]").text()).not.toContain("No groups yet.");
+		expect(sec(w).find("[data-group-hint]").text()).toContain("@f0_bot /group on");
+	});
+
+	it("never builds the hint from an unsafe bot name", async () => {
+		const w = await mountAt("telegram", {
+			agent: withGroups({ groups_enabled: true, bot_username: "<b>x</b>" }),
+		});
+		expect(sec(w).find("[data-group-hint]").text()).toContain("@your_bot /group on");
 	});
 });
