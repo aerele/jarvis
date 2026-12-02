@@ -29,7 +29,7 @@ NAMES = {
 		"validate_obligation_books",
 	),
 	"compatibility": ("bank_balance_arguments", "reader_pin_drift", "source_profile"),
-	"eligibility": ("AUDITED_HOOKS", "GUARDED_DOCTYPES", "_AUDITED_SOURCE_NAMES", "reader_ineligibility"),
+	"eligibility": ("AUDITED_HOOKS", "GUARDED_DOCTYPES", "AUDITED_SOURCE_NAMES", "reader_ineligibility"),
 	"permissions": ("incomplete_scope_reasons", "require_company"),
 	"reconciliation": ("InvoiceReconciler",),
 	"snapshot": (

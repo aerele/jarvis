@@ -1,8 +1,9 @@
 """Frappe-major gates for the Payment Calendar tests.
 
-The Payment Calendar code ships on version-15 with the reader switched off (nothing serves a read there until
-the v15 reader pins exist). A test that needs a Frappe 16 object, or a served reader read, is skipped on 15
-through `v16_only` with one of the fixed gate constants below, so every skip names its reason in one place.
+The Payment Calendar code runs the built-in reader on both majors (`compatibility.READER_MAJORS`). A test that
+needs a Frappe 16 object, or a path that stays closed on 15, is skipped on 15 through `v16_only` with one of the
+fixed gate constants below, so every skip names its reason in one place. No gate may hide a test of a v15 serving
+path (a reader read, a router outcome or a shadow comparison on 15).
 `v15_only` is for the tests that pin what a version-15 site does today.
 """
 
@@ -16,8 +17,7 @@ MAJOR = frappe.__version__.split(".")[0]
 # True on Frappe 15: the only branch that is ever permissive. Any other major runs the test or fails loudly.
 IS_V15 = MAJOR == "15"
 
-GATE_NO_V15_READER_PINS = "unsupported_major: no v15 reader pins (until S6)"
-GATE_BANK_ONE_PASS_V15 = "the one-pass bank read needs the v15 reader pins (until S6)"
+GATE_BANK_ONE_PASS_V15 = "the one-pass bank read stays closed on v15 (S6 keeps it closed)"
 GATE_NO_V15_PERMISSION_PINS = "no v15 batch permission pins: _PERMISSION_PINS has only a 16 entry"
 GATE_NO_LAZY_DOCUMENT = "Frappe 15 has no LazyDocument or LazyChildTable"
 GATE_NO_MASKED_FIELDS = "Frappe 15 has no Meta.get_masked_fields"

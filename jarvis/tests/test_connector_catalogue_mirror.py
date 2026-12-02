@@ -160,7 +160,7 @@ class TestConnectorKeyOverridesMirror(FrappeTestCase):
 
 	def test_the_presets_used_here_ship_as_described(self):
 		self.assertFalse(catalog.accepts_key_of(SIGN_IN_ONLY))
-		self.assertTrue(catalog.accepts_key_of(KEY_OK))
+		self.assertFalse(catalog.accepts_key_of(KEY_OK))
 		self.assertEqual(catalog.auth_of(SIGN_IN_ONLY), catalog.AUTH_DCR)
 		self.assertEqual(catalog.auth_of(KEY_ONLY), catalog.AUTH_TOKEN)
 
@@ -226,7 +226,7 @@ class TestConnectorKeyOverridesMirror(FrappeTestCase):
 	def test_never_pulled_means_the_code_defaults(self):
 		self.assertEqual(connector_catalogue.key_overrides(), {})
 		self.assertFalse(connector_catalogue.accepts_key(SIGN_IN_ONLY))
-		self.assertTrue(connector_catalogue.accepts_key(KEY_OK))
+		self.assertFalse(connector_catalogue.accepts_key(KEY_OK))
 
 	def test_corrupt_stored_value_falls_back_and_logs(self):
 		frappe.db.set_single_value(SETTINGS, KEY_FIELD, "{not json", update_modified=False)

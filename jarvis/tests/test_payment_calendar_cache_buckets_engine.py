@@ -999,7 +999,7 @@ ENGINE_METHODS = (
 READER_FUNCTIONS = "read_obligations _engine_factory sort_like_the_report collation_ranks plain_ranks".split()
 REPORT_METHODS = "prepare_ple_query build_data _seed_party_details _fetch_schedule_rows".split()
 PINS: dict = {
-	"engine._read_data": "eadd007a50171e399376e32a0e2936a0ff65e1b4129f84cca3b3b5581ba863fa",
+	"engine._read_data": "86805d861fd97b4652a3f177d3ed4b45e975d7c2f2c4931c750a79ed727e4a24",
 	"engine._narrow_lines": "5341e8454f9a926ad4b9a044bf16db7adc1738d0c82de846084dede26d32a752",
 	"engine._discover": "7b84bae10df873a26ee27de8b3dd997a5e38ed172b7f31bad15869715a6c31da",
 	"engine._read": "da8eb7579d0e630c8b3a7a185280b4598aeedac29bfc7720c6022a7a1dd4586a",
@@ -1007,8 +1007,8 @@ PINS: dict = {
 	"engine._other_lines_of_read_vouchers": "40254f91d13e92c55f2b4074b9a65989c502998049ff5927d4e926bdf880d5fd",
 	"engine._unresolved_targets": "8df9cf56449db59ef78e740c1cd096df7b248786b8e4b765df8fbde27ec79a76",
 	"engine._target_key": "88e5060eea9851ef0f33e18bcb852d938c3216c6f42e3c9c110abb2d44ceb095",
-	"engine._creates_row": "2b8f2552602f0ad0179896e28ef77f914d66c4dfd9d58319b229d5cf0f5e514a",
-	"engine._narrow_invoice_details": "3d9fc15f18db1c5954a94bcd35b7ea54c127df17070aaa479e6ae30785021192",
+	"engine._creates_row": "70b037baa4bee91401d0007457678b1e8a16282f4c2847a5988452ea6ce3b9f4",
+	"engine._narrow_invoice_details": "e4b113700a0b824739af0ffb98bc912b1db243a56661a04289246b0564fbfe9d",
 	"engine._check_control_total": "502c6df9a1852b3cec1b41de592ecd7e524e7468a6239f70622314d9cc49d164",
 	"engine._check_line_caps": "f834e830fa16e47da24f4ac4fa318ada5887e285dbee8fee028b0ce04b9666ec",
 	"engine._multi_account": "3355cbd09161253a31f276ae2ed56e8999dd100e1746c12faeaaef3d216d60fe",
@@ -1020,8 +1020,8 @@ PINS: dict = {
 	"builtin_reader.collation_ranks": "fedbfb8ed1892097d03efd6c7c2098bff5cf16b37bf31a9c9a9645f012ca7c5c",
 	"builtin_reader.plain_ranks": "087a67f2dcdb8ee2e56c3cd373ed8e8454f4a8f966e148b39815fd7a12b92726",
 	"Discovery.invoices": "6df42ce5d33a57633f21be55d80b56e6cf2dbc625a9b572444ba2a4215b577c7",
-	"report.prepare_ple_query": "d22c815c2a96876d65e323b517f3952962be745de889f8818209113e6b17d215",
-	"report.build_data": "29d3af56e5bf448744200eff4c741085d5b7edcf8b5f47f62335fd9a7c733f88",
+	"report.prepare_ple_query": "bc00c2e1f05bb7bb659a1e8ea4f6d26f92c50904755ce2d98c14b1e20dba0a77",
+	"report.build_data": "b48113bcec2543bb75cdefed9f57ed2d9facddaa6f60693f5be3045a72b9d73d",
 	"report._seed_party_details": "68f1488d079a171004807e1c0ca46b6309a65e3c5036a5701542a142113c101e",
 	"report._fetch_schedule_rows": "344d9a8a41d83d05aa61026ed6a24a820c68af6df2d67d3f9d382cee70d62e9b",
 	"sources._assemble": "90a0500ed0e431f804b3fe89940e9f7b1a4c193d8bd7beb46f6cb03912e23a0f",
