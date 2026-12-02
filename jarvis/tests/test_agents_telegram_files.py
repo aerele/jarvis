@@ -81,6 +81,10 @@ class FilesCase(GroupCase):
 		self._start(patch("jarvis.agents.telegram_files.requests.post", side_effect=self._file_api))
 		self._start(patch("jarvis.agents.telegram_out.requests.post", side_effect=self._bot_api))
 		self.group_key = tg.person_key(self.account, CHAT, SENDER)
+		self.errors: list = []
+		self._start(
+			patch("jarvis.agents.channel_files.frappe.log_error", side_effect=lambda **k: self.errors.append(k))
+		)
 
 	def _wipe_files(self):
 		frappe.db.rollback()
@@ -327,7 +331,7 @@ class TestFilesInGroups(FilesCase):
 class TestFilesOut(FilesCase):
 	def test_private_chat_gets_the_file_at_once_and_no_link(self):
 		out = self.export(self.key)
-		self.assertTrue(out["data"]["sent_to_chat"])
+		self.assertTrue(out["data"]["sent_to_chat"], self.errors)
 		self.assertNotIn("file_url", out["data"])
 		self.assertEqual(out["data"]["note"], cf.NOTE_SENT)
 		method, data, files = self.sent_files[0]
