@@ -82,6 +82,14 @@ export const previewDashboardSource = (tool, spec, filterDefs = [], filters = {}
 		filters: JSON.stringify(filters || {}),
 	});
 
+// Resolves the session user's `$user_default` filter defaults for the builder
+// canvas. defs: parsed #jarvis-filters rows (token rows only matter).
+// -> {fieldname: {status: "ok"|"failed", value}}  (an empty value with status ok
+// means "no default"); an {ok:false, error} envelope passes through un-unwrapped
+// and callers treat it as a failed lookup.
+export const resolveFilterDefaults = (defs = []) =>
+	call(DB + "resolve_filter_defaults", { filter_defs: JSON.stringify(defs || []) }).then(unwrap);
+
 // ── chat pane (existing chat endpoints, reused - the triggers.js shape) ───────
 // api.js#sendMessage only forwards `context` when it carries a doctype, so the
 // dashboards pane binds send_message directly with its page context. Empty
