@@ -77,7 +77,11 @@ NAMESPACE = "jv"
 ALLOW, REJECT = "o", "x"
 WAITING_STATES = ("Sending", "Waiting", "Deciding")
 
-GROUP_ON = "Groups are on here. Mention me to ask something."
+GROUP_ON = "Groups are on here. Mention me ({0}) to ask something."
+# The runtime admits a group message only when it mentions the bot or replies to it, and a bare
+# "/group on" is neither (it is not one of the runtime's own commands, and nobody is authorized
+# for those): the owner sends the command WITH the mention (live, 2026-12-02).
+GROUP_ON_HINT = "To use me in a group, add me there and send: {0} /group on"
 GROUP_OFF = "Groups are off here. I will stay quiet."
 LINK_PRIVATE = "Link me in a private chat."
 PRIVATE_ONLY = "Use this in a private chat with me."
@@ -172,6 +176,23 @@ def active_group(account: str, chat: str, *, for_update: bool = False):
 # Telegram is ever HTML in Desk, and Frappe's sanitizer (which acts only on "<" or ">") leaves
 # the stored text exactly as cleaned (what the card shows is what an allowed run sends).
 _LOOK_ALIKES = str.maketrans({"<": "\u2039", ">": "\u203a"})
+
+
+def bot_mention(username) -> str:
+	"""``@<bot username>`` (Telegram's own name rule), or "@your bot" when it is not known."""
+	name = str(username or "").strip().lstrip("@")
+	return f"@{name}" if re.fullmatch(r"[A-Za-z0-9_]{5,64}", name) else "@your bot"
+
+
+def owner_hint(agent_name: str, user: str) -> str | None:
+	"""The ``/start`` line for the agent's owner while groups are on for it, else None."""
+	row = frappe.db.get_value(
+		user_agents.DOCTYPE, agent_name, ["agent_id", "telegram_bot_username"], as_dict=True
+	)
+	full = agent_row(row.agent_id) if row else None
+	if not full or full.owner != user or not groups_on(full):
+		return None
+	return GROUP_ON_HINT.format(bot_mention(row.telegram_bot_username))
 
 
 def clean_name(raw, limit: int = NAME_MAX) -> str:
@@ -270,7 +291,7 @@ def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
 			doc.update({"account": account, "chat_id": chat, **values})
 			# system context: the signed plugin call has no Frappe user; the link proved the owner.
 			doc.insert(ignore_permissions=True)
-		return {"action": "reply", "text": GROUP_ON}
+		return {"action": "reply", "text": GROUP_ON.format(bot_mention(username))}
 	if name:
 		frappe.db.set_value(GROUP, name, {"status": REMOVED, "removed_at": now_datetime()})
 		close_for(account, chat=chat)

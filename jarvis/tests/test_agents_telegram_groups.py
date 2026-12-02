@@ -90,7 +90,7 @@ class GroupCase(TelegramApproveCase):
 
 	def register(self):
 		out = self.msg(f"@{BOT} /group on")
-		self.assertEqual(out, {"action": "reply", "text": tg.GROUP_ON})
+		self.assertEqual(out, {"action": "reply", "text": tg.GROUP_ON.format(f"@{BOT}")})
 		self.bot_calls.clear()
 
 	def guest_turn(self, text=None, sender=GUEST, message_id=9):
@@ -164,7 +164,9 @@ class TestGroupRegistration(GroupCase):
 		# The runtime strips "@<bot>" from a command; an agent row without the bot's name reads it once.
 		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_bot_username", None, update_modified=False)
 		with patch("jarvis.agents.channels._bot_username", return_value=BOT) as lookup:
-			self.assertEqual(self.msg("/group on"), {"action": "reply", "text": tg.GROUP_ON})
+			self.assertEqual(
+				self.msg("/group on"), {"action": "reply", "text": tg.GROUP_ON.format(f"@{BOT}")}
+			)
 			self.assertEqual(self.msg(f"@{BOT} /group off"), {"action": "reply", "text": tg.GROUP_OFF})
 		self.assertTrue(lookup.called)
 
@@ -874,3 +876,42 @@ class TestGuestWeb(GroupCase):
 		frappe.db.set_value(DOCTYPE, self.agent.name, "web_enabled", 0)
 		ctx = tg.guest_context(self.key)
 		self.assertFalse(web.guest_search(ctx, {"query": "weather"})["done"])
+
+
+class TestGroupHints(GroupCase):
+	"""Live 2026-12-02: a bare /group on never reaches the bot (the runtime's mention rule); the
+	owner is told the exact form, with the bot's real name."""
+
+	def test_group_on_answers_with_the_bots_name(self):
+		out = self.msg(f"@{BOT} /group on")
+		self.assertEqual(out["text"], f"Groups are on here. Mention me (@{BOT}) to ask something.")
+
+	def test_bot_mention_is_safe_and_has_a_fallback(self):
+		self.assertEqual(tg.bot_mention("f0_sales_bot"), "@f0_sales_bot")
+		self.assertEqual(tg.bot_mention("@f0_sales_bot"), "@f0_sales_bot")
+		self.assertEqual(tg.bot_mention(None), "@your bot")
+		self.assertEqual(tg.bot_mention("<b>x</b>"), "@your bot")
+
+	def test_start_in_private_tells_the_owner_how_to_switch_a_group_on(self):
+		from jarvis.agents import telegram_commands
+
+		req = {
+			"channel": "telegram",
+			"account": self.account,
+			"sender_id": SENDER,
+			"command": "start",
+			"is_group": False,
+		}
+		key = channels.session_key_for(self.account, SENDER)
+		out = telegram_commands.command(key, req)
+		self.assertIn(f"To use me in a group, add me there and send: @{BOT} /group on", out["text"])
+		with patch.dict(frappe.conf, {tg.SITE_FLAG: 0}):
+			self.assertNotIn("/group on", telegram_commands.command(key, req)["text"])
+		# A linked person who is not the owner never gets the line.
+		self.link(OTHER, OTHER_SENDER)
+		other = {**req, "sender_id": OTHER_SENDER}
+		with patch("jarvis.agents.access.may_use", return_value=True):
+			text = telegram_commands.command(channels.session_key_for(self.account, OTHER_SENDER), other)[
+				"text"
+			]
+		self.assertNotIn("/group on", text)

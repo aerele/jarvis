@@ -72,7 +72,12 @@ def command(signed_key: str, req: dict) -> dict:
 		return _text(LINKED.format(display_name(user, "you")))
 	routines = set(user_agents.ROUTINE_TOOLS) <= set(user_agents.effective_tools(agent))
 	if name in ("start", "help"):
-		return _text("\n".join(help_lines(agent, routines)))
+		from jarvis.agents import telegram_groups
+
+		lines = help_lines(agent, routines)
+		if hint := telegram_groups.owner_hint(agent.name, user):
+			lines.append(hint)
+		return _text("\n".join(lines))
 	if not routines:
 		return _text(NO_ROUTINES)
 	return _routines(agent, user, account, sender)
