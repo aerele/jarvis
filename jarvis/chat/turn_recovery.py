@@ -291,8 +291,9 @@ def _finalize(row: dict, text: str, *, media_rels: list[str] | None = None) -> N
 	_advance_macro(conv, errored=False, assistant_message=name)
 
 	# Best-effort: a recovered long turn is exactly the kind that produced
-	# charts / generated images, so it deserves the same rich-output
-	# persistence as the worker's clean-exit path. Lazy import (codebase
+	# charts, so it deserves the same rich-output persistence as the worker's
+	# clean-exit path. (The codex imagegen pull is off, jarvis OD-7; recovery has
+	# no media-block path, so a recovered codex-image reply shows no inline image.) Lazy import (codebase
 	# pattern - avoids any import-cycle question between turn_recovery and
 	# turn_handler).
 	try:
