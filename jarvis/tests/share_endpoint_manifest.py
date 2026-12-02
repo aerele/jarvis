@@ -329,6 +329,7 @@ _unrelated(
     get_dashboards_caps
     list_dashboards_page
     preview_dashboard_source
+    resolve_filter_defaults
     run_dashboard_source
     save_dashboard
     """,
