@@ -114,7 +114,7 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 		from jarvis.agents import telegram_groups
 
 		name = telegram_groups.telegram_name(agent, chat, sender, user)
-		text = f"{telegram_groups.mention(sender, name)}, approve this change?\n" + text
+		text = f"{telegram_groups.ping(agent, chat, sender, name)}, approve this change?\n" + text
 	try:
 		pa_name = _park_action(tool, args, preview, user, text, full)
 	except Exception:

@@ -46,6 +46,7 @@ class GroupCase(TelegramApproveCase):
 		)
 		self.next_id = 100
 		frappe.cache.delete_keys("jarvis:tgname:")
+		frappe.cache.delete_keys("jarvis:tgmention:")
 		self.addCleanup(self._wipe_groups)
 
 	def _wipe_groups(self):
@@ -1204,3 +1205,68 @@ class TestBotName(GroupCase):
 		with patch("jarvis.agents.channels.requests.post") as post:
 			self.assertIsNone(channels.sync_bot_name(self.agent.name))
 		post.assert_not_called()
+
+
+class TestNoFlood(GroupCase):
+	"""Security review: wrong presses never flood the group or ping the owner again and again."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def group_lines(self):
+		return [b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" not in b]
+
+	def test_five_wrong_presses_post_one_line(self):
+		_key, _card, token = self.ask_card()
+		self.bot_calls.clear()
+		outs = [self.allow(token, sender=GUEST) for _ in range(5)]
+		self.assertEqual(len(self.group_lines()), 1)
+		self.assertIn("tg://user?id=", self.group_lines()[0]["text"])
+		self.assertTrue(all(o["action"] == "done" for o in outs))
+		self.assertEqual(self.ask_row().refused_presses, 5)
+
+	def test_a_press_on_an_expired_card_pings_nobody(self):
+		_key, _card, token = self.ask_card()
+		frappe.db.set_value(
+			tg.ASK, {"status": "Waiting"}, "expires_at", add_to_date(now_datetime(), minutes=-1)
+		)
+		self.bot_calls.clear()
+		self.allow(token, sender=GUEST)
+		self.assertFalse([b for b in self.group_lines() if "tg://user" in b.get("text", "")])
+
+	def test_the_owner_is_pinged_at_most_n_times_per_group_per_hour(self):
+		with patch.dict(frappe.conf, {tg.MENTIONS_KEY: 1}):
+			self.ask_card()
+			first = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+			self.bot_calls.clear()
+			self.ask_card(sender="5550300")
+			second = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		self.assertIn("tg://user?id=", first["text"])
+		self.assertNotIn("tg://user", second["text"])
+		self.assertIn("Kavin K, allow me", second["text"])
+
+	def test_wrong_presses_on_a_group_approve_card_post_one_line(self):
+		self.msg(f"@{BOT} make a todo")
+		self.park(key=tg.person_key(self.account, CHAT, SENDER))
+		card = frappe.get_all(telegram_cards.CARD, fields=["*"])[0]
+		sent = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		token = sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 2)[2]
+		self.bot_calls.clear()
+		press = {
+			"channel": "telegram",
+			"account": self.account,
+			"sender_id": GUEST,
+			"chat_id": CHAT,
+			"message_id": int(card.message_id),
+			"decision": "a",
+			"token": token,
+			"is_group": True,
+		}
+		frappe.set_user("Guest")
+		try:
+			for _ in range(3):
+				telegram_decide.decide(channels.session_key_for(self.account, GUEST), press)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertEqual(len(self.group_lines()), 1)

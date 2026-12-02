@@ -62,14 +62,21 @@ def decide(signed_key: str, press: dict) -> dict:
 	user = _presser_is_owner(card, press)
 	if not user:
 		if card.chat_id != card.sender_id and _same_place(card, press):
-			# A card in a group (Amendments 29), its own message, the wrong person: say who may
-			# (the card already shows the change; the name adds nothing a member could not see).
-			# A private chat's card keeps the neutral line, exactly as before.
+			# A card in a group (Amendments 29), its own message, the wrong person: say who may,
+			# once per card (its first refused press while it is pending and not expired; security
+			# review: no flood); every other wrong press is answered quietly.
+			first = (
+				card.status == "Pending"
+				and get_datetime(card.expires_at) > now_datetime()
+				and not cint(card.refused_presses)
+			)
 			_count_refusal(card.name, "presser")
+			if not first:
+				return _release({"ok": False, "action": "done", "text": NEUTRAL})
 			from jarvis.agents import telegram_groups
 
 			name = telegram_groups.telegram_name(card.agent, card.chat_id, card.sender_id, card.user)
-			tagged = telegram_groups.mention(card.sender_id, name)
+			tagged = telegram_groups.ping(card.agent, card.chat_id, card.sender_id, name)
 			return _release(
 				telegram_groups.say_in_group(
 					card.agent, card.chat_id, ONLY_PERSON.format(tagged), ONLY_PERSON.format(name)

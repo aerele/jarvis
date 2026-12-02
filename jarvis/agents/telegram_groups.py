@@ -562,11 +562,36 @@ def owner_sender(account: str, owner: str) -> str | None:
 	)
 
 
+MENTIONS_PER_HOUR = 6
+MENTIONS_KEY = "agents_group_mentions_per_hour"
+
+
+def mention_budget(agent: str, chat: str) -> bool:
+	"""One owner ping spent in this group; False once ``MENTIONS_PER_HOUR`` (site config) were
+	spent this hour (then the plain name is shown, no notification). Redis down: no ping."""
+	key = frappe.cache.make_key(f"jarvis:tgmention:{agent}:{chat}")
+	try:
+		pipe = frappe.cache.pipeline()
+		pipe.set(key, 0, ex=3600, nx=True)
+		pipe.incr(key)
+		count = pipe.execute()[-1]
+	except Exception:
+		return False
+	return count <= conf_limit(MENTIONS_KEY, MENTIONS_PER_HOUR)
+
+
+def ping(agent: str, chat: str, sender, name: str) -> str:
+	"""A mention of ``sender`` when this group's hourly budget allows one, else the escaped name."""
+	if channels.SENDER_RE.fullmatch(str(sender or "")) and mention_budget(agent, chat):
+		return mention(sender, name)
+	return html.escape(clean_name(name) or "the owner")
+
+
 def owner_mention(row, account: str, chat: str) -> tuple[str, str]:
-	"""``(plain name, mention HTML)`` of the agent's owner in this group."""
+	"""``(plain name, mention HTML or the escaped name)`` of the agent's owner in this group."""
 	sender = owner_sender(account, row.owner)
 	name = telegram_name(row.name, chat, sender, row.owner) if sender else display_name(row.owner)
-	return name, mention(sender, name) if sender else html.escape(name)
+	return name, ping(row.name, chat, sender, name) if sender else html.escape(name)
 
 
 def _earlier(turn) -> str:
@@ -667,7 +692,17 @@ def allow(signed_key: str, press: dict) -> dict:
 		_count_refusal(ask_row.name, "place")
 		return _release(_reply(NEUTRAL))
 	if not (user is not None and user == row.owner and access.may_use(row.name, user)):
+		# Security review: a wrong presser must not flood the group. One public line (with the
+		# owner's mention) per card, only for its first refused press while it still waits and is
+		# not expired; every other wrong press is answered quietly (nothing posted).
+		first = (
+			ask_row.status == "Waiting"
+			and get_datetime(ask_row.expires_at) > now_datetime()
+			and not cint(ask_row.refused_presses)
+		)
 		_count_refusal(ask_row.name, "presser")
+		if not first:
+			return _quiet()
 		name, tagged = owner_mention(row, account, ask_row.chat_id)
 		return _release(
 			say_in_group(
@@ -1098,6 +1133,11 @@ def say_in_group(agent: str, chat: str, html_text: str, plain: str) -> dict:
 		agent, "sendMessage", {"chat_id": chat, "text": html_text, "parse_mode": "HTML"}
 	)
 	return {"ok": False, "action": "done", "text": plain} if sent else _reply(plain)
+
+
+def _quiet() -> dict:
+	"""A press answered with nothing posted (the presser sees no change)."""
+	return _release({"ok": False, "action": "done", "text": "This button cannot be used here."})
 
 
 def _reply(text: str) -> dict:
