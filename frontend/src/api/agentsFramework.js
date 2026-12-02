@@ -105,11 +105,11 @@ export const listComputerActivity = (name, limit = 20) =>
 	post(CP + "list_computer_activity", { name, limit });
 
 // ── saved logins (the person's own; never read back with the password) ───────
-// -> [{name, host, username, label, last_used}]
+// -> [{name, host, username, label, last_used, created}]
 export const listSiteLogins = () => post(CP + "list_site_logins");
 // The password goes ONLY here. card = the id of the sign-in card it answers (optional).
 // card = the token of the waiting sign-in card (it has no id of its own); conversation = its chat.
-// -> {name, host, username, label, last_used, continued}; continued: the agent's turn goes on.
+// -> {name, host, username, label, last_used, created, continued}; continued: the agent's turn goes on.
 export const saveSiteLogin = ({
 	host,
 	username,

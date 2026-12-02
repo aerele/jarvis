@@ -1,7 +1,7 @@
 <template>
 	<Dialog
 		:modelValue="modelValue"
-		:options="{ title: host ? `Sign in to ${host}` : 'Add a login', size: 'sm' }"
+		:options="{ title: title || (host ? `Sign in to ${host}` : 'Add a login'), size: 'sm' }"
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
 		<template #body-content>
@@ -32,13 +32,14 @@
 					type="text"
 					label="User name"
 					autocomplete="off"
+					:disabled="!!presetUsername"
 					:modelValue="username"
 					@update:modelValue="(v) => (username = v)"
 				/>
 				<FormControl
 					type="password"
 					label="Password"
-					autocomplete="off"
+					autocomplete="new-password"
 					:modelValue="password"
 					@update:modelValue="(v) => (password = v)"
 				/>
@@ -69,7 +70,9 @@
 // saved logins list (the person types the site). The password lives in this field only while
 // the person types. Submit hands it to save_site_login, and nothing else, and the field is
 // emptied at once (also on an error: the user name stays, the password is typed again). It is
-// never logged, never kept in the browser's storage, never sent anywhere else.
+// never logged, never kept in the browser's storage, never sent anywhere else. "new-password"
+// keeps the browser from filling in the person's own saved password for this site ("off" is
+// ignored on password fields).
 import { ref, watch } from "vue";
 import { Button, Dialog, ErrorMessage, FormControl, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
@@ -85,6 +88,10 @@ const props = defineProps({
 	// the full address of the site as the card reports it, and the page's own title (text only)
 	origin: { type: String, default: "" },
 	pageTitle: { type: String, default: "" },
+	// Replace: the saved login's user name (fixed: a new one would make a second login) and label
+	presetUsername: { type: String, default: "" },
+	presetLabel: { type: String, default: "" },
+	title: { type: String, default: "" },
 });
 const emit = defineEmits(["update:modelValue", "saved"]);
 
@@ -98,14 +105,15 @@ const error = ref("");
 watch(
 	() => props.modelValue,
 	() => {
-		// every open and every close starts clean
+		// every open and every close starts clean (a Replace starts from the saved names)
 		site.value = "";
-		username.value = "";
+		username.value = props.presetUsername;
 		password.value = "";
-		label.value = "";
+		label.value = props.presetLabel;
 		error.value = "";
 		saving.value = false;
-	}
+	},
+	{ immediate: true }
 );
 
 async function submit() {

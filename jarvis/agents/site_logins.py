@@ -71,13 +71,13 @@ def login_host(raw) -> str:
 
 def list_for(person: str) -> list[dict]:
 	"""The person's own logins, newest use first: ``[{name, host, username, label,
-	last_used}]``. Never the password."""
+	last_used, created}]`` (``created``: when it was first saved). Never the password."""
 	# system context: the role row is System Manager only (server state); the filter is
 	# the person the caller took from the session.
 	rows = frappe.get_all(
 		DOCTYPE,
 		filters={"person": person},
-		fields=["name", "host", "username", "label", "last_used"],
+		fields=["name", "host", "username", "label", "last_used", "creation"],
 		order_by="host asc, last_used desc, creation desc",
 		limit_page_length=MAX_PER_PERSON,
 	)
@@ -88,6 +88,7 @@ def list_for(person: str) -> list[dict]:
 			"username": r.username,
 			"label": r.label or "",
 			"last_used": str(r.last_used) if r.last_used else None,
+			"created": str(r.creation) if r.creation else None,
 		}
 		for r in rows
 	]

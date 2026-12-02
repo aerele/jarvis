@@ -124,7 +124,7 @@ def list_computer_activity(name: str, limit: int | None = 50) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_site_logins() -> dict:
-	"""``data``: ``[{name, host, username, label, last_used}]``, the caller's own saved
+	"""``data``: ``[{name, host, username, label, last_used, created}]``, the caller's own saved
 	logins. Never the password. An empty list while the operator has saved logins off."""
 	refuse_in_tool_dispatch()
 	if not computer.logins_enabled():
@@ -143,7 +143,7 @@ def save_site_login(
 	conversation: str | None = None,
 ) -> dict:
 	"""Save the caller's login for a website (https only), or replace its password.
-	``data``: ``{name, host, username, label, last_used, continued}``.
+	``data``: ``{name, host, username, label, last_used, created, continued}``.
 
 	With ``card`` (the token of the caller's own waiting ``login_request`` card) the website
 	is the card's sealed one: a ``host`` that differs is refused, and so is a card of

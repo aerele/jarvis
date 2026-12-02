@@ -1517,9 +1517,10 @@ only `read` of a row to its person (System Manager gets no pass); every write is
 password lives only in Frappe's encrypted store; the `secret` column holds `********`; the
 controller refuses `get_password` for everyone, so `frappe.client.get_password` cannot read it.
 
-- `list_site_logins()` -> `[{name, host, username, label, last_used}]`.
+- `list_site_logins()` -> `[{name, host, username, label, last_used, created}]` (`created`: when the
+  login was first saved; a Replace keeps it).
 - `save_site_login(host, username, password, label=None, card=None, conversation=None)` ->
-  `{name, host, username, label, last_used, continued}`. Without `card`: the host is checked like a
+  `{name, host, username, label, last_used, created, continued}`. Without `card`: the host is checked like a
   browser address, https only. With `card` (the token of the caller's own WAITING `login_request`
   card): the host is the card's sealed one; a differing `host`, a card of another person, of another
   chat, or an answered card is refused; then the card is answered and the agent's turn continues
@@ -1570,8 +1571,14 @@ controller refuses `get_password` for everyone, so `frappe.client.get_password` 
 - `save_site_login` is refused ("Saved logins are not switched on for this workspace.");
   `list_site_logins` returns `[]`; `delete_site_login` still works.
 - `get_agent_limits()`, the AgentDTO and `get_computer` carry `logins_available: bool` (switch on and
-  the site offers the computer). The SPA hides "Saved logins" and "Add a login" and never opens a
-  sign-in dialog when it is false.
+  the site offers the computer). The SPA never opens a sign-in dialog when it is false.
+- **Logins tab (2026-12-02).** Agent settings always have a "Logins" tab, for every person who may
+  use the agent, owner or shared. It lists
+  the viewer's OWN logins (site, user name, saved date) with Replace (same site and user name, a new
+  password) and Delete, and "Add login"; empty: "No saved logins yet.". While `logins_available` is
+  false the tab stays and shows only "Saved logins are not switched on for this site yet." (no list
+  call, no Add). A login saves in its own popup, never with the settings' Save. The Computer tab is
+  the owner's only and no longer holds the logins.
 - Persona: the sign-in sentences are replaced by "When a site needs a login, a code or a payment,
   stop and ask the person to take control. Never ask for a password in the chat and never type one
   yourself." The `computer_open` note drops the sign-in action too.

@@ -1738,7 +1738,7 @@ class TestSavedLoginsAreServerState(ComputerCase):
 			mine = self.doors(name) + [data(api_computer.list_site_logins())]
 		self.assertNotIn(CANARY, str(mine))
 		self.assertIn("alice", str(mine[-1]))
-		self.assertEqual(set(mine[-1][0]), {"name", "host", "username", "label", "last_used"})
+		self.assertEqual(set(mine[-1][0]), {"name", "host", "username", "label", "last_used", "created"})
 		with _as(ADMIN):
 			theirs = self.doors(name)
 			self.assertEqual(frappe.get_list(LOGIN, pluck="name"), [])

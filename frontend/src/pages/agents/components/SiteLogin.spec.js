@@ -153,7 +153,8 @@ describe("the sign-in card", () => {
 			.findAllComponents(stubs.FormControl)
 			.find((c) => c.props("label") === "Password");
 		expect(pw.props("type")).toBe("password");
-		expect(pw.attributes("autocomplete")).toBe("off");
+		// "off" is ignored on password fields: the browser would fill in the ERP's own password
+		expect(pw.attributes("autocomplete")).toBe("new-password");
 		expect(w.find("form").attributes("autocomplete")).toBe("off");
 	});
 
@@ -188,36 +189,89 @@ describe("the sign-in card", () => {
 	});
 });
 
-describe("saved logins", () => {
+describe("saved logins (the Logins tab)", () => {
 	const rows = [
-		{ name: "SL-1", host: "example.com", username: "ann", label: "", last_used: "" },
+		{
+			name: "SL-1",
+			host: "example.com",
+			username: "ann",
+			label: "",
+			last_used: "",
+			created: "2026-11-30 10:00:00",
+		},
 		{
 			name: "SL-2",
 			host: "shop.test",
 			username: "bob",
-			label: "",
+			label: "Work",
 			last_used: "2026-11-29 09:00:00",
+			created: "2026-11-28 08:00:00",
 		},
 	];
-
-	it("lists host, user name and last used, with the one help line", async () => {
-		api.listSiteLogins.mockResolvedValue(rows);
-		const w = mount(SavedLoginsList);
+	const INTRO =
+		"Logins for websites this agent uses for you. Only you can see yours. The agent never sees a password.";
+	const list = async (props = { available: true }) => {
+		const w = mount(SavedLoginsList, { props });
 		await flushPromises();
+		return w;
+	};
+
+	it("shows the intro, then each login's site, user name and saved date, never a password", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		const w = await list();
+		expect(w.text()).toContain(INTRO);
 		const r = w.findAll("[data-login-row]");
-		expect(r[0].text()).toBe("example.com · ann · not used yet");
-		expect(r[1].text()).toContain("shop.test · bob · used");
-		expect(w.text()).toContain("Your saved logins work for all your agents and only for you.");
-		expect(w.text()).not.toMatch(/password/i);
+		expect(r).toHaveLength(2);
+		expect(r[0].find("[data-login-line]").text()).toBe(
+			"example.com · ann · Saved 2026-11-30 10:00:00"
+		);
+		expect(r[1].find("[data-login-line]").text()).toBe(
+			"shop.test · bob · Saved 2026-11-28 08:00:00"
+		);
+		expect(r[0].find("[data-replace='SL-1']").text()).toBe("Replace");
+		expect(r[0].find("[data-delete='SL-1']").text()).toBe("Delete");
+		expect(w.find("[data-add-login]").text()).toBe("Add login");
+		expect(w.text().replace(INTRO, "")).not.toMatch(/password/i);
+		expect(w.text()).not.toMatch(new RegExp("computer_|\\u2014|\\u2013"));
 	});
 
-	it("delete asks first, then removes the row", async () => {
+	it("a row from an older server without a saved date shows the site and user name only", async () => {
+		api.listSiteLogins.mockResolvedValue([{ ...rows[0], created: undefined }]);
+		const w = await list();
+		expect(w.find("[data-login-line]").text()).toBe("example.com · ann");
+	});
+
+	it("says No saved logins yet. and still offers Add login when there are none", async () => {
+		const w = await list();
+		expect(w.find("[data-logins-empty]").text()).toBe("No saved logins yet.");
+		expect(w.findAll("[data-login-row]")).toHaveLength(0);
+		expect(w.find("[data-add-login]").exists()).toBe(true);
+	});
+
+	it("while saved logins are off: the intro and one line, no list call and no Add", async () => {
+		const w = await list({ available: false });
+		expect(w.text()).toContain(INTRO);
+		expect(w.find("[data-logins-off]").text()).toBe(
+			"Saved logins are not switched on for this site yet."
+		);
+		expect(api.listSiteLogins).not.toHaveBeenCalled();
+		expect(w.find("[data-add-login]").exists()).toBe(false);
+		expect(w.find("[data-logins-empty]").exists()).toBe(false);
+	});
+
+	it("shows the server's sentence when the list fails", async () => {
+		api.listSiteLogins.mockRejectedValue({ messages: ["Not now."] });
+		const w = await list();
+		expect(w.find(".err").text()).toContain("Not now.");
+	});
+
+	it("Delete asks first, then removes the row", async () => {
 		api.listSiteLogins.mockResolvedValue(rows);
 		api.deleteSiteLogin.mockResolvedValue({});
-		const w = mount(SavedLoginsList);
-		await flushPromises();
+		const w = await list();
 		await w.find("[data-delete='SL-1']").trigger("click");
 		expect(w.find(".dialog").text()).toContain("Delete this login?");
+		expect(w.find(".dialog").text()).toContain("The saved login for example.com is removed.");
 		expect(api.deleteSiteLogin).not.toHaveBeenCalled();
 		await w.find(".dialog [data-confirm]").trigger("click");
 		await flushPromises();
@@ -225,12 +279,21 @@ describe("saved logins", () => {
 		expect(w.findAll("[data-login-row]")).toHaveLength(1);
 	});
 
-	it("Add a login opens the form with a Site field and saves without a card", async () => {
-		api.saveSiteLogin.mockResolvedValue({ name: "SL-3", host: "new.test", username: "cy" });
-		const w = mount(SavedLoginsList);
+	it("Cancel on the delete question keeps the login", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		const w = await list();
+		await w.find("[data-delete='SL-1']").trigger("click");
+		await w.find(".dialog [data-label='Cancel']").trigger("click");
 		await flushPromises();
+		expect(api.deleteSiteLogin).not.toHaveBeenCalled();
+		expect(w.findAll("[data-login-row]")).toHaveLength(2);
+	});
+
+	it("Add login opens the form with a Site field and saves without a card", async () => {
+		api.saveSiteLogin.mockResolvedValue({ name: "SL-3", host: "new.test", username: "cy" });
+		const w = await list();
 		await w.find("[data-add-login]").trigger("click");
-		expect(w.find(".dialog [data-label='Site']").exists()).toBe(true);
+		expect(w.find(".dialog h2").text()).toBe("Add a login");
 		await field(w, "Site").setValue("new.test");
 		await field(w, "User name").setValue("cy");
 		await field(w, "Password").setValue(SECRET);
@@ -245,5 +308,44 @@ describe("saved logins", () => {
 			conversation: "",
 		});
 		expect(api.listSiteLogins).toHaveBeenCalledTimes(2);
+		expect(w.html()).not.toContain(SECRET);
+	});
+
+	it("Replace keeps the site, user name and label, and saves only a new password", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		api.saveSiteLogin.mockResolvedValue({ ...rows[1] });
+		const w = await list();
+		await w.find("[data-replace='SL-2']").trigger("click");
+		expect(w.find(".dialog h2").text()).toBe("Replace the login for shop.test");
+		expect(field(w, "Site").exists()).toBe(false);
+		const user = field(w, "User name");
+		expect(user.element.value).toBe("bob");
+		expect(user.attributes("disabled")).toBeDefined();
+		expect(field(w, "Label (optional)").element.value).toBe("Work");
+		await field(w, "Password").setValue(SECRET);
+		await w.find(".dialog [data-label='Save']").trigger("click");
+		await flushPromises();
+		expect(api.saveSiteLogin).toHaveBeenCalledWith({
+			host: "shop.test",
+			username: "bob",
+			password: SECRET,
+			label: "Work",
+			card: "",
+			conversation: "",
+		});
+		expect(api.listSiteLogins).toHaveBeenCalledTimes(2);
+		expect(w.find(".dialog").exists()).toBe(false);
+		expect(w.html()).not.toContain(SECRET);
+	});
+
+	it("Replace and then Add start the form clean (no user name carried over)", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		const w = await list();
+		await w.find("[data-replace='SL-2']").trigger("click");
+		await w.find(".dialog [data-label='Cancel']").trigger("click");
+		await w.find("[data-add-login]").trigger("click");
+		expect(field(w, "User name").element.value).toBe("");
+		expect(field(w, "User name").attributes("disabled")).toBeUndefined();
+		expect(field(w, "Site").exists()).toBe(true);
 	});
 });
