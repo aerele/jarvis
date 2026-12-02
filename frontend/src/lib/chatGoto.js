@@ -106,8 +106,9 @@ export function requestBefore(messages, messageId) {
 /**
  * The chat's own answer the goto follows: the latest assistant message before it that
  * is not itself a hand-off or a clarifying question, fenced blocks removed, capped to ANSWER_CHARS_MAX keeping
- * the start (the headline and method come first). Stops at an earlier Dashboards
- * hand-off, since that answer was already sent to the builder.
+ * the start (the headline and method come first), with "…" when cut. Stops at an earlier Dashboards
+ * hand-off (already sent to the builder) and at a turn that offered a record card (a different job,
+ * so its narration is not this answer).
  * @param {Array<{name: string, role: string, content: string}>} messages
  * @param {string} messageId the assistant message carrying the goto block
  * @returns {string} "" when there is no such answer
@@ -120,13 +121,20 @@ export function answerBefore(messages, messageId) {
 		if (!m || m.role !== "assistant") continue;
 		const goto = parseGoto(m.content);
 		if (goto?.page === DASHBOARDS_PAGE) break;
+		if (RECORD_CARD_FENCE_RE.test(String(m.content || ""))) break;
 		if (goto || ASK_FENCE_RE.test(String(m.content || ""))) continue;
 		const text = String(m.content || "")
 			.replace(FENCED_BLOCK, "")
 			.trim();
-		if (text) return Array.from(text).slice(0, ANSWER_CHARS_MAX).join("");
+		if (text) return capAnswer(text);
 	}
 	return "";
+}
+
+function capAnswer(text) {
+	const chars = Array.from(text);
+	if (chars.length <= ANSWER_CHARS_MAX) return text;
+	return chars.slice(0, ANSWER_CHARS_MAX).join("") + "…";
 }
 
 /**
