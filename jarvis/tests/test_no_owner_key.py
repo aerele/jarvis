@@ -208,13 +208,15 @@ class TestMediaUsesDeviceBearer(FrappeTestCase):
 	def test_media_download_sends_the_device_token_as_bearer(self):
 		from jarvis.chat import generated_media
 
-		resp = Mock(status_code=200)
+		resp = Mock(status_code=200, headers={"Content-Type": "image/png"})
 		resp.iter_content = Mock(return_value=[b"PNG"])
 		cm = Mock()
 		cm.__enter__ = Mock(return_value=resp)
 		cm.__exit__ = Mock(return_value=False)
 		with patch("requests.get", return_value=cm) as get:
-			out = generated_media.fetch_media(AGENT_URL, "dev-tok", "/home/node/media/a.png")
+			out = generated_media.fetch_media_url(
+				AGENT_URL, "dev-tok", "/api/chat/media/outgoing/sk/12345678-1234-1234-1234-123456789012/full"
+			)
 		self.assertEqual(out, b"PNG")
 		self.assertEqual(get.call_args.kwargs["headers"], {"Authorization": "Bearer dev-tok"})
 

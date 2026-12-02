@@ -59,6 +59,7 @@ ERROR_TITLES = (
 	"chat worker: save gateway media block failed",
 	"chat worker: native media persist failed",
 	"chat worker: canvas persist failed",
+	"chat media: stored media path not fetched",
 )
 
 SECOND_MS = 1000
@@ -608,69 +609,54 @@ class TestImagegenPullStopped(ImagegenPullCase):
 
 
 class TestGatewayPathsUnchanged(ImagegenPullCase):
-	def gateway(self, urls=None, media=None):
-		"""Patch only the gateway fetchers: media URL -> bytes, container path -> bytes."""
-		urls, media = urls or {}, media or {}
-		stack = ExitStack()
-		stack.enter_context(
-			patch.object(
-				generated_media,
-				"fetch_media_url",
-				side_effect=lambda _u, _t, url, mime_type=None: urls.get(url),
-			)
+	def gateway(self, urls):
+		"""Return image bytes for the gateway block URLs in this fixture."""
+		return patch.object(
+			generated_media,
+			"fetch_media_url",
+			autospec=True,
+			side_effect=lambda _agent_url, _token, url, **_kwargs: urls.get(url),
 		)
-		stack.enter_context(
-			patch.object(generated_media, "fetch_media", side_effect=lambda _u, _t, path: media.get(path))
-		)
-		self.addCleanup(stack.close)
-		return stack
 
 	# ---- T7 ----------------------------------------------------------------- #
 
-	def test_t7_media_marker_and_media_block_paths_still_deliver(self):
+	def test_t7_session_media_block_delivers_and_stored_path_is_ignored(self):
 		T0 = self.T0
 		start_b = T0 - 30 * SECOND_MS
 		session_key = f"agent:main:od7-{self.tag()}"
 		conv = self.new_conversation(USER_B, session_key=session_key)
-		msg_b = self.assistant_message(conv, "imagegen: here are both images.", owner=USER_B)
+		msg_b = self.assistant_message(conv, "imagegen: here is your image.", owner=USER_B)
 		media_path = f"/srv/test-gateway/media/tool-image-generation/od7{self.tag()}.png"
-		media_bytes = make_png(f"rels-{self.tag()}")
 		url = f"/api/chat/media/outgoing/{quote(session_key, safe='')}/{uuid.uuid4()}/full"
 		url_bytes = make_png(f"url-{self.tag()}")
-		self.gateway(urls={url: url_bytes}, media={media_path: media_bytes})
 		self.image("a", session="codex-session-a", mtime_ms=T0 - 50 * SECOND_MS)
 
-		self.pump_effect(
-			msg_b,
-			conv,
-			USER_B,
-			start_b,
-			terminal_payload={
-				"text": "ok",
-				"media_rels": [media_path],
-				"media_urls": [{"url": url, "mime_type": "image/png"}],
-			},
-		)
-
-		# "Contains", not "equals": on develop the pull adds a third image, which is the bug the other
-		# tests catch. Here only the two gateway paths are under test.
-		on_message = {f["file_url"] for f in self.files_on(msg_b)}
-		urls_for = {}
-		for label, content in (("rels", media_bytes), ("url", url_bytes)):
-			rows = frappe.get_all(
-				"File",
-				{"content_hash": get_content_hash(content), "attached_to_name": msg_b},
-				pluck="file_url",
+		with self.gateway({url: url_bytes}) as fetch_url, patch("requests.get") as request:
+			self.pump_effect(
+				msg_b,
+				conv,
+				USER_B,
+				start_b,
+				terminal_payload={
+					"text": "ok",
+					"media_rels": [media_path],
+					"media_urls": [{"url": url, "mime_type": "image/png"}],
+				},
 			)
-			self.assertEqual(len(rows), 1, label)
-			urls_for[label] = rows[0]
-		self.assertTrue(set(urls_for.values()) <= on_message)
+
+		request.assert_not_called()
+		fetch_url.assert_called_once()
+		self.assertEqual(fetch_url.call_args.args[2], url)
+		content_hash = get_content_hash(url_bytes)
+		rows = [f for f in self.files_on(msg_b) if f["content_hash"] == content_hash]
+		self.assertEqual(len(rows), 1)
+		file_url = rows[0]["file_url"]
 		canvas_urls = {item["file_url"] for item in self.canvas_of(msg_b) if item["type"] == "image"}
-		self.assertTrue(set(urls_for.values()) <= canvas_urls)
+		self.assertIn(file_url, canvas_urls)
 		events = self.canvas_events_to(USER_B)
 		self.assertTrue(events)
 		last_urls = {item["file_url"] for item in events[-1]["items"]}
-		self.assertTrue(set(urls_for.values()) <= last_urls, "the last published canvas holds both")
+		self.assertIn(file_url, last_urls)
 
 	# ---- T8 ----------------------------------------------------------------- #
 
@@ -687,11 +673,11 @@ class TestGatewayPathsUnchanged(ImagegenPullCase):
 		payload = {"message": {"content": [{"type": "image", "url": url, "mimeType": "image/png"}]}}
 		media_urls = agent_client._chat_final_media_urls(payload)
 		self.assertEqual(len(media_urls), 1)
-		self.gateway(urls={url: same_bytes})
 
-		self.pump_effect(
-			msg_b, conv, USER_B, start_b, terminal_payload={"text": "ok", "media_urls": media_urls}
-		)
+		with self.gateway({url: same_bytes}):
+			self.pump_effect(
+				msg_b, conv, USER_B, start_b, terminal_payload={"text": "ok", "media_urls": media_urls}
+			)
 
 		files = self.files_on(msg_b)
 		self.assertEqual(len(files), 1, files)
