@@ -173,10 +173,16 @@ STEP_LABELS = {
 _SENTENCES = {429: BUSY, 423: PERSON_IN_CONTROL, 404: GONE}
 # The pool's codes that read as their own sentence whatever the status. Neither is a failure
 # of the agent: the first means the person closed the window, the second that it is starting.
-_CODE_SENTENCES = {"browser_restarted": BROWSER_RESTARTED, "browser_busy": BROWSER_STARTING}
-_NO_ROW_CODES = ("browser_restarted", "browser_closed")
+RESTORING_NOTE = "Some kept files are still being copied back to the computer; they appear in a moment."
+RESTORING = "That file is still being copied back to the computer. Try again in a moment."
+_CODE_SENTENCES = {
+	"browser_restarted": BROWSER_RESTARTED,
+	"browser_busy": BROWSER_STARTING,
+	"restoring": RESTORING,  # the kept work folder is still arriving (the pool waited 10 s)
+}
+_NO_ROW_CODES = ("browser_restarted", "browser_closed", "restoring")
 _ACTS = ("click", "type", "press", "upload")
-_FILE_OPS = ("list", "read", "write")
+_FILE_OPS = ("list", "read", "write")  # and "saved": the kept folder, no computer
 _LEASE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}\Z")
 _UNSAFE_NAME = re.compile(r"[\x00-\x1f\x7f/\\:*?\"<>|]+")
@@ -329,7 +335,49 @@ def pool_bytes(path: str, limit: int, *, timeout: int = STATUS_TIMEOUT_S) -> tup
 		raise ComputerError(PREVIEW_TOO_BIG, status=413)
 	if status == 200:
 		return blob, masked
-	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status)
+	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status, code=_code_of(blob))
+
+
+def _code_of(blob) -> str:
+	"""The pool's error code in a JSON error body, or ""."""
+	try:
+		import json
+
+		data = json.loads(blob or b"{}")
+	except ValueError:
+		return ""
+	return str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
+
+
+def _put_bytes(url: str, blob: bytes, headers: dict, timeout: int) -> tuple[int, object]:
+	"""One PUT of raw bytes: ``(status, parsed JSON or None)``. Tests replace this function."""
+	import requests
+
+	resp = requests.put(url, data=blob, headers=headers, timeout=timeout, allow_redirects=False)
+	try:
+		data = resp.json()
+	except ValueError:
+		data = None
+	return resp.status_code, data
+
+
+def pool_put(path: str, blob: bytes, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
+	"""PUT raw bytes to a pool route (the kept work folder's restore). Errors as ``pool_call``."""
+	url, token = _config()
+	if not url or not token:
+		raise ComputerError(UNREACHABLE)
+	headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"}
+	try:
+		status, data = _put_bytes(url.rstrip("/") + path, blob, headers, timeout)
+	except Exception as exc:
+		frappe.logger("jarvis.computer").warning(
+			"computer pool unreachable: PUT %s (%s)", _route(path.split("?", 1)[0]), type(exc).__name__
+		)
+		raise ComputerError(UNREACHABLE) from None
+	if status == 200 and isinstance(data, dict):
+		return data
+	code = str(data.get("error") or "")[:64] if isinstance(data, dict) else ""
+	raise ComputerError(_SENTENCES.get(status, UNREACHABLE), status=status, code=code)
 
 
 def pool_call(method: str, path: str, body: dict | None = None, *, timeout: int = ACTION_TIMEOUT_S) -> dict:
@@ -672,24 +720,42 @@ def _insert_live(ctx: frappe._dict, lease: str) -> str:
 	return doc.name
 
 
-def _close_row(name: str, reason: str) -> None:
+def _close_row(name: str, reason: str, *, keep: bool = True) -> None:
+	"""Close the row. ``keep``: the computer's work folder gets its final save (a background
+	job saves it, then destroys the computer); else it is not saved again (a purge)."""
 	frappe.db.set_value(
 		SESSION,
 		name,
 		{"state": "closed", "live_key": None, "closed_at": now_datetime(), "close_reason": reason},
 		update_modified=False,
 	)
+	from jarvis.agents import computer_keep
+
+	computer_keep.on_row_closed(name, keep)
+
+
+close_row = _close_row
 
 
 def _touch(name: str, **values) -> None:
 	frappe.db.set_value(SESSION, name, {"last_used_at": now_datetime(), **values}, update_modified=False)
 
 
+def pool_status(lease: str) -> dict:
+	"""The pool's state of a computer. One the pool is holding only for its final save
+	(``closing``: idle, time limit, or closed) is gone for every agent and person purpose:
+	``ComputerError`` 404 like a computer that no longer exists."""
+	status = pool_call("GET", f"/v1/computer/{lease}", timeout=STATUS_TIMEOUT_S)
+	if status.get("state") == "closing":
+		raise ComputerError(GONE, status=404, code="closing")
+	return status
+
+
 def _pool_holder(row) -> str:
 	"""Who holds control at the pool, "agent" or "person". The row follows the answer (the
 	pool gives control back by itself when the person's window is gone). An answer that
 	cannot be read counts as the row's own value."""
-	status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+	status = pool_status(row.lease)
 	holder = status.get("control")
 	holder = holder if holder in ("agent", "person") else (row.control or "agent")
 	if holder != row.control:
@@ -884,7 +950,7 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	row = _live(ctx.agent, ctx.person)
 	if row:
 		try:
-			pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+			pool_status(row.lease)
 			for blob in blobs:
 				pool_call(
 					"POST",
@@ -930,7 +996,14 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	name = _insert_live(ctx, lease)
 	_audit(ctx, name, "open", ", ".join(names), started, ok=True)
 	clear_open_refusal(ctx.agent, ctx.person)
-	return _opened(bool(data.get("reused")), names, say=ctx.direct)
+	from jarvis.agents import computer_keep
+
+	# The kept work folder: the list from the index now, the copy into the computer after
+	# the commit in a background job (nothing here waits for it).
+	return {
+		**_opened(bool(data.get("reused")), names, say=ctx.direct),
+		**computer_keep.after_open(ctx.agent, ctx.person, name),
+	}
 
 
 def _opened(reused: bool, names: list[str], say: bool = False) -> dict:
@@ -1546,9 +1619,12 @@ def shell(command, timeout_s=None) -> dict:
 
 
 def file(op, path, content=None) -> dict:
-	"""List, read or write a file in the work folder ``/work``."""
+	"""List, read or write a file in the work folder ``/work``; ``saved``: the kept work
+	folder from this site's index (no computer needed, it may be closed)."""
+	if op == "saved":
+		return saved()
 	if op not in _FILE_OPS:
-		raise InvalidArgumentError("op must be list, read or write.")
+		raise InvalidArgumentError("op must be list, read, write or saved.")
 	where = _path(path, allow_empty=op == "list")
 	body: dict = {"op": op, "path": where}
 	if op == "write":
@@ -1561,7 +1637,10 @@ def file(op, path, content=None) -> dict:
 		return failed
 	if op == "list":
 		entries = data.get("entries") if isinstance(data.get("entries"), list) else []
-		return {"path": where, "entries": entries[:500]}
+		out = {"path": where, "entries": entries[:500]}
+		if cint(data.get("restoring")):
+			out["note"] = RESTORING_NOTE
+		return out
 	if op == "write":
 		return {"path": where, "written": True}
 	blob = _decode(data.get("b64"))
@@ -1577,6 +1656,30 @@ def file(op, path, content=None) -> dict:
 		"text": text[:MAX_READ_CHARS],
 		"cut": len(text) > MAX_READ_CHARS,
 	}
+
+
+SAVED_NONE = "Nothing is kept from your computer's work folder with this agent."
+
+
+def saved() -> dict:
+	"""The kept work folder (names, sizes, dates), read from this site: no computer call."""
+	from jarvis.agents import computer_keep
+
+	ctx = _context()
+	if not computer_keep.enabled():
+		return {"files": [], "count": 0, "message": SAVED_NONE}
+	kept = computer_keep.saved_files(ctx.agent, ctx.person)
+	out = {
+		"files": [{k: f[k] for k in ("path", "size", "saved_at")} for f in kept["files"]],
+		"count": kept["count"],
+		"bytes": kept["bytes"],
+	}
+	if not kept["count"]:
+		out["message"] = SAVED_NONE
+	note = computer_keep.say_not_kept(computer_keep.not_kept_last_time(ctx.agent, ctx.person))
+	if note:
+		out["not_kept"] = note
+	return out
 
 
 def save(path, file_name=None) -> dict:
@@ -1641,18 +1744,34 @@ def close() -> dict:
 	started = time.monotonic()
 	ok = _release(row)
 	_audit(ctx, row.name, "close", "", started, ok=ok)
-	return {"closed": True}
+	from jarvis.agents import computer_keep
+
+	note = computer_keep.close_note(row.name)
+	return {"closed": True, **({"note": note} if note else {})}
 
 
 def _release(row) -> bool:
-	"""Destroy the computer at the pool and close the row. The row closes either way: a
-	computer the pool cannot be told about is reaped there when it sits idle."""
+	"""Close the computer and the row. With the kept work folder, the pool only marks it
+	closing (it takes no more actions and is destroyed within 30 s) and the final save runs
+	in the background, then destroys it; else it is destroyed now. The row closes either way:
+	a computer the pool cannot be told about is reaped there when it sits idle."""
+	from jarvis.agents import computer_keep
+
+	keep = computer_keep.enabled()
 	try:
-		pool_call("DELETE", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+		if keep:
+			pool_call(
+				"POST",
+				f"/v1/computer/{row.lease}/closing",
+				{"deadline_s": computer_keep.CLOSE_DEADLINE_S},
+				timeout=STATUS_TIMEOUT_S,
+			)
+		else:
+			pool_call("DELETE", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
 		ok = True
 	except ComputerError as exc:
 		ok = exc.status == 404
-	_close_row(row.name, "closed" if ok else "closed, the pool did not answer")
+	_close_row(row.name, "closed" if ok else "closed, the pool did not answer", keep=keep)
 	return ok
 
 
@@ -1672,14 +1791,19 @@ def view(agent_row, person: str) -> dict:
 		"can_watch": False,
 		"logins_available": logins_available(),
 		"browser": "",
+		"keeps_work": False,
 	}
+	if out["available"]:
+		from jarvis.agents import computer_keep
+
+		out["keeps_work"] = computer_keep.enabled()
 	if not (out["available"] and out["enabled"]):
 		return out
 	row = _live(agent_row.name, person)
 	if not row:
 		return {**out, "state": "closed"}
 	try:
-		status = pool_call("GET", f"/v1/computer/{row.lease}", timeout=STATUS_TIMEOUT_S)
+		status = pool_status(row.lease)
 	except ComputerError as exc:
 		if exc.status == 404:
 			_close_gone(row)
@@ -1831,7 +1955,19 @@ def activity(agent: str, person: str, limit=None) -> list[dict]:
 	return out
 
 
-ACTIVITY_KINDS = ("open", "close", "browse", "look", "act", "login", "shell", "file", "save")
+ACTIVITY_KINDS = (
+	"open",
+	"close",
+	"browse",
+	"look",
+	"act",
+	"login",
+	"shell",
+	"file",
+	"save",
+	"save_work",
+	"restore_work",
+)
 _ACTIVITY_OF = {**{k: k for k in ACTIVITY_KINDS}, "screenshot": "look"}
 
 
@@ -1876,17 +2012,23 @@ def _close_for(agent_row, person: str) -> None:
 		_audit(frappe._dict(agent=agent_row.name, person=person), row.name, "close", "", started, ok=ok)
 
 
-def close_all_for_agent(agent: str, reason: str) -> None:
+def close_all_for_agent(agent: str, reason: str, *, keep: bool = False) -> None:
 	"""Close every open computer of an agent (deleted, switched off, or its computer
-	switched off)."""
+	switched off). ``keep``: each work folder gets its final save first."""
 	# system context: an owner's change ends every person's computer with this agent.
-	_close_and_release({"agent": agent, "state": "ready"}, reason)
+	_close_and_release({"agent": agent, "state": "ready"}, reason, keep=keep)
 
 
 def release_for_person(person: str, reason: str) -> None:
 	"""Close every open computer of a person (deleted, disabled, or no Jarvis access)."""
 	# system context: the person's account changed; their own rows, read by the server.
 	_close_and_release({"person": person, "state": "ready"}, reason)
+
+
+def close_for_person_agent(agent: str, person: str, reason: str) -> None:
+	"""Close the person's open computer with the agent without saving its work folder."""
+	# system context: the person's own row, after the caller's access check.
+	_close_and_release({"agent": agent, "person": person, "state": "ready"}, reason)
 
 
 def release_everything(reason: str) -> None:
@@ -1907,14 +2049,17 @@ def release_unreachable(agent_row, reason: str) -> None:
 			_close_and_release({"agent": agent_row.name, "person": person, "state": "ready"}, reason)
 
 
-def _close_and_release(filters: dict, reason: str) -> None:
+def _close_and_release(filters: dict, reason: str, *, keep: bool = False) -> None:
 	"""Close the matching open rows, then ask the pool to destroy each computer after the
-	commit, in the background. A failed release never blocks the caller; the pool's idle
-	reaper is the backstop."""
+	commit, in the background. ``keep``: the final save job does that after saving the work
+	folder. A failed release never blocks the caller; the pool's idle reaper is the backstop."""
+	from jarvis.agents import computer_keep
+
+	keep = keep and computer_keep.enabled()
 	rows = frappe.get_all(SESSION, filters=filters, fields=["name", "lease"])
 	for row in rows:
-		_close_row(row.name, reason)
-		if not row.lease:
+		_close_row(row.name, reason, keep=keep)
+		if not row.lease or keep:
 			continue
 		try:
 			frappe.enqueue(

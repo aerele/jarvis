@@ -88,9 +88,12 @@ class JarvisUserAgent(NotRenamable, Document):
 			from jarvis.chat import user_agent_sync
 
 			user_agent_sync.request_sync()
-		from jarvis.agents import computer
+		from jarvis.agents import computer, computer_keep
 
 		computer.safely(self._close_computers)
+		# Amendments 30: a person who lost the agent loses their kept work folder with it,
+		# whether or not a computer is open now.
+		computer.safely(lambda: computer_keep.purge_unreachable(self.name))
 
 	def _close_computers(self):
 		"""Amendments 17: the computer, the agent switched off, or a share taken away ends
@@ -103,11 +106,12 @@ class JarvisUserAgent(NotRenamable, Document):
 		from jarvis.agents import computer
 
 		if not cint(self.computer) or not cint(self.enabled):
-			computer.close_all_for_agent(self.name, "the agent or its computer was switched off")
+			# The work folders are kept (final save): switching it back on brings them back.
+			computer.close_all_for_agent(self.name, "the agent or its computer was switched off", keep=True)
 			return
 		if self._changed("computer_sites") or self._changed("computer_sites_mode"):
 			# A computer holds the sites it was opened with: the next open gets the new ones.
-			computer.close_all_for_agent(self.name, "the agent's list of sites changed")
+			computer.close_all_for_agent(self.name, "the agent's list of sites changed", keep=True)
 			return
 		row = frappe._dict(name=self.name, owner=self.owner, enabled=self.enabled, visibility=self.visibility)
 		computer.release_unreachable(row, "the agent is no longer shared with the person")
@@ -124,6 +128,10 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		# Every person's open computer with it closes; their computer log stays theirs.
 		computer.safely(lambda: computer.close_all_for_agent(self.name, "the agent was deleted"))
+		from jarvis.agents import computer_keep
+
+		# Every person's kept work folder with it goes too (their files, deleted in the background).
+		computer_keep.purge_safely(agent=self.name)
 
 	def after_delete(self):
 		from jarvis.chat import user_agent_sync

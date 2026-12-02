@@ -17,7 +17,12 @@
   "started_at",
   "last_used_at",
   "closed_at",
-  "close_reason"
+  "close_reason",
+  "keep_state",
+  "kept_at",
+  "kept_generation",
+  "kept_skipped",
+  "restore_state"
  ],
  "fields": [
   {
@@ -96,11 +101,41 @@
    "fieldname": "close_reason",
    "fieldtype": "Data",
    "label": "Why it closed"
+  },
+  {
+   "fieldname": "keep_state",
+   "fieldtype": "Select",
+   "label": "Work folder",
+   "options": "\nfinal\ndone\nskip\nlost",
+   "description": "final: the last save is owed before the computer goes. done: saved. skip: not kept (purged or switched off). lost: the computer went before it could be saved."
+  },
+  {
+   "fieldname": "kept_at",
+   "fieldtype": "Datetime",
+   "label": "Work folder saved"
+  },
+  {
+   "fieldname": "kept_generation",
+   "fieldtype": "Data",
+   "label": "Saved generation",
+   "read_only": 1
+  },
+  {
+   "fieldname": "kept_skipped",
+   "fieldtype": "Small Text",
+   "label": "Not kept",
+   "description": "JSON list of the files the last save left out, with the reason."
+  },
+  {
+   "fieldname": "restore_state",
+   "fieldtype": "Select",
+   "label": "Restore",
+   "options": "\nrestoring\ndone\nfailed"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-30 10:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Computer Session",

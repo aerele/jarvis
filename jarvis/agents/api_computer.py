@@ -27,6 +27,7 @@ _OFF = {
 	"can_watch": False,
 	"logins_available": False,
 	"browser": "",
+	"keeps_work": False,
 }
 
 
@@ -209,6 +210,29 @@ def _login_request(card, user: str, conversation) -> frappe._dict:
 	):
 		frappe.throw(_("This sign-in request is no longer open."), frappe.PermissionError)
 	return frappe._dict(host=str(shown["host"]), conversation=record.get("conversation") or None)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_saved_files(name: str) -> dict:
+	"""Amendments 30. ``data``: ``{files: [{name, path, size, saved_at}], count, bytes}``: the
+	caller's own kept work folder with the agent, newest first (no computer needed)."""
+	from jarvis.agents import computer_keep
+
+	row = _usable(name)
+	return _ok(computer_keep.saved_files(row.name, frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def delete_saved_file(name: str, file: str) -> dict:
+	"""Delete one file of the caller's own kept work folder with the agent. ``data``: the
+	list as ``list_saved_files``. Another person's file is not found."""
+	from jarvis.agents import computer_keep
+
+	refuse_in_tool_dispatch()
+	row = _usable(name)
+	return _ok(computer_keep.delete_saved(row.name, frappe.session.user, file))
 
 
 def _usable(name: str) -> frappe._dict:

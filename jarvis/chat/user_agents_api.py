@@ -301,6 +301,12 @@ def reset_user_agent_chat(name: str) -> dict:
 	old = user_agents.thread_of(row.agent_id, user)
 	if old:
 		user_agents.archive_thread(old)
+	from jarvis.agents import computer, computer_keep
+
+	# Start over is a clean slate for the computer too: it closes without a final save and the
+	# kept work folder goes (Amendments 30).
+	computer.safely(lambda: computer.close_for_person_agent(row.name, user, "the person started over"))
+	computer_keep.purge_safely(agent=row.name, person=user)
 	conversation = user_agents.open_conversation(row)
 	return _thread_reply(row, conversation, True)
 

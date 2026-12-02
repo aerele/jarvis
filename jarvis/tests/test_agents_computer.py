@@ -264,6 +264,9 @@ class ComputerCase(AbilityCase):
 			"computer_logins_enabled": 1,
 			"computer_pool_url": POOL_URL,
 			"computer_pool_token": POOL_TOKEN,
+			# These classes test the computer itself; the kept work folder (Amendments 30) has
+			# its own tests (test_agents_computer_keep), where it is on.
+			"computer_keep": 0,
 		}
 		self._start(patch.dict(frappe.conf, self.conf))
 		self.pool = FakePool()
