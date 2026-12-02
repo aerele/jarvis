@@ -135,6 +135,12 @@ GRANT_CLOSED = frozenset(
 # --- switches and keys --------------------------------------------------------------
 
 
+def conf_limit(key: str, default: int) -> int:
+	"""A site config limit; 0 is a real limit (nothing allowed), only a missing key is the default."""
+	value = frappe.conf.get(key)
+	return default if value is None or value == "" else max(0, cint(value))
+
+
 def site_on() -> bool:
 	return bool(cint(frappe.conf.get(SITE_FLAG)))
 
@@ -362,10 +368,10 @@ def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, tex
 def _over_limits(agent: str, chat: str, sender: str) -> bool:
 	today = getdate(now_datetime())
 	guest = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "creation": [">=", today]})
-	if guest >= cint(frappe.conf.get(GUEST_TURNS_KEY) or GUEST_TURNS):
+	if guest >= conf_limit(GUEST_TURNS_KEY, GUEST_TURNS):
 		return True
 	group = frappe.db.count(ASK, {"agent": agent, "chat_id": chat, "creation": [">=", today]})
-	return group >= cint(frappe.conf.get(GROUP_TURNS_KEY) or GROUP_TURNS)
+	return group >= conf_limit(GROUP_TURNS_KEY, GROUP_TURNS)
 
 
 # --- a guest turn tries a tool (``channel_ask``) --------------------------------------
@@ -434,7 +440,7 @@ def _under_daily_asks(agent: str, sender: str) -> bool:
 	"""At most ``ASKS`` cards per guest per agent per day."""
 	today = getdate(now_datetime())
 	asked = frappe.db.count(ASK, {"agent": agent, "guest_sender_id": sender, "asked_at": [">=", today]})
-	return asked < cint(frappe.conf.get(ASKS_KEY) or ASKS)
+	return asked < conf_limit(ASKS_KEY, ASKS)
 
 
 def clean_question(raw, limit: int = MAX_TEXT + 1) -> str:

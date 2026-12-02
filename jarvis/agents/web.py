@@ -321,9 +321,11 @@ def _refusal(row, person: str, kind: str, target, guest=None) -> str:
 
 
 def _guest_limit(kind: str) -> int:
+	from jarvis.agents.telegram_groups import conf_limit
+
 	if kind == SEARCH:
-		return cint(frappe.conf.get(GUEST_SEARCHES_CONF) or GUEST_SEARCHES)
-	return cint(frappe.conf.get(GUEST_READS_CONF) or GUEST_READS)
+		return conf_limit(GUEST_SEARCHES_CONF, GUEST_SEARCHES)
+	return conf_limit(GUEST_READS_CONF, GUEST_READS)
 
 
 def _guest_used_today(agent: str, sender: str, kind: str) -> int:

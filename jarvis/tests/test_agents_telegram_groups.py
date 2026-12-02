@@ -328,7 +328,15 @@ class TestAskTheOwner(GroupCase):
 		row = self.ask_row()
 		grant = tg.grant_key(self.account, CHAT, row.name)
 		self.assertEqual(out["action"], "rerun")
-		self.assertEqual(out["run"], {"session_key": grant, "prompt": row.question, "chat_id": CHAT})
+		self.assertEqual(
+			out["run"],
+			{
+				"session_key": grant,
+				"prompt": row.question,
+				"chat_id": CHAT,
+				"owner_name": tg._owner_first_name(OWNER),
+			},
+		)
 		self.assertEqual(row.question, f"@{BOT} what are our sales this month?")
 		self.assertEqual((row.status, row.decided_by_user), ("Allowed", OWNER))
 		self.assertEqual(frappe.db.get_value(SESSION, {"session_key": grant}, "user"), OWNER)
