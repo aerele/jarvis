@@ -951,29 +951,30 @@ describe("UserActivityPage URL (E13)", () => {
 	it("restores the earlier state on back and forward", async () => {
 		const w = await mountPage();
 		const range = defaultRange();
-		await w.findAll("input[type=date]")[0].setValue("2026-11-02");
+		const otherFrom = range.from === "2026-10-01" ? "2026-10-02" : "2026-10-01";
+		await w.findAll("input[type=date]")[0].setValue(otherFrom);
 		await w.find("form").trigger("submit");
 		await flushPromises();
 		await tabButton(w, "events").trigger("click");
 		await flushPromises();
-		expect(lastCall()).toMatchObject({ view: "events", from: "2026-11-02" });
+		expect(lastCall()).toMatchObject({ view: "events", from: otherFrom });
 		// back to the Apply entry (summary, new dates)
-		nav.route.query = { from: "2026-11-02" };
+		nav.route.query = { from: otherFrom };
 		await flushPromises();
 		expect(tabButton(w, "summary").attributes("aria-selected")).toBe("true");
-		expect(w.findAll("input[type=date]")[0].element.value).toBe("2026-11-02");
+		expect(w.findAll("input[type=date]")[0].element.value).toBe(otherFrom);
 		// back again to the page as it first opened
 		nav.route.query = { from: range.from };
 		await flushPromises();
 		expect(w.findAll("input[type=date]")[0].element.value).toBe(range.from);
 		expect(lastCall()).toMatchObject({ view: "summary", from: range.from });
 		// forward to the Events entry
-		nav.route.query = { tab: "events", from: "2026-11-02" };
+		nav.route.query = { tab: "events", from: otherFrom };
 		await flushPromises();
 		expect(tabButton(w, "events").attributes("aria-selected")).toBe("true");
 		// the Events answer for these filters is still held, so it shows without a refetch
 		expect(w.findAll("[data-test=event-row]")).toHaveLength(2);
-		expect(w.findAll("input[type=date]")[0].element.value).toBe("2026-11-02");
+		expect(w.findAll("input[type=date]")[0].element.value).toBe(otherFrom);
 	});
 });
 
