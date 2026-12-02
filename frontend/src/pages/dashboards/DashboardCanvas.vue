@@ -36,7 +36,10 @@
 		<template v-else>
 			<!-- A page error never hides the tiles that did render: banner only. -->
 			<div v-if="pageError" class="flex items-center gap-3 px-4 py-2">
-				<ErrorMessage :message="`This dashboard's page hit an error: ${pageError}`" />
+				<!-- Text, never ErrorMessage: it renders v-html and this text comes from the sandboxed page. -->
+				<div role="alert" class="whitespace-pre-line text-sm text-ink-red-4">
+					This dashboard's page hit an error: {{ pageError }}
+				</div>
 				<Button label="Retry" size="sm" :loading="building" @click="rebuild" />
 			</div>
 			<!-- sandbox: allow-scripts ONLY (no allow-same-origin, no allow-popups) -
@@ -481,10 +484,10 @@ function onMessage(e) {
 		}
 	} else if (d.type === "page-error") {
 		// The page's own script threw. Keep the frame: tiles that rendered stay
-		// visible. Only a crash before `ready` is a failed load.
+		// visible, and `ready` may still follow, so never emit an error state.
+		// Keep the spinner while live data is pending; handleData or the 8s valve ends it.
 		if (!pageError.value) pageError.value = String(d.message || "").slice(0, 300);
-		stopLoading();
-		if (!readyFired) emit("state", "error");
+		if (!hasSources || firstDataSettled) stopLoading();
 	} else if (d.type === "height") {
 		if (props.mode === "view") frameH.value = Math.max(480, Math.ceil(d.height || 0));
 	} else if (d.type === "data") {
