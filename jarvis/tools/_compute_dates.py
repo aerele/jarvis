@@ -9,10 +9,21 @@ with ``<, <=, >, >=, ==, !=`` (either operand order) against ISO text (``2026-09
 ``2026-09-01 10:30:00``), first turns the text into a date with ``getdate`` (into a
 datetime with ``get_datetime``).
 
+Precision follows the more precise side, so no comparison quietly drops a time:
+
+- a date against text with a time (``r.due_date <= now()``) compares as a date and
+  time, the date counting as its midnight;
+- a date and time against date-only text (``r.creation <= '2026-09-30'``) is ambiguous
+  (is the 30th included?) and an ordering refuses it with a TypeError that names both
+  fixes (``r.creation.date() <= getdate('2026-09-30')``, or a full time); ``==`` / ``!=``
+  answer not-equal, as plain Python always has.
+
 Everything else is the base type's: arithmetic (``date - date``, ``date + timedelta``
-stay this type), ``.month`` / ``.strftime``, ``isinstance(x, date)``, sorting, the hash
-(a dict key or set member is found by an ordinary date), ``str`` / JSON text and
-``repr``. Ordering against text that is not a valid ISO date (``'01-09-2026'``,
+stay this type), ``.month`` / ``.strftime``, ``isinstance(x, date)``, sorting, the hash,
+``str`` / JSON text and ``repr``. The hash is the date's, so a dict key or set member is
+found by an ordinary date but NOT by its text: ``'2026-09-01' in {r.posting_date for r
+in rows}`` is False even though ``r.posting_date == '2026-09-01'`` is True (a hash cannot
+match both a str and a date); build such sets from ``getdate(x)`` or ``str(x)``. Ordering against text that is not a valid ISO date (``'01-09-2026'``,
 ``'Paid'``) is refused with a TypeError naming the text, as plain Python refused it, now
 saying how to fix it. ``==`` / ``!=`` against such text answer not-equal, as they
 always have: Frappe's own code compares the values it is handed with text
@@ -24,11 +35,14 @@ from __future__ import annotations
 
 import datetime as _dt
 import functools
+import operator
 import re
 
 # ISO date, optionally with a time: what getdate / get_datetime read the same on every
 # site, whatever its date format setting.
-_ISO = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)?")
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)?", re.ASCII)
+# Length of a bare YYYY-MM-DD: anything longer carries a time.
+_DATE_ONLY_LEN = 10
 # Characters of the offending text an error message quotes.
 _QUOTE_CHARS = 60
 
@@ -59,17 +73,43 @@ def _parse(text: str, with_time: bool):
 	return value if isinstance(value, _dt.date) else None
 
 
-def _coerce(value, other, equality: bool):
-	"""``other`` ready to compare with ``value``: ISO text becomes a date (a datetime when
-	``value`` is one); other text is NotImplemented for an equality (unequal, as before)
-	and refused for an ordering; anything that is not text is returned as it is."""
-	if not isinstance(other, str):
-		return other
+def _refuse_day(value, text: str):
+	raise TypeError(
+		f"cannot order the date and time {value} against the date-only text {_quote(text)}: it is "
+		"unclear whether that whole day is included. Compare dates, e.g. "
+		f"value.date() <= getdate({_quote(text)}), or write the full time, e.g. "
+		"'2026-09-30 23:59:59'."
+	)
+
+
+def _plain(value):
+	"""``value`` as the plain base type, so comparing it never re-enters this module."""
+	if isinstance(value, _dt.datetime):
+		return _plain_datetime(value)
+	return _dt.date(value.year, value.month, value.day)
+
+
+def _pair(value, other: str, equality: bool):
+	"""``(left, right)`` plain values to compare ``value`` with the text ``other`` at the
+	more precise side's precision, or NotImplemented (an equality with text that is not
+	a comparable date answers unequal, as before). Refuses an ordering it cannot do
+	exactly."""
 	text = other.strip()
 	if _ISO.fullmatch(text):
-		parsed = _parse(text, isinstance(value, _dt.datetime))
-		if parsed is not None:
-			return parsed
+		has_time = len(text) > _DATE_ONLY_LEN
+		if isinstance(value, _dt.datetime):
+			if not has_time:
+				if equality:
+					return NotImplemented
+				_refuse_day(value, other)
+			parsed = _parse(text, True)
+			if parsed is not None:
+				return _plain(value), parsed
+		else:
+			parsed = _parse(text, has_time)
+			if parsed is not None:
+				left = _dt.datetime(value.year, value.month, value.day) if has_time else _plain(value)
+				return left, parsed
 	if equality:
 		return NotImplemented
 	_refuse(value, other)
@@ -80,28 +120,27 @@ class _TextCompare:
 
 	__slots__ = ()
 
-	def _other(self, other, equality: bool = False):
-		return _coerce(self, other, equality)
+	def _text(self, other: str, op, equality: bool = False):
+		pair = _pair(self, other, equality)
+		return NotImplemented if pair is NotImplemented else op(*pair)
 
 	def __lt__(self, other):
-		return super().__lt__(self._other(other))
+		return self._text(other, operator.lt) if isinstance(other, str) else super().__lt__(other)
 
 	def __le__(self, other):
-		return super().__le__(self._other(other))
+		return self._text(other, operator.le) if isinstance(other, str) else super().__le__(other)
 
 	def __gt__(self, other):
-		return super().__gt__(self._other(other))
+		return self._text(other, operator.gt) if isinstance(other, str) else super().__gt__(other)
 
 	def __ge__(self, other):
-		return super().__ge__(self._other(other))
+		return self._text(other, operator.ge) if isinstance(other, str) else super().__ge__(other)
 
 	def __eq__(self, other):
-		other = self._other(other, equality=True)
-		return NotImplemented if other is NotImplemented else super().__eq__(other)
+		return self._text(other, operator.eq, True) if isinstance(other, str) else super().__eq__(other)
 
 	def __ne__(self, other):
-		other = self._other(other, equality=True)
-		return NotImplemented if other is NotImplemented else super().__ne__(other)
+		return self._text(other, operator.ne, True) if isinstance(other, str) else super().__ne__(other)
 
 
 class date(_TextCompare, _dt.date):
