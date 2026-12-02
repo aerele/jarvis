@@ -1078,6 +1078,43 @@ class TestRoutineSaveCard(CardCase):
 		super().setUp()
 		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
 
+	def test_ask_first_from_the_tool_reaches_the_check_the_card_the_row_and_the_listing(self):
+		steps = [
+			{
+				"step": "erp.list",
+				"out": "q",
+				"params": {"doctype": "ToDo", "fields": ["name", "description"]},
+			},
+			{
+				"step": "erp.create_draft",
+				"params": {"doctype": "ToDo", "values_from": "q", "fields": ["description"]},
+			},
+		]
+		args = {"agent": self.agent.name, "title": "Copy to dos", "steps": steps, "ask_first": True}
+		self.agent = frappe._dict(self.agent)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "tools_json", '["get_list", "create_doc"]')
+		out = self.tool("propose_routine", **args)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["changes"], "Changes: asks you first")
+		card, sealed, token = self.parked("save_routine", args)
+		self.assertIn("Changes: asks you first.", card["will"])
+		self.assertIs(sealed["ask_first"], True)
+		with _as(OWNER):
+			self.assertTrue(confirm_tool(token)["ok"])
+		name = frappe.db.get_value(ROUTINE, {"title": "Copy to dos", "routine_owner": OWNER}, "name")
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "ask_first"), 1)
+		from jarvis.agents import self_routines
+
+		with _as(OWNER):
+			(entry,) = [
+				r for r in self_routines.list_routines(self.agent.name, OWNER) if r["routine"] == name
+			]
+		self.assertEqual(entry["changes"], "Changes: asks you first")
+		self.assertIn("Create a draft ToDo for each item of step 1", entry["steps"][1])
+		# without it, the default runs by itself
+		out = self.tool("propose_routine", **{**args, "ask_first": None, "title": "Other"})
+		self.assertEqual(out["changes"], "Changes: runs by itself")
+
 	def test_routine_card_shows_agent_trigger_steps_and_will_lines(self):
 		card, sealed, _token = self.parked("save_routine", {"agent": self.agent.name, **SALES_ARGS})
 		self.assertEqual(card["kind"], "routine")
