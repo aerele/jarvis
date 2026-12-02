@@ -143,10 +143,11 @@ _unrelated(
 
 _unrelated(
 	"jarvis.agents.api_channels",
-	"The caller's own Telegram link code and unlink for an agent they may use; shared chat identifiers grant no authority.",
+	"The caller's own Telegram link code and unlink for an agent they may use, and the owner's removal of a registered Telegram group (may_edit); shared chat identifiers grant no authority.",
 	"""
     start_channel_link
     unlink_channel
+    remove_channel_group
     """,
 )
 

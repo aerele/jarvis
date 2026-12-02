@@ -266,6 +266,48 @@
 										On Telegram this agent can only read. People link their own
 										Telegram from the panel.
 									</p>
+									<template v-if="groupsOffered">
+										<Switch
+											label="Use this agent in Telegram groups"
+											description="It answers when mentioned. Other people's ERP questions ask you first."
+											:modelValue="!!draft.telegram_groups"
+											:disabled="!editable"
+											data-groups-switch
+											@update:modelValue="
+												(v) => (draft.telegram_groups = v ? 1 : 0)
+											"
+										/>
+										<div
+											v-if="draft.telegram_groups && groupRows.length"
+											class="flex flex-col gap-1"
+											data-group-list
+										>
+											<div
+												v-for="g in groupRows"
+												:key="g.name"
+												class="flex items-center gap-3 rounded-lg bg-surface-gray-1 px-3 py-2"
+											>
+												<span
+													class="flex-1 truncate text-p-base text-ink-gray-8"
+													>{{ g.title || "Untitled group" }}</span
+												>
+												<Button
+													label="Remove"
+													:disabled="!editable"
+													:loading="removing === g.name"
+													@click="removeGroup(g)"
+												/>
+											</div>
+										</div>
+										<p
+											v-else-if="draft.telegram_groups"
+											class="text-p-sm text-ink-gray-5"
+											data-group-empty
+										>
+											No groups yet. Add the bot to a group and send /group
+											on there.
+										</p>
+									</template>
 								</template>
 								<ErrorMessage :message="errors.telegram || telegramProblem" />
 							</div>
@@ -353,6 +395,7 @@ const FIELDS = [
 	"computer_sites",
 	"telegram_enabled",
 	"telegram_bot_token",
+	"telegram_groups",
 	...EXTRAS.map((x) => x.key),
 ];
 // What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
@@ -371,6 +414,7 @@ const TAB_OF = {
 	computer_sites: "computer",
 	telegram_enabled: "telegram",
 	telegram_bot_token: "telegram",
+	telegram_groups: "telegram",
 	...Object.fromEntries(EXTRAS.map((x) => [x.key, "abilities"])),
 };
 const REFUSAL_ORDER = ["computer", "telegram", "abilities", "about"];
@@ -397,6 +441,7 @@ function fromAgent(a) {
 		telegram_enabled: a.telegram && a.telegram.enabled ? 1 : 0,
 		// typed by the owner and sent once; the saved token is never read back
 		telegram_bot_token: "",
+		telegram_groups: a.telegram && a.telegram.groups_enabled ? 1 : 0,
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -462,6 +507,30 @@ const extras = computed(() =>
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
+// Telegram groups (Amendments 29): offered only while the site switch is on; the owner sees the
+// registered groups by title and can remove one at once (as /group off there).
+const groupsOffered = computed(
+	() => !!(props.agent.telegram && props.agent.telegram.groups_offered)
+);
+const removed = ref([]);
+const groupRows = computed(() =>
+	((props.agent.telegram && props.agent.telegram.groups) || []).filter(
+		(g) => !removed.value.includes(g.name)
+	)
+);
+const removing = ref("");
+async function removeGroup(g) {
+	removing.value = g.name;
+	try {
+		await api.removeChannelGroup(props.agent.name, g.name);
+		removed.value = [...removed.value, g.name];
+		toast.success("Removed. The bot stays quiet in that group.");
+	} catch (e) {
+		errors.telegram = errMessage(e);
+	} finally {
+		removing.value = "";
+	}
+}
 // The runtime could not run the bot (this server cannot check Telegram senders): its own sentence.
 const telegramProblem = computed(() => {
 	const sync = props.agent.sync || {};

@@ -23,3 +23,15 @@ def unlink_channel(agent: str) -> dict:
 	"""``data``: ``{"agent": agent, "linked": False}``. Revokes the caller's own link to
 	this agent's bot; their next Telegram message gets the link hint."""
 	return {"ok": True, "data": channels.unlink(agent, frappe.session.user)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def remove_channel_group(agent: str, group: str) -> dict:
+	"""``data``: ``{"agent": agent, "group": group, "removed": True}``. The agent's owner removes
+	a registered Telegram group (as ``/group off`` there): the bot goes quiet in it, its waiting
+	asks close and its grants end (Amendments 29)."""
+	from jarvis.agents import telegram_groups
+
+	telegram_groups.remove_group(agent, group, frappe.session.user)
+	return {"ok": True, "data": {"agent": agent, "group": group, "removed": True}}

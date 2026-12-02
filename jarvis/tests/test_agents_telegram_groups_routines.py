@@ -215,3 +215,28 @@ class TestGroupSwitchFromChat(GroupRoutineCase):
 		self.settings({"action": "off", "what": "groups"}, user=OTHER, conv=conv)
 		# Refused or parked for the owner: nothing changes.
 		self.assertEqual(self.value("telegram_groups"), 1)
+
+
+class TestGroupsInTheDialog(GroupRoutineCase):
+	def test_the_owner_sees_the_groups_and_removes_one_a_shared_person_cannot(self):
+		from jarvis.agents import api_channels, card
+
+		row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
+		mine = card.agent_dto(row, OWNER)["telegram"]
+		self.assertTrue(mine["groups_enabled"] and mine["groups_offered"])
+		self.assertEqual(mine["groups"], [{"name": self.group, "title": "Sales team"}])
+		self.assertNotIn(CHAT, str(mine))
+		self.assertEqual(card.agent_dto(row, OTHER)["telegram"]["groups"], [])
+		frappe.set_user(OTHER)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				api_channels.remove_channel_group(self.agent.name, self.group)
+		finally:
+			frappe.set_user("Administrator")
+		frappe.set_user(OWNER)
+		try:
+			out = api_channels.remove_channel_group(self.agent.name, self.group)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertTrue(out["data"]["removed"])
+		self.assertEqual(frappe.db.get_value(tg.GROUP, self.group, "status"), "removed")

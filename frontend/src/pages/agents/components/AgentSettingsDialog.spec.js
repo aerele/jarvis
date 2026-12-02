@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
 	getAgent: vi.fn(),
 	deleteSiteLogin: vi.fn(),
 	saveSiteLogin: vi.fn(),
+	removeChannelGroup: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
@@ -857,6 +858,66 @@ describe("AgentSettingsDialog one Save across tabs", () => {
 		const w = await mountAt("telegram", { agent: agent() });
 		await w.find("[data-section='telegram'] .toggle").setValue(true);
 		await w.find("[data-section='telegram'] input.fc").trigger("keydown", { key: "Enter" });
+		expect(api.updateAgent).not.toHaveBeenCalled();
+	});
+});
+
+describe("AgentSettingsDialog Telegram groups", () => {
+	const withGroups = (telegram = {}) =>
+		agent({
+			telegram: {
+				enabled: true,
+				bot_username: "f0_bot",
+				linked: true,
+				token_set: true,
+				groups_enabled: false,
+				groups_offered: true,
+				groups: [],
+				...telegram,
+			},
+		});
+	const sec = (w) => w.find("[data-section='telegram']");
+	const groupSwitch = (w) => sec(w).find("[data-groups-switch] .toggle");
+
+	it("shows no group switch while the site offers no groups", async () => {
+		const w = await mountAt("telegram", { agent: withGroups({ groups_offered: false }) });
+		expect(sec(w).find("[data-groups-switch]").exists()).toBe(false);
+	});
+
+	it("has the switch with its help and saves it in update_agent", async () => {
+		api.updateAgent.mockResolvedValue(withGroups({ groups_enabled: true }));
+		const w = await mountAt("telegram", { agent: withGroups() });
+		expect(sec(w).text()).toContain("Use this agent in Telegram groups");
+		expect(sec(w).text()).toContain(
+			"It answers when mentioned. Other people's ERP questions ask you first."
+		);
+		await groupSwitch(w).setValue(true);
+		expect(sec(w).find("[data-group-empty]").text()).toContain("send /group on there");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { telegram_groups: 1 });
+	});
+
+	it("lists the registered groups by title and removes one at once", async () => {
+		api.removeChannelGroup.mockReset();
+		api.removeChannelGroup.mockResolvedValue({ removed: true });
+		const w = await mountAt("telegram", {
+			agent: withGroups({
+				groups_enabled: true,
+				groups: [
+					{ name: "g1", title: "Sales team" },
+					{ name: "g2", title: "Stores" },
+				],
+			}),
+		});
+		const list = () => sec(w).find("[data-group-list]");
+		expect(list().text()).toContain("Sales team");
+		expect(list().text()).toContain("Stores");
+		await list().find("[data-label='Remove']").trigger("click");
+		await flushPromises();
+		expect(api.removeChannelGroup).toHaveBeenCalledWith("UA-1", "g1");
+		expect(list().text()).not.toContain("Sales team");
+		expect(list().text()).toContain("Stores");
 		expect(api.updateAgent).not.toHaveBeenCalled();
 	});
 });

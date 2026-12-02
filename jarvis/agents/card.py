@@ -157,6 +157,22 @@ def agent_dtos(rows: list, user: str) -> list[dict]:
 	return [_build(row, user, extras) for row in rows]
 
 
+def _group_fields(row, is_owner: bool) -> dict:
+	from jarvis.agents import telegram_groups
+
+	offered = telegram_groups.site_on()
+	groups = (
+		[{"name": g.name, "title": g.title or ""} for g in telegram_groups.agent_groups(row.name)]
+		if is_owner and offered
+		else []
+	)
+	return {
+		"groups_enabled": bool(cint(row.get("telegram_groups"))),
+		"groups_offered": offered,
+		"groups": groups,
+	}
+
+
 def _build(row, user: str, extras: dict) -> dict:
 	is_owner = row.owner == user
 	from jarvis.chat import user_agents_api  # lazy: user_agent_sync imports this module
@@ -192,6 +208,9 @@ def _build(row, user: str, extras: dict) -> dict:
 				"linked": row.agent_id in extras["linked"],
 				# Only whether the owner saved a bot token, never the token (owner only).
 				"token_set": is_owner and row.name in extras["tokens"],
+				# Amendments 29: the group switch, whether the site offers groups, and the
+				# registered groups (owner only: titles, never chat ids).
+				**_group_fields(row, is_owner),
 			},
 			"is_owner": is_owner,
 			"can_edit": is_owner and access.may_edit(row.name, user),

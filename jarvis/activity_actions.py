@@ -105,6 +105,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_agents.search_share_targets": ("SKIPPED", "read"),
 	"jarvis.agents.api_agents.set_access": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.api_agents.update_agent": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
+	"jarvis.agents.api_channels.remove_channel_group": ("LOGGED", "group", "action", "Jarvis Channel Group", 0),
 	"jarvis.agents.api_channels.start_channel_link": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_channels.unlink_channel": ("LOGGED", None, "action", None, 0),
 	"jarvis.agents.api_computer.close_computer": ("LOGGED", "name", "action", "Jarvis User Agent", 0),

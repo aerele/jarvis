@@ -83,6 +83,8 @@ export const listSteps = () => post(RT + "list_steps");
 // -> {code, expires_at, bot_username}
 export const startChannelLink = (agent) => post(CH + "start_channel_link", { agent });
 export const unlinkChannel = (agent) => post(CH + "unlink_channel", { agent });
+export const removeChannelGroup = (agent, group) =>
+	post(CH + "remove_channel_group", { agent, group });
 
 // ── computer (the person's own, per agent; jarvis.agents.api_computer) ───────
 const CP = "jarvis.agents.api_computer.";

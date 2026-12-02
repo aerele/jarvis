@@ -684,6 +684,22 @@ NO_SUCH_GROUP = (
 GROUP_FELL_BACK = "The Telegram group is not available now, so the message went to the owner only."
 
 
+def remove_group(agent: str, group: str, user: str) -> None:
+	"""The owner's Remove in the settings dialog: the group row of this agent goes ``removed``
+	and its asks and grants close. Anyone else: PermissionError."""
+	if not access.may_edit(agent, user):
+		frappe.throw(
+			frappe._("This agent was not found, or it belongs to someone else."), frappe.PermissionError
+		)
+	row = frappe.db.get_value(
+		GROUP, {"name": group, "agent": agent}, ["name", "account", "chat_id"], as_dict=True
+	)
+	if not row:
+		frappe.throw(frappe._("This group was not found."), frappe.DoesNotExistError)
+	frappe.db.set_value(GROUP, row.name, {"status": REMOVED, "removed_at": now_datetime()})
+	close_for(row.account, chat=row.chat_id)
+
+
 def agent_groups(agent: str) -> list[dict]:
 	"""The agent's registered groups, ``{name, title}``, newest first."""
 	# system context: group rows are server-written; the caller checked who may see them.
