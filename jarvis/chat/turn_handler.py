@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import frappe
@@ -111,6 +112,34 @@ _YIELD_MEDIA_POLL_INTERVAL_S = 2.0
 _YIELD_MEDIA_POLL_TIMEOUT_S = 20.0
 
 
+@contextmanager
+def _keep_request_locals():
+	"""Hand the same ``local.cache`` / ``form_dict`` / ``role_permissions`` objects back after the
+	block. ``frappe.set_user`` (inside ``impersonate``) replaces all three with empty ones and
+	neither switch back restores them; the shared ``impersonate`` seam stays as it is.
+
+	Known, accepted: a cache delete made inside the block (``clear_document_cache`` after a
+	commit) lands in the temporary ``local.cache``, so the restored dict can still hold a value
+	the block deleted from Redis. Nothing here reads a cached doc of the doctypes written in
+	the block, and the delete runs again at the next commit."""
+	local = frappe.local
+	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
+	try:
+		yield
+	finally:
+		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+
+
+@contextmanager
+def _as_turn_owner(user: str):
+	"""Run the block AS ``user`` (``impersonate``: restores session user, sid, data; a no-op when
+	``user`` is already the session user) and keep the request locals (see above)."""
+	from jarvis._session import impersonate
+
+	with _keep_request_locals(), impersonate(user):
+		yield
+
+
 def persist_rich_outputs(
 	assistant_msg_name: str,
 	conversation_id: str,
@@ -125,6 +154,11 @@ def persist_rich_outputs(
 	finished turn. Shared by the worker's clean exit and snapshot recovery
 	(a recovered long turn is exactly the kind that produced charts).
 
+	The private Files are written AS ``user``, which must be the turn owner (the
+	conversation owner), never the user whose pump chain happens to serve the turn: Frappe
+	gives a File's owner every right on it. An empty or ``Guest`` ``user`` writes nothing,
+	makes no gateway call and logs one Error Log.
+
 	``media_rels`` (native ``MEDIA:`` marker paths, detected + stripped upstream
 	before egress) is passed on the delivering transports (direct relay inline;
 	pump via the Turn row in ``finalize``) and omitted on recovery (strip-but-
@@ -136,6 +170,40 @@ def persist_rich_outputs(
 	media_urls landed on the terminal itself, poll the transcript for the
 	image that arrives moments later (see ``_harvest_post_yield_media``).
 	Never raises."""
+	# First statement: before the FEFO gate and the (up to 20 s) transcript harvest.
+	if not user or user == "Guest":
+		frappe.log_error(
+			title="chat worker: rich outputs skipped, no turn owner",
+			message=(
+				f"run={run_id!r} message={assistant_msg_name!r} conversation={conversation_id!r} "
+				f"user={user!r} chain_user={frappe.session.user!r}"
+			),
+		)
+		return
+	with _as_turn_owner(user):
+		_persist_rich_outputs(
+			assistant_msg_name,
+			conversation_id,
+			user,
+			run_id,
+			turn_start_ms,
+			media_rels,
+			media_urls,
+			yield_continuation,
+		)
+
+
+def _persist_rich_outputs(
+	assistant_msg_name: str,
+	conversation_id: str,
+	user: str,
+	run_id: str,
+	turn_start_ms: int,
+	media_rels: list[str] | None,
+	media_urls: list[dict] | None,
+	yield_continuation: bool,
+) -> None:
+	"""The body of :func:`persist_rich_outputs`, run as the turn owner."""
 	# All four blocks below persist private Files/canvas metadata.  Do one server
 	# proof gate before any gateway fetch, generated-image pull, native MEDIA seed,
 	# or gateway media-block seed.  ``persist_canvases`` has its own gate because it
@@ -1182,16 +1250,10 @@ def _visible_as_uncached(chat_user: str) -> bool:
 	ones and neither switch back restores them, which would cold-start the rest of the
 	prompt assembly (and drop what a shared-conversation ``actor_permissions`` put there).
 	Snapshot and put the same objects back; the shared ``impersonate`` seam stays as is."""
-	from jarvis._session import impersonate
 	from jarvis.payment_calendar.visibility import can_view_payment_calendar
 
-	local = frappe.local
-	cache, form_dict, role_permissions = local.cache, local.form_dict, local.role_permissions
-	try:
-		with impersonate(chat_user):
-			return bool(can_view_payment_calendar())
-	finally:
-		local.cache, local.form_dict, local.role_permissions = cache, form_dict, role_permissions
+	with _as_turn_owner(chat_user):
+		return bool(can_view_payment_calendar())
 
 
 def _record_pc_handoff_goto(final: dict, conversation: str | None = None, run_id: str | None = None) -> None:
