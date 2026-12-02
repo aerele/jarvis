@@ -915,3 +915,47 @@ class TestGroupHints(GroupCase):
 				"text"
 			]
 		self.assertNotIn("/group on", text)
+
+
+class TestOwnerTurnReachesTheTools(GroupCase):
+	"""Live 2026-12-02: the owner's group turn must reach ``call_tool`` and get data, on a level
+	agent and on a legacy Custom-tools agent (the plugin bug was its own; this pins the site)."""
+
+	def _call(self, key, tool, args):
+		from jarvis import api
+
+		headers = {"X-Jarvis-Token": "tok", "X-Jarvis-Session": key}
+		with (
+			patch("jarvis.api._get_header", side_effect=lambda h: headers.get(h)),
+			patch("jarvis.api.validate_plugin_request", return_value=key),
+		):
+			frappe.set_user("Guest")
+			try:
+				return api._call_tool(tool, args)
+			finally:
+				frappe.set_user("Administrator")
+
+	def test_the_owner_reads_records_in_the_group_on_a_level_agent(self):
+		self.register()
+		key = self.msg(f"@{BOT} my open to dos?")["session_key"]
+		out = self._call(key, "get_list", {"doctype": "ToDo", "fields": ["name"], "limit": 1})
+		self.assertTrue(out["ok"], out)
+
+	def test_the_owner_reads_records_in_the_group_on_a_custom_tools_agent(self):
+		frappe.db.set_value(
+			DOCTYPE,
+			self.agent.name,
+			{
+				"ability_level": "",
+				"tools_json": '["create_doc", "get_doc", "get_list", "get_schema", "query"]',
+			},
+			update_modified=False,
+		)
+		self.register()
+		key = self.msg(f"@{BOT} my open to dos?")["session_key"]
+		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
+		out = self._call(key, "get_list", {"doctype": "ToDo", "fields": ["name"], "limit": 1})
+		self.assertTrue(out["ok"], out)
+		# The same key for a guest stays closed.
+		guest = self.guest_turn()
+		self.assertFalse(self._call(guest, "get_list", {"doctype": "ToDo"})["ok"])
