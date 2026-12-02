@@ -6,7 +6,9 @@ then be left out). Telegram sessions and routine runs are refused.
 
 ``action`` (Amendments 23), in the agent's own chat only: ``run``, ``off`` and ``stop`` run at
 once; ``on``, ``schedule`` (with ``trigger``) and ``delete`` ask on a card. ``seen`` is set by the
-gate when it seals the call, never by the model (``jarvis.agents.self_routines``)."""
+gate when it seals the call, never by the model (``jarvis.agents.self_routines``). ``send_to``
+(Amendments 29) takes ``deliver_to`` ("me" or "group:<title>"); ``group`` is the group row the
+gate resolved and sealed, checked again at Confirm."""
 
 from jarvis.agents import builder
 
@@ -21,6 +23,8 @@ def save_routine(
 	action: str | None = None,
 	routine: str | None = None,
 	seen: str | None = None,
+	deliver_to: str | None = None,
+	group: str | None = None,
 ) -> dict:
 	return builder.save_routine(
 		agent=agent,
@@ -32,4 +36,6 @@ def save_routine(
 		action=action,
 		routine=routine,
 		seen=seen,
+		deliver_to=deliver_to,
+		group=group,
 	)
