@@ -471,6 +471,11 @@ function onMessage(e) {
 			firstDataSettled = true;
 			stopLoading();
 		}
+	} else if (d.type === "page-error") {
+		// The page's own script crashed: the tile would sit on "Loading..." forever.
+		buildError.value = `This dashboard's page failed to load: ${String(d.message || "").slice(0, 300)}`;
+		stopLoading();
+		emit("state", "error");
 	} else if (d.type === "height") {
 		if (props.mode === "view") frameH.value = Math.max(480, Math.ceil(d.height || 0));
 	} else if (d.type === "data") {
