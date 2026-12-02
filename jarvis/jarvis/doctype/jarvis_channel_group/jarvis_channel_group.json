@@ -42,15 +42,13 @@
    "fieldtype": "Data",
    "label": "Group title",
    "in_list_view": 1,
-   "ignore_xss_filter": 1,
-   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
+   "description": "Plain text cleaned by the site: no control or bidi characters, < and > replaced by look-alikes."
   },
   {
    "fieldname": "bot_name",
    "fieldtype": "Data",
    "label": "Bot name",
-   "ignore_xss_filter": 1,
-   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
+   "description": "Plain text cleaned by the site: no control or bidi characters, < and > replaced by look-alikes."
   },
   {
    "fieldname": "status",

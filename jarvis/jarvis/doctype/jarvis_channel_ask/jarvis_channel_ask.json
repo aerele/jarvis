@@ -57,8 +57,7 @@
    "fieldname": "guest_name",
    "fieldtype": "Data",
    "label": "Guest name",
-   "ignore_xss_filter": 1,
-   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
+   "description": "Plain text cleaned by the site: no control or bidi characters, < and > replaced by look-alikes."
   },
   {
    "fieldname": "message_id",
@@ -69,8 +68,7 @@
    "fieldname": "question",
    "fieldtype": "Long Text",
    "label": "Question",
-   "ignore_xss_filter": 1,
-   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
+   "description": "Plain text cleaned by the site: no control or bidi characters, < and > replaced by look-alikes."
   },
   {
    "fieldname": "status",

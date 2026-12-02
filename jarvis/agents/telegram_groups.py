@@ -156,13 +156,20 @@ def active_group(account: str, chat: str, *, for_update: bool = False):
 	)
 
 
+# Markup is neutralised, never stored: "<" and ">" become look-alikes, so no value filled from
+# Telegram is ever HTML in Desk, and Frappe's sanitizer (which acts only on "<" or ">") leaves
+# the stored text exactly as cleaned (what the card shows is what an allowed run sends).
+_LOOK_ALIKES = str.maketrans({"<": "\u2039", ">": "\u203a"})
+
+
 def clean_name(raw, limit: int = NAME_MAX) -> str:
-	"""An untrusted name or text from Telegram, safe to show (R7): control, format (bidi,
-	zero-width) and private-use characters dropped, spaces folded, cut to ``limit``. Not
-	escaped: the caller escapes for HTML."""
+	"""An untrusted name or text from Telegram, safe to store and show (R7): control, format
+	(bidi, zero-width), private-use and unassigned characters dropped, every space run (line
+	breaks included) folded to one space, "<" and ">" replaced by look-alikes, cut to
+	``limit``. Idempotent. Still HTML-escaped wherever it is sent with markup."""
 	text = str(raw or "")
 	kept = "".join(" " if ch.isspace() else ch for ch in text if unicodedata.category(ch)[0] != "C")
-	return " ".join(kept.split())[:limit].strip()
+	return " ".join(kept.translate(_LOOK_ALIKES).split())[:limit].strip()
 
 
 def token_hash(token: str) -> str:
@@ -252,8 +259,8 @@ def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
 			"registered_by": user,
 			"registered_at": now_datetime(),
 			"removed_at": None,
-			"title": clean_name(_chat_title(row.name, chat), 140),
-			"bot_name": clean_name(_bot_first_name(row.name), 64),
+			"title": clean_name(_chat_title(row.name, chat)),
+			"bot_name": clean_name(_bot_first_name(row.name)),
 		}
 		if name:
 			frappe.db.set_value(GROUP, name, values)
@@ -303,7 +310,9 @@ def _admit_guest(row, account: str, chat: str, sender: str, message_id: str, tex
 			"chat_id": chat,
 			"guest_sender_id": sender,
 			"message_id": message_id,
-			"question": text,
+			# Cleaned once here (one character over the card's limit is kept, so an ask can
+			# still tell "too long"); the ask stores the shown text, byte for byte.
+			"question": clean_name(text, QUESTION_MAX + 1),
 			"status": "Open",
 		}
 	)
