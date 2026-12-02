@@ -47,7 +47,17 @@ CONF_IN_MB = "agents_channel_file_in_mb"
 CONF_OUT_MB = "agents_channel_file_out_mb"
 CONF_IN_DAY = "agents_channel_files_in_per_day"
 CONF_OUT_DAY = "agents_channel_files_out_per_day"
-DEFAULTS = {CONF_IN_MB: 20, CONF_OUT_MB: 20, CONF_IN_DAY: 30, CONF_OUT_DAY: 30}
+CONF_VOICE_DAY = "agents_channel_voice_per_day"
+DEFAULTS = {CONF_IN_MB: 20, CONF_OUT_MB: 20, CONF_IN_DAY: 30, CONF_OUT_DAY: 30, CONF_VOICE_DAY: 30}
+# Voice notes (Amendments 33): at most two minutes, and the transcript shown back is cut here.
+VOICE = "voice"
+VOICE_MAX_S = 120
+HEARD_MAX = 200
+VOICE_MIN_CHARS = 2
+# The provider call must end before the plugin's own wait for the answer (40 s) does.
+VOICE_STT_TIMEOUT_S = 25
+# A provider call was made (so it counts against the day) although no usable text came back.
+VOICE_SPENT_REASONS = ("empty_transcript", "stt_failed")
 # How long a file sent in names itself on the next change card ("Source file: ...").
 SOURCE_MIN = 30
 NAME_MAX = 80
@@ -85,11 +95,17 @@ BAD_TYPE = "I cannot read that kind of file. " + ALLOWED_LINE
 OLD_EXCEL = "I cannot read old Excel files (.xls). Save it as .xlsx and send it again."
 HEIC_IN = "I cannot read HEIC photos sent as a file. Send it as a photo instead."
 UNREADABLE = {"xls": ("old_excel", OLD_EXCEL), "heic": ("heic", HEIC_IN)}
-AUDIO_IN = "I cannot listen to voice messages or audio files yet. Please type your message."
+VOICE_OFF = "I cannot listen to voice messages right now. Please type your message."
+VOICE_EMPTY = "I could not make out that voice message. Please try again or type it."
+VOICE_TOO_LONG = "That voice message is too long (limit {0} minutes). Please send a shorter one or type it."
+DAY_CAP_VOICE = "You have sent me {0} voice messages today, which is the daily limit. Try again tomorrow."
+HEARD = 'I heard: "{0}"'
 EMPTY_IN = "That file is empty."
 NOT_TAKEN = "I could not take that file right now. Try again in a minute."
 DAY_CAP_IN = "You have sent me {0} files today, which is the daily limit. Try again tomorrow."
 NEUTRAL_PROMPT = "The person sent this file."
+# What the model reads for a voice note: their words, as text (same trust as typed text).
+VOICE_NOTE = "The person sent a voice message. What they said: {0}"
 TOO_BIG_OUT = "That file is too big to send here (limit {0} MB). Open it in Jarvis."
 DAY_CAP_OUT = "I have sent you {0} files today, which is the daily limit. Open them in Jarvis."
 GROUP_CARD = "{who}, send <b>{file}</b> to the group <b>{title}</b>? Everyone there will see it."
@@ -183,7 +199,7 @@ def take_in(signed_key: str, body: dict) -> dict:
 		return log.refused("too_big", TOO_BIG_IN.format(cap // MB))
 	kind = sniff(content, raw_name)
 	if kind == AUDIO:
-		return log.refused("audio", AUDIO_IN)
+		return _voice_in(log, place, user, row, content, raw_name)
 	if kind is None:
 		return log.refused("bad_type", BAD_TYPE)
 	if kind in UNREADABLE:
@@ -319,12 +335,207 @@ def source_line(user: str, agent: str) -> str:
 			"agent": agent,
 			"direction": "in",
 			"status": "allowed",
+			"kind": ["!=", VOICE],
 			"creation": [">=", add_to_date(now_datetime(), minutes=-SOURCE_MIN)],
 		},
 		"file_name",
 		order_by="creation desc",
 	)
 	return SOURCE_LINE.format(html.escape(name)) if name else ""
+
+
+# --- voice notes in (Amendments 33) ---------------------------------------------------------
+
+
+def voice_ready() -> bool:
+	"""True while the site can turn speech into text (the web chat's own check: voice features on
+	and a key resolvable). Never raises; the plugin's "you can understand voice" line follows it."""
+	from jarvis.chat import voice
+
+	try:
+		return voice.stt_state() == voice.STT_OK
+	except Exception:
+		return False
+
+
+def _voice_in(log: _Audit, place: Place, user: str, row, content: bytes, raw_name: str) -> dict:
+	"""A linked person's voice note or audio file: transcribe it from memory and drop it (no File,
+	no stored audio, no transcript in the audit row). ``{ok, voice, transcript, note, heard}``, or
+	``{ok: False, text}``. Caps: two minutes (read from the container when cheap, else by size) and
+	``agents_channel_voice_per_day`` provider calls per person and agent."""
+	from jarvis.chat import voice
+
+	log.kind = VOICE
+	log.duration = audio_seconds(content) or 0
+	if not voice_ready():
+		_voice_log("stt_off", row)
+		return log.refused("stt_off", VOICE_OFF)
+	if not _voice_fits(content, log.duration):
+		return log.refused("too_long", VOICE_TOO_LONG.format(VOICE_MAX_S // 60))
+	_lock_person(place, user)
+	if _voice_count_today(user, row.name) >= limit(CONF_VOICE_DAY):
+		return log.refused("day_cap", DAY_CAP_VOICE.format(limit(CONF_VOICE_DAY)))
+	cfg = voice.stt_config()
+	fmt = audio_format(content)
+	try:
+		if not cfg or not fmt:
+			raise ValueError("no_config")
+		text = voice._openrouter_transcribe(
+			content, fmt, cfg["model"], cfg["api_key"], read_timeout=VOICE_STT_TIMEOUT_S
+		)
+	except Exception as exc:
+		# The provider's own words stay out of the person's reply and of the response's messages.
+		frappe.local.message_log = []
+		_voice_log("stt_failed", row, type(exc).__name__)
+		return log.refused("stt_failed", VOICE_OFF, status="failed")
+	transcript = clean_transcript(text)
+	if sum(ch.isalnum() for ch in transcript) < VOICE_MIN_CHARS:
+		return log.refused("empty_transcript", VOICE_EMPTY)
+	log.write("allowed")
+	_say_heard(row, place, transcript)
+	return {
+		"ok": True,
+		"voice": True,
+		"kind": VOICE,
+		"transcript": transcript,
+		"note": VOICE_NOTE.format(transcript),
+	}
+
+
+def audio_format(content: bytes) -> str | None:
+	"""The provider's audio format name for ``content`` (from its bytes), or None."""
+	head = content[:16]
+	if head.startswith(b"OggS"):
+		return "ogg"
+	if head[:4] == b"RIFF" and content[8:12] == b"WAVE":
+		return "wav"
+	if head.startswith(b"fLaC"):
+		return "flac"
+	if content[4:8] == b"ftyp":
+		return "m4a"
+	if head.startswith(b"ID3") or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+		return "mp3"
+	return None
+
+
+def audio_seconds(content: bytes) -> int:
+	"""The length in whole seconds, read from the container when that is cheap (Ogg Opus and
+	Vorbis: the last page's position; WAV: the header; M4A: the movie header), else 0 (unknown:
+	MP3, FLAC). The sender controls these fields, so ``_voice_fits`` also bounds the bytes."""
+	try:
+		fmt = audio_format(content)
+		seconds = {"ogg": _ogg_seconds, "wav": _wav_seconds, "m4a": _m4a_seconds}.get(fmt or "")
+		return max(0, int(seconds(content) + 0.999)) if seconds else 0
+	except Exception:
+		return 0
+
+
+def _ogg_seconds(content: bytes) -> float:
+	head = content[:512]
+	if b"OpusHead" in head:
+		at = head.index(b"OpusHead")
+		rate, skip = 48000, int.from_bytes(head[at + 10 : at + 12], "little")
+	elif b"\x01vorbis" in head:
+		at = head.index(b"\x01vorbis")
+		rate, skip = int.from_bytes(head[at + 12 : at + 16], "little"), 0
+	else:
+		return 0
+	tail = content[-65536:]
+	page = tail.rfind(b"OggS")
+	if page < 0 or rate <= 0:
+		return 0
+	granule = int.from_bytes(tail[page + 6 : page + 14], "little", signed=True)
+	return max(0, granule - skip) / rate if granule > 0 else 0
+
+
+def _wav_seconds(content: bytes) -> float:
+	pos, byte_rate = 12, 0
+	while pos + 8 <= len(content):
+		chunk, size = content[pos : pos + 4], int.from_bytes(content[pos + 4 : pos + 8], "little")
+		if chunk == b"fmt ":
+			byte_rate = int.from_bytes(content[pos + 16 : pos + 20], "little")
+		elif chunk == b"data":
+			return min(size, len(content) - pos - 8) / byte_rate if byte_rate else 0
+		pos += 8 + size + (size & 1)
+	return 0
+
+
+def _m4a_seconds(content: bytes) -> float:
+	def boxes(start: int, end: int):
+		pos = start
+		while pos + 8 <= end:
+			size, kind = int.from_bytes(content[pos : pos + 4], "big"), content[pos + 4 : pos + 8]
+			if size < 8 or pos + size > end:
+				return
+			yield kind, pos + 8, pos + size
+			pos += size
+
+	for kind, start, end in boxes(0, len(content)):
+		if kind != b"moov":
+			continue
+		for inner, istart, _iend in boxes(start, end):
+			if inner == b"mvhd":
+				version = content[istart]
+				if version == 1:
+					scale = int.from_bytes(content[istart + 20 : istart + 24], "big")
+					length = int.from_bytes(content[istart + 24 : istart + 32], "big")
+				else:
+					scale = int.from_bytes(content[istart + 12 : istart + 16], "big")
+					length = int.from_bytes(content[istart + 16 : istart + 20], "big")
+				return length / scale if scale else 0
+	return 0
+
+
+def _voice_fits(content: bytes, seconds: int) -> bool:
+	"""At most two minutes. A known length is checked as given AND against the bytes it can hold
+	(the web chat's bitrate ceiling); an unknown length is charged at the full two minutes, so a
+	file with no readable length still has to be small enough to be two minutes at most."""
+	from jarvis.chat import voice
+
+	if seconds > VOICE_MAX_S:
+		return False
+	claimed = seconds or VOICE_MAX_S
+	room = claimed * (voice._MAX_AUDIO_BITRATE_BPS // 8) + voice._AUDIO_SIZE_HEADROOM_BYTES
+	return len(content) <= room
+
+
+def _voice_count_today(user: str, agent: str) -> int:
+	"""Provider calls this person made today: every transcript taken, and every call that came back
+	empty or failed (those cost too). A note refused before the call is not counted."""
+	base = {"user": user, "agent": agent, "direction": "in", "kind": VOICE, "creation": [">=", today()]}
+	return frappe.db.count(DOCTYPE, {**base, "status": "allowed"}) + frappe.db.count(
+		DOCTYPE, {**base, "status": ["!=", "allowed"], "reason": ["in", list(VOICE_SPENT_REASONS)]}
+	)
+
+
+def clean_transcript(text) -> str:
+	"""The transcript as one plain line: no control, invisible or direction characters, spaces
+	collapsed. Not cut here (the model gets all of it); ``heard_line`` cuts the shown part."""
+	return " ".join(_INVISIBLE.sub(" ", text if isinstance(text, str) else "").split())
+
+
+def heard_line(transcript: str) -> str:
+	"""``I heard: "<transcript>"``, the transcript cut at ``HEARD_MAX`` characters (an ellipsis marks
+	a cut). Plain text; the sender (``telegram_files.say``) escapes it for Telegram."""
+	shown = transcript if len(transcript) <= HEARD_MAX else transcript[: HEARD_MAX - 3].rstrip() + "..."
+	return HEARD.format(shown)
+
+
+def _say_heard(row, place: Place, transcript: str) -> None:
+	"""Show the person what was understood, before the answer (sent by the site, not the model)."""
+	from jarvis.agents import telegram_files
+
+	try:
+		telegram_files.say(row.name, place.chat, heard_line(transcript))
+	except Exception:
+		_voice_log("heard_not_sent", row)
+
+
+def _voice_log(reason: str, row, detail: str = "") -> None:
+	"""One log line with a reason code; never the audio, the transcript or the provider's words."""
+	frappe.logger("jarvis.channel_voice").warning(
+		"voice_in reason=%s agent=%s%s", reason, (row or {}).get("name") or "-", f" error={detail}" if detail else ""
+	)
 
 
 # --- OUT ------------------------------------------------------------------------------------
@@ -453,7 +664,7 @@ class _Audit:
 	def __init__(self, row, user, place: Place, direction: str, name: str, size: int):
 		self.row, self.user, self.place, self.direction = row, user, place, direction
 		self.file_name = clean_name(name) if name else ""
-		self.size, self.kind, self.file, self.tool = size, "", "", ""
+		self.size, self.kind, self.file, self.tool, self.duration = size, "", "", "", 0
 
 	def refused(self, reason: str, text: str, *, status: str = "refused") -> dict:
 		self.write(status, reason)
@@ -474,6 +685,7 @@ class _Audit:
 					"reason": reason,
 					"file_name": self.file_name[:140],
 					"size": self.size,
+					"duration_s": self.duration,
 					"kind": self.kind,
 					"file": self.file,
 					"tool": self.tool,
@@ -586,7 +798,8 @@ def _count_today(user: str, agent: str, direction: str) -> int:
 	(``carded``); the send after the approve is not counted again."""
 	base = {"user": user, "agent": agent, "direction": direction, "creation": [">=", today()]}
 	if direction == "in":
-		return frappe.db.count(DOCTYPE, {**base, "status": "allowed"})
+		# A voice note has its own daily count; it never eats the file allowance.
+		return frappe.db.count(DOCTYPE, {**base, "status": "allowed", "kind": ["!=", VOICE]})
 	return frappe.db.count(DOCTYPE, {**base, "status": "carded"}) + frappe.db.count(
 		DOCTYPE, {**base, "status": "allowed", "chat_kind": "private"}
 	)

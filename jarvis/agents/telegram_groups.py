@@ -289,6 +289,9 @@ def handle_message(signed_key: str, msg: dict) -> dict:
 			# Amendments 31: files may come and go in this person's turn (the extra is on).
 			full = frappe.db.get_value(user_agents.DOCTYPE, row.name, user_agents.ADDON_FILES)
 			out["files"] = user_agents.addon_on({user_agents.ADDON_FILES: full}, user_agents.ADDON_FILES)
+			from jarvis.agents import channel_files
+
+			out["voice"] = channel_files.voice_ready()
 		return out
 	if cint(msg.get("files")) > 0:
 		# Amendments 31: a guest never sends the agent a file; no turn, no ask.

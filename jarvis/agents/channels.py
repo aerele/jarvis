@@ -187,7 +187,14 @@ def channel_session(session_key: str, channel: str, account: str, sender_id: str
 		return {"linked": False, "hint": refusal}
 	_write_row(session_key, user)
 	# Amendments 31: whether files may come and go in this chat (the plugin's per-turn line).
-	return {"linked": True, "files": user_agents.addon_on(agent, user_agents.ADDON_FILES)}
+	from jarvis.agents import channel_files
+
+	return {
+		"linked": True,
+		"files": user_agents.addon_on(agent, user_agents.ADDON_FILES),
+		# Amendments 33: the site can turn a voice message into text now.
+		"voice": channel_files.voice_ready(),
+	}
 
 
 def channel_link_claim(code: str, channel: str, account: str, sender_id: str) -> dict:

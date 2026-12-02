@@ -240,10 +240,12 @@ class TestFilesInPrivate(FilesCase):
 			# The request limit is max_file_size too, and the bytes go base64.
 			self.assertEqual(cf.in_cap_bytes(), int(5 * cf.MB * 0.72))
 
-	def test_bad_types_and_audio_are_refused_plainly(self):
+	def test_bad_types_are_refused_plainly_and_audio_follows_the_voice_rules(self):
+		# Amendments 33: audio is a voice note now; with speech-to-text off it gets the voice line.
 		self.assertEqual(self.file_in(EXE, name="invoice.pdf"), {"ok": False, "text": cf.BAD_TYPE})
-		self.assertEqual(self.file_in(OGG, name="voice.ogg"), {"ok": False, "text": cf.AUDIO_IN})
-		self.assertEqual([r.reason for r in self.audit()], ["bad_type", "audio"])
+		with patch("jarvis.chat.voice.stt_state", return_value="unconfigured"):
+			self.assertEqual(self.file_in(OGG, name="voice.ogg"), {"ok": False, "text": cf.VOICE_OFF})
+		self.assertEqual([r.reason for r in self.audit()], ["bad_type", "stt_off"])
 
 	def test_a_pdf_named_jpg_is_stored_as_pdf(self):
 		out = self.file_in(PDF, name="scan.jpg")

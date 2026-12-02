@@ -17,6 +17,7 @@
   "reason",
   "file_name",
   "size",
+  "duration_s",
   "kind",
   "file",
   "source_doctype",
@@ -88,6 +89,12 @@
    "fieldname": "size",
    "fieldtype": "Int",
    "label": "Size (bytes)"
+  },
+  {
+   "fieldname": "duration_s",
+   "fieldtype": "Int",
+   "label": "Duration (seconds)",
+   "description": "A voice note's length when its file says; 0 when unknown."
   },
   {
    "fieldname": "kind",

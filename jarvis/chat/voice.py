@@ -313,7 +313,13 @@ def _is_no_speech(text: str) -> bool:
 	return not residue
 
 
-def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_key: str) -> str:
+def _openrouter_transcribe(
+	content: bytes,
+	audio_format: str,
+	model: str,
+	api_key: str,
+	read_timeout: int = _TRANSCRIBE_READ_TIMEOUT_S,
+) -> str:
 	"""Transcribe one complete recording through multimodal chat-completions.
 
 	There is one provider attempt. The desktop dictation store owns its retry,
@@ -348,7 +354,7 @@ def _openrouter_transcribe(content: bytes, audio_format: str, model: str, api_ke
 				_OPENROUTER_URL,
 				json=payload,
 				headers=headers,
-				timeout=(_CONNECT_TIMEOUT_S, _TRANSCRIBE_READ_TIMEOUT_S),
+				timeout=(_CONNECT_TIMEOUT_S, read_timeout),
 			)
 		except requests.Timeout:
 			last_error = "request timed out"
