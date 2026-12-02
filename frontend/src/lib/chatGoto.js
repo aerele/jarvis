@@ -62,6 +62,8 @@ export const REQUEST_WORDS_MAX = 2000;
 export const REQUEST_TURNS_MAX = 3;
 export const ANSWER_CHARS_MAX = 1500;
 
+// A clarifying question is not the answer the hand-off follows.
+const ASK_FENCE_RE = /```jarvis-ask[ \t]*(?:\n|$)/;
 const FENCED_BLOCK = /```[\s\S]*?(?:```|$)/g;
 
 const RECORD_CARD_FENCE_RE = /```(?:jarvis-action|confirm)[ \t]*(?:\n|$)/;
@@ -103,7 +105,7 @@ export function requestBefore(messages, messageId) {
 
 /**
  * The chat's own answer the goto follows: the latest assistant message before it that
- * is not itself a hand-off, fenced blocks removed, capped to ANSWER_CHARS_MAX keeping
+ * is not itself a hand-off or a clarifying question, fenced blocks removed, capped to ANSWER_CHARS_MAX keeping
  * the start (the headline and method come first). Stops at an earlier Dashboards
  * hand-off, since that answer was already sent to the builder.
  * @param {Array<{name: string, role: string, content: string}>} messages
@@ -118,7 +120,7 @@ export function answerBefore(messages, messageId) {
 		if (!m || m.role !== "assistant") continue;
 		const goto = parseGoto(m.content);
 		if (goto?.page === DASHBOARDS_PAGE) break;
-		if (goto) continue;
+		if (goto || ASK_FENCE_RE.test(String(m.content || ""))) continue;
 		const text = String(m.content || "")
 			.replace(FENCED_BLOCK, "")
 			.trim();

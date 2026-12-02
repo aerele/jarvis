@@ -1254,17 +1254,23 @@ test("the chat's answer and method reach the builder, without its cards, capped 
 		"7 items run short, site-wide, net of open POs.\n```jarvis-chart\n{}\n```\n" +
 		"x".repeat(ANSWER_CHARS_MAX);
 	const chat = [
-		{ name: "u1", role: "user", content: "What will run short?" },
+		{ name: "u1", role: "user", content: "What will run short this month? Show a chart." },
 		{ name: "a1", role: "assistant", content: answer },
 		{ name: "u2", role: "user", content: "Make this a daily dashboard." },
-		{ name: "a2", role: "assistant", content: goto("Daily shortfall.") },
+		{
+			name: "a2",
+			role: "assistant",
+			content: "A saved dashboard and a digest differ.\n```jarvis-ask\n{}\n```",
+		},
+		{ name: "u3", role: "user", content: "Here are my answers: 1. saved dashboard" },
+		{ name: "a3", role: "assistant", content: goto("Daily shortfall.") },
 	];
-	const method = answerBefore(chat, "a2");
+	const method = answerBefore(chat, "a3");
 	assert.ok(method.startsWith("7 items run short, site-wide, net of open POs."));
 	assert.ok(!method.includes("jarvis-chart") && Array.from(method).length === ANSWER_CHARS_MAX);
 	const seed = builderSeed("Daily shortfall.", "Make this a daily dashboard.", method);
 	assert.match(seed, /The chat answered this as: 7 items run short, site-wide/);
-	assert.equal(answerBefore([chat[0], chat[2], chat[3]], "a2"), "");
+	assert.equal(answerBefore([chat[0], chat[2], chat[3], chat[4], chat[5]], "a3"), "");
 	assert.equal(builderSeed("Brief.", "", ""), "Brief.");
 });
 
