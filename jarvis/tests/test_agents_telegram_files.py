@@ -78,8 +78,7 @@ class FilesCase(GroupCase):
 		self.addCleanup(self._wipe_files)
 		frappe.db.set_value(DOCTYPE, self.agent.name, user_agents.ADDON_FILES, 1, update_modified=False)
 		self.sent_files: list[tuple[str, dict, dict]] = []
-		self._start(patch("jarvis.agents.telegram_files.requests.post", side_effect=self._file_api))
-		self._start(patch("jarvis.agents.telegram_out.requests.post", side_effect=self._bot_api))
+		# One fake for every Bot API call: ``requests.post`` is one object, patched once by the base.
 		self.group_key = tg.person_key(self.account, CHAT, SENDER)
 		self.errors: list = []
 		self._start(
@@ -95,7 +94,9 @@ class FilesCase(GroupCase):
 			frappe.delete_doc("File", name, ignore_permissions=True, force=True)
 		frappe.db.commit()
 
-	def _file_api(self, url, data=None, files=None, timeout=None):
+	def _bot_api(self, url, json=None, timeout=None, data=None, files=None):
+		if files is None:
+			return super()._bot_api(url, json=json, timeout=timeout)
 		method = url.rsplit("/", 1)[-1]
 		self.sent_files.append((method, dict(data or {}), dict(files or {})))
 		return _resp({"message_id": 900})
