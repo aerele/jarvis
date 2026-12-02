@@ -96,7 +96,8 @@ def _insert_one(
 	doc = build_doc(doctype, values)
 	# Marks a document made through Jarvis: Behavioural Learning settles its
 	# auto-fills only against these (jarvis.learning.draft_fills._settle).
-	doc.flags.jarvis_created = True
+	if getattr(doc, "flags", None) is not None:
+		doc.flags.jarvis_created = True
 	if ignore_mandatory:
 		doc.flags.ignore_mandatory = True
 	if doctype == "Landed Cost Voucher":
