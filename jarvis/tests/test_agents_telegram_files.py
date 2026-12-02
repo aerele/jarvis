@@ -572,7 +572,7 @@ class TestFileCards(FilesCase):
 		out = self.park(tool="attach_to_doc", args=args)
 		self.assertTrue(out["ok"], out)
 		self.assertIn(f"Attach {fdoc.file_name} to ToDo {todo.name}?", self.sent()["text"])
-		decided = self.press()
+		decided = self.press(message_id=int(self.card().message_id))
 		self.assertTrue(decided["ok"], decided)
 		self.assertTrue(
 			frappe.db.exists("File", {"attached_to_doctype": "ToDo", "attached_to_name": todo.name})
