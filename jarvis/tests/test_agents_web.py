@@ -17,7 +17,7 @@ import re
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, now_datetime
+from frappe.utils import add_days, add_to_date, now_datetime
 
 from jarvis import api
 from jarvis.agents import api_agents, api_web, parity, self_settings, web
