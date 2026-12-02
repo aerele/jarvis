@@ -334,6 +334,22 @@ class TestDeterministicRoutines(_Base):
 		self.assertIn("source 2", text)
 		self.assertEqual(frappe.db.get_value(CARD, {"routine_run": run}, "status"), "Pending")
 
+	def test_a_run_with_no_chat_posts_its_card_in_the_owners_thread(self):
+		from jarvis.chat import user_agents
+
+		row = frappe.db.get_value("Jarvis User Agent", self.agent.name, "*", as_dict=True)
+		with _as(OWNER):
+			thread = user_agents.open_conversation(row)
+		# ``_post`` commits (it runs after the run's own commit): faked here, its words checked.
+		with patch("jarvis.agents.run_reply._post") as post:
+			run = self.run_now(self.ask_routine(), trigger="manual")
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		post.assert_called_once()
+		conversation, owner, content = post.call_args.args[:3]
+		self.assertEqual((conversation, owner), (thread, OWNER))
+		self.assertIn("waiting for your answer before it changes anything: 2 change(s)", content)
+		self.assertIn(f"/jarvis/approvals/{self.run_row(run).approval_request}", content)
+
 	def test_a_card_too_long_for_telegram_has_no_approve(self):
 		snap = {"items": [{"shown": {"change": "Create a ToDo", "description": "y" * 500}}] * 20, "will": []}
 		text, full = routine_ask.card_text("Big", snap)
@@ -396,11 +412,13 @@ class TestDeterministicRoutines(_Base):
 		)
 
 	def test_no_answer_reminds_once_then_expires_with_one_line(self):
+		# Counted from here: the shared test site keeps notices that other suites committed.
+		reminders, stopped = self.bell("Reminder"), self.bell("AF routine stopped")
 		run = self.run_now(self.ask_routine())
 		self.age(run, 5)
 		runner.reap_stuck_runs()
 		runner.reap_stuck_runs()
-		self.assertEqual(self.bell("Reminder"), 1, "one reminder, no more")
+		self.assertEqual(self.bell("Reminder") - reminders, 1, "one reminder, no more")
 		self.assertEqual(self.run_row(run).status, "waiting_approval")
 		self.age(run, 25)
 		runner.reap_stuck_runs()
@@ -408,7 +426,7 @@ class TestDeterministicRoutines(_Base):
 		self.assertEqual(row.status, "stopped")
 		self.assertIn("Expired. Nobody answered within 24 hours", row.error)
 		self.assertEqual(frappe.db.get_value(APPROVAL, row.approval_request, "status"), "Dismissed")
-		self.assertEqual(self.bell("AF routine stopped"), 1)
+		self.assertEqual(self.bell("AF routine stopped") - stopped, 1)
 		self.assertEqual(self.todos(), 2)
 
 	def test_the_hours_follow_the_site_config(self):
@@ -474,7 +492,7 @@ class TestDeterministicRoutines(_Base):
 
 	def test_a_routine_card_never_blocks_a_chat_change_card(self):
 		self.telegram()
-		self.run_now(self.ask_routine())
+		run = self.run_now(self.ask_routine())
 		self.assertFalse(
 			frappe.db.exists(
 				CARD,
@@ -495,7 +513,7 @@ class TestDeterministicRoutines(_Base):
 		with patch("jarvis.agents.telegram_cards.edit_message"), patch.object(frappe.db, "commit") as commit:
 			self.assertEqual(telegram_cards.expire_cards(), 0)
 		commit.assert_not_called()
-		self.assertEqual(frappe.db.count(CARD, {"routine_run": ["is", "set"], "status": "Pending"}), 1)
+		self.assertEqual(frappe.db.get_value(CARD, {"routine_run": run}, "status"), "Pending")
 
 	def test_narrowing_mid_run_asks_at_the_first_write(self):
 		routine = self.routine(self.list_step(), self.create_step())

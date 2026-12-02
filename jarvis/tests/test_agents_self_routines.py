@@ -122,7 +122,7 @@ class TestReads(SelfRoutineCase):
 				"approval": {"items": [{}, {}, {}]},
 			}
 		)
-		self.assertEqual(words["state"], "It is waiting for your approval: 3 items.")
+		self.assertEqual(words["state"], "It is waiting for your answer: 3 changes.")
 
 
 class TestNoCard(SelfRoutineCase):

@@ -253,9 +253,10 @@ class TestRunnerGaps(_Base):
 		_routine, run, _request = self.parked()
 		with _as(OWNER):
 			approval = api_routines.get_run(run)["data"]["approval"]
-		self.assertEqual(approval["labels"], {"description": "Description"})
-		# The approved keys are untouched.
-		self.assertTrue(all(set(i) == {"description"} for i in approval["items"]))
+		self.assertEqual(approval["labels"]["description"], "Description")
+		self.assertEqual(approval["labels"]["change"], "Change")
+		# The planned keys are untouched.
+		self.assertTrue(all(set(i) == {"change", "description"} for i in approval["items"]))
 
 	def test_field_labels_use_the_meta_then_a_readable_name(self):
 		from jarvis.agents.steps import plan
@@ -278,7 +279,7 @@ class TestRunnerGaps(_Base):
 		_routine, run, _request = self.parked()
 		state = json.loads(self.run_row(run).state_json)
 		snapshot = state[S.GATE_KEY][str(self.run_row(run).current_step)]
-		snapshot["items"] = [{"shown": {"description": f"row {i}"}, "writes": {}} for i in range(80)]
+		snapshot["items"] = [{"shown": {"description": f"row {i}"}, "args": {}} for i in range(80)]
 		frappe.db.set_value(RUN, run, "state_json", json.dumps(state))
 		with _as(OWNER):
 			self.assertEqual(len(api_routines.get_run(run)["data"]["approval"]["items"]), 50)
@@ -293,7 +294,7 @@ class TestRunnerGaps(_Base):
 		_routine, run, _request = self.parked()
 		with _as(OWNER):
 			approval = api_routines.get_run(run)["data"]["approval"]
-		self.assertIn({"description": stored}, approval["items"])
+		self.assertIn({"change": "Create a ToDo", "description": stored}, approval["items"])
 		self.assertEqual(approval["will"], ["Will create 3 ToDo drafts."])
 
 

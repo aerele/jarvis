@@ -1,13 +1,12 @@
-"""Routine runner reliability fixes (contract Amendments 19): one run at a time, an
-approval has an age, and access is checked before every step."""
+"""Routine runner reliability fixes (contract Amendments 19, 34): one run at a time (a run that
+waits for its owner's answer is replaced by a new one), a retry prepares and asks again, and
+access is checked before every step."""
 
 from __future__ import annotations
 
-from datetime import timedelta
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import now_datetime
 
 from jarvis.agents import door, routine_store, runner, triggers
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
@@ -46,27 +45,22 @@ class TestRunnerReliability(_Base):
 		with self.assertRaises(frappe.ValidationError):
 			runner.start(routine, trigger="manual", run_user=OWNER)
 
-	def test_start_refused_while_a_run_waits_for_approval(self):
+	def test_a_start_while_a_run_waits_for_its_answer_replaces_that_run(self):
 		routine = self.gated()
-		run = self.run_now(routine)
-		self.assertEqual(self.run_row(run).status, "waiting_approval")
-		for trigger in ("manual", "schedule", "document_event"):
-			with self.subTest(trigger=trigger):
-				if trigger != "manual":
-					routine_store.set_enabled(routine, True, owner=OWNER)
-				with self.assertRaises(frappe.ValidationError):
-					runner.start(
-						routine,
-						trigger=trigger,
-						run_user=OWNER,
-						context={"dedupe_key": f"{self.marker}-{trigger}"},
-					)
-		self.assertEqual(frappe.db.count(RUN, {"routine": routine}), 1)
+		routine_store.set_enabled(routine, True, owner=OWNER)
+		waiting = self.run_now(routine)
+		self.assertEqual(self.run_row(waiting).status, "waiting_approval")
+		fresh = runner.start(routine, trigger="schedule", run_user=OWNER, context={"dedupe_key": self.marker})
+		self.assertNotEqual(fresh, waiting)
+		self.assertEqual(self.run_row(waiting).status, "stopped")
+		self.assertEqual(frappe.db.count(RUN, {"routine": routine}), 2)
+		self.assertEqual(self.todos(), 2)
 
 	def test_schedule_and_document_event_starts_skip_every_active_status(self):
 		routine = self.enabled_routine()
 		first = runner.start(routine, trigger="manual", run_user=OWNER)
-		for status in ("queued", "running", "waiting_approval"):
+		# A waiting run is replaced instead (Amendments 34, the test above).
+		for status in ("queued", "running"):
 			frappe.db.set_value(RUN, first, "status", status)
 			for trigger in ("schedule", "document_event"):
 				with self.subTest(status=status, trigger=trigger), self.assertRaises(frappe.ValidationError):
@@ -125,20 +119,20 @@ class TestRunnerReliability(_Base):
 		with self.assertRaises(frappe.ValidationError):
 			runner.retry(old, OWNER)
 
-	# R7: an approval has an age
+	# R7 (Amendments 34): a retry prepares its changes again and asks again
 
 	def failed_after_one_write(self):
-		"""A gated run that wrote item 1 and failed on item 2; returns (run, request)."""
+		"""An "Ask me first" run that wrote item 1 and failed on item 2; returns (run, request)."""
 		run, request = self.park()
 		self.approve(request)
 		real = runner._write
 		calls = []
 
-		def second_fails(tool, args, run_name):
+		def second_fails(tool, args, run_name, *rest):
 			calls.append(args)
 			if len(calls) == 2:
 				return {"ok": False, "error": {"code": "InvalidArgumentError", "message": "Bad value."}}
-			return real(tool, args, run_name)
+			return real(tool, args, run_name, *rest)
 
 		with patch("jarvis.agents.runner._write", side_effect=second_fails):
 			runner.resume(run, OWNER)
@@ -147,48 +141,30 @@ class TestRunnerReliability(_Base):
 		self.forget_budget(self.agent.name)
 		return run, request
 
-	def test_retry_of_a_failed_run_within_24_hours_reuses_the_approval(self):
-		run, _request = self.failed_after_one_write()
-		retry = runner.retry(run, OWNER)
-		runner.execute(retry)
-		self.assertEqual(self.run_row(retry).status, "completed")
-		self.assertEqual(self.todos(), 4)  # item 1 not written again, item 2 written now
-		self.assertEqual([s.step_no for s in self.steps_of(retry)], [3])  # the gate did not ask again
-
-	def test_retry_of_a_stopped_run_asks_again_and_never_reuses_the_gate(self):
-		run, _request = self.failed_after_one_write()
-		frappe.db.set_value(RUN, run, "status", "stopped")  # the person pressed Stop mid-write
-		retry = runner.retry(run, OWNER)
-		runner.execute(retry)
-		row = self.run_row(retry)
-		self.assertEqual(row.status, "waiting_approval")  # parked at the gate again
-		self.assertNotEqual(row.approval_request, _request)
-		self.assertEqual(self.todos(), 3)  # nothing written without a new approval
-		self.approve(row.approval_request)
-		runner.resume(retry, OWNER)
-		self.assertEqual(self.run_row(retry).status, "completed")
-		self.assertEqual(self.todos(), 4)  # the committed item was still not written twice
-
-	def test_retry_of_a_failed_run_with_an_old_approval_asks_again(self):
-		run, request = self.failed_after_one_write()
-		old = now_datetime() - timedelta(hours=24, minutes=1)
-		frappe.db.set_value(APPROVAL, request, "decided_at", old)
-		retry = runner.retry(run, OWNER)
-		runner.execute(retry)
-		row = self.run_row(retry)
-		self.assertEqual(row.status, "waiting_approval")
-		self.assertEqual(self.todos(), 3)
-
-	def test_a_write_step_refuses_an_approval_older_than_24_hours(self):
-		run, request = self.park()
-		self.approve(request)
-		old = now_datetime() - timedelta(hours=24, minutes=1)
-		frappe.db.set_value(APPROVAL, request, "decided_at", old)
-		runner.resume(run, OWNER)
-		row = self.run_row(run)
-		self.assertEqual(row.status, "failed")
-		self.assertEqual(self.todos(), 2)
-		self.assertIn("Approve again", row.error)
+	def test_retry_of_a_failed_or_stopped_run_asks_again_for_what_is_left(self):
+		for status in ("failed", "stopped"):
+			with self.subTest(status=status):
+				run, request = self.failed_after_one_write()
+				frappe.db.set_value(RUN, run, "status", status)
+				retry = runner.retry(run, OWNER)
+				runner.execute(retry)
+				row = self.run_row(retry)
+				self.assertEqual(row.status, "waiting_approval")
+				self.assertNotEqual(row.approval_request, request)
+				self.assertEqual(self.todos(), 3, "nothing written without a new answer")
+				card = frappe.db.get_value(APPROVAL, row.approval_request, "context_md")
+				self.assertIn("Change 1", card)
+				self.assertNotIn("Change 2", card, "only the item not written yet")
+				self.approve(row.approval_request)
+				runner.resume(retry, OWNER)
+				self.assertEqual(self.run_row(retry).status, "completed")
+				self.assertEqual(self.todos(), 4)  # the committed item was not written twice
+				frappe.db.delete("ToDo", {"description": ["like", f"{self.marker} source%"], "owner": OWNER})
+				with _as(OWNER):
+					for i in (1, 2):
+						frappe.get_doc(
+							{"doctype": "ToDo", "description": f"{self.marker} source {i}"}
+						).insert()
 
 	# R10: access is checked before every step
 

@@ -743,7 +743,7 @@ class TestDailySummaryToMe(UserAgentCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "needs the words to send"):
 			self.routine(*steps)
 
-	def test_a_notice_alone_needs_no_gate_but_a_write_still_does(self):
+	def test_a_notice_alone_is_fine_but_a_vague_write_is_refused(self):
 		self.routine(
 			{"step": "notify.owner", "params": {"template": "Hello {title}"}},
 		)
