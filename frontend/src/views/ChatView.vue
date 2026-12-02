@@ -2384,7 +2384,9 @@
 									<path d="M12 9v4M12 17h.01" />
 								</svg>
 								<span class="jv-action-title">{{
-									pendingCardOf(pa)?.kind === "login_request"
+									["login_request", "login_consent"].includes(
+										pendingCardOf(pa)?.kind
+									)
 										? "Sign in needed"
 										: "Confirm before this runs"
 								}}</span>
@@ -2472,7 +2474,11 @@
 								Delete, cancel and amend still ask.
 							</p>
 							<div
-								v-if="pendingCardOf(pa)?.kind !== 'login_request'"
+								v-if="
+									!['login_request', 'login_consent'].includes(
+										pendingCardOf(pa)?.kind
+									)
+								"
 								class="jv-action-foot"
 							>
 								<template v-if="pendingCardOf(pa)?.approve_run">

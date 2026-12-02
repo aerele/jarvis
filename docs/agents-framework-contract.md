@@ -1517,15 +1517,39 @@ only `read` of a row to its person (System Manager gets no pass); every write is
 password lives only in Frappe's encrypted store; the `secret` column holds `********`; the
 controller refuses `get_password` for everyone, so `frappe.client.get_password` cannot read it.
 
-- `list_site_logins()` -> `[{name, host, username, label, last_used}]`.
+- `list_site_logins()` -> `[{name, host, username, label, last_used, created}]` (`created`: when the
+  login was first saved; a Replace keeps it).
 - `save_site_login(host, username, password, label=None, card=None, conversation=None)` ->
-  `{name, host, username, label, last_used, continued}`. Without `card`: the host is checked like a
+  `{name, host, username, label, last_used, created, continued}`. Without `card`: the host is checked like a
   browser address, https only. With `card` (the token of the caller's own WAITING `login_request`
   card): the host is the card's sealed one; a differing `host`, a card of another person, of another
   chat, or an answered card is refused; then the card is answered and the agent's turn continues
   ("The person saved a login for <host>. Sign in now." is the continuation's receipt line);
   `continued` says so. Password at most 256.
 - `delete_site_login(name)` -> `{name}`; the stored password goes too; a deleted user loses all.
+- **Per agent and asked first (security review 2026-12-02, B4).** A login is used only by the
+  agents its person allowed (`Jarvis Site Login Agent`: login, person, host, agent, `no_ask`). One
+  saved from an agent's card or Logins tab (`save_site_login(..., agent)`, required without `card`)
+  is allowed for that agent only; `allow_site_login(name, login)` allows another (the person's
+  click in that agent's Logins tab). Logins saved before this rule have no agent. Every sign-in
+  parks a `login_consent` card "Sign in to <host> as <user name>?" (host read from the browser),
+  answered ONLY by `confirm_site_login(card, conversation, remember)` from the person's own app
+  (a Confirm click, a typed yes, a batch or a tool call runs nothing); `remember` = "Do not ask
+  again for this site and this agent" (`no_ask`), undone by `ask_before_sign_in(name, login)`. A
+  login this agent may not use parks the `login_request` card (save in the popup). An
+  impersonated session cannot save, allow or confirm.
+- **One-time cards.** The sealed call carries `kind`, `login_name`, `card_id` (random), `lease`
+  and `parked_at`, all under the seal. `act` refuses any of them without the request flag that
+  only `save_site_login` / `confirm_site_login` set. A consent card types at most once (its
+  `card_id` is used up under the counter row lock), only on the box it parked on (same lease),
+  only while the page is on the sealed host, and within 15 minutes.
+- **Limits (S1, S2).** Every attempt that sends the password counts, whatever the box answers, per
+  person and site across all agents: 3 an hour, 10 a day, then "tell the person to take control";
+  60 s pause after a failure (a box refusal, an error, or `still_on_login` after the submit).
+  Counted in `Jarvis Site Login Limit` (one row per person and site), read LOCKED inside
+  `txn.current_reads` and written in the same lock before the password is read, so the cache
+  clear cannot reset it and two parallel sign-ins cannot both pass. The look clean-up window
+  after a sign-in runs while the attempt is open and 10 s after it ENDS.
 - **Exact host only.** A login saved for `example.com` is used only on `example.com`: never on
   `sub.example.com`, `examp1e.com` or `example.com.evil.net`. The lookup key is the host the pool
   reports for the top page at the moment of the sign-in (https only; in `list` mode it must be on
@@ -1570,8 +1594,14 @@ controller refuses `get_password` for everyone, so `frappe.client.get_password` 
 - `save_site_login` is refused ("Saved logins are not switched on for this workspace.");
   `list_site_logins` returns `[]`; `delete_site_login` still works.
 - `get_agent_limits()`, the AgentDTO and `get_computer` carry `logins_available: bool` (switch on and
-  the site offers the computer). The SPA hides "Saved logins" and "Add a login" and never opens a
-  sign-in dialog when it is false.
+  the site offers the computer). The SPA never opens a sign-in dialog when it is false.
+- **Logins tab (2026-12-02).** Agent settings always have a "Logins" tab, for every person who may
+  use the agent, owner or shared. It lists
+  the viewer's OWN logins (site, user name, saved date) with Replace (same site and user name, a new
+  password) and Delete, and "Add login"; empty: "No saved logins yet.". While `logins_available` is
+  false the tab stays and shows only "Saved logins are not switched on for this site yet." (no list
+  call, no Add). A login saves in its own popup, never with the settings' Save. The Computer tab is
+  the owner's only and no longer holds the logins.
 - Persona: the sign-in sentences are replaced by "When a site needs a login, a code or a payment,
   stop and ask the person to take control. Never ask for a password in the chat and never type one
   yourself." The `computer_open` note drops the sign-in action too.

@@ -16,7 +16,9 @@
 // consequence line; and on a sensitive card the record in full (a ``multiline``
 // value in its own block, an update's ``lines`` diff beside the full texts).
 import { computed, getCurrentInstance, ref } from "vue";
-import { Badge, Button } from "frappe-ui";
+import { Badge, Button, Checkbox, ErrorMessage } from "frappe-ui";
+import * as agentsApi from "@/api/agentsFramework";
+import { errMessage } from "@/lib/errors";
 
 import {
 	cardBannerOf,
@@ -48,6 +50,29 @@ const loginContinued = ref(false);
 function onLoginSaved(res) {
 	loginSaved.value = true;
 	loginContinued.value = !!(res && res.continued);
+}
+
+// The consent card (login_consent): a saved login this agent may use is typed only after this
+// person's own click here, never from the chat, a typed "yes" or a batch approval.
+const noAsk = ref(false);
+const consentBusy = ref(false);
+const consentDone = ref(false);
+const consentError = ref("");
+async function signInNow() {
+	consentBusy.value = true;
+	consentError.value = "";
+	try {
+		await agentsApi.confirmSiteLogin({
+			card: props.itemId,
+			conversation: props.card.conversation || "",
+			remember: noAsk.value,
+		});
+		consentDone.value = true;
+	} catch (e) {
+		consentError.value = errMessage(e);
+	} finally {
+		consentBusy.value = false;
+	}
 }
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
@@ -576,6 +601,43 @@ function tableNote(t) {
 				:page-title="card.page_title_untrusted || ''"
 				@saved="onLoginSaved"
 			/>
+		</template>
+
+		<!-- A saved login this agent may use: the person says yes here before it is typed. -->
+		<template v-else-if="card.kind === 'login_consent'">
+			<div class="jv-pcard-head" data-consent-head>{{ card.headline }}</div>
+			<p v-if="consentDone" class="jv-pcard-caption">Signing in.</p>
+			<template v-else>
+				<div v-if="card.origin" class="jv-pcard-site" data-site-check>
+					<div class="jv-pcard-origin break-all font-mono font-semibold" data-origin>
+						{{ card.origin }}
+					</div>
+					<div class="jv-pcard-caption">Check that this is the site you expect.</div>
+				</div>
+				<p class="jv-pcard-caption">
+					The agent types your saved login on this page. It never sees your password.
+				</p>
+				<Checkbox
+					v-if="itemId"
+					label="Do not ask again for this site and this agent"
+					:modelValue="noAsk"
+					data-no-ask
+					@update:modelValue="(v) => (noAsk = !!v)"
+				/>
+				<ErrorMessage :message="consentError" />
+				<div class="jv-pcard-actions">
+					<Button
+						v-if="itemId"
+						variant="solid"
+						label="Sign in"
+						:loading="consentBusy"
+						data-consent-yes
+						@click="signInNow"
+					/>
+					<span v-else class="jv-pcard-caption">Sign in from the chat.</span>
+					<Button v-if="canDismiss" label="Not now" @click="emit('dismiss')" />
+				</div>
+			</template>
 		</template>
 
 		<!-- everyday writes (Amendments 15): a plain headline, the records, and the exact

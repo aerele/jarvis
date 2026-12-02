@@ -175,9 +175,12 @@ _SENTENCES = {429: BUSY, 423: PERSON_IN_CONTROL, 404: GONE}
 # of the agent: the first means the person closed the window, the second that it is starting.
 RESTORING_NOTE = "Some kept files are still being copied back to the computer; they appear in a moment."
 RESTORING = "That file is still being copied back to the computer. Try again in a moment."
+# The box refuses a click that would show a typed password on the screen (S5).
+REVEAL_REFUSED = "That would show the typed password on the screen, so I did not click it."
 _CODE_SENTENCES = {
 	"browser_restarted": BROWSER_RESTARTED,
 	"browser_busy": BROWSER_STARTING,
+	"reveal_refused": REVEAL_REFUSED,
 	"restoring": RESTORING,  # the kept work folder is still arriving (the pool waited 10 s)
 }
 _NO_ROW_CODES = ("browser_restarted", "browser_closed", "restoring")
@@ -1088,19 +1091,35 @@ def act(
 	seal=None,
 	page_title=None,
 	path=None,
+	kind=None,
+	login_name=None,
+	card_id=None,
+	lease=None,
+	parked_at=None,
 ) -> dict:
 	"""Click an element, type into it, press a key, attach one file from ``/work/uploads`` to a
 	file field (``upload``: ``ref`` and ``path``), or sign in (``login``, RC23). A sign-in
 	takes the refs of the user name and password fields only: the login itself comes from
 	the person's saved logins, never from the model. ``host``, ``agent``, ``conversation``
-	and ``seal`` are the sealed sign-in request the gate parked (``login_precheck``); a
-	value the model sends for them is only ever checked against the seal."""
+	and ``seal`` (with ``kind`` and ``login_name``) are the sealed sign-in card the gate parked
+	(``login_precheck``); a value the model sends for them is only ever checked against the
+	seal."""
 	if action == "login":
 		if not logins_enabled():
 			# Before any pool call: nothing is parked, typed or sent.
 			return {"done": False, "message": LOGINS_OFF}
-		if seal is not None:
-			return login_saved(host, agent, conversation, seal)
+		sealed = {"card_id": card_id, "lease": lease, "parked_at": parked_at}
+		if any(v is not None for v in (seal, kind, login_name, card_id, lease, parked_at)):
+			# A sealed sign-in runs only inside the person's own answer to its card in the app
+			# (save_site_login / confirm_site_login set this request's flag). From a tool call
+			# (the model) these values are refused, never used.
+			if not frappe.flags.get("jarvis_login_card_save"):
+				return {"done": False, "message": LOGIN_ASK_FIRST}
+			if kind == KIND_CONSENT:
+				return login_consented(
+					host, agent, conversation, seal, login_name, username_ref, password_ref, submit, sealed
+				)
+			return login_saved(host, agent, conversation, seal, sealed)
 		return login(username_ref, password_ref, submit)
 	if action not in _ACTS:
 		raise InvalidArgumentError("action must be click, type, press, upload or login.")
@@ -1175,17 +1194,35 @@ LOGIN_WAIT = (
 	"them and end your turn: do not ask for the password in the chat and do not type it. You "
 	"will be told when the login is saved."
 )
+# B4: a saved login is typed only after the person says yes on a card in the app.
+LOGIN_CONSENT_WAIT = (
+	"The person is being asked in Jarvis on the web to confirm signing in to {host}. Wait for "
+	"them and end your turn. You will be told when you are signed in."
+)
 LOGIN_SAVED = "The person saved a login for {host}. Sign in now."
 LOGIN_NOT_SAVED = "No login was saved for {host}, so I did not sign in."
 LOGIN_NONE = "No login is saved for {host}. Use the sign-in action again to ask the person."
-LOGIN_USE_BUTTON = "Use the Sign in button to add your login."
+LOGIN_USE_BUTTON = "Use the Sign in button on the card."
+LOGIN_ASK_FIRST = (
+	"The person must confirm this sign-in in Jarvis on the web. Use the sign-in action again "
+	"and wait for them."
+)
+LOGIN_CONSENT_GONE = "The saved login is no longer allowed for this agent, so I did not sign in."
 HOST_CHANGED = "The page changed before I could sign in. I did not type the password."
 LOGIN_REFUSED = "I could not sign in on this page. I did not type the password."
 LOGIN_NOT_SECURE = "This page does not use https, so I will not sign in on it."
 LOGIN_FAILED = "The sign-in did not work. Look at the page to see why."
+LOGIN_STILL_ASKS = (
+	"The page still asks for a password, so the sign-in probably did not work. Do not try "
+	"again now: tell the person in one plain sentence."
+)
 LOGIN_PAUSED = (
 	"The last sign-in on this site did not work a moment ago. Do not try again now: tell the "
 	"person in one plain sentence."
+)
+LOGIN_LIMIT = (
+	"The sign-in to {host} was tried too often. Do not try again: tell the person to take "
+	"control of the computer and sign in themselves."
 )
 LOGIN_ALREADY_ASKED = "The person is already being asked to sign in to {host}. Wait for them."
 LOGIN_TOO_MANY = (
@@ -1198,6 +1235,8 @@ LOGIN_CARD_BODY = (
 	"The agent needs to sign in to this website. Your login is saved privately for you, and the "
 	"agent never sees your password."
 )
+LOGIN_CONSENT_TITLE = "Sign in to {host} as {username}?"
+LOGIN_CONSENT_BODY = "The agent types your saved login on this page. It never sees your password."
 # The pool's refusals of a sign-in that typed nothing (design section 14, security review).
 # Each reads as one plain sentence; the code itself goes only to the audit row.
 LOGIN_POOL_CODES = {
@@ -1207,24 +1246,42 @@ LOGIN_POOL_CODES = {
 	"fields_not_in_one_form": LOGIN_REFUSED,
 	"cross_origin_form": LOGIN_REFUSED,
 	"not_a_post_form": LOGIN_REFUSED,
+	"not_a_sign_in_form": LOGIN_REFUSED,
 	"login_failed": LOGIN_FAILED,
 }
+# S1 + S2 of the review: every ATTEMPT (a call that sends the password to the pool) counts,
+# whatever the box answers (the box cannot know whether the site accepted it), per person and
+# site across all their agents. Counted from the audit rows in the database, so the periodic
+# cache clear cannot reset them.
 LOGIN_PAUSE_S = 60  # no second try with the password on that site after a failure
-LOGIN_MAX_FAILURES = 3  # then the person must press Sign in again (a new request card)
-LOGIN_FAILURES_TTL_S = 3600
+LOGIN_ATTEMPTS_PER_HOUR = 3
+LOGIN_ATTEMPTS_PER_DAY = 10
 LOGIN_HIDE_S = 10  # what ``look`` returns is cleaned this long after a sign-in
 LOGIN_REQUESTS_PER_CHAT = 3
 LOGIN_REQUESTS_WINDOW_S = 600
 MAX_PAGE_TITLE = 120
+LIMIT = "Jarvis Site Login Limit"
+LOGIN_CARD_TTL_S = 900  # a sign-in card answered later than this types nothing
+MAX_USED_CARDS = 50
+LOGIN_BUSY = "Another sign-in to {host} is running. Wait for it, then look at the page."
+LOGIN_CARD_OLD = (
+	"This sign-in card is too old or the computer was opened again. Use the sign-in action again."
+)
+KIND_REQUEST = "request"  # no login this agent may use: the person saves one in a popup
+KIND_CONSENT = "consent"  # a login the agent may use: the person says yes before it is typed
+# An attempt's audit row: ``detail`` = "attempt <login> open" while it runs, "attempt <login>"
+# after a success, "attempt <login> <code>" after a failure; ``modified`` = when it ended.
+ATTEMPT = "attempt"
+OPEN_MARK = "open"
+LOGIN_HIDE_CAP_S = 3600  # an attempt that never ended (a crash) hides for the box's life
 _VALUE_ATTR = re.compile(r"""(\bvalue\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s\]\)>,]+)""", re.IGNORECASE)
 
 
 def login(username_ref, password_ref, submit=None) -> dict:
-	"""Sign in on the open page with the chatting person's saved login for the page's host.
-	The pool types the login only when the page is still on that host and the refs are a
-	real user name and password field of one same-origin form; otherwise it types nothing.
-	The answer names the user name; the password never leaves this function but in the one
-	call to the pool."""
+	"""The model's sign-in call that reached the tool: the gate parks a card for every
+	sign-in the person did not pre-approve (``login_needs_request``), so this types only a
+	login the person allowed for this agent AND marked "Do not ask again" for it. Anything
+	else answers in plain words and types nothing."""
 	from jarvis.agents import site_logins
 
 	ctx = _context()
@@ -1233,27 +1290,237 @@ def login(username_ref, password_ref, submit=None) -> dict:
 	if not row:
 		raise InvalidArgumentError(NOT_OPEN)
 	started = time.monotonic()
+	host, refused = _login_page(ctx, row, started)
+	if refused:
+		return refused
+	saved, count = site_logins.pick(ctx.person, host, ctx.agent)
+	if not saved:
+		_audit(ctx, row.name, "login", host, started, ok=False)
+		return {"done": False, "message": LOGIN_NONE.format(host=host)}
+	if not site_logins.no_ask(saved.name, ctx.agent):
+		# The gate parks a consent card here; this holds even when it could not.
+		_audit(ctx, row.name, "login", host, started, ok=False)
+		return {"done": False, "message": LOGIN_ASK_FIRST}
+	return _type_login(ctx, row, host, saved, count, refs, submit, started)
+
+
+def _login_page(ctx, row, started) -> tuple[str, dict | None]:
+	"""``(host, None)`` when a sign-in may go on: the page's real host (from the pool), not
+	paused, under the limits. Else ``("", the answer)`` with its audit row written."""
 	try:
 		if row.control == "person" and _pool_holder(row) == "person":
 			raise ComputerError(PERSON_IN_CONTROL, 423)
 		host, _title = _page_host(row, ctx.sites)
 	except ComputerError as exc:
-		return _failed(ctx, row, "login", "", started, exc)
+		return "", _failed(ctx, row, "login", "", started, exc)
 	except InvalidArgumentError as exc:
 		_audit(ctx, row.name, "login", "", started, ok=False)
-		return {"done": False, "message": str(exc)}
-	if frappe.cache().get_value(_login_key("pause", ctx, host)):
-		_audit(ctx, row.name, "login", f"{host} paused", started, ok=False)
-		return {"done": False, "message": LOGIN_PAUSED}
-	if _too_many_failures(ctx, host):
-		# The gate parks a new request card here; this holds even when it could not.
-		_audit(ctx, row.name, "login", f"{host} too_many_failures", started, ok=False)
-		return {"done": False, "message": LOGIN_PAUSED}
-	saved, count = site_logins.pick(ctx.person, host)
-	password = site_logins.secret_of(saved.name) if saved else None
+		return "", {"done": False, "message": str(exc)}
+	refusal = login_limit(ctx.person, host)
+	if refusal:
+		_audit(ctx, row.name, "login", host, started, ok=False, detail="refused")
+		return "", {"done": False, "message": refusal}
+	return host, None
+
+
+_LIMIT_FIELDS = ["name", "attempts", "failed_at", "used_cards"]
+
+
+def _limit_name(person: str, host: str) -> str:
+	return hashlib.sha256(f"site-login-limit\n{person}\n{host}".encode()).hexdigest()[:32]
+
+
+def _json_list(raw) -> list:
+	import json
+
+	try:
+		value = json.loads(raw or "[]")
+	except (TypeError, ValueError):
+		return []
+	return value if isinstance(value, list) else []
+
+
+def _recent(raw, now: float) -> list[float]:
+	return [t for t in _json_list(raw) if isinstance(t, int | float) and now - t < 86400]
+
+
+def _limit_refusal(row, host: str) -> str | None:
+	from frappe.utils import get_datetime
+
+	now = time.time()
+	if row.failed_at and (now_datetime() - get_datetime(row.failed_at)).total_seconds() < LOGIN_PAUSE_S:
+		return LOGIN_PAUSED
+	attempts = _recent(row.attempts, now)
+	if (
+		sum(1 for t in attempts if now - t < 3600) >= LOGIN_ATTEMPTS_PER_HOUR
+		or len(attempts) >= LOGIN_ATTEMPTS_PER_DAY
+	):
+		return LOGIN_LIMIT.format(host=host)
+	return None
+
+
+def login_limit(person: str, host: str) -> str | None:
+	"""The plain refusal when the person's sign-ins to ``host`` are paused (a failure in the
+	last minute) or over the limits (3 an hour, 10 a day, all agents together), else None.
+	A plain read for the early answer; ``_claim_attempt`` decides under the row lock."""
+	row = frappe.db.get_value(LIMIT, _limit_name(person, host), _LIMIT_FIELDS, as_dict=True)
+	return _limit_refusal(row, host) if row else None
+
+
+def _limit_row(person: str, host: str) -> frappe._dict:
+	"""The person's counter row for ``host``, made when missing, read LOCKED as committed now:
+	a parallel sign-in to the same site waits here until this transaction ends. Call inside
+	``txn.current_reads`` (the caller also writes the row there)."""
+	name = _limit_name(person, host)
+	if not frappe.db.exists(LIMIT, name):
+		frappe.db.savepoint("jarvis_login_limit")
+		try:
+			doc = frappe.new_doc(LIMIT)
+			doc.update({"person": person, "host": host, "attempts": "[]", "used_cards": "[]"})
+			doc.name = name
+			doc.db_insert()
+		except frappe.DuplicateEntryError:
+			# A parallel first sign-in made it: lock theirs.
+			frappe.db.rollback(save_point="jarvis_login_limit")
+	return frappe.db.get_value(LIMIT, name, _LIMIT_FIELDS, as_dict=True, for_update=True)
+
+
+def _claim_attempt(person: str, host: str, card: str | None = None) -> tuple[str | None, float | None]:
+	"""``(refusal, None)``, or ``(None, stamp)`` with one attempt counted. Decided and written
+	under the lock of the person's counter row for ``host``, so two parallel sign-ins cannot
+	both pass the limits. ``card``: the one-time id of a sign-in card; a used one is refused."""
+	try:
+		with txn.current_reads():
+			return _claim_locked(person, host, card)
+	except frappe.QueryTimeoutError:
+		# Lock wait timeout: only this statement rolled back; another sign-in holds the site.
+		return LOGIN_BUSY.format(host=host), None
+
+
+def _claim_locked(person: str, host: str, card: str | None) -> tuple[str | None, float | None]:
+	"""``_claim_attempt`` inside ``current_reads``: the locked read AND the write both act on
+	the row as committed now (a write after the block would fail with 1020)."""
+	import json
+
+	row = _limit_row(person, host)
+	values = {}
+	used = _json_list(row.used_cards)
+	if card:
+		if card in used:
+			return LOGIN_CARD_OLD, None
+		values["used_cards"] = json.dumps([*used, card][-MAX_USED_CARDS:])
+	refusal = _limit_refusal(row, host)
+	stamp = None
+	if not refusal:
+		stamp = time.time()
+		values["attempts"] = json.dumps([*_recent(row.attempts, stamp), stamp])
+	if values:
+		frappe.db.set_value(LIMIT, row.name, values, update_modified=False)
+	return refusal, stamp
+
+
+def _keep_if_rolled_back(person: str, host: str, stamp: float) -> None:
+	"""The attempt (and a pause) must outlive a rollback of the tool call's transaction: an
+	error after the password was sent would otherwise erase the count with it. Not covered:
+	a worker killed mid-call (nothing runs then); the hour and day limits still hold for the
+	attempts committed before."""
+	if frappe.flags.in_test and not frappe.flags.jarvis_keep_attempts_in_test:
+		return  # a test's own rollback must not commit rows into the test site
+
+	def again():
+		import json
+
+		try:
+			with txn.current_reads():
+				row = _limit_row(person, host)
+				attempts = _recent(row.attempts, time.time())
+				if stamp not in attempts:
+					attempts.append(stamp)
+				frappe.db.set_value(
+					LIMIT,
+					row.name,
+					{"attempts": json.dumps(attempts), "failed_at": now_datetime()},
+					update_modified=False,
+				)
+			# The request's transaction was rolled back, so the runtime commits nothing more
+			# for it: the count of a password that may have been sent is committed on its own.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the comment above
+		except Exception:
+			frappe.db.rollback()
+
+	frappe.db.after_rollback.add(again)
+
+
+def _uncount(person: str, host: str, stamp: float) -> None:
+	"""Nothing was typed after all (the person holds control, the window was closed): the
+	attempt is taken back. Still under the row lock of this transaction."""
+	import json
+
+	name = _limit_name(person, host)
+	with txn.current_reads():
+		raw = frappe.db.get_value(LIMIT, name, "attempts", for_update=True)
+		attempts = [t for t in _json_list(raw) if t != stamp]
+		frappe.db.set_value(LIMIT, name, "attempts", json.dumps(attempts), update_modified=False)
+
+
+def _note_failure(person: str, host: str) -> None:
+	with txn.current_reads():
+		frappe.db.set_value(
+			LIMIT, _limit_name(person, host), "failed_at", now_datetime(), update_modified=False
+		)
+
+
+def _start_attempt(ctx, session: str, host: str, login_name: str) -> str:
+	"""The attempt's audit row, written BEFORE the password goes to the pool: it counts even
+	when the call never answers."""
+	doc = frappe.get_doc(
+		{
+			"doctype": ACTION,
+			"session": session,
+			"agent": ctx.agent,
+			"person": ctx.person,
+			"action": "login",
+			"target": host,
+			"ok": 0,
+			"detail": f"{ATTEMPT} {login_name} {OPEN_MARK}",
+		}
+	).insert(ignore_permissions=True)
+	return doc.name
+
+
+def _end_attempt(name: str, login_name: str, started: float, code: str = "") -> None:
+	frappe.db.set_value(
+		ACTION,
+		name,
+		{
+			"ok": 0 if code else 1,
+			"duration_ms": int((time.monotonic() - started) * 1000),
+			"detail": f"{ATTEMPT} {login_name} {code}".strip()[:140],
+		},
+		# ``modified`` = when the attempt ended: the hide window after a sign-in starts here.
+		update_modified=True,
+	)
+
+
+def _type_login(
+	ctx, row, host: str, saved, count: int, refs: dict, submit, started: float, card: str | None = None
+) -> dict:
+	"""Send the saved login to the pool for this page and answer the model. The password
+	never leaves this function but in the one call to the pool. The attempt is counted (and a
+	sign-in card used up) under the counter row lock BEFORE the password is read."""
+	from jarvis.agents import site_logins
+
+	refusal, stamp = _claim_attempt(ctx.person, host, card)
+	if refusal:
+		_audit(ctx, row.name, "login", host, started, ok=False, detail="refused")
+		return {"done": False, "message": refusal}
+	_keep_if_rolled_back(ctx.person, host, stamp)
+	password = site_logins.secret_of(saved.name)
 	if not password:
+		_uncount(ctx.person, host, stamp)
 		_audit(ctx, row.name, "login", host, started, ok=False)
 		return {"done": False, "message": LOGIN_NONE.format(host=host)}
+	attempt = _start_attempt(ctx, row.name, host, saved.name)
 	code, answer = "", None
 	try:
 		answer = pool_call(
@@ -1271,34 +1538,34 @@ def login(username_ref, password_ref, submit=None) -> dict:
 		)
 		if not isinstance(answer, dict) or answer.get("ok") is False:
 			code = "not_ok"
+		elif answer.get("still_on_login"):
+			# After the submit the page still shows a password field: most likely refused.
+			code = "still_on_login"
 	except ComputerError as exc:
-		if exc.status == 423:
-			password = None
-			return _failed(ctx, row, "login", "", started, exc)
-		if exc.code in _CODE_SENTENCES:
-			# The window was closed or is starting: nothing was typed, so this is no failed
-			# sign-in (no failure count, no pause).
-			password = None
-			return _failed(ctx, row, "login", "", started, exc)
 		code = exc.code if exc.code in LOGIN_POOL_CODES else (str(exc.status or "unreachable"))
 		answer = exc
 	finally:
 		password = None
-	_note_sign_in(ctx, saved.name)
+	if isinstance(answer, ComputerError) and (answer.status == 423 or answer.code in _CODE_SENTENCES):
+		# Nothing was typed (the person holds control, or the window was closed or is
+		# starting): no attempt, no pause.
+		frappe.db.delete(ACTION, {"name": attempt})
+		_uncount(ctx.person, host, stamp)
+		return _failed(ctx, row, "login", "", started, answer)
+	_end_attempt(attempt, saved.name, started, code)
 	if code:
-		_login_failed(ctx, host)
-		_audit(ctx, row.name, "login", f"{host} {code}", started, ok=False)
+		_note_failure(ctx.person, host)
 		if isinstance(answer, ComputerError):
 			if answer.status == 404:
 				_close_row(row.name, "gone")
 				return {"done": False, "closed": True, "message": GONE}
 			return {"done": False, "message": LOGIN_POOL_CODES.get(answer.code) or str(answer)}
+		if code == "still_on_login":
+			return {"done": False, "message": LOGIN_STILL_ASKS}
 		# Never the pool's own words here: a page error can quote what was typed.
 		return {"done": False, "message": LOGIN_FAILED}
-	frappe.cache().delete_value(_login_key("failures", ctx, host))
 	site_logins.touch(saved.name)
 	_touch(row.name, **({"control": "agent"} if row.control == "person" else {}))
-	_audit(ctx, row.name, "login", host, started, ok=True)
 	out = {"ok": True, "signed_in_as": saved.username, "host": host}
 	notes = []
 	if answer.get("submitted") is False:
@@ -1312,46 +1579,50 @@ def login(username_ref, password_ref, submit=None) -> dict:
 	return out
 
 
-def _login_key(kind: str, ctx, host: str) -> str:
-	return f"jarvis_computer_login_{kind}:{live_key(ctx.agent, ctx.person)}:{host}"
+def _recent_login(ctx) -> str | None:
+	"""The login of this person and agent's sign-in attempt that is still running, or that
+	ended less than ``LOGIN_HIDE_S`` seconds ago (from its END, not its start: a slow page
+	stays hidden while it loads). An attempt that never ended (a crash) hides for
+	``LOGIN_HIDE_CAP_S``, the box's life. From the database: the cache clear cannot drop it."""
+	from datetime import timedelta
 
-
-def _login_failed(ctx, host: str) -> None:
-	"""A failed sign-in: no second try with the password for ``LOGIN_PAUSE_S``, and one more
-	failure in a row (after ``LOGIN_MAX_FAILURES`` the person must press Sign in again)."""
-	cache = frappe.cache()
-	cache.set_value(_login_key("pause", ctx, host), 1, expires_in_sec=LOGIN_PAUSE_S)
-	key = _login_key("failures", ctx, host)
-	cache.set_value(key, cint(cache.get_value(key)) + 1, expires_in_sec=LOGIN_FAILURES_TTL_S)
-
-
-def _too_many_failures(ctx, host: str) -> bool:
-	return cint(frappe.cache().get_value(_login_key("failures", ctx, host))) >= LOGIN_MAX_FAILURES
-
-
-def reset_login_failures(agent: str, person: str, host: str) -> None:
-	"""The person pressed Sign in again (saved a login through a request card)."""
-	ctx = frappe._dict(agent=agent, person=person)
-	for kind in ("failures", "pause"):
-		frappe.cache().delete_value(_login_key(kind, ctx, host))
-
-
-def _note_sign_in(ctx, login_name: str) -> None:
-	"""For ``LOGIN_HIDE_S`` after a sign-in, ``look`` cleans its answer (the login's name
-	only: never the password)."""
-	frappe.cache().set_value(
-		f"jarvis_computer_signed_in:{live_key(ctx.agent, ctx.person)}",
-		login_name,
-		expires_in_sec=LOGIN_HIDE_S,
+	now = now_datetime()
+	base = {"person": ctx.person, "agent": ctx.agent, "action": "login"}
+	running = frappe.get_all(
+		ACTION,
+		filters={
+			**base,
+			"detail": ["like", f"{ATTEMPT} % {OPEN_MARK}"],
+			"creation": [">", now - timedelta(seconds=LOGIN_HIDE_CAP_S)],
+		},
+		fields=["detail"],
+		order_by="creation desc",
+		limit_page_length=1,
 	)
+	ended = frappe.get_all(
+		ACTION,
+		filters={
+			**base,
+			"detail": ["like", f"{ATTEMPT} %"],
+			"modified": [">", now - timedelta(seconds=LOGIN_HIDE_S)],
+		},
+		fields=["detail"],
+		order_by="modified desc",
+		limit_page_length=1,
+	)
+	rows = running or ended
+	parts = (rows[0].detail or "").split() if rows else []
+	return parts[1] if len(parts) > 1 else None
 
 
 def _hide_typed_login(ctx, data: dict) -> dict:
 	"""A page answer right after a sign-in: every input value an outline shows is dropped,
 	and the saved password is masked wherever it still appears in the text, title or
 	address (belt and braces: the pool never puts password values in an outline)."""
-	name = frappe.cache().get_value(f"jarvis_computer_signed_in:{live_key(ctx.agent, ctx.person)}")
-	if not name or not isinstance(data, dict):
+	if not isinstance(data, dict):
+		return data
+	name = _recent_login(ctx)
+	if not name:
 		return data
 	from jarvis.agents import site_logins
 
@@ -1409,10 +1680,10 @@ def _plain_title(raw) -> str:
 
 def login_needs_request(args) -> bool:
 	"""The gate's question for ``computer_act``: a sign-in (not a sealed one) on an open
-	computer whose page has no saved login of the chatting person, or whose last
-	``LOGIN_MAX_FAILURES`` sign-ins failed. Then the call parks a sign-in request card
-	instead of running. False on any doubt: the call then runs and answers in plain words,
-	and nothing is typed without a saved login."""
+	computer that may go on (an https page, not paused, under the limits) and that the
+	person has not pre-approved: no login this agent may use (a request card), or one that
+	still asks first (a consent card). False on any doubt: the call then runs, answers in
+	plain words, and types nothing without the person's yes."""
 	try:
 		if not isinstance(args, dict) or args.get("action") != "login" or args.get("seal") is not None:
 			return False
@@ -1425,28 +1696,49 @@ def login_needs_request(args) -> bool:
 		if not row or row.control == "person":
 			return False
 		host = _page_host(row, ctx.sites)[0]
-		return not site_logins.has_login(ctx.person, host) or _too_many_failures(ctx, host)
+		if login_limit(ctx.person, host):
+			return False  # the call answers the pause or the limit in plain words
+		saved, _count = site_logins.pick(ctx.person, host, ctx.agent)
+		return not saved or not site_logins.no_ask(saved.name, ctx.agent)
 	except Exception:
 		return False
 
 
-def _login_seal(person: str, agent: str, conversation: str, host: str) -> str:
+def _login_seal(
+	person: str,
+	agent: str,
+	conversation: str,
+	host: str,
+	kind: str,
+	login: str,
+	card: str = "",
+	lease: str = "",
+	parked_at: int = 0,
+) -> str:
+	"""The HMAC (site key) of a sign-in card: who, which agent and chat, the host read from the
+	browser, the kind, the login, the card's one-time id, the box lease and when it parked."""
 	import hmac
 	import json
 
 	from frappe.utils.password import get_encryption_key
 
-	payload = json.dumps(["computer-login", person, agent, conversation, host], separators=(",", ":"))
+	payload = json.dumps(
+		["computer-login", kind, person, agent, conversation, host, login, card, lease, int(parked_at)],
+		separators=(",", ":"),
+	)
 	return hmac.new(get_encryption_key().encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 def login_precheck(args: dict) -> dict:
-	"""The gate's park step for a sign-in request: the call in its sealed form. The agent
-	and chat come from the session, the host and title from the pool's report of the page
-	it shows now; a host the model sends is never used. No secret is in it: the person
-	types the login into the app's own popup. Refused (no card) while a request for the
-	same person, agent and host waits, or after ``LOGIN_REQUESTS_PER_CHAT`` requests in
-	this chat within ``LOGIN_REQUESTS_WINDOW_S``."""
+	"""The gate's park step for a sign-in: the call in its sealed form. The agent and chat
+	come from the session, the host and title from the pool's report of the page it shows
+	now; a host the model sends is never used. No secret is in it. ``kind`` is ``consent``
+	when the agent may use a saved login for the host (the card asks "Sign in as ...?"),
+	else ``request`` (the person types a login into the app's own popup). Refused (no card)
+	while a card for the same person, agent and host waits, or after
+	``LOGIN_REQUESTS_PER_CHAT`` cards in this chat within ``LOGIN_REQUESTS_WINDOW_S``."""
+	from jarvis.agents import site_logins
+
 	if not logins_enabled():
 		raise InvalidArgumentError(LOGINS_OFF)
 	ctx = _context()
@@ -1458,6 +1750,11 @@ def login_precheck(args: dict) -> dict:
 	if _request_waiting(ctx, host):
 		raise InvalidArgumentError(LOGIN_ALREADY_ASKED.format(host=host))
 	_count_request(ctx)
+	saved, _count = site_logins.pick(ctx.person, host, ctx.agent)
+	kind = KIND_CONSENT if saved else KIND_REQUEST
+	login = saved.name if saved else ""
+	card = frappe.generate_hash(length=24)
+	parked_at = int(time.time())
 	submit = (args or {}).get("submit")
 	return {
 		"action": "login",
@@ -1467,12 +1764,19 @@ def login_precheck(args: dict) -> dict:
 		"page_title": title,
 		"agent": ctx.agent,
 		"conversation": ctx.conversation,
-		"seal": _login_seal(ctx.person, ctx.agent, ctx.conversation, host),
+		"kind": kind,
+		"login_name": login,
+		"card_id": card,
+		"lease": row.lease,
+		"parked_at": parked_at,
+		"seal": _login_seal(
+			ctx.person, ctx.agent, ctx.conversation, host, kind, login, card, row.lease, parked_at
+		),
 	}
 
 
 def _request_waiting(ctx, host: str) -> bool:
-	"""A sign-in request card of this person for this agent and host still waits."""
+	"""A sign-in card of this person for this agent and host still waits."""
 	import json
 
 	# system context: the person's own pending cards, read by the server.
@@ -1489,7 +1793,7 @@ def _request_waiting(ctx, host: str) -> bool:
 		except (TypeError, ValueError):
 			continue
 		if (
-			card.get("kind") == "login_request"
+			card.get("kind") in LOGIN_CARD_KINDS
 			and card.get("host") == host
 			and card.get("agent") == ctx.agent
 		):
@@ -1498,30 +1802,42 @@ def _request_waiting(ctx, host: str) -> bool:
 
 
 def _count_request(ctx) -> None:
-	key = f"jarvis_computer_login_requests:{ctx.conversation}"
-	now = time.time()
-	seen = [t for t in (frappe.cache().get_value(key) or []) if now - float(t) < LOGIN_REQUESTS_WINDOW_S]
-	if len(seen) >= LOGIN_REQUESTS_PER_CHAT:
+	"""At most ``LOGIN_REQUESTS_PER_CHAT`` sign-in cards in a chat per window, counted from the
+	parked rows in the database (the cache clear cannot reset it)."""
+	from datetime import timedelta
+
+	# system context: the person's own parked cards in this chat.
+	seen = frappe.db.count(
+		"Jarvis Pending Action",
+		{
+			"tool": "computer_act",
+			"owner_user": ctx.person,
+			"conversation": ctx.conversation,
+			"creation": [">", now_datetime() - timedelta(seconds=LOGIN_REQUESTS_WINDOW_S)],
+		},
+	)
+	if seen >= LOGIN_REQUESTS_PER_CHAT:
 		raise InvalidArgumentError(LOGIN_TOO_MANY)
-	frappe.cache().set_value(key, [*seen, now], expires_in_sec=LOGIN_REQUESTS_WINDOW_S)
+
+
+LOGIN_CARD_KINDS = ("login_request", "login_consent")
 
 
 def login_card(args: dict) -> dict:
-	"""The sign-in request card (kind ``login_request``). It carries no secret: the app
-	shows its own popup and sends the login to ``save_site_login`` with this card's token.
-	``origin`` comes from the pool's report of the page, never from the model;
-	``page_title_untrusted`` is the page's own title (plain text, capped)."""
+	"""The sign-in card. ``login_request``: the app shows its own popup and sends the login
+	to ``save_site_login`` with this card's token. ``login_consent``: "Sign in to <host> as
+	<user name>?", answered only by ``confirm_site_login`` from the person's own app (with
+	"Do not ask again for this site and this agent"). Neither carries a secret. ``origin``
+	comes from the pool's report of the page, never from the model; ``page_title_untrusted``
+	is the page's own title (plain text, capped)."""
 	host = str(args.get("host") or "")
 	agent = str(args.get("agent") or "")
-	return {
-		"kind": "login_request",
-		"headline": LOGIN_CARD_TITLE.format(host=host),
+	common = {
 		"doctype": "",
 		"count": 1,
 		"targets": [],
 		"extra": 0,
 		"rows": [{"label": "Website", "value": f"https://{host}"}],
-		"text": {"label": "Sign in", "body": LOGIN_CARD_BODY},
 		"host": host,
 		"origin": f"https://{host}",
 		"page_title_untrusted": _plain_title(args.get("page_title")),
@@ -1530,38 +1846,67 @@ def login_card(args: dict) -> dict:
 		"conversation": str(args.get("conversation") or ""),
 		"digest": str(args.get("seal") or "")[:16],
 	}
+	if args.get("kind") == KIND_CONSENT:
+		username = (
+			frappe.db.get_value("Jarvis Site Login", str(args.get("login_name") or ""), "username") or ""
+		)
+		return {
+			**common,
+			"kind": "login_consent",
+			"headline": LOGIN_CONSENT_TITLE.format(host=host, username=username),
+			"username": username,
+			"text": {"label": "Sign in", "body": LOGIN_CONSENT_BODY},
+		}
+	return {
+		**common,
+		"kind": "login_request",
+		"headline": LOGIN_CARD_TITLE.format(host=host),
+		"text": {"label": "Sign in", "body": LOGIN_CARD_BODY},
+	}
 
 
 def describe_login(args: dict) -> str:
+	if args.get("kind") == KIND_CONSENT:
+		return f"Sign in to {args.get('host') or 'the website'} with the person's saved login"
 	return f"Ask the person to sign in to {args.get('host') or 'the website'}"
 
 
 def login_wait(args: dict) -> str:
-	return LOGIN_WAIT.format(host=args.get("host") or "the website")
+	host = args.get("host") or "the website"
+	return (LOGIN_CONSENT_WAIT if args.get("kind") == KIND_CONSENT else LOGIN_WAIT).format(host=host)
 
 
 def login_card_allowed(tool: str, token: str) -> bool:
-	"""A sign-in request card runs only from ``save_site_login`` for that very card (the
-	person saved a login in the popup): a Confirm click, a typed "yes" or a batch approval
-	is refused with ``LOGIN_USE_BUTTON`` and runs nothing; the card stays."""
+	"""A sign-in card runs only from the person's own answer in the app for that very card
+	(``save_site_login`` or ``confirm_site_login``): a Confirm click, a typed "yes" or a
+	batch approval is refused with ``LOGIN_USE_BUTTON`` and runs nothing; the card stays."""
 	if tool != "computer_act":
 		return True
 	allowed = frappe.flags.get("jarvis_login_card_save")
 	return bool(allowed) and allowed == token
 
 
-def login_saved(host, agent, conversation, seal) -> dict:
-	"""The confirmed sign-in request: the person saved a login in the popup. Types
-	nothing: it tells the agent to sign in now, or that no login was saved. The seal is
-	checked against the person who confirmed."""
+def _sealed(
+	host, agent, conversation, seal, kind, login, sealed: dict
+) -> tuple[str, frappe._dict, frappe._dict]:
+	"""``(person, agent row, conversation row)`` of a confirmed sealed sign-in card, checked
+	against the person who answered it. Reached only from the card's own answer in the app
+	(``act`` refuses a sealed call without that request's flag)."""
 	import hmac
-
-	from jarvis.agents import site_logins
 
 	person = frappe.session.user
 	if not all(isinstance(v, str) and v for v in (host, agent, conversation, seal)):
 		raise PermissionDeniedError(CONFIRM_AGAIN)
-	if not hmac.compare_digest(_login_seal(person, agent, conversation, host), seal):
+	card, lease, parked_at = sealed.get("card_id"), sealed.get("lease"), sealed.get("parked_at")
+	if (
+		not isinstance(login, str)
+		or not isinstance(card, str)
+		or not isinstance(lease, str)
+		or not isinstance(parked_at, int)
+		or not hmac.compare_digest(
+			_login_seal(person, agent, conversation, host, kind, login, card, lease, parked_at), seal
+		)
+	):
 		raise PermissionDeniedError(CONFIRM_AGAIN)
 	row = _check_agent(agent, person)
 	conv = frappe.db.get_value(
@@ -1571,10 +1916,57 @@ def login_saved(host, agent, conversation, seal) -> dict:
 		as_dict=True,
 	)
 	_check_conversation(conv, person, row)
-	if not site_logins.has_login(person, host):
+	return person, row, conv
+
+
+def login_saved(host, agent, conversation, seal, sealed: dict) -> dict:
+	"""The confirmed sign-in request: the person saved a login in the popup. Types
+	nothing: it tells the agent to sign in now, or that no login was saved. The seal is
+	checked against the person who confirmed."""
+	from jarvis.agents import site_logins
+
+	person, _row, _conv = _sealed(host, agent, conversation, seal, KIND_REQUEST, "", sealed)
+	if not site_logins.has_login(person, host, agent):
 		return {"done": False, "message": LOGIN_NOT_SAVED.format(host=host)}
-	reset_login_failures(agent, person, host)
 	return {"done": True, "saved": True, "host": host, "message": LOGIN_SAVED.format(host=host)}
+
+
+def login_consented(
+	host, agent, conversation, seal, login, username_ref, password_ref, submit, sealed: dict
+) -> dict:
+	"""The confirmed consent card: the person said yes in the app (``confirm_site_login``),
+	so the sealed login is typed on the sealed host, ONCE: the card's id is used up under the
+	counter row lock, the box must be the one it parked on (same lease), the page must still
+	be on that host, the card at most ``LOGIN_CARD_TTL_S`` old and the limits must allow it.
+	"Do not ask again" is stored only here, from that same answer."""
+	from jarvis.agents import site_logins
+
+	person, agent_row, conv = _sealed(host, agent, conversation, seal, KIND_CONSENT, login, sealed)
+	if time.time() - sealed["parked_at"] > LOGIN_CARD_TTL_S:
+		return {"done": False, "message": LOGIN_CARD_OLD}
+	ctx = _ctx(agent_row, person, conv.name)
+	refs = _login_refs(username_ref, password_ref)
+	if login not in site_logins.allowed_names(person, host, agent):
+		return {"done": False, "message": LOGIN_CONSENT_GONE}
+	if frappe.flags.get("jarvis_login_remember") and frappe.flags.get("jarvis_login_card_save"):
+		site_logins.set_no_ask(person, login, agent, True)
+	row = _live(agent, person)
+	if not row:
+		return {"done": False, "message": NOT_OPEN}
+	if row.lease != sealed["lease"]:
+		# The computer was closed and opened again since the card: another box, another page.
+		return {"done": False, "message": LOGIN_CARD_OLD}
+	started = time.monotonic()
+	page, refused = _login_page(ctx, row, started)
+	if refused:
+		return refused
+	if page != host:
+		_audit(ctx, row.name, "login", page, started, ok=False)
+		return {"done": False, "message": HOST_CHANGED}
+	saved = frappe.db.get_value("Jarvis Site Login", login, ["name", "username"], as_dict=True)
+	if not saved:
+		return {"done": False, "message": LOGIN_CONSENT_GONE}
+	return _type_login(ctx, row, host, saved, 1, refs, submit, started, card=sealed["card_id"])
 
 
 def screenshot() -> dict:

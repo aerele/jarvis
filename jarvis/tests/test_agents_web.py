@@ -676,7 +676,9 @@ class TestTheSearchTool(WebCase):
 		self.assertEqual((row.kind, row.allowed, row.target), ("search", 1, "polo makers Tirupur"))
 		detail = frappe.db.get_value(web.ACTION, {"agent": self.agent.name}, "detail")
 		self.assertIn("duckduckgo", detail)
-		self.assertIn("answered: bing, brave, google", detail, "the engines that answered stay in the audit row")
+		self.assertIn(
+			"answered: bing, brave, google", detail, "the engines that answered stay in the audit row"
+		)
 		self.assertEqual(fake.calls[0]["body"]["count"], 3)
 
 	def test_the_service_down_is_a_plain_sentence_and_not_counted(self):

@@ -44,9 +44,7 @@ class ControlCase(ComputerCase):
 class TestSnapshotRaces(ControlCase):
 	"""Two requests at once: the loser's write meets a row the winner just changed."""
 
-	def _race(
-		self, *, start: str, winner: dict, pool_after: str | None, call, check, replayed: bool = True
-	):
+	def _race(self, *, start: str, winner: dict, pool_after: str | None, call, check, replayed: bool = True):
 		def reset():
 			self.pool.leases[self.lease] = dict(self.box, control=start)
 			with other_connection() as other:

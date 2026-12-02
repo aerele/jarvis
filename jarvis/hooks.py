@@ -1239,6 +1239,8 @@ permission_query_conditions.update(
 			("Jarvis Computer File", "jarvis_computer_file"),
 			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
 		)
 	}
 )
@@ -1264,6 +1266,8 @@ has_permission.update(
 			("Jarvis Computer File", "jarvis_computer_file"),
 			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
 		)
 	}
 )
