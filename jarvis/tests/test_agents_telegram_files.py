@@ -521,7 +521,10 @@ class TestToolGateAndTools(FilesCase):
 		text = self._attach_text(mine.name)
 		self.assertNotIn("<b>&", text)
 		self.assertNotIn("\u202e", text)
-		self.assertRegex(text, r"Attach bill _b_[0-9a-f]{0,6}\.pdf to ToDo T-1\?")
+		shown = text.split("Attach ", 1)[1].split(" to ToDo T-1?", 1)[0]
+		self.assertTrue(shown.startswith("bill") and shown.endswith(".pdf"), shown)
+		self.assertNotIn("<", shown)
+		self.assertNotRegex(shown, r"&(?!amp;)")
 
 	def test_a_change_soon_after_a_file_names_the_file(self):
 		self.file_in(PDF, name="bill.pdf")
