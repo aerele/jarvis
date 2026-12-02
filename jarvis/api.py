@@ -4217,116 +4217,6 @@ def _run_covered_write(
 	return result
 
 
-<<<<<<< HEAD
-=======
-def _connector_precheck_refusal(tool: str, args) -> dict | None:
-	"""A ``call_connector`` that the broker would refuse before sending anything (an
-	action that is not allowed, bad arguments, an untested or switched-off connector)
-	is answered now, in the envelope an inline call returns, and no card is parked:
-	the person would only be asked to confirm a call that cannot run. ``None`` for
-	everything else, including a call the checks cannot judge. The gate is untouched:
-	a call that passes still parks."""
-	if tool != "call_connector" or not isinstance(args, dict):
-		return None
-	connector, action = args.get("connector"), args.get("action")
-	if not isinstance(connector, str) or not isinstance(action, str):
-		return None
-	from jarvis.connectors import broker
-	from jarvis.connectors.secret_scrub import scrub_value
-	from jarvis.tools._agent_run_ctx import get_session_key
-
-	refusal = broker.precheck(connector, action, args.get("args"), run_id=get_session_key())
-	if refusal is None:
-		return None
-	# A schema error repeats the offending argument value, which may be a credential.
-	refusal = scrub_value(refusal)
-	_record_tool_audit(tool, args, refusal)
-	return {"ok": True, "data": refusal}
-
-
-def _connector_call_is_safe_read(args) -> bool:
-	"""Action-aware carve-out for ``call_connector``'s confirm-first gate: return
-	True ONLY for a connector action the CURRENT user has explicitly ALLOWED and
-	that is marked read-only and non-destructive - such a call skips the
-	confirmation card and runs like an ordinary read. Everything else returns
-	False and PARKS exactly as before. FAIL SAFE: any uncertainty -> False.
-
-	SAFE_READ (all four required, read off the resolved ``Jarvis Connector Action``
-	child row): the child row for ``action`` EXISTS, ``allowed`` == 1,
-	``read_only`` == 1, and ``destructive`` == 0. This is intentionally STRICTER
-	than ``policy.action_decision``'s allow rule (``allowed`` alone): skipping the
-	human card also requires the action to be a non-destructive read.
-
-	SECURITY (owner-approved tradeoff). SAFE_READ trusts the STORED
-	``read_only``/``destructive`` flags. Those are NOT client-settable: the SPA's
-	test path (``jarvis.chat.connectors_api``) stamps them server-side from the
-	remote server's ``readOnlyHint``/``destructiveHint`` MCP annotations captured
-	at Test time, PRESERVES the stored values on every re-test (a relabel by a
-	compromised server cannot flip a known write to read-only), and lets the
-	client set only the ``allowed`` bit - which the user reviews in the
-	allowed-actions picker (a newly-seen read-only action is pre-checked there and
-	the user can uncheck it; writes default off). Hard invariants preserved:
-	  * a ``destructive`` action ALWAYS confirms (destructive != 0 -> False);
-	  * an action the user did NOT allow ALWAYS confirms (allowed != 1 -> False)
-	    AND is still denied at execution by ``broker``/``policy.action_decision``
-	    - skipping the card is defense-in-depth, never a bypass of the broker's own
-	    allow gate;
-	  * the not-ready guard in ``call_connector.py`` is unchanged and still runs
-	    at execution.
-
-	Runs at the gate point inside ``_run_tool``, which is itself inside
-	``impersonate(end_user)`` (see ``_dispatch_from_session``), so
-	``frappe.session.user`` IS that user and ``broker.resolve_for_status`` below
-	resolves the SAME row the call will use (Personal wins over Shared)."""
-	try:
-		if not isinstance(args, dict):
-			return False
-		# preview=True on a gated write is a category error the park block below
-		# answers with a legible "preview is not needed" error; keep that behaviour
-		# by declining the carve-out so the call falls into the block, not silently
-		# running with the flag stripped.
-		if _as_bool(args.get("preview")):
-			return False
-		connector = args.get("connector")
-		action = args.get("action")
-		if not connector or not action or not isinstance(connector, str) or not isinstance(action, str):
-			return False
-		from jarvis.connectors import broker
-
-		# This exact call just came back needing the user's approval (an app that
-		# asks a person before some reads, e.g. Google Workspace content shared from
-		# outside the organisation): it parks a card, and the card's Confirm is the
-		# approval (jarvis.connectors.approval). Never run it again as a read.
-		if broker.approval_requested(connector, action, args.get("args")):
-			return False
-		# resolve_for_status never raises: it returns the resolved row (Personal
-		# wins over Shared) or None for an unknown/invisible key. It does NOT check
-		# ``enabled``, so we do (a disabled connector must still confirm/deny).
-		row = broker.resolve_for_status(connector)
-		if row is None or not row.get("enabled"):
-			return False
-		for child in row.get("allowed_actions") or []:
-			if child.get("action") != action:
-				continue
-			return (
-				bool(child.get("allowed")) and bool(child.get("read_only")) and not child.get("destructive")
-			)
-		# No child row for this action -> unknown -> confirm (and the broker denies it).
-		return False
-	except Exception:
-		# Any error resolving the row / reading the flags fails SAFE: park the call.
-		# The log itself is best-effort - a logging failure must never turn the
-		# fail-safe into a raise (that would escape the gate entirely).
-		try:
-			frappe.logger("jarvis.connectors").warning(
-				"call_connector safe-read gate lookup failed", exc_info=True
-			)
-		except Exception:
-			pass
-		return False
-
-
->>>>>>> 6829dd4 (feat(connectors): fix approval-gated sends and upgrade the connectors UI)
 def _file_box_wiki_write(
 	args: dict, conv: str, *, user: str | None = None, provenance: str = "auto_apply"
 ) -> dict:
@@ -4503,6 +4393,13 @@ def _connector_call_is_safe_read(args) -> bool:
 		if not connector or not action or not isinstance(connector, str) or not isinstance(action, str):
 			return False
 		from jarvis.connectors import broker
+
+		# This exact call just came back needing the user's approval (an app that
+		# asks a person before some reads, e.g. Google Workspace content shared from
+		# outside the organisation): it parks a card, and the card's Confirm is the
+		# approval (jarvis.connectors.approval). Never run it again as a read.
+		if broker.approval_requested(connector, action, args.get("args")):
+			return False
 
 		# resolve_for_status never raises: it returns the resolved row (Personal
 		# wins over Shared) or None for an unknown/invisible key. It does NOT check
