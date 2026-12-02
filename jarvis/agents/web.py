@@ -483,20 +483,93 @@ def _search(row, person: str, query, count, site, fresh, guest=None) -> dict:
 		return _failed(message_for(reason, SEARCH))
 	try:
 		out = web_search_client.query(q, n, host or None, fresh or None)
+	except web_search_client.SearchBusy:
+		# The service's own ceiling: not a fault, so no "down" row and no alert.
+		_audit(row.name, person, SEARCH, target, "service_busy", guest=guest)
+		return _failed(web_search_client.BUSY)
 	except web_search_client.SearchUnavailable:
 		_audit(row.name, person, SEARCH, target, "service_down", guest=guest)
+		check_search_health()
 		return _failed(web_search_client.NOT_ANSWERING)
 	down = out.get("unresponsive_engines") or []
+	degraded = out.get("degraded") is True
 	answered = sorted({r["engine"] for r in out["results"] if r.get("engine")})
 	detail = f"results {len(out['results'])}"
+	detail += DEGRADED_MARK if degraded else ""
 	detail += f"; answered: {', '.join(answered)}" if answered else ""
 	detail += f"; engines down: {', '.join(down)}" if down else ""
 	_audit(row.name, person, SEARCH, target, "", detail, guest=guest)
+	if degraded:
+		check_search_health()
 	if not out["results"]:
 		return {"done": True, "query": q, "results": [], "message": NO_RESULTS}
 	# The engine names are for the operator's audit row: the model gets the list without them.
 	results = [{k: v for k, v in hit.items() if k != "engine"} for hit in out["results"]]
-	return {"done": True, "query": q, "results": results}
+	answer = {"done": True, "query": q, "results": results}
+	if degraded:
+		answer["message"] = web_search_client.LIMITED
+	return answer
+
+
+# Search that stays degraded or down this long writes one Error Log row (at most one an hour).
+DEGRADED_MARK = "; degraded"
+ALERT_TITLE = "Web search degraded"
+ALERT_AFTER_MINUTES = 30
+ALERT_GAP_MINUTES = 60
+
+
+def check_search_health() -> bool:
+	"""Called after a degraded or failed search. True when it wrote the "Web search degraded"
+	Error Log row: the searches have been degraded or down since more than ``ALERT_AFTER_MINUTES``
+	(from the audit rows: every search since the last good one), and no such row was written in
+	the last ``ALERT_GAP_MINUTES``. Never raises: a search must not fail on its own alarm. State
+	is read from the audit and Error Log rows, not the cache (the watchdog's clear_cache wipes
+	cache keys every few minutes)."""
+	try:
+		now = now_datetime()
+		# system context: the server's own audit rows.
+		good = frappe.get_all(
+			ACTION,
+			filters={
+				"kind": SEARCH,
+				"allowed": 1,
+				"creation": [">=", add_days(now, -2)],
+				"detail": ["not like", f"%{DEGRADED_MARK}%"],
+			},
+			fields=["creation"],
+			order_by="creation desc",
+			limit_page_length=1,
+		)
+		since = good[0].creation if good else add_days(now, -2)
+		bad = frappe.get_all(
+			ACTION,
+			or_filters=[
+				{"reason": "service_down"},
+				{"allowed": 1, "detail": ["like", f"%{DEGRADED_MARK}%"]},
+			],
+			filters={"kind": SEARCH, "creation": [">", since]},
+			fields=["creation"],
+			order_by="creation asc",
+			limit_page_length=1,
+		)
+		if not bad or get_datetime(bad[0].creation) > add_to_date(now, minutes=-ALERT_AFTER_MINUTES):
+			return False
+		if frappe.db.exists(
+			"Error Log",
+			{"method": ALERT_TITLE, "creation": [">", add_to_date(now, minutes=-ALERT_GAP_MINUTES)]},
+		):
+			return False
+		frappe.log_error(
+			title=ALERT_TITLE,
+			message=(
+				f"Web searches have been degraded or down since {bad[0].creation}. Read the search "
+				"service's /v1/health for which engines are blocked and web_stats for the counts "
+				"(operator note: docs/search-service.md in the fleet repo)."
+			),
+		)
+		return True
+	except Exception:
+		return False
 
 
 def _argument_problem(q: str, site, fresh) -> str:
@@ -675,7 +748,8 @@ def web_stats(days=7) -> dict:
 
 	Per day and in total (the last ``days`` days, today included, at most 90): ``searches``
 	(``total`` allowed, ``zero_results``, ``engines_down`` = answered with at least one engine
-	down, ``service_down``, ``refused``), ``reads`` (``total`` the reads that started,
+	down, ``degraded`` = answered while fewer than two engines were up, ``service_down``, ``busy`` =
+	the service's global ceiling, ``refused``), ``reads`` (``total`` the reads that started,
 	``unreadable`` the ones the page reader could not read, ``refused``), ``quick_looks``
 	(``total`` computer pages opened within ``QUICK_LOOK_MINUTES`` of an unreadable read,
 	``failed`` of those, ``no_box`` computer opens that failed after one: the pool was busy, out
@@ -730,7 +804,15 @@ def web_stats(days=7) -> dict:
 
 def _empty_day() -> dict:
 	return {
-		"searches": {"total": 0, "zero_results": 0, "engines_down": 0, "service_down": 0, "refused": 0},
+		"searches": {
+			"total": 0,
+			"zero_results": 0,
+			"engines_down": 0,
+			"degraded": 0,
+			"service_down": 0,
+			"busy": 0,
+			"refused": 0,
+		},
 		"reads": {"total": 0, "unreadable": 0, "refused": 0, "followed_by_computer": 0},
 		"quick_looks": {"total": 0, "confirmed": 0, "failed": 0, "no_box": 0},
 	}
@@ -743,10 +825,12 @@ def _count_web_row(day: dict, r, why: dict, hosts: dict) -> None:
 		if not cint(r.allowed):
 			counts["refused"] += 1
 			counts["service_down"] += 1 if r.reason == "service_down" else 0
+			counts["busy"] += 1 if r.reason == "service_busy" else 0
 			return
 		counts["total"] += 1
 		counts["zero_results"] += 1 if _ZERO_RESULTS.match(detail) else 0
 		counts["engines_down"] += 1 if "engines down:" in detail else 0
+		counts["degraded"] += 1 if DEGRADED_MARK in detail else 0
 	elif r.kind == READ:
 		counts = day["reads"]
 		if r.reason == UNREADABLE:

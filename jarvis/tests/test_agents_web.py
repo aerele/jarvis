@@ -761,3 +761,114 @@ class TestTheSearchTool(WebCase):
 			self.assertEqual(web.mode_of(web.tools_for(frappe._dict(row, enabled=1), [])), "search")
 		with conf(ON):
 			self.assertEqual(web.mode_of(web.tools_for(frappe._dict(row, enabled=1), [])), "read")
+
+
+# --------------------------------------------------------------------------- #
+# search hardening: degraded answers, the busy ceiling, the alert
+# --------------------------------------------------------------------------- #
+def _service_answer(**extra):
+	return {"results": GOOD["results"][:1], "unresponsive_engines": ["google", "bing"], **extra}
+
+
+class TestSearchHardening(WebCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete("Error Log", {"method": web.ALERT_TITLE})
+
+	def search(self, conv, fake, **args):
+		_agent_run_ctx.set_session_key(self.key_of(conv))
+		with conf(SEARCH), patch.object(client, "_transport", fake), _as(OWNER):
+			return web.search(**{"query": "polo makers", **args})
+
+	def last_detail(self):
+		return frappe.get_all(
+			web.ACTION,
+			filters={"agent": self.agent.name},
+			fields=["detail"],
+			order_by="creation desc",
+			limit_page_length=1,
+		)[0].detail
+
+	def alerts(self):
+		return frappe.db.count("Error Log", {"method": web.ALERT_TITLE})
+
+	def backdate_all(self, minutes):
+		for r in frappe.get_all(web.ACTION, filters={"agent": self.agent.name}, pluck="name"):
+			frappe.db.set_value(
+				web.ACTION, r, "creation", add_to_date(now_datetime(), minutes=-minutes), update_modified=False
+			)
+
+	def test_a_degraded_answer_is_said_in_plain_words_audited_and_counted(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((200, _service_answer(degraded=True))))
+		self.assertTrue(out["done"])
+		self.assertEqual(out["message"], client.LIMITED)
+		self.assertEqual(out["results"][0]["url"], "https://acmeknits.example/?id=7")
+		self.assertEqual(self.rows()[-1].allowed, 1)
+		self.assertIn(web.DEGRADED_MARK, self.last_detail())
+		self.assertEqual(web.web_stats(1)["total"]["searches"]["degraded"], 1)
+
+	def test_an_old_service_without_the_flag_is_not_degraded(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((200, _service_answer())))
+		self.assertNotIn("message", out)
+		self.assertNotIn(web.DEGRADED_MARK, self.last_detail())
+
+	def test_the_global_ceiling_is_busy_not_down_and_never_alerts(self):
+		conv = self.thread()
+		fake = FakeService((429, {"error": "search_busy", "message": "x"}))
+		out = self.search(conv, fake)
+		self.assertEqual(out, {"done": False, "message": client.BUSY})
+		self.assertEqual(len(fake.calls), 1, "a busy answer is not retried")
+		self.assertEqual(self.rows()[-1].reason, "service_busy")
+		self.backdate_all(120)
+		self.search(conv, fake)
+		self.assertEqual(self.alerts(), 0)
+		stats = web.web_stats(1)["total"]["searches"]
+		self.assertEqual((stats["busy"], stats["service_down"], stats["refused"]), (2, 0, 2))
+		self.assertEqual(web._used_today(self.agent.name, web.SEARCH), 0)
+
+	def test_a_per_site_rate_limit_is_still_just_unavailable(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((429, {"error": "rate_limited"})))
+		self.assertEqual(out["message"], client.NOT_ANSWERING)
+
+	def test_degraded_for_over_30_minutes_writes_one_error_log_row_an_hour(self):
+		conv = self.thread()
+		bad = FakeService((200, _service_answer(degraded=True)))
+		self.search(conv, bad)
+		self.assertEqual(self.alerts(), 0, "just started")
+		self.backdate_all(40)
+		self.search(conv, bad)
+		self.assertEqual(self.alerts(), 1)
+		self.search(conv, bad)
+		self.assertEqual(self.alerts(), 1, "once an hour at most")
+		frappe.db.set_value(
+			"Error Log",
+			{"method": web.ALERT_TITLE},
+			"creation",
+			add_to_date(now_datetime(), minutes=-61),
+			update_modified=False,
+		)
+		self.search(conv, bad)
+		self.assertEqual(self.alerts(), 2)
+
+	def test_down_counts_like_degraded_and_a_good_search_resets_the_clock(self):
+		conv = self.thread()
+		down = FakeService((502, {}))
+		self.search(conv, down)
+		self.backdate_all(45)
+		self.search(conv, down)
+		self.assertEqual(self.alerts(), 1)
+		frappe.db.delete("Error Log", {"method": web.ALERT_TITLE})
+		self.search(conv, FakeService((200, _service_answer())))  # a good one
+		self.search(conv, down)
+		self.assertEqual(self.alerts(), 0, "the bad stretch began after the good search")
+
+	def test_the_alarm_never_breaks_a_search(self):
+		conv = self.thread()
+		self.search(conv, FakeService((502, {})))
+		self.backdate_all(40)
+		with patch.object(frappe, "log_error", side_effect=RuntimeError("x")):
+			out = self.search(conv, FakeService((502, {})))
+		self.assertEqual(out["message"], client.NOT_ANSWERING)

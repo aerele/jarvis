@@ -272,7 +272,15 @@ class TestTheNumbers(QuickLookCase):
 		total = stats["total"]
 		self.assertEqual(
 			total["searches"],
-			{"total": 4, "zero_results": 1, "engines_down": 1, "service_down": 1, "refused": 2},
+			{
+				"total": 4,
+				"zero_results": 1,
+				"engines_down": 1,
+				"degraded": 0,
+				"service_down": 1,
+				"busy": 0,
+				"refused": 2,
+			},
 		)
 		self.assertEqual(
 			total["reads"],

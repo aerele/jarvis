@@ -26,6 +26,8 @@ MAX_TITLE = 150
 MAX_SNIPPET = 300
 MAX_RESULTS = 10
 NOT_ANSWERING = "Search is not answering. Try again or open the site directly."
+BUSY = "Search is busy. Try again in a moment."
+LIMITED = "Search is limited right now, so these results may be fewer or less complete."
 # Query parameters that only follow the click (never part of the page).
 _TRACKING = frozenset(
 	{
@@ -68,6 +70,11 @@ class SearchUnavailable(Exception):
 	"""The service did not answer usefully. The tool says ``NOT_ANSWERING``."""
 
 
+class SearchBusy(SearchUnavailable):
+	"""The service's global ceiling is reached (``search_busy``). The tool says ``BUSY``: not a
+	fault, so it is not counted as the service being down."""
+
+
 def settings() -> tuple[str, str]:
 	"""``(url, token)`` from site config, ``("", "")`` when either is missing."""
 	try:
@@ -94,8 +101,9 @@ def _transport(url: str, body: dict, headers: dict, timeout: float) -> tuple[int
 
 
 def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = None) -> dict:
-	"""``{results: [{title, url, snippet, engine}], unresponsive_engines: [name]}``. Raises
-	``SearchUnavailable``."""
+	"""``{results: [{title, url, snippet, engine}], unresponsive_engines: [name], degraded: bool}``
+	(``degraded``: fewer than two engines answered; false from a service that does not say).
+	Raises ``SearchUnavailable``, or ``SearchBusy`` when the service's global ceiling is reached."""
 	url, token = settings()
 	if not url:
 		raise SearchUnavailable("not configured")
@@ -114,12 +122,18 @@ def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = N
 		if status == 200 and isinstance(data, dict) and isinstance(data.get("results"), list):
 			answer = data
 			break
+		if status == 429 and isinstance(data, dict) and data.get("error") == "search_busy":
+			raise SearchBusy("busy")
 		if status not in _RETRY_STATUSES and status != 200:
 			break
 	if answer is None:
 		raise SearchUnavailable("no usable answer")
 	down = [str(e)[:40] for e in answer.get("unresponsive_engines") or [] if isinstance(e, str)]
-	return {"results": clean(answer["results"], count), "unresponsive_engines": down[:20]}
+	return {
+		"results": clean(answer["results"], count),
+		"unresponsive_engines": down[:20],
+		"degraded": answer.get("degraded") is True,
+	}
 
 
 def clean(items: list, count: int) -> list[dict]:
