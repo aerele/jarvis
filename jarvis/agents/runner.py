@@ -467,7 +467,8 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	}
 	ctx.state.setdefault(S.GATE_KEY, {})[str(ctx.step_no)] = snapshot
 	if not entries:
-		ctx.summary_line = _nothing(len(ctx.exceptions) - before)
+		# Every item the run set aside counts here, the ones before this step too.
+		ctx.summary_line = _nothing(len(ctx.exceptions))
 	elif snapshot["ask"]:
 		routine_ask.ask(ctx, snapshot, len(ctx.exceptions) - before)
 	return {"changes": len(entries), "ask": snapshot["ask"], "will": snapshot["will"]}

@@ -528,7 +528,8 @@ GUIDE_RULES = (
 	"change comes after all reads and think steps. If a change is not clear (which record, which "
 	"address, which fields), the check answers with ask: put those questions to the person. "
 	"ask_first: true makes each run ask the person once before it changes anything; the default "
-	"runs by itself. Reading and telling the person never asks. To send the person a summary: "
+	"runs by itself. Reading and telling the person never asks. To make one record per run: "
+	"erp.create_draft with values_from 'context' and the values in defaults. To send the person a summary: "
 	"erp.list, then think.json with output_schema {text: string}, then notify.owner with body_from "
 	"'summary.text' (the out of the think step is 'summary')."
 )

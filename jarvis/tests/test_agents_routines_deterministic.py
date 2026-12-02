@@ -210,6 +210,23 @@ class TestDeterministicRoutines(_Base):
 			frappe.db.exists("Jarvis Agent Write", {"provenance": "auto_apply", "provenance_name": run})
 		)
 
+	def test_one_fixed_record_per_run_from_the_run_start(self):
+		routine = self.routine(
+			(
+				"erp.create_draft",
+				{
+					"doctype": "ToDo",
+					"values_from": "context",
+					"defaults": {"description": f"{self.marker} call Acme"},
+				},
+			)
+		)
+		run = self.run_now(routine)
+		self.assertEqual(self.run_row(run).status, "completed", self.run_row(run).error)
+		self.assertEqual(
+			frappe.db.count("ToDo", {"description": f"{self.marker} call Acme", "owner": OWNER}), 1
+		)
+
 	def test_a_record_the_owner_may_not_change_is_refused_plainly(self):
 		with _as(OTHER):
 			theirs = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} theirs"}).insert().name
