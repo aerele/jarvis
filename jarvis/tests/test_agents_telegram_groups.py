@@ -141,7 +141,7 @@ class TestGroupRegistration(GroupCase):
 		self.register()
 		row = frappe.get_all(tg.GROUP, fields=["*"])[0]
 		self.assertEqual((row.status, row.chat_id, row.registered_by), ("active", CHAT, OWNER))
-		# The title is cleaned (bidi dropped); it is escaped wherever it is shown.
+		# The title is cleaned (bidi dropped) and kept as sent; it is escaped wherever it is shown.
 		self.assertEqual(row.title, "Sales <team>")
 		self.assertEqual(row.bot_name, "F0 Bot")
 		self.assertEqual(self.msg(f"/group@{BOT} off"), {"action": "reply", "text": tg.GROUP_OFF})

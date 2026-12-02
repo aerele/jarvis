@@ -41,12 +41,16 @@
    "fieldname": "title",
    "fieldtype": "Data",
    "label": "Group title",
-   "in_list_view": 1
+   "in_list_view": 1,
+   "ignore_xss_filter": 1,
+   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
   },
   {
    "fieldname": "bot_name",
    "fieldtype": "Data",
-   "label": "Bot name"
+   "label": "Bot name",
+   "ignore_xss_filter": 1,
+   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
   },
   {
    "fieldname": "status",

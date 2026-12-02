@@ -56,7 +56,9 @@
   {
    "fieldname": "guest_name",
    "fieldtype": "Data",
-   "label": "Guest name"
+   "label": "Guest name",
+   "ignore_xss_filter": 1,
+   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
   },
   {
    "fieldname": "message_id",
@@ -66,7 +68,9 @@
   {
    "fieldname": "question",
    "fieldtype": "Long Text",
-   "label": "Question"
+   "label": "Question",
+   "ignore_xss_filter": 1,
+   "description": "Stored as Telegram sent it (cleaned); escaped wherever it is shown."
   },
   {
    "fieldname": "status",
