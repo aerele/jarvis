@@ -673,38 +673,49 @@ def _has_default(meta, fieldname: str) -> bool:
 	return bool(df and df.default not in (None, ""))
 
 
-def _ignored_blanks(s, values: dict, missing: list[dict], unresolved: list[dict]) -> list[str]:
-	"""Lines for the draft's comment: every mandatory field left blank, then each optional
-	field that was read as blank or whose link did not resolve. A blank optional field whose
-	DocField has a default is left out (the doctype applies it)."""
+def _ignored_blanks(
+	s, values: dict, missing: list[dict], unresolved: list[dict]
+) -> tuple[list[str], list[str]]:
+	"""Lines for the draft's comment, as ``(to_check, blanks)``. ``to_check`` holds every
+	mandatory field left blank and each value whose link did not resolve: the engineer has
+	to look at these and they are counted. ``blanks`` holds optional header fields and
+	optional table columns read as blank ("Label: blank", "Label: blank in rows 1, 2"):
+	listed for information, not counted. A blank optional field whose DocField has a
+	default is left out (the doctype applies it)."""
 	meta = frappe.get_meta(s.target)
-	lines = [m["reason"] for m in missing]
+	to_check = [m["reason"] for m in missing]
 	seen = {(m["field"], m["row"]) for m in missing}
 	child = intake_spec._child_doctype(s)
 	child_meta = frappe.get_meta(child) if child else None
 	for u in unresolved:
 		if (u["field"], u["row"]) not in seen:
 			label = _label(child_meta if u["row"] else meta, u["field"])
-			lines.append(_issue_text(label, u["row"], u))
+			to_check.append(_issue_text(label, u["row"], u))
 			seen.add((u["field"], u["row"]))
-	for fieldname in s.fields:
-		if (
-			(fieldname, None) not in seen
-			and _blank(values.get(fieldname))
-			and not _has_default(meta, fieldname)
-		):
-			lines.append(f"{_label(meta, fieldname)}: unreadable")
+	blanks = [
+		f"{_label(meta, fieldname)}: blank"
+		for fieldname in s.fields
+		if (fieldname, None) not in seen
+		and _blank(values.get(fieldname))
+		and not _has_default(meta, fieldname)
+	]
 	table = (s.table or {}).get("fieldname")
 	if table and child_meta:
-		for i, row in enumerate(values.get(table) or [], start=1):
-			for fieldname in s.table.get("columns") or []:
-				if (
-					(fieldname, i) not in seen
-					and _blank(row.get(fieldname))
-					and not _has_default(child_meta, fieldname)
-				):
-					lines.append(f"{_label(child_meta, fieldname)}, row {i}: unreadable")
-	return lines
+		rows = values.get(table) or []
+		for fieldname in s.table.get("columns") or []:
+			if _has_default(child_meta, fieldname):
+				continue
+			blank_rows = [
+				i
+				for i, row in enumerate(rows, start=1)
+				if (fieldname, i) not in seen and _blank(row.get(fieldname))
+			]
+			if blank_rows:
+				word = "row" if len(blank_rows) == 1 else "rows"
+				blanks.append(
+					f"{_label(child_meta, fieldname)}: blank in {word} {', '.join(map(str, blank_rows))}"
+				)
+	return to_check, blanks
 
 
 def create(
@@ -741,8 +752,9 @@ def create(
 			# Linked at once: if anything below raises, a retry finds this draft
 			# instead of inserting a second one.
 			row.db_set({"draft_doctype": doc.doctype, "draft_name": doc.name})
-		lines = _ignored_blanks(s, values, missing, unresolved)
-		field_count = len(lines)
+		to_check, blanks = _ignored_blanks(s, values, missing, unresolved)
+		field_count = len(to_check)
+		lines = to_check + blanks
 		mismatch = _total_mismatch(row, doc)
 		if mismatch:
 			lines.append(mismatch)
