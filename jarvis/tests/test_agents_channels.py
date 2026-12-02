@@ -186,11 +186,11 @@ class TestChannelLink(UserAgentCase):
 
 	def test_channel_session_linked_creates_row_with_user(self):
 		self.link()
-		self.assertEqual(self.session(), {"linked": True, "files": False, "voice": False})
+		self.assertEqual(self.session(), {"linked": True, "files": True, "voice": False})
 		self.assertEqual(self.row_user(), OWNER)
 		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
 		# The next message refreshes the same row; no second row.
-		self.assertEqual(self.session(), {"linked": True, "files": False, "voice": False})
+		self.assertEqual(self.session(), {"linked": True, "files": True, "voice": False})
 		self.assertEqual(frappe.db.count(SESSION, {"session_key": self.key}), 1)
 
 	def test_channel_session_key_must_match_sender(self):
@@ -214,7 +214,7 @@ class TestChannelLink(UserAgentCase):
 	def test_channel_session_unshared_user_refused(self):
 		self.share_with(OTHER)
 		self.link(OTHER)
-		self.assertEqual(self.session(), {"linked": True, "files": False, "voice": False})
+		self.assertEqual(self.session(), {"linked": True, "files": True, "voice": False})
 		self.unshare()
 		out = self.session()
 		self.assertFalse(out["linked"])
@@ -534,7 +534,7 @@ class TestChannelLink(UserAgentCase):
 			self.assertTrue(claimed["ok"], claimed)
 			self.assertEqual(
 				api.channel_session(channel="telegram", account=self.account, sender_id=SENDER),
-				{"linked": True, "files": False, "voice": False},
+				{"linked": True, "files": True, "voice": False},
 			)
 			# A body key that differs from the signed header is refused.
 			out = api.channel_session(
@@ -562,7 +562,7 @@ class TestChannelLink(UserAgentCase):
 				)
 				self.assertTrue(claimed["ok"], claimed)
 				out = api.channel_session(channel="telegram", account=self.account, sender_id=SENDER)
-				self.assertEqual(out, {"linked": True, "files": False, "voice": False})
+				self.assertEqual(out, {"linked": True, "files": True, "voice": False})
 		finally:
 			frappe.set_user("Administrator")
 		self.assertEqual(self.row_user(), OWNER)
