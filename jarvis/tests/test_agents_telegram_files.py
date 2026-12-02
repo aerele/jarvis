@@ -554,3 +554,26 @@ class TestToolGateAndTools(FilesCase):
 			ok = telegram_files.send(self.agent.name, SENDER, PDF, "a.pdf", "pdf", "a &amp; b")
 		self.assertTrue(ok)
 		self.assertEqual(calls[1], {"chat_id": SENDER, "caption": "a & b"})
+
+
+class TestFileCards(FilesCase):
+	def test_a_change_card_after_a_file_names_the_source_file(self):
+		self.file_in(PDF, name="bill.pdf")
+		self.bot_calls.clear()
+		out = self.park()
+		self.assertTrue(out["ok"], out)
+		self.assertRegex(self.sent()["text"], r"Source file: bill[0-9a-f]{0,6}\.pdf")
+
+	def test_attach_parks_a_card_and_approve_attaches(self):
+		fdoc = self.own_file("bill.pdf", PDF)
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "tg-approve attach"}).insert(ignore_permissions=True)
+		frappe.db.commit()
+		args = {"file_url": fdoc.file_url, "target_doctype": "ToDo", "target_name": todo.name}
+		out = self.park(tool="attach_to_doc", args=args)
+		self.assertTrue(out["ok"], out)
+		self.assertIn(f"Attach {fdoc.file_name} to ToDo {todo.name}?", self.sent()["text"])
+		decided = self.press()
+		self.assertTrue(decided["ok"], decided)
+		self.assertTrue(
+			frappe.db.exists("File", {"attached_to_doctype": "ToDo", "attached_to_name": todo.name})
+		)
