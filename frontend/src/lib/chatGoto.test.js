@@ -22,6 +22,8 @@ import {
 	parseFiredStamp,
 	encodeFiredStamp,
 	claimGotoFire,
+	answerBefore,
+	ANSWER_CHARS_MAX,
 	builderSeed,
 	requestBefore,
 	gotoDecision,
@@ -118,7 +120,7 @@ test("an unterminated block does not parse (a half-streamed reply shows no card)
 test("ChatView parses goto through the shared module, not a private copy", () => {
 	assert.match(
 		chatViewSrc,
-		/import \{\s*parseGoto,\s*gotoFiredKey,\s*claimGotoFire,\s*builderSeed,\s*requestBefore,\s*gotoDecision,\s*gotoCardCopy,\s*gotoPageInfo,\s*gotoCountdownCopy,\s*hasInteractiveFence,\s*focusInsideField,\s*modalIsOpen,\s*pruneGotoStamps,?\s*\} from "@\/lib\/chatGoto";/
+		/import \{\s*parseGoto,\s*gotoFiredKey,\s*claimGotoFire,\s*answerBefore,\s*builderSeed,\s*requestBefore,\s*gotoDecision,\s*gotoCardCopy,\s*gotoPageInfo,\s*gotoCountdownCopy,\s*hasInteractiveFence,\s*focusInsideField,\s*modalIsOpen,\s*pruneGotoStamps,?\s*\} from "@\/lib\/chatGoto";/
 	);
 	const gotoOf = fnBody(chatViewSrc, "function gotoOf(m)");
 	assert.match(gotoOf, /return parseGoto\(\(m && m\.content\) \|\| ""\);/);
@@ -338,7 +340,7 @@ test("gotoDashboards stashes the prefill and navigates to the builder", () => {
 	const fn = fnBody(chatViewSrc, "function gotoDashboards(prompt, messageId)");
 	assert.match(
 		fn,
-		/const text = builderSeed\(prompt, requestBefore\(messages\.value, messageId\)\);/
+		/const text = builderSeed\(\s*prompt,\s*requestBefore\(messages\.value, messageId\),\s*answerBefore\(messages\.value, messageId\)\s*\);/
 	);
 	assert.match(fn, /setDashboardPrefill\(\{ text, autoSend: true, messageId \}\);/);
 	assert.match(fn, /router\.push\("\/dashboards"\);/);
@@ -1245,6 +1247,23 @@ test("builderSeed: no repeat when the restatement already quotes the request, no
 		"Sales by month. Sales by month"
 	);
 	assert.equal(builderSeed("  Sales by month.  ", ""), "Sales by month.");
+});
+
+test("the chat's answer and method reach the builder, without its cards, capped at the start", () => {
+	const answer = "7 items run short, site-wide, net of open POs.\n```jarvis-chart\n{}\n```\n" + "x".repeat(ANSWER_CHARS_MAX);
+	const chat = [
+		{ name: "u1", role: "user", content: "What will run short?" },
+		{ name: "a1", role: "assistant", content: answer },
+		{ name: "u2", role: "user", content: "Make this a daily dashboard." },
+		{ name: "a2", role: "assistant", content: goto("Daily shortfall.") },
+	];
+	const method = answerBefore(chat, "a2");
+	assert.ok(method.startsWith("7 items run short, site-wide, net of open POs."));
+	assert.ok(!method.includes("jarvis-chart") && Array.from(method).length === ANSWER_CHARS_MAX);
+	const seed = builderSeed("Daily shortfall.", "Make this a daily dashboard.", method);
+	assert.match(seed, /The chat answered this as: 7 items run short, site-wide/);
+	assert.equal(answerBefore([chat[0], chat[2], chat[3]], "a2"), "");
+	assert.equal(builderSeed("Brief.", "", ""), "Brief.");
 });
 
 test("builderSeed: a long request keeps its newest words and never splits a character", () => {
