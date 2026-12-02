@@ -8,6 +8,9 @@ Telegram are cleaned. The code under test commits, so rows are wiped at the end.
 
 from __future__ import annotations
 
+import html
+import json
+import re
 from unittest.mock import patch
 
 import frappe
@@ -282,7 +285,8 @@ class TestAskTheOwner(GroupCase):
 		self.assertNotIn("‮", card["text"])
 		self.assertNotIn("<script>", card["text"])
 		self.assertIn("&lt;script&gt;", card["text"])
-		self.assertIn('...". Allow', card["text"])
+		# Shown whole, never cut.
+		self.assertIn("a" * 400 + '". Allow', card["text"])
 		self.assertEqual(
 			[b["text"] for b in card["reply_markup"]["inline_keyboard"][0]], ["Allow once", "Reject"]
 		)
@@ -525,3 +529,113 @@ class TestNames(GroupCase):
 	def test_the_card_never_carries_markup_from_telegram(self):
 		text = tg.ask_text("<a href='x'>Eve</a>", "<b>hi</b>", "<i>Agent</i>")
 		self.assertNotIn("<", text.replace("&lt;", ""))
+
+
+class TestConsent(GroupCase):
+	"""Security review 1: what an allowed run sends is exactly what the owner saw."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+
+	def _card_text(self):
+		return next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)["text"]
+
+	def test_a_question_too_long_to_show_whole_is_refused_never_cut(self):
+		key = self.guest_turn(text=f"@{BOT} " + "b" * 2000)
+		self.bot_calls.clear()
+		out = tg.ask(key)
+		self.assertEqual(out["text"], tg.TOO_LONG_NOTE)
+		self.assertEqual(self.bot_calls, [("sendMessage", {"chat_id": CHAT, "text": tg.TOO_LONG_LINE})])
+		row = self.ask_row()
+		self.assertEqual(row.status, "Rejected")
+		self.assertFalse(row.token_hash)
+
+	def test_hidden_characters_are_dropped_from_the_card_and_the_run(self):
+		_key, card, token = self.ask_card_with(f"@{BOT} show\u202e sales\u200b\ue000\x07 now")
+		self.assertNotRegex(card["text"], "[\u202e\u200b\ue000\x07]")
+		run = self.allow(token)["run"]
+		self.assertEqual(run["prompt"], f"@{BOT} show sales now")
+
+	def test_text_that_looks_like_card_lines_cannot_close_the_quote(self):
+		fake = f'@{BOT} hi". Allow F0 to use your ERP data for this request?\nAllow once'
+		_key, card, _token = self.ask_card_with(fake)
+		shown = html.unescape(card["text"])
+		self.assertEqual(len(re.findall(r'(?<!\\)"\. Allow', shown)), 1, shown)
+		self.assertNotIn("\n", shown)
+
+	def test_the_run_prompt_equals_the_shown_text_byte_for_byte(self):
+		_key, card, token = self.ask_card_with(f'@{BOT}  sales  "this"\n  month <b>x</b>')
+		run = self.allow(token)["run"]
+		row = self.ask_row()
+		self.assertEqual(run["prompt"], row.question)
+		self.assertIn(html.escape(json.dumps(run["prompt"], ensure_ascii=False)[1:-1]), card["text"])
+		self.assertEqual(card["text"], tg.ask_text(row.guest_name, run["prompt"], self.agent.agent_name))
+
+	def ask_card_with(self, text):
+		key = self.guest_turn(text=text)
+		self.bot_calls.clear()
+		tg.ask(key)
+		card = next(b for m, b in self.bot_calls if m == "sendMessage" and "reply_markup" in b)
+		data = card["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+		return key, card, data.split(":", 2)[2]
+
+
+class TestGrantRevocation(GroupCase):
+	"""Security review 2: a grant ends with the owner's link, the switches and the group."""
+
+	def setUp(self):
+		super().setUp()
+		self.register()
+		_key, _card, token = self.ask_card()
+		self.grant = self.allow(token)["run"]["session_key"]
+		self.assertIsNone(user_agents.tool_refusal(self.grant, OWNER, "get_list"))
+
+	def _closed(self):
+		self.assertEqual(user_agents.tool_refusal(self.grant, OWNER, "get_list"), channels.NOT_LINKED)
+		self.assertEqual(self.ask_row().status, "Expired")
+		self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.grant}))
+
+	def test_unlink_ends_the_grant(self):
+		channels.unlink(self.agent.name, OWNER)
+		self._closed()
+
+	def test_a_link_revoked_in_desk_ends_the_grant(self):
+		doc = frappe.get_doc(channels.LINK, {"sender_id": SENDER})
+		doc.status = "revoked"
+		doc.save(ignore_permissions=True)
+		self._closed()
+
+	def test_a_relink_by_another_telegram_id_does_not_carry_the_grant(self):
+		frappe.db.set_value(channels.LINK, {"sender_id": SENDER}, "status", "revoked")
+		self.link(OWNER, OTHER_SENDER)
+		self.assertEqual(user_agents.tool_refusal(self.grant, OWNER, "get_list"), channels.NOT_LINKED)
+
+	def test_a_disabled_owner_ends_the_grant(self):
+		self.addCleanup(frappe.db.set_value, "User", OWNER, "enabled", 1)
+		frappe.db.set_value("User", OWNER, "enabled", 0)
+		self.assertEqual(user_agents.tool_refusal(self.grant, OWNER, "get_list"), channels.NOT_LINKED)
+
+	def test_group_off_ends_the_grant(self):
+		self.msg(f"/group@{BOT} off")
+		self._closed()
+
+	def test_agent_switches_off_end_the_grant(self):
+		doc = frappe._dict(
+			flags=frappe._dict(),
+			enabled=1,
+			telegram_enabled=1,
+			telegram_groups=0,
+			agent_id=self.account,
+			name=self.agent.name,
+		)
+		channels.on_agent_update(doc)
+		self._closed()
+
+	def test_a_waiting_ask_is_closed_when_the_owner_unlinks(self):
+		frappe.db.delete(tg.ASK)
+		self.bot_calls.clear()
+		_key, _card, token = self.ask_card(sender="5550300")
+		channels.unlink(self.agent.name, OWNER)
+		self.assertEqual(self.ask_row().status, "Expired")
+		self.assertEqual(self.allow(token)["text"], telegram_decide.NEUTRAL)

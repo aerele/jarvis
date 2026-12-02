@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import re
 import secrets
 import unicodedata
@@ -58,7 +59,9 @@ SHORTCUT = re.compile(
 )
 
 MAX_TEXT = 4000
-QUESTION_SHOWN = 300
+# The card shows the guest's whole question or there is no card (consent: what runs is
+# exactly what the owner saw). Lead's pick after the security review.
+QUESTION_MAX = 600
 NAME_MAX = 40
 ASK_TTL_MIN = 10
 GRANT_MIN = 15
@@ -90,6 +93,11 @@ REJECTED = "Not allowed."
 EXPIRED = "This request expired."
 NOT_IN_GROUP = "That does not work in a group. Answer without it."
 GRANT_DONE = "This request used all it may. Answer with what you have."
+TOO_LONG_LINE = "That is too long to ask here. Ask in fewer words."
+TOO_LONG_NOTE = (
+	"The site told this person their question is too long to ask the owner. End your turn now "
+	"without another reply."
+)
 SOMEONE = "Someone"
 
 # Never in a group turn, linked people included (R6).
@@ -257,6 +265,7 @@ def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
 		return {"action": "reply", "text": GROUP_ON}
 	if name:
 		frappe.db.set_value(GROUP, name, {"status": REMOVED, "removed_at": now_datetime()})
+		close_for(account, chat=chat)
 	return {"action": "reply", "text": GROUP_OFF}
 
 
@@ -339,6 +348,12 @@ def ask(signed_key: str) -> dict:
 		return {"ok": False, "kind": "guest", "text": waiting}
 	if turn.status != "Open" or not _under_daily_asks(row.name, sender):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
+	shown = shown_question(turn.question)
+	if shown is None:
+		_set(turn.name, status="Rejected", last_refusal="too_long")
+		_post(row.name, turn.chat_id, TOO_LONG_LINE)
+		return {"ok": False, "kind": "guest", "text": TOO_LONG_NOTE}
+	turn.question = shown
 	if not _send_ask(row, turn):
 		return {"ok": False, "kind": "guest", "text": NO_HELP}
 	return {"ok": False, "kind": "guest", "text": waiting}
@@ -375,14 +390,22 @@ def _under_daily_asks(agent: str, sender: str) -> bool:
 	return asked < cint(frappe.conf.get(ASKS_KEY) or ASKS)
 
 
+def shown_question(raw) -> str | None:
+	"""The guest's question exactly as the card shows it and as an allowed run sends it, or
+	None when it cannot be shown whole (over ``QUESTION_MAX`` after cleaning, or nothing
+	left). Cleaning drops control, format (bidi, zero-width), private-use and unassigned
+	characters and folds every line break and space run into one space, so it never cuts."""
+	text = clean_name(raw, MAX_TEXT + 1)
+	return text if text and len(text) <= QUESTION_MAX else None
+
+
 def ask_text(guest: str, question: str, agent_name: str) -> str:
-	"""The card, built here only: every piece cleaned, cut and HTML-escaped."""
-	shown = clean_name(question, QUESTION_SHOWN)
-	if len(clean_name(question, MAX_TEXT)) > QUESTION_SHOWN:
-		shown = shown[: QUESTION_SHOWN - 3].rstrip() + "..."
+	"""The card, built here only. ``question`` is a ``shown_question`` value, shown whole and
+	JSON-quoted (an inner quote shows as \\"), so it can never close the quote and fake a
+	card line; every piece is HTML-escaped."""
 	return ASK_TEXT.format(
 		guest=html.escape(clean_name(guest) or SOMEONE),
-		question=html.escape(shown),
+		question=html.escape(json.dumps(question, ensure_ascii=False)[1:-1]),
 		agent=html.escape(clean_name(agent_name) or "this agent"),
 	)
 
@@ -397,6 +420,8 @@ def _send_ask(row, turn) -> bool:
 		turn.name,
 		status="Sending",
 		guest_name=guest,
+		# What the card shows is what an allowed run sends, byte for byte.
+		question=turn.question,
 		token_hash=token_hash(token),
 		asked_at=now,
 		expires_at=add_to_date(now, minutes=ASK_TTL_MIN),
@@ -533,9 +558,18 @@ def key_refusal(key: str, user: str) -> str | None:
 			"status": "Allowed",
 			"grant_expires_at": [">", now_datetime()],
 		},
-		"name",
+		["name", "decided_by_sender"],
+		as_dict=True,
 	)
-	return None if live and user == row.owner else channels.NOT_LINKED
+	# The owner who allowed it must still be the owner, enabled, and linked to this bot by the
+	# very Telegram id that pressed Allow (fresh reads).
+	ok = (
+		live is not None
+		and user == row.owner
+		and channels.linked_user_fresh(account, live.decided_by_sender or "") == row.owner
+		and cint(frappe.db.get_value("User", row.owner, "enabled"))
+	)
+	return None if ok else channels.NOT_LINKED
 
 
 def tool_refusal(key: str, user: str, tool: str) -> str | None:
@@ -588,6 +622,34 @@ def card_parts(key: str) -> tuple[str, str, str] | None:
 def group_refusal(account: str, chat: str) -> bool:
 	"""True when a card may NOT go to (or be pressed in) this group now."""
 	return not (groups_on(agent_row(account)) and active_group(account, chat))
+
+
+# --- closing on revoke ---------------------------------------------------------------------
+
+
+def close_for(account: str, *, user: str | None = None, chat: str | None = None) -> None:
+	"""A link revoked, a user disabled, the agent or its group switch off, or a group removed:
+	waiting asks of this bot (of ``chat`` only, when given) are closed and live grants are
+	dropped with their session rows. ``user``: only when that user owns the agent. No
+	Telegram call here (a doc event); the waiting cards answer "already answered" if pressed."""
+	if not account or not frappe.db.table_exists(ASK):
+		return
+	if user is not None:
+		row = agent_row(account)
+		if not row or row.owner != user:
+			return
+	filters = {"account": account, "status": ["in", (*WAITING_STATES, "Allowed")]}
+	if chat:
+		filters["chat_id"] = chat
+	# system context: ask rows are server-written; the caller is a doc event or the owner's command.
+	rows = frappe.get_all(ASK, filters=filters, fields=["name", "grant_key"])
+	if not rows:
+		return
+	channels._drop_rows([r.grant_key for r in rows if r.grant_key])
+	table = frappe.qb.DocType(ASK)
+	frappe.qb.update(table).set(table.status, "Expired").set(table.last_refusal, "closed").where(
+		table.name.isin([r.name for r in rows])
+	).run()
 
 
 # --- cron -------------------------------------------------------------------------------

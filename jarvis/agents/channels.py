@@ -348,6 +348,9 @@ def on_link_change(doc, method=None) -> None:
 	_drop_rows([session_key_for(account, sender) for _channel, account, sender in pairs])
 	for channel, account, sender in pairs:
 		forget(channel, account, sender)
+	if doc.status != ACTIVE or method == "on_trash" or (before and before.user != doc.user):
+		# Amendments 29: the owner's asks and grants in groups end with the link.
+		_close_group_asks({(before or doc).account, doc.account}, {(before or doc).user, doc.user})
 
 
 def purge_link_codes() -> None:
@@ -371,6 +374,15 @@ def on_agent_update(doc, method=None) -> None:
 	sessions and cached lookups of every linked person who may not use it now."""
 	if doc.flags.get("telegram_token_changed"):
 		frappe.db.set_value(AGENT, doc.name, "telegram_bot_username", None, update_modified=False)
+	if (
+		not cint(doc.get("enabled"))
+		or not cint(doc.get("telegram_enabled"))
+		or not cint(doc.get("telegram_groups"))
+	):
+		# Amendments 29: no group asks or grants outlive the agent's switches.
+		from jarvis.agents import telegram_groups
+
+		telegram_groups.close_for(doc.agent_id)
 	links = _links({"account": doc.agent_id})
 	if not links:
 		return
@@ -395,6 +407,7 @@ def revoke(links: list, *, keep_links: bool = False) -> None:
 	_drop_rows([session_key_for(lk.account, lk.sender_id) for lk in links])
 	for lk in links:
 		forget(lk.channel, lk.account, lk.sender_id)
+	_close_group_asks({lk.account for lk in links}, {lk.user for lk in links})
 	if not keep_links:
 		table = frappe.qb.DocType(LINK)
 		frappe.qb.update(table).set(table.status, REVOKED).where(
@@ -499,6 +512,14 @@ def _write_row(session_key: str, user: str) -> None:
 		}
 	)
 	doc.insert(ignore_permissions=True)
+
+
+def _close_group_asks(accounts: set, users: set) -> None:
+	from jarvis.agents import telegram_groups
+
+	for account in accounts:
+		for user in users:
+			telegram_groups.close_for(account, user=user)
 
 
 def _drop_rows(keys: list[str]) -> None:
