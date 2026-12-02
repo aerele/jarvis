@@ -146,12 +146,10 @@ class TestAbilityLevels(AbilityCase):
 			)
 
 	def test_a_row_without_the_switches_gets_their_defaults(self):
+		# Amendments 34: no app list read, no app tools (a new agent has no app).
 		with patch.object(user_agents, "connectors_available", return_value=True):
 			tools = user_agents.ability_tools({"ability_level": READ})
-		self.assertEqual(
-			tools,
-			sorted({*CORE_CHANGE, *ROUTINES, *user_agents.FILES_TOOLS, "call_connector", "list_connector_actions"}),
-		)
+		self.assertEqual(tools, sorted({*CORE_CHANGE, *ROUTINES, *user_agents.FILES_TOOLS}))
 
 	def test_each_add_on_switch_on_and_off(self):
 		on = {"routines_enabled": 1, "apps_enabled": 1, "files_enabled": 1}
@@ -379,6 +377,13 @@ class TestConnectAppsOnce(AbilityCase):
 		self.conn = self.connector_with_flags()
 		self.execute = self._start(patch.object(broker, "_execute", return_value={"content": []}))
 
+	def level_agent(self, level, owner=OWNER, **values):
+		"""Amendments 34: these agents have the app on their own list (afapps, and afmine when
+		it exists); ``test_agents_app_list`` covers an agent without it."""
+		keys = ["afapps"] + (["afmine"] if frappe.db.exists(CONNECTOR, {"key": "afmine"}) else [])
+		values.setdefault("apps", [{"app_key": k} for k in keys])
+		return super().level_agent(level, owner, **values)
+
 	def call_as(self, user, agent, connector_key, action, key=WEB_KEY):
 		_agent_run_ctx.set_session_key(key.format(agent.agent_id))
 		with _as(user):
@@ -489,7 +494,9 @@ class TestConnectAppsOnce(AbilityCase):
 		out = self.api(api_agents.list_my_apps, OWNER)
 		self.assertEqual(out["catalogue_route"], "/?settings=connectors")
 		mine = [a for a in out["apps"] if a["connector"] in (self.conn, untested.name)]
-		self.assertEqual(mine, [{"connector": self.conn, "label": "AF afapps", "connected": True}])
+		self.assertEqual(
+			mine, [{"connector": self.conn, "key": "afapps", "label": "AF afapps", "connected": True}]
+		)
 		self.assertNotIn("AF afmine", [a["label"] for a in out["apps"]])
 
 
@@ -531,7 +538,7 @@ class TestCreateInTheUi(AbilityCase):
 		self.assertEqual(dto["abilities"][0], "Read records and run reports")
 		self.assertNotIn("Send email", dto["abilities"])
 		self.assertEqual(
-			(dto["routines_enabled"], dto["apps_enabled"], dto["files_enabled"]), (True, True, True)
+			(dto["routines_enabled"], dto["apps_enabled"], dto["files_enabled"]), (True, False, True)
 		)
 		off = self.api(api_agents.create_agent, OWNER, "Quiet", enabled=0)
 		self.assertFalse(off["enabled"])
@@ -856,10 +863,12 @@ class TestAddOnLines(AbilityCase):
 		row = frappe.db.get_value(
 			DOCTYPE, agent.name, ["routines_enabled", "apps_enabled", "files_enabled"], as_dict=True
 		)
-		self.assertEqual((row.routines_enabled, row.apps_enabled, row.files_enabled), (1, 1, 1))
+		# Amendments 34: a new agent has no app, so the server-kept apps flag is off.
+		self.assertEqual((row.routines_enabled, row.apps_enabled, row.files_enabled), (1, 0, 1))
 
 	def test_a_connector_change_sends_level_agents_back_to_pending(self):
-		agent = self.level_agent(CHANGE)
+		self.connector_with_flags()
+		agent = self.level_agent(CHANGE, apps=[{"app_key": "afapps"}])
 		custom = self.make_agent(agent_name="Picked", enabled=1)
 		doc = frappe._dict(has_value_changed=lambda field: True)
 		with patch.object(user_agent_sync, "request_sync") as sync:

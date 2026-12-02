@@ -130,7 +130,9 @@ CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
-ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: True, ADDON_FILES: True}
+# ``apps_enabled`` is set by the agent's controller from its app list (Amendments 34): on while
+# the list has an app. A row read without it has no app tools: a new agent has no app.
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True}
 # Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
 DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
@@ -422,8 +424,9 @@ def connectors_available() -> bool:
 
 def addon_tools(row) -> list[str]:
 	"""The tools the add-on switches give an agent, sorted: the routine tools
-	(``routines_enabled``), the connected-app tools (``apps_enabled`` and a connector on
-	the site) and the file tools (``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
+	(``routines_enabled``), the connected-app tools (an app on the agent's list, which the
+	controller mirrors into ``apps_enabled``, and a connector on the site) and the file tools
+	(``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
 	Custom: only the routine tools, while the routines switch is on (Amendments 21).
 	``recall``, ``remember`` and the computer tools follow their own switches in
 	``effective_tools``."""

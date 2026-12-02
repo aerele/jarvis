@@ -15,11 +15,16 @@ disagree.
 Every usable app is named. Descriptions are added only while the whole line
 stays short; past the name budget the line ends with a pointer to the full
 listing, so no app is ever silently missing.
+
+In a chat with a user agent the line names only the apps on the agent's own list
+(Amendments 34) that the chatting person has ready: an app the agent may not use is
+never offered to it.
 """
 
 from __future__ import annotations
 
 from jarvis._session import impersonate
+from jarvis.agents import agent_apps
 from jarvis.chat.connector_focus import one_line
 from jarvis.connectors import action_rows, catalog, readiness
 from jarvis.tools.list_connector_actions import _resolve_connectors
@@ -30,12 +35,14 @@ _PREFIX = "[Connected apps you can use via list_connector_actions / call_connect
 _ROW_FIELDS = ("preset", *readiness.ROW_FIELDS)
 
 
-def prompt_line(user: str) -> str:
+def prompt_line(user: str, agent_id: str | None = None) -> str:
 	"""The bracket line for ``user``, or "" when they have no usable connector.
 	The resolver is permission checked and runs as ``user`` (the chat user the
-	tool calls also run as), so another user's Personal row never appears."""
+	tool calls also run as), so another user's Personal row never appears.
+	``agent_id``: the chat's bound user agent; only the apps on its list are named."""
+	scope = agent_apps.scope_for_agent_id(agent_id)
 	with impersonate(user):
-		rows = list(_resolve_connectors(None, extra_fields=_ROW_FIELDS).values())
+		rows = list(agent_apps.keep(_resolve_connectors(None, extra_fields=_ROW_FIELDS), scope).values())
 		children = action_rows.by_parent([row["name"] for row in rows], list(readiness.ACTION_FIELDS))
 		why_not = readiness.reasons(rows, children)
 	usable = [row for row in rows if why_not[row["name"]] is None]

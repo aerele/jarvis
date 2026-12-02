@@ -47,6 +47,7 @@ UPDATE_KEYS = frozenset(
 		"skills",
 		"memory_enabled",
 		"routines_enabled",
+		"apps",
 		"apps_enabled",
 		"files_enabled",
 		"web_enabled",
@@ -261,24 +262,15 @@ def list_connector_actions_for_pick() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def list_my_apps() -> dict:
-	"""``data``: ``{apps: [{connector, label, connected: true}], catalogue_route}``. The
-	caller's connected apps: the connectors a call would resolve for them (their own
-	Personal row, else a Shared one; ``_resolve_connectors``) that are ready now
-	(``readiness``: a passing test, an allowed action, and their own sign-in for a
-	sign-in app). Their agents at "Read only" and "Can make changes" use exactly these.
-	``catalogue_route`` opens the connector catalogue to connect more."""
-	from jarvis.connectors import action_rows, readiness
-	from jarvis.tools.list_connector_actions import _resolve_connectors
+	"""``data``: ``{apps: [{connector, key, label, connected: true}], catalogue_route}``.
+	The caller's connected apps (``agent_apps.connected_apps``): the connectors a call would
+	resolve for them that are ready now. An agent uses only the ones on its own list
+	(``AgentDTO.apps``, by ``key``). ``catalogue_route`` opens the connector catalogue to
+	connect more."""
+	from jarvis.agents import agent_apps
 
 	user_agents.require_enabled()
-	rows = list(_resolve_connectors(None, extra_fields=readiness.ROW_FIELDS).values())
-	children = action_rows.by_parent([row["name"] for row in rows], list(readiness.ACTION_FIELDS))
-	why_not = readiness.reasons(rows, children)
-	apps = [
-		{"connector": row["name"], "label": row.get("label") or row.get("key"), "connected": True}
-		for row in rows
-		if why_not[row["name"]] is None
-	]
+	apps = [{**app, "connected": True} for app in agent_apps.connected_apps()]
 	return _ok({"apps": apps, "catalogue_route": CATALOGUE_ROUTE})
 
 
@@ -460,8 +452,9 @@ def _checked_fields(fields: dict) -> dict:
 	unknown = sorted(set(fields) - UPDATE_KEYS)
 	if unknown:
 		frappe.throw(_("These settings cannot be changed here: {0}.").format(", ".join(unknown)))
-	# Files are always on (OWNER 2026-12-02): an old caller may still send it; accepted, ignored.
-	return {k: v for k, v in fields.items() if k != "files_enabled"}
+	# Files are always on (OWNER 2026-12-02), and the app list replaced the apps switch
+	# (Amendments 34): an old caller may still send either; accepted, ignored.
+	return {k: v for k, v in fields.items() if k not in ("files_enabled", "apps_enabled")}
 
 
 def apply_fields(doc, fields: dict) -> None:
@@ -491,6 +484,11 @@ def _apply(doc, key: str, value) -> None:
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
 		doc.set("connector_actions", [_action_row(i) for i in _as_list(value, "connector_actions")])
+	elif key == "apps":
+		# A key already on the list keeps who added it; the controller checks the rest.
+		added = {r.app_key: r.added_by for r in doc.get("apps") or []}
+		keys = [_app_key(i) for i in _as_list(value, "apps")]
+		doc.set("apps", [{"app_key": k, "added_by": added.get(k)} for k in keys])
 	elif key in (
 		"enabled",
 		"memory_enabled",
@@ -516,6 +514,14 @@ def _as_list(value, label: str) -> list:
 	if not isinstance(value, list):
 		frappe.throw(_("{0} must be a list.").format(label))
 	return value
+
+
+def _app_key(item) -> str:
+	"""One app of the list: its key, or ``{key}``."""
+	key = item.get("key") if isinstance(item, dict) else item
+	if not isinstance(key, str) or not key.strip():
+		frappe.throw(_("Each app needs its key."))
+	return key.strip()
 
 
 def _action_row(item) -> dict:

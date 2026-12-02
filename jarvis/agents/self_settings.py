@@ -2,12 +2,14 @@
 
 One tool, ``my_settings``, with an ``action``:
 
-* reads, no card: ``show`` (its settings in plain words) and ``apps`` (the person's connected apps,
-  whether this agent may use them, and the link where the person connects one);
-* narrowing, no card, owner only: ``off`` (switch off an extra: routines, apps, memory, the
-  computer, the web) and ``sites`` when the new list only removes sites;
+* reads, no card: ``show`` (its settings in plain words) and ``apps`` (the apps on this agent's
+  list, the person's connected apps that are not on it, and the link where the person connects one);
+* narrowing, no card, owner only: ``off`` (switch off an extra: routines, memory, the computer,
+  the web; ``off`` ``apps`` with ``app`` takes that app off the list, without ``app`` every app)
+  and ``sites`` when the new list only removes sites;
 * the person's own sign-in, no card: ``disconnect`` (end their sign-in to one app);
-* widening or changing what later chats do, a confirm card for the owner: ``on`` (an extra),
+* widening or changing what later chats do, a confirm card for the owner: ``on`` (an extra;
+  ``on`` ``apps`` with ``app`` adds one of the person's connected apps to the list, Amendments 34),
   ``sites`` that adds a site or opens every public site, ``change`` (name, instructions, model).
 
 Every change goes through ``api_agents.update_card``, the settings dialog's path, so the same
@@ -23,7 +25,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, api_agents, self_routines
+from jarvis.agents import access, agent_apps, api_agents, self_routines
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
@@ -64,6 +66,18 @@ FILES_ALWAYS = "Files are always on for every agent, so there is nothing to swit
 NO_CHANGE = "Give at least one of: agent_name, instructions, model_ref."
 CHANGED = "My settings changed after the card was made, so nothing was done. Ask me again."
 NOT_AN_APP = "You have no connected app by that name."
+# Amendments 34: the agent's own app list, changed from its chat with ``on`` / ``off`` ``apps``.
+APP_WHICH = "Say which app to add: {0}."
+APP_NONE_TO_ADD = (
+	"Every app you have connected is already on my list. To use another app, connect it first: {0}"
+)
+APP_NOT_CONNECTED = "{0} is not one of your connected apps. Connect it first: {1}"
+APP_ALREADY = "{0} is already on my list."
+APP_NOT_LISTED = "{0} is not on my list."
+APPS_NOTE = (
+	"To add one of the person's connected apps, switch on apps with its name in app (the owner "
+	"confirms a card). To take one off, switch off apps with its name in app (at once)."
+)
 CONNECT_ON_TELEGRAM = (
 	"Connecting an app needs the person's own sign-in in the browser. Open Jarvis to connect it."
 )
@@ -126,6 +140,8 @@ def run(args: dict) -> dict:
 	_require_owner(agent, user)
 	if action == "off":
 		field = _switch(args, agent)
+		if field == user_agents.ADDON_APPS:
+			return remove_app(agent, args.get("app"))
 		_save(agent, {field: 0})
 		return {"note": f"{SWITCH_WORDS[args['what']]} switched off."}
 	if sites_need_card(agent, args):
@@ -140,7 +156,8 @@ def show(agent: str, user: str) -> dict:
 	out = {
 		"name": row.agent_name,
 		"you_are": "the owner" if owner else "a person it is shared with (only the owner changes settings)",
-		"switches": {word: bool(_on(row, field)) for word, field in _switches().items()},
+		"switches": {word: bool(_on(row, field)) for word, field in _switches().items() if word != "apps"},
+		"apps": list(agent_apps.labels(agent_apps.keys(agent)).values()),
 		"telegram": bool(cint(row.telegram_enabled)),
 		"shared": (row.visibility or "Private") == "Shared",
 	}
@@ -156,16 +173,63 @@ def show(agent: str, user: str) -> dict:
 
 
 def apps(agent: str, user: str) -> dict:
-	row = frappe.db.get_value(DOCTYPE, agent, "*", as_dict=True)
-	listed = api_agents.list_my_apps()["data"]["apps"]
+	"""The agent's own list, which of the PERSON's connected apps it does not have, and the
+	link to connect more. A legacy Custom agent has its owner's picked actions instead."""
+	scope = agent_apps.agent_scope(agent)
+	connected = agent_apps.connected_apps()
+	ready = {a["key"] for a in connected}
+	if scope is None:
+		return {"custom": CUSTOM_EXTRA, "connect_link": CONNECT_LINK, "note": CONNECT_NOTE}
+	listed = agent_apps.keys(agent)
+	names = agent_apps.labels(listed)
 	return {
-		"connected": [a["label"] for a in listed],
-		"this_agent_uses_them": bool(
-			set(user_agents._CONNECTOR_TOOLS) & set(user_agents.effective_tools(row))
-		),
+		"my_apps": [{"app": names[k], "connected_for_you": k in ready} for k in listed],
+		"your_apps_not_on_my_list": [a["label"] for a in connected if a["key"] not in listed],
 		"connect_link": CONNECT_LINK,
-		"note": CONNECT_NOTE,
+		"note": f"{APPS_NOTE} {CONNECT_NOTE}",
 	}
+
+
+def remove_app(agent: str, ref) -> dict:
+	"""Narrowing, no card, owner only (checked by the caller): take ``ref`` (a key or a
+	label) off the list, or every app when ``ref`` is empty."""
+	listed = agent_apps.keys(agent)
+	if not str(ref or "").strip():
+		if not listed:
+			return {"note": "My list has no apps."}
+		_save(agent, {"apps": []})
+		return {"note": "All apps taken off my list."}
+	key = _match(ref, agent_apps.labels(listed))
+	if key is None:
+		frappe.throw(_(APP_NOT_LISTED).format(str(ref)[:80]))
+	label = agent_apps.labels([key])[key]
+	_save(agent, {"apps": [k for k in listed if k != key]})
+	return {"note": f"{label} taken off my list."}
+
+
+def _app_to_add(agent: str, ref) -> tuple[str, str]:
+	"""``(key, label)`` of one of the person's connected apps that is not on the list yet."""
+	if agent_apps.agent_scope(agent) is None:
+		frappe.throw(_(CUSTOM_EXTRA))
+	listed = set(agent_apps.keys(agent))
+	connected = {a["key"]: a["label"] for a in agent_apps.connected_apps()}
+	addable = {k: v for k, v in connected.items() if k not in listed}
+	if not str(ref or "").strip():
+		if not addable:
+			frappe.throw(_(APP_NONE_TO_ADD).format(CONNECT_LINK))
+		frappe.throw(_(APP_WHICH).format(", ".join(addable.values())))
+	key = _match(ref, connected)
+	if key is None:
+		frappe.throw(_(APP_NOT_CONNECTED).format(str(ref)[:80], CONNECT_LINK))
+	if key in listed:
+		frappe.throw(_(APP_ALREADY).format(connected[key]))
+	return key, connected[key]
+
+
+def _match(ref, names: dict[str, str]) -> str | None:
+	"""The key in ``names`` ({key: label}) that ``ref`` names, by key or label, any case."""
+	want = str(ref or "").strip().casefold()
+	return next((k for k, label in names.items() if want in (k.casefold(), str(label).casefold())), None)
 
 
 def disconnect(user: str, ref) -> dict:
@@ -203,8 +267,13 @@ def precheck(args: dict) -> dict:
 		raise PermissionDeniedError(NOT_HERE)
 	if action == "on":
 		field = _switch(args, agent)
-		fields = {field: 1}
-		call = {"action": "on", "what": args["what"]}
+		if field == user_agents.ADDON_APPS:
+			key, label = _app_to_add(agent, args.get("app"))
+			fields = {"apps": [*agent_apps.keys(agent), key]}
+			call = {"action": "on", "what": "apps", "app": key, "label": label}
+		else:
+			fields = {field: 1}
+			call = {"action": "on", "what": args["what"]}
 	elif action == "sites":
 		fields = _sites_fields(args)
 		sites = fields["computer_sites"].splitlines() if fields["computer_sites"] else []
@@ -247,7 +316,9 @@ def card(call: dict) -> dict:
 	if not row or row.owner != frappe.session.user:
 		frappe.throw(_(OWNER_ONLY), frappe.PermissionError)
 	rows, text = [], None
-	if call["action"] == "on":
+	if call["action"] == "on" and call.get("what") == "apps":
+		headline = f"Let {row.agent_name} use {call.get('label') or call.get('app')}?"
+	elif call["action"] == "on":
 		headline = f"Switch on {SWITCH_WORDS[call['what']].lower()} for {row.agent_name}"
 	elif call["action"] == "sites":
 		headline = f"Change the websites {row.agent_name} may open"
@@ -289,6 +360,11 @@ def card(call: dict) -> dict:
 def describe(call: dict) -> str:
 	"""The one-line summary of a settings call (the card's summary and the receipt)."""
 	action = call.get("action")
+	if action in ("on", "off") and call.get("what") == "apps":
+		label = call.get("label") or call.get("app")
+		if action == "on":
+			return f"Let the agent use {label}" if label else "Let the agent use an app"
+		return f"Take {label} off the agent's apps" if label else "Take apps off the agent"
 	if action in ("on", "off"):
 		word = "Switch on" if action == "on" else "Switch off"
 		return f"{word} {SWITCH_WORDS.get(call.get('what'), '').lower()}".strip()
@@ -317,6 +393,10 @@ def sites_need_card(agent: str, args: dict) -> bool:
 # --------------------------------------------------------------------------- #
 def _fields_of(call: dict) -> dict:
 	action = call.get("action")
+	if action == "on" and call.get("what") == "apps":
+		# The card's app, added to the list as it is now (``apply`` checked nothing changed since).
+		listed = agent_apps.keys(call.get("agent"))
+		return {"apps": listed if call.get("app") in listed else [*listed, call.get("app")]}
 	if action == "on":
 		return {SWITCHES[call["what"]]: 1}
 	if action == "sites":

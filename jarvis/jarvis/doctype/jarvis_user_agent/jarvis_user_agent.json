@@ -28,6 +28,7 @@
   "memory_enabled",
   "routines_enabled",
   "apps_enabled",
+  "apps",
   "files_enabled",
   "web_enabled",
   "telegram_section",
@@ -211,8 +212,17 @@
    "fieldname": "apps_enabled",
    "fieldtype": "Check",
    "label": "Can use connected apps",
-   "default": "1",
-   "description": "On: the agent can use the apps the person has connected, when the site has any. Read only and Can make changes agents only."
+   "default": "0",
+   "description": "Set by the server: on while the app list below has an app. The list decides which apps the agent may use.",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "apps",
+   "fieldtype": "Table",
+   "label": "Apps",
+   "options": "Jarvis User Agent App",
+   "description": "The apps this agent may use. A new agent has none; a newly connected app is not added by itself."
   },
   {
    "fieldname": "files_enabled",
@@ -480,7 +490,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-01 14:30:00.000000",
+ "modified": "2026-12-02 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

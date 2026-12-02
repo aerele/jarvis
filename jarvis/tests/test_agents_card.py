@@ -52,6 +52,7 @@ class AgentCardCase(UserAgentCase):
 		"""Rows these tests make; the test class does not roll back between tests."""
 		frappe.set_user("Administrator")
 		frappe.db.delete(DOCTYPE)
+		frappe.db.delete("Jarvis User Agent App")
 		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "af%"]}, pluck="name"):
 			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
 		for name in frappe.get_all(SKILL, filters={"skill_name": "gst-check"}, pluck="name"):

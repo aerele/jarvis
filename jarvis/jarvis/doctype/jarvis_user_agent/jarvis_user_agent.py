@@ -71,6 +71,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_caps()
 		self._validate_text()
 		self._settle_level()
+		self._validate_apps()
 		self._validate_tools()
 		self._validate_browser()
 		self._validate_routines()
@@ -404,6 +405,46 @@ class JarvisUserAgent(NotRenamable, Document):
 				problem := card.connector_action_problem(row.connector, row.action)
 			):
 				frappe.throw(_("Row {0}: {1}").format(row.idx, problem))
+
+	def _validate_apps(self):
+		"""The agent's app list (Amendments 34): connector keys, each once, at most
+		``agent_apps.MAX_APPS``. A key new on this save must be an app the person saving can
+		see and that is switched on; a saved one is not asked again, so an app switched off
+		later does not block an unrelated edit (the broker still refuses it). A legacy Custom
+		agent has its own picks and no list. ``apps_enabled`` follows the list, whatever the
+		save carried: the tool list and the sync read it."""
+		from jarvis.agents import agent_apps
+
+		before = self.get_doc_before_save()
+		kept = {r.app_key for r in (before.get("apps") or [])} if before else set()
+		seen = []
+		for row in self.apps or []:
+			row.app_key = (row.app_key or "").strip()
+			if not row.app_key:
+				frappe.throw(_("Row {0}: pick an app.").format(row.idx))
+			if row.app_key in seen:
+				frappe.throw(_("{0} is on the list twice.").format(frappe.bold(escape_html(row.app_key))))
+			seen.append(row.app_key)
+			if not row.added_by:
+				row.added_by = frappe.session.user
+		new = [k for k in seen if k not in kept]
+		if new and user_agents.level_of(self) == user_agents.LEVEL_CUSTOM:
+			frappe.throw(_("This agent uses only the app actions its owner picked, so it has no app list."))
+		if len(seen) > agent_apps.MAX_APPS:
+			frappe.throw(_("An agent can have at most {0} apps.").format(agent_apps.MAX_APPS))
+		if new:
+			# Permission checked: only apps the person saving can see.
+			known = set(
+				frappe.get_list(agent_apps.CONNECTOR, filters={"key": ["in", new], "enabled": 1}, pluck="key")
+			)
+			missing = [k for k in new if k not in known]
+			if missing:
+				frappe.throw(
+					_("{0} is not one of your apps. Connect it first, then add it.").format(
+						frappe.bold(escape_html(missing[0]))
+					)
+				)
+		self.apps_enabled = 1 if seen else 0
 
 	def _validate_computer(self):
 		"""Amendments 17: switching the computer on needs the site to offer it, and the

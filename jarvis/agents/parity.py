@@ -45,7 +45,7 @@ TABLE = (
 	("settings_read", "Read its own settings", CHAT, "my_settings show", "always", ""),
 	(
 		"extras_off",
-		"Switch off an extra (routines, apps, memory, computer, web)",
+		"Switch off an extra (routines, memory, computer, web)",
 		CHAT,
 		"my_settings off",
 		"always",
@@ -63,6 +63,16 @@ TABLE = (
 		"",
 	),
 	("app_disconnect", "Sign out of a connected app", CHAT, "my_settings disconnect", "always", ""),
+	# Amendments 34: the agent's own app list, one app at a time.
+	(
+		"app_add",
+		"Let the agent use one of the person's connected apps",
+		CARD,
+		"my_settings on apps",
+		"always",
+		"",
+	),
+	("app_remove", "Take an app off the agent's list", CHAT, "my_settings off apps", "always", ""),
 	("app_connect", "Connect an app (its sign-in)", PERSON, "", "apps", "connect their own apps"),
 	("app_actions", "Pick app actions for a custom agent", PERSON, "", "never", ""),
 	("memory", "Read, change and clear its memory of the person", CHAT, "recall, remember", "always", ""),
