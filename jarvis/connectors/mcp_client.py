@@ -81,6 +81,18 @@ ERR_PROTOCOL = "protocol"  # unsupported version, bad handshake shape
 ERR_RPC = "rpc"  # server returned a JSON-RPC error object
 ERR_SESSION_EXPIRED = "session_expired"  # 404 to a request carrying a session id
 ERR_HTTP = "http"  # a non-2xx we could not otherwise classify
+# The app asked for a person's input (an approval) before running the call, and no
+# answer was given: nothing ran.
+ERR_INPUT_REQUIRED = "input_required"
+
+#: Declared on a modern ``tools/call`` that has an ``input_responder`` (a call a
+#: person confirmed): form elicitation, answered through the multi-round tool call
+#: (``input_required`` + ``requestState``) with that card's ``ALLOW_ONCE``
+#: (``jarvis.connectors.approval``). Every other request declares nothing, as before.
+ELICITATION_CAPABILITIES = {"elicitation": {"form": {}}}
+#: Rounds of ``input_required`` one call may take before we stop (Google's own
+#: reference client uses 3).
+MAX_INPUT_ROUNDS = 3
 
 
 class McpError(Exception):
@@ -193,6 +205,8 @@ class McpClient:
 		self.server_capabilities: dict = {}
 		#: Smallest ``ttlMs`` seen across tools/list pages (modern servers only).
 		self.tools_ttl_ms: int | None = None
+		#: What the next modern request declares in ``clientCapabilities``.
+		self._capabilities: dict = {}
 
 	# -- budget ----------------------------------------------------------- #
 	def _remaining(self) -> float:
@@ -306,7 +320,12 @@ class McpClient:
 		self.tools_ttl_ms = ttl if self.tools_ttl_ms is None else min(self.tools_ttl_ms, ttl)
 
 	def call_tool(
-		self, name: str, arguments: dict | None = None, *, header_params: dict | None = None
+		self,
+		name: str,
+		arguments: dict | None = None,
+		*,
+		header_params: dict | None = None,
+		input_responder: Callable[[dict], dict | None] | None = None,
 	) -> dict:
 		"""Call ``name`` with ``arguments`` and return the raw ``tools/call``
 		result (``content`` array + optional ``isError`` / ``structuredContent``).
@@ -314,14 +333,49 @@ class McpClient:
 		is signalled in-band by ``isError: true`` and is returned, not raised -
 		the broker decides how to surface it. ``header_params`` are the
 		``Mcp-Param-*`` mirrors the broker derived from the tool's ``x-mcp-header``
-		annotations (modern era only)."""
+		annotations (modern era only).
+
+		With an ``input_responder`` (a call a person confirmed) the request
+		declares form elicitation. A server that needs that person's approval first
+		answers ``resultType: "input_required"`` (spec: multi-round tool calls);
+		the responder gets its ``inputRequests`` and returns the ``inputResponses``,
+		and the identical call is retried with them and the server's opaque
+		``requestState``, echoed unchanged. If the responder cannot answer (the
+		server asked for more than an approval), the call is made once more exactly
+		as it would have been without the declaration, so such a server behaves as
+		it always did. Without a responder nothing is declared; a server that still
+		answers ``input_required`` raises ``ERR_INPUT_REQUIRED``: nothing ran."""
 		params = {"name": name, "arguments": arguments or {}}
-		result = self._unwrap(self._post("tools/call", params, is_request=True, extra_headers=header_params))
+		if input_responder is None or self.era != ERA_MODERN:
+			return self._settled(self._call_once(params, header_params))
+		self._capabilities = ELICITATION_CAPABILITIES
+		try:
+			for _ in range(MAX_INPUT_ROUNDS + 1):
+				result = self._call_once(params, header_params)
+				if result.get("resultType") != "input_required":
+					return result
+				responses = input_responder(result.get("inputRequests") or {})
+				if responses is None:
+					break
+				params = {"name": name, "arguments": arguments or {}, "inputResponses": responses}
+				if result.get("requestState") is not None:
+					params["requestState"] = result["requestState"]
+			else:
+				raise McpError(
+					"The app kept asking for input; nothing was approved.", kind=ERR_INPUT_REQUIRED
+				)
+		finally:
+			self._capabilities = {}
+		return self._settled(self._call_once({"name": name, "arguments": arguments or {}}, header_params))
+
+	def _call_once(self, params: dict, header_params: dict | None) -> dict:
+		return self._unwrap(self._post("tools/call", params, is_request=True, extra_headers=header_params))
+
+	@staticmethod
+	def _settled(result: dict) -> dict:
 		if result.get("resultType") == "input_required":
-			# We declared no elicitation/sampling, so a server asking for input
-			# mid-call is one we cannot serve (spec: MRTR).
 			raise McpError(
-				"Connector asked for interactive input this client cannot provide.", kind=ERR_PROTOCOL
+				"The app asks a person to approve this action before it runs.", kind=ERR_INPUT_REQUIRED
 			)
 		return result
 
@@ -392,7 +446,7 @@ class McpClient:
 		return {
 			mcp_wire.META_PROTOCOL_VERSION: self.negotiated_version or MODERN_PROTOCOL_VERSION,
 			mcp_wire.META_CLIENT_INFO: {"name": self._client_name, "version": self._client_version},
-			mcp_wire.META_CLIENT_CAPABILITIES: {},
+			mcp_wire.META_CLIENT_CAPABILITIES: self._capabilities,
 		}
 
 	def _post(
@@ -630,10 +684,15 @@ def run_tool(
 	arguments: dict | None = None,
 	*,
 	header_params: dict | None = None,
+	input_responder: Callable[[dict], dict | None] | None = None,
 	**client_kw,
 ) -> dict:
 	"""connect + tools/call, one conversation. Pass ``protocol_version`` (the
-	value stored at Test time) to skip era detection."""
+	value stored at Test time) to skip era detection. ``input_responder``: see
+	:meth:`McpClient.call_tool`."""
 	return _run_session(
-		base_url, token, lambda c: c.call_tool(name, arguments, header_params=header_params), **client_kw
+		base_url,
+		token,
+		lambda c: c.call_tool(name, arguments, header_params=header_params, input_responder=input_responder),
+		**client_kw,
 	)

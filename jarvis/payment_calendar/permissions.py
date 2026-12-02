@@ -31,6 +31,12 @@ def row_filter_columns(columns):
 	]
 
 
+def report_filter_columns(columns):
+	"""The columns for `get_filtered_data` and the eligibility link checks: `row_filter_columns` on Frappe 15,
+	unchanged on any other major (Frappe 16 does not throw on a Link-to-DocType column)."""
+	return row_filter_columns(columns) if frappe.__version__.split(".")[0] == "15" else columns
+
+
 def require_company(company: str) -> dict:
 	if not isinstance(company, str) or not company:
 		raise frappe.ValidationError("Choose a company.")
@@ -101,8 +107,9 @@ def incomplete_scope_reasons() -> list[str]:
 
 
 def visible_names(doctype: str, names, filters: dict | None = None) -> set[str]:
-	"""Use Frappe's read-or-select query gate, including custom party scopes."""
-	names = sorted(set(names))
+	"""Use Frappe's read-or-select query gate, including custom party scopes. A missing name (None or "")
+	names no document, so it is never visible."""
+	names = sorted({name for name in names if name})
 	allowed = set()
 	try:
 		for offset in range(0, len(names), 500):

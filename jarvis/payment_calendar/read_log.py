@@ -208,7 +208,7 @@ def reader_outcomes(records: list[dict], date: str) -> None:
 	* an INFO line for a counted routed side, with the company as its digest (none when the reader never
 	  saw the side: mode off, today served it);
 	* for a routed side, one Redis day counter per class `jarvis:pcal:reader:day:<digest>:<date>`
-	  (HINCRBY, 35 days): `served`, a step (`busy`, `memo`, `budget`, `cache`, `probe`, `v15`, `no_key`),
+	  (HINCRBY, 35 days): `served`, a step (`busy`, `memo`, `budget`, `cache`, `probe`, `unsupported_major`, `no_key`),
 	  `ineligible` and `ineligible:<reason>`, `sales_person_scope`, `probe_error:<class>`, and the failure
 	  classes `fallback:<reason>`, `reader_refused:<code>`, `reader_exception:<class>`;
 	* a WARNING when the view lasted more than `VIEW_WARN_MS`;

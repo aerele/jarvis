@@ -1,55 +1,95 @@
 <template>
-	<Dialog v-model="show" :options="{ title: dialogTitle, size: 'xl' }" @after-leave="onClosed">
+	<Dialog v-model="show" :options="{ title: dialogTitle, size: '2xl' }" @after-leave="onClosed">
 		<template #body-content>
-			<!-- ── Step 1: connect ─────────────────────────────────────────── -->
-			<div v-if="step === 1" class="flex flex-col gap-4">
-				<div class="flex items-center gap-2 text-xs text-ink-gray-5">
-					<span class="flex items-center gap-1.5 font-medium text-ink-gray-9">
-						<span
-							class="flex size-4 items-center justify-center rounded-full bg-surface-gray-7 text-[10px] font-medium text-ink-white"
-						>
-							1
-						</span>
+			<!-- ── 1 ━━━ 2 Stepper ─────────────────────────────────────────── -->
+			<nav aria-label="Setup steps" class="jv-stepper">
+				<button type="button" class="jv-stepper__item" @click="step = 1">
+					<span class="jv-stepper__num" :class="step === 1 ? 'is-active' : 'is-done'">
+						<FeatherIcon v-if="step === 2" name="check" class="size-3.5" />
+						<span v-else>1</span>
+					</span>
+					<span class="jv-stepper__label" :class="{ 'is-active': step === 1 }">
 						Connect
 					</span>
-					<span class="h-px w-6 bg-outline-gray-2" />
-					<span class="flex items-center gap-1.5">
-						<span
-							class="flex size-4 items-center justify-center rounded-full bg-surface-gray-2 text-[10px] font-medium text-ink-gray-5"
-						>
-							2
-						</span>
+				</button>
+
+				<span class="jv-stepper__line" :class="{ 'is-complete': step === 2 }" />
+
+				<button
+					type="button"
+					class="jv-stepper__item"
+					:class="{ 'is-disabled': !canOpenPermissions }"
+					:disabled="!canOpenPermissions"
+					@click="openPermissionsTab"
+				>
+					<span
+						class="jv-stepper__num"
+						:class="
+							step === 2 ? 'is-active' : canOpenPermissions ? 'is-ready' : 'is-muted'
+						"
+					>
+						2
+					</span>
+					<span
+						class="jv-stepper__label"
+						:class="{
+							'is-active': step === 2,
+							'is-muted': !canOpenPermissions && step !== 2,
+						}"
+					>
 						Permissions
 					</span>
-				</div>
+				</button>
+			</nav>
 
-				<div class="flex items-center gap-3 rounded-lg border px-3 py-2.5">
-					<ConnectorLogo
-						:preset="form.preset"
-						:size="24"
-						class="shrink-0 text-ink-gray-5"
-					/>
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-sm font-medium text-ink-gray-9">
-							{{ chipName }}
+			<!-- ── Unified Split-Field Card (Step 1: Connect) ──────────────── -->
+			<div v-if="step === 1" class="jv-auth-wrap">
+				<article class="jv-auth-card">
+					<!-- Tinted top identity field -->
+					<header class="jv-auth-card__head">
+						<div class="jv-auth-card__identity">
+							<div class="jv-auth-card__logo" aria-hidden="true">
+								<ConnectorLogo
+									:preset="form.preset"
+									:size="20"
+									class="text-ink-gray-7"
+								/>
+							</div>
+							<div class="jv-auth-card__titles">
+								<div class="jv-auth-card__title-row">
+									<span class="jv-auth-card__name">{{ chipName }}</span>
+								</div>
+								<p v-if="chipSub" class="jv-auth-card__sub">{{ chipSub }}</p>
+							</div>
 						</div>
-						<div v-if="chipSub" class="truncate text-xs text-ink-gray-5">
-							{{ chipSub }}
+
+						<div v-if="isAdmin && !isEdit" class="jv-auth-card__scope">
+							<span class="jv-auth-card__scope-label">Who can use it</span>
+							<TabButtons
+								v-if="!scopeLocked"
+								:buttons="SCOPE_OPTIONS"
+								:model-value="form.scope"
+								@update:model-value="onScopeChange"
+							/>
+							<span v-else class="jv-auth-card__scope-value">
+								{{ form.scope === "Shared" ? "Everyone" : "Only me" }}
+							</span>
 						</div>
-					</div>
-					<button
-						v-if="!isEdit"
-						type="button"
-						class="shrink-0 text-xs text-ink-gray-6 hover:underline"
-						@click="onChange"
+					</header>
+					<div
+						v-if="isAdmin && !isEdit && !scopeLocked"
+						class="jv-auth-card__scope-hint"
 					>
-						Change
-					</button>
-				</div>
+						{{
+							form.scope === "Shared"
+								? `Everyone in your workspace can ask ${brand.agentName} to use this.`
+								: "Only you can use this."
+						}}
+					</div>
 
-				<template v-if="form.preset === 'Custom URL'">
-					<div class="flex flex-col gap-2">
-						<div class="flex items-end gap-2">
+					<!-- Custom URL inline probe strip -->
+					<div v-if="form.preset === 'Custom URL'" class="jv-auth-card__probe">
+						<div class="flex items-end gap-3">
 							<FormControl
 								class="flex-1"
 								type="text"
@@ -66,162 +106,180 @@
 								@click="runProbe"
 							/>
 						</div>
-						<p v-if="probeError" class="text-xs text-ink-red-4">{{ probeError }}</p>
+						<p v-if="probeError" class="mt-2 text-xs text-ink-red-4">
+							{{ probeError }}
+						</p>
 					</div>
-				</template>
 
-				<div v-if="isAdmin && !isEdit" class="flex flex-col gap-1">
-					<div class="flex items-center justify-between gap-3">
-						<span class="text-xs text-ink-gray-5">Who can use it</span>
-						<TabButtons
-							v-if="!scopeLocked"
-							:buttons="SCOPE_OPTIONS"
-							:model-value="form.scope"
-							@update:model-value="onScopeChange"
-						/>
-						<span v-else class="text-sm text-ink-gray-7">
-							{{ form.scope === "Shared" ? "Everyone" : "Only me" }}
-						</span>
-					</div>
-					<p class="text-xs text-ink-gray-5">
-						{{
-							form.scope === "Shared"
-								? `Everyone in your workspace can ask ${brand.agentName} to use this.`
-								: "Only you can use this."
-						}}
-					</p>
-				</div>
-
-				<!-- One connect card, its shape picked by cardKind (see the state
-				     machine note above the script). -->
-				<div class="flex flex-col gap-2">
-					<div class="flex flex-col gap-3 rounded-lg border p-3">
+					<!-- White auth action field -->
+					<div class="jv-auth-card__body">
 						<template v-if="cardKind === 'need-check'">
-							<p class="text-xs text-ink-gray-5">
-								Check the address above to continue.
+							<p class="jv-copy">
+								Check the server URL above to verify how this connector signs in.
 							</p>
 						</template>
 
 						<template v-else-if="cardKind === 'signin'">
 							<template v-if="signingIn">
-								<template v-if="!rowName">
-									<p class="text-xs text-ink-gray-5">Setting up…</p>
-								</template>
-								<template v-else>
-									<template v-if="waitingForVendor">
-										<p class="text-xs text-ink-gray-5">
-											Waiting for {{ signinAppName }}…
-										</p>
-										<p class="text-xs text-ink-gray-5">
-											If you closed the sign-in window, try again.
-										</p>
-									</template>
-									<p v-else class="text-xs text-ink-gray-5">
-										Finish signing in to {{ signinAppName }} in the other tab.
-									</p>
-								</template>
-								<div class="flex justify-end gap-2">
-									<Button
-										v-if="waitingForVendor"
-										variant="solid"
-										size="sm"
-										label="Try again"
-										@click="retrySignIn"
-									/>
-									<Button
-										variant="ghost"
-										size="sm"
-										label="Cancel"
-										@click="cancelSignIn"
-									/>
-								</div>
-							</template>
-							<template v-else-if="rowOauthConnected">
-								<template v-if="testing">
-									<p class="text-xs text-ink-gray-5">Checking the connection…</p>
-								</template>
-								<template v-else-if="testState.status === 'passed'">
-									<div
-										class="flex items-center gap-1.5 text-xs text-ink-green-3"
-									>
-										<FeatherIcon name="check" class="size-3.5" />
-										Connected · {{ testState.tools.length }}
-										{{ testState.tools.length === 1 ? "action" : "actions" }}
-										found
+								<div class="jv-split-row">
+									<div class="flex items-start gap-3">
+										<FeatherIcon
+											name="loader"
+											class="mt-0.5 size-4 shrink-0 animate-spin text-ink-gray-6"
+										/>
+										<div>
+											<h4 class="jv-heading">
+												<template v-if="!rowName"
+													>Preparing connection…</template
+												>
+												<template v-else-if="waitingForVendor"
+													>Waiting for {{ signinAppName }}…</template
+												>
+												<template v-else
+													>Finish signing in to {{ signinAppName }} in
+													the other tab.</template
+												>
+											</h4>
+											<p
+												v-if="rowName && waitingForVendor"
+												class="jv-copy mt-1"
+											>
+												If you closed the sign-in window, try again.
+											</p>
+										</div>
 									</div>
-									<div class="flex justify-end">
+									<div class="flex shrink-0 items-center gap-2">
+										<Button
+											v-if="waitingForVendor"
+											variant="solid"
+											size="sm"
+											label="Try again"
+											@click="retrySignIn"
+										/>
 										<Button
 											variant="ghost"
 											size="sm"
-											icon="log-out"
-											:tooltip="'Disconnect'"
+											label="Cancel"
+											@click="cancelSignIn"
+										/>
+									</div>
+								</div>
+							</template>
+
+							<template v-else-if="rowOauthConnected">
+								<div v-if="testing" class="flex items-center gap-3 py-1">
+									<FeatherIcon
+										name="loader"
+										class="size-4 animate-spin text-ink-gray-6"
+									/>
+									<span class="jv-copy">
+										Verifying connection and loading permissions…
+									</span>
+								</div>
+								<div
+									v-else-if="testState.status === 'passed'"
+									class="jv-split-row"
+								>
+									<div
+										class="flex items-center gap-2.5 text-xs font-medium text-ink-green-3"
+									>
+										<span
+											class="flex size-6 items-center justify-center rounded-full bg-surface-green-2"
+										>
+											<FeatherIcon name="check" class="size-3.5" />
+										</span>
+										<span>
+											Connected · {{ testState.tools.length }}
+											{{
+												testState.tools.length === 1 ? "action" : "actions"
+											}}
+											available
+										</span>
+									</div>
+									<Button
+										variant="subtle"
+										size="sm"
+										iconLeft="log-out"
+										label="Disconnect"
+										:loading="disconnectingInline"
+										@click="disconnectInline"
+									/>
+								</div>
+								<div
+									v-else-if="testState.status === 'failed'"
+									class="flex flex-col gap-3"
+								>
+									<div class="jv-split-row">
+										<p class="text-xs leading-relaxed text-ink-red-4">
+											{{ testState.message }}
+										</p>
+										<Button
+											variant="subtle"
+											size="sm"
+											iconLeft="log-out"
+											label="Disconnect"
+											class="shrink-0"
 											:loading="disconnectingInline"
 											@click="disconnectInline"
 										/>
 									</div>
-								</template>
-								<template v-else-if="testState.status === 'failed'">
-									<p class="text-xs text-ink-red-4">{{ testState.message }}</p>
 									<a
 										v-if="guideUrl"
 										:href="guideUrl"
 										target="_blank"
 										rel="noopener"
-										class="inline-flex w-fit items-center gap-1 text-xs text-ink-blue-link hover:underline"
+										class="jv-ext-link"
 									>
 										Setup guide
 										<FeatherIcon name="external-link" class="size-3" />
 									</a>
-									<div class="flex justify-end">
+								</div>
+							</template>
+
+							<template v-else-if="connectError">
+								<div class="flex flex-col gap-3.5">
+									<p class="text-xs leading-relaxed text-ink-red-4">
+										{{ connectError }}
+									</p>
+									<div class="flex items-center justify-between gap-3">
+										<a
+											v-if="guideUrl"
+											:href="guideUrl"
+											target="_blank"
+											rel="noopener"
+											class="jv-ext-link"
+										>
+											Setup guide
+											<FeatherIcon name="external-link" class="size-3" />
+										</a>
+										<span v-else />
 										<Button
-											variant="ghost"
-											size="sm"
-											icon="log-out"
-											:tooltip="'Disconnect'"
-											:loading="disconnectingInline"
-											@click="disconnectInline"
+											variant="solid"
+											label="Try again"
+											iconRight="external-link"
+											@click="beginSignIn"
 										/>
 									</div>
-								</template>
-							</template>
-							<template v-else-if="connectError">
-								<p class="text-xs text-ink-red-4">{{ connectError }}</p>
-								<a
-									v-if="guideUrl"
-									:href="guideUrl"
-									target="_blank"
-									rel="noopener"
-									class="inline-flex w-fit items-center gap-1 text-xs text-ink-blue-link hover:underline"
-								>
-									Setup guide
-									<FeatherIcon name="external-link" class="size-3" />
-								</a>
-								<div class="flex justify-end">
-									<Button
-										variant="solid"
-										label="Try again"
-										iconRight="external-link"
-										@click="beginSignIn"
-									/>
 								</div>
 							</template>
+
 							<template v-else>
-								<div>
-									<div class="text-sm font-medium text-ink-gray-9">
-										Sign in to {{ signinAppName }}
+								<div class="jv-split-row">
+									<div class="min-w-0 flex-1">
+										<h4 class="jv-heading">Sign in to {{ signinAppName }}</h4>
+										<p class="jv-copy mt-1.5">
+											You will be sent to
+											{{ displaySigninHost || "the provider" }} to approve
+											access. {{ brand.agentName }} can only use the actions
+											you switch on next, even if {{ signinAppName }} asks
+											for more.
+										</p>
 									</div>
-									<p class="mt-1 text-p-sm text-ink-gray-6">
-										You will be sent to
-										{{ displaySigninHost || "the provider" }} to approve
-										access. {{ brand.agentName }} can only use the actions you
-										switch on next, even if {{ signinAppName }} asks for more.
-									</p>
-								</div>
-								<div class="flex justify-end">
 									<Button
 										variant="solid"
-										:label="`Sign in with ${signinAppName}`"
+										label="Connect"
 										iconRight="external-link"
+										class="shrink-0"
 										@click="beginSignIn"
 									/>
 								</div>
@@ -229,357 +287,480 @@
 						</template>
 
 						<template v-else-if="cardKind === 'register'">
-							<div>
-								<div class="text-sm font-medium text-ink-gray-9">
-									Register your {{ form.preset }} app once
-								</div>
-								<p v-if="staticHint" class="mt-1 text-p-sm text-ink-gray-6">
-									{{ staticHint }}
-								</p>
-								<a
-									v-if="guideUrl"
-									:href="guideUrl"
-									target="_blank"
-									rel="noopener"
-									class="mt-1 inline-flex w-fit items-center gap-1 text-xs text-ink-blue-link hover:underline"
-								>
-									Setup guide
-									<FeatherIcon name="external-link" class="size-3" />
-								</a>
-							</div>
-
-							<div class="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5">
-								<span
-									class="mt-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-surface-gray-2 text-2xs font-medium text-ink-gray-6"
-									>1</span
-								>
-								<div class="text-sm text-ink-gray-9">
-									Copy this callback address into the app
-								</div>
-								<div
-									v-if="registerRedirectUri"
-									class="col-start-2 flex items-center gap-2"
-								>
-									<code
-										:title="registerRedirectUri"
-										class="min-w-0 flex-1 truncate rounded border px-2 py-1 font-mono text-xs text-ink-gray-7"
-										>{{ registerRedirectUri }}</code
+							<div class="flex flex-col gap-4">
+								<div class="flex flex-wrap items-baseline justify-between gap-2">
+									<div>
+										<h4 class="jv-heading">
+											Register your {{ form.preset }} app once
+										</h4>
+										<p v-if="staticHint" class="jv-copy mt-1">
+											{{ staticHint }}
+										</p>
+									</div>
+									<a
+										v-if="guideUrl"
+										:href="guideUrl"
+										target="_blank"
+										rel="noopener"
+										class="jv-ext-link shrink-0"
 									>
-									<Button
-										variant="ghost"
-										icon="copy"
-										:tooltip="copied ? 'Copied' : 'Copy'"
-										class="shrink-0"
-										@click="copyRedirectUri"
-									/>
+										Setup guide
+										<FeatherIcon name="external-link" class="size-3" />
+									</a>
 								</div>
-							</div>
 
-							<div class="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5">
-								<span
-									class="mt-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-surface-gray-2 text-2xs font-medium text-ink-gray-6"
-									>2</span
-								>
-								<div class="text-sm text-ink-gray-9">
-									{{ registerStepTwo }}
-								</div>
-								<a
-									v-if="staticHelpUrl"
-									:href="staticHelpUrl"
-									target="_blank"
-									rel="noopener"
-									class="col-start-2 inline-flex w-fit items-center gap-1 text-xs text-ink-blue-link hover:underline"
-								>
-									Open {{ form.preset }} app settings
-									<FeatherIcon name="external-link" class="size-3" />
-								</a>
-							</div>
+								<!-- Hairline spec grid: 2 columns separated cleanly -->
+								<div class="jv-reg-grid">
+									<div class="jv-reg-col">
+										<div class="jv-reg-step">
+											<span class="jv-reg-num">1</span>
+											<div class="min-w-0 flex-1 space-y-1.5">
+												<div class="jv-reg-title">
+													Copy this callback address
+												</div>
+												<div
+													v-if="registerRedirectUri"
+													class="flex items-center gap-1.5"
+												>
+													<code
+														:title="registerRedirectUri"
+														class="jv-code-box"
+														>{{ registerRedirectUri }}</code
+													>
+													<Button
+														variant="subtle"
+														size="sm"
+														:icon="copied ? 'check' : 'copy'"
+														:tooltip="copied ? 'Copied' : 'Copy'"
+														class="shrink-0"
+														@click="copyRedirectUri"
+													/>
+												</div>
+											</div>
+										</div>
 
-							<div class="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5">
-								<span
-									class="mt-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-surface-gray-2 text-2xs font-medium text-ink-gray-6"
-									>3</span
-								>
-								<div class="text-sm text-ink-gray-9">
-									Paste what {{ form.preset }} gives you
-								</div>
-								<div class="col-start-2 grid grid-cols-2 gap-2">
-									<FormControl
-										type="text"
-										label="Client ID"
-										:modelValue="staticClient.id"
-										@update:modelValue="(v) => (staticClient.id = v)"
-									/>
-									<FormControl
-										type="password"
-										label="Client secret"
-										:modelValue="staticClient.secret"
-										@update:modelValue="(v) => (staticClient.secret = v)"
-									/>
-								</div>
-							</div>
+										<div class="jv-reg-step">
+											<span class="jv-reg-num">2</span>
+											<div class="min-w-0 flex-1 space-y-1">
+												<div class="jv-reg-title">
+													{{ registerStepTwo }}
+												</div>
+												<a
+													v-if="staticHelpUrl"
+													:href="staticHelpUrl"
+													target="_blank"
+													rel="noopener"
+													class="jv-ext-link"
+												>
+													Open {{ form.preset }} app settings
+													<FeatherIcon
+														name="external-link"
+														class="size-3"
+													/>
+												</a>
+											</div>
+										</div>
+									</div>
 
-							<div class="flex justify-end">
-								<Button
-									variant="solid"
-									label="Save"
-									:loading="savingClient"
-									:disabled="
-										!staticClient.id.trim() || !staticClient.secret.trim()
-									"
-									@click="saveStaticClient"
-								/>
+									<div class="jv-reg-col jv-reg-col--right">
+										<div class="jv-reg-step">
+											<span class="jv-reg-num">3</span>
+											<div class="min-w-0 flex-1 space-y-2.5">
+												<div class="jv-reg-title">
+													Paste app credentials
+												</div>
+												<FormControl
+													type="text"
+													label="Client ID"
+													:modelValue="staticClient.id"
+													@update:modelValue="
+														(v) => (staticClient.id = v)
+													"
+												/>
+												<FormControl
+													type="password"
+													label="Client secret"
+													:modelValue="staticClient.secret"
+													@update:modelValue="
+														(v) => (staticClient.secret = v)
+													"
+												/>
+												<div
+													class="flex items-center justify-between gap-2 pt-0.5"
+												>
+													<p
+														v-if="connectError"
+														class="text-xs text-ink-red-4"
+													>
+														{{ connectError }}
+													</p>
+													<span v-else />
+													<Button
+														variant="solid"
+														label="Save credentials"
+														class="shrink-0"
+														:loading="savingClient"
+														:disabled="
+															!staticClient.id.trim() ||
+															!staticClient.secret.trim()
+														"
+														@click="saveStaticClient"
+													/>
+												</div>
+											</div>
+										</div>
+									</div>
+								</div>
 							</div>
-							<p v-if="connectError" class="text-xs text-ink-red-4">
-								{{ connectError }}
-							</p>
 						</template>
 
 						<template v-else-if="cardKind === 'ask-admin'">
-							<p class="text-xs text-ink-gray-5">Ask your admin to finish setup.</p>
+							<p class="jv-copy">
+								Ask your workspace admin to finish setup for this app.
+							</p>
 						</template>
 
 						<template v-else-if="cardKind === 'key'">
-							<div>
-								<div class="text-sm font-medium text-ink-gray-9">Paste a key</div>
-								<p v-if="tokenHint" class="mt-1 text-p-sm text-ink-gray-6">
-									{{ tokenHint }}
+							<div class="flex flex-col gap-3.5">
+								<div>
+									<h4 class="jv-heading">Enter API key</h4>
+									<p v-if="tokenHint" class="jv-copy mt-1.5">{{ tokenHint }}</p>
+								</div>
+								<FormControl
+									type="password"
+									label="Key"
+									:placeholder="
+										isEdit
+											? 'Leave blank to keep the saved key'
+											: 'Paste your API key'
+									"
+									:modelValue="form.credential"
+									@update:modelValue="onCredentialChange"
+								/>
+								<div class="flex items-center justify-between gap-3 pt-0.5">
+									<a
+										v-if="tokenDocsUrl"
+										:href="tokenDocsUrl"
+										target="_blank"
+										rel="noopener"
+										class="jv-ext-link"
+									>
+										How to create this key
+										<FeatherIcon name="external-link" class="size-3" />
+									</a>
+									<span v-else />
+									<Button
+										variant="solid"
+										:label="testing ? 'Connecting…' : 'Connect'"
+										:loading="testing"
+										:disabled="!canConnectKey"
+										@click="runConnect"
+									/>
+								</div>
+								<div
+									v-if="testState.status === 'passed'"
+									class="flex items-center gap-1.5 text-xs font-medium text-ink-green-3"
+								>
+									<FeatherIcon name="check" class="size-3.5" />
+									Connected · {{ testState.tools.length }}
+									{{ testState.tools.length === 1 ? "action" : "actions" }}
+									available
+								</div>
+								<p
+									v-else-if="testState.status === 'failed'"
+									class="text-xs text-ink-red-4"
+								>
+									{{ testState.message }}
 								</p>
 							</div>
-							<FormControl
-								type="password"
-								label="Key"
-								:placeholder="
-									isEdit ? 'Leave blank to keep the saved key' : 'Paste your key'
-								"
-								:modelValue="form.credential"
-								@update:modelValue="onCredentialChange"
-							/>
-							<div class="flex items-center justify-between gap-2">
-								<a
-									v-if="tokenDocsUrl"
-									:href="tokenDocsUrl"
-									target="_blank"
-									rel="noopener"
-									class="inline-flex items-center gap-1 text-xs text-ink-blue-link hover:underline"
-								>
-									How to create this key
-									<FeatherIcon name="external-link" class="size-3" />
-								</a>
-								<span v-else />
-								<Button
-									variant="solid"
-									:label="testing ? 'Connecting…' : 'Connect'"
-									:loading="testing"
-									:disabled="!canConnectKey"
-									@click="runConnect"
-								/>
-							</div>
-							<div
-								v-if="testState.status === 'passed'"
-								class="flex items-center gap-1.5 text-xs text-ink-green-3"
-							>
-								<FeatherIcon name="check" class="size-3.5" />
-								Connected · {{ testState.tools.length }}
-								{{ testState.tools.length === 1 ? "action" : "actions" }} found
-							</div>
-							<p
-								v-else-if="testState.status === 'failed'"
-								class="text-xs text-ink-red-4"
-							>
-								{{ testState.message }}
-							</p>
 						</template>
 
 						<template v-else-if="cardKind === 'open'">
-							<p class="text-xs text-ink-gray-5">No sign-in needed.</p>
-							<div class="flex justify-end">
+							<div class="jv-split-row">
+								<p class="jv-copy">Public connector — no sign-in required.</p>
 								<Button
 									variant="solid"
 									:label="testing ? 'Connecting…' : 'Connect'"
+									class="shrink-0"
 									:loading="testing"
 									@click="runConnect"
 								/>
 							</div>
 							<div
 								v-if="testState.status === 'passed'"
-								class="flex items-center gap-1.5 text-xs text-ink-green-3"
+								class="mt-3 flex items-center gap-1.5 text-xs font-medium text-ink-green-3"
 							>
 								<FeatherIcon name="check" class="size-3.5" />
 								Connected · {{ testState.tools.length }}
-								{{ testState.tools.length === 1 ? "action" : "actions" }} found
+								{{ testState.tools.length === 1 ? "action" : "actions" }} available
 							</div>
 							<p
 								v-else-if="testState.status === 'failed'"
-								class="text-xs text-ink-red-4"
+								class="mt-3 text-xs text-ink-red-4"
 							>
 								{{ testState.message }}
 							</p>
 						</template>
 					</div>
-					<div
-						v-if="showUseKeyInsteadLink || showSignInInsteadLink"
-						class="flex justify-end"
-					>
-						<Button
-							v-if="showUseKeyInsteadLink"
-							variant="ghost"
-							size="sm"
-							label="Use a key instead"
-							class="text-ink-gray-5"
-							@click="switchAuthMethod('API Key')"
-						/>
-						<Button
-							v-if="showSignInInsteadLink"
-							variant="ghost"
-							size="sm"
-							:label="`Sign in with ${signinAppName} instead`"
-							class="text-ink-gray-5"
-							@click="switchAuthMethod('OAuth')"
-						/>
-					</div>
+				</article>
+
+				<!-- Other ways to connect, below the card -->
+				<div
+					v-if="showUseKeyInsteadLink || showSignInInsteadLink"
+					class="flex items-center justify-end"
+				>
+					<Button
+						v-if="showUseKeyInsteadLink"
+						variant="ghost"
+						size="sm"
+						icon-left="key"
+						label="Use a key instead"
+						data-label="Use a key instead"
+						@click="switchAuthMethod('API Key')"
+					/>
+					<Button
+						v-if="showSignInInsteadLink"
+						variant="ghost"
+						size="sm"
+						icon-left="log-in"
+						:label="`Sign in with ${signinAppName} instead`"
+						:data-label="`Sign in with ${signinAppName} instead`"
+						@click="switchAuthMethod('OAuth')"
+					/>
 				</div>
 			</div>
 
-			<!-- ── Step 2: allowed actions ─────────────────────────────────── -->
-			<div v-else class="flex flex-col gap-3">
-				<div class="flex items-center gap-3 rounded-lg border px-3 py-2.5">
-					<ConnectorLogo
-						:preset="form.preset"
-						:size="24"
-						class="shrink-0 text-ink-gray-5"
-					/>
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-sm font-medium text-ink-gray-9">
-							{{ chipName }}
+			<!-- ── Step 2: Permissions (Stacked collapsible Read/Write sections) ── -->
+			<div v-else class="flex flex-col gap-3.5">
+				<div class="jv-auth-card">
+					<header class="jv-auth-card__head">
+						<div class="jv-auth-card__identity">
+							<div class="jv-auth-card__logo" aria-hidden="true">
+								<ConnectorLogo
+									:preset="form.preset"
+									:size="20"
+									class="text-ink-gray-7"
+								/>
+							</div>
+							<div class="jv-auth-card__titles">
+								<div class="jv-auth-card__name">{{ chipName }}</div>
+								<p v-if="chipSub" class="jv-auth-card__sub">{{ chipSub }}</p>
+							</div>
 						</div>
-						<div v-if="chipSub" class="truncate text-xs text-ink-gray-5">
-							{{ chipSub }}
-						</div>
-					</div>
+						<Badge
+							v-if="testState.status === 'passed' || rowOauthConnected"
+							variant="subtle"
+							size="sm"
+							theme="green"
+							label="Connected"
+						/>
+					</header>
 				</div>
 
-				<div class="flex items-center justify-between gap-3">
-					<p class="text-sm text-ink-gray-6">
-						Choose what {{ brand.agentName }} may do with {{ connectorDisplayName }}.
-						Read-only actions are pre-checked; writes are off by default.
+				<div
+					v-if="testing && !testState.tools.length"
+					class="flex flex-col items-center gap-2 py-8 text-center"
+				>
+					<FeatherIcon name="loader" class="size-4 animate-spin text-ink-gray-5" />
+					<p class="jv-copy">Loading permissions…</p>
+				</div>
+
+				<div
+					v-else-if="testState.status === 'failed' && !testState.tools.length"
+					class="flex flex-col items-center gap-2.5 rounded-xl border border-outline-gray-1 bg-surface-gray-1 p-5 text-center"
+				>
+					<FeatherIcon name="alert-circle" class="size-4 text-ink-red-4" />
+					<p class="text-xs text-ink-red-4">
+						{{ testState.message || "Could not load permissions." }}
 					</p>
-					<Button
-						variant="ghost"
-						size="sm"
-						label="Allow all read-only"
-						@click="allowAllReadOnly"
-					/>
+					<Button variant="subtle" size="sm" label="Retry" @click="runOauthTest" />
 				</div>
 
-				<FormControl
-					type="text"
-					placeholder="Search actions"
-					:modelValue="actionQuery"
-					@update:modelValue="(v) => (actionQuery = v)"
-				/>
+				<template v-else>
+					<FormControl
+						v-if="testState.tools.length > 5"
+						type="text"
+						placeholder="Search permissions…"
+						:modelValue="actionQuery"
+						@update:modelValue="(v) => (actionQuery = v)"
+					>
+						<template #prefix>
+							<FeatherIcon name="search" class="size-3.5 text-ink-gray-5" />
+						</template>
+					</FormControl>
 
-				<div class="flex max-h-96 flex-col gap-4 overflow-y-auto">
-					<div v-if="filteredReadOnly.length">
+					<div
+						v-if="permissionSections.length"
+						data-perm-scroll
+						class="flex h-80 flex-col gap-3 overflow-y-auto pr-1"
+					>
 						<div
-							class="mb-1 text-xs font-medium uppercase tracking-wide text-ink-gray-5"
+							v-for="sec in permissionSections"
+							:key="sec.key"
+							:data-perm-section="sec.key"
+							class="flex shrink-0 flex-col overflow-hidden rounded-xl border border-outline-gray-1 bg-surface-white"
 						>
-							Read-only
-						</div>
-						<div class="flex flex-col gap-1">
-							<label
-								v-for="a in filteredReadOnly"
-								:key="a.action"
-								class="flex cursor-pointer items-start justify-between gap-3 rounded px-2 py-1.5 hover:bg-surface-gray-2"
-							>
-								<span class="min-w-0">
-									<span class="block truncate text-sm text-ink-gray-8">{{
-										a.action
-									}}</span>
-									<span
-										v-if="a.description"
-										class="block truncate text-xs text-ink-gray-5"
-										>{{ a.description }}</span
-									>
-								</span>
-								<Switch
-									:modelValue="!!selected[a.action]"
-									@update:modelValue="(v) => setActionAllowed(a.action, v)"
-								/>
-							</label>
-						</div>
-					</div>
+							<div class="flex items-center justify-between gap-3 px-4 py-3">
+								<button
+									type="button"
+									class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+									:aria-expanded="sec.expanded"
+									:aria-controls="`perm-panel-${sec.key}`"
+									@click="sec.toggleExpanded()"
+								>
+									<FeatherIcon
+										:name="sec.expanded ? 'chevron-down' : 'chevron-right'"
+										class="size-4 shrink-0 text-ink-gray-5"
+									/>
+									<div class="min-w-0">
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="text-xs font-medium text-ink-gray-9">
+												{{ sec.title }}
+											</span>
+											<Badge
+												variant="subtle"
+												size="sm"
+												:theme="
+													sec.enabledCount > 0 ? sec.activeTheme : 'gray'
+												"
+												:label="`${sec.enabledCount}/${sec.tools.length}`"
+											/>
+										</div>
+										<p class="mt-0.5 text-xs text-ink-gray-5">
+											{{ sec.subtitle }}
+										</p>
+									</div>
+								</button>
+								<div class="shrink-0" @click.stop>
+									<Switch
+										:modelValue="sec.masterEnabled"
+										@update:modelValue="sec.toggleMaster"
+									/>
+								</div>
+							</div>
 
-					<div v-if="filteredWrites.length">
-						<div
-							class="mb-1 text-xs font-medium uppercase tracking-wide text-ink-gray-5"
-						>
-							Writes
-						</div>
-						<div class="flex flex-col gap-1">
-							<label
-								v-for="a in filteredWrites"
-								:key="a.action"
-								class="flex cursor-pointer items-start justify-between gap-3 rounded px-2 py-1.5 hover:bg-surface-gray-2"
+							<div
+								v-if="sec.expanded"
+								:id="`perm-panel-${sec.key}`"
+								class="border-t border-outline-gray-1 bg-surface-gray-1/60 px-4 py-2.5"
 							>
-								<span class="min-w-0">
-									<span class="flex items-center gap-1.5">
-										<span class="truncate text-sm text-ink-gray-8">{{
-											a.action
-										}}</span>
-										<Badge
-											v-if="a.destructive"
-											theme="red"
-											variant="subtle"
-											size="sm"
-											label="Destructive"
-										/>
+								<div class="mb-2 flex items-center justify-between">
+									<span class="text-2xs font-medium text-ink-gray-5">
+										{{ sec.listHeading }}
 									</span>
-									<span
-										v-if="a.description"
-										class="block truncate text-xs text-ink-gray-5"
-										>{{ a.description }}</span
+									<div class="flex items-center gap-2">
+										<Button
+											variant="ghost"
+											size="sm"
+											label="All"
+											@click="sec.setAll(true)"
+										/>
+										<Button
+											variant="ghost"
+											size="sm"
+											label="None"
+											@click="sec.setAll(false)"
+										/>
+									</div>
+								</div>
+
+								<div
+									v-if="sec.filtered.length"
+									:data-perm-list="sec.key"
+									class="flex flex-col gap-1"
+								>
+									<label
+										v-for="a in sec.filtered"
+										:key="a.action"
+										class="flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-surface-gray-2/70"
 									>
-								</span>
-								<Switch
-									:modelValue="!!selected[a.action]"
-									@update:modelValue="(v) => setActionAllowed(a.action, v)"
-								/>
-							</label>
+										<Checkbox
+											class="mt-0.5 shrink-0"
+											:modelValue="!!selected[a.action]"
+											@update:modelValue="
+												(on) => setActionAllowed(a.action, on)
+											"
+										/>
+										<span class="min-w-0 flex-1">
+											<span class="flex flex-wrap items-center gap-1.5">
+												<span
+													class="break-words text-xs font-medium text-ink-gray-9"
+												>
+													{{ a.action }}
+												</span>
+												<Badge
+													v-if="
+														sec.showDestructiveBadge && a.destructive
+													"
+													theme="red"
+													variant="subtle"
+													size="sm"
+													label="Destructive"
+												/>
+											</span>
+											<span
+												v-if="a.description"
+												class="mt-0.5 block break-words text-xs leading-snug text-ink-gray-5"
+											>
+												{{ a.description }}
+											</span>
+										</span>
+									</label>
+								</div>
+								<p v-else class="py-2 text-center text-xs text-ink-gray-5">
+									{{ sec.emptyMessage }}
+								</p>
+							</div>
 						</div>
 					</div>
 
 					<p
-						v-if="!filteredReadOnly.length && !filteredWrites.length"
-						class="py-6 text-center text-p-sm text-ink-gray-5"
+						v-if="!readOnlyTools.length && !writeTools.length"
+						class="py-4 text-center text-xs text-ink-gray-5"
 					>
-						No actions match your search.
+						No actions reported by this connector.
 					</p>
-				</div>
+				</template>
 			</div>
 		</template>
 		<template #actions>
-			<div class="flex items-center justify-end gap-2">
+			<div v-if="confirmingDelete" class="flex items-center justify-end gap-2">
+				<p class="mr-auto text-p-sm text-ink-gray-7">
+					Delete this connector? {{ brand.agentName }} will no longer be able to use it.
+					This cannot be undone.
+				</p>
+				<Button label="Cancel" :disabled="deleting" @click="confirmingDelete = false" />
 				<Button
-					v-if="step === 2"
-					label="Back"
+					variant="solid"
+					theme="red"
+					label="Delete"
+					:loading="deleting"
+					@click="confirmDelete"
+				/>
+			</div>
+			<div v-else class="flex items-center justify-end gap-2">
+				<Button
+					v-if="isEdit"
+					variant="ghost"
+					theme="red"
+					label="Delete"
 					:disabled="saving"
 					class="mr-auto"
-					@click="step = 1"
+					@click="requestDelete"
 				/>
-				<Button label="Cancel" :disabled="saving" @click="cancel" />
 				<Button
 					v-if="step === 1"
 					variant="solid"
 					label="Continue"
-					:disabled="testState.status !== 'passed'"
-					@click="step = 2"
+					:disabled="!canOpenPermissions"
+					@click="openPermissionsTab"
 				/>
 				<Button
 					v-if="step === 2"
 					variant="solid"
 					label="Save"
 					:loading="saving"
+					:disabled="testing && !testState.tools.length"
 					@click="save"
 				/>
 			</div>
@@ -635,6 +816,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
 	Badge,
 	Button,
+	Checkbox,
 	Dialog,
 	FeatherIcon,
 	FormControl,
@@ -685,7 +867,7 @@ const props = defineProps({
 // "kept" - a row this dialog created is still around (oauth-connected) when
 // the dialog closes without going through save() - the pane reloads so it
 // shows up on Installed (F8/F6).
-const emit = defineEmits(["update:modelValue", "saved", "change", "kept"]);
+const emit = defineEmits(["update:modelValue", "saved", "change", "kept", "deleted"]);
 
 const show = computed({
 	get: () => props.modelValue,
@@ -713,6 +895,10 @@ const dialogTitle = computed(() => {
 const step = ref(1);
 const saving = ref(false);
 const testing = ref(false);
+// Delete asks "are you sure?" in the dialog's own footer, so Cancel there
+// leaves the edit form open. The dialog closes only after the delete succeeds.
+const confirmingDelete = ref(false);
+const deleting = ref(false);
 
 const form = reactive({
 	preset: "",
@@ -844,17 +1030,23 @@ const cardKind = computed(() => {
 		// F3: a sign-in Custom URL row's auth_class is "custom", same as any
 		// other Custom URL row - only auth_method distinguishes it, so it must
 		// be checked here too, not just auth === "dcr".
-		if (auth === "dcr" || (auth === "custom" && form.auth_method === "OAuth")) return "signin";
+		// A key row on a sign-in preset ("Use a key instead", or a row saved before
+		// its preset moved from key-only to sign-in) keeps its key card.
+		if (auth === "dcr") return form.auth_method === "API Key" ? "key" : "signin";
+		if (auth === "custom" && form.auth_method === "OAuth") return "signin";
 		// F2: rowNeedsStaticClient (seeded from the row in resetForEdit), not
 		// props.connector.needs_static_client - the latter is a snapshot from
 		// dialog-open and never updates after saveStaticClient() writes the
 		// client, so Save never left the register card.
-		if (auth === "static")
+		if (auth === "static") {
+			// Same as dcr above: a key row on a static preset keeps its key card.
+			if (form.auth_method === "API Key") return "key";
 			return rowNeedsStaticClient.value
 				? canSetStaticClient.value
 					? "register"
 					: "ask-admin"
 				: "signin";
+		}
 		if (auth === "open") return "open";
 		return "key"; // token, or a Custom URL row (any auth_method not caught above)
 	}
@@ -872,12 +1064,13 @@ const cardKind = computed(() => {
 	// always needs one, so show "register" (or "ask-admin") from the very first
 	// render instead of a "Sign in with X" that would create the row, fail server
 	// side for want of app credentials, and only then flip.
-	if (auth === "static")
+	if (auth === "static") {
 		return !rowName.value || rowNeedsStaticClient.value
 			? canSetStaticClient.value
 				? "register"
 				: "ask-admin"
 			: "signin";
+	}
 	if (auth === "open") return "open";
 	return "key";
 });
@@ -907,11 +1100,6 @@ const signinAppName = computed(() =>
 );
 const displaySigninHost = computed(() => signinHost.value || customUrlOauth.signinHost || "");
 
-const connectorDisplayName = computed(() => {
-	if (isEdit.value && props.connector?.label) return props.connector.label;
-	if (form.preset && form.preset !== "Custom URL") return form.preset;
-	return "this connector";
-});
 const chipName = computed(() => (form.preset === "Custom URL" ? "Custom URL" : form.preset));
 const chipSub = computed(() => {
 	if (form.preset === "Custom URL") {
@@ -996,14 +1184,9 @@ function resetForEdit(row) {
 	signInStartedThisSession.value = false;
 	savedThisClose.value = false;
 	connectError.value = "";
-	// An edited row may already have a passing test on record, but this dialog
-	// only knows the LIVE tools/list shape after a fresh test - it starts idle
-	// and asks for a re-test before Continue unlocks (except the oauth-connected
-	// case below, whose card has no manual re-test action other than Disconnect).
 	testState.status = "idle";
 	testState.tools = [];
 	testState.message = "";
-	step.value = 1;
 	selected.value = {};
 	touchedActions.value = new Set();
 	actionQuery.value = "";
@@ -1015,7 +1198,9 @@ function resetForEdit(row) {
 	}
 	rowNeedsStaticClient.value = !!row.needs_static_client;
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
-	if (rowOauthConnected.value) runOauthTest();
+	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
+	step.value = alreadyConnected ? 2 : 1;
+	if (alreadyConnected) runOauthTest();
 }
 
 watch(
@@ -1181,6 +1366,9 @@ async function beginSignIn() {
 		if (res && res.status === "connected") {
 			rowOauthConnected.value = true;
 			await runOauthTest();
+			if (gen === sessionGen && testState.status === "passed") {
+				step.value = 2;
+			}
 		} else if (res && res.status === "navigated") {
 			// The whole page is leaving - nothing to do.
 		} else {
@@ -1396,6 +1584,9 @@ async function runConnect() {
 		}
 		if (gen !== sessionGen) return; // stale - don't run/apply the test against a moved-on session
 		applyTestResult(await testConnector(rowName.value));
+		if (gen === sessionGen && testState.status === "passed") {
+			step.value = 2;
+		}
 	} catch (e) {
 		if (gen !== sessionGen) return; // stale - don't surface an error onto a moved-on session
 		testState.status = "failed";
@@ -1406,10 +1597,33 @@ async function runConnect() {
 	}
 }
 
-// ── step 2: allowed actions (unchanged) ─────────────────────────────────────
+// ── step 2: allowed actions (2-level hierarchy) ──────────────────────────────
 const selected = ref({});
 const touchedActions = ref(new Set());
 const actionQuery = ref("");
+const readMasterEnabled = ref(true);
+const writeMasterEnabled = ref(false);
+const readExpanded = ref(true);
+const writeExpanded = ref(true);
+
+const canOpenPermissions = computed(() => {
+	if (testState.status === "passed") return true;
+	if (
+		isEdit.value &&
+		(rowOauthConnected.value || props.connector?.last_test_status === "Passed")
+	) {
+		return true;
+	}
+	return false;
+});
+
+function openPermissionsTab() {
+	if (!canOpenPermissions.value) return;
+	step.value = 2;
+	if (testState.status === "idle" && rowName.value && !testing.value) {
+		runOauthTest();
+	}
+}
 
 watch(
 	() => testState.tools,
@@ -1419,14 +1633,31 @@ watch(
 			next[t.action] = t.allowed !== undefined ? !!t.allowed : !!t.read_only;
 		selected.value = next;
 		touchedActions.value = new Set();
+		const rTools = tools.filter((t) => t.read_only);
+		const wTools = tools.filter((t) => !t.read_only);
+		readMasterEnabled.value = rTools.length ? rTools.some((t) => !!next[t.action]) : true;
+		writeMasterEnabled.value = wTools.some((t) => !!next[t.action]);
+		readExpanded.value = true;
+		writeExpanded.value = true;
 	}
 );
 function setActionAllowed(action, value) {
 	selected.value[action] = value;
 	touchedActions.value.add(action);
+	if (readOnlyTools.value.some((t) => t.action === action)) {
+		readMasterEnabled.value = readOnlyTools.value.some((t) => !!selected.value[t.action]);
+	} else {
+		writeMasterEnabled.value = writeTools.value.some((t) => !!selected.value[t.action]);
+	}
 }
 const readOnlyTools = computed(() => testState.tools.filter((t) => t.read_only));
 const writeTools = computed(() => testState.tools.filter((t) => !t.read_only));
+const readEnabledCount = computed(
+	() => readOnlyTools.value.filter((t) => !!selected.value[t.action]).length
+);
+const writeEnabledCount = computed(
+	() => writeTools.value.filter((t) => !!selected.value[t.action]).length
+);
 function matchesQuery(t) {
 	const q = actionQuery.value.trim().toLowerCase();
 	if (!q) return true;
@@ -1434,9 +1665,78 @@ function matchesQuery(t) {
 }
 const filteredReadOnly = computed(() => readOnlyTools.value.filter(matchesQuery));
 const filteredWrites = computed(() => writeTools.value.filter(matchesQuery));
-function allowAllReadOnly() {
-	for (const t of readOnlyTools.value) setActionAllowed(t.action, true);
+
+watch(actionQuery, (q) => {
+	if (!q.trim()) return;
+	if (filteredReadOnly.value.length) readExpanded.value = true;
+	if (filteredWrites.value.length) writeExpanded.value = true;
+});
+
+function toggleReadMaster(enabled) {
+	readMasterEnabled.value = !!enabled;
+	if (enabled) readExpanded.value = true;
+	for (const t of readOnlyTools.value) {
+		setActionAllowed(t.action, !!enabled);
+	}
 }
+function toggleWriteMaster(enabled) {
+	writeMasterEnabled.value = !!enabled;
+	if (enabled) writeExpanded.value = true;
+	if (!enabled) {
+		for (const t of writeTools.value) {
+			setActionAllowed(t.action, false);
+		}
+	}
+}
+function setAllRead(value) {
+	for (const t of readOnlyTools.value) setActionAllowed(t.action, value);
+}
+function setAllWrite(value) {
+	for (const t of writeTools.value) setActionAllowed(t.action, value);
+}
+
+const permissionSections = computed(() => {
+	const sections = [];
+	if (readOnlyTools.value.length) {
+		sections.push({
+			key: "read",
+			title: "Read access",
+			subtitle: "View and search data",
+			listHeading: "Allowed read actions",
+			emptyMessage: "No read actions match.",
+			tools: readOnlyTools.value,
+			filtered: filteredReadOnly.value,
+			enabledCount: readEnabledCount.value,
+			activeTheme: "green",
+			masterEnabled: readMasterEnabled.value,
+			expanded: readExpanded.value,
+			showDestructiveBadge: false,
+			toggleExpanded: () => (readExpanded.value = !readExpanded.value),
+			toggleMaster: toggleReadMaster,
+			setAll: setAllRead,
+		});
+	}
+	if (writeTools.value.length) {
+		sections.push({
+			key: "write",
+			title: "Write access",
+			subtitle: "Create, update, or delete data",
+			listHeading: "Allowed write actions",
+			emptyMessage: "No write actions match.",
+			tools: writeTools.value,
+			filtered: filteredWrites.value,
+			enabledCount: writeEnabledCount.value,
+			activeTheme: "blue",
+			masterEnabled: writeMasterEnabled.value,
+			expanded: writeExpanded.value,
+			showDestructiveBadge: true,
+			toggleExpanded: () => (writeExpanded.value = !writeExpanded.value),
+			toggleMaster: toggleWriteMaster,
+			setAll: setAllWrite,
+		});
+	}
+	return sections;
+});
 
 async function save() {
 	if (!rowName.value) return;
@@ -1460,15 +1760,29 @@ async function save() {
 		saving.value = false;
 	}
 }
-function cancel() {
-	if (saving.value) return;
-	show.value = false;
+function requestDelete() {
+	if (saving.value || !props.connector) return;
+	confirmingDelete.value = true;
 }
-// The app chip's "Change" link - go back to Browse instead of leaving the
-// dialog pinned to a preset the user wants to swap out.
-function onChange() {
-	show.value = false;
-	emit("change");
+async function confirmDelete() {
+	const target = props.connector;
+	if (deleting.value || !target) return;
+	// A sign-in still in flight must not land a token into the row we delete.
+	if (signingIn.value) cancelSignIn();
+	// Escape can close the dialog mid-delete, and the person can open another
+	// connector. Close only the session this delete started in.
+	const gen = sessionGen;
+	deleting.value = true;
+	try {
+		await deleteConnector(target.name);
+		toast.success("Connector deleted");
+		emit("deleted", target);
+		if (gen === sessionGen) show.value = false;
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		deleting.value = false;
+	}
 }
 
 onBeforeUnmount(() => {
@@ -1488,7 +1802,12 @@ async function onClosed() {
 	// reopen, another close) moves the session on while the awaits below are
 	// in flight.
 	const gen = ++sessionGen;
+	confirmingDelete.value = false;
 	if (currentSignIn) currentSignIn.cancel();
+	// Never keep a pasted key or client secret in memory past the dialog.
+	form.credential = "";
+	staticClient.id = "";
+	staticClient.secret = "";
 	// Snapshot rowName and everything isPlaceholder reads, plus what the
 	// branches below need - a reopen during the awaits resets/reassigns all
 	// of these (resetForCreate/resetForEdit), so reading the live refs
@@ -1554,3 +1873,352 @@ async function onClosed() {
 	touchedActions.value = new Set();
 }
 </script>
+
+<style scoped>
+/* ── 1 ━━━ 2 Stepper ──────────────────────────────────────────────────────── */
+.jv-stepper {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	margin-bottom: 16px;
+}
+
+.jv-stepper__item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+	background: transparent;
+	border: 0;
+	padding: 0;
+	cursor: pointer;
+}
+
+.jv-stepper__item.is-disabled {
+	cursor: not-allowed;
+}
+
+.jv-stepper__item:focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 4px;
+	border-radius: 6px;
+}
+
+.jv-stepper__num {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 9999px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+	transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.jv-stepper__num.is-active {
+	background: var(--surface-gray-7);
+	color: var(--ink-white);
+}
+
+.jv-stepper__num.is-done {
+	background: var(--surface-green-2);
+	color: var(--ink-green-3);
+}
+
+.jv-stepper__num.is-ready {
+	border: 1px solid var(--outline-gray-3);
+	background: var(--surface-white);
+	color: var(--ink-gray-9);
+}
+
+.jv-stepper__num.is-muted {
+	border: 1px solid var(--outline-gray-2);
+	background: var(--surface-gray-1);
+	color: var(--ink-gray-4);
+}
+
+.jv-stepper__label {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-gray-6);
+}
+
+.jv-stepper__label.is-active {
+	color: var(--ink-gray-9);
+}
+
+.jv-stepper__label.is-muted {
+	color: var(--ink-gray-4);
+}
+
+.jv-stepper__line {
+	width: 56px;
+	height: 2px;
+	flex-shrink: 0;
+	border-radius: 9999px;
+	background: var(--outline-gray-3);
+	transition: background-color 180ms ease;
+}
+
+.jv-stepper__line.is-complete {
+	background: var(--surface-gray-7);
+}
+
+/* ── Unified Split-Field Auth Card (R=16px, p=16px, ir=8px) ──────────────── */
+.jv-auth-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.jv-auth-card {
+	border: 1px solid var(--outline-gray-1);
+	border-radius: 16px;
+	background: var(--surface-white);
+	overflow: hidden;
+}
+
+.jv-auth-card__head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px 16px;
+	padding: 12px 16px;
+	background: var(--surface-gray-1);
+	border-bottom: 1px solid var(--outline-gray-1);
+}
+
+.jv-auth-card__identity {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	flex: 1;
+}
+
+.jv-auth-card__logo {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	flex-shrink: 0;
+	border-radius: 8px;
+	border: 1px solid var(--outline-gray-1);
+	background: var(--surface-white);
+}
+
+.jv-auth-card__titles {
+	min-width: 0;
+	flex: 1;
+}
+
+.jv-auth-card__title-row {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.jv-auth-card__name {
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+	color: var(--ink-gray-9);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.jv-auth-card__change {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-gray-6);
+	background: transparent;
+	border: 0;
+	padding: 0;
+	cursor: pointer;
+}
+
+.jv-auth-card__change:hover {
+	color: var(--ink-gray-9);
+	text-decoration: underline;
+}
+
+.jv-auth-card__sub {
+	margin: 2px 0 0;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-gray-5);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.jv-auth-card__scope {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-shrink: 0;
+}
+
+.jv-auth-card__scope-label {
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-gray-5);
+}
+
+.jv-auth-card__scope-value {
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-gray-7);
+}
+
+.jv-auth-card__scope-hint {
+	padding: 8px 16px;
+	font-size: 12px;
+	line-height: 16px;
+	color: var(--ink-gray-5);
+	background: var(--surface-gray-1);
+	border-bottom: 1px solid var(--outline-gray-1);
+}
+
+.jv-auth-card__probe {
+	padding: 14px 16px;
+	border-bottom: 1px solid var(--outline-gray-1);
+	background: var(--surface-white);
+}
+
+.jv-auth-card__body {
+	padding: 18px 20px;
+	background: var(--surface-white);
+}
+
+.jv-split-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+}
+
+.jv-heading {
+	margin: 0;
+	font-size: 15px;
+	line-height: 22px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+	color: var(--ink-gray-9);
+}
+
+.jv-copy {
+	margin: 0;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 400;
+	color: var(--ink-gray-6);
+	text-wrap: pretty;
+}
+
+.jv-ext-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	width: fit-content;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
+	color: var(--ink-blue-link);
+}
+
+.jv-ext-link:hover {
+	text-decoration: underline;
+}
+
+/* ── Signature Move: Hairline Spec Grid for Register State ───────────────── */
+.jv-reg-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 16px;
+	padding-top: 12px;
+	border-top: 1px solid var(--outline-gray-1);
+}
+
+@media (min-width: 640px) {
+	.jv-reg-grid {
+		grid-template-columns: 1fr 1fr;
+		gap: 20px;
+	}
+	.jv-reg-col--right {
+		padding-left: 20px;
+		border-left: 1px solid var(--outline-gray-1);
+	}
+}
+
+.jv-reg-col {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	min-width: 0;
+}
+
+.jv-reg-step {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	min-width: 0;
+}
+
+.jv-reg-num {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	margin-top: 1px;
+	flex-shrink: 0;
+	border-radius: 9999px;
+	background: var(--surface-gray-2);
+	color: var(--ink-gray-7);
+	font-size: 11px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+
+.jv-reg-title {
+	font-size: 12px;
+	line-height: 18px;
+	font-weight: 500;
+	color: var(--ink-gray-9);
+}
+
+.jv-code-box {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 6px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--outline-gray-1);
+	background: var(--surface-gray-1);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 12px;
+	line-height: 18px;
+	color: var(--ink-gray-7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.jv-stepper__num,
+	.jv-stepper__line {
+		transition: none;
+	}
+}
+</style>
