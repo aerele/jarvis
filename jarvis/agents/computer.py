@@ -1002,7 +1002,7 @@ def _open(ctx, blobs: list, *, may_acquire: bool) -> dict:
 	# the commit in a background job (nothing here waits for it).
 	return {
 		**_opened(bool(data.get("reused")), names, say=ctx.direct),
-		**computer_keep.after_open(ctx.agent, ctx.person, name),
+		**computer_keep.after_open(ctx.agent, ctx.person, name, bool(data.get("saving_previous"))),
 	}
 
 

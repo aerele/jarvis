@@ -38,6 +38,7 @@ class FakeKeepPool(FakePool):
 		self.puts: list[tuple[str, str]] = []
 		self.tamper: dict[str, bytes] = {}  # path -> bytes the read returns instead
 		self.clock = 1000.0
+		self.saving_previous = False
 
 	def put_file(self, lease, path, data):
 		self.clock += 1
@@ -75,7 +76,10 @@ class FakeKeepPool(FakePool):
 		if method == "GET" and len(segs) == 4 and segs[3] in self.closing:
 			self.calls.append((method, path, body, headers, timeout))
 			return 200, {"state": "closing", "closing_reason": "idle"}
-		return super().__call__(method, url, body, headers, timeout)
+		status, data = super().__call__(method, url, body, headers, timeout)
+		if path == "/v1/computer/acquire" and status == 200 and self.saving_previous:
+			data = {**data, "saving_previous": True}
+		return status, data
 
 	def fetch(self, url, headers, timeout, limit):
 		parts = urlsplit(url)
@@ -256,6 +260,18 @@ class TestPeriodicSave(KeepCase):
 		frappe.db.set_value(computer.SESSION, row.name, "kept_at", add_days(now_datetime(), -1))
 		computer_keep.check_job(row.name)
 		self.assertEqual(self.pool.reads, ["a.txt", "b.txt"])
+
+	def test_near_the_time_limit_it_saves_every_tick(self):
+		agent = self.agent()
+		_, _, row = self.open_box(agent)
+		self.pool.put_file(row.lease, "a.txt", b"one")
+		frappe.db.set_value(
+			computer.SESSION,
+			row.name,
+			{"started_at": add_days(now_datetime(), -1), "kept_at": now_datetime()},
+		)
+		computer_keep.check_job(row.name)  # saved a moment ago, but the box is near its end
+		self.assertEqual(set(self.kept(agent)), {"a.txt"})
 
 	def test_a_box_the_pool_is_holding_closes_the_row_and_queues_the_final_save(self):
 		agent = self.agent()
@@ -520,3 +536,96 @@ class TestPurges(KeepCase):
 		)
 		computer_keep.purge_unused()
 		self.assertEqual(self.kept(agent), {})
+
+
+class TestAccessAtStoreTime(KeepCase):
+	"""Security review: a final save is stored only for a person who may still use the agent at
+	the moment of storing; the same check on restore."""
+
+	def test_unshare_and_sites_change_in_one_save(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		k1, _, r1 = self.open_box(agent, OWNER)
+		k2, _, r2 = self.open_box(agent, OTHER)
+		self.pool.put_file(r1.lease, "owner.txt", b"o")
+		self.pool.put_file(r2.lease, "other.txt", b"x")
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, agent.name)
+			doc.computer_sites = "example.org"
+			doc.visibility = "Private"
+			doc.set("access", [])
+			doc.save()
+		states = {
+			p: frappe.db.get_value(computer.SESSION, r, "keep_state")
+			for p, r in ((OWNER, r1.name), (OTHER, r2.name))
+		}
+		self.assertEqual(states, {OWNER: "final", OTHER: "skip"})
+		self.assertEqual([k["session"] for k in self.queued("final_job")], [r1.name])
+		self.run_jobs()
+		self.assertEqual(set(self.kept(agent, OWNER)), {"owner.txt"})
+		self.assertEqual(self.kept(agent, OTHER), {})
+		self.assertIn(r2.lease, self.deletes())  # their box goes without a save
+
+	def test_a_pending_final_save_of_someone_unshared_with_no_files_stores_nothing(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		k2, _, r2 = self.open_box(agent, OTHER)
+		self.pool.put_file(r2.lease, "other.txt", b"x")
+		self.ok(self.call("computer_close", k2))  # final queued, not run yet; no file rows
+		self.assertEqual(self.kept(agent, OTHER), {})
+		self.share(agent)  # unshared before the job runs
+		self.assertEqual(frappe.db.get_value(computer.SESSION, r2.name, "keep_state"), "skip")
+		self.run_jobs()
+		self.assertEqual(self.kept(agent, OTHER), {})
+		self.assertEqual(frappe.get_all(FILE_DT, filters={"person": OTHER}), [])
+
+	def test_a_disabled_user_gets_no_final_save(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		k2, _, r2 = self.open_box(agent, OTHER)
+		self.pool.put_file(r2.lease, "other.txt", b"x")
+		self.ok(self.call("computer_close", k2))
+		frappe.db.set_value("User", OTHER, "enabled", 0)
+		self.addCleanup(frappe.db.set_value, "User", OTHER, "enabled", 1)
+		self.run_jobs()  # the final job re-checks access before storing
+		self.assertEqual(self.kept(agent, OTHER), {})
+		self.assertEqual(frappe.db.get_value(computer.SESSION, r2.name, "keep_state"), "skip")
+		self.assertIn(r2.lease, self.deletes())
+
+	def test_restore_checks_access_again(self):
+		agent = self.agent()
+		self.share(agent, OTHER)
+		k2, _, r2 = self.open_box(agent, OTHER)
+		self.pool.put_file(r2.lease, "other.txt", b"x")
+		self.ok(self.call("computer_close", k2))
+		self.run_jobs()
+		_, _, r3 = self.open_box(agent, OTHER)
+		frappe.db.set_value("User", OTHER, "enabled", 0)
+		self.addCleanup(frappe.db.set_value, "User", OTHER, "enabled", 1)
+		self.run_jobs()
+		self.assertEqual(self.pool.plans[r3.lease], [])  # nothing sent into the box
+		self.assertNotIn("other.txt", self.pool.work.get(r3.lease, {}))
+
+	def test_switching_the_agent_off_keeps_the_folders_but_stores_nothing_new(self):
+		agent = self.agent()
+		k1, _, r1 = self.open_box(agent)
+		self.pool.put_file(r1.lease, "a.txt", b"a")
+		self.ok(self.call("computer_close", k1))
+		self.run_jobs()
+		_, _, r2 = self.open_box(agent)
+		self.run_jobs()
+		self.pool.put_file(r2.lease, "b.txt", b"b")
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, agent.name)
+			doc.enabled = 0
+			doc.save()
+		self.run_jobs()
+		self.assertEqual(set(self.kept(agent)), {"a.txt"})  # kept, nothing new stored
+
+	def test_a_reopen_during_the_last_save_restores_after_it(self):
+		agent = self.agent()
+		self.pool.saving_previous = True
+		_, opened, row = self.open_box(agent)
+		self.assertEqual(opened["restoring"], 1)  # nothing kept yet, still restored after the save
+		self.run_jobs()
+		self.assertEqual(self.pool.plans[row.lease], [])  # the empty plan releases the pool's wait

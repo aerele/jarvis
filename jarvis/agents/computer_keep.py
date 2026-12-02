@@ -48,6 +48,9 @@ DAYS_CONF = "computer_keep_days"
 DEFAULTS = {TOTAL_CONF: 50, FILE_CONF: 20, COUNT_CONF: 200, DAYS_CONF: 30}
 
 SAVE_EVERY_S = 300
+TTL_CONF = "computer_pool_ttl_s"  # the pool's time limit (its ttl_s), 3600 unless set
+POOL_TTL_S = 3600
+NEAR_TTL_S = 330
 CLOSE_DEADLINE_S = 30  # the box waits at most this long for the final save after a close
 LOCK_S = 300
 WAIT_FOR_SAVE_S = 60  # a restore waits this long for the last computer's final save
@@ -215,17 +218,19 @@ def say_not_kept(skipped: list[dict]) -> str:
 # --------------------------------------------------------------------------- #
 # the open and close of a computer (computer.py calls these; never slow)
 # --------------------------------------------------------------------------- #
-def after_open(agent: str, person: str, session: str) -> dict:
+def after_open(agent: str, person: str, session: str, saving_previous: bool = False) -> dict:
 	"""For a NEW computer: the kept list for the open's answer, and the restore queued after
-	the commit. One indexed read and one enqueue; nothing waits for the copy."""
+	the commit. One indexed read and one enqueue; nothing waits for the copy. ``saving_previous``
+	(the pool's answer): the person's last computer with the agent is still being saved, so the
+	restore runs (after that save) even when nothing is kept yet, and releases the pool's wait."""
 	if not enabled():
 		return {}
 	kept = saved_files(agent, person)
 	out: dict = {"saved": [{k: f[k] for k in ("path", "size", "saved_at")} for f in kept["files"]]}
 	if kept["count"] > LIST_MAX:
 		out["saved_more"] = kept["count"] - LIST_MAX
-	if kept["count"]:
-		out["restoring"] = kept["count"]
+	if kept["count"] or saving_previous:
+		out["restoring"] = max(kept["count"], 1)
 		frappe.db.set_value(SESSION, session, "restore_state", "restoring", update_modified=False)
 		_enqueue("jarvis.agents.computer_keep.restore_job", f"restore-{session}", session=session)
 	note = say_not_kept(not_kept_last_time(agent, person))
@@ -326,8 +331,14 @@ def check_job(session: str) -> None:
 		why = {"idle": "idle", "ttl": "time limit"}.get(str(status.get("closing_reason")), "closed")
 		computer.close_row(row.name, why)
 		return
+	now = now_datetime()
 	last = get_datetime(row.kept_at or row.started_at)
-	if last and (now_datetime() - last).total_seconds() >= SAVE_EVERY_S - 30:
+	age = (now - get_datetime(row.started_at)).total_seconds() if row.started_at else 0
+	# Every 5 minutes; in the last minutes before the pool's time limit, every minute: the pool
+	# holds a box only 30 s for its final save, so this keeps what that window may miss small.
+	# (Idle needs nothing extra: no call for 10 minutes means the last 5-minute save has it.)
+	near_ttl = age >= cint(frappe.conf.get(TTL_CONF) or POOL_TTL_S) - NEAR_TTL_S
+	if last and ((now - last).total_seconds() >= SAVE_EVERY_S - 30 or near_ttl):
 		save(row, final=False)
 
 
@@ -339,6 +350,13 @@ def final_job(session: str) -> None:
 	if not row or row.keep_state != "final":
 		return
 	state = "lost"
+	if not may_keep(row.agent, row.person):
+		# The person can no longer use the agent: nothing of theirs is stored; the box goes.
+		state = "skip"
+		if row.lease:
+			computer.release_lease(row.lease)
+		frappe.db.set_value(SESSION, session, "keep_state", state, update_modified=False)
+		return
 	if row.lease:
 		try:
 			computer.pool_call(
@@ -371,16 +389,17 @@ def restore_job(session: str) -> None:
 		if not got:
 			_set(session, restore_state="failed")
 			return
-		rows = _rows(row.agent, row.person)
+		# Access is checked again now: the person may have lost the agent since the open.
+		rows = _rows(row.agent, row.person) if may_keep(row.agent, row.person) else []
 		restored, kept_box, failed, size = 0, 0, [], 0
 		try:
-			if rows:
-				computer.pool_call(
-					"POST",
-					f"/v1/computer/{row.lease}/work/restore-plan",
-					{"paths": [r.path for r in rows]},
-					timeout=computer.STATUS_TIMEOUT_S,
-				)
+			# Always, also with nothing to restore: an empty plan releases a reopen that waits for it.
+			computer.pool_call(
+				"POST",
+				f"/v1/computer/{row.lease}/work/restore-plan",
+				{"paths": [r.path for r in rows]},
+				timeout=computer.STATUS_TIMEOUT_S,
+			)
 			for r in rows:
 				blob = _file_bytes(r.file)
 				if blob is None or hashlib.sha256(blob).hexdigest() != r.sha256:
@@ -451,6 +470,9 @@ def save(row, *, final: bool) -> bool:
 			raise
 		if not final and man.get("generation") and man.get("generation") == row.kept_generation:
 			_set(row.name, kept_at=now_datetime())
+			return True
+		if not may_keep(row.agent, row.person):
+			_set(row.name, keep_state="skip")
 			return True
 		result = _store(row, man, lim)
 		if result is None:  # purged meanwhile
@@ -675,15 +697,21 @@ def purge_unreachable(agent: str) -> None:
 	"""Purge the kept folders of the people who may no longer use ``agent`` (an unshare)."""
 	from jarvis.agents import access
 
-	# system context: an owner's share change, judged person by person.
-	people = frappe.get_all(FILE_DT, filters={"agent": agent}, pluck="person", distinct=True)
+	# system context: an owner's share change, judged person by person: the people with kept
+	# files AND those whose final save is still owed (it may have no file yet).
+	people = set(frappe.get_all(FILE_DT, filters={"agent": agent}, pluck="person", distinct=True))
+	people |= set(
+		frappe.get_all(SESSION, filters={"agent": agent, "keep_state": ["in", ["", "final"]]}, pluck="person")
+	)
 	if not people:
 		return
 	row = frappe.db.get_value(
 		"Jarvis User Agent", agent, ["name", "owner", "enabled", "visibility"], as_dict=True
 	)
 	for person in people:
-		if not row or not access.row_allows(row, person):
+		# ``reaches``, not ``row_allows``: an agent switched off for a while keeps everyone's
+		# folders (nothing new is stored meanwhile: ``may_keep`` refuses); a share taken away does not.
+		if not row or not access.reaches(row, person):
 			purge(agent=agent, person=person)
 
 
@@ -775,8 +803,21 @@ def _fresh_read() -> None:
 
 
 def _purged(session: str) -> bool:
+	"""The folder was purged, or the person lost the agent, since the save started."""
 	_fresh_read()
-	return frappe.db.get_value(SESSION, session, "keep_state") == "skip"
+	row = frappe.db.get_value(SESSION, session, ["keep_state", "agent", "person"], as_dict=True)
+	return not row or row.keep_state == "skip" or not may_keep(row.agent, row.person)
+
+
+def may_keep(agent: str, person: str) -> bool:
+	"""The person may still use the agent (enabled agent, shared with them, an enabled user
+	with Jarvis access): checked again right before anything is stored or restored."""
+	from jarvis.agents import access
+
+	row = frappe.db.get_value(
+		"Jarvis User Agent", agent, ["name", "owner", "enabled", "visibility"], as_dict=True
+	)
+	return bool(row) and access.row_allows(row, person)
 
 
 def _delete_row(r) -> None:

@@ -105,6 +105,11 @@ class JarvisUserAgent(NotRenamable, Document):
 			return
 		from jarvis.agents import computer
 
+		row = frappe._dict(name=self.name, owner=self.owner, enabled=self.enabled, visibility=self.visibility)
+		# First the people who may no longer use the agent (unshared, or the agent switched off):
+		# their computers close WITHOUT a final save (Amendments 30); the keep=True closes below
+		# then only reach people who still may use it.
+		computer.release_unreachable(row, "the agent is no longer shared with the person")
 		if not cint(self.computer) or not cint(self.enabled):
 			# The work folders are kept (final save): switching it back on brings them back.
 			computer.close_all_for_agent(self.name, "the agent or its computer was switched off", keep=True)
@@ -112,9 +117,6 @@ class JarvisUserAgent(NotRenamable, Document):
 		if self._changed("computer_sites") or self._changed("computer_sites_mode"):
 			# A computer holds the sites it was opened with: the next open gets the new ones.
 			computer.close_all_for_agent(self.name, "the agent's list of sites changed", keep=True)
-			return
-		row = frappe._dict(name=self.name, owner=self.owner, enabled=self.enabled, visibility=self.visibility)
-		computer.release_unreachable(row, "the agent is no longer shared with the person")
 
 	def on_trash(self):
 		self._refuse_tool_write()
