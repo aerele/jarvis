@@ -2917,7 +2917,7 @@ class TestDatesCompareWithText(ComputeTestCase):
 		out = _run(
 			"r = get_list('Sales Invoice', filters={'name': 'CT-SINV-0001'}, fields=['creation'])[0]\n"
 			"c = r.creation\n"
-			"result = [c > '2000-01-01', c < '2100-01-01 00:00:00', '2000-01-01T08:00' < c,\n"
+			"result = [c > '2000-01-01 00:00:00', c < '2100-01-01 00:00:00', '2000-01-01T08:00' < c,\n"
 			"    c == str(c), c.date() <= '2100-01-01', isinstance(c, datetime.datetime),\n"
 			"    c - c == timedelta(0), c == '2000-01-01']"
 		)
@@ -3055,4 +3055,40 @@ class TestDatesCompareWithText(ComputeTestCase):
 		self.assertTeaches(
 			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\nresult = d.__class__",
 			"starting with _",
+		)
+
+	def test_precision_follows_the_more_precise_side(self):
+		# A date against text with a time compares as its midnight; nothing drops the time.
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = [d < '2026-10-05 10:30:00', d <= '2026-10-05 10:30:00', d > '2026-10-05 10:30:00',\n"
+			"    d == '2026-10-05 10:30:00', d == '2026-10-05 00:00:00', '2026-10-05 10:30:00' > d]"
+		)
+		self.assertEqual(out["result"], [True, True, False, False, True, True])
+		# A date and time against date-only text is ambiguous for an ordering: refused, naming
+		# both fixes, in either operand order. Equality stays not-equal, as plain Python had it.
+		head = "c = get_value('Sales Invoice', 'CT-SINV-0001', 'creation')\n"
+		for expr in ("c <= '2100-01-01'", "'2000-01-01' < c", "c > '2000-01-01'"):
+			with self.subTest(expr=expr):
+				self.assertTeaches(
+					f"{head}result = {expr}", "unclear whether that whole day", "value.date() <= getdate("
+				)
+		out = _run(f"{head}result = [c == '2000-01-01', c != '2000-01-01', c.date() <= '2100-01-01']")
+		self.assertEqual(out["result"], [False, True, True])
+
+	def test_text_does_not_find_a_date_in_a_set(self):
+		# Documented: the hash is the date's, so text finds it in a list (==) but not in a
+		# set or dict; getdate(x) / str(x) do.
+		out = _run(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = ['2026-10-05' in [d], '2026-10-05' in {d}, getdate('2026-10-05') in {d},\n"
+			"    '2026-10-05' in {str(d)}]"
+		)
+		self.assertEqual(out["result"], [True, False, True, True])
+
+	def test_non_ascii_digits_are_not_dates(self):
+		self.assertTeaches(
+			"d = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
+			"result = d < '\u0662\u0660\u0662\u0666-10-06'",
+			"is not a valid date",
 		)
