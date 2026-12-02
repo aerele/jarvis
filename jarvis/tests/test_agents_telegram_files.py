@@ -53,7 +53,17 @@ def _xlsx() -> bytes:
 	return buf.getvalue()
 
 
-PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+def _pdf() -> bytes:
+	from pypdf import PdfWriter
+
+	writer = PdfWriter()
+	writer.add_blank_page(width=72, height=72)
+	buf = io.BytesIO()
+	writer.write(buf)
+	return buf.getvalue()
+
+
+PDF = _pdf()
 DOCX = _zip({"[Content_Types].xml": "<x/>", "word/document.xml": "<w/>"})
 EXE = b"MZ\x90\x00\x03\x00\x00\x00" + b"\x00" * 64
 OGG = b"OggS\x00\x02" + b"\x00" * 64
