@@ -713,7 +713,7 @@ def _ignored_blanks(
 			if blank_rows:
 				word = "row" if len(blank_rows) == 1 else "rows"
 				blanks.append(
-					f"{_label(child_meta, fieldname)}: blank in {word} {', '.join(map(str, blank_rows))}"
+					f"{_label(child_meta, fieldname)}: blank in {word} {', '.join(str(r) for r in blank_rows)}"
 				)
 	return to_check, blanks
 
