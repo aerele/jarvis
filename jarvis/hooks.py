@@ -550,6 +550,7 @@ scheduler_events = {
 		"jarvis.chat.pending_actions.purge",
 		"jarvis.agents.channels.purge_link_codes",  # Telegram link codes used or expired over a day ago.
 		"jarvis.agents.telegram_buttons.purge",  # Telegram next-step buttons expired over a day ago.
+		"jarvis.agents.telegram_groups.purge_asks",  # Telegram group ask rows over 30 days old (Amendments 29).
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.

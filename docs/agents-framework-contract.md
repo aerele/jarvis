@@ -2426,6 +2426,19 @@ private chat.
   what your tools allow."), `historyLimit: 0`, `joinIntro: false` and `capabilities.inlineButtons: "all"`.
   There is no per-agent flag on the wire in this slice (that would change the admin payload): the agent and
   site switches and the registration are enforced by the site and the plugin.
+- **Slice 2, built (2026-12-02).** (1) Routine messages to a group, as below: field `deliver_to_group` on
+  `Jarvis Routine` (read only; validated on every save: the routine's owner owns the agent, the switches are on,
+  the group is registered for this agent); `save_routine` action `send_to` with `deliver_to` "me" or
+  "group:<title>" parks a change card (headline "Send <routine> to the group <title> too?", row "Who sees it:
+  Everyone in that group will see each run's message."; back to "me" is a card too) and checks again at
+  Confirm. The `notify.owner` step and the finished-run notice also go to the group (bold subject, the lines,
+  no buttons); a refused group sends nothing there, the owner still gets it, the step output says "The
+  Telegram group is not available now, so the message went to the owner only." and an Error Log row
+  "Routine group message fell back" names the routine. From the Telegram private chat or the group: not in
+  this slice (routine tools stay web-chat only). (2) `my_settings` `groups` on (card) / off (at once), owner
+  only, offered only while the site switch is on; the settings dialog control is not built yet. (4) Daily
+  `purge_asks` deletes settled ask rows older than 30 days. Forum topics stay ignored (no reply).
+  Guest web search and page reader (3) are not built.
 - **Slice 2, first item (ASSUMED rules, owner question 2026-12-02 "can my bot able to send the same summary to
   groups").** A routine's message (the `notify.owner` step and the run result) may also go to a REGISTERED
   group of that agent. Only the agent's owner chooses it, only a group registered for that agent; choosing

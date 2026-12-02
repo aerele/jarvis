@@ -734,3 +734,19 @@ class TestStoredPlainText(GroupCase):
 				self.assertFalse(
 					[f.fieldname for f in frappe.get_meta(dt).fields if f.get("ignore_xss_filter")]
 				)
+
+
+class TestRetention(GroupCase):
+	def test_settled_asks_older_than_30_days_are_purged_live_ones_kept(self):
+		self.register()
+		for status in ("Rejected", "Waiting", "Allowed", "Open"):
+			self.msg(f"@{BOT} q {status}", sender=GUEST, message_id=60)
+			name = self.ask_row().name
+			frappe.db.set_value(tg.ASK, name, "status", status)
+			frappe.db.set_value(
+				tg.ASK, name, "creation", add_to_date(now_datetime(), days=-31), update_modified=False
+			)
+		self.msg(f"@{BOT} new", sender=GUEST, message_id=61)
+		self.assertEqual(tg.purge_asks(), 2)
+		left = sorted(frappe.get_all(tg.ASK, pluck="status"))
+		self.assertEqual(left, ["Allowed", "Open", "Waiting"])
