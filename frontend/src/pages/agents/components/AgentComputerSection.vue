@@ -85,6 +85,18 @@
 				<ComputerActivityList v-if="activityOpen" :agent="agent.name" />
 			</template>
 
+			<template v-if="info.keeps_work && info.state !== 'off'">
+				<div>
+					<Button
+						variant="ghost"
+						label="Kept files"
+						data-kept-toggle
+						@click="savedOpen = !savedOpen"
+					/>
+				</div>
+				<ComputerSavedFiles v-if="savedOpen" :agent="agent.name" />
+			</template>
+
 			<ErrorMessage :message="error" />
 		</div>
 		<ErrorMessage v-if="!info" :message="error" />
@@ -100,7 +112,11 @@
 		<AgentConfirmDialog
 			v-model="closeOpen"
 			title="Close the computer?"
-			message="Everything on it is cleared. Files you did not save are lost."
+			:message="
+				info?.keeps_work
+					? 'The work folder is kept for next time. Everything else on it is cleared.'
+					: 'Everything on it is cleared. Files you did not save are lost.'
+			"
 			confirm-label="Close"
 			:loading="busy === 'close'"
 			@confirm="closeNow"
@@ -121,6 +137,7 @@ import { setIfChanged } from "@/lib/sameData";
 import { errMessage } from "@/lib/errors";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import ComputerActivityList from "./ComputerActivityList.vue";
+import ComputerSavedFiles from "./ComputerSavedFiles.vue";
 import ComputerViewerDialog from "./ComputerViewerDialog.vue";
 
 const POLL_MS = 5000;
@@ -135,6 +152,7 @@ const busy = ref("");
 const closeOpen = ref(false);
 const viewerOpen = ref(false);
 const activityOpen = ref(false);
+const savedOpen = ref(false);
 // the last picture of the desktop: kept while the next one loads or fails
 const picture = ref("");
 const masked = ref(false);

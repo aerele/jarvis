@@ -97,6 +97,10 @@ def on_user_trash(doc, method=None) -> None:
 	from jarvis.agents import computer
 
 	computer.safely(lambda: computer.release_for_person(user, "the person was deleted"))
+	from jarvis.agents import computer_keep
+
+	# Their kept work folders with every agent (the index rows now, the Files in the background).
+	computer_keep.purge_safely(person=user)
 	frappe.db.delete(COMPUTER_ACTION, {"person": user})
 	# Their web searches and page reads (step 1 of the web).
 	frappe.db.delete("Jarvis Web Action", {"person": user})

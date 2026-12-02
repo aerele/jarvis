@@ -10,6 +10,11 @@ Rules kept here:
 
 - A login is always the CHATTING person's own, never the agent owner's: every function
   takes the person from its caller, which takes it from the session.
+- A login is used only by the agents the person allowed (``Jarvis Site Login Agent``): one
+  saved from an agent's card or Logins tab is allowed for that agent only; another agent
+  needs the person's own click in its Logins tab. A login saved before this rule has no
+  agent and must be allowed again. Each sign-in asks the person first unless they ticked
+  "Do not ask again" on an earlier card for that login and agent (``no_ask``).
 - The password lives only in Frappe's encrypted password store (``__Auth``). The row's
   ``secret`` column holds ``MASK``; no document is ever loaded or saved with the password
   on it. It is read in exactly one place, ``secret_of``, for the sign-in call.
@@ -29,6 +34,7 @@ from frappe.utils import now_datetime
 from jarvis.exceptions import InvalidArgumentError
 
 DOCTYPE = "Jarvis Site Login"
+GRANT = "Jarvis Site Login Agent"
 FIELD = "secret"
 MASK = "********"
 MAX_PASSWORD = 256
@@ -69,33 +75,48 @@ def login_host(raw) -> str:
 	return host
 
 
-def list_for(person: str) -> list[dict]:
+def list_for(person: str, agent: str | None = None) -> list[dict]:
 	"""The person's own logins, newest use first: ``[{name, host, username, label,
-	last_used}]``. Never the password."""
+	last_used, created}]`` (``created``: when it was first saved). With ``agent`` each row
+	also has ``allowed`` (this agent may use it) and ``no_ask`` (it signs in without asking).
+	Never the password."""
 	# system context: the role row is System Manager only (server state); the filter is
 	# the person the caller took from the session.
 	rows = frappe.get_all(
 		DOCTYPE,
 		filters={"person": person},
-		fields=["name", "host", "username", "label", "last_used"],
+		fields=["name", "host", "username", "label", "last_used", "creation"],
 		order_by="host asc, last_used desc, creation desc",
 		limit_page_length=MAX_PER_PERSON,
 	)
-	return [
-		{
+	grants = {}
+	if agent:
+		# system context: the person's own grant rows for this agent.
+		for g in frappe.get_all(
+			GRANT, filters={"person": person, "agent": agent}, fields=["login", "no_ask"]
+		):
+			grants[g.login] = bool(g.no_ask)
+	out = []
+	for r in rows:
+		row = {
 			"name": r.name,
 			"host": r.host,
 			"username": r.username,
 			"label": r.label or "",
 			"last_used": str(r.last_used) if r.last_used else None,
+			"created": str(r.creation) if r.creation else None,
 		}
-		for r in rows
-	]
+		if agent:
+			row["allowed"] = r.name in grants
+			row["no_ask"] = grants.get(r.name, False)
+		out.append(row)
+	return out
 
 
-def save(person: str, host, username, password, label=None) -> dict:
-	"""Save (or replace the password of) the person's login for ``host`` and ``username``.
-	Returns the row as ``list_for`` shows it."""
+def save(person: str, host, username, password, label=None, agent: str | None = None) -> dict:
+	"""Save (or replace the password of) the person's login for ``host`` and ``username``,
+	allowed for ``agent`` when given (the caller checked the person may use it). Returns the
+	row as ``list_for`` shows it."""
 	site = login_host(host)
 	user_name = _clean(username, NO_USERNAME, MAX_USERNAME)
 	shown = _clean(label, None, MAX_LABEL) if label not in (None, "") else ""
@@ -127,7 +148,51 @@ def save(person: str, host, username, password, label=None) -> dict:
 	from frappe.utils.password import set_encrypted_password
 
 	set_encrypted_password(DOCTYPE, name, password, FIELD)
-	return next(r for r in list_for(person) if r["name"] == name)
+	if agent:
+		allow(person, name, agent)
+	return next(r for r in list_for(person, agent) if r["name"] == name)
+
+
+def _own(person: str, name) -> frappe._dict:
+	row = (
+		frappe.db.get_value(DOCTYPE, name, ["name", "person", "host"], as_dict=True)
+		if isinstance(name, str) and name
+		else None
+	)
+	if not row or row.person != person:
+		frappe.throw(_(NOT_FOUND), frappe.DoesNotExistError)
+	return row
+
+
+def allow(person: str, name, agent: str) -> None:
+	"""Let ``agent`` use the person's login ``name`` (the caller checked the person may use
+	the agent). Asking before each sign-in stays on."""
+	row = _own(person, name)
+	if frappe.db.exists(GRANT, {"login": row.name, "agent": agent}):
+		return
+	# system context: the server writes the person's own grant row.
+	frappe.get_doc(
+		{"doctype": GRANT, "login": row.name, "person": person, "host": row.host, "agent": agent}
+	).insert(ignore_permissions=True)
+
+
+def set_no_ask(person: str, name, agent: str, value: bool) -> None:
+	"""Whether the agent signs in with this login without asking. Turned ON only from the
+	person's own sign-in card (``computer.login_consented``); the Logins tab turns it off."""
+	row = _own(person, name)
+	grant = frappe.db.get_value(GRANT, {"login": row.name, "agent": agent}, "name")
+	if not grant:
+		frappe.throw(_(NOT_FOUND), frappe.DoesNotExistError)
+	frappe.db.set_value(
+		GRANT,
+		grant,
+		{"no_ask": 1 if value else 0, "no_ask_at": now_datetime() if value else None},
+		update_modified=False,
+	)
+
+
+def no_ask(name: str, agent: str) -> bool:
+	return bool(frappe.db.get_value(GRANT, {"login": name, "agent": agent}, "no_ask"))
 
 
 def delete(person: str, name) -> None:
@@ -141,6 +206,13 @@ def delete_for_person(person: str) -> None:
 	"""Every login of a person, and their stored passwords (the person is deleted)."""
 	# system context: the account is going; their own rows, read by the server.
 	_remove(frappe.get_all(DOCTYPE, filters={"person": person}, pluck="name"))
+	frappe.db.delete(GRANT, {"person": person})
+	frappe.db.delete("Jarvis Site Login Limit", {"person": person})
+
+
+def delete_for_agent(agent: str) -> None:
+	"""The agent is deleted: no login is allowed for it any more (the logins stay)."""
+	frappe.db.delete(GRANT, {"agent": agent})
 
 
 def _remove(names: list[str]) -> None:
@@ -149,17 +221,22 @@ def _remove(names: list[str]) -> None:
 	for name in names:
 		delete_all_passwords_for(DOCTYPE, name)
 	if names:
+		frappe.db.delete(GRANT, {"login": ["in", names]})
 		frappe.db.delete(DOCTYPE, {"name": ["in", names]})
 
 
-def pick(person: str, host: str) -> tuple[frappe._dict | None, int]:
-	"""``(login, how many)`` of the person's logins for exactly ``host``: the most recently
-	used one (a never used one counts as oldest, then the newest saved)."""
+def pick(person: str, host: str, agent: str) -> tuple[frappe._dict | None, int]:
+	"""``(login, how many)`` of the person's logins for exactly ``host`` that ``agent`` may
+	use: the most recently used one (a never used one counts as oldest, then the newest
+	saved)."""
+	allowed = allowed_names(person, host, agent)
+	if not allowed:
+		return None, 0
 	# system context: the chatting person's own rows (the caller took the person from the
 	# session); the role row is System Manager only.
 	rows = frappe.get_all(
 		DOCTYPE,
-		filters={"person": person, "host": host},
+		filters={"person": person, "host": host, "name": ["in", allowed]},
 		fields=["name", "username", "last_used", "creation"],
 		limit_page_length=MAX_PER_PERSON,
 	)
@@ -169,8 +246,15 @@ def pick(person: str, host: str) -> tuple[frappe._dict | None, int]:
 	return rows[0], len(rows)
 
 
-def has_login(person: str, host: str) -> bool:
-	return bool(frappe.db.exists(DOCTYPE, {"person": person, "host": host}))
+def allowed_names(person: str, host: str, agent: str) -> list[str]:
+	"""The person's logins for ``host`` that ``agent`` may use."""
+	# system context: the chatting person's own grant rows.
+	return frappe.get_all(GRANT, filters={"person": person, "host": host, "agent": agent}, pluck="login")
+
+
+def has_login(person: str, host: str, agent: str) -> bool:
+	"""The person has a login for ``host`` that ``agent`` may use."""
+	return bool(allowed_names(person, host, agent))
 
 
 def secret_of(name: str) -> str | None:

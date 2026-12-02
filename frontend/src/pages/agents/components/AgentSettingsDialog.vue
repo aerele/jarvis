@@ -119,7 +119,7 @@
 								<ErrorMessage :message="errors.abilities" />
 							</div>
 
-							<!-- Computer: the switch, the sites, and the rare things folded away -->
+							<!-- Computer (the owner's): the switch, the sites, and the rare thing folded away -->
 							<div
 								v-else-if="tab.key === 'computer'"
 								data-tab-panel="computer"
@@ -206,11 +206,21 @@
 												"
 											/>
 										</div>
-										<SavedLoginsList v-if="agent.logins_available" />
 									</div>
 								</div>
-								<!-- A person who is not the owner has no switch: only their own logins. -->
-								<SavedLoginsList v-else-if="agent.logins_available" />
+							</div>
+
+							<!-- Logins: the viewer's own saved site logins, saved in their own popup -->
+							<div
+								v-else-if="tab.key === 'logins'"
+								data-tab-panel="logins"
+								data-section="logins"
+								class="flex flex-col gap-4"
+							>
+								<SavedLoginsList
+									:agent="agent.name"
+									:available="!!agent.logins_available"
+								/>
 							</div>
 
 							<!-- Telegram: only the owner sets the bot up -->
@@ -356,9 +366,10 @@
 
 <script setup>
 // The settings of one agent behind the gear of the panel, in tabs: About (name, look, what it is
-// for, model, Switched on), Abilities (the extras), Computer, Telegram (the owner's bot) and
-// Memory (the viewer's own). Start over and Delete agent sit at the bottom. The owner edits; a
-// shared person reads the same things and manages only their own memory and logins.
+// for, model, Switched on), Abilities (the extras), Computer (the owner's), Logins (the viewer's
+// own saved site logins), Telegram (the owner's bot) and Memory (the viewer's own). Start over
+// and Delete agent sit at the bottom. The owner edits; a shared person reads the same things and
+// manages only their own memory and logins.
 // ONE Save sends every changed field of every tab in ONE update_agent call; a refusal shows
 // on the tab it belongs to and selects it. The draft is a copy: a fresh agent from the server
 // updates only the fields the person has not touched, so a toggle never discards typed text.
@@ -548,13 +559,9 @@ const telegramProblem = computed(() => {
 });
 
 const isCustom = computed(() => props.agent.ability === "custom");
-const showComputerTab = computed(
-	() =>
-		!!props.agent.computer_available &&
-		(!!props.agent.is_owner || !!props.agent.logins_available)
-);
-// More options holds the rare things: ask first (while the computer is on) and the saved logins.
-const showMore = computed(() => !!draft.computer || !!props.agent.logins_available);
+const showComputerTab = computed(() => !!props.agent.computer_available && !!props.agent.is_owner);
+// More options holds the rare thing: ask first, while the computer is on.
+const showMore = computed(() => !!draft.computer);
 
 // A tab only when it has something for this viewer.
 const tabs = computed(() => {
@@ -563,6 +570,8 @@ const tabs = computed(() => {
 		{ key: "abilities", label: "Abilities" },
 	];
 	if (showComputerTab.value) list.push({ key: "computer", label: "Computer" });
+	// Logins: always, for every viewer (each sees their own); while saved logins are off it says so.
+	list.push({ key: "logins", label: "Logins" });
 	if (props.agent.is_owner) list.push({ key: "telegram", label: "Telegram" });
 	list.push({ key: "memory", label: "Memory" });
 	return list.map((t) => ({ ...t, problem: !!errors[t.key] }));

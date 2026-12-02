@@ -144,6 +144,9 @@ const CARD_KINDS = new Set([
 	// The agent reached a sign-in page and the person has no saved login for the site:
 	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
 	"login_request",
+	// A saved login the agent may use: "Sign in to <host> as <user>?", answered only by its own
+	// Sign in button (confirm_site_login), with "Do not ask again for this site and this agent".
+	"login_consent",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server

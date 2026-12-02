@@ -301,6 +301,12 @@ def reset_user_agent_chat(name: str) -> dict:
 	old = user_agents.thread_of(row.agent_id, user)
 	if old:
 		user_agents.archive_thread(old)
+	from jarvis.agents import computer
+
+	# Owner 2026-12-02 (Amendments 30, K9): Start over is a fresh chat and a fresh browser, NOT a
+	# lost work folder: the open computer closes WITH its final save, the kept folder stays, and
+	# the next computer gets it back.
+	computer.safely(lambda: computer.close_for_person_agent(row.name, user, "the person started over"))
 	conversation = user_agents.open_conversation(row)
 	return _thread_reply(row, conversation, True)
 

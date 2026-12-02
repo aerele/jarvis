@@ -293,6 +293,10 @@ scheduler_events = {
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
+			# Kept computer work folders (Amendments 30): queue a check of each open computer
+			# (a save every 5 minutes when it changed, the final save of one that is going).
+			# Only enqueues; one config read when the site keeps nothing.
+			"jarvis.agents.computer_keep.tick",
 		],
 		"*/5 * * * *": [
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
@@ -551,6 +555,7 @@ scheduler_events = {
 		"jarvis.agents.channels.purge_link_codes",  # Telegram link codes used or expired over a day ago.
 		"jarvis.agents.telegram_buttons.purge",  # Telegram next-step buttons expired over a day ago.
 		"jarvis.agents.telegram_groups.purge_asks",  # Telegram group ask rows over 30 days old (Amendments 29).
+		"jarvis.agents.computer_keep.purge_unused",  # kept computer work folders unused 30 days (Amendments 30).
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -1231,8 +1236,11 @@ permission_query_conditions.update(
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
 			("Jarvis Computer Session", "jarvis_computer_session"),
 			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Computer File", "jarvis_computer_file"),
 			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
 		)
 	}
 )
@@ -1255,8 +1263,11 @@ has_permission.update(
 			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
 			("Jarvis Computer Session", "jarvis_computer_session"),
 			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Computer File", "jarvis_computer_file"),
 			("Jarvis Web Action", "jarvis_web_action"),
 			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
 		)
 	}
 )

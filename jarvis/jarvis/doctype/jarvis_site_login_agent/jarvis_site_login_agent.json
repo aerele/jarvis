@@ -1,0 +1,84 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-02 12:00:00.000000",
+ "description": "Which of a person's agents may use one of their saved website logins, and whether it signs in without asking first. Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "login",
+  "person",
+  "host",
+  "agent",
+  "no_ask",
+  "no_ask_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "login",
+   "fieldtype": "Link",
+   "label": "Login",
+   "options": "Jarvis Site Login",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "person",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "host",
+   "fieldtype": "Data",
+   "label": "Website",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Link",
+   "label": "Agent",
+   "options": "Jarvis User Agent",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "no_ask",
+   "fieldtype": "Check",
+   "label": "Sign in without asking",
+   "description": "Set only by the person on a sign-in card in the app."
+  },
+  {
+   "fieldname": "no_ask_at",
+   "fieldtype": "Datetime",
+   "label": "Without asking since",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Site Login Agent",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

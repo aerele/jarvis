@@ -8,8 +8,10 @@ for the page's host: the model names only the refs of the user name and password
 (``username_ref``, ``password_ref``) and whether to ``submit``. The login is never an
 argument. With no saved login the gate parks a sign-in request card instead
 (``computer.login_needs_request``) and fills ``host``, ``agent``, ``conversation`` and
-``seal`` (and the display-only ``page_title``) from the session and the pool's report of
-the page (``computer.login_precheck``); the model's own values for them
+``seal`` (and ``kind``, ``login_name`` and the display-only ``page_title``) from the session and
+the pool's report of the page (``computer.login_precheck``); a saved login the agent may use
+still asks the person first (a consent card), unless they ticked "Do not ask again"; the
+model's own values for them
 are only ever checked against the seal. The plugin declares ``action``, ``ref``, ``text``,
 ``key``, ``username_ref``, ``password_ref`` and ``submit`` only (``path`` joins them for
 ``upload``)."""
@@ -31,6 +33,11 @@ def computer_act(
 	seal: str | None = None,
 	page_title: str | None = None,
 	path: str | None = None,
+	kind: str | None = None,
+	login_name: str | None = None,
+	card_id: str | None = None,
+	lease: str | None = None,
+	parked_at: int | None = None,
 ) -> dict:
 	return computer.act(
 		action,
@@ -46,4 +53,9 @@ def computer_act(
 		seal=seal,
 		page_title=page_title,
 		path=path,
+		kind=kind,
+		login_name=login_name,
+		card_id=card_id,
+		lease=lease,
+		parked_at=parked_at,
 	)

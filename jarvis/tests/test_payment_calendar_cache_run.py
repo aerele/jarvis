@@ -193,8 +193,8 @@ class TestPublish(RunCase):
 		seen = []
 		self.script = [canned()]
 		with patch.object(cache_store, "publish", wraps=cache_store.publish) as publish:
-			publish.side_effect = lambda *a, **k: seen.append(frappe.session.user) or cache_store.Published(
-				"swapped", 1, 1, 1, 0, 0, 1, False
+			publish.side_effect = lambda *a, **k: (
+				seen.append(frappe.session.user) or cache_store.Published("swapped", 1, 1, 1, 0, 0, 1, False)
 			)
 			self.go()
 		self.assertEqual(seen, ["Administrator"])
@@ -1147,9 +1147,11 @@ class TestBuildStep(TestCase):
 				cache_refresh.ViewClock,
 				"__init__",
 				autospec=True,
-				side_effect=lambda self, cap, *a: caps.append(cap)
-				or setattr(self, "check", lambda: None)
-				or setattr(self, "deadline", lambda: 0),
+				side_effect=lambda self, cap, *a: (
+					caps.append(cap)
+					or setattr(self, "check", lambda: None)
+					or setattr(self, "deadline", lambda: 0)
+				),
 			),
 		):
 			for night in (False, True):

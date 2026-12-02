@@ -11,6 +11,8 @@ const WORDS = {
 	file: "Worked with a file",
 	open: "Opened the computer",
 	close: "Closed the computer",
+	save_work: "Kept the work folder",
+	restore_work: "Brought back the work folder",
 };
 // The server sends a target only for browse and login (the site). Show it for those only.
 const SHOWS_TARGET = new Set(["browse", "login"]);

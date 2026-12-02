@@ -77,7 +77,14 @@ beforeEach(() => {
 describe("AgentSettingsDialog tabs", () => {
 	it("has the tabs in order for the owner, with Start over and Delete at the bottom", async () => {
 		const w = await mountDialog({ agent: agent({ computer_available: true }) });
-		expect(tabNames(w)).toEqual(["About", "Abilities", "Computer", "Telegram", "Memory"]);
+		expect(tabNames(w)).toEqual([
+			"About",
+			"Abilities",
+			"Computer",
+			"Logins",
+			"Telegram",
+			"Memory",
+		]);
 		expect(activeTab(w)).toBe("about");
 		const actions = w
 			.findAll(".dialog-actions [data-label]")
@@ -85,25 +92,26 @@ describe("AgentSettingsDialog tabs", () => {
 		expect(actions).toEqual(["Start over", "Delete agent", "Save"]);
 	});
 
-	it("shows no Computer tab where the site has no computer", async () => {
-		expect(tabNames(await mountDialog())).toEqual([
-			"About",
-			"Abilities",
-			"Telegram",
-			"Memory",
-		]);
+	it("shows no Computer tab where the site has no computer, and still the Logins tab", async () => {
+		const w = await mountDialog();
+		expect(tabNames(w)).toEqual(["About", "Abilities", "Logins", "Telegram", "Memory"]);
+		await goTo(w, "logins");
+		await flushPromises();
+		expect(w.find("[data-logins-off]").exists()).toBe(true);
+		expect(api.listSiteLogins).not.toHaveBeenCalled();
 	});
 
-	it("a shared person has no Telegram tab, and a Computer tab only for their logins", async () => {
+	it("a shared person has no Telegram or Computer tab, and always a Logins tab", async () => {
 		const shared = { is_owner: false, can_edit: false, computer_available: true };
 		expect(tabNames(await mountDialog({ agent: agent(shared) }))).toEqual([
 			"About",
 			"Abilities",
+			"Logins",
 			"Memory",
 		]);
 		expect(
 			tabNames(await mountDialog({ agent: agent({ ...shared, logins_available: true }) }))
-		).toEqual(["About", "Abilities", "Computer", "Memory"]);
+		).toEqual(["About", "Abilities", "Logins", "Memory"]);
 	});
 
 	it("About holds the name, the brief and the Switched on switch, never a tool word", async () => {
@@ -283,31 +291,22 @@ describe("AgentSettingsDialog computer section", () => {
 		expect(w.find("[data-section='computer']").exists()).toBe(false);
 	});
 
-	it("a person who is not the owner sees only their saved logins, no switch and no sites", async () => {
-		const w = await mountAt("computer", {
-			agent: withComputer({ is_owner: false, computer: true }),
-		});
-		const s = w.find("[data-section='computer']");
-		expect(s.find("[data-saved-logins]").exists()).toBe(true);
-		expect(s.find(".toggle").exists()).toBe(false);
-		expect(s.find("[data-sites-mode]").exists()).toBe(false);
+	it("a person who is not the owner has no Computer tab, logins on or off", async () => {
+		for (const on of [true, false]) {
+			const w = await mountDialog({
+				agent: withComputer({ is_owner: false, computer: true, logins_available: on }),
+			});
+			expect(tabNames(w)).not.toContain("Computer");
+		}
 	});
 
-	it("a person who is not the owner sees no Computer section when logins are off", async () => {
-		const w = await mountDialog({
-			agent: withComputer({ is_owner: false, computer: true, logins_available: false }),
-		});
-		expect(tabNames(w)).not.toContain("Computer");
-	});
-
-	it("hides Saved logins and Add a login while the operator has logins off", async () => {
-		const w = await mountAt("computer", {
-			agent: withComputer({ logins_available: false, computer: true }),
-		});
+	it("the Computer tab never holds the saved logins any more", async () => {
+		const w = await more(
+			await mountAt("computer", { agent: withComputer({ computer: true }) })
+		);
 		expect(w.find("[data-section='computer']").exists()).toBe(true);
 		expect(w.find("[data-saved-logins]").exists()).toBe(false);
 		expect(w.find("[data-add-login]").exists()).toBe(false);
-		expect(w.text()).not.toContain("Saved logins");
 		expect(api.listSiteLogins).not.toHaveBeenCalled();
 	});
 
@@ -477,10 +476,98 @@ describe("AgentSettingsDialog computer section", () => {
 			agent: withComputer({ computer: true }),
 		});
 		expect(w.find("[data-computer-ask]").exists()).toBe(false);
-		expect(w.find("[data-saved-logins]").exists()).toBe(false);
 		await more(w);
 		expect(w.find("[data-computer-ask]").exists()).toBe(true);
-		expect(w.find("[data-saved-logins]").exists()).toBe(true);
+	});
+
+	it("has no More options while the agent has no computer", async () => {
+		const w = await mountAt("computer", { agent: withComputer({ computer: false }) });
+		expect(w.find("[data-more-options]").exists()).toBe(false);
+	});
+});
+
+describe("AgentSettingsDialog Logins tab", () => {
+	const INTRO =
+		"Logins this agent may use for you. Only you can see yours. The agent never sees a password.";
+	const rows = [
+		{
+			name: "SL-1",
+			host: "example.com",
+			username: "ann",
+			label: "",
+			last_used: "",
+			created: "2026-11-30 10:00:00",
+			allowed: true,
+			no_ask: false,
+		},
+	];
+	const withLogins = (extra = {}) =>
+		agent({ computer_available: true, logins_available: true, computer: true, ...extra });
+
+	it("lists the viewer's own logins with Replace, Delete and Add login", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		const w = await mountAt("logins", { agent: withLogins() });
+		await flushPromises();
+		const panel = w.find("[data-tab-panel='logins']");
+		expect(panel.text()).toContain(INTRO);
+		expect(panel.findAll("[data-login-row]")).toHaveLength(1);
+		expect(panel.find("[data-replace='SL-1']").exists()).toBe(true);
+		expect(panel.find("[data-delete='SL-1']").exists()).toBe(true);
+		expect(panel.find("[data-add-login]").exists()).toBe(true);
+		// the caller's own logins, marked for THIS agent: only the agent's name goes with the call
+		expect(api.listSiteLogins).toHaveBeenCalledTimes(1);
+		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
+	});
+
+	it("a shared person sees the same tab with their own logins only", async () => {
+		api.listSiteLogins.mockResolvedValue(rows);
+		const w = await mountAt("logins", {
+			agent: withLogins({ is_owner: false, can_edit: false }),
+		});
+		await flushPromises();
+		const panel = w.find("[data-tab-panel='logins']");
+		expect(panel.findAll("[data-login-row]")).toHaveLength(1);
+		expect(panel.find("[data-add-login]").exists()).toBe(true);
+		expect(api.listSiteLogins).toHaveBeenCalledWith("UA-1");
+		expect(w.find(".dialog-actions [data-label='Save']").exists()).toBe(false);
+	});
+
+	it("says No saved logins yet. when there are none", async () => {
+		const w = await mountAt("logins", { agent: withLogins() });
+		await flushPromises();
+		expect(w.find("[data-logins-empty]").text()).toBe("No saved logins yet.");
+	});
+
+	it("while logins are off: still a tab, one line, no Add and no list call", async () => {
+		const w = await mountAt("logins", { agent: withLogins({ logins_available: false }) });
+		await flushPromises();
+		const panel = w.find("[data-tab-panel='logins']");
+		expect(panel.text()).toContain(INTRO);
+		expect(panel.find("[data-logins-off]").text()).toBe(
+			"Saved logins are not switched on for this site yet."
+		);
+		expect(panel.find("[data-add-login]").exists()).toBe(false);
+		expect(api.listSiteLogins).not.toHaveBeenCalled();
+	});
+
+	it("a login saves in its own popup: Save of the settings stays off and sends nothing", async () => {
+		api.saveSiteLogin.mockResolvedValue({ name: "SL-2", host: "new.test", username: "cy" });
+		const w = await mountAt("logins", { agent: withLogins() });
+		await flushPromises();
+		await w.find("[data-add-login]").trigger("click");
+		await w.find(".dialog .dialog [data-label='Site']").setValue("new.test");
+		await w.find(".dialog .dialog [data-label='User name']").setValue("cy");
+		await w.find(".dialog .dialog [data-label='Password']").setValue("pw-1");
+		await w.find(".dialog .dialog [data-label='Save']").trigger("click");
+		await flushPromises();
+		expect(api.saveSiteLogin).toHaveBeenCalledTimes(1);
+		expect(api.updateAgent).not.toHaveBeenCalled();
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("keeps the dialog's fixed height and its one panel wrapper", async () => {
+		const w = await mountAt("logins", { agent: withLogins() });
+		expect(w.find(".min-h-\\[24rem\\] [data-tab-panel='logins']").exists()).toBe(true);
 	});
 });
 

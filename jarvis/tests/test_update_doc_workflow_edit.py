@@ -666,8 +666,10 @@ class TestReviewRoutes(_RealWorkflow):
 		name = self._make("Pending")
 		frappe.flags.currently_saving.append((BT, name))  # left by a save that failed
 		self.addCleanup(
-			lambda: (BT, name) in frappe.flags.currently_saving
-			and frappe.flags.currently_saving.remove((BT, name))
+			lambda: (
+				(BT, name) in frappe.flags.currently_saving
+				and frappe.flags.currently_saving.remove((BT, name))
+			)
 		)
 		with self.assertRaises(PermissionDeniedError), self._tool_call(EDITOR):
 			frappe.get_doc(BT, name).db_set(FIELD, "Approved")
