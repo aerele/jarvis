@@ -1267,11 +1267,27 @@ test("the chat's answer and method reach the builder, without its cards, capped 
 	];
 	const method = answerBefore(chat, "a3");
 	assert.ok(method.startsWith("7 items run short, site-wide, net of open POs."));
-	assert.ok(!method.includes("jarvis-chart") && Array.from(method).length === ANSWER_CHARS_MAX);
+	assert.ok(!method.includes("jarvis-chart"));
+	assert.equal(Array.from(method).length, ANSWER_CHARS_MAX + 1);
+	assert.ok(method.endsWith("…"));
 	const seed = builderSeed("Daily shortfall.", "Make this a daily dashboard.", method);
 	assert.match(seed, /The chat answered this as: 7 items run short, site-wide/);
 	assert.equal(answerBefore([chat[0], chat[2], chat[3], chat[4], chat[5]], "a3"), "");
 	assert.equal(builderSeed("Brief.", "", ""), "Brief.");
+});
+
+test("answerBefore: a record card's narration is not sent as the chat's answer", () => {
+	const chat = [
+		{ name: "u1", role: "user", content: "Create a customer Acme." },
+		{
+			name: "a1",
+			role: "assistant",
+			content: "Here is the draft.\n```jarvis-action\n{}\n```",
+		},
+		{ name: "u2", role: "user", content: "make this a dashboard" },
+		{ name: "a2", role: "assistant", content: goto("Dashboard.") },
+	];
+	assert.equal(answerBefore(chat, "a2"), "");
 });
 
 test("builderSeed: a long request keeps its newest words and never splits a character", () => {
