@@ -97,6 +97,28 @@ def private_dir() -> str:
 	return frappe.get_site_path("private", "files")
 
 
+def delete_tagged_file_rows(tags: list[str]) -> list[str]:
+	if not tags:
+		return []
+	files = frappe.get_all(
+		"File",
+		filters={"is_folder": 0},
+		or_filters=[[field, "like", f"%{tag}%"] for tag in tags for field in ("file_name", "file_url")],
+		pluck="name",
+	)
+	for name in files:
+		frappe.delete_doc("File", name, ignore_permissions=True, force=True)
+	return files
+
+
+def delete_tagged_disk_copies(tags: list[str]) -> None:
+	# Frappe can leave an extra copy beside the file that the row points to.
+	for tag in tags:
+		for path in glob(os.path.join(private_dir(), f"*{tag}*")):
+			if os.path.isfile(path):
+				os.unlink(path)
+
+
 class FileOwnerCase(FrappeTestCase):
 	"""Users, one conversation owned by B, and a teardown that leaves nothing behind."""
 
@@ -142,16 +164,7 @@ class FileOwnerCase(FrappeTestCase):
 		frappe.db.rollback()
 		frappe.set_user("Administrator")
 		messages = frappe.get_all(MSG, {"conversation": ["in", self.conversations]}, pluck="name")
-		files = set(
-			frappe.get_all(
-				"File", {"attached_to_name": ["in", messages or ["-"]], "is_folder": 0}, pluck="name"
-			)
-		)
-		files |= set(frappe.get_all("File", {"owner": ["in", USERS], "is_folder": 0}, pluck="name"))
-		urls = {frappe.db.get_value("File", name, "file_url") for name in files}
-		for name in files:
-			if frappe.db.exists("File", name):
-				frappe.delete_doc("File", name, ignore_permissions=True, force=True)
+		files = delete_tagged_file_rows(self.uniques)
 		# After the File deletes: those write "Attachment Removed" comments on the message.
 		frappe.db.delete("Comment", {"reference_name": ["in", [*messages, *files] or ["-"]]})
 		frappe.db.delete("Comment", {"owner": ["in", USERS]})
@@ -167,13 +180,7 @@ class FileOwnerCase(FrappeTestCase):
 			frappe.delete_doc(CONV, conversation, ignore_permissions=True, force=True)
 		frappe.db.delete("Error Log", {"method": ["in", ERROR_TITLES], "creation": [">=", self.t0]})
 		frappe.db.commit()
-		# Frappe leaves a second disk copy (<name>.<ext> beside <name><hash>.<ext>): sweep by tag.
-		for path in {os.path.join(private_dir(), os.path.basename(u or "")) for u in urls if u}:
-			if os.path.isfile(path):
-				os.unlink(path)
-		for tag in self.uniques:
-			for path in glob(os.path.join(private_dir(), f"*{tag}*")):
-				os.unlink(path)
+		delete_tagged_disk_copies(self.uniques)
 		frappe.clear_cache()
 		frappe.set_user(self.previous_user)
 		left = frappe.db.count("File", {"owner": ["in", USERS], "is_folder": 0})
@@ -776,17 +783,21 @@ class TestCollaborativeRead(CommittedCollaborationCase):
 		super().setUp()
 
 	def tearDown(self):
+		frappe.db.rollback()
 		frappe.set_user("Administrator")
 		messages = frappe.get_all(MSG, {"conversation": self.conversation}, pluck="name")
-		for name in frappe.get_all("File", {"attached_to_name": ["in", messages or ["-"]]}, pluck="name"):
-			url = frappe.db.get_value("File", name, "file_url")
-			frappe.delete_doc("File", name, ignore_permissions=True, force=True)
-			path = os.path.join(private_dir(), os.path.basename(url or ""))
-			if url and os.path.isfile(path):
-				os.unlink(path)
-		for tag in self.tags:
-			for path in glob(os.path.join(private_dir(), f"*{tag}*")):
-				os.unlink(path)
+		delete_tagged_file_rows(self.tags)
+		frappe.db.delete(
+			"Comment",
+			{
+				"reference_doctype": MSG,
+				"reference_name": ["in", messages or ["-"]],
+				"comment_type": ["in", ["Attachment", "Attachment Removed"]],
+			},
+		)
+		# The parent teardown rolls back before it deletes the conversation fixture.
+		frappe.db.commit()
+		delete_tagged_disk_copies(self.tags)
 		super().tearDown()
 
 	def test_t6_owner_reads_file_written_by_a_chain_user_turn(self):

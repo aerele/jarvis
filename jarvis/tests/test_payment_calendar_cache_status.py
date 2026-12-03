@@ -521,6 +521,60 @@ class TestSizeGateInStatus(StableCase):
 		self.set_size(33_622, 100)
 		self.assert_withheld()
 
+	def test_a_bucket_generation_inside_the_size_limits_is_above_the_measured_size(self):
+		"""S4 B5, AC-B16: a build in buckets is above the measured size, whatever its lines and rows."""
+		self.make_head()
+		self.set_size(1_000, 100)
+		self.assert_counted()
+		_sql(f"update `tab{GENERATION}` set build_mode='buckets' where state='current'")
+		frappe.db.commit()
+		self.assert_withheld()
+
+	def test_a_single_pass_generation_and_an_old_one_with_no_mode_count(self):
+		self.make_head()
+		self.set_size(1_000, 100)
+		for mode in ("single", None):
+			_sql(f"update `tab{GENERATION}` set build_mode=%s where state='current'", (mode,))
+			frappe.db.commit()
+			with self.subTest(mode):
+				self.assert_counted()
+
+	def test_the_size_rule_itself_knows_the_bucket_mode(self):
+		self.assertTrue(cache_state.within_measured_size("Receivable", 1, 1, "single"))
+		self.assertTrue(cache_state.within_measured_size("Receivable", 1, 1, None))
+		self.assertFalse(cache_state.within_measured_size("Receivable", 1, 1, "buckets"))
+		self.assertFalse(cache_state.within_measured_size("Payable", 0, 0, "buckets"))
+
+	def test_the_newest_bucket_build_stays_in_the_status_after_a_later_failed_attempt(self):
+		"""O-1: a failed generation has no build mode; it must not hide the bucket build before it."""
+		self.make_head()
+		held = self.claim()
+		self.publish(
+			held,
+			[_row(remaining=Decimal("7.00"))],
+			stats=cache_store.BuildStats(
+				build_mode="buckets", bucket_count=3, max_bucket_mb=40, spill_bytes=2**31 + 1
+			),
+		)
+		failed = self.claim()
+		cache_store.fail(failed, "history_too_large")
+		side = self.side_status()
+		self.assertEqual(side["generation_state"], "failed")
+		self.assertEqual(
+			(
+				side["bucket_build"]["buckets"],
+				side["bucket_build"]["max_bucket_mb"],
+				side["bucket_build"]["spill_bytes"],
+			),
+			(3, 40, 2**31 + 1),
+		)
+		self.assertEqual(side["bucket_build"]["state"], "current")
+
+	def test_a_side_that_was_never_built_in_buckets_shows_none_and_the_flag_is_shown(self):
+		self.make_head()
+		self.assertIsNone(self.side_status()["bucket_build"])
+		self.assertIn("buckets_flag", cache_status.build_status())
+
 	def test_a_side_with_no_generation_shows_within(self):
 		self.make_head()
 		_sql(f"update `tab{HEAD}` set current_generation=NULL")

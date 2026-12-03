@@ -25,6 +25,12 @@ caps and the row cap are raised to refresh values; an estimate of the lines to f
 `RLIMIT_AS` bound the memory at `RSS_CAP_MB` above the job's baseline; hooks are checked before the view and again
 inside the swap (`verify`). `builtin_reader.py` and `sources.py` are not edited.
 
+Bucket mode (S4 B5, `refresh_reader`). A side above the one-pass caps is read in buckets, in the same view, and
+written once from an unnamed spill file (`cache_spill`). It is scheduled only at night, and only when the site
+config `pcal_cache_buckets` is 1; the operator's `rebuild(..., force_buckets=K)` works at any flag. With the flag
+at 0 and no `force_buckets`, every path below is today's code. The mode is decided at preflight (the per-pair
+counts of `_control`) and again in the view (`RefreshEngine._discover` hands over to the bucket driver).
+
 Night units (`night=True`) run once per night inside the pre-warm window, do not loop, and call the optional
 `cache_shadow.night_oracle(company, side, anchor, rows, payload)` inside the same view . The operator's night build
 (`rebuild(use_night_slot=True)`) is a night unit that runs at any time: no window, no night marker. Its oracle
@@ -52,12 +58,13 @@ import frappe
 from frappe.core.doctype.server_script.server_script_utils import get_server_script_map
 from frappe.utils import getdate, nowdate
 
-from jarvis import _failure_kind
+from jarvis import _failure_kind, payment_calendar
 from jarvis.payment_calendar import (
 	builtin_reader,
 	cache,
 	cache_eligibility,
 	cache_shadow,
+	cache_spill,
 	cache_state,
 	cache_store,
 	read_log,
@@ -78,6 +85,8 @@ SIDES = cache_store.SIDES
 RSS_CAP_MB = 1024
 # Bytes of one ledger line held in Python.
 # T0 (partial, playground data, 2026-11-26): the traced peak is 2.55-2.6 KB per line; 2048 was 16 % too low.
+# The bucket planner has its own figure (`refresh_reader.BUCKET_BYTES_PER_LINE`, 3686): this one sets the flag-0
+# limits below and stays as on develop (owner decision B5-R1).
 BYTES_PER_LINE = 3072
 # Ledger lines per discovered invoice, for the estimate before the fetch (T0: estimate accuracy).
 # T0 (partial, playground data, 2026-11-26): 5.7 (Receivable) and 8.8 (Payable) lines per invoice; 8 was too low.
@@ -97,6 +106,11 @@ SLOT_RENEW_EVERY_S = 30
 # A refresh slower than this share of the 15-minute window is logged as a WARNING.
 SLOW_REFRESH_S = 450
 # --- end of the T0-dependent numbers ---
+
+# The most buckets an operator may ask for (`rebuild(force_buckets=K)`): K x generic types is bounded by `cache_spill.MAX_LINE_FILES`.
+MAX_FORCE_BUCKETS = 200
+# Bucket mode takes over when a side's generic lines or its estimate of lines to fetch pass this (S4 B5, D-B1).
+SINGLE_PASS_LINE_LIMIT = REFRESH_GENERIC_LINE_CAP
 
 # Reader fallbacks that mean "this side is too big for one read here": backoff, not a counted failure.
 _TOO_BIG = frozenset({"deadline", "too_many_lines", "assemble_budget"})
@@ -134,10 +148,15 @@ class RunResult:
 
 @dataclass(frozen=True)
 class Control:
-	"""The side's ledger aggregate: the voucher and against-voucher types, and the line total over its pairs."""
+	"""The side's ledger aggregate: the voucher and against-voucher types, and the line total over its pairs.
+
+	`counts` keeps the line count of each (voucher type, against type) pair (S4 B5: the mode rule counts the
+	generic lines from it).
+	"""
 
 	types: frozenset = frozenset()
 	lines: int = 0
+	counts: dict = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -147,6 +166,9 @@ class Preflight:
 	checked: frozenset = frozenset()
 	pairs: frozenset = frozenset()
 	lines: int = 0
+	counts: dict = field(default_factory=dict, compare=False)
+	# The side goes to bucket mode (mode rule (a), a live hint or `force_buckets`).
+	bucketed: bool = False
 
 
 @dataclass
@@ -158,6 +180,10 @@ class Build:
 	stats: cache_store.BuildStats
 	doctypes: frozenset
 	oracle: dict | None = None
+	# A bucket build keeps its rows in an unnamed spill file (`cache_spill.RowSpill`) and `rows` is empty.
+	spill: object | None = None
+	# The oracle's sample plan of a bucket build (`refresh_reader.SamplePlan`).
+	plan: object | None = None
 
 
 @dataclass
@@ -173,12 +199,19 @@ class Extract:
 
 
 def run(
-	digest: str, side: str, *, night: bool = False, opened: bool = False, any_time: bool = False
+	digest: str,
+	side: str,
+	*,
+	night: bool = False,
+	opened: bool = False,
+	any_time: bool = False,
+	force_buckets: int | None = None,
 ) -> RunResult:
 	"""The refresh job. Catches every failure that is not a job deadline and logs its class only.
 
 	`any_time` is the operator's night build (`rebuild(use_night_slot=True)`): a night unit without the pre-warm
 	window and without the night marker. It takes the night slot and runs under the night caps.
+	`force_buckets` (the operator's, with `any_time`) builds the side in that many buckets at any flag value.
 	"""
 	if side not in SIDES:
 		return RunResult("skipped:bad_side")
@@ -186,7 +219,7 @@ def run(
 	# nosemgrep: frappe-setuser -- the refresh job, not whitelisted; restored in finally
 	frappe.set_user("Administrator")
 	try:
-		return _Chain(digest, side, night, opened, any_time).run()
+		return _Chain(digest, side, night, opened, any_time, force_buckets).run()
 	except TIMEOUTS:
 		raise
 	except Exception as exc:
@@ -196,7 +229,13 @@ def run(
 		frappe.set_user(previous)  # nosemgrep: frappe-setuser -- restores the caller
 
 
-def rebuild(company: str, side: str, night: bool = False, use_night_slot: bool = False) -> dict:
+def rebuild(
+	company: str,
+	side: str,
+	night: bool = False,
+	use_night_slot: bool = False,
+	force_buckets: int | None = None,
+) -> dict:
 	"""Operator: refresh one side now, in this process. Returns `{"outcome", "iterations"}` (printable by `bench execute`).
 
 	The outcome is `swapped`, `unchanged`, `fenced`, `failed:<class>` or `skipped:<reason>`. `skipped:off` and
@@ -205,21 +244,52 @@ def rebuild(company: str, side: str, night: bool = False, use_night_slot: bool =
 	without a lane returns `skipped:no_slot`. With `use_night_slot=True` the build is admitted at any time under the
 	night slot rule: it takes the night slot (one `long` worker is enough), runs under the night caps and the
 	oracle, and ignores the pre-warm window and the night marker. It holds that worker for the whole run, so run
-	it on purpose. The switch and the company list still apply. Run it as
+	it on purpose. The switch and the company list still apply.
+
+	`force_buckets=K` (needs `use_night_slot=True`; Receivable and Payable only) builds the side in K buckets,
+	whatever the flag `pcal_cache_buckets` says. It is an operator record (`source: operator`), earns no night, and
+	never sets the scheduling hint. Without the bucket columns it returns `skipped:not_buildable:bucket_schema`.
+	Bank is `skipped:not_bucketable`. Run it as
 	`bench --site <site> execute jarvis.payment_calendar.cache_refresh.rebuild --kwargs "{'company': '<company>', 'side': 'Receivable', 'use_night_slot': True}"`.
 	"""
+	if force_buckets is not None:
+		if side == "Bank":
+			return {"outcome": "skipped:not_bucketable", "iterations": 0}
+		if not use_night_slot or not isinstance(force_buckets, int) or isinstance(force_buckets, bool):
+			return {"outcome": "skipped:force_buckets_needs_night_slot", "iterations": 0}
+		if not 1 <= force_buckets <= MAX_FORCE_BUCKETS:
+			return {"outcome": "skipped:force_buckets_out_of_range", "iterations": 0}
+		if side in _INVOICE and not cache_store.bucket_columns_exist():
+			return {"outcome": "skipped:not_buildable:bucket_schema", "iterations": 0}
 	digest = read_log.company_digest_or(company)
 	if digest is None:
 		return {"outcome": "skipped:no_encryption_key", "iterations": 0}
-	result = run(digest, side, night=night or use_night_slot, opened=False, any_time=use_night_slot)
+	result = run(
+		digest,
+		side,
+		night=night or use_night_slot,
+		opened=False,
+		any_time=use_night_slot,
+		force_buckets=force_buckets,
+	)
 	return {"outcome": result.outcome, "iterations": result.iterations}
 
 
 class _Chain:
 	"""One job: admission, the iterations while the claim is held, the release, the hand-over."""
 
-	def __init__(self, digest: str, side: str, night: bool, opened: bool, any_time: bool = False):
+	def __init__(
+		self,
+		digest: str,
+		side: str,
+		night: bool,
+		opened: bool,
+		any_time: bool = False,
+		force_buckets: int | None = None,
+	):
 		self.digest, self.side, self.night, self.opened = digest, side, night, opened
+		self.force_buckets = force_buckets
+		self.claimed_at = None
 		# A pre-warm unit runs in the window, once a night (the marker); an operator's night build does neither.
 		self.pre_warm = night and not any_time
 		self.any_time = any_time
@@ -272,11 +342,19 @@ class _Chain:
 		if self.pre_warm and cache.night_marker_set(self.digest, self.side):
 			return "night_done"
 		try:
-			self.pre = preflight(self.company, self.side, renew=self._renew)
+			self.pre = preflight(
+				self.company,
+				self.side,
+				renew=self._renew,
+				night=self.night,
+				force_buckets=self.force_buckets,
+			)
 		except Exception as exc:
 			if not _failure_kind.too_slow(exc):
 				raise
 			return self._too_large_before_the_read()
+		if self.pre.bucketed and not self.force_buckets and cache_state.buckets_enabled():
+			cache.set_bucket_hint(self.company, self.side)
 		if self.pre.skip:
 			return self.pre.skip
 		return self._claim()
@@ -304,6 +382,7 @@ class _Chain:
 			)
 		except cache_store.NotClaimed as exc:
 			return exc.reason
+		self.claimed_at = _clock()
 		if marker and self.pre_warm and not cache.take_night_marker(self.digest, self.side):
 			# Lost a race for the marker: the generation the claim inserted is closed at once.
 			self._record(self.held, "fenced")
@@ -323,7 +402,7 @@ class _Chain:
 			if not self.settings.active or self.company not in self.settings.companies:
 				cache.count_skip("off" if not self.settings.active else "not_listed")
 				return "skipped:off" if not self.settings.active else "skipped:not_listed"
-			again = preflight(self.company, self.side, known=self.pre)
+			again = preflight(self.company, self.side, known=self.pre, night=self.night)
 			if again.skip:
 				cache.count_skip(again.skip)
 				return f"skipped:{again.skip}"
@@ -353,8 +432,9 @@ class _Chain:
 
 	def _iterate(self) -> str:
 		held, began = self.held, _clock()
+		fields = {"forced": self.force_buckets or 0} if self._bucket_mode else {}
 		as_of = _db_now()
-		_log("start", self.digest, self.side, night=int(self.night))
+		_log("start", self.digest, self.side, night=int(self.night), **fields)
 		try:
 			build = self._build()
 		except TIMEOUTS:
@@ -366,7 +446,27 @@ class _Chain:
 		self.oracle = build.oracle
 		if self.side != "Bank":  # the Bank read counts its own GL rows
 			build.stats.ledger_lines = self.pre.lines
-		return self._publish(held, build, as_of, began)
+		outcome = self._publish(held, build, as_of, began)
+		if outcome in ("swapped", "unchanged"):
+			self._sync_hint(build)
+		return outcome
+
+	def _sync_hint(self, build: Build) -> None:
+		"""The scheduling hint follows the last PUBLISHED build (flag 1, scheduled builds only): bucket mode sets it, a night single pass clears it.
+
+		A database error here never loses the finished generation: it is logged by class (a job deadline passes).
+		"""
+		if self.force_buckets or self.side == "Bank" or not cache_state.buckets_enabled():
+			return
+		try:
+			if build.stats.build_mode == "buckets":
+				cache.set_bucket_hint(self.company, self.side)
+			elif self.night:
+				cache.clear_bucket_hint(self.company, self.side)
+		except TIMEOUTS:
+			raise
+		except Exception as exc:
+			_log("failed", self.digest, self.side, error=type(exc).__name__, record="hint")
 
 	def _build(self) -> Build:
 		build = build_generation(
@@ -377,17 +477,37 @@ class _Chain:
 			slot=self.slot,
 			token=self.token,
 			oracle=cache_shadow.night_oracle if self.night else None,
+			force_buckets=self.force_buckets,
 		)
 		build.stats.hook_fingerprint = self.pre.fingerprint
 		return build
 
 	def _read_failed(self, held, exc: BaseException) -> str:
-		klass = failure_class(exc)
-		if isinstance(exc, MemoryError):
+		bucket_mode = self._bucket_mode
+		klass = failure_class(exc, bucket_mode=bucket_mode)
+		if _is_memory_error(exc, bucket_mode=bucket_mode):
 			_reopen_connection()
 		self._record(held, klass, exc)
-		_log("failed", self.digest, self.side, klass=klass)
+		fields = {"detail": failure_detail(exc)} if bucket_mode else {}
+		_log("failed", self.digest, self.side, klass=klass, **fields)
+		self._after_bucket_failure(klass)
 		return f"failed:{klass}"
+
+	@functools.cached_property
+	def _bucket_mode(self) -> bool:
+		"""Resolve the mode before the read, while the database connection is healthy."""
+		return bool(self.force_buckets or cache_state.buckets_enabled())
+
+	def _after_bucket_failure(self, klass: str) -> None:
+		"""The day counter, the skip memo and the hint for the bucket classes, after the view (the view refuses writes)."""
+		if klass not in _BUCKET_SKIPS:
+			return
+		cache.count_skip(klass)
+		if klass == "spill_no_disk":
+			return
+		cache.remember_skip(self.digest, self.side, klass)
+		if not self.force_buckets and cache_state.buckets_enabled():
+			cache.set_bucket_hint(self.company, self.side)
 
 	def _unexpected(self, exc: BaseException) -> RunResult:
 		"""An error outside the reader's own failure path: counted for the day, failed on the generation, logged.
@@ -396,7 +516,7 @@ class _Chain:
 		starts the memo after three in a row and shows in the status. Without a claim there is no head to count on:
 		the day counter and the log line (class and frames, no name) are what is left.
 		"""
-		klass = failure_class(exc)
+		klass = failure_class(exc, bucket_mode=self._bucket_mode)
 		cache.count_skip(f"failed:{klass}")
 		if self.held is not None:
 			self._record(self.held, klass, exc)
@@ -404,8 +524,10 @@ class _Chain:
 		return RunResult(f"failed:{klass}", self.iterations, self.oracle)
 
 	def _record(self, held, klass: str, exc: BaseException | None = None) -> None:
+		"""Fail the generation with `klass` and include the fallback detail when buckets are enabled."""
 		try:
-			cache_store.fail(held, klass, cache_store.trace_of(exc) if exc else None)
+			trace_of = _trace if exc and self._bucket_mode else cache_store.trace_of
+			cache_store.fail(held, klass, trace_of(exc) if exc else None)
 		except TIMEOUTS:
 			raise
 		except Exception as exc:
@@ -414,15 +536,18 @@ class _Chain:
 	def _publish(self, held, build: Build, as_of, began) -> str:
 		keep = not self.night and self.settings.full_cadence
 		try:
-			published = cache_store.publish(
-				held,
-				rows=build.rows,
-				payload=build.payload,
-				as_of=as_of,
-				stats=build.stats,
-				verify=self._verify(build, began),
-				keep_claim=keep,
-			)
+			if build.spill is not None:
+				published = self._publish_spilled(held, build, as_of, began, keep)
+			else:
+				published = cache_store.publish(
+					held,
+					rows=build.rows,
+					payload=build.payload,
+					as_of=as_of,
+					stats=build.stats,
+					verify=self._verify(build, began),
+					keep_claim=keep,
+				)
 		except TIMEOUTS:
 			raise
 		except cache_store.Fenced:
@@ -431,6 +556,13 @@ class _Chain:
 		except cache_store.StoreFailure as exc:
 			_log("failed", self.digest, self.side, klass=exc.klass)
 			return f"failed:{exc.klass}"
+		except LeaseLost:
+			return self._publish_refused(held, "lease_lost")
+		except cache_store.StoreStop as exc:
+			return self._publish_refused(held, exc.klass, exc)
+		finally:
+			if build.spill is not None:
+				build.spill.close()
 		self.kept = published.kept_claim
 		self.hop = published.hop_seq
 		_log(
@@ -442,17 +574,51 @@ class _Chain:
 			rss=build.stats.peak_rss_mb,
 			bytes=published.bytes,
 		)
-		self._persist(published.generation, build.oracle)
+		self._persist(
+			published.generation, build.oracle, published.outcome == "unchanged", build.stats.build_mode
+		)
 		return published.outcome
 
-	def _persist(self, generation: int, record: dict | None) -> None:
+	def _publish_spilled(self, held, build: Build, as_of, began, keep):
+		"""Publish a bucket build from its spill: the lease and the disk are checked once more first (D-B6, D-B8)."""
+		ttl = cache_state.claim_ttl_s(night=self.night) - cache_state.WRITE_DEADLINE_S
+		if self.claimed_at is not None and _clock() - self.claimed_at >= ttl:
+			raise LeaseLost
+		build.spill.file.check_disk(build.spill.bytes)
+		return cache_store.publish_spilled(
+			held,
+			spill=build.spill,
+			payload=build.payload,
+			as_of=as_of,
+			stats=build.stats,
+			verify=self._verify(build, began),
+			keep_claim=keep,
+		)
+
+	def _publish_refused(self, held, klass: str, exc: BaseException | None = None) -> str:
+		"""A publish that stopped with a class of its own (`lease_lost`, `spill_no_disk`, ...): the generation fails with it.
+
+		A generation that `publish_spilled` already failed is not counted twice (a second `fail` changes nothing).
+		"""
+		self._record(held, klass, exc)
+		_log("failed", self.digest, self.side, klass=klass)
+		self._after_bucket_failure(klass)
+		return f"failed:{klass}"
+
+	def _persist(
+		self, generation: int, record: dict | None, unchanged: bool = False, build_mode: str | None = None
+	) -> None:
 		"""Store a night record on the generation after the view, and commit it.
 
-		A failure never fails the refresh: it is logged by class. `False` means the generation is gone.
+		The refresh logs a write failure by class. An `unchanged` build stores its record on the current
+		generation. If the modes differ, store only mismatches so the alert can fire.
 		"""
 		if not record:
 			return
 		try:
+			if unchanged and record.get("outcome") != "diff" and not self._same_mode(generation, build_mode):
+				_log("skipped", self.digest, self.side, record="oracle_other_mode")
+				return
 			stored = cache_shadow.persist(generation, record)
 			frappe.db.commit()
 		except TIMEOUTS:
@@ -464,6 +630,17 @@ class _Chain:
 			return
 		if not stored:
 			_log("failed", self.digest, self.side, klass="persist_generation_gone")
+
+	@staticmethod
+	def _same_mode(generation: int, build_mode: str | None) -> bool:
+		"""True when generation `generation` was built in the mode of this build (an empty mode is single)."""
+		if not cache_store.bucket_columns_exist():
+			return (build_mode or "single") == "single"
+		# nosemgrep: frappe-sql-format-injection -- constant table name; every value is bound
+		row = frappe.db.sql(
+			f"SELECT build_mode FROM `tab{cache_store.GENERATION}` WHERE name=%s", (generation,)
+		)
+		return ((row[0][0] if row else None) or "single") == (build_mode or "single")
 
 	def _verify(self, build: Build, began: float) -> Callable[[], str | None]:
 		"""The swap check: the hooks are as at preflight and the DocTypes read were checked.
@@ -510,12 +687,110 @@ def company_for(digest: str, settings: cache_state.CacheSettings) -> str | None:
 	return None
 
 
-def failure_class(exc: BaseException) -> str:
-	"""The failure class of a reader-side error (class names only, never a message)."""
+_MEMORY_ERROR_2008 = 2008  # mysqlclient CR_OUT_OF_MEMORY
+_TABLE_DEF_CHANGED = 1412
+# The failure classes of bucket mode that also skip, count or hint after the view (see `_after_bucket_failure`).
+_BUCKET_SKIPS = frozenset(
+	{
+		"night_only_bucketed",
+		"spill_no_disk",
+		"not_buildable:bucket_collation",
+		"not_buildable:bucket_schema",
+		"not_buildable:bucket_not_mariadb",
+		"not_buildable:spill_unsupported",
+		"not_buildable:peak_unmeasured",
+	}
+)
+
+
+def _chain(exc: BaseException):
+	"""`exc` and the errors it was raised from or while handling (`__cause__`, `__context__`), without a loop."""
+	seen = set()
+	while exc is not None and id(exc) not in seen:
+		seen.add(id(exc))
+		yield exc
+		exc = exc.__cause__ or exc.__context__
+
+
+def _db_error_code(exc: BaseException) -> int | None:
+	if isinstance(exc, frappe.db.OperationalError) and exc.args and isinstance(exc.args[0], int):
+		return exc.args[0]
+	return None
+
+
+def _is_memory_error(exc: BaseException, *, bucket_mode: bool) -> bool:
+	"""With buckets enabled, also check chained errors and mysqlclient's out-of-memory client error 2008."""
+	if not bucket_mode:
+		return isinstance(exc, MemoryError)
+	return any(
+		isinstance(item, MemoryError) or _db_error_code(item) == _MEMORY_ERROR_2008 for item in _chain(exc)
+	)
+
+
+BUCKET_VIEW_MARK = "pcal_bucket_view"
+
+
+def mark_bucket_view(exc: BaseException) -> BaseException:
+	"""Tag `exc` as raised after the build handed over to bucket mode (`failure_class` reads the tag)."""
+	with contextlib.suppress(AttributeError):
+		setattr(exc, BUCKET_VIEW_MARK, True)
+	return exc
+
+
+def failure_detail(exc: BaseException) -> str:
+	"""Safe details for the failure log and status trace."""
+	from jarvis.payment_calendar.refresh_reader import BucketCoupling
+
+	bucket_view = any(getattr(item, BUCKET_VIEW_MARK, False) for item in _chain(exc))
+	for item in _chain(exc):
+		if isinstance(item, BucketCoupling):
+			return item.detail
+		if isinstance(item, ReaderFallback) and item.detail:
+			word = item.detail[0]
+			# the budget's refusal names its step too (a fixed word: p1, u3, routing, planning)
+			return f"{word}:{item.detail[1]}" if word == "driver_bytes" and len(item.detail) > 1 else word
+		if bucket_view and isinstance(item, ReaderFallback) and item.reason == "deadline":
+			return "deadline"
+		if bucket_view and _failure_kind.too_slow(item):
+			return "statement_time"
+	return ""
+
+
+def _trace(exc: BaseException) -> str:
+	"""The trace of a failed generation: the fallback's detail word first (the class alone loses it), then the frames."""
+	detail = failure_detail(exc)
+	text = cache_store.trace_of(exc)
+	if not detail:
+		return text
+	prefix = f"detail={detail}\n"
+	# the detail line is the first line of the stored trace: the frames (the ones nearest the error) give way to it
+	return prefix + text[-(cache_store.TRACE_CHARS - len(prefix)) :]
+
+
+def failure_class(exc: BaseException, *, bucket_mode: bool | None = None, bucket_view: bool = False) -> str:
+	"""The failure class of a reader-side error (class names only, never a message).
+
+	Jobs pass `bucket_mode` for the site flag or an operator's forced build.
+	`bucket_view` (or the tag of `mark_bucket_view` on the error or one of its causes) says the error came after the
+	build handed over to bucket mode: a table that changed in such a view (MariaDB 1412) is the uncounted
+	`refused:table_changed`. The class of a `ReaderFallback` stays the reader's own (`history_too_large` for the
+	size reasons: the backoff ladder depends on it); its detail word goes to the log and the head of the trace
+	(`failure_detail`).
+	"""
 	if isinstance(exc, LeaseLost):
 		return "lease_lost"
-	if isinstance(exc, MemoryError) or _failure_kind.too_slow(exc):
+	if bucket_mode is None:
+		bucket_mode = bucket_view or cache_state.buckets_enabled()
+	if bucket_mode:
+		special = _bucket_class(exc)
+		if special:
+			return special
+	if _is_memory_error(exc, bucket_mode=bucket_mode) or _failure_kind.too_slow(exc):
 		return "history_too_large"
+	if bucket_mode:
+		tagged = bucket_view or any(getattr(item, BUCKET_VIEW_MARK, False) for item in _chain(exc))
+		if tagged and any(_db_error_code(item) == _TABLE_DEF_CHANGED for item in _chain(exc)):
+			return "refused:table_changed"
 	if isinstance(exc, ReaderFallback):
 		return "history_too_large" if exc.reason in _TOO_BIG else f"reader_fallback:{exc.reason}"
 	if isinstance(exc, CalendarSourceUnavailable):
@@ -523,11 +798,33 @@ def failure_class(exc: BaseException) -> str:
 	return f"error:{type(exc).__name__}"
 
 
+def _bucket_class(exc: BaseException) -> str | None:
+	"""The failure class of an error that only bucket mode raises, or None."""
+	from jarvis.payment_calendar import refresh_reader
+
+	for item in _chain(exc):
+		if isinstance(item, refresh_reader.NightOnly):
+			return "night_only_bucketed"
+		if isinstance(item, refresh_reader.BucketCoupling):
+			return "bucket_coupling"
+		if isinstance(item, refresh_reader.BucketNotBuildable):
+			return f"not_buildable:{item.reason}"
+		if isinstance(item, cache_store.StoreStop):
+			return item.klass
+	return None
+
+
 # -------------------------------------------------------------------------------------------- preflight
 
 
 def preflight(
-	company: str, side: str, *, known: Preflight | None = None, renew: Callable[[], bool] | None = None
+	company: str,
+	side: str,
+	*,
+	known: Preflight | None = None,
+	renew: Callable[[], bool] | None = None,
+	night: bool = False,
+	force_buckets: int | None = None,
 ) -> Preflight:
 	"""The skip reason (no generation row is made), or the hook fingerprint and the DocTypes checked.
 
@@ -536,6 +833,12 @@ def preflight(
 	control aggregate (`lease_lost` when it says no); that aggregate runs under the statement cap, and a timeout
 	there raises MariaDB error 1969 (`_failure_kind.too_slow`); the job records `history_too_large`. A lock
 	wait (`frappe.QueryTimeoutError`, error 1205) is not a statement timeout and is no sign of a big history.
+
+	Bucket mode (S4 B5, mode rule (a)): with the flag on, a side whose generic lines (from the kept per-pair counts)
+	pass `SINGLE_PASS_LINE_LIMIT`, or that has a live hint, or the operator's `force_buckets`, is `bucketed`. It
+	checks the collation guard and the unnamed-file probe before the claim (`not_buildable:bucket_collation`,
+	`not_buildable:spill_unsupported`), and by day it skips with `night_only_bucketed`. A single-pass side and the
+	bank run none of this, and with the flag off nothing here reads the hint.
 	"""
 	reason = _static_skip(company)
 	if reason:
@@ -543,7 +846,7 @@ def preflight(
 	if _free_disk_bytes() < _needed_disk_bytes(company, side):
 		return Preflight("no_disk")
 	if known:
-		control = Control(known.pairs, known.lines)
+		control = Control(known.pairs, known.lines, known.counts)
 	else:
 		if renew and not renew():
 			return Preflight("lease_lost")
@@ -553,7 +856,44 @@ def preflight(
 	checked = frozenset(_checked_doctypes(side) | control.types)
 	if query_hook_offenders(checked):
 		return Preflight("not_buildable:query_hook")
-	return Preflight(None, hook_fingerprint(checked), checked, control.types, control.lines)
+	bucketed, bucket_skip = _bucket_preflight(company, side, control, night, force_buckets)
+	fingerprint = hook_fingerprint(checked)
+	return Preflight(
+		bucket_skip, fingerprint, checked, control.types, control.lines, control.counts, bucketed
+	)
+
+
+def generic_lines(side: str, counts: dict) -> int:
+	"""The lines of the side's pairs whose against type is not its invoice type (read whole by the reader)."""
+	return sum(count for (_, against), count in counts.items() if against != _INVOICE.get(side))
+
+
+def _bucket_preflight(
+	company: str, side: str, control: Control, night: bool, force_buckets: int | None
+) -> tuple[bool, str | None]:
+	"""`(bucketed, skip)`: mode rule (a) and the checks of a side sent to bucket mode. Flag off and no force: `(False, None)`."""
+	if side == "Bank" or not (force_buckets or cache_state.buckets_enabled()):
+		return False, None
+	from jarvis.payment_calendar import refresh_reader
+
+	counted = bool(force_buckets) or generic_lines(side, control.counts) > SINGLE_PASS_LINE_LIMIT
+	if not counted:
+		head = cache.heads_of(company).get(side)
+		if not (head and head.bucket_hint):
+			return False, None
+	if counted:
+		# A side the counts send to bucket mode must be buildable in it. A side that only has a (possibly stale) hint
+		# is not refused for that: the single pass of its next night may clear the hint (mode rule (b) decides).
+		try:
+			refresh_reader.collation_guard(side)
+			cache_spill.probe()
+		except refresh_reader.BucketNotBuildable as exc:
+			return True, f"not_buildable:{exc.reason}"
+		except cache_spill.SpillUnsupported:
+			return True, "not_buildable:spill_unsupported"
+	if not night and not force_buckets:
+		return True, "night_only_bucketed"
+	return True, None
 
 
 def _static_skip(company: str) -> str | None:
@@ -637,7 +977,7 @@ def _control(company: str, side: str) -> Control:
 	with frappe.db.execution_timeout(cache_state.STATEMENT_CAP_S):
 		control = builtin_reader.ledger_control(company, side, getdate(nowdate()), accounts)
 	types = frozenset(name for pair in control.pairs for name in pair if name)
-	return Control(types, sum(control.pairs.values()))
+	return Control(types, sum(control.pairs.values()), dict(control.pairs))
 
 
 def query_hook_offenders(doctypes: Iterable[str]) -> list[str]:
@@ -694,23 +1034,60 @@ def build_generation(
 	slot,
 	token: str,
 	oracle: Callable | None = None,
+	force_buckets: int | None = None,
 ) -> Build:
-	"""Read the side in one consistent view under the guards; the rows and payload leave, the engine does not."""
+	"""Read the side in one consistent view under the guards; the rows and payload leave, the engine does not.
+
+	In bucket mode the rows stay in `build.spill` (the caller publishes from it and closes it), `read_view_ms`
+	runs to the exit of the view (the oracle included), and the oracle reads the spill (`cache_shadow`).
+	"""
 	clock = ViewClock(cache_state.view_cap_s(night=night), slot, token, night)
 	started = _clock()
+	bucket_possible = side != "Bank" and bool(force_buckets or cache_state.buckets_enabled())
+	entry_gap = _entry_gap() if bucket_possible else 0
 	with address_space_cap(RSS_CAP_MB), frappe.db.execution_timeout(cache_state.STATEMENT_CAP_S):
 		with snapshot.consistent_read() as hits, refresh_caps(clock):
-			build = (
-				_read_bank(company, anchor, hits)
-				if side == "Bank"
-				else _read_side(company, side, anchor, hits, clock)
-			)
-			build.stats.read_view_ms = int((_clock() - started) * 1000)
-			build.stats.duration_ms = build.stats.read_view_ms
-			build.stats.peak_rss_mb = int(_rss_mb())
-			if oracle:
-				build.oracle = oracle(company, side, anchor, build.rows, build.payload)
+			try:
+				if side == "Bank":
+					build = _read_bank(company, anchor, hits)
+				elif bucket_possible:
+					build = _read_side(company, side, anchor, hits, clock, force_buckets, entry_gap)
+				else:
+					build = _read_side(company, side, anchor, hits, clock)
+				build.stats.read_view_ms = int((_clock() - started) * 1000)
+				build.stats.duration_ms = build.stats.read_view_ms
+				build.stats.peak_rss_mb = int(_rss_mb())
+				if oracle:
+					build.oracle = _run_oracle(oracle, company, side, anchor, build, clock.check)
+				if build.spill is not None:
+					build.stats.read_view_ms = int((_clock() - started) * 1000)
+					build.stats.duration_ms = build.stats.read_view_ms
+			except BaseException as exc:
+				if isinstance(exc, MemoryError):
+					snapshot.release_failed_read(exc, skip=1)
+				# No generation is written from a failed view: the spill (if one was opened) goes with it.
+				if "build" in locals() and build.spill is not None:
+					build.spill.close()
+				raise
 	return build
+
+
+def _entry_gap() -> int:
+	from jarvis.payment_calendar import refresh_reader
+
+	try:
+		return refresh_reader.peak_gap()
+	except OSError:
+		return 0  # No process status to compare with the current size.
+
+
+def _run_oracle(oracle: Callable, company: str, side: str, anchor: date, build: Build, check=None):
+	"""The night oracle over the rows; a bucket build gives it the spill (`cache_shadow.night_oracle_spilled`)."""
+	if build.spill is None:
+		return oracle(company, side, anchor, build.rows, build.payload)
+	return cache_shadow.night_oracle_spilled(
+		company, side, anchor, build.spill, build.payload, build.stats, build.plan, check
+	)
 
 
 class ViewClock:
@@ -807,14 +1184,51 @@ def _engine_class():
 	"""The reader's engine with the estimate check between discovery and the line fetch (before each fetch)."""
 
 	class RefreshEngine(_READER_CLASS()):
+		def _check_line_caps(self, control):
+			"""Today's caps; in a build where bucket mode may take over, the generic cap is the driver's to apply."""
+			if not _bucket_may_take_over():
+				return super()._check_line_caps(control)
+			generic = generic_lines(self.account_type, control.pairs)
+			total = sum(control.pairs.values())
+			self.reader_stats["counts"].update(ledger_lines=total, generic_lines=generic)
+			if total > builtin_reader.TOTAL_LINE_CAP:
+				raise ReaderFallback("too_many_lines")
+
 		def _discover(self, control):
 			discovery = super()._discover(control)
 			generic = self.reader_stats["counts"].get("generic_lines", 0)
+			lines = generic + len(discovery.invoices()) * LINES_PER_INVOICE
+			context = _bucket_may_take_over()
+			# `lines` is the generic lines plus the estimate for the invoices, so it is never below `generic`
+			if context and (context.force or lines > SINGLE_PASS_LINE_LIMIT):
+				_hand_over(self, control, discovery, context)
 			if estimate_bytes(generic, len(discovery.invoices())) > RSS_CAP_MB * 1024 * 1024:
+				frappe.logger("payment_calendar").info(
+					"cache_refresh too_many_lines generic=%s estimate_lines=%s cap_lines=%s",
+					generic,
+					lines,
+					SINGLE_PASS_LINE_LIMIT,
+				)
 				raise ReaderFallback("too_many_lines")
 			return discovery
 
 	return RefreshEngine
+
+
+def _bucket_may_take_over():
+	"""The bucket context of this build, or None: flag 0 without `force_buckets` is today's single pass."""
+	# _read_side imports refresh_reader before it sets a bucket context.
+	reader = getattr(payment_calendar, "refresh_reader", None)
+	return reader.current_context() if reader is not None else None
+
+
+def _hand_over(engine, control, discovery, context) -> None:
+	"""Mode rule (b): leave the single pass; the bucket driver continues in the same view (a continuation)."""
+	from jarvis.payment_calendar import refresh_reader
+
+	raise refresh_reader.HandOver(
+		refresh_reader.Handover.from_engine(engine, control, discovery, context.memo)
+	)
 
 
 def _reopen_connection() -> None:
@@ -832,7 +1246,83 @@ def _db_now() -> datetime:
 # ------------------------------------------------------------------------------------- receivable, payable
 
 
-def _read_side(company: str, side: str, anchor: date, hits, clock: ViewClock) -> Build:
+def _read_side(
+	company: str,
+	side: str,
+	anchor: date,
+	hits,
+	clock: ViewClock,
+	force_buckets: int | None = None,
+	entry_gap: int = 0,
+) -> Build:
+	"""The single pass, or (flag 1 or `force_buckets`) the single pass up to the point where bucket mode may take over."""
+	if not (force_buckets or cache_state.buckets_enabled()):
+		return _read_single(company, side, anchor, hits, clock)
+	from jarvis.payment_calendar import refresh_reader
+
+	context = refresh_reader.BucketContext(force_buckets, refresh_reader.ViewMemo(), entry_gap)
+	try:
+		with refresh_reader.bucket_context(context), context.memo.installed():
+			return _read_single(company, side, anchor, hits, clock)
+	except refresh_reader.HandOver as handed:
+		return _read_buckets(handed.handover, clock, hits, force_buckets, entry_gap)
+
+
+def _read_buckets(handover, clock: ViewClock, hits, force_buckets: int | None, entry_gap: int) -> Build:
+	from jarvis.payment_calendar import refresh_reader
+
+	if not clock.night and not force_buckets:
+		raise refresh_reader.NightOnly
+	options = refresh_reader.Options(force_count=force_buckets, peak_gap=entry_gap)
+	try:
+		merged = refresh_reader.build_buckets(handover, clock, options, hits=hits)
+	except BaseException as exc:
+		if isinstance(exc, MemoryError):
+			snapshot.release_failed_read(exc, skip=1)
+		mark_bucket_view(exc)
+		raise
+	numbers = merged.stats
+	stats = cache_store.BuildStats(
+		build_mode="buckets",
+		bucket_count=numbers["bucket_count"],
+		bucket_merges=numbers["bucket_merges"],
+		max_bucket_mb=numbers["max_bucket_mb"],
+		spill_bytes=numbers["spill_bytes"],
+	)
+	_log_buckets(handover, numbers)
+	return Build([], merged.payload, stats, merged.doctypes, spill=merged.spill, plan=merged.sample)
+
+
+def _log_buckets(handover, numbers: dict) -> None:
+	"""One line per bucket build: integers and fixed words only (no name, no key, no salt)."""
+	digest = read_log.company_digest_or(handover.company)
+	frappe.logger("payment_calendar").info(
+		"cache_refresh buckets digest=%s side=%s k=%s merges=%s max_bucket_mb=%s spill_mb=%s "
+		"driver_peak_mib=%s driver_peak_phase=%s parties=%s classes=%s components=%s u3_candidates=%s u3_kept=%s "
+		"routing_keys=%s routing_keys_repeated=%s digest_unions=%s fold_unions=%s sample_outcome=%s sample_ms=%s",
+		digest,
+		handover.side,
+		numbers["bucket_count"],
+		numbers["bucket_merges"],
+		numbers["max_bucket_mb"],
+		numbers["spill_bytes"] // (1024 * 1024),
+		numbers.get("driver_peak_mib", 0),
+		numbers.get("driver_peak_phase", ""),
+		numbers.get("parties", 0),
+		numbers.get("classes", 0),
+		numbers.get("components", 0),
+		numbers.get("u3_candidates", 0),
+		numbers.get("u3_kept", 0),
+		numbers.get("routing_keys", 0),
+		numbers.get("routing_keys_repeated", 0),
+		numbers.get("digest_unions", 0),
+		numbers.get("fold_unions", 0),
+		numbers.get("sample_outcome", ""),
+		numbers.get("sample_ms", 0),
+	)
+
+
+def _read_single(company: str, side: str, anchor: date, hits, clock: ViewClock) -> Build:
 	holder: dict = {}
 	stats: dict = {}
 	with _capturing_assemble(holder):

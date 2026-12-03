@@ -73,6 +73,7 @@ class RunCase(SideCase):
 		self.clock = Clock()
 		self.script = []
 		self.released = []
+		self.start(patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44}))
 		self.digest = read_log.company_digest(self.company)
 		self.addCleanup(self.drop_skip_memos)
 		self.drop_skip_memos()
