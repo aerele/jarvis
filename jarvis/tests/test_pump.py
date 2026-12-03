@@ -1968,11 +1968,11 @@ class TestBackoffReconnectUserFromHop(_PumpTestCase):
 			ctx.soft_deadline = 0
 			return "continue"
 
-		# A normal handoff drains the deferred quarantine before mux.stop().
-		stopping = []
+		# This branch has no _drain_before_handoff (#2367), so the deferred quarantine drains in mux.stop().
+		park_users = []
 
-		def record_park(ctx, _run_id, *, reason):
-			stopping.append(ctx.mux._stopping.is_set())
+		def record_park(_ctx, _run_id, *, reason):
+			park_users.append(frappe.session.user)
 
 		with (
 			_spare_reconnect(),
@@ -1984,7 +1984,7 @@ class TestBackoffReconnectUserFromHop(_PumpTestCase):
 		self.assertEqual(normal["exit"], "handoff")
 		park.assert_called_once()
 		self.assertEqual(park.call_args.kwargs["reason"], "reader_fault")
-		self.assertEqual(stopping, [False])
+		self.assertEqual(park_users, [PF2_USER])
 
 		def fail(ctx):
 			mux = defer_quarantine(ctx)
