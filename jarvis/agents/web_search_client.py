@@ -30,7 +30,7 @@ MAX_RESULTS = 10
 NOT_ANSWERING = "Search is not answering. Try again or open the site directly."
 BUSY = "Search is busy. Try again in a moment."
 LIMITED = "Search is limited right now, so these results may be fewer or less complete."
-SOURCES = frozenset({"searxng", "brave"})
+SOURCES = frozenset({"searxng", "brave", "tavily"})
 MAX_ATTRIBUTION = 40
 # Query parameters that only follow the click (never part of the page).
 _TRACKING = frozenset(
@@ -105,7 +105,7 @@ def _transport(url: str, body: dict, headers: dict, timeout: float) -> tuple[int
 def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = None) -> dict:
 	"""``{results: [{title, url, snippet, engine}], unresponsive_engines: [name], degraded: bool}``
 	(``degraded``: fewer than two engines answered; false from a service that does not say), plus
-	``source`` (``searxng`` or ``brave``) and ``attribution`` (up to 40 characters, a paid source's
+	``source`` (``searxng``, ``tavily`` or ``brave``) and ``attribution`` (up to 40 characters, a paid source's
 	credit line) when the service sends a valid one.
 	Raises ``SearchUnavailable``, or ``SearchBusy`` when the service's global ceiling is reached."""
 	url, token = settings()

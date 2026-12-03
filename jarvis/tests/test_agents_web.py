@@ -821,12 +821,19 @@ class TestSearchHardening(WebCase):
 		for extra, want in (
 			({"source": "brave", "attribution": "Powered by Brave"}, ("brave", "Powered by Brave")),
 			({"source": "searxng"}, ("searxng", None)),
+			({"source": "tavily"}, ("tavily", None)),
 			({"source": "bing", "attribution": "x" * 41}, (None, None)),
 			({"source": 5, "attribution": ["a"]}, (None, None)),
 		):
 			with conf(SEARCH), patch.object(client, "_transport", FakeService((200, _service_answer(**extra)))):
 				out = client.query("polo makers")
 			self.assertEqual((out.get("source"), out.get("attribution")), want)
+
+	def test_a_tavily_answer_has_no_attribution_and_no_credit_line(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((200, _service_answer(source="tavily"))))
+		self.assertNotIn("attribution", out)
+		self.assertNotIn("Show the words", out.get("message", ""))
 
 	def test_a_brave_answer_tells_the_model_to_show_the_attribution(self):
 		conv = self.thread()
