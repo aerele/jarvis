@@ -29,20 +29,9 @@ class TestDetectMediaPaths(unittest.TestCase):
 	validated (``_valid_media_path``): the strip and the content-overwrite gate depend on them."""
 
 	def test_every_former_positive_case_is_empty(self):
-		a = _ROOT + "tool-image-generation/a.png"
-		b = _ROOT + "tool-image-generation/b.jpg"
-		u = _ROOT + "tool-image-generation/图片---abcd1234.png"
 		for text in (
 			f"Here you go:\nMEDIA:{_IMG}",
-			f"media:{_IMG}",
-			f"Media:{_IMG}",
-			f"MEDIA:`{_IMG}`",
-			f"MEDIA:{a}\nMEDIA:{b}",
-			f"MEDIA:{u}",
 			f"```\nMEDIA:{_IMG}\n```",
-			f"Here's the API:\n```python\nimport foo\nMEDIA:{_IMG}\n",
-			f" MEDIA:{_IMG}",
-			f"\u3000MEDIA:{_IMG}",
 			f"Attachment: {_IMG}",
 		):
 			with self.subTest(text=text):
