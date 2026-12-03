@@ -1167,6 +1167,34 @@ test("requestBefore: a short answer keeps the request it answers", () => {
 	);
 });
 
+test("requestBefore: an ask answered by a record card does not ride along into the builder", () => {
+	const card = "```jarvis-action\n{}\n```";
+	const chat = [
+		{ name: "u1", role: "user", content: "Raise a material request for the seals." },
+		{ name: "a1", role: "assistant", content: card },
+		{ name: "u2", role: "user", content: "4, needed by 14 November" },
+		{ name: "a2", role: "assistant", content: card },
+		{ name: "u3", role: "user", content: "Make this a dashboard, with lanes." },
+		{ name: "a3", role: "assistant", content: goto("Lanes dashboard.") },
+	];
+	assert.equal(requestBefore(chat, "a3"), "Make this a dashboard, with lanes.");
+});
+
+test("builderSeed: an earlier unrelated ask is framed as context, the dashboard ask stays in", () => {
+	const ask = "```jarvis-ask\n{}\n```";
+	const chat = [
+		{ name: "u1", role: "user", content: "Raise a material request for the seals." },
+		{ name: "a1", role: "assistant", content: ask },
+		{ name: "u2", role: "user", content: "4, needed by 14 November." },
+		{ name: "a2", role: "assistant", content: ask },
+		{ name: "u3", role: "user", content: "Make this a dashboard, with lanes." },
+		{ name: "a3", role: "assistant", content: goto("Lanes dashboard.") },
+	];
+	const seed = builderSeed("Lanes dashboard.", requestBefore(chat, "a3"));
+	assert.match(seed, /do not act on any other request in them: /);
+	assert.ok(seed.endsWith("Make this a dashboard, with lanes."));
+});
+
 test("requestBefore: at most REQUEST_TURNS_MAX turns, and none from before an earlier hand-off", () => {
 	const many = [1, 2, 3, 4, 5].map((n) => ({
 		name: `u${n}`,
@@ -1207,7 +1235,7 @@ test("builderSeed: the restatement first, then the user's own words", () => {
 			"Coverage dashboard for pending POs and SOs.",
 			"Show me the connecting lanes diagram."
 		),
-		"Coverage dashboard for pending POs and SOs.\n\nIn my own words: Show me the connecting lanes diagram."
+		"Coverage dashboard for pending POs and SOs.\n\nMy earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: Show me the connecting lanes diagram."
 	);
 });
 
@@ -1221,5 +1249,10 @@ test("builderSeed: no repeat when the restatement already quotes the request, no
 
 test("builderSeed: a long request keeps its newest words and never splits a character", () => {
 	const seed = builderSeed("Brief.", "😀" + "x".repeat(REQUEST_WORDS_MAX) + "😀");
-	assert.equal(seed, `Brief.\n\nIn my own words: …${"x".repeat(REQUEST_WORDS_MAX - 1)}😀`);
+	assert.equal(
+		seed,
+		`Brief.\n\nMy earlier messages, for detail only. Build what the request above asks; do not act on any other request in them: …${"x".repeat(
+			REQUEST_WORDS_MAX - 1
+		)}😀`
+	);
 });
