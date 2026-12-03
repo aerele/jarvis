@@ -91,6 +91,7 @@ from RestrictedPython import compile_restricted
 from RestrictedPython.transformer import IOPERATOR_TO_STR, RestrictingNodeTransformer, copy_locations
 
 from jarvis.exceptions import ComputeCodeError, InvalidArgumentError, PermissionDeniedError
+from jarvis.tools import _compute_dates
 from jarvis.tools._compute_guards import SCRIPT_FILENAME as _GUARDS_SCRIPT_FILENAME
 from jarvis.tools._compute_guards import (
 	Exposed,
@@ -1193,15 +1194,18 @@ class Row(dict):
 
 def _rows_in_place(rows: list) -> list:
 	"""A read's flat rows as Rows without copying them: each ``frappe._dict`` changes
-	class in place (same layout). Anything else is copied."""
+	class in place (same layout). Anything else is copied. Their dates and datetimes
+	become ``_compute_dates`` ones, which compare with ISO date text."""
 	for i, row in enumerate(rows):
 		if type(row) is frappe._dict:
 			try:
 				# Not ``row.__class__ = Row``: frappe._dict's __setattr__ stores a key.
 				object.__setattr__(row, "__class__", Row)
-				continue
 			except TypeError:
 				pass
+			else:
+				_compute_dates.convert_row(row)
+				continue
 		rows[i] = _rows(dict(row))
 	return rows
 
@@ -1228,7 +1232,8 @@ class _ChildRows(list):
 
 
 def _rows(value):
-	"""Records as ``Row`` (recursively for child tables)."""
+	"""Records as ``Row`` (recursively for child tables), their dates and datetimes as
+	``_compute_dates`` ones."""
 	if isinstance(value, dict):
 		row = Row({k: _rows(v) for k, v in value.items()})
 		for name in _CHILD_ROWS_NAMES & row.keys():
@@ -1240,7 +1245,7 @@ def _rows(value):
 		return row
 	if isinstance(value, list):
 		return [_rows(v) for v in value]
-	return value
+	return _compute_dates.comparable(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -1963,7 +1968,7 @@ def make_reads(run: _Run) -> dict:
 					"(it is logged). Read the amounts grouped by currency instead."
 				) from None
 		if pluck is not None:
-			return [row.get(pluck) for row in rows]
+			return [_compute_dates.comparable(row.get(pluck)) for row in rows]
 		return _rows_in_place(rows)
 
 	def _frappe_list(doctype, call: dict):
@@ -2303,7 +2308,12 @@ def _report_row(row, columns: list[dict]):
 	if isinstance(row, dict):
 		return _rows(dict(row))
 	if isinstance(row, list | tuple):
-		return Row({c["fieldname"]: (row[i] if i < len(row) else None) for i, c in enumerate(columns)})
+		return Row(
+			{
+				c["fieldname"]: (_compute_dates.comparable(row[i]) if i < len(row) else None)
+				for i, c in enumerate(columns)
+			}
+		)
 	return row
 
 

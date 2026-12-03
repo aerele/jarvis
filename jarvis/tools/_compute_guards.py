@@ -53,6 +53,8 @@ import re
 from itertools import chain, compress, islice, repeat
 from operator import is_, is_not, itemgetter
 
+from jarvis.tools import _compute_dates
+
 # Largest int an operation may produce: 2**16 bits is about 19,700 decimal digits, far
 # beyond any amount; one multiply, power or division of that size takes well under a
 # millisecond. (Python itself refuses to print an int of more than 4,300 digits.)
@@ -167,6 +169,8 @@ _SCALARS = frozenset(
 		datetime.time,
 		datetime.timedelta,
 		decimal.Decimal,
+		# The dates the reads return (they also compare with ISO date text).
+		*_compute_dates.TYPES,
 	}
 )
 _MISSING = object()
