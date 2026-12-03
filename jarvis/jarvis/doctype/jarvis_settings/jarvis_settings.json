@@ -71,7 +71,6 @@
   "chat_question_mining_enabled",
   "chat_preference_suggestions_enabled",
   "preference_suggestion_daily_cap",
-  "pattern_autofill_enabled",
   "personalise_col",
   "personalise_daily_question_cap",
   "chat_mining_watermark",
@@ -623,13 +622,6 @@
    "description": "Most in-chat preference cards one user sees per day (never more than one per chat). 0 turns the cards off. Unset reads as 1."
   },
   {
-   "fieldname": "pattern_autofill_enabled",
-   "fieldtype": "Check",
-   "label": "Auto-fill Drafts From Behavioural Learning",
-   "default": "1",
-   "description": "When someone drafts a document in chat, fill empty fields from Behavioural Learning findings (marked 'From pattern'). Price list and tax are offered, never filled on their own. Readers treat an unset value as ON."
-  },
-  {
    "fieldname": "personalise_col",
    "fieldtype": "Column Break"
   },
@@ -637,7 +629,7 @@
    "fieldname": "personalise_daily_question_cap",
    "fieldtype": "Int",
    "label": "Daily Question Cap",
-   "default": "5",
+   "default": "0",
    "description": "Max learning/chat-pattern questions materialized per user per day. Org-rule questions (Jarvis Personalise Question Rule) and reviewer follow-up questions are never capped by this."
   },
   {

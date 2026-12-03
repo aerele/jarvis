@@ -54,12 +54,17 @@
 								:variant="queueType === 'promotions' ? 'solid' : 'subtle'"
 								@click="setQueueType('promotions')"
 							/>
-							<Button
-								label="Auto-filling"
-								:variant="queueType === 'autofill' ? 'solid' : 'subtle'"
-								@click="setQueueType('autofill')"
-							/>
 						</template>
+						<!-- Skill candidates' History, on the tab row (right side) so no empty
+						     row sits between the tabs and the table. -->
+						<Button
+							v-if="queueType === 'candidates'"
+							class="ml-auto"
+							:label="candidatesHistory ? 'Back to candidates' : 'History'"
+							:icon-left="candidatesHistory ? 'arrow-left' : 'clock'"
+							variant="subtle"
+							@click="candidatesHistory = !candidatesHistory"
+						/>
 					</div>
 					<!-- the one shared-skills push status for every queue (renders
 					     nothing while idle); always mounted, so progress and failure
@@ -72,13 +77,10 @@
 					<template v-if="queueType === 'candidates'">
 						<SkillCandidates
 							ref="candidatesView"
+							v-model:history="candidatesHistory"
 							@count="pendingCandidates = $event"
 							@applied="syncPill && syncPill.checkNow && syncPill.checkNow()"
 						/>
-					</template>
-					<!-- ────────── Auto-filling (Behavioural Learning draft fills) ────────── -->
-					<template v-else-if="queueType === 'autofill'">
-						<AutofillList />
 					</template>
 					<template v-else-if="queueType === 'promotions'">
 						<div class="min-w-0">
@@ -773,7 +775,6 @@ import { useRouter } from "vue-router";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import SyncPill from "./SyncPill.vue";
 import InsightApplyDialog from "@/components/learning/InsightApplyDialog.vue";
-import AutofillList from "@/components/learning/AutofillList.vue";
 import SkillCandidates from "@/components/learning/SkillCandidates.vue";
 import { applyCustomSkills } from "@/api";
 import JvSpinner from "@/components/JvSpinner.vue";
@@ -942,6 +943,8 @@ const insightApplyDialog = reactive({ show: false, row: null });
 // unchanged). "candidates" = the existing skill-candidate board; "promotions" =
 // the new wiki-promotion queue rendered with the same card rhythm.
 const queueType = ref(props.only || "candidates");
+// Skill candidates: showing the decision history (the History button on the tab row).
+const candidatesHistory = ref(false);
 // Promotion queue: its own reqId-guarded envelope + Pending count for the chip.
 // Seeded from the get_review_access probe so the chip reads before the list is
 // fetched (lazily, the first time the Promotions chip is opened).

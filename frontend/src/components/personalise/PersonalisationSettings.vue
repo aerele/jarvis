@@ -535,7 +535,7 @@ function confirmDeleteRule(rule) {
 
 // ── limits (personalise settings) ───────────────────────────────────────────
 const settings = reactive({
-	daily_question_cap: 5,
+	daily_question_cap: 0,
 	personalise_enabled: true,
 	chat_question_mining_enabled: true,
 	chat_preference_suggestions_enabled: true,
@@ -566,7 +566,7 @@ async function loadSettings() {
 	settingsLoading.value = true;
 	try {
 		const s = await getPersonalisationSettings();
-		settings.daily_question_cap = intOr(s.daily_question_cap, 5);
+		settings.daily_question_cap = intOr(s.daily_question_cap, 0);
 		settings.personalise_enabled = !!s.personalise_enabled;
 		settings.chat_question_mining_enabled = !!s.chat_question_mining_enabled;
 		settings.chat_preference_suggestions_enabled =
