@@ -47,7 +47,7 @@ from decimal import Decimal, InvalidOperation
 
 import frappe
 
-from jarvis.payment_calendar import cache_state, guard, read_log, routing
+from jarvis.payment_calendar import cache_state, guard, read_log, routing, snapshot
 from jarvis.payment_calendar.cache_eligibility import UnknownGeneration, read_generation
 from jarvis.payment_calendar.errors import TIMEOUTS
 
@@ -106,8 +106,11 @@ FAILURE_MEMO_S = 3600
 FAILURES_BEFORE_MEMO = 3
 # --- end of the T0-dependent numbers ---
 
-# A failure that is not the company's fault: it changes no counter and starts no memo.
-UNCOUNTED_FAILURES = frozenset({"fenced", "lease_lost"})
+# A failure that is not the company's fault: it changes no counter and starts no memo. The three bucket classes
+# (S4 B5): a bucketed side that waits for the night, a spill disk that is full, a table changed in a bucket view.
+UNCOUNTED_FAILURES = frozenset(
+	{"fenced", "lease_lost", "night_only_bucketed", "spill_no_disk", "refused:table_changed"}
+)
 # The most characters of an error trace that a failed generation keeps (the frames nearest the error).
 TRACE_CHARS = 2000
 MAX_ROWS = 10**8 - 1
@@ -157,6 +160,16 @@ class StoreFailure(Exception):
 	def __init__(self, reason: str = ""):
 		self.reason = reason
 		super().__init__(self.klass)
+
+
+class StoreStop(Exception):
+	"""A stop of a spill build that the caller records under its own class (`klass`), not as `error:<name>`.
+
+	`publish_spilled` fails the generation with `klass` and re-raises, so the failure is recorded once, with the
+	class the job maps it to (`spill_no_disk` is uncounted, `not_buildable:spill_unsupported` has its own memo).
+	"""
+
+	klass = "error:StoreStop"
 
 
 class Fenced(StoreFailure):
@@ -217,6 +230,12 @@ class BuildStats:
 	hook_fingerprint: str = ""
 	# The size gate's measure: the preflight's control-pair line total (Bank: the GL rows its read counted).
 	ledger_lines: int = 0
+	# How the rows were read (S4 B5): `single`, or `buckets` with its numbers. Counts and sizes only, no name.
+	build_mode: str = "single"
+	bucket_count: int = 0
+	bucket_merges: int = 0
+	max_bucket_mb: int = 0
+	spill_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -368,6 +387,40 @@ def publish(
 		_abandon(claim_, exc.klass, exc)
 		raise
 	except Exception as exc:
+		_abandon(claim_, f"error:{type(exc).__name__}", exc)
+		raise
+
+
+def publish_spilled(
+	claim_: Claim,
+	*,
+	spill,
+	payload: dict,
+	as_of: datetime,
+	stats: BuildStats | None = None,
+	verify: Callable[[], str | None] | None = None,
+	keep_claim: bool = False,
+	deadline_s: int = cache_state.WRITE_DEADLINE_S,
+) -> Published:
+	"""`publish` for rows that sit in a `cache_spill.RowSpill` (a bucket build): same fence, deadline and swap.
+
+	The checksum, counts and bytes come from the spill's running digest; the rows are written from the spill as a
+	stream, in chunks, under the same fence and renew as `publish`. It never calls `encode_rows`: the spill holds
+	the stored values and the row ids. `check_payload`, the failure handling and the job-deadline rule are those of
+	`publish`; a no-change build writes no row.
+	"""
+	stats = stats or BuildStats()
+	try:
+		check_payload(claim_.side, claim_.company, payload)
+		return _publish_spilled(claim_, spill, payload, as_of, stats, verify, keep_claim, deadline_s)
+	except TIMEOUTS:
+		raise
+	except (StoreFailure, StoreStop) as exc:
+		_abandon(claim_, exc.klass, exc)
+		raise
+	except Exception as exc:
+		if isinstance(exc, MemoryError):
+			snapshot.release_failed_read(exc, skip=1)
 		_abandon(claim_, f"error:{type(exc).__name__}", exc)
 		raise
 
@@ -669,8 +722,13 @@ def encode_rows(side: str, rows: Iterable[tuple]) -> Iterator[dict]:
 		encoded = encode_row(row)
 		body = json.dumps(encoded["canon"], separators=(",", ":"), ensure_ascii=False)
 		seen[body] = seen.get(body, 0) + 1
-		encoded["row_id"] = hashlib.sha256(f"{side}\x00{body}\x00{seen[body]}".encode()).hexdigest()
+		encoded["row_id"] = row_id(side, body, seen[body])
 		yield encoded
+
+
+def row_id(side: str, body: str, occurrence: int) -> str:
+	"""The id of the `occurrence`-th row (1-based) with the canonical `body` on `side` (one formula, two callers)."""
+	return hashlib.sha256(f"{side}\x00{body}\x00{occurrence}".encode()).hexdigest()
 
 
 def encode_row(row: tuple) -> dict:
@@ -808,6 +866,24 @@ def _publish(claim_, rows, payload, as_of, stats, verify, keep_claim, deadline_s
 	return _swap(claim_, meta, as_of, stats, verify, keep_claim, slowest, unchanged=False)
 
 
+def _publish_spilled(claim_, spill, payload, as_of, stats, verify, keep_claim, deadline_s) -> Published:
+	meta = _meta_of(claim_, spill.digest, spill.size, spill.residue, spill.excluded, payload)
+	deadline_at = _clock() + deadline_s
+	if meta["prev_same"] and claim_.prev is not None:
+		return _swap(claim_, meta, as_of, stats, verify, keep_claim, 0, unchanged=True)
+	_begin_write(claim_, meta, as_of, stats)
+	slowest = _write_encoded(claim_, _spilled(spill), deadline_at)
+	_read_back(claim_, meta["checksum"], deadline_at)
+	_check_deadline(deadline_at)
+	return _swap(claim_, meta, as_of, stats, verify, keep_claim, slowest, unchanged=False)
+
+
+def _spilled(spill) -> Iterator[dict]:
+	"""The encoded rows of a spill, one at a time (the file is read as a stream, never whole)."""
+	for row_id, values in spill.stored_rows():
+		yield {"row_id": row_id, "values": values}
+
+
 def _measure(claim_, rows, payload) -> dict:
 	"""One pass over the rows: counts, bytes and the checksum; and whether the current generation has the same one."""
 	digest, size, residue, excluded = RowDigest(), 0, 0, 0
@@ -816,6 +892,11 @@ def _measure(claim_, rows, payload) -> dict:
 		size += encoded["bytes"]
 		residue += 1 if encoded["values"][_RESIDUE_AT] else 0
 		excluded += 1 if encoded["values"][_KIND_AT] == KIND_EXCLUDED else 0
+	return _meta_of(claim_, digest, size, residue, excluded, payload)
+
+
+def _meta_of(claim_, digest, size, residue, excluded, payload) -> dict:
+	"""The counts, the checksum and the no-change flag of a generation whose rows `digest` has seen."""
 	if digest.count > MAX_ROWS:
 		raise ValueError("A generation holds too many rows.")
 	checksum = identity_checksum(
@@ -843,27 +924,50 @@ def _measure(claim_, rows, payload) -> dict:
 
 
 def _set_meta(claim_, meta, as_of, stats, **extra) -> None:
-	frappe.db.sql(
-		f"UPDATE `tab{GENERATION}` SET as_of=%s, row_count=%s, residue_count=%s, excluded_count=%s, bytes=%s, "
+	"""The measured numbers of the generation. A single-pass build writes exactly the columns it always wrote.
+
+	The five bucket columns (`build_mode`, `bucket_count`, `bucket_merges`, `max_bucket_mb`, `spill_bytes`) are
+	written only for a bucket build, which exists only at flag 1 or with `force_buckets`: a site whose code runs
+	before its migrate keeps building single-pass generations (an empty `build_mode` means single).
+	"""
+	# nosemgrep: frappe-sql-format-injection -- constant table name; every value is bound
+	query = (
+		f"UPDATE `tab{GENERATION}` SET "
+		"as_of=%s, row_count=%s, residue_count=%s, excluded_count=%s, bytes=%s, "
 		"checksum=%s, payload=%s, hook_fingerprint=%s, duration_ms=%s, peak_rss_mb=%s, read_view_ms=%s, "
-		"ledger_lines=%s, max_write_txn_ms=%s WHERE name=%s",
-		(
-			as_of,
-			meta["rows"],
-			meta["residue"],
-			meta["excluded"],
-			meta["bytes"],
-			meta["checksum"],
-			meta["payload"],
-			stats.hook_fingerprint or None,
-			stats.duration_ms,
-			stats.peak_rss_mb,
-			stats.read_view_ms,
-			stats.ledger_lines,
-			extra.get("max_write_txn_ms", 0),
-			claim_.generation,
-		),
+		"ledger_lines=%s, max_write_txn_ms=%s"
 	)
+	values = [
+		as_of,
+		meta["rows"],
+		meta["residue"],
+		meta["excluded"],
+		meta["bytes"],
+		meta["checksum"],
+		meta["payload"],
+		stats.hook_fingerprint or None,
+		stats.duration_ms,
+		stats.peak_rss_mb,
+		stats.read_view_ms,
+		stats.ledger_lines,
+		extra.get("max_write_txn_ms", 0),
+	]
+	if stats.build_mode == "buckets":
+		query += ", build_mode=%s, bucket_count=%s, bucket_merges=%s, max_bucket_mb=%s, spill_bytes=%s"
+		values += [
+			stats.build_mode,
+			stats.bucket_count,
+			stats.bucket_merges,
+			stats.max_bucket_mb,
+			stats.spill_bytes,
+		]
+	query += " WHERE name=%s"
+	frappe.db.sql(query, (*values, claim_.generation))
+
+
+def bucket_columns_exist() -> bool:
+	"""True when the generation table has the bucket columns (the migrate ran). Frappe's per-site column cache, no process memo."""
+	return frappe.db.has_column(GENERATION, "build_mode")
 
 
 def _begin_write(claim_, meta, as_of, stats) -> None:
@@ -879,8 +983,12 @@ def _begin_write(claim_, meta, as_of, stats) -> None:
 
 def _write_chunks(claim_, rows, deadline_at) -> int:
 	"""Insert the rows in chunks, one transaction each; returns the slowest transaction in ms."""
+	return _write_encoded(claim_, encode_rows(claim_.side, rows), deadline_at)
+
+
+def _write_encoded(claim_, source, deadline_at) -> int:
+	"""`_write_chunks` over encoded rows (`row_id` and `values`): a list build and a spill build share it."""
 	slowest, seq = 0, 0
-	source = encode_rows(claim_.side, rows)
 	while chunk := list(itertools.islice(source, CHUNK_ROWS)):
 		_check_deadline(deadline_at)
 		started = _clock()
@@ -889,7 +997,9 @@ def _write_chunks(claim_, rows, deadline_at) -> int:
 			_insert_rows(claim_.generation, seq, chunk)
 			_renew_in_txn(claim_)
 			frappe.db.commit()
-		except BaseException:
+		except BaseException as exc:
+			if isinstance(exc, MemoryError):
+				snapshot.release_failed_read(exc, skip=1)
 			with contextlib.suppress(Exception):
 				frappe.db.rollback()
 			raise

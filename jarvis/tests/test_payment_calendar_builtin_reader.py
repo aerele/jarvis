@@ -2949,10 +2949,12 @@ class TestReaderCallers(TestCase):
 		self.assertTrue((app / "hooks.py").exists())
 		# S2: the router (`routing`) and the shadow name the reader. S4b: the per-company cache builds from the
 		# reader's engine and checks the same eligibility, so its three builder modules are the only other callers.
+		# S4 B5: the bucket build (`refresh_reader`) is a fourth builder; it subclasses the same engine.
 		cache_builders = {
 			"payment_calendar/cache_eligibility.py",
 			"payment_calendar/cache_refresh.py",
 			"payment_calendar/cache_shadow.py",
+			"payment_calendar/refresh_reader.py",
 		}
 		self.assertEqual(
 			set(offenders) - {"payment_calendar/routing.py", "payment_calendar/shadow.py"} - cache_builders,
