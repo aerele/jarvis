@@ -61,4 +61,5 @@ def _clear_cache(user):
 
 		preferences.clear_cache(user)
 	except Exception:
-		pass
+		# A stale cached clause keeps applying the old preference: make it visible.
+		frappe.log_error(title="preferences: cache clear failed", message=frappe.get_traceback())

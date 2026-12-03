@@ -16,12 +16,18 @@ QUESTION = "Jarvis Personalise Question"
 def execute():
 	if not frappe.db.has_column(QUESTION, "retired"):
 		return
-	frappe.db.sql(
-		"""
-		update `tabJarvis Personalise Question`
-		set retired = 1
-		where origin = 'From your chat patterns'
-			and status in ('Unanswered', 'Ignored')
-			and coalesce(retired, 0) = 0
-		"""
-	)
+	retire_open_chat_questions()
+
+
+def retire_open_chat_questions(names: list[str] | None = None) -> None:
+	"""Retire every open chat-pattern question, or only ``names`` (tests pass
+	their own rows, so a test run never touches the site's real questions)."""
+	filters = {
+		"origin": "From your chat patterns",
+		"status": ["in", ["Unanswered", "Ignored"]],
+	}
+	if names is not None:
+		if not names:
+			return
+		filters["name"] = ["in", names]
+	frappe.db.set_value(QUESTION, filters, "retired", 1, update_modified=False)

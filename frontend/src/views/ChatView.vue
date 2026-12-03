@@ -13999,10 +13999,11 @@ onBeforeRouteLeave(async () => {
 // ref(object) is deeply reactive, so per-field writes (mode/text/saving) stick.
 // In-chat preference suggestion card (preference:suggest realtime event, or
 // get_pending_suggestion when a chat opens): { name, text, anchor_message,
-// conversation, ... } or null. Rendered under its anchor reply.
+// conversation, ... } or null. Rendered in the chat column, above the composer.
 const prefCard = ref(null);
 // A card that already showed (answered or closed) never pops up again
-// in this browser session; the server settles an ignored one as a "Not now".
+// in this browser session. The server waits longer before offering an ignored
+// card again; it never declines it.
 const _PREF_SEEN_KEY = "jarvis-pref-cards-shown";
 function _prefShown() {
 	try {
@@ -14031,8 +14032,9 @@ async function loadPrefCard(id) {
 		if (currentId.value === id && out && out.suggestion) {
 			prefCard.value = { ...out.suggestion, conversation: id };
 		}
-	} catch {
-		// best-effort: no card is a fine fallback
+	} catch (e) {
+		// Best-effort: no card is a fine fallback. Keep a trace for debugging.
+		console.warn("preference card: load failed", e);
 	}
 }
 const nudge = ref(null); // { conversationId, entities: [{doctype,name,label,has_page}], mode: 'idle'|'recording'|'transcribing'|'edit', text, saving }

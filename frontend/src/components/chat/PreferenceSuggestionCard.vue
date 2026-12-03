@@ -101,8 +101,8 @@
 // chat column just above the composer, like the wiki nudge, styled with the chat's
 // own tokens and frappe-ui Buttons (theme-aware, so they read in dark mode). The
 // question stays until the user answers it or closes it: it never hides by itself.
-// Only the "Saved · Undo" receipt after an answer hides itself after DONE_MS; that
-// timer pauses while the pointer or keyboard focus is on the card, or the tab is
+// After an answer, the receipt hides itself: "Saved · Undo" after DONE_MS, "Not
+// saved" after DONE_MS / 2. That timer pauses while the pointer or keyboard focus is on the card, or the tab is
 // hidden, so it never disappears mid-click. Emits `done(reason)` when it goes:
 // "later" / "no" (answered), "closed" (closed with X: the server only waits longer
 // before offering it again, never declines), "finished" (after Yes / Undo).
@@ -131,8 +131,8 @@ let startedAt = 0;
 let paused = false;
 let running = false; // only the receipt counts down
 
-// The receipt's countdown only runs while the user can actually see the card:
-// pointer or keyboard focus on it, or the tab being hidden, holds it.
+// The receipt's countdown pauses while the pointer or keyboard focus is on the
+// card, or the tab is hidden.
 let holds = 0;
 function pageHidden() {
 	return typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -192,6 +192,12 @@ async function respond(action) {
 			hide(action);
 		}
 	} catch (e) {
+		if (e?.exc_type === "SuggestionClosedError") {
+			// Already settled elsewhere: nothing left to answer, so close the card.
+			toast.info(__("This suggestion was already answered."));
+			hide("finished");
+			return;
+		}
 		toast.error(errHtml(e));
 	} finally {
 		busy.value = null;
@@ -224,7 +230,11 @@ function managePersonalise() {
 
 onMounted(() => {
 	// The card sits right above the composer, so it is on screen as soon as it mounts.
-	markSuggestionSeen(props.suggestion.name).catch(() => {});
+	markSuggestionSeen(props.suggestion.name).catch((e) => {
+		// Not critical: an unmarked card only goes back to Ready instead of
+		// waiting longer. Keep a trace for debugging.
+		console.warn("preference card: mark seen failed", e);
+	});
 	document.addEventListener("visibilitychange", onVisibility);
 });
 onBeforeUnmount(() => {

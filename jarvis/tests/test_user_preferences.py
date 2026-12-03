@@ -219,9 +219,27 @@ class TestPreferenceStore(FrappeTestCase):
 			preferences.restore_preference(USER_B, name)
 
 	def test_rest_scoping(self):
+		mine = preferences.save_preference(USER_A, "tone", "friendly")
 		preferences.save_preference(USER_B, "tone", "formal")
 		frappe.set_user(USER_A)
 		self.assertEqual(frappe.get_list(PREFERENCE, filters={"user": USER_B}), [])
+		# Not a blanket deny: the user still sees their own row.
+		self.assertEqual(frappe.get_list(PREFERENCE, pluck="name", filters={"user": USER_A}), [mine])
+
+	def test_suggestion_rest_scoping(self):
+		frappe.get_doc(
+			{"doctype": SUGGESTION, "user": USER_B, "pref_type": "tone", "value": "formal", "status": "Ready"}
+		).insert(ignore_permissions=True)
+		frappe.set_user(USER_A)
+		self.assertEqual(frappe.get_list(SUGGESTION, filters={"user": USER_B}), [])
+
+	def test_two_saves_of_one_type_leave_one_active_row(self):
+		preferences.save_preference(USER_A, "report_format", "pdf")
+		preferences.save_preference(USER_A, "report_format", "excel")
+		self.assertEqual(preferences.active_pairs(USER_A), [("report_format", "excel")])
+		self.assertEqual(
+			frappe.db.count(PREFERENCE, {"user": USER_A, "pref_type": "report_format", "status": "Active"}), 1
+		)
 
 
 class TestPreferenceDescriptions(FrappeTestCase):
