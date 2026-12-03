@@ -84,3 +84,17 @@ describe("AgentAvatar sizes", () => {
 		expect(src).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*animation: none/);
 	});
 });
+
+describe("AgentAvatar sleeping", () => {
+	it("closes the eyes for a turned-off agent and never blinks", () => {
+		const w = tile({ shape: "circle", color: "#2563eb" }, { sleeping: true, animated: true });
+		expect(w.classes()).toContain("agent-avatar-sleeping");
+		expect(w.classes()).not.toContain("agent-avatar-animated");
+	});
+
+	it("a mood wins over sleeping", () => {
+		const w = tile({ shape: "circle", color: "#2563eb" }, { sleeping: true, thinking: true });
+		expect(w.classes()).toContain("agent-avatar-thinking");
+		expect(w.classes()).not.toContain("agent-avatar-sleeping");
+	});
+});

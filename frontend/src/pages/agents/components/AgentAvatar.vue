@@ -5,7 +5,8 @@
 			avatarShapeClass(avatar && avatar.shape),
 			SIZE[size],
 			{
-				'agent-avatar-animated': animated && !thinking && !done,
+				'agent-avatar-animated': animated && !thinking && !done && !sleeping,
+				'agent-avatar-sleeping': sleeping && !thinking && !done,
 				'agent-avatar-thinking': thinking,
 				'agent-avatar-done': done && !thinking,
 			},
@@ -37,6 +38,8 @@ defineProps({
 	thinking: { type: Boolean, default: false },
 	done: { type: Boolean, default: false },
 	animated: { type: Boolean, default: false },
+	// a turned-off agent: the eyes close to short lines, no motion
+	sleeping: { type: Boolean, default: false },
 });
 
 // The font-size equals the pixel size, so the em lengths of the look scale with it.
@@ -113,6 +116,9 @@ const SIZE = {
 	display: block;
 }
 
+.agent-avatar-sleeping .agent-avatar-eye {
+	transform: scaleY(0.28);
+}
 @keyframes agent-avatar-rest-blink {
 	0%,
 	92%,

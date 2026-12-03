@@ -13,11 +13,35 @@ const agent = (name) => ({
 });
 
 describe("AgentStrip", () => {
-	it("renders one pill per agent with its avatar and name", () => {
-		const w = mount(AgentStrip, { props: { agents: [agent("a"), agent("b"), agent("c")] } });
+	it("shows every agent as a face; only the selected one shows its name", () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b"), agent("c")], selected: "b" },
+		});
 		expect(w.findAll("[data-agent]")).toHaveLength(3);
 		expect(w.findAll(".agent-avatar")).toHaveLength(3);
-		expect(w.find("[data-agent='b']").text()).toContain("Agent b");
+		expect(w.find("[data-agent='b'] [data-agent-label]").text()).toBe("Agent b");
+		expect(w.find("[data-agent='a'] [data-agent-label]").exists()).toBe(false);
+		// a face carries its name for screen readers and in a Tooltip
+		expect(w.find("[data-agent='a']").attributes("aria-label")).toBe("Agent a");
+		expect(w.find(".tooltip[data-text='Agent a'] [data-agent='a']").exists()).toBe(true);
+	});
+
+	it("tints the selected agent in its own colour", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")], selected: "a" } });
+		const style = w.find("[data-agent='a']").attributes("style") || "";
+		expect(style).toContain("#2563eb");
+	});
+
+	it("a turned-off agent sleeps and says so in its Tooltip", () => {
+		const offAgent = { ...agent("o"), enabled: 0 };
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), offAgent], selected: "a" } });
+		expect(w.find("[data-agent='o'] .agent-avatar").classes()).toContain(
+			"agent-avatar-sleeping"
+		);
+		expect(w.find(".tooltip[data-text='Agent o (off)'] [data-agent='o']").exists()).toBe(true);
+		expect(w.find("[data-agent='a'] .agent-avatar").classes()).not.toContain(
+			"agent-avatar-sleeping"
+		);
 	});
 
 	it("marks the selected agent and selects on click", async () => {
@@ -75,25 +99,16 @@ describe("AgentStrip unread mark", () => {
 		);
 	});
 
-	it("the dot wears the agent's accent, neutral when it has no preset colour", () => {
-		const free = {
-			name: "f",
-			agent_name: "Free",
-			avatar: { shape: "circle", color: "#123456" },
-		};
-		const none = { name: "n", agent_name: "None", avatar: { shape: "circle", color: "" } };
+	it("the dot is dark with a ring, so it reads on every agent colour", () => {
 		const green = { ...agent("g"), avatar: { shape: "circle", color: "#16a34a" } };
 		const w = mount(AgentStrip, {
-			props: { agents: [agent("a"), green, free, none], unread: ["a", "g", "f", "n"] },
+			props: { agents: [agent("a"), green], selected: "a", unread: ["a", "g"] },
 		});
-		const dot = (n) => w.find(`[data-agent='${n}'] [data-unread]`);
-		expect(dot("a").attributes("style")).toContain("rgb(37, 99, 235)");
-		expect(dot("g").attributes("style")).toContain("rgb(18, 134, 61)");
-		for (const n of ["f", "n"]) {
-			expect(dot(n).attributes("style") || "").not.toContain("background");
-			expect(dot(n).classes()).toContain("bg-ink-gray-5");
+		for (const n of ["a", "g"]) {
+			const dot = w.find(`[data-agent='${n}'] [data-unread]`);
+			expect(dot.classes()).toContain("bg-ink-gray-9");
+			expect(dot.attributes("aria-label")).toBe("New reply");
 		}
-		expect(dot("a").classes()).not.toContain("bg-blue-500");
 	});
 
 	it("shows no dot by default", () => {
@@ -108,11 +123,14 @@ describe("AgentStrip long names", () => {
 			...agent("a"),
 			agent_name: "Overdue invoices follow up for the northern region",
 		};
-		const w = mount(AgentStrip, { props: { agents: [long] } });
+		const other = agent("b");
+		const w = mount(AgentStrip, { props: { agents: [long, other], selected: "a" } });
 		const label = w.find("[data-agent='a'] [data-agent-label]");
 		expect(label.classes()).toContain("truncate");
 		expect(label.text()).toBe(long.agent_name);
-		expect(w.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
+		// an unselected face has its full name in the Tooltip
+		const w2 = mount(AgentStrip, { props: { agents: [long, other], selected: "b" } });
+		expect(w2.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
 			true
 		);
 	});
