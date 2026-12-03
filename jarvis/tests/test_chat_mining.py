@@ -38,6 +38,8 @@ _SETTINGS_FIELDS = (
 	"chat_question_mining_enabled",
 	"personalise_enabled",
 	"personalise_daily_question_cap",
+	"chat_preference_suggestions_enabled",
+	"preference_suggestion_daily_cap",
 	"chat_mining_watermark",
 	"chat_mining_last_run_at",
 	"chat_mining_last_run_status",
@@ -106,7 +108,12 @@ class ChatMiningTestCase(FrappeTestCase):
 		frappe.set_user("Administrator")
 		# Exact snapshot: an absent NULL=ON row must come back absent, not as 0.
 		self._settings_before = _singles_snapshot.snapshot(SETTINGS, _SETTINGS_FIELDS)
-		self._set(chat_question_mining_enabled=1, personalise_enabled=1)
+		self._set(
+			chat_question_mining_enabled=1,
+			personalise_enabled=1,
+			chat_preference_suggestions_enabled=1,
+			preference_suggestion_daily_cap=1,
+		)
 		# Watermark well before the fixtures (some are back-dated a few days).
 		self._set_watermark(add_days(now_datetime(), -10))
 
@@ -227,6 +234,31 @@ class TestChatMiningGates(ChatMiningTestCase):
 		with mock.patch.object(chat_mining, "_enqueue") as enq:
 			chat_mining.process_daily()
 		enq.assert_not_called()
+
+	def test_cards_off_skips_enqueue(self):
+		"""Habits are only used by the cards: with cards off, no chat is read."""
+		self._set(chat_preference_suggestions_enabled=0)
+		self._pdf_conv()
+		with mock.patch.object(chat_mining, "_enqueue") as enq:
+			chat_mining.process_daily()
+		enq.assert_not_called()
+
+	def test_daily_card_cap_zero_skips_enqueue(self):
+		self._set(preference_suggestion_daily_cap=0)
+		self._pdf_conv()
+		with mock.patch.object(chat_mining, "_enqueue") as enq:
+			chat_mining.process_daily()
+		enq.assert_not_called()
+
+	def test_worker_skips_when_cards_turned_off_after_enqueue(self):
+		self._pdf_conv()
+		self._set(chat_preference_suggestions_enabled=0)
+		with _mock_llm(_items_json(_item())) as m:
+			self._run()
+		m.assert_not_called()
+		self.assertTrue(
+			frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_status").startswith("skipped:")
+		)
 
 	def test_site_config_kill_switch_skips_enqueue(self):
 		self._pdf_conv()
@@ -350,6 +382,27 @@ class TestChatMiningEvidence(ChatMiningTestCase):
 		self.assertEqual(sugg.status, "Ready")
 		self.assertEqual(sugg.replaces_value, "excel")
 
+	def test_replaced_preference_needs_three_days_again(self):
+		"""An Accepted suggestion that was explicit, then replaced, must not come
+		back Ready on one ordinary mention."""
+		from jarvis.chat import preferences
+
+		self._pdf_conv(text="From now on always send reports as PDF")
+		with _mock_llm(_items_json(_item(quote="always send reports as PDF", explicit=True))):
+			self._run()
+		sugg = [s for s in self._suggestions() if s.value == "pdf"][0]
+		frappe.db.set_value(SUGGESTION, sugg.name, "status", "Accepted", update_modified=False)
+		preferences.save_preference(USER_A, "report_format", "excel")
+		frappe.db.commit()
+
+		self._pdf_conv()
+		with _mock_llm(_items_json(_item())):
+			self._run()
+		doc = frappe.get_doc(SUGGESTION, sugg.name)
+		self.assertEqual(doc.status, "Collecting")
+		self.assertEqual(doc.explicit, 0)
+		self.assertEqual(len(doc.evidence), 1)
+
 	def test_two_owners_get_separate_suggestions(self):
 		self._pdf_conv(USER_A)
 		self._pdf_conv(USER_B)
@@ -397,6 +450,22 @@ class TestChatMiningGuardrails(ChatMiningTestCase):
 		self.assertEqual(self._suggestions(USER_A), [])
 		self.assertEqual(self._suggestions(USER_B), [])
 		self.assertIn("Colleague: " + PDF_ASK, m.call_args.args[0][1]["content"])
+
+	def test_single_word_quote_is_dropped(self):
+		"""A lone common word is in almost every message: it proves nothing."""
+		self._pdf_conv()
+		with _mock_llm(_items_json(_item(quote="report"))):
+			self._run()
+		self.assertEqual(self._suggestions(), [])
+		self.assertIn(
+			"1 item(s) rejected", frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_status")
+		)
+
+	def test_quote_must_match_whole_words(self):
+		self._pdf_conv(text="Show the reports as PDFs for March")
+		with _mock_llm(_items_json(_item(quote="ports as PDF"))):
+			self._run()
+		self.assertEqual(self._suggestions(), [])
 
 	def test_wrong_conversation_index_is_dropped(self):
 		self._pdf_conv()
@@ -578,6 +647,30 @@ class TestChatMiningFailure(ChatMiningTestCase):
 		self.assertTrue(
 			frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_status").startswith("partial:")
 		)
+
+	def test_evidence_write_failure_holds_the_watermark(self):
+		conv = self._pdf_conv()
+		first_activity = frappe.db.sql(
+			"SELECT MIN(creation) FROM `tabJarvis Chat Message` WHERE conversation = %s", conv
+		)[0][0]
+		self._set_watermark(add_to_date(first_activity, seconds=-1))
+		before = frappe.db.get_single_value(SETTINGS, "chat_mining_watermark")
+		with (
+			_mock_llm(_items_json(_item())),
+			mock.patch.object(chat_mining, "_record_evidence", side_effect=frappe.ValidationError("boom")),
+		):
+			self._run()
+		self.assertEqual(self._suggestions(), [])
+		after = frappe.db.get_single_value(SETTINGS, "chat_mining_watermark")
+		self.assertEqual(str(before), str(after))
+		self.assertTrue(
+			frappe.db.get_single_value(SETTINGS, "chat_mining_last_run_status").startswith("partial:")
+		)
+
+		# The next run retries the same chat and records it.
+		with _mock_llm(_items_json(_item())):
+			self._run()
+		self.assertEqual(len(self._suggestions()), 1)
 
 
 # --------------------------------------------------------------------------- #

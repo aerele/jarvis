@@ -371,9 +371,9 @@ function onClosed() {
 }
 
 // ── left nav ─────────────────────────────────────────────────────────────────
-// Only the general switches remain: the Questions inbox (and its admin question
-// rules) is no longer shown on the Personalise page. The rules pane below is kept
-// for when Behavioural Learning questions are revisited, but is not reachable.
+// Only the general switches remain. The admin rule editor below is kept for when
+// Behavioural Learning questions are revisited, but is not reachable. Questions
+// from existing org rules still show to users (OrgQuestions).
 const SECTIONS = [{ label: "General", value: "limits" }];
 const section = ref("limits");
 

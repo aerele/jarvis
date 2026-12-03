@@ -1510,6 +1510,8 @@ def _assemble_prompt(
 
 		prefs_clause = (user_preferences_clause(chat_user) or "") if binding is None else ""
 	except Exception:
+		# The clause logs its own failures; this catches only an import error.
+		frappe.log_error(title="preferences: clause import failed", message=frappe.get_traceback())
 		prefs_clause = ""
 	# Personal custom skills + org wiki notes (voice & wiki feature). Both
 	# clauses are best-effort ("" on any failure — a clause bug must never

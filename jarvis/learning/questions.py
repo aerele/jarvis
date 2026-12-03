@@ -2,7 +2,9 @@
 (Skills-area rework, Wave B1 pipeline reroute — DESIGN.md sections 3, 5b, 6b).
 
 Three writers into ``Jarvis Personalise Question`` plus the immediate
-note-ingest seam:
+note-ingest seam. The two learning writers below are off while
+``LEARNING_QUESTIONS_SHOWN`` is False: Behavioural Learning findings go to
+Skills > Review > Skill candidates instead.
 
   * ``maybe_materialize_for_pattern(pattern_name)`` — fired best-effort from
     ``jarvis.learning.lifecycle.upsert_candidate`` the moment a
@@ -22,7 +24,7 @@ note-ingest seam:
 
 Cap / dedupe (learning + chat-pattern origins only):
   * per-user-per-day cap = ``Jarvis Settings.personalise_daily_question_cap``
-    (default 5); an overflow row is simply left for a later run (no loss — the
+    (default 0); an overflow row is simply left for a later run (no loss — the
     daily scan retries). Org-rule and reviewer questions are NOT capped.
   * dedupe key = (``source_pattern``/``source_config``, ``user``): never a
     second question for the pair, and because a soft-Deleted row is never

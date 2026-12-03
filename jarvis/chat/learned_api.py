@@ -2324,9 +2324,23 @@ def _apply_soon(debounce_s: float = APPLY_DEBOUNCE_S) -> None:
 		try:
 			compiler.apply_learned_skills()
 			return
-		except frappe.ValidationError:
+		except compiler.ApplyInProgressError:
 			time.sleep(10)
-	frappe.log_error(title="learned skills: queued apply gave up", message="Another Apply kept the lock.")
+		except Exception:
+			# A real failure, not the lock: retrying will not help. Keep the
+			# cause and show the admin that the apply did not happen.
+			frappe.db.rollback()
+			_apply_failed("failed: apply error; see Error Log", frappe.get_traceback())
+			return
+	_apply_failed("failed: another Apply kept the lock; apply again", "Another Apply kept the lock.")
+
+
+def _apply_failed(status: str, message: str) -> None:
+	frappe.log_error(title="learned skills: queued apply failed", message=message)
+	from jarvis.chat.learned_skills_api import _fail
+
+	_fail(status)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job, status must persist
 
 
 @frappe.whitelist(methods=["POST"])
