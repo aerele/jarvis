@@ -130,7 +130,9 @@ CACHE_MODULES = (
 	"cache_eligibility",
 	"cache_refresh",
 	"cache_shadow",
+	"cache_spill",
 	"cache_store",
+	"refresh_reader",
 )
 # Every other module of the package: routing, logs, the store, the page API, the cache's scheduling... A new
 # file is in none of the three lists until someone decides, and a test fails until they do.
