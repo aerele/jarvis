@@ -17,6 +17,7 @@ import re
 from unittest.mock import patch
 
 import frappe
+import requests
 from frappe.utils import add_days, add_to_date, now_datetime
 
 from jarvis import api
@@ -596,7 +597,7 @@ class TestSearchServiceClient(WebCase):
 	def test_one_retry_then_the_plain_failure(self):
 		for answers in (
 			((502, {"error": "search_unavailable"}),),
-			(TimeoutError("slow"),),
+			(OSError("reset"),),
 			((200, None),),
 			((200, {"results": "nope"}),),
 		):
@@ -604,8 +605,16 @@ class TestSearchServiceClient(WebCase):
 			with self.subTest(answers=answers), self.assertRaises(client.SearchUnavailable):
 				self.query(fake)
 			self.assertEqual(len(fake.calls), 2)
-		fake = FakeService(TimeoutError("slow"), (200, GOOD))
+		fake = FakeService(OSError("reset"), (200, GOOD))
 		self.assertEqual(len(self.query(fake)["results"]), 2)
+
+	def test_a_timeout_is_not_retried_so_a_paid_call_is_not_repeated(self):
+		for error in (TimeoutError("slow"), requests.exceptions.ReadTimeout("slow")):
+			fake = FakeService(error, (200, GOOD))
+			with self.subTest(error=type(error)), self.assertRaises(client.SearchUnavailable):
+				self.query(fake)
+			self.assertEqual(len(fake.calls), 1)
+		self.assertEqual(client.TIMEOUT_S, 10)
 
 	def test_a_refusal_of_the_service_is_not_retried(self):
 		for status in (400, 401, 429):

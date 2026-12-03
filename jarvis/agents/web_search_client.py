@@ -5,8 +5,9 @@ authenticated front over a self-hosted SearXNG. Site config holds its address an
 ``agents_web_search_url`` and ``agents_web_search_token`` (edited in ``site_config.json`` by hand,
 never with ``bench set-config``, which would echo the token into the shell history).
 
-``query`` asks once with a 5 s timeout and once more on a timeout, a network error, a 5xx or an
-unreadable answer; a refusal (4xx) is not retried. What comes back is cleaned here: tracking
+``query`` asks once with a 10 s timeout (the front may spend 8 s on SearXNG plus the paid
+fallback) and once more on a network error, a 5xx or an unreadable answer; a refusal (4xx) and a
+timeout are not retried (the front is still working, and a retry would repeat a paid call). What comes back is cleaned here: tracking
 parameters stripped, the same page once, titles and snippets capped, and every result whose
 address fails the page reader's own host rules (``web.public_host`` and the workspace's own
 hosts) dropped. ``unresponsive_engines`` is for the operator's audit row, never for the model.
@@ -18,10 +19,11 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import frappe
+import requests
 
 URL_CONF = "agents_web_search_url"
 TOKEN_CONF = "agents_web_search_token"
-TIMEOUT_S = 5
+TIMEOUT_S = 10
 MAX_TITLE = 150
 MAX_SNIPPET = 300
 MAX_RESULTS = 10
@@ -93,8 +95,6 @@ def configured() -> bool:
 
 def _transport(url: str, body: dict, headers: dict, timeout: float) -> tuple[int, object]:
 	"""One POST: ``(status, parsed JSON or None)``. Tests replace this function."""
-	import requests
-
 	resp = requests.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
 	try:
 		return resp.status_code, resp.json()
@@ -121,6 +121,8 @@ def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = N
 	for _attempt in range(2):
 		try:
 			status, data = _transport(f"{url}/v1/search", body, headers, TIMEOUT_S)
+		except (TimeoutError, requests.exceptions.ReadTimeout):
+			break
 		except Exception:
 			status, data = 0, None
 		if status == 200 and isinstance(data, dict) and isinstance(data.get("results"), list):
