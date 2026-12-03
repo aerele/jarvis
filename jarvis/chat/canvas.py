@@ -53,9 +53,6 @@ _EXTS = "|".join(sorted(_EXT_TYPE, key=len, reverse=True))
 _PATH = r"(?:[\w.\-]+/)*[\w.\-]+"
 _TARGET = rf"{_PATH}\.(?:{_EXTS})"
 
-# The fallback of the profile's canvas route, for a bench with no usable runtime profile.
-_FALLBACK_ROUTE = "/__openclaw__/canvas/"
-
 # The reply that replaces one which held nothing but references.
 _NOT_SHOWN = "(A canvas was not shown.)"
 
@@ -122,7 +119,11 @@ def _canvas_route() -> str:
 	try:
 		return get_profile().canvas_route
 	except RuntimeProfileError:
-		return _FALLBACK_ROUTE
+		from jarvis.legacy_compatibility import _embedded
+
+		# The legacy canvas and live-reload routes share the same gateway prefix.
+		gateway_prefix, _ = _embedded()[1].live_reload_route.rsplit("/", 1)
+		return f"{gateway_prefix}/canvas/"
 
 
 @lru_cache(maxsize=8)

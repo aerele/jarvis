@@ -261,7 +261,7 @@ class TestCanvasRefsAreNotFetched(CanvasNotFetchedCase):
 			("embed-ref-name", 'Here [embed ref="payroll-summary" /] end', "Here end"),
 			(
 				"embed-url",
-				f'Here [embed url="/__openclaw__/canvas/documents/{doc}/index.html" title="Q3" /] end',
+				f'Here [embed url="/gateway/canvas/documents/{doc}/index.html" title="Q3" /] end',
 				"Here end",
 			),
 		]
