@@ -831,3 +831,43 @@ describe("DashboardCanvas hands the applied filter values to the frame", () => {
 		w.unmount();
 	});
 });
+
+describe("DashboardCanvas page error", () => {
+	it("keeps the rendered tiles when its own frame posts a page-error, ignores other sources", async () => {
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		const stray = new MessageEvent("message", {
+			data: { jarvis: 1, type: "page-error", message: "boom" },
+		});
+		window.dispatchEvent(stray);
+		await flushPromises();
+		expect(w.find('[role="alert"]').exists()).toBe(false);
+		sendFrameMessage(w, { type: "page-error", message: "todoRows.map is not a function" });
+		await flushPromises();
+		expect(w.find("iframe").exists()).toBe(true);
+		expect(w.find('[role="alert"]').text()).toBe(
+			"This dashboard's page hit an error: todoRows.map is not a function"
+		);
+		w.unmount();
+	});
+
+	it("renders a page error as text, never as HTML", async () => {
+		const w = mount(DashboardCanvas, {
+			attachTo: document.body,
+			props: { mode: "view", html: "<div>x</div>", dashboard: { name: "d1" } },
+		});
+		await flushPromises();
+		sendFrameMessage(w, {
+			type: "page-error",
+			message: '<img src=x onerror="window.__xss=1">',
+		});
+		await flushPromises();
+		const banner = w.find('[role="alert"]');
+		expect(banner.find("img").exists()).toBe(false);
+		expect(banner.text()).toContain("<img");
+		w.unmount();
+	});
+});

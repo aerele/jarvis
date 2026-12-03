@@ -34,6 +34,14 @@
 		</div>
 
 		<template v-else>
+			<!-- A page error never hides the tiles that did render: banner only. -->
+			<div v-if="pageError" class="flex items-center gap-3 px-4 py-2">
+				<!-- Text, never ErrorMessage: it renders v-html and this text comes from the sandboxed page. -->
+				<div role="alert" class="whitespace-pre-line text-sm text-ink-red-4">
+					This dashboard's page hit an error: {{ pageError }}
+				</div>
+				<Button label="Retry" size="sm" :loading="building" @click="rebuild" />
+			</div>
 			<!-- sandbox: allow-scripts ONLY (no allow-same-origin, no allow-popups) -
 			     paired with the srcdoc CSP (no network, inline-only) the dashboard
 			     runs fully isolated; all data arrives over postMessage, and link
@@ -129,6 +137,8 @@ const doc = ref("");
 const loading = ref(false);
 const building = ref(false);
 const buildError = ref("");
+// First uncaught error from the page script. Shown as a banner, never replaces the frame.
+const pageError = ref("");
 const frameH = ref(480); // view mode: grown by the iframe's height frames
 // Bumped on every (re)build so the iframe REMOUNTS, not just re-`srcdoc`s. A
 // re-drive (e.g. returning to a builder tab that ran hidden at 0x0) often
@@ -180,6 +190,7 @@ async function rebuild() {
 	const gen = ++rebuildSeq;
 	building.value = true;
 	buildError.value = "";
+	pageError.value = "";
 	loading.value = true;
 	readyFired = false;
 	firstDataSettled = false;
@@ -471,6 +482,12 @@ function onMessage(e) {
 			firstDataSettled = true;
 			stopLoading();
 		}
+	} else if (d.type === "page-error") {
+		// The page's own script threw. Keep the frame: tiles that rendered stay
+		// visible, and `ready` may still follow, so never emit an error state.
+		// Keep the spinner while live data is pending; handleData or the 8s valve ends it.
+		if (!pageError.value) pageError.value = String(d.message || "").slice(0, 300);
+		if (!hasSources || firstDataSettled) stopLoading();
 	} else if (d.type === "height") {
 		if (props.mode === "view") frameH.value = Math.max(480, Math.ceil(d.height || 0));
 	} else if (d.type === "data") {
