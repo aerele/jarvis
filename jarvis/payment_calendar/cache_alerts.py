@@ -47,6 +47,17 @@ TITLES = {
 	"pin_drift": "jarvis.payment_calendar.cache: reader pin drift",
 	"tick": "jarvis.payment_calendar.cache: tick is late (scheduler or worker down)",
 	"janitor_lag": "jarvis.payment_calendar.cache: janitor is behind",
+	# S4 B5 bucket mode. Texts hold counts and fixed words only.
+	"bucket_coupling": "jarvis.payment_calendar.cache: bucket proof violation (pcal_cache_buckets = 0 stops bucket builds)",
+	"bucket_collation": "jarvis.payment_calendar.cache: bucket mode needs one collation",
+	"spill_unsupported": "jarvis.payment_calendar.cache: bucket mode needs unnamed temporary files",
+	"spill_no_disk": "jarvis.payment_calendar.cache: bucket spill disk is full",
+}
+# The skip classes (`cache.count_skip`) that raise a site-level alert, by alert class.
+SKIP_ALERTS = {
+	"bucket_collation": "not_buildable:bucket_collation",
+	"spill_unsupported": "not_buildable:spill_unsupported",
+	"spill_no_disk": "spill_no_disk",
 }
 # A second `history_too_large` in a row (backoff level 2 or more) is a repeat; the first is expected.
 REPEAT_LEVEL = 2
@@ -151,6 +162,8 @@ def evaluate(
 			add("history_too_large", company, side, f"level={metric['backoff_level']}")
 		if head.last_failure == "readback":
 			add("readback", company, side, "class=readback")
+		elif head.last_failure == "bucket_coupling":
+			add("bucket_coupling", company, side, "class=bucket_coupling")
 		elif metric.get("failures", 0) >= cache_store.FAILURES_BEFORE_MEMO:
 			add(
 				"failures",
@@ -161,6 +174,7 @@ def evaluate(
 		if (
 			full_cadence
 			and lane_configured
+			and not cache.hint_holds(head)
 			and cache.opened(head)
 			and head.age_s is not None
 			and head.age_s > cache.MAX_AGE_S
@@ -192,6 +206,9 @@ def evaluate(
 		)
 	if skips.get(NOT_BUILDABLE_SKIP):
 		found.append(Alert("not_buildable", SITE, (), f"count={skips[NOT_BUILDABLE_SKIP]}"))
+	for klass, skip in SKIP_ALERTS.items():
+		if skips.get(skip):
+			found.append(Alert(klass, SITE, (), f"count={skips[skip]}"))
 	return sorted(found, key=lambda alert: (alert.klass, alert.digest))
 
 

@@ -34,7 +34,7 @@ from jarvis.payment_calendar import (
 	snapshot,
 )
 from jarvis.payment_calendar import sources as today_sources
-from jarvis.payment_calendar.errors import CalendarSourceUnavailable
+from jarvis.payment_calendar.errors import CalendarSourceUnavailable, ReaderFallback
 from jarvis.payment_calendar.scope import normalize_scope
 from jarvis.tests import test_payment_calendar_builtin_reader as reader_tests
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
@@ -1192,3 +1192,327 @@ class TestWiring(TestCase):
 		text = Path(cache_shadow.__file__).read_text()
 		self.assertNotIn(cache_store.ROW, text)
 		self.assertNotIn("`tab{cache_store.ROW}`", text)
+
+
+class TestSpilledOracle(OracleCase):
+	"""S4 B5e (AC-B10): the night oracle of a bucket build reads its rows from the spill."""
+
+	def spill_of(self, build, side, *, drop_party=None):
+		from jarvis.payment_calendar import cache_spill
+
+		spill = cache_spill.RowSpill(side, 0)
+		self.addCleanup(spill.close)
+		at = cache_store.ROW_FIELDS.index("party")
+		spill.add_rows([row for row in build.rows if drop_party is None or row[at] != drop_party])
+		return spill
+
+	def plan_of(self, *components):
+		"""`(parties, weight)` pairs as a sample plan; one bucket."""
+		from jarvis.payment_calendar import refresh_reader
+
+		parts = tuple(
+			refresh_reader.SampleComponent(weight, 0, 1, tuple(parties)) for parties, weight in components
+		)
+		return refresh_reader.SamplePlan(parts, sum(len(p.parties) for p in parts), len(parts))
+
+	def spilled(self, side, build=None, plan=None, **kwargs):
+		build = build or self.build(side)
+		return cache_shadow.night_oracle_spilled(
+			self.fx.company,
+			side,
+			getdate(self.fx.today),
+			kwargs.get("spill") or self.spill_of(build, side),
+			build.payload,
+			None,
+			plan,
+		)
+
+	def test_the_scans_of_the_spill_check_the_clock_and_a_deadline_is_a_not_compared_record(self):
+		"""P-4: the oracle reads the spill three times; the view's clock check runs inside the loops."""
+		self.invoice("Receivable", (100,))
+		self.invoice("Receivable", (40, 60), paid=30)
+		build = self.build("Receivable")
+		calls = []
+
+		def check():
+			calls.append(1)
+			if len(calls) > 1:
+				raise ReaderFallback("deadline")
+
+		with patch.object(cache_shadow, "CLOCK_EVERY_ROWS", 1):
+			record = cache_shadow.night_oracle_spilled(
+				self.fx.company,
+				"Receivable",
+				getdate(self.fx.today),
+				self.spill_of(build, "Receivable"),
+				build.payload,
+				None,
+				None,
+				check,
+			)
+		self.assertGreater(len(calls), 1)
+		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "oracle_deadline"))
+
+	def test_a_small_side_is_compared_in_full_from_the_spill_on_both_sides(self):
+		for side in SIDES:
+			with self.subTest(side):
+				self.invoice(side, (100,))
+				self.invoice(side, (40, 60), paid=30)
+				record = self.spilled(side)
+				self.assertEqual((record["outcome"], record["mode"]), ("compared", "full"))
+				self.assertEqual(record["counts"]["rows"], 3)
+				frappe.db.rollback(save_point="builtin_reader_case")
+				frappe.db.savepoint("builtin_reader_case")
+				self.fx = reader_tests.CalendarFixtures()
+				self.fx.fiscal_year()
+				frappe.cache().hdel("fiscal_years", self.fx.company)
+
+	def test_the_choice_follows_the_ledger_rows_of_the_side_not_the_build_mode(self):
+		self.invoice("Payable", (100,))
+		other = self.second_party("Payable")
+		self.invoice("Payable", (70,), supplier=other)
+		plan = self.plan_of(([self.fx.supplier], 4), ([other], 4))
+		with patch.object(cache_shadow, "ORACLE_FULL_LEDGER_ROWS", 10**9):
+			full = self.spilled("Payable", plan=plan)
+		with patch.object(cache_shadow, "ORACLE_FULL_LEDGER_ROWS", 0):
+			sample = self.spilled("Payable", plan=plan)
+		self.assertEqual((full["mode"], sample["mode"]), ("full", "sample"))
+		self.assertEqual(sample["outcome"], "compared_sample")
+		self.assertEqual(
+			(sample["counts"]["parties"], sample["counts"]["parties_total"], sample["counts"]["groups"]),
+			(2, 2, 1),
+		)
+
+	def test_a_party_removed_from_the_spill_is_a_diff_without_a_name(self):
+		other = self.second_party("Payable")
+		self.invoice("Payable", (100,))
+		gone = self.invoice("Payable", (70,), supplier=other)
+		build = self.build("Payable")
+		plan = self.plan_of(([self.fx.supplier], 4), ([other], 4))
+		with patch.object(cache_shadow, "ORACLE_FULL_LEDGER_ROWS", 0):
+			record = cache_shadow.night_oracle_spilled(
+				self.fx.company,
+				"Payable",
+				getdate(self.fx.today),
+				self.spill_of(build, "Payable", drop_party=other),
+				build.payload,
+				None,
+				plan,
+			)
+		self.assertEqual((record["outcome"], record["mode"]), ("diff", "sample"))
+		self.assertEqual(record["counts"]["only_today"], 1)
+		text = json.dumps(record)
+		self.assertNotIn(gone, text)
+		self.assertNotIn(other, text)
+
+	def test_a_window_refusal_marker_outside_the_sample_keeps_the_refusal_outcome(self):
+		self.invoice("Payable", (100,))
+		build = self.build("Payable")
+		marker = cache_store.row_tuple(
+			{
+				"kind": "obligation",
+				"voucher_type": "Purchase Invoice",
+				"voucher_no": "SETTLED-1",
+				"party_type": "Supplier",
+				"party": "A party the sample does not hold",
+				"residue": 1,
+				"window_refusal": 1,
+				"window_due_dates": [self.day(10)],
+			}
+		)
+		from jarvis.payment_calendar import cache_spill
+
+		spill = cache_spill.RowSpill("Payable", 0)
+		self.addCleanup(spill.close)
+		spill.add_rows([*build.rows, marker])
+		plan = self.plan_of(([self.fx.supplier], 4))
+		with patch.object(cache_shadow, "ORACLE_FULL_LEDGER_ROWS", 0):
+			record = self.spilled("Payable", build, plan, spill=spill)
+		self.assertEqual(record["outcome"], "not_compared")
+		self.assertEqual(record["reason"], "sample_served_refused:settlement_schedule_mismatch")
+
+	def test_a_marker_whose_date_is_outside_the_window_does_not_refuse(self):
+		self.invoice("Payable", (100,))
+		build = self.build("Payable")
+		marker = cache_store.row_tuple(
+			{
+				"kind": "obligation",
+				"voucher_type": "Purchase Invoice",
+				"voucher_no": "SETTLED-1",
+				"party": "Elsewhere",
+				"residue": 1,
+				"window_refusal": 1,
+				"window_due_dates": ["1999-01-01"],
+			}
+		)
+		from jarvis.payment_calendar import cache_spill
+
+		spill = cache_spill.RowSpill("Payable", 0)
+		self.addCleanup(spill.close)
+		spill.add_rows([marker])
+		start, end = cache_shadow.legacy_window(self.fx.today)
+		self.assertFalse(cache_shadow._spill_window_refused(spill, start, end))
+		self.assertIsNotNone(build)
+
+	def test_a_component_above_the_budget_is_not_compared_and_names_nothing(self):
+		self.invoice("Payable", (100,))
+		plan = self.plan_of(([self.fx.supplier], 50))
+		with (
+			patch.object(cache_shadow, "ORACLE_FULL_LEDGER_ROWS", 0),
+			patch.object(cache_shadow, "sample_budget_lines", return_value=49),
+		):
+			record = self.spilled("Payable", plan=plan)
+		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "oracle_memory"))
+		self.assertNotIn(self.fx.supplier, json.dumps(record))
+
+	def test_the_groups_are_at_most_two_and_each_is_within_the_budget(self):
+		from jarvis.payment_calendar import refresh_reader
+
+		parts = tuple(
+			refresh_reader.SampleComponent(w, 0, 1, (f"P{n}",)) for n, w in enumerate((9, 8, 7, 6, 5, 4))
+		)
+		plan = refresh_reader.SamplePlan(parts, 6, 6)
+		groups, skipped = cache_shadow._sample_groups(plan, budget=15)
+		self.assertLessEqual(len(groups), cache_shadow.ORACLE_MAX_GROUPS)
+		for group in groups:
+			self.assertLessEqual(sum(part.weight for part in group), 15)
+		self.assertEqual(sum(len(group) for group in groups) + skipped, 6)
+		self.assertGreater(skipped, 0)
+		everyone, none = cache_shadow._sample_groups(plan, budget=100)
+		self.assertEqual((sum(len(group) for group in everyone), none), (6, 0))
+
+	def test_the_budget_is_the_address_space_left_over_the_bytes_of_a_line(self):
+		with open("/proc/self/statm") as statm:
+			size = int(statm.read().split()[0]) * 4096
+		per_line = cache_shadow.ORACLE_BYTES_PER_LINE
+		with patch.object(cache_shadow.resource, "getrlimit", return_value=(size + 1000 * per_line, -1)):
+			self.assertAlmostEqual(cache_shadow.sample_budget_lines(), 1000, delta=15)
+		with patch.object(cache_shadow.resource, "getrlimit", return_value=(10, -1)):
+			self.assertEqual(cache_shadow.sample_budget_lines(), 0)
+		with patch.object(
+			cache_shadow.resource, "getrlimit", return_value=(cache_shadow.resource.RLIM_INFINITY, -1)
+		):
+			self.assertEqual(
+				cache_shadow.sample_budget_lines(),
+				cache_shadow.UNCAPPED_HEADROOM_BYTES // per_line,
+			)
+
+	def test_a_memory_error_a_deadline_and_any_other_error_are_not_compared_and_never_raise(self):
+		from jarvis.payment_calendar.errors import ReaderFallback
+
+		self.invoice("Payable", (100,))
+		build = self.build("Payable")
+		spill = self.spill_of(build, "Payable")
+		for error, reason in (
+			(MemoryError(), "oracle_memory"),
+			(ReaderFallback("deadline"), "oracle_deadline"),
+			(ValueError("Acme"), "error:ValueError"),
+		):
+			with (
+				self.subTest(reason),
+				patch.object(cache_shadow, "_spilled_oracle", side_effect=error),
+			):
+				record = cache_shadow.night_oracle_spilled(
+					self.fx.company, "Payable", getdate(self.fx.today), spill, build.payload, None, None
+				)
+			self.assertEqual((record["outcome"], record["reason"]), ("not_compared", reason))
+			self.assertNotIn("Acme", json.dumps(record))
+
+	def test_no_active_cache_and_the_bank_have_no_record(self):
+		self.invoice("Payable", (100,))
+		build = self.build("Payable")
+		spill = self.spill_of(build, "Payable")
+		args = (getdate(self.fx.today), spill, build.payload, None, None)
+		self.assertIsNone(cache_shadow.night_oracle_spilled(self.fx.company, "Bank", *args))
+		with patch.object(cache_state, "cache_settings", return_value=SimpleNamespace(active=False)):
+			self.assertIsNone(cache_shadow.night_oracle_spilled(self.fx.company, "Payable", *args))
+
+
+class TestSamplePlan(TestCase):
+	"""AC-B10: the components the oracle may compare (B5-R2: arrays, party strings from P1, seeded by the anchor)."""
+
+	def case(self, weights, merged=()):
+		"""A real pre-pass of one class per weight; a merged one has two classes with one casefold ("Straße"/"STRASSE")."""
+		from jarvis.tests.payment_calendar_prepass_fakes import prepass_of
+
+		classes, lines = [], {}
+		for n, weight in enumerate(weights):
+			if n in merged:
+				classes += [[f"Straße-{n:02d}"], [f"STRASSE-{n:02d}"]]
+				lines[f"Straße-{n:02d}"], lines[f"STRASSE-{n:02d}"] = weight, 1
+			else:
+				classes.append([f"party-{n:02d}"])
+				lines[f"party-{n:02d}"] = weight
+		from jarvis.payment_calendar import cache_spill
+
+		files = cache_spill.LineFiles(0)
+		self.addCleanup(files.close)
+		handover, pre, _ = prepass_of(classes, weights=lines, party_files=files)
+		return handover, pre, files
+
+	def plan(self, case, per_bucket=10, anchor="2026-11-30"):
+		from jarvis.payment_calendar import refresh_reader
+
+		handover, pre, files = case
+		handover.anchor = date.fromisoformat(anchor)
+		roots = [comp.root for comp in pre.components()]
+		bins = [roots[i : i + per_bucket] for i in range(0, len(roots), per_bucket)]
+		built = refresh_reader._bucket_plan(pre, refresh_reader._roots_to_array(pre, bins))
+		sample, _ = refresh_reader.sample_plan(handover, pre, built, files)
+		return sample, built
+
+	def test_at_most_twenty_components_plus_one_per_bucket_merged_ones_first(self):
+		plan, built = self.plan(self.case(list(range(1, 61)), merged={3, 40, 41}))
+		self.assertEqual(plan.components_total, 60)
+		self.assertLessEqual(len(plan.components), 20 + built.count)
+		self.assertEqual({c.bucket for c in plan.components}, set(range(built.count)))
+		merged = [c for c in plan.components if c.classes > 1]
+		self.assertEqual(len(merged), 3)
+		self.assertEqual(plan.parties_total, 63)
+
+	def test_the_choice_is_seeded_by_the_anchor_date(self):
+		first, _ = self.plan(self.case(list(range(1, 61))))
+		again, _ = self.plan(self.case(list(range(1, 61))))
+		other, _ = self.plan(self.case(list(range(1, 61))), anchor="2026-12-02")
+		self.assertEqual(first, again)
+		self.assertNotEqual(first.components, other.components)
+
+	def test_a_component_holds_every_exact_string_of_its_classes(self):
+		plan, _ = self.plan(self.case([5, 4], merged={0}))
+		holder = next(c for c in plan.components if c.classes == 2)
+		self.assertEqual(holder.parties, ("STRASSE-00", "Straße-00"))
+		self.assertEqual(holder.weight, 6)
+
+	def test_settled_history_outside_the_bucket_weight_refuses_before_the_report_read(self):
+		from jarvis.payment_calendar import cache_spill, refresh_reader
+		from jarvis.payment_calendar.builtin_reader import LedgerControl
+		from jarvis.tests.payment_calendar_prepass_fakes import FakeDB, handover_for
+
+		# The generic line is read by the bucket. No settled invoice from the history is in discovery.
+		pairs = {("Payment Entry", None): 1, ("Sales Invoice", "Sales Invoice"): 200_000}
+		handover = handover_for(LedgerControl(Decimal(1), pairs))
+		rows = [
+			("Test Party", b"class", "Payment Entry", None, "1", 1),
+			("Test Party", b"class", "Sales Invoice", "Sales Invoice", "0", 200_000),
+		]
+		db = FakeDB(lambda query, values: rows if query.startswith("SELECT MIN(party),") else [])
+		schema = refresh_reader.Schema(140, 140, "utf8mb4_unicode_ci")
+		files = cache_spill.LineFiles(0)
+		self.addCleanup(files.close)
+		pre = refresh_reader.prepass(handover, schema, db=db, party_files=files)
+		bucket = refresh_reader._bucket_plan(pre, refresh_reader.plan_balanced(pre, 1))
+		sample, _ = refresh_reader.sample_plan(handover, pre, bucket, files)
+		self.assertEqual(bucket.weight(0), 1)
+		self.assertEqual(sample.components[0].weight, 200_001)
+
+		spill = SimpleNamespace(stored_rows=lambda: iter(()))
+		with (
+			patch.object(cache_shadow.today_sources, "_ledger_rows_exceed", return_value=True),
+			patch.object(cache_shadow, "sample_budget_lines", return_value=100_000),
+			patch.object(cache_shadow, "_today_sample") as report,
+		):
+			record = cache_shadow._spilled_oracle(
+				handover.company, handover.side, handover.anchor, spill, {}, sample, None
+			)
+		self.assertEqual((record["outcome"], record["reason"]), ("not_compared", "oracle_memory"))
+		report.assert_not_called()
