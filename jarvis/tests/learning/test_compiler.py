@@ -138,29 +138,6 @@ def _mk(
 	return doc.name
 
 
-# These tests cover how the learned skill is BUILT, and their sample patterns use
-# fillable detectors (sell-group-payment-terms, sell-customer-price-list). With
-# draft auto-fill on, those detectors are left out of the pushed body on purpose
-# (jarvis.learning.draft_fills; covered in test_draft_fills). Switch that
-# exclusion off here so these tests keep testing the builder itself.
-_autofill_patch = None
-
-
-def setUpModule():
-	global _autofill_patch
-	from unittest import mock
-
-	_autofill_patch = mock.patch(
-		"jarvis.learning.compiler.autofill_handled_detectors", return_value=frozenset()
-	)
-	_autofill_patch.start()
-
-
-def tearDownModule():
-	if _autofill_patch is not None:
-		_autofill_patch.stop()
-
-
 class TestCompileDomainSkills(FrappeTestCase):
 	def tearDown(self):
 		frappe.db.delete(JLP_ROLE, {"parenttype": JLP})

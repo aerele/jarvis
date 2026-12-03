@@ -73,7 +73,7 @@ vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
 const api = vi.hoisted(() => ({
 	runPatternAnalysisNow: vi.fn(),
 	getLearningSettings: vi.fn(() =>
-		Promise.resolve({ settings: { pattern_learning_enabled: 1, pattern_autofill_enabled: 1 } })
+		Promise.resolve({ settings: { pattern_learning_enabled: 1 } })
 	),
 	setLearningSettings: vi.fn(),
 	getLearningStatus: vi.fn(() => Promise.resolve({ enabled: 1 })),
@@ -94,7 +94,6 @@ describe("AnalysisTab", () => {
 		const w = mount(AnalysisTab);
 		await flushPromises();
 		expect(w.text()).toContain("Behavioural learning");
-		expect(w.text()).toContain("Auto-fill invoices and orders from past data");
 		expect(w.text()).toContain("Past runs");
 		expect(w.text()).toContain("Learn from custom apps");
 		expect(w.text()).not.toContain("Personalisation questions");

@@ -400,7 +400,6 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
-    list_autofill_patterns
     list_candidate_history
     list_learned_patterns_page
     list_learning_runs
@@ -413,7 +412,6 @@ _unrelated(
     restore_rejected_pattern
     run_pattern_analysis_now
     set_learning_settings
-    set_pattern_autofill
     snooze_learned_pattern
     trigger_followup_question
     unapprove_learned_pattern
@@ -1321,12 +1319,3 @@ _unrelated(
     """,
 )
 
-
-_unrelated(
-	"jarvis.chat.draft_fills_api",
-	"Behavioural Learning fills for a draft's doctype and values under the caller's own permissions, and Save as default on a master the caller can edit; no conversation identifier is taken.",
-	"""
-    get_draft_fills
-    save_pattern_default
-    """,
-)

@@ -136,8 +136,6 @@ _SETTINGS_FIELDS = (
 	"pattern_window_end",
 	"pattern_max_proposals_per_run",
 	"pattern_row_budget_per_night",
-	# Fill empty fields of chat drafts from findings (jarvis.learning.draft_fills).
-	"pattern_autofill_enabled",
 )
 
 # Server-side defaults for the pattern_* config. Frappe does NOT backfill Single
@@ -1626,8 +1624,8 @@ def _cutover_custom_sync_status(learned: dict):
 @frappe.whitelist(methods=["POST"])
 def pending_learned_count() -> int:
 	"""Board badge: skill candidates still awaiting a decision, the same rows the
-	Review tab lists (``_skill_candidate_filters``: surfaced, organisation-level,
-	not handled by auto-fill). The sibling of ``approvals_api.pending_count``."""
+	Review tab lists (``_skill_candidate_filters``: surfaced, organisation-level).
+	The sibling of ``approvals_api.pending_count``."""
 	_guard()
 	return frappe.db.count(JLP, _skill_candidate_filters())
 
@@ -1665,10 +1663,6 @@ def get_learning_settings(include_preflight: int | str = 0) -> dict:
 			val = _SETTINGS_DEFAULTS[f]
 		settings[f] = val
 	settings["pattern_learning_enabled"] = int(settings.get("pattern_learning_enabled") or 0)
-	# NULL=ON (seeded by voice_facts.after_migrate): read the row, not the coerced doc value.
-	from jarvis.learning import voice_facts
-
-	settings["pattern_autofill_enabled"] = 1 if voice_facts._flag_on("pattern_autofill_enabled") else 0
 	for tf in ("pattern_window_start", "pattern_window_end"):
 		settings[tf] = str(settings.get(tf) or "")
 
@@ -1707,10 +1701,6 @@ def set_learning_settings(payload: str | dict | None = None) -> dict:
 	# frappe.db.set_value(update_modified=False), so on_update never fires (plan
 	# section 5.1). The enabled + zero/blank-window guard rides the same
 	# validator (it throws when enabled with no/sub-1h window).
-	if "pattern_autofill_enabled" in payload:
-		payload["pattern_autofill_enabled"] = (
-			1 if frappe.utils.cint(payload["pattern_autofill_enabled"]) else 0
-		)
 	doc = frappe.get_single(SETTINGS)
 	for k, v in payload.items():
 		doc.set(k, v)
@@ -1780,7 +1770,7 @@ def get_review_access() -> dict:
 		# the outer tab badge (SkillsPage sums pending_patterns + both promotions).
 		"pending_skill_promotions": frappe.db.count(SKILL_PROMO, {"status": "Pending"}),
 		# Skill candidates only: organisation-level findings that need a decision
-		# (auto-fill findings and customer/supplier findings are not candidates).
+		# (customer/supplier findings are not candidates).
 		"pending_patterns": frappe.db.count(JLP, _skill_candidate_filters()),
 	}
 
@@ -2219,48 +2209,15 @@ def _publish_personalise_question(user: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Auto-filling (Behavioural Learning draft fills, jarvis.learning.draft_fills)
-# --------------------------------------------------------------------------- #
-@frappe.whitelist(methods=["POST"])
-def list_autofill_patterns() -> dict:
-	"""Reviewers: the patterns Jarvis uses to fill drafts, each with how often
-	people kept or changed the filled value, and its state (on / off /
-	forgotten / changed recently)."""
-	_guard()
-	from jarvis.learning import draft_fills
-
-	return {"rows": draft_fills.autofill_overview()}
-
-
-@frappe.whitelist(methods=["POST"])
-def set_pattern_autofill(name: str, on: int | str) -> dict:
-	"""Reviewers: turn one pattern's auto-fill off, or back on (on also clears a
-	silent forget)."""
-	_guard()
-	from jarvis.learning import draft_fills
-
-	out = draft_fills.set_autofill(name, bool(frappe.utils.cint(on)))
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
-	return out
-
-
-# --------------------------------------------------------------------------- #
 # Skill candidates (the Review tab's clean list): organisation-level findings
-# that need a person's decision. Auto-fill findings are used inline instead
-# (Review > Auto-filling), and customer/supplier findings are never candidates.
+# that need a person's decision. Customer/supplier findings are never candidates.
 # --------------------------------------------------------------------------- #
 CANDIDATE_REJECT_NOTE = "Rejected from Skill candidates"
 _CANDIDATE_STATUSES = ("Proposed", "Stale")
 
 
 def _skill_candidate_filters() -> dict:
-	from jarvis.learning import compiler
-
-	filters = {"status": ["in", list(_CANDIDATE_STATUSES)], "surfaced": 1, "effective_sensitivity": "A"}
-	handled = compiler.autofill_handled_detectors()
-	if handled:
-		filters["detector_id"] = ["not in", list(handled)]
-	return filters
+	return {"status": ["in", list(_CANDIDATE_STATUSES)], "surfaced": 1, "effective_sensitivity": "A"}
 
 
 def _evidence_line(row) -> str:

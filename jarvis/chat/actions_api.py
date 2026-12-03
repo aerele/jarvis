@@ -950,28 +950,6 @@ def apply_action(action: dict | str | None = None) -> dict:
 			)
 			return refused
 
-	# Behavioural Learning fills (jarvis.learning.draft_fills): the in-chat draft's
-	# Create fills ONLY the fields the draft showed as "From pattern" and the user
-	# kept (``pattern_fields``; missing = none), so a value the user cleared or
-	# turned off stays blank. Each fill is tracked against the saved document
-	# (kept / changed). Same rules as the confirm-card route (api._run_tool):
-	# never overwrites a value, ERP defaults win, File Box chats returned above.
-	# Never raises.
-	pattern_fields = a.get("pattern_fields")
-	if verb == "create" and isinstance(values, dict) and isinstance(pattern_fields, list) and pattern_fields:
-		from jarvis.learning import draft_fills
-
-		_filled_args, _pattern_filled, _pattern_suggested = draft_fills.apply_to_create(
-			{"doctype": doctype, "values": values},
-			conversation,
-			frappe.session.user,
-			only_fields={f for f in pattern_fields if isinstance(f, str)},
-		)
-		if _pattern_filled:
-			values = _filled_args["values"]
-			args = {"doctype": doctype, "values": values}
-			draft_fills.record_uses(doctype, values, _pattern_filled, conversation)
-
 	# Surface a failed apply through the SAME {ok:false, error} envelope the
 	# model/confirm paths use (rich detail + hint), instead of leaking Frappe's
 	# raw 403/417 to the SPA. ``mark`` lets _translate_write_error harvest only

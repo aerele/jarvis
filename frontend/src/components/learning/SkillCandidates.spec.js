@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import fs from "node:fs";
+import path from "node:path";
 
 /** Review > Skill candidates: org-level list with Apply to skills / Reject; History on demand. */
 
@@ -118,11 +120,38 @@ describe("SkillCandidates", () => {
 		await flushPromises();
 		expect(api.listCandidateHistory).not.toHaveBeenCalled();
 		expect(w.text()).not.toContain("Naming series ACC-SINV");
-		await btn(w, "History").trigger("click");
+		await w.setProps({ history: true }); // the host's History button
 		await flushPromises();
+		expect(api.listCandidateHistory).toHaveBeenCalledTimes(1);
 		expect(w.text()).toContain("Naming series ACC-SINV");
 		expect(w.text()).toContain("Applied");
-		await btn(w, "Back to candidates").trigger("click");
+		expect(w.text()).not.toContain("Quotations are usually valid");
+		await w.setProps({ history: false }); // Back to candidates
 		expect(w.text()).toContain("Quotations are usually valid");
+	});
+
+	it("has no History button of its own (it is on the host's tab row)", async () => {
+		api.listSkillCandidates.mockResolvedValue({ rows: [ROW] });
+		const w = mount(SkillCandidates);
+		await flushPromises();
+		expect(btn(w, "History")).toBeFalsy();
+	});
+});
+
+describe("Review tab: the History button sits on the tab row", () => {
+	// ReviewTab is too large to mount here, so read its template.
+	const src = fs.readFileSync(
+		path.resolve(__dirname, "../../pages/skills/ReviewTab.vue"),
+		"utf8"
+	);
+
+	it("is in the same row as the queue tabs, pushed right", () => {
+		const row = src.slice(src.indexOf("setQueueType('promotions')"), src.indexOf("<SyncPill"));
+		expect(row).toMatch(/class="ml-auto"/);
+		expect(row).toContain("candidatesHistory ? 'Back to candidates' : 'History'");
+	});
+
+	it("drives the candidates list through v-model:history", () => {
+		expect(src).toContain('v-model:history="candidatesHistory"');
 	});
 });

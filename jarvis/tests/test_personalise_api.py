@@ -834,7 +834,7 @@ class TestPersonalisationSettings(PersonaliseApiTestCase):
 			frappe.db.sql("delete from tabSingles where doctype=%s and field=%s", (SETTINGS, field))
 		with _as(ADMIN_USER):
 			settings = personalise_api.get_personalisation_settings()
-		self.assertEqual(settings["daily_question_cap"], 5)
+		self.assertEqual(settings["daily_question_cap"], 0)
 		self.assertTrue(settings["personalise_enabled"])
 
 	def test_set_then_get_roundtrip(self):

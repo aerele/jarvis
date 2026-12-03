@@ -557,8 +557,6 @@ scheduler_events = {
 		"jarvis.learning.chat_mining.process_daily",
 		# Settle in-chat preference cards left unanswered for a day.
 		"jarvis.learning.preference_suggest.daily_housekeeping",
-		# Close Behavioural Learning fills whose card was never confirmed.
-		"jarvis.learning.draft_fills.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -776,15 +774,6 @@ for _holiday_dt, _holiday_events in (
 		if isinstance(_holiday_handlers, str):
 			_holiday_handlers = doc_events[_holiday_dt][_holiday_event] = [_holiday_handlers]
 		_holiday_handlers.append(_HOLIDAY_ROTATE)
-
-# Behavioural Learning draft fills: when a Sales Invoice / Sales Order is created,
-# compare it with the values Jarvis auto-filled into its card (kept or changed; a
-# change may silently forget the pattern). setdefault + append, like above.
-for _fill_dt in ("Sales Invoice", "Sales Order"):
-	_fill_handlers = doc_events.setdefault(_fill_dt, {}).setdefault("after_insert", [])
-	if isinstance(_fill_handlers, str):
-		_fill_handlers = doc_events[_fill_dt]["after_insert"] = [_fill_handlers]
-	_fill_handlers.append("jarvis.learning.draft_fills.on_document_created")
 
 # A pending action never blocks deleting the conversation it points at; the
 # on_trash hook above cleans it up instead.
