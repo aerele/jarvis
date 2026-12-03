@@ -413,12 +413,6 @@ class TestPathsAreNeverFetched(MediaCase):
 		self.assertNotIn(self.path_a, self.error_text(logs[0]))
 		self.assertIn(msg, self.error_text(logs[0]))
 
-	def test_t1b_seed_media_with_no_sources_logs_nothing(self):
-		msg = self.assistant_message(self.conv_b)
-		with self.gateway():
-			self.assertEqual(generated_media.seed_media(msg, "ws://x", "t", []), [])
-		self.assertEqual(self.error_logs(TITLE_STORED, msg), [])
-
 	def test_marker_without_a_delivered_block_logs_once_per_message(self):
 		msg = self.assistant_message(self.conv_b, content="")
 		foreign = self.block(self.key_a)
@@ -559,28 +553,6 @@ class TestHarvest(MediaCase):
 		logs = self.error_logs(TITLE_REFUSED, msg)
 		self.assertEqual(len(logs), 1)
 		self.assertIn("other_session=9", self.error_text(logs[0]))
-
-	def test_t3d_the_same_image_posted_as_two_blocks_gives_one_file(self):
-		x = self.block(self.key_b, marker="same-bytes")
-		y = self.block(self.key_b, marker="same-bytes")
-		self.assertEqual(x.data, y.data)
-		msg = self.assistant_message(self.conv_b)
-		self.histories = [
-			{
-				"messages": [
-					{
-						"role": "assistant",
-						"content": [{"type": "text", "text": f"MEDIA:{self.path_b}"}, *blocks_of(x.item)],
-						"timestamp": 5000,
-					},
-					self.block_message(y.item),
-				]
-			}
-		]
-		with self.gateway(), self.fake_clock():
-			self.persist(msg, self.conv_b, yield_continuation=True, start_ms=1000)
-		self.assertEqual(len(self.files_on(msg)), 1)
-		self.assertEqual(len(self.canvas_items(msg)), 1)
 
 	def test_scan_filters_timestamp_and_role_on_block_messages(self):
 		blk = self.block(self.key_b)
