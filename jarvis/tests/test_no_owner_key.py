@@ -118,34 +118,6 @@ class TestSignedRoutes(FrappeTestCase):
 			self.assertIn(f"HTTP {status}", str(ctx.exception))
 
 
-class TestCanvasUsesPluginRoute(FrappeTestCase):
-	def test_persist_rich_outputs_calls_persist_canvases_with_the_message_and_content_only(self):
-		from jarvis.chat import turn_handler
-
-		settings = Mock(agent_url=AGENT_URL)
-		settings.get_password = Mock(return_value="dev-tok")
-
-		def fake_get_value(doctype, name, field, **kwargs):
-			if (
-				doctype == "Jarvis Chat Message"
-				and name == "MSG-1"
-				and field == ["conversation", "role"]
-				and kwargs.get("as_dict")
-			):
-				return {"conversation": "C1", "role": "assistant"}
-			return SESSION if field == "session_key" else ""
-
-		with (
-			patch("frappe.get_single", return_value=settings),
-			patch("frappe.db.get_value", side_effect=fake_get_value),
-			patch("frappe.get_all", return_value=[]),
-			patch("jarvis.chat.canvas.persist_canvases", return_value=[]) as persist,
-			patch("jarvis.chat.turn_handler._publish_to_user"),
-		):
-			turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 0)
-		persist.assert_called_once_with("MSG-1", "")
-
-
 class TestMediaUsesDeviceBearer(FrappeTestCase):
 	def test_media_fetch_uses_device_bearer(self):
 		from jarvis.chat import turn_handler

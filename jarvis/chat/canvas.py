@@ -266,6 +266,10 @@ def persist_canvases(assistant_msg_name: str, content: str) -> list:
 	if not count:
 		return []
 	_log_removed(assistant_msg_name, count)
-	frappe.db.set_value(MSG, assistant_msg_name, "content", cleaned)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the cleaned reply survives a later failure
+	try:
+		frappe.db.set_value(MSG, assistant_msg_name, "content", cleaned)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the cleaned reply survives a later failure
+	except Exception:
+		frappe.db.rollback()
+		raise
 	return []
