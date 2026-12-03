@@ -201,6 +201,7 @@ def persist_rich_outputs(
 			media_rels,
 			media_urls,
 			yield_continuation,
+			harvest_history,
 		)
 
 
@@ -213,6 +214,7 @@ def _persist_rich_outputs(
 	media_rels: list[str] | None,
 	media_urls: list[dict] | None,
 	yield_continuation: bool,
+	harvest_history: bool = False,
 ) -> None:
 	"""The body of :func:`persist_rich_outputs`, run as the turn owner."""
 	# All four blocks below persist private Files/canvas metadata.  Do one server
