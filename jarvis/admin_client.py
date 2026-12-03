@@ -2040,6 +2040,11 @@ def get_generated_media(since_ms: int = 0) -> list[dict]:
 	container (admin → fleet → container disk). Returns a list of
 	``{filename, mime, size, mtime_ms, b64}`` (capped by the fleet agent).
 
+	Tenant-wide and unscoped: never attach its items to a user's chat (jarvis OD-7). Only an
+	Admin that carries the OD-7 change (``fetch_generated_media`` answers an empty list) returns
+	``[]``; an older Admin still returns the real listing. The bench no longer calls this
+	function (``generated_media.persist_generated_images`` is a no-op).
+
 	Best-effort: the caller swallows failures - a missing generated image must
 	never fail a chat turn. Read-only on the container (no restart).
 	"""
