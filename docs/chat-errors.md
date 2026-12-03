@@ -369,6 +369,30 @@ in the period (the switch is off, or no plain empty reply passed the rules). The
   with no reply text can wait on the desktop chat for the silent-run resync
   before its error card shows.
 
+### On-call: imagegen pull is off
+
+The bench no longer attaches images from the tenant-wide fleet pull to a chat turn (jarvis
+OD-7). The pull reads one `codex-home` that every user of the tenant shares and carries no
+session id, so it could show one user's generated image in another user's chat. Each call of
+`generated_media.persist_generated_images` now writes one INFO line on the logger
+`jarvis.chat.generated_media` (`logs/jarvis.chat.generated_media.log`, in the bench `logs/` and
+the site `logs/`):
+
+```
+imagegen pull skipped: no per-turn key message=<name> conversation=<name>
+```
+
+One line means one call: a retried finalize writes a second line. The line is at INFO and the
+logger is pinned to INFO, so it shows at the production log level. It is not an error and no
+Error Log row goes with it.
+
+- A user says "the image did not show": a codex image now arrives only as a gateway `image`
+  block. If the tenant's agent runtime does not send that block, the reply text stays and the
+  image does not show. Fix: upgrade the agent runtime on that tenant. Do not turn the pull back on.
+- A recovered reply (snapshot recovery) has no media-block path, so it shows no inline image.
+- To see how often it runs: `grep -c "imagegen pull skipped" logs/jarvis.chat.generated_media.log`.
+- Do not revert this change to bring the images back. A revert re-opens the leak.
+
 ### Log lines
 
 These lines go to `logs/jarvis.chat.latency.log` (in the bench `logs/` and the

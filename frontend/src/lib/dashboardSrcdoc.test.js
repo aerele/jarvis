@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import {
 	buildSrcdoc,
 	parseSourcesBlock,
@@ -489,4 +490,373 @@ test("ECharts default theme: init(el) gets the theme palette, an explicit theme 
 test("ECharts default theme: no-op without echarts or a theme", () => {
 	new Function("window", ECHARTS_THEME_JS)({});
 	new Function("window", ECHARTS_THEME_JS)({ JARVIS_THEME: { palette: ["#fff"] } });
+});
+
+// Pull asRows out of the runtime text and run it (the runtime itself needs a
+// browser, so there is no harness that executes all of RUNTIME_JS).
+function loadAsRows() {
+	const m = RUNTIME_JS.match(/function asRows\([^)]*\) \{[\s\S]*?\n\t\}/);
+	assert.ok(m, "asRows is in the runtime");
+	return new Function(`${m[0]}; return asRows;`)();
+}
+
+test("asRows: run_report {columns, rows} is a rows array that also has .rows/.columns", () => {
+	const asRows = loadAsRows();
+	const out = asRows({ columns: [{ fieldname: "a" }], rows: [{ a: 1 }, { a: 2 }] });
+	assert.ok(Array.isArray(out));
+	assert.equal(out.filter((x) => x.a > 1).length, 1);
+	const { rows, columns } = out;
+	assert.equal(rows, out);
+	assert.deepEqual(columns, [{ fieldname: "a" }]);
+	assert.deepEqual(Object.keys(out), ["0", "1"]);
+	assert.equal(JSON.stringify(out), '[{"a":1},{"a":2}]');
+});
+
+test("asRows: query/get_list arrays and non-report values are unchanged", () => {
+	const asRows = loadAsRows();
+	const arr = [{ a: 1 }];
+	assert.equal(asRows(arr), arr);
+	assert.ok(!("rows" in arr));
+	assert.equal(asRows(null), null);
+	assert.equal(asRows(5), 5);
+	assert.deepEqual(asRows({ columns: [] }), { columns: [] });
+});
+
+test("RUNTIME_JS: data:result resolves through asRows", () => {
+	assert.ok(RUNTIME_JS.includes("asRows(d.rows, d.complete, rec && rec.onRead)"));
+});
+
+// The canvas posts the reply with postMessage; structuredClone is the same
+// algorithm, and it drops non-index array properties, so `complete` rides on
+// the message and asRows re-attaches it.
+function receive(reply) {
+	const msg = structuredClone({ jarvis: 1, type: "data:result", id: "1", ok: true, ...reply });
+	return loadAsRows()(msg.rows, msg.complete);
+}
+
+for (const complete of [false, true]) {
+	test(`asRows: a query/get_list array gets complete=${complete} (hidden) and no .columns`, () => {
+		const out = receive({ rows: [{ a: 1 }], complete });
+		assert.equal(out.complete, complete);
+		assert.deepEqual(Object.keys(out), ["0"]);
+		assert.equal(JSON.stringify(out), '[{"a":1}]');
+		assert.equal(out.columns, undefined);
+		assert.ok(!("rows" in out));
+	});
+}
+
+test("asRows: an array whose message carries no complete leaves it undefined", () => {
+	const out = receive({ rows: [{ a: 1 }] });
+	assert.equal(out.complete, undefined);
+	assert.ok(!("complete" in out));
+});
+
+test("asRows: a run_report payload keeps .rows/.columns and gets complete (hidden)", () => {
+	const out = receive({
+		rows: { columns: [{ fieldname: "a" }], rows: [{ a: 1 }] },
+		complete: false,
+	});
+	assert.equal(out.complete, false);
+	assert.equal(out.rows, out);
+	assert.deepEqual(out.columns, [{ fieldname: "a" }]);
+	assert.deepEqual(Object.keys(out), ["0"]);
+	assert.equal(JSON.stringify(out), '[{"a":1}]');
+	assert.equal(receive({ rows: { columns: [], rows: [] }, complete: true }).complete, true);
+});
+
+test("asRows: a run_report payload without complete leaves it undefined", () => {
+	const out = receive({ rows: { columns: [], rows: [] } });
+	assert.ok(!("complete" in out));
+});
+
+// ── jarvis.filters(): the applied filter values, written into the srcdoc ──────
+// The runtime needs a browser, so run the inlined <script> blocks of a real
+// buildSrcdoc output in a bare vm context with just enough window/document.
+function bootSrcdoc(doc) {
+	const posted = [];
+	const sandbox = {
+		document: {
+			readyState: "loading",
+			addEventListener() {},
+			getElementById: () => null,
+		},
+		setTimeout,
+		clearTimeout,
+	};
+	sandbox.window = sandbox;
+	sandbox.parent = { postMessage: (m) => posted.push(m) };
+	sandbox.addEventListener = () => {};
+	vm.createContext(sandbox);
+	const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	for (const code of scripts) vm.runInContext(code, sandbox);
+	return { jarvis: sandbox.jarvis, posted, scripts, win: sandbox };
+}
+
+// The vm realm has its own Object.prototype; compare through a JSON round trip.
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+const COMPANY = { company: { value: "Acme Ltd", label: "Acme Limited" } };
+
+test("filters: the applied values and labels are written into the srcdoc as JSON", () => {
+	const doc = buildSrcdoc("<div>x</div>", { filters: COMPANY });
+	assert.ok(doc.includes(JSON.stringify(COMPANY)));
+});
+
+test("filters: `<` is escaped so no value can close the script tag", () => {
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: "A<B", label: "A<B" } },
+	});
+	assert.ok(doc.includes("A\\u003cB"));
+	assert.ok(!doc.includes("A<B"));
+});
+
+test("filters: U+2028 and U+2029 are escaped", () => {
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: "a\u2028b\u2029c", label: "x" } },
+	});
+	assert.ok(!doc.includes("\u2028") && !doc.includes("\u2029"));
+	assert.equal(bootSrcdoc(doc).jarvis.filters().company.value, "a\u2028b\u2029c");
+});
+
+test("SECURITY: a value that closes the script tag cannot break out and is read back as text", () => {
+	const evil = "</script><img src=x onerror=alert(1)>";
+	const doc = buildSrcdoc("<div>x</div>", {
+		filters: { company: { value: evil, label: evil } },
+	});
+	assert.ok(!doc.includes("<img"));
+	const opens = doc.match(/<script/g).length;
+	assert.equal(doc.match(/<\/script>/g).length, opens);
+	const { jarvis } = bootSrcdoc(doc);
+	assert.equal(jarvis.filters().company.value, evil);
+	assert.equal(jarvis.filters().company.label, evil);
+});
+
+test("filters: jarvis.filters() answers at boot, before any data message", () => {
+	const { jarvis, posted } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	assert.deepEqual(plain(jarvis.filters()), COMPANY);
+	assert.deepEqual(posted, []);
+});
+
+test("filters: jarvis.filters() returns a fresh copy each call", () => {
+	const { jarvis } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	const first = jarvis.filters();
+	first.company.value = "Other";
+	first.extra = { value: "1", label: "1" };
+	assert.deepEqual(plain(jarvis.filters()), COMPANY);
+	assert.notEqual(jarvis.filters(), jarvis.filters());
+});
+
+test("filters: jarvis.filters() is {} without declared filters", () => {
+	assert.deepEqual(plain(bootSrcdoc(buildSrcdoc("<div>x</div>")).jarvis.filters()), {});
+	assert.deepEqual(
+		plain(bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: {} })).jarvis.filters()),
+		{}
+	);
+});
+
+test("filters: the author cannot reach the values through a window global", () => {
+	const { win } = bootSrcdoc(buildSrcdoc("<div>x</div>", { filters: COMPANY }));
+	assert.equal(
+		Object.keys(win).some((k) => /filter/i.test(k)),
+		false
+	);
+});
+
+// ── partial-data note: a cut source whose `complete` the page never read ──────
+// A small fake DOM + manual clock around the real runtime, so the 1.5 s idle
+// window is exercised without waiting.
+function fakeEl(tag) {
+	return {
+		tagName: tag,
+		attrs: {},
+		style: {},
+		parentNode: null,
+		textContent: "",
+		setAttribute(k, v) {
+			this.attrs[k] = v;
+		},
+	};
+}
+
+function bootRuntime(sourceNames) {
+	const posted = [];
+	const handlers = {};
+	const timers = new Map();
+	let tid = 0;
+	let now = 0;
+	const children = [];
+	const body = {
+		scrollHeight: 0,
+		appendChild(el) {
+			el.parentNode = body;
+			children.push(el);
+		},
+		removeChild(el) {
+			children.splice(children.indexOf(el), 1);
+			el.parentNode = null;
+		},
+	};
+	const sourcesJson = JSON.stringify({
+		sources: sourceNames.map((n) => ({ source_name: n, tool: "query", spec: {} })),
+	});
+	const win = {
+		document: {
+			readyState: "complete",
+			body,
+			addEventListener() {},
+			getElementById: (id) =>
+				id === "jarvis-sources" ? { textContent: sourcesJson } : null,
+			createElement: fakeEl,
+		},
+		setTimeout: (fn, ms) => (timers.set(++tid, { fn, at: now + ms }), tid),
+		clearTimeout: (id) => timers.delete(id),
+		setInterval: () => 0,
+		clearInterval() {},
+		addEventListener: (type, fn) => (handlers[type] = fn),
+		parent: { postMessage: (m) => posted.push(m) },
+	};
+	win.window = win;
+	vm.createContext(win);
+	vm.runInContext(RUNTIME_JS, win);
+	const advance = (ms) => {
+		now += ms;
+		for (const [id, t] of [...timers]) {
+			if (t.at > now || !timers.has(id)) continue;
+			timers.delete(id);
+			t.fn();
+		}
+	};
+	// Ask for a source; answer() replies later, so a request can stay in flight.
+	const ask = (name) => {
+		const promise = win.jarvis.data(name);
+		const req = posted.filter((m) => m.type === "data").pop();
+		const answer = (rows, complete) => {
+			const reply = { jarvis: 1, type: "data:result", id: req.id, ok: true, rows };
+			if (complete !== undefined) reply.complete = complete;
+			handlers.message({ source: win.parent, data: reply });
+			return promise;
+		};
+		return { answer };
+	};
+	const load = (name, rows, complete) => ask(name).answer(rows, complete);
+	return { ask, load, advance, children, note: () => children[0] };
+}
+
+const IDLE = 1500;
+const rowsOf = (n) => Array.from({ length: n }, (_, i) => ({ i }));
+
+test("partial note: shown when a cut source's complete flag is never read", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE - 1);
+	assert.equal(rt.children.length, 0, "not before the idle window ends");
+	rt.advance(1);
+	assert.equal(rt.children.length, 1);
+	const note = rt.note();
+	assert.equal(
+		note.textContent,
+		"Partial data: orders returned only the first 3 rows; more exist."
+	);
+	assert.equal(note.attrs.role, "status");
+	assert.equal(note.attrs["aria-live"], "polite");
+	assert.match(note.style.cssText, /var\(--jd-muted/);
+	assert.doesNotMatch(note.style.cssText, /#[0-9a-f]{3,6}|rgb|hsl/i);
+});
+
+test("partial note: a page that reads .complete gets no note", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	assert.equal(rows.complete, false);
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: reading the flag after the note shows removes it", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rows.complete, false);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: none for complete true or an absent flag", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	await rt.load("a", rowsOf(2), true);
+	await rt.load("b", rowsOf(2));
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: two cut sources share one element naming both", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	await rt.load("a", rowsOf(1), false);
+	await rt.load("b", rowsOf(5), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(
+		rt.note().textContent,
+		"Partial data: a returned only the first 1 row; b returned only the first 5 rows; more exist."
+	);
+});
+
+test("partial note: waits while another request is in flight", async () => {
+	const rt = bootRuntime(["a", "b"]);
+	const slow = rt.ask("b");
+	await rt.load("a", rowsOf(2), false);
+	rt.advance(IDLE * 3);
+	assert.equal(rt.children.length, 0, "b is still pending, so the check keeps waiting");
+	await slow.answer(rowsOf(1), true);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+});
+
+test("partial note: a later complete run of the same source clears it; a re-run updates it", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	const note = rt.note();
+	await rt.load("orders", rowsOf(4), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1, "no duplicate");
+	assert.equal(rt.note(), note);
+	assert.match(note.textContent, /first 4 rows/);
+	await rt.load("orders", rowsOf(9), true);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 0);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.note(), note, "the same element is reused");
+});
+
+test("partial note: the data the page gets is unchanged", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	assert.equal(JSON.stringify(rows), '[{"i":0},{"i":1}]');
+	assert.deepEqual(Object.keys(rows), ["0", "1"]);
+	const d = Object.getOwnPropertyDescriptor(rows, "complete");
+	assert.equal(d.enumerable, false);
+	assert.equal(typeof d.get, "function");
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1, "serializing and key listing did not count as a read");
+});
+
+test("partial note: source names are set as text, never parsed as markup", async () => {
+	const evil = "<img src=x onerror=alert(1)>";
+	const rt = bootRuntime([evil]);
+	await rt.load(evil, rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(
+		rt.note().textContent,
+		`Partial data: ${evil} returned only the first 2 rows; more exist.`
+	);
+	assert.ok(!("innerHTML" in rt.note()));
+	assert.ok(
+		!/innerHTML/.test(
+			RUNTIME_JS.slice(
+				RUNTIME_JS.indexOf("var partialNote"),
+				RUNTIME_JS.indexOf("function boot")
+			)
+		)
+	);
 });
