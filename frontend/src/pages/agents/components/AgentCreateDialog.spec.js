@@ -11,7 +11,8 @@ vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
 import AgentCreateDialog from "./AgentCreateDialog.vue";
 
-const mountWizard = () => mount(AgentCreateDialog, { props: { modelValue: true } });
+const mountWizard = (extra = {}) =>
+	mount(AgentCreateDialog, { props: { modelValue: true, ...extra } });
 const click = (w, label) => w.find(`[data-label='${label}']`).trigger("click");
 
 beforeEach(() => {
@@ -34,6 +35,43 @@ describe("AgentCreateDialog wizard", () => {
 		const html = w.html();
 		expect(html.indexOf("data-look-preview")).toBeLessThan(html.indexOf('data-label="Name"'));
 		expect(html.indexOf('data-label="Name"')).toBeLessThan(html.indexOf("data-shapes"));
+	});
+
+	it("shows the face once and the typed name as a head on every step", async () => {
+		const w = mountWizard();
+		expect(w.findAll("[data-look-preview]")).toHaveLength(1);
+		expect(w.find("[data-head-name]").text()).toBe("Your new agent");
+		expect(w.find("[data-head-name]").classes()).toContain("text-ink-gray-6");
+		await w.find("input.fc").setValue("Sales bot");
+		for (let i = 0; i < 2; i++) {
+			expect(w.findAll("[data-look-preview]")).toHaveLength(1);
+			expect(w.find("[data-head-name]").text()).toBe("Sales bot");
+			await click(w, "Next");
+		}
+		expect(w.findAll("[data-look-preview]")).toHaveLength(1);
+	});
+
+	it("the job prop fills step 2, and the chosen starter looks selected", async () => {
+		const w = mountWizard({ job: "Watch stock and tell me early." });
+		await w.find("input.fc").setValue("Stock bot");
+		await click(w, "Next");
+		expect(w.find("textarea.fc").element.value).toBe("Watch stock and tell me early.");
+		expect(w.find("textarea.fc").attributes("data-label")).toBe("Its job");
+		expect(w.text()).toContain("Or start from");
+		await click(w, "Watch stock levels");
+		expect(w.find("[data-selected='true']").attributes("data-label")).toBe(
+			"Watch stock levels"
+		);
+	});
+
+	it("step 3 rows: two green checks and a lock, and the hint", async () => {
+		const w = mountWizard();
+		await w.find("input.fc").setValue("Stock bot");
+		await click(w, "Next");
+		await click(w, "Next");
+		const icons = w.findAll("[data-ability-lines] i").map((i) => i.attributes("name"));
+		expect(icons).toEqual(["check-circle", "check-circle", "lock"]);
+		expect(w.text()).toContain("You can change all of this later in its settings.");
 	});
 
 	it("shows no step counter on any step", async () => {
@@ -59,7 +97,7 @@ describe("AgentCreateDialog wizard", () => {
 		await click(w, "Create");
 		await flushPromises();
 		expect(api.createAgent).toHaveBeenCalledWith(
-			expect.objectContaining({ avatar_shape: "hexagon", avatar_color: "#db2777" }),
+			expect.objectContaining({ avatar_shape: "hexagon", avatar_color: "#db2777" })
 		);
 	});
 
@@ -160,7 +198,7 @@ describe("AgentCreateDialog wizard", () => {
 		});
 		let openAtPush = null;
 		router.push.mockImplementation(
-			() => (openAtPush = w.emitted("update:modelValue")?.at(-1)?.[0]),
+			() => (openAtPush = w.emitted("update:modelValue")?.at(-1)?.[0])
 		);
 		await w.find("input.fc").setValue("Stock bot");
 		await click(w, "Next");
@@ -177,7 +215,7 @@ describe("AgentCreateDialog wizard", () => {
 	it("never hands the new agent to the root chat", async () => {
 		const src = (await import("node:fs")).readFileSync(
 			"src/pages/agents/components/AgentCreateDialog.vue",
-			"utf8",
+			"utf8"
 		);
 		expect(src).not.toMatch(/chatPrefill|Help me set up/);
 	});
@@ -195,7 +233,7 @@ describe("AgentCreateDialog wizard", () => {
 		await click(w, "Next");
 		await click(w, "Create");
 		await vi.advanceTimersByTimeAsync(0);
-		expect(w.text()).toContain("Getting the agent ready");
+		expect(w.text()).toContain("Getting Stock bot ready. This takes a few seconds.");
 		expect(router.push).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(ua.startUserAgentChat).toHaveBeenCalledTimes(2);
@@ -249,7 +287,7 @@ describe("AgentCreateDialog computer switch", () => {
 		const w = mountWizard();
 		await flushPromises();
 		await toLastStep(w);
-		expect(w.text()).toContain("Give this agent a computer");
+		expect(w.text()).toContain("Give it a computer");
 		expect(w.find("[data-computer-switch] .toggle").element.checked).toBe(true);
 		await click(w, "Create");
 		await flushPromises();

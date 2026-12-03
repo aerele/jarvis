@@ -5,6 +5,9 @@
 			<Button label="Try again" @click="load" />
 		</div>
 		<template v-else>
+			<p class="px-1 text-p-sm text-ink-gray-7">
+				What it remembers about you. Only you see this.
+			</p>
 			<FormControl
 				type="textarea"
 				:rows="10"
@@ -13,9 +16,10 @@
 				@update:modelValue="(v) => (draft = v)"
 			/>
 			<div class="flex items-center justify-between gap-3">
-				<span class="text-p-sm text-ink-gray-5">
-					{{ memory.bytes || 0 }} of {{ memory.max_bytes || 0 }} bytes
-				</span>
+				<span v-if="nearFull" class="text-p-sm text-ink-amber-3" data-memory-full
+					>Almost full.</span
+				>
+				<span v-else />
 				<div class="flex gap-2">
 					<Button
 						label="Clear"
@@ -52,6 +56,11 @@ const draft = ref("");
 const loading = ref(false);
 const busy = ref("");
 const error = ref("");
+// the byte count shows only as a warning, from 90% of the limit
+const nearFull = computed(() => {
+	const max = Number(memory.value.max_bytes) || 0;
+	return max > 0 && (Number(memory.value.bytes) || 0) >= max * 0.9;
+});
 const dirty = computed(() => draft.value !== (memory.value.content || ""));
 
 function apply(m) {

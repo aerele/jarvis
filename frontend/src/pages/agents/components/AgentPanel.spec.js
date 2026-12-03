@@ -39,17 +39,21 @@ vi.mock("./AgentRoutinesSection.vue", () => ({
 	},
 }));
 vi.mock("./AgentAppsSection.vue", () => ({
-	default: { template: "<div data-section='apps' />" },
+	default: {
+		emits: ["choose"],
+		template:
+			"<div data-section='apps'><button class='choose' @click=\"$emit('choose')\" /></div>",
+	},
 }));
 vi.mock("./AgentTelegramSection.vue", () => ({
 	default: { template: "<div data-section='telegram' />" },
 }));
 vi.mock("./AgentSettingsDialog.vue", () => ({
 	default: {
-		props: ["modelValue", "agent", "thread"],
+		props: ["modelValue", "agent", "thread", "section"],
 		emits: ["restart", "delete", "updated", "update:modelValue"],
 		template:
-			"<div v-if='modelValue' class='settings' :data-thread='thread'><button class='r' @click=\"$emit('restart')\" /><button class='d' @click=\"$emit('delete')\" /></div>",
+			"<div v-if='modelValue' class='settings' :data-thread='thread' :data-open-at='section'><button class='r' @click=\"$emit('restart')\" /><button class='d' @click=\"$emit('delete')\" /></div>",
 	},
 }));
 vi.mock("./AgentAccessDialog.vue", () => ({ default: { template: "<div class='access' />" } }));
@@ -302,5 +306,14 @@ describe("Delete agent", () => {
 		await flushPromises();
 		expect(err).toHaveBeenCalled();
 		expect(w.emitted("deleted")).toBeFalsy();
+	});
+});
+
+describe("AgentPanel Choose apps", () => {
+	it("opens the settings at the Abilities tab", async () => {
+		const w = mountPanel();
+		expect(w.find(".settings").exists()).toBe(false);
+		await w.find("[data-section='apps'] .choose").trigger("click");
+		expect(w.find(".settings").attributes("data-open-at")).toBe("abilities");
 	});
 });

@@ -14,7 +14,16 @@ const api = vi.hoisted(() => ({
 vi.mock("@/api/agentsFramework", () => api);
 const shell = vi.hoisted(() => ({ openSettings: vi.fn() }));
 vi.mock("@/stores/shell", () => ({ useShellStore: () => shell }));
-vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+// TabButtons: one radio-like button per option (its data-tab hook rides on the button, and the
+// iconRight component, the red dot of a refused tab, renders inside it).
+vi.mock("frappe-ui", async () => ({
+	...(await import("./frappeUiStubs.js")).stubs,
+	TabButtons: {
+		props: ["buttons", "modelValue"],
+		emits: ["update:modelValue"],
+		template: `<div class="tab-buttons"><button v-for="b in buttons" :key="b.value" role="tab" :data-tab="b['data-tab']" :aria-selected="modelValue === b.value ? 'true' : 'false'" @click="$emit('update:modelValue', b.value)">{{ b.label }}<component :is="b.iconRight" v-if="b.iconRight" /></button></div>`,
+	},
+}));
 const syncLoop = vi.hoisted(() => ({ waitForAgentSync: vi.fn() }));
 vi.mock("@/lib/agentSync", () => syncLoop);
 vi.mock("./AgentMemorySection.vue", () => ({
@@ -68,8 +77,7 @@ const more = async (w) => {
 	await w.find("[data-more-options]").trigger("click");
 	return w;
 };
-const activeTab = (w) =>
-	w.find("[role='tab'][aria-selected='true']").find("[data-tab]").attributes("data-tab");
+const activeTab = (w) => w.find("[role='tab'][aria-selected='true']").attributes("data-tab");
 const save = (w) => w.find(".dialog-actions [data-label='Save']");
 
 beforeEach(() => {
@@ -101,7 +109,65 @@ describe("AgentSettingsDialog tabs", () => {
 		const actions = w
 			.findAll(".dialog-actions [data-label]")
 			.map((b) => b.attributes("data-label"));
-		expect(actions).toEqual(["Start over", "Delete agent", "Save"]);
+		// the footer is only the draft's buttons; Start over and Delete live on About
+		expect(actions).toEqual(["Save"]);
+		const other = w.find("[data-section='other-actions']");
+		expect(other.text()).toContain("Other actions");
+		expect(other.text()).toContain("A fresh chat. The old chat is archived.");
+		expect(other.text()).toContain("Deletes its routines and their run history.");
+	});
+
+	it("shows the agent's face and name as the title, and Settings under it", async () => {
+		const w = await mountDialog();
+		expect(w.find("[data-settings-title]").text()).toBe("Sales bot");
+		expect(w.find("[data-settings-sub]").text()).toBe("Settings");
+		const shared = await mountDialog({ agent: agent({ is_owner: false, can_edit: false }) });
+		expect(shared.find("[data-settings-sub]").text()).toBe(
+			"Shared with you. Only the owner can change it."
+		);
+	});
+
+	it("opens the Abilities tab when a card asks for the abilities section", async () => {
+		const w = await mountDialog({ modelValue: false, section: "abilities" });
+		await w.setProps({ modelValue: true });
+		await flushPromises();
+		expect(activeTab(w)).toBe("abilities");
+		expect(w.find("[data-tab-panel='abilities']").exists()).toBe(true);
+	});
+
+	it("shows the Save footer only on About, Abilities, Computer and Telegram", async () => {
+		const w = await mountDialog({ agent: agent({ computer_available: true }) });
+		for (const key of ["about", "abilities", "computer", "telegram"]) {
+			await goTo(w, key);
+			expect(w.find("[data-settings-footer]").exists()).toBe(true);
+		}
+		for (const key of ["logins", "memory"]) {
+			await goTo(w, key);
+			expect(w.find("[data-settings-footer]").exists()).toBe(false);
+		}
+	});
+
+	it("has Start over and Delete on About only", async () => {
+		const w = await mountDialog();
+		expect(w.find("[data-label='Start over']").exists()).toBe(true);
+		expect(w.find("[data-label='Delete']").exists()).toBe(true);
+		await goTo(w, "abilities");
+		expect(w.find("[data-label='Start over']").exists()).toBe(false);
+		expect(w.find("[data-label='Delete']").exists()).toBe(false);
+	});
+
+	it("shows Unsaved changes with Discard once the draft differs, and Discard resets it", async () => {
+		const w = await mountDialog();
+		expect(w.find("[data-unsaved]").exists()).toBe(false);
+		expect(w.find("[data-discard]").exists()).toBe(false);
+		await w.findAll("input.fc")[0].setValue("Bot 2");
+		expect(w.find("[data-unsaved]").text()).toBe("Unsaved changes");
+		expect(save(w).attributes("disabled")).toBeUndefined();
+		await w.find("[data-discard]").trigger("click");
+		expect(w.findAll("input.fc")[0].element.value).toBe("Sales bot");
+		expect(w.find("[data-unsaved]").exists()).toBe(false);
+		expect(save(w).attributes("disabled")).toBeDefined();
+		expect(api.updateAgent).not.toHaveBeenCalled();
 	});
 
 	it("shows no Computer tab where the site has no computer, and still the Logins tab", async () => {
@@ -158,7 +224,7 @@ describe("AgentSettingsDialog tabs", () => {
 	it("asks the panel to start over or delete", async () => {
 		const w = await mountDialog();
 		await w.find("[data-label='Start over']").trigger("click");
-		await w.find("[data-label='Delete agent']").trigger("click");
+		await w.find("[data-label='Delete']").trigger("click");
 		expect(w.emitted("restart")).toHaveLength(1);
 		expect(w.emitted("delete")).toHaveLength(1);
 	});
@@ -242,7 +308,7 @@ describe("AgentSettingsDialog, abilities", () => {
 	it("says in one sentence what every agent can do, with no level choice", async () => {
 		const w = await goTo(await mountDialog(), "abilities");
 		expect(w.find("[data-ability-line]").text()).toBe(
-			"Reads and changes your ERP records. Every change asks you first."
+			"Reads and changes them. Every change asks you first."
 		);
 		expect(w.find("[data-ability-lines]").exists()).toBe(false);
 		expect(w.text()).not.toContain("Read only");
@@ -277,7 +343,9 @@ describe("AgentSettingsDialog for a shared person", () => {
 		expect(save(w).exists()).toBe(false);
 		// no Switched on for a shared person: only the owner switches an agent off
 		expect(w.find("[data-section='enabled']").exists()).toBe(false);
-		expect(w.findAll("input.fc")[0].attributes("disabled")).toBeDefined();
+		// plain text, not disabled inputs
+		expect(w.find("[data-name]").text()).toBe("Sales bot");
+		expect(w.find("input.fc").exists()).toBe(false);
 	});
 
 	it("still has their own memory", async () => {
@@ -348,7 +416,7 @@ describe("AgentSettingsDialog computer section", () => {
 	it("shows the switch and its help, and the sites field only while it is on", async () => {
 		let w = await mountAt("computer", { agent: withComputer() });
 		const s = w.find("[data-section='computer']");
-		expect(s.text()).toContain("Give this agent a computer");
+		expect(s.text()).toContain("Give it a computer");
 		expect(s.text()).toContain(
 			"A private browser for the person chatting. It starts empty each time."
 		);
@@ -547,7 +615,7 @@ describe("AgentSettingsDialog Logins tab", () => {
 	it("says No saved logins yet. when there are none", async () => {
 		const w = await mountAt("logins", { agent: withLogins() });
 		await flushPromises();
-		expect(w.find("[data-logins-empty]").text()).toBe("No saved logins yet.");
+		expect(w.find("[data-logins-empty]").text()).toContain("No saved logins yet");
 	});
 
 	it("while logins are off: still a tab, one line, no Add and no list call", async () => {
@@ -574,7 +642,8 @@ describe("AgentSettingsDialog Logins tab", () => {
 		await flushPromises();
 		expect(api.saveSiteLogin).toHaveBeenCalledTimes(1);
 		expect(api.updateAgent).not.toHaveBeenCalled();
-		expect(save(w).attributes("disabled")).toBeDefined();
+		// the Logins tab has no settings Save at all
+		expect(save(w).exists()).toBe(false);
 	});
 
 	it("keeps the dialog's fixed height and its one panel wrapper", async () => {
@@ -654,7 +723,7 @@ describe("AgentSettingsDialog apps", () => {
 			["slack", false],
 		]);
 		expect(w.find("[data-section='apps']").text()).toContain(
-			"It uses only the apps you tick."
+			"Tick the ones this agent may use; it uses no others."
 		);
 		expect(w.find("[data-section='apps']").text()).not.toMatch(/[_\u2013\u2014]/);
 		expect(save(w).attributes("disabled")).toBeDefined();
@@ -702,7 +771,7 @@ describe("AgentSettingsDialog apps", () => {
 		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "" });
 		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
 		const empty = w.find("[data-apps-empty]");
-		expect(empty.text()).toContain("You have no connected apps.");
+		expect(empty.text()).toContain("No apps connected yet");
 		await empty.find("[data-label='Connect apps']").trigger("click");
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
@@ -803,7 +872,7 @@ describe("AgentSettingsDialog Telegram section", () => {
 
 	it("has the switch and, only while it is on, the token field and the read only line", async () => {
 		const w = await mountAt("telegram", { agent: withBot() });
-		expect(sec(w).text()).toContain("Let people reach this agent on Telegram");
+		expect(sec(w).text()).toContain("Chat with it on Telegram");
 		expect(sec(w).find("input.fc").exists()).toBe(false);
 		expect(w.text()).not.toContain("only read");
 		await sw(w).setValue(true);
@@ -812,7 +881,7 @@ describe("AgentSettingsDialog Telegram section", () => {
 		expect(field.attributes("data-label")).toBe("Bot token");
 		expect(sec(w).text()).toContain("Paste the token from BotFather. It is stored encrypted.");
 		expect(sec(w).text()).toContain(
-			"On Telegram this agent can only read. People link their own Telegram from the panel."
+			"Each person links their own Telegram once, from the panel."
 		);
 	});
 

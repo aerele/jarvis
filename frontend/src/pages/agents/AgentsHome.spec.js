@@ -26,10 +26,10 @@ vi.mock("./components/AgentPanel.vue", () => ({
 }));
 vi.mock("./components/AgentCreateDialog.vue", () => ({
 	default: {
-		props: ["modelValue"],
+		props: ["modelValue", "job"],
 		emits: ["created"],
 		template:
-			"<div v-if='modelValue' class='create'><button class='made' @click=\"$emit('created', { name: 'UA-9', agent_name: 'Nine' })\" /></div>",
+			"<div v-if='modelValue' class='create' :data-job='job'><button class='made' @click=\"$emit('created', { name: 'UA-9', agent_name: 'Nine' })\" /></div>",
 	},
 }));
 
@@ -138,7 +138,7 @@ describe("AgentsHome states", () => {
 	it("no agents: the empty state with New agent, and no thread is started", async () => {
 		api.listAgents.mockResolvedValue([]);
 		const w = await mountHome();
-		expect(w.text()).toContain("No agents yet");
+		expect(w.text()).toContain("Make your first agent");
 		expect(w.find("[data-label='New agent']").exists()).toBe(true);
 		expect(ua.startUserAgentChat).not.toHaveBeenCalled();
 		expect(router.replace).not.toHaveBeenCalled();
@@ -159,7 +159,29 @@ describe("AgentsHome states", () => {
 		api.listAgents.mockResolvedValue([]);
 		const w = await mountHome();
 		expect(w.find("[data-label='New agent']").attributes("disabled")).toBeDefined();
-		expect(w.find(".tooltip[data-text*='5']").exists()).toBe(true);
+		expect(w.find("[data-limit]").text()).toContain("5");
+		expect(w.find("[data-starter]").exists()).toBe(false);
+		expect(w.text()).not.toContain("Or start from a job");
+	});
+
+	it("empty page: three starter cards; a click opens the dialog with that job", async () => {
+		api.listAgents.mockResolvedValue([]);
+		const w = await mountHome();
+		expect(w.text()).toContain("An agent does one job for you, every day.");
+		expect(w.text()).toContain("Or start from a job");
+		expect(w.findAll("[data-starter]")).toHaveLength(3);
+		expect(w.text()).toContain("Tells you when an item runs low, and how much to reorder.");
+		expect(w.find(".create").exists()).toBe(false);
+		await w.find("[data-starter='Watch stock levels']").trigger("click");
+		expect(w.find(".create").attributes("data-job")).toMatch(/stock levels/i);
+	});
+
+	it("empty page: the New agent button opens the dialog with no job", async () => {
+		api.listAgents.mockResolvedValue([]);
+		const w = await mountHome();
+		await w.find("[data-label='New agent']").trigger("click");
+		expect(w.find(".create").exists()).toBe(true);
+		expect(w.find(".create").attributes("data-job") || "").toBe("");
 	});
 
 	it("feature off: one line, no button, no thread", async () => {
@@ -168,7 +190,8 @@ describe("AgentsHome states", () => {
 		);
 		api.listAgents.mockResolvedValue([agent("a")]);
 		const w = await mountHome();
-		expect(w.text()).toContain("Agents are not turned on for your workspace.");
+		expect(w.text()).toContain("Agents are not turned on");
+		expect(w.text()).toContain("Ask your workspace admin to turn them on.");
 		expect(w.find("[data-label='New agent']").exists()).toBe(false);
 		expect(ua.startUserAgentChat).not.toHaveBeenCalled();
 	});
@@ -180,7 +203,7 @@ describe("AgentsHome states", () => {
 		api.listAgents.mockResolvedValue([]);
 		await w.find("[data-label='Try again']").trigger("click");
 		await flushPromises();
-		expect(w.text()).toContain("No agents yet");
+		expect(w.text()).toContain("Make your first agent");
 	});
 
 	it("keeps the marketplace reachable from the header", async () => {
@@ -363,7 +386,7 @@ describe("AgentsHome when the agent cannot start (it is off)", () => {
 		expect(w.find("[data-agent='a']").exists()).toBe(false);
 		await w.find(".gone").trigger("click");
 		await flushPromises();
-		expect(w.text()).toContain("No agents yet");
+		expect(w.text()).toContain("Make your first agent");
 	});
 });
 

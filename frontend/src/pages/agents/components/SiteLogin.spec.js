@@ -248,9 +248,9 @@ describe("saved logins (the Logins tab)", () => {
 		expect(w.find("[data-login-line]").text()).toBe("example.com · ann");
 	});
 
-	it("says No saved logins yet. and still offers Add login when there are none", async () => {
+	it("says No saved logins yet and still offers Add login when there are none", async () => {
 		const w = await list();
-		expect(w.find("[data-logins-empty]").text()).toBe("No saved logins yet.");
+		expect(w.find("[data-logins-empty]").text()).toContain("No saved logins yet");
 		expect(w.findAll("[data-login-row]")).toHaveLength(0);
 		expect(w.find("[data-add-login]").exists()).toBe(true);
 	});

@@ -1,6 +1,6 @@
 <template>
-	<div class="flex flex-col gap-3" data-saved-logins>
-		<p class="text-p-sm text-ink-gray-5">
+	<div class="flex flex-col gap-4" data-saved-logins>
+		<p class="px-1 text-p-sm text-ink-gray-7">
 			Logins this agent may use for you. Only you can see yours. The agent never sees a
 			password.
 		</p>
@@ -8,56 +8,77 @@
 			Saved logins are not switched on for this site yet.
 		</p>
 		<template v-else>
-			<p v-if="loading" class="text-p-sm text-ink-gray-5">Loading…</p>
-			<div v-else-if="allowed.length" class="flex flex-col gap-1">
-				<div
-					v-for="r in allowed"
-					:key="r.name"
-					data-login-row
-					class="flex flex-col gap-1 rounded-lg bg-surface-gray-1 px-3 py-2"
-				>
-					<div class="flex items-center gap-3">
-						<span
-							class="flex-1 truncate text-p-base text-ink-gray-8"
-							data-login-line
-							>{{ rowLine(r) }}</span
-						>
-						<Button label="Replace" :data-replace="r.name" @click="openReplace(r)" />
-						<Button label="Delete" :data-delete="r.name" @click="asking = r" />
+			<p v-if="loading" class="px-1 text-p-sm text-ink-gray-7">Loading…</p>
+			<div v-else class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+				<template v-if="allowed.length">
+					<div v-for="r in allowed" :key="r.name" data-login-row class="px-4 py-3">
+						<div class="flex items-center gap-3">
+							<FeatherIcon name="key" class="size-4 shrink-0 text-ink-gray-7" />
+							<div class="min-w-0 flex-1">
+								<div class="truncate text-base text-ink-gray-9" data-login-line>
+									{{ rowLine(r) }}
+								</div>
+								<div
+									v-if="r.no_ask"
+									class="text-p-sm text-ink-gray-7"
+									:data-no-ask="r.name"
+								>
+									Signs in without asking.
+									<Button
+										variant="ghost"
+										label="Ask first"
+										:data-ask-first="r.name"
+										@click="askFirst(r)"
+									/>
+								</div>
+							</div>
+							<Button
+								label="Replace"
+								:data-replace="r.name"
+								@click="openReplace(r)"
+							/>
+							<Button label="Delete" :data-delete="r.name" @click="asking = r" />
+						</div>
 					</div>
-					<div v-if="r.no_ask" class="flex items-center gap-3" :data-no-ask="r.name">
-						<span class="flex-1 text-p-sm text-ink-gray-5"
-							>Signs in without asking.</span
-						>
-						<Button
-							variant="ghost"
-							label="Ask first"
-							:data-ask-first="r.name"
-							@click="askFirst(r)"
-						/>
+				</template>
+				<div v-else class="flex items-center gap-3 px-4 py-3" data-logins-empty>
+					<FeatherIcon name="key" class="size-4 shrink-0 text-ink-gray-7" />
+					<div class="min-w-0 flex-1">
+						<div class="text-base text-ink-gray-9">No saved logins yet</div>
+						<div class="text-p-sm text-ink-gray-7">
+							Add one, or the agent asks you when a site needs it.
+						</div>
 					</div>
 				</div>
-			</div>
-			<p v-else class="text-p-sm text-ink-gray-5" data-logins-empty>No saved logins yet.</p>
-			<div>
-				<Button label="Add login" data-add-login @click="openAdd" />
-			</div>
-			<div v-if="others.length" class="flex flex-col gap-1" data-other-logins>
-				<span class="text-sm text-ink-gray-5">Your other saved logins</span>
-				<div
-					v-for="r in others"
-					:key="r.name"
-					data-other-row
-					class="flex items-center gap-3 rounded-lg bg-surface-gray-1 px-3 py-2"
-				>
-					<span class="flex-1 truncate text-p-base text-ink-gray-8">{{
-						rowLine(r)
-					}}</span>
+				<div class="px-2 py-1">
 					<Button
-						label="Use for this agent"
-						:data-allow="r.name"
-						@click="allowing = r"
+						variant="ghost"
+						label="Add login"
+						iconLeft="plus"
+						data-add-login
+						@click="openAdd"
 					/>
+				</div>
+			</div>
+			<div v-if="others.length" class="flex flex-col gap-2" data-other-logins>
+				<span class="px-1 text-sm text-ink-gray-7">Your other saved logins</span>
+				<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+					<div
+						v-for="r in others"
+						:key="r.name"
+						data-other-row
+						class="flex items-center gap-3 px-4 py-3"
+					>
+						<FeatherIcon name="key" class="size-4 shrink-0 text-ink-gray-7" />
+						<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
+							rowLine(r)
+						}}</span>
+						<Button
+							label="Use for this agent"
+							:data-allow="r.name"
+							@click="allowing = r"
+						/>
+					</div>
 				</div>
 			</div>
 		</template>
@@ -117,7 +138,7 @@
 // never with the settings' Save. While the site has saved logins off, one line shows and nothing
 // loads.
 import { computed, onMounted, ref } from "vue";
-import { Button, Dialog, ErrorMessage } from "frappe-ui";
+import { Button, Dialog, ErrorMessage, FeatherIcon } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
 import { formatDate } from "@/utils/datetime";

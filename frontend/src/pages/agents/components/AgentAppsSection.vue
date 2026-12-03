@@ -28,7 +28,7 @@
 				</div>
 			</div>
 			<Button
-				v-if="!listed.length && agent.is_owner"
+				v-if="!listed.length && agent.is_owner && agent.ability !== 'custom'"
 				data-choose-apps
 				label="Choose apps"
 				@click="emit('choose')"
@@ -102,7 +102,8 @@
 // AgentDTO.apps, in its order) as a stack of logos. A click opens the Apps Dialog: every app of
 // the list, marked Connected when the viewer has connected it (list_my_apps, by key), and the
 // way to connect more: the existing connector catalogue. With no apps, the owner gets
-// "Choose apps" (the Abilities tab of the settings, where the list is ticked).
+// "Choose apps" (the Abilities tab of the settings, where the list is ticked), except a legacy
+// custom agent, whose settings have no such list.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Badge, Button, Dialog, FeatherIcon, FormControl } from "frappe-ui";

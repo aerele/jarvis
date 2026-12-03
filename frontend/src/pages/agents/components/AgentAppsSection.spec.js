@@ -97,6 +97,12 @@ describe("AgentAppsSection row", () => {
 		expect(w.emitted("choose")).toHaveLength(1);
 	});
 
+	it("no apps, legacy custom agent: no Choose apps button", async () => {
+		const w = await mountSection(agent({ apps: [], ability: "custom" }));
+		expect(w.find("[data-apps-summary]").text()).toBe("None chosen yet");
+		expect(w.find("[data-choose-apps]").exists()).toBe(false);
+	});
+
 	it("no apps, shared agent: says so, no button", async () => {
 		const w = await mountSection(agent({ apps: [], is_owner: false }));
 		expect(w.find("[data-apps-summary]").text()).toBe("No apps yet");

@@ -23,32 +23,62 @@
 		</div>
 		<div
 			v-else-if="!limits.feature_enabled"
-			class="flex flex-1 flex-col items-center justify-center gap-1 text-center"
+			class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+			data-feature-off
 		>
-			<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
-			<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
-			<span class="text-p-base text-ink-gray-6"
-				>Agents are not turned on for your workspace.</span
+			<AgentAvatar :avatar="{ shape: 'circle', color: GRAY }" size="xl" sleeping />
+			<span class="mt-3 text-lg font-semibold text-ink-gray-9"
+				>Agents are not turned on</span
+			>
+			<span class="text-p-base text-ink-gray-7"
+				>Ask your workspace admin to turn them on.</span
 			>
 		</div>
 		<div
 			v-else-if="!agents.length"
-			class="flex flex-1 flex-col items-center justify-center gap-1 text-center"
+			class="flex flex-1 flex-col items-center justify-center gap-2 overflow-y-auto px-6 py-8 text-center"
+			data-empty
 		>
-			<FeatherIcon name="cpu" class="size-7.5 text-ink-gray-5" />
-			<span class="mt-2 text-lg font-medium text-ink-gray-8">No agents yet</span>
-			<span class="text-p-base text-ink-gray-6">
-				Create an agent and tell it what to do.
+			<AgentAvatar :avatar="{ shape: 'circle', color: BLUE }" size="xl" animated />
+			<span class="mt-3 text-lg font-semibold text-ink-gray-9">Make your first agent</span>
+			<span class="max-w-sm text-p-base text-ink-gray-7">
+				An agent does one job for you, every day. Tell it what to do in plain words.
 			</span>
-			<Tooltip :text="limitReason" :disabled="limits.can_create">
-				<Button
-					class="mt-3"
-					variant="solid"
-					label="New agent"
-					:disabled="!limits.can_create"
-					@click="createOpen = true"
-				/>
-			</Tooltip>
+			<Button
+				class="mt-2"
+				variant="solid"
+				label="New agent"
+				iconLeft="plus"
+				:disabled="!limits.can_create"
+				@click="openCreate()"
+			/>
+			<span v-if="!limits.can_create" class="max-w-sm text-p-sm text-ink-gray-7" data-limit>
+				{{ limitReason }}
+			</span>
+			<template v-else>
+				<span class="mt-6 text-p-sm text-ink-gray-7">Or start from a job</span>
+				<div class="grid w-full max-w-3xl grid-cols-1 gap-3 sm:grid-cols-3" data-starters>
+					<Button
+						v-for="(s, i) in STARTERS"
+						:key="s.label"
+						variant="ghost"
+						:data-starter="s.label"
+						class="!h-auto !items-start !justify-start !rounded-xl !bg-surface-gray-2 !p-4 !text-left hover:!bg-surface-gray-3 [&>span]:w-full [&>span]:!whitespace-normal"
+						@click="openCreate(s.text)"
+					>
+						<!-- Button puts its slot in a one-line span: one block, allowed to wrap -->
+						<span class="flex flex-col items-start gap-1">
+							<FeatherIcon :name="STARTER_ICONS[i]" class="size-4 text-ink-gray-7" />
+							<span class="mt-1 text-base font-medium text-ink-gray-9">{{
+								s.label
+							}}</span>
+							<span class="text-p-sm font-normal text-ink-gray-7">{{
+								STARTER_SUBS[i]
+							}}</span>
+						</span>
+					</Button>
+				</div>
+			</template>
 		</div>
 		<!-- The agent could not open its chat (it is off, or not synced yet): say why and keep the
 		     panel, which holds the Enabled switch. -->
@@ -60,7 +90,7 @@
 				:disabled="!limits.can_create"
 				:disabled-reason="limitReason"
 				@select="open"
-				@create="createOpen = true"
+				@create="openCreate()"
 			/>
 			<div
 				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"
@@ -82,7 +112,7 @@
 			/>
 		</div>
 
-		<AgentCreateDialog v-model="createOpen" @created="onCreated" />
+		<AgentCreateDialog v-model="createOpen" :job="createJob" @created="onCreated" />
 	</div>
 </template>
 
@@ -93,7 +123,7 @@
 // the legacy hashes on /agents forward there.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Breadcrumbs, Button, FeatherIcon, Tooltip } from "frappe-ui";
+import { Breadcrumbs, Button, FeatherIcon } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import JvSpinner from "@/components/JvSpinner.vue";
 import { startUserAgentChat } from "@/api/userAgents";
@@ -102,8 +132,11 @@ import { lastAgent, openAgentThread, takeRefusedStart } from "@/lib/agentThread"
 import { isAgentUnread } from "@/lib/agentUnread";
 import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
+import { JOB_STARTERS } from "@/lib/agentAbility";
+import { AVATAR_COLORS } from "@/lib/agentAvatar";
 import AgentStrip from "./components/AgentStrip.vue";
 import AgentPanel from "./components/AgentPanel.vue";
+import AgentAvatar from "./components/AgentAvatar.vue";
 import AgentCreateDialog from "./components/AgentCreateDialog.vue";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
@@ -114,6 +147,22 @@ const { agents, limits, limitReason, load, refresh, upsert, remove } = useAgentR
 const loading = ref(true);
 const error = ref("");
 const createOpen = ref(false);
+const createJob = ref("");
+// The empty page: the first three job starters, with an icon and a one-line sub each.
+const STARTERS = JOB_STARTERS.slice(0, 3);
+const STARTER_ICONS = ["users", "clock", "activity"];
+const STARTER_SUBS = [
+	"Drafts a short message for each one who has not replied or paid.",
+	"Every morning: who to chase first.",
+	"Tells you when an item runs low, and how much to reorder.",
+];
+const colorOf = (label) => AVATAR_COLORS.find((c) => c.label === label).value;
+const BLUE = colorOf("Blue");
+const GRAY = colorOf("Gray");
+function openCreate(job = "") {
+	createJob.value = job;
+	createOpen.value = true;
+}
 const selected = ref("");
 const startError = ref("");
 const preparing = ref(false);

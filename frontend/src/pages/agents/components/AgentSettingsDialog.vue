@@ -4,418 +4,606 @@
 		:options="{ title: 'Agent settings', size: '2xl' }"
 		@update:modelValue="(v) => emit('update:modelValue', v)"
 	>
+		<template #body-title>
+			<div class="flex items-center gap-3" data-settings-header>
+				<AgentAvatar :avatar="agent.avatar || {}" size="md" />
+				<div class="min-w-0">
+					<h3
+						class="truncate text-xl font-semibold leading-6 text-ink-gray-9"
+						data-settings-title
+					>
+						{{ agent.agent_name || "Agent" }}
+					</h3>
+					<p class="text-p-sm text-ink-gray-7" data-settings-sub>
+						{{
+							agent.is_owner
+								? "Settings"
+								: "Shared with you. Only the owner can change it."
+						}}
+					</p>
+				</div>
+			</div>
+		</template>
 		<template #body-content>
 			<div class="min-h-[24rem]">
-				<Tabs :tabs="tabs" :modelValue="tabIndex" @update:modelValue="selectTab">
-					<template #tab-item="{ tab }">
-						<button
-							type="button"
-							:data-tab="tab.key"
-							class="flex items-center gap-1.5 py-2.5 text-base text-ink-gray-5 duration-300 ease-in-out hover:text-ink-gray-9 data-[state=active]:text-ink-gray-9"
-						>
-							{{ tab.label }}
-							<span
-								v-if="tab.problem"
-								data-tab-problem
-								class="size-1.5 rounded-full bg-surface-red-5"
+				<TabButtons
+					data-settings-tabs
+					class="w-full [&>div]:flex [&>div]:w-full"
+					:buttons="tabButtons"
+					:modelValue="activeKey"
+					@update:modelValue="selectTab"
+				/>
+				<div class="flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-1 pb-1 pt-4">
+					<!-- About: who it is and what it is for -->
+					<div
+						v-if="activeKey === 'about'"
+						data-tab-panel="about"
+						class="flex flex-col gap-4"
+					>
+						<div class="rounded-xl bg-surface-gray-2 p-4">
+							<AgentLookFields
+								:disabled="!editable"
+								:shape="draft.avatar_shape"
+								:color="draft.avatar_color"
+								@update:shape="(v) => (draft.avatar_shape = v)"
+								@update:color="(v) => (draft.avatar_color = v)"
 							/>
-						</button>
-					</template>
-					<template #tab-panel="{ tab }">
+						</div>
+						<FormControl
+							v-if="editable"
+							type="text"
+							label="Name"
+							:modelValue="draft.agent_name"
+							@update:modelValue="(v) => (draft.agent_name = v)"
+						/>
+						<div v-else class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Name</span>
+							<p data-name class="text-p-base text-ink-gray-9">
+								{{ agent.agent_name }}
+							</p>
+						</div>
+						<FormControl
+							v-if="editable"
+							type="textarea"
+							label="What it is for"
+							:rows="4"
+							:modelValue="draft.instructions"
+							@update:modelValue="(v) => (draft.instructions = v)"
+						/>
+						<div v-else class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">What it is for</span>
+							<p data-brief class="whitespace-pre-wrap text-p-base text-ink-gray-9">
+								{{ agent.instructions }}
+							</p>
+						</div>
+						<FormControl
+							v-if="models.length > 1 && editable"
+							type="select"
+							label="Model"
+							:options="modelOptions"
+							:modelValue="draft.model_ref"
+							@update:modelValue="(v) => (draft.model_ref = v)"
+						/>
+						<div v-else-if="models.length > 1" class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Model</span>
+							<p data-model class="text-p-base text-ink-gray-9">
+								{{ modelLabel }}
+							</p>
+						</div>
+						<!-- Only the owner switches an agent off. -->
 						<div
-							class="flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-1 pb-1 pt-4"
+							v-if="agent.is_owner"
+							data-section="enabled"
+							class="rounded-xl bg-surface-gray-2"
 						>
-							<!-- About: who it is and what it is for -->
-							<div
-								v-if="tab.key === 'about'"
-								data-tab-panel="about"
-								class="flex flex-col gap-5 sm:flex-row"
-							>
-								<AgentLookFields
-									class="shrink-0 sm:w-56"
-									:disabled="!editable"
-									:shape="draft.avatar_shape"
-									:color="draft.avatar_color"
-									@update:shape="(v) => (draft.avatar_shape = v)"
-									@update:color="(v) => (draft.avatar_color = v)"
+							<div class="flex items-center gap-3 px-4 py-3">
+								<FeatherIcon
+									name="power"
+									class="size-4 shrink-0 text-ink-gray-7"
 								/>
-								<div class="flex min-w-0 flex-1 flex-col gap-4">
-									<FormControl
-										type="text"
-										label="Name"
-										:disabled="!editable"
-										:modelValue="draft.agent_name"
-										@update:modelValue="(v) => (draft.agent_name = v)"
-									/>
-									<FormControl
-										v-if="editable"
-										type="textarea"
-										label="What it is for"
-										:rows="4"
-										:modelValue="draft.instructions"
-										@update:modelValue="(v) => (draft.instructions = v)"
-									/>
-									<div v-else class="flex flex-col gap-1.5">
-										<span class="text-xs text-ink-gray-5">What it is for</span>
-										<p
-											data-brief
-											class="whitespace-pre-wrap text-p-base text-ink-gray-8"
-										>
-											{{ agent.instructions }}
-										</p>
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">Switched on</div>
+									<div class="text-p-sm text-ink-gray-7">
+										Off: it stops answering.
 									</div>
-									<FormControl
-										v-if="models.length > 1"
-										type="select"
-										label="Model"
-										:options="modelOptions"
-										:disabled="!editable"
-										:modelValue="draft.model_ref"
-										@update:modelValue="(v) => (draft.model_ref = v)"
+								</div>
+								<Switch
+									:label="'Switched on'"
+									labelClasses="sr-only"
+									class="!py-0"
+									:modelValue="!!draft.enabled"
+									:disabled="!editable"
+									@update:modelValue="(v) => (draft.enabled = v ? 1 : 0)"
+								/>
+							</div>
+						</div>
+						<ErrorMessage :message="errors.about" />
+						<div
+							v-if="agent.is_owner"
+							data-section="other-actions"
+							class="flex flex-col gap-2"
+						>
+							<span class="px-1 text-sm text-ink-gray-7">Other actions</span>
+							<div
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+							>
+								<div v-if="thread" class="flex items-center gap-3 px-4 py-3">
+									<FeatherIcon
+										name="rotate-ccw"
+										class="size-4 shrink-0 text-ink-gray-7"
 									/>
-									<!-- Only the owner switches an agent off. -->
-									<div v-if="agent.is_owner" data-section="enabled">
-										<Switch
-											label="Switched on"
-											:modelValue="!!draft.enabled"
-											:disabled="!editable"
-											@update:modelValue="(v) => (draft.enabled = v ? 1 : 0)"
-										/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">Start over</div>
+										<div class="text-p-sm text-ink-gray-7">
+											A fresh chat. The old chat is archived.
+										</div>
 									</div>
-									<ErrorMessage :message="errors.about" />
+									<Button label="Start over" @click="emit('restart')" />
+								</div>
+								<div class="flex items-center gap-3 px-4 py-3">
+									<FeatherIcon
+										name="trash-2"
+										class="size-4 shrink-0 text-ink-red-4"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-red-4">Delete agent</div>
+										<div class="text-p-sm text-ink-gray-7">
+											Deletes its routines and their run history.
+										</div>
+									</div>
+									<Button theme="red" label="Delete" @click="emit('delete')" />
 								</div>
 							</div>
+						</div>
+					</div>
 
-							<!-- Abilities: one sentence, then the extras -->
+					<!-- Abilities: what it always does, the extras, then its apps -->
+					<div
+						v-else-if="activeKey === 'abilities'"
+						data-tab-panel="abilities"
+						class="flex flex-col gap-4"
+						data-section="abilities"
+					>
+						<div
+							data-section="extras"
+							class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+						>
 							<div
-								v-else-if="tab.key === 'abilities'"
-								data-tab-panel="abilities"
-								class="flex flex-col gap-4"
-								data-section="abilities"
+								v-if="isCustom && (agent.abilities || []).length"
+								class="px-4 py-3"
 							>
 								<ul
-									v-if="isCustom && (agent.abilities || []).length"
 									data-ability-lines
-									class="list-inside list-disc text-p-base text-ink-gray-7"
+									class="list-inside list-disc text-p-base text-ink-gray-8"
 								>
 									<li v-for="(line, i) in agent.abilities" :key="i">
 										{{ line }}
 									</li>
 								</ul>
-								<p v-else data-ability-line class="text-p-base text-ink-gray-7">
-									{{ ABILITY_SENTENCE }}
-								</p>
-								<div data-section="extras" class="flex flex-col gap-4">
-									<div v-for="x in extras" :key="x.key" :data-extra="x.key">
-										<Switch
-											:label="x.label"
-											:description="x.help"
-											:modelValue="!!draft[x.key]"
-											:disabled="!editable"
-											@update:modelValue="(v) => (draft[x.key] = v ? 1 : 0)"
-										/>
-									</div>
-								</div>
-								<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
-								<div
-									v-if="!isCustom"
-									data-section="apps"
-									class="flex flex-col gap-2"
-								>
-									<span class="text-sm text-ink-gray-7">Apps</span>
-									<template v-if="appRows.length">
-										<div
-											v-for="a in appRows"
-											:key="a.key"
-											:data-app="a.key"
-											class="flex items-center gap-3"
-										>
-											<Checkbox
-												:label="a.label"
-												:modelValue="draft.apps.includes(a.key)"
-												:disabled="!editable"
-												@update:modelValue="(v) => tickApp(a.key, v)"
-											/>
-											<Badge
-												v-if="!a.connected"
-												variant="subtle"
-												theme="gray"
-												label="Not connected"
-											/>
-										</div>
-										<p class="text-p-sm text-ink-gray-5">
-											It uses only the apps you tick.
-										</p>
-									</template>
-									<div v-else data-apps-empty class="flex items-center gap-2">
-										<span class="text-p-sm text-ink-gray-5">{{
-											agent.is_owner
-												? "You have no connected apps."
-												: "No apps."
-										}}</span>
-										<Button
-											v-if="agent.is_owner"
-											variant="ghost"
-											label="Connect apps"
-											@click="openConnectors"
-										/>
-									</div>
-								</div>
-								<ErrorMessage :message="errors.abilities" />
 							</div>
-
-							<!-- Computer (the owner's): the switch, the sites, and the rare thing folded away -->
-							<div
-								v-else-if="tab.key === 'computer'"
-								data-tab-panel="computer"
-								data-section="computer"
-								class="flex flex-col gap-4"
-							>
-								<template v-if="agent.is_owner">
-									<div>
-										<Switch
-											label="Give this agent a computer"
-											description="A private browser for the person chatting. It starts empty each time."
-											:modelValue="!!draft.computer"
-											:disabled="!editable"
-											@update:modelValue="
-												(v) => (draft.computer = v ? 1 : 0)
-											"
-										/>
-									</div>
-									<ErrorMessage :message="errors.computer" />
-									<div v-if="draft.computer" class="flex flex-col gap-2">
-										<span class="text-sm text-ink-gray-7"
-											>Sites it may open</span
-										>
-										<div class="flex flex-wrap gap-2">
-											<Button
-												v-for="o in SITE_MODES"
-												:key="o.value"
-												:label="o.label"
-												:variant="
-													draft.computer_sites_mode === o.value
-														? 'solid'
-														: 'subtle'
-												"
-												:disabled="!editable"
-												:aria-pressed="
-													draft.computer_sites_mode === o.value
-														? 'true'
-														: 'false'
-												"
-												:data-sites-mode="o.value"
-												@click="draft.computer_sites_mode = o.value"
-											/>
-										</div>
-										<template v-if="draft.computer_sites_mode === 'list'">
-											<FormControl
-												type="textarea"
-												placeholder="example.com"
-												:rows="3"
-												:disabled="!editable"
-												:modelValue="draft.computer_sites"
-												@update:modelValue="
-													(v) => (draft.computer_sites = v)
-												"
-											/>
-											<p class="text-p-sm text-ink-gray-5">
-												One per line. Use *.example.com for subdomains.
-											</p>
-										</template>
-									</div>
-								</template>
-								<div v-if="agent.is_owner && showMore" class="flex flex-col gap-4">
-									<div>
-										<Button
-											variant="ghost"
-											data-more-options
-											:label="moreOpen ? 'Fewer options' : 'More options'"
-											:iconLeft="moreOpen ? 'chevron-down' : 'chevron-right'"
-											:aria-expanded="moreOpen ? 'true' : 'false'"
-											@click="moreOpen = !moreOpen"
-										/>
-									</div>
-									<div v-if="moreOpen" class="flex flex-col gap-4">
-										<div
-											v-if="agent.is_owner && draft.computer"
-											data-computer-ask
-										>
-											<Switch
-												label="Ask before opening the computer"
-												description="Off: it opens when you ask. People you share it with are always asked."
-												:modelValue="!!draft.computer_ask_first"
-												:disabled="!editable"
-												@update:modelValue="
-													(v) => (draft.computer_ask_first = v ? 1 : 0)
-												"
-											/>
-										</div>
+							<div v-else class="flex items-center gap-3 px-4 py-3">
+								<FeatherIcon
+									name="check-circle"
+									class="size-4 shrink-0 text-ink-gray-7"
+								/>
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">Your ERP records</div>
+									<div data-ability-line class="text-p-sm text-ink-gray-7">
+										{{ ABILITY_SENTENCE }}
 									</div>
 								</div>
+								<Badge variant="subtle" theme="gray" label="Always on" />
 							</div>
-
-							<!-- Logins: the viewer's own saved site logins, saved in their own popup -->
 							<div
-								v-else-if="tab.key === 'logins'"
-								data-tab-panel="logins"
-								data-section="logins"
-								class="flex flex-col gap-4"
+								v-for="x in extras"
+								:key="x.key"
+								:data-extra="x.key"
+								class="flex items-center gap-3 px-4 py-3"
 							>
-								<SavedLoginsList
-									:agent="agent.name"
-									:available="!!agent.logins_available"
+								<FeatherIcon
+									:name="EXTRA_ICONS[x.key] || 'zap'"
+									class="size-4 shrink-0 text-ink-gray-7"
+								/>
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">{{ x.label }}</div>
+									<div class="text-p-sm text-ink-gray-7">{{ x.help }}</div>
+								</div>
+								<Switch
+									:label="x.label"
+									labelClasses="sr-only"
+									class="!py-0"
+									:modelValue="!!draft[x.key]"
+									:disabled="!editable"
+									@update:modelValue="(v) => (draft[x.key] = v ? 1 : 0)"
 								/>
 							</div>
-
-							<!-- Telegram: only the owner sets the bot up -->
+						</div>
+						<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
+						<div v-if="!isCustom" data-section="apps" class="flex flex-col gap-2">
+							<div class="flex items-center justify-between px-1">
+								<span class="text-sm text-ink-gray-7">Apps it may use</span>
+								<Button
+									v-if="agent.is_owner"
+									variant="ghost"
+									label="Connect apps"
+									iconLeft="plus"
+									@click="openConnectors"
+								/>
+							</div>
 							<div
-								v-else-if="tab.key === 'telegram'"
-								data-tab-panel="telegram"
-								data-section="telegram"
-								class="flex flex-col gap-4"
+								v-if="appRows.length"
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
 							>
+								<div
+									v-for="a in appRows"
+									:key="a.key"
+									:data-app="a.key"
+									class="flex items-center gap-3 px-4 py-3"
+								>
+									<span
+										class="flex size-6 shrink-0 items-center justify-center rounded-md border border-outline-gray-1 bg-surface-white"
+									>
+										<ConnectorLogo :preset="a.preset || a.label" :size="15" />
+									</span>
+									<span
+										class="min-w-0 flex-1 truncate text-base text-ink-gray-9"
+										>{{ a.label }}</span
+									>
+									<Badge
+										v-if="!a.connected"
+										variant="subtle"
+										theme="gray"
+										label="Not connected"
+									/>
+									<Checkbox
+										:modelValue="draft.apps.includes(a.key)"
+										:disabled="!editable"
+										:aria-label="a.label"
+										@update:modelValue="(v) => tickApp(a.key, v)"
+									/>
+								</div>
+							</div>
+							<div
+								v-else
+								data-apps-empty
+								class="flex items-center gap-3 rounded-xl bg-surface-gray-2 px-4 py-3"
+							>
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">
+										{{ agent.is_owner ? "No apps connected yet" : "No apps" }}
+									</div>
+									<div v-if="agent.is_owner" class="text-p-sm text-ink-gray-7">
+										Connect an app, then tick it here.
+									</div>
+								</div>
+								<Button
+									v-if="agent.is_owner"
+									label="Connect apps"
+									@click="openConnectors"
+								/>
+							</div>
+							<p v-if="appRows.length" class="px-1 text-p-sm text-ink-gray-7">
+								Your connected apps. Tick the ones this agent may use; it uses no
+								others.
+							</p>
+						</div>
+						<ErrorMessage :message="errors.abilities" />
+					</div>
+
+					<!-- Computer (the owner's): the switch, the sites, and the rare thing folded away -->
+					<div
+						v-else-if="activeKey === 'computer'"
+						data-tab-panel="computer"
+						data-section="computer"
+						class="flex flex-col gap-4"
+					>
+						<template v-if="agent.is_owner">
+							<div class="rounded-xl bg-surface-gray-2">
+								<div class="flex items-center gap-3 px-4 py-3">
+									<FeatherIcon
+										name="monitor"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">
+											Give it a computer
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											A private browser for the person chatting. It starts
+											empty each time.
+										</div>
+									</div>
+									<Switch
+										:label="'Give it a computer'"
+										labelClasses="sr-only"
+										class="!py-0"
+										:modelValue="!!draft.computer"
+										:disabled="!editable"
+										@update:modelValue="(v) => (draft.computer = v ? 1 : 0)"
+									/>
+								</div>
+							</div>
+							<ErrorMessage :message="errors.computer" />
+							<div v-if="draft.computer" class="flex flex-col gap-2">
+								<span class="px-1 text-sm text-ink-gray-7">Sites it may open</span>
+								<div
+									class="flex flex-col gap-3 rounded-xl bg-surface-gray-2 px-4 py-3"
+								>
+									<div class="flex flex-wrap gap-2">
+										<Button
+											v-for="o in SITE_MODES"
+											:key="o.value"
+											:label="o.label"
+											:variant="
+												draft.computer_sites_mode === o.value
+													? 'solid'
+													: 'subtle'
+											"
+											:disabled="!editable"
+											:aria-pressed="
+												draft.computer_sites_mode === o.value
+													? 'true'
+													: 'false'
+											"
+											:data-sites-mode="o.value"
+											@click="draft.computer_sites_mode = o.value"
+										/>
+									</div>
+									<template v-if="draft.computer_sites_mode === 'list'">
+										<FormControl
+											type="textarea"
+											placeholder="example.com"
+											:rows="3"
+											:disabled="!editable"
+											:modelValue="draft.computer_sites"
+											@update:modelValue="(v) => (draft.computer_sites = v)"
+										/>
+										<p class="text-p-sm text-ink-gray-7">
+											One per line. Use *.example.com for subdomains.
+										</p>
+									</template>
+								</div>
+							</div>
+						</template>
+						<div v-if="agent.is_owner && showMore" class="flex flex-col gap-2">
+							<div>
+								<Button
+									variant="ghost"
+									data-more-options
+									:label="moreOpen ? 'Fewer options' : 'More options'"
+									:iconLeft="moreOpen ? 'chevron-down' : 'chevron-right'"
+									:aria-expanded="moreOpen ? 'true' : 'false'"
+									@click="moreOpen = !moreOpen"
+								/>
+							</div>
+							<div
+								v-if="moreOpen && agent.is_owner && draft.computer"
+								data-computer-ask
+								class="rounded-xl bg-surface-gray-2"
+							>
+								<div class="flex items-center gap-3 px-4 py-3">
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">
+											Ask before opening the computer
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											Off: it opens when you ask. People you share it with
+											are always asked.
+										</div>
+									</div>
+									<Switch
+										:label="'Ask before opening the computer'"
+										labelClasses="sr-only"
+										class="!py-0"
+										:modelValue="!!draft.computer_ask_first"
+										:disabled="!editable"
+										@update:modelValue="
+											(v) => (draft.computer_ask_first = v ? 1 : 0)
+										"
+									/>
+								</div>
+							</div>
+						</div>
+					</div>
+
+					<!-- Logins: the viewer's own saved site logins, saved in their own popup -->
+					<div
+						v-else-if="activeKey === 'logins'"
+						data-tab-panel="logins"
+						data-section="logins"
+						class="flex flex-col gap-4"
+					>
+						<SavedLoginsList
+							:agent="agent.name"
+							:available="!!agent.logins_available"
+						/>
+					</div>
+
+					<!-- Telegram: only the owner sets the bot up -->
+					<div
+						v-else-if="activeKey === 'telegram'"
+						data-tab-panel="telegram"
+						data-section="telegram"
+						class="flex flex-col gap-4"
+					>
+						<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2">
+							<div class="flex items-center gap-3 px-4 py-3">
+								<span
+									class="flex size-6 shrink-0 items-center justify-center rounded-full"
+									style="background: #229ed9"
+								>
+									<FeatherIcon
+										name="send"
+										aria-label="Telegram"
+										class="size-3 text-white"
+									/>
+								</span>
+								<div class="min-w-0 flex-1">
+									<div class="text-base text-ink-gray-9">
+										Chat with it on Telegram
+									</div>
+									<div class="text-p-sm text-ink-gray-7">
+										Uses your bot. Only you and people you share it with.
+									</div>
+								</div>
 								<Switch
-									label="Let people reach this agent on Telegram"
+									:label="'Chat with it on Telegram'"
+									labelClasses="sr-only"
+									class="!py-0"
 									:modelValue="!!draft.telegram_enabled"
 									:disabled="!editable"
 									@update:modelValue="
 										(v) => (draft.telegram_enabled = v ? 1 : 0)
 									"
 								/>
-								<template v-if="draft.telegram_enabled">
-									<div
-										v-if="tokenSet && !replacingToken"
-										class="flex items-center gap-3"
-										data-token-saved
+							</div>
+							<template v-if="draft.telegram_enabled">
+								<div
+									v-if="tokenSet && !replacingToken"
+									class="flex items-center gap-3 px-4 py-3"
+									data-token-saved
+								>
+									<span class="flex-1 text-base text-ink-gray-9"
+										>A token is saved</span
 									>
-										<span class="text-p-base text-ink-gray-8"
-											>A token is saved</span
-										>
-										<Button
-											label="Replace"
-											:disabled="!editable"
-											@click="replacingToken = true"
-										/>
-									</div>
-									<div
-										v-else
-										class="flex flex-col gap-1.5"
-										@keydown.enter.prevent
-									>
-										<FormControl
-											type="password"
-											label="Bot token"
-											autocomplete="off"
-											:disabled="!editable"
-											:modelValue="draft.telegram_bot_token"
-											@update:modelValue="
-												(v) => (draft.telegram_bot_token = v)
-											"
-										/>
-										<p class="text-p-sm text-ink-gray-5">
-											Paste the token from BotFather. It is stored encrypted.
-										</p>
-										<p class="text-p-sm text-ink-gray-5" data-bot-name-help>
-											Give the bot the same name as this agent in BotFather,
-											so people know who they are talking to. Jarvis also
-											sets the bot's name to this agent's name.
-										</p>
-									</div>
-									<p
-										v-if="botNameLine"
-										class="text-p-sm text-ink-gray-8"
-										data-bot-name
-									>
+									<Button
+										label="Replace"
+										:disabled="!editable"
+										@click="replacingToken = true"
+									/>
+								</div>
+								<div
+									v-else
+									class="flex flex-col gap-1.5 px-4 py-3"
+									@keydown.enter.prevent
+								>
+									<FormControl
+										type="password"
+										label="Bot token"
+										autocomplete="off"
+										:disabled="!editable"
+										:modelValue="draft.telegram_bot_token"
+										@update:modelValue="(v) => (draft.telegram_bot_token = v)"
+									/>
+									<p class="text-p-sm text-ink-gray-7">
+										Paste the token from BotFather. It is stored encrypted.
+									</p>
+									<p class="text-p-sm text-ink-gray-7" data-bot-name-help>
+										Give the bot the same name as this agent in BotFather, so
+										people know who they are talking to. Jarvis also sets the
+										bot's name to this agent's name.
+									</p>
+								</div>
+								<div v-if="botNameLine" class="px-4 py-3">
+									<p class="text-p-sm text-ink-gray-9" data-bot-name>
 										{{ botNameLine }}
 									</p>
-									<p class="text-p-sm text-ink-gray-5">
-										On Telegram this agent can only read. People link their own
-										Telegram from the panel.
-									</p>
-									<template v-if="groupsOffered">
-										<Switch
-											label="Use this agent in Telegram groups"
-											description="It answers when mentioned. Other people's ERP questions ask you first."
-											:modelValue="!!draft.telegram_groups"
-											:disabled="!editable"
-											data-groups-switch
-											@update:modelValue="
-												(v) => (draft.telegram_groups = v ? 1 : 0)
-											"
-										/>
-										<div
-											v-if="draft.telegram_groups && groupRows.length"
-											class="flex flex-col gap-1"
-											data-group-list
-										>
-											<div
-												v-for="g in groupRows"
-												:key="g.name"
-												class="flex items-center gap-3 rounded-lg bg-surface-gray-1 px-3 py-2"
-											>
-												<span
-													class="flex-1 truncate text-p-base text-ink-gray-8"
-													>{{ g.title || "Untitled group" }}</span
-												>
-												<Button
-													label="Remove"
-													:disabled="!editable"
-													:loading="removing === g.name"
-													@click="removeGroup(g)"
-												/>
-											</div>
-										</div>
-										<p
-											v-if="draft.telegram_groups"
-											class="text-p-sm text-ink-gray-5"
-											data-group-hint
-										>
-											<template v-if="!groupRows.length"
-												>No groups yet. </template
-											>Add the bot to a group, then in the group send:
-											<b>{{ groupCommand }}</b>
-										</p>
-									</template>
-								</template>
-								<ErrorMessage :message="errors.telegram || telegramProblem" />
-							</div>
-
-							<!-- Memory: the viewer's own, saved on its own -->
-							<div
-								v-else-if="tab.key === 'memory'"
-								data-tab-panel="memory"
-								class="flex flex-col gap-3"
-							>
-								<p class="text-p-sm text-ink-gray-5">
-									What it remembers about you.
-								</p>
-								<AgentMemorySection :key="agent.name" :agent="agent" />
-							</div>
+								</div>
+							</template>
 						</div>
-					</template>
-				</Tabs>
+						<p v-if="draft.telegram_enabled" class="px-1 text-p-sm text-ink-gray-7">
+							Each person links their own Telegram once, from the panel. Anyone else
+							who messages the bot is told they cannot use it.
+						</p>
+						<div
+							v-if="draft.telegram_enabled && groupsOffered"
+							class="flex flex-col gap-2"
+						>
+							<span class="px-1 text-sm text-ink-gray-7">Groups</span>
+							<div
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+							>
+								<div class="flex items-center gap-3 px-4 py-3">
+									<div class="min-w-0 flex-1">
+										<div class="text-base text-ink-gray-9">
+											Use this agent in Telegram groups
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											It answers when mentioned. Other people's ERP questions
+											ask you first.
+										</div>
+									</div>
+									<Switch
+										:label="'Use it in Telegram groups'"
+										labelClasses="sr-only"
+										class="!py-0"
+										:modelValue="!!draft.telegram_groups"
+										:disabled="!editable"
+										data-groups-switch
+										@update:modelValue="
+											(v) => (draft.telegram_groups = v ? 1 : 0)
+										"
+									/>
+								</div>
+								<div
+									v-if="draft.telegram_groups && groupRows.length"
+									data-group-list
+									class="divide-y divide-outline-gray-1"
+								>
+									<div
+										v-for="g in groupRows"
+										:key="g.name"
+										data-group-row
+										class="flex items-center gap-3 px-4 py-3"
+									>
+										<span class="flex-1 truncate text-base text-ink-gray-9">{{
+											g.title || "Untitled group"
+										}}</span>
+										<Button
+											label="Remove"
+											:disabled="!editable"
+											:loading="removing === g.name"
+											@click="removeGroup(g)"
+										/>
+									</div>
+								</div>
+							</div>
+							<p
+								v-if="draft.telegram_groups"
+								class="px-1 text-p-sm text-ink-gray-7"
+								data-group-hint
+							>
+								<template v-if="!groupRows.length">No groups yet. </template>Add
+								the bot to a group, then in the group send:
+								<b>{{ groupCommand }}</b>
+							</p>
+						</div>
+						<ErrorMessage :message="errors.telegram || telegramProblem" />
+					</div>
+
+					<!-- Memory: the viewer's own, saved on its own -->
+					<div
+						v-else-if="activeKey === 'memory'"
+						data-tab-panel="memory"
+						class="flex flex-col gap-3"
+					>
+						<AgentMemorySection :key="agent.name" :agent="agent" />
+					</div>
+				</div>
 			</div>
 		</template>
-		<template #actions>
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex gap-2">
-					<Button v-if="thread" label="Start over" @click="emit('restart')" />
+		<template v-if="showFooter" #actions>
+			<div class="flex items-center justify-between gap-2" data-settings-footer>
+				<span v-if="changed.length" class="text-p-sm text-ink-gray-7" data-unsaved
+					>Unsaved changes</span
+				>
+				<span v-else />
+				<div class="flex items-center gap-2">
 					<Button
-						v-if="agent.is_owner"
-						theme="red"
-						label="Delete agent"
-						@click="emit('delete')"
+						v-if="changed.length"
+						variant="ghost"
+						label="Discard"
+						data-discard
+						@click="discard"
+					/>
+					<Button
+						variant="solid"
+						label="Save"
+						:loading="saving"
+						:disabled="!changed.length"
+						@click="save"
 					/>
 				</div>
-				<Button
-					v-if="editable"
-					variant="solid"
-					label="Save"
-					:loading="saving"
-					:disabled="!changed.length"
-					@click="save"
-				/>
 			</div>
 		</template>
 	</Dialog>
@@ -425,21 +613,22 @@
 // The settings of one agent behind the gear of the panel, in tabs: About (name, look, what it is
 // for, model, Switched on), Abilities (the extras and the agent's apps, one tick each), Computer (the owner's), Logins (the viewer's
 // own saved site logins), Telegram (the owner's bot) and Memory (the viewer's own). Start over
-// and Delete agent sit at the bottom. The owner edits; a shared person reads the same things and
+// and Delete agent sit under Other actions on About. The owner edits; a shared person reads the same things and
 // manages only their own memory and logins.
 // ONE Save sends every changed field of every tab in ONE update_agent call; a refusal shows
 // on the tab it belongs to and selects it. The draft is a copy: a fresh agent from the server
 // updates only the fields the person has not touched, so a toggle never discards typed text.
-import { computed, reactive, ref, watch } from "vue";
+import { computed, h, reactive, ref, watch } from "vue";
 import {
 	Badge,
 	Button,
 	Checkbox,
 	Dialog,
 	ErrorMessage,
+	FeatherIcon,
 	FormControl,
 	Switch,
-	Tabs,
+	TabButtons,
 	toast,
 } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
@@ -448,6 +637,8 @@ import { AVATAR_COLORS, AVATAR_SHAPES } from "@/lib/agentAvatar";
 import { EXTRAS } from "@/lib/agentAbility";
 import { errMessage } from "@/lib/errors";
 import { useShellStore } from "@/stores/shell";
+import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
+import AgentAvatar from "./AgentAvatar.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
 import SavedLoginsList from "./SavedLoginsList.vue";
@@ -486,7 +677,15 @@ const TELEGRAM_SYNC_CODES = [
 	"telegram_policy_unreadable",
 	"user_agent_telegram_unsupported",
 ];
-const ABILITY_SENTENCE = "Reads and changes your ERP records. Every change asks you first.";
+const ABILITY_SENTENCE = "Reads and changes them. Every change asks you first.";
+const EXTRA_ICONS = { routines_enabled: "clock", web_enabled: "globe" };
+// the red dot on a tab whose save was refused (TabButtons has no slot, so it is a suffix icon)
+const ProblemDot = () =>
+	h("span", {
+		"data-tab-problem": "",
+		class: "rounded-full bg-surface-red-5",
+		style: "width: 6px; height: 6px",
+	});
 // Which tab a field lives on, and which tab a refusal belongs to first (the server checks the
 // computer and the Telegram bot; the rest only fails on a name or a plain error).
 const TAB_OF = {
@@ -593,10 +792,16 @@ async function loadMyApps() {
 }
 // Every connected app, then any app on the list the owner no longer has connected.
 const appRows = computed(() => {
-	const rows = myApps.value.map((a) => ({ key: a.key, label: a.label, connected: true }));
+	const rows = myApps.value.map((a) => ({
+		key: a.key,
+		label: a.label,
+		preset: a.preset,
+		connected: true,
+	}));
 	const known = new Set(rows.map((r) => r.key));
 	for (const a of props.agent.apps || [])
-		if (!known.has(a.key)) rows.push({ key: a.key, label: a.label, connected: false });
+		if (!known.has(a.key))
+			rows.push({ key: a.key, label: a.label, preset: a.preset, connected: false });
 	return rows;
 });
 function tickApp(key, on) {
@@ -693,13 +898,29 @@ const tabs = computed(() => {
 	list.push({ key: "memory", label: "Memory" });
 	return list.map((t) => ({ ...t, problem: !!errors[t.key] }));
 });
-const tabIndex = computed(() =>
-	Math.max(
-		0,
-		tabs.value.findIndex((t) => t.key === activeKey.value)
-	)
+// the segmented switch, as the panel's Activity | Library; each button keeps its data-tab hook
+const tabButtons = computed(() =>
+	tabs.value.map((t) => ({
+		label: t.label,
+		value: t.key,
+		"data-tab": t.key,
+		class: "flex-1",
+		...(t.problem ? { iconRight: ProblemDot } : {}),
+	}))
 );
-const selectTab = (i) => (activeKey.value = tabs.value[i]?.key || "about");
+const selectTab = (key) => (activeKey.value = key || "about");
+// Logins and Memory save per person with their own buttons; the rest ride the one Save.
+const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
+const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
+const modelLabel = computed(
+	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || ""
+);
+// Discard: the draft goes back to the stored agent.
+function discard() {
+	Object.assign(draft, fromAgent(props.agent));
+	clearErrors();
+	replacingToken.value = false;
+}
 
 // The fields that differ from the stored agent.
 const changed = computed(() => {

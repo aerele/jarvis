@@ -57,4 +57,23 @@ describe("AgentMemorySection", () => {
 		await flushPromises();
 		expect(w.find("[data-label='Save']").attributes("disabled")).toBeDefined();
 	});
+
+	it("says what it is and hides the byte counter while there is room", async () => {
+		const w = mount(AgentMemorySection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("What it remembers about you. Only you see this.");
+		expect(w.text()).not.toContain("bytes");
+		expect(w.find("[data-memory-full]").exists()).toBe(false);
+	});
+
+	it("shows Almost full. only from 90% of the limit", async () => {
+		api.getMyMemory.mockResolvedValue({ ...mem("x"), bytes: 7373, max_bytes: 8192 });
+		const w = mount(AgentMemorySection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.find("[data-memory-full]").text()).toBe("Almost full.");
+		api.getMyMemory.mockResolvedValue({ ...mem("x"), bytes: 7372, max_bytes: 8192 });
+		const w2 = mount(AgentMemorySection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w2.find("[data-memory-full]").exists()).toBe(false);
+	});
 });
