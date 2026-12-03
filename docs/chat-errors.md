@@ -402,10 +402,10 @@ It accepts only HTTP 200, follows no redirects, and caps each fetch at 8 MiB.
 The limit is 8 matching blocks with distinct attachment IDs per reply.
 
 The bench half is closed. The gateway half (OD-10-4, the plugin's media-origin
-hooks) is still open and requires OpenClaw 2026.9.3 or later.
+hooks) is still open and requires the agent runtime 2026.9.3 or later.
 
 1. Deploy the bench change first.
-2. Deploy the plugin with the OD-10-4 hooks once the fleet runs OpenClaw
+2. Deploy the plugin with the OD-10-4 hooks once the fleet runs the agent runtime
    2026.9.3 or later.
 
 #### On-call: gateway media refusals
