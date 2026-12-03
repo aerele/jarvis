@@ -480,7 +480,7 @@ def _file_urls_with_bytes_on_message(assistant_msg_name: str, content_hash: str)
 	"""Get matching File URLs on this message. Scope the lookup to the message
 	so a File from another user cannot hide this user's attachment."""
 	try:
-		urls = frappe.get_all(
+		urls = frappe.get_all(  # system context: deduplication needs every matching File on this message
 			"File",
 			filters={
 				"attached_to_doctype": MSG,
@@ -638,20 +638,30 @@ def log_marker_without_block(assistant_msg_name: str, marker_count: int | None) 
 def media_refusal_watch() -> None:
 	"""Hourly check for format drift or a refusal spike, with one alert per 24 hours."""
 	since = frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-24)
-	errors = frappe.get_all(
-		"Error Log",
-		filters={"method": ["in", [_BLOCK_REFUSED_TITLE, _FORMAT_DRIFT_TITLE]], "creation": [">=", since]},
-		pluck="error",
-	)
+	filters = {"method": ["in", [_BLOCK_REFUSED_TITLE, _FORMAT_DRIFT_TITLE]], "creation": [">=", since]}
 	counts = dict.fromkeys(sorted(_REFUSAL_REASONS), 0)
-	for error in errors:
-		first_line = (error or "").partition("\n")[0]
-		if not first_line.startswith("reasons: "):
-			continue
-		for entry in first_line.removeprefix("reasons: ").split(", "):
-			reason, _, count = entry.partition("=")
-			if reason in counts and count.isascii() and count.isdecimal():
-				counts[reason] += int(count)
+	page_size = 100
+	start = 0
+	while True:
+		errors = frappe.get_all(  # system context: the hourly job counts refusals across the site
+			"Error Log",
+			filters=filters,
+			pluck="error",
+			order_by="name asc",
+			limit_start=start,
+			limit_page_length=page_size,
+		)
+		for error in errors:
+			first_line = (error or "").partition("\n")[0]
+			if not first_line.startswith("reasons: "):
+				continue
+			for entry in first_line.removeprefix("reasons: ").split(", "):
+				reason, _, count = entry.partition("=")
+				if reason in counts and count.isascii() and count.isdecimal():
+					counts[reason] += int(count)
+		if len(errors) < page_size:
+			break
+		start += page_size
 	if sum(counts.values()) <= _REFUSAL_WATCH_LIMIT and not any(counts[r] for r in _FORMAT_DRIFT_REASONS):
 		return
 	if frappe.db.exists("Error Log", {"method": _REFUSAL_WATCH_TITLE, "creation": [">=", since]}):
