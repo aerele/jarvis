@@ -57,6 +57,8 @@ def render(tool: str, args, ttl_min: int = 10, view: dict | None = None) -> str:
 	and the action in plain words."""
 	if tool not in _HEADS or not isinstance(args, dict):
 		raise NotFull("tool")
+	if tool == "attach_to_doc":
+		return _attach(args, ttl_min)
 	meta = _meta(args.get("doctype"))
 	view = view or {}
 	main = _MAIN.get(tool)
@@ -74,6 +76,44 @@ def render(tool: str, args, ttl_min: int = 10, view: dict | None = None) -> str:
 		lines.append(f"{_esc(_text(key))}: {_esc(json.dumps(args[key], sort_keys=True, default=str))}")
 	lines += ["", f"Approve within {ttl_min} minutes."]
 	return "\n".join(lines)
+
+
+def _attach(args: dict, ttl_min: int) -> str:
+	"""Amendments 31: "Attach <file> to <record>?" The file by its stored name (display only;
+	what runs is the sealed call), the record by type and name. Every piece escaped."""
+	ref, doctype, name = args.get("file_url"), args.get("target_doctype"), args.get("target_name")
+	if not all(isinstance(v, str) and v.strip() for v in (ref, doctype, name)) or set(args) - {
+		"file_url",
+		"target_doctype",
+		"target_name",
+	}:
+		raise NotFull("attach")
+	meta = _meta(doctype)
+	lines = [
+		f"<b>{_esc(f'Attach {_file_label(ref)} to {meta.name} {_text(name)}?')}</b>",
+		"",
+		f"Approve within {ttl_min} minutes.",
+	]
+	return "\n".join(lines)
+
+
+FILE_PLACEHOLDER = "a file"
+
+
+def _file_label(ref: str) -> str:
+	"""The cleaned name of the File ``ref`` (a file URL or a File id) when the session user (the
+	card's person) may read it; else ``FILE_PLACEHOLDER``. A missing file and a file they may not
+	read look the same, so a card never tells whether a file exists."""
+	from jarvis.agents.channel_files import clean_name
+	from jarvis.tools._file_source import resolve_file
+
+	try:
+		doc = resolve_file(file_url=ref) if ref.startswith("/") else resolve_file(file_id=ref)
+		if doc.is_folder or not frappe.has_permission("File", "read", doc=doc.name):
+			return FILE_PLACEHOLDER
+		return clean_name(doc.file_name) or FILE_PLACEHOLDER
+	except Exception:
+		return FILE_PLACEHOLDER
 
 
 def too_long(tool: str, args) -> str:
@@ -110,6 +150,7 @@ def record_view(doctype, name) -> dict:
 
 
 _HEADS = {
+	"attach_to_doc": "Attach",
 	"create_doc": "New",
 	"update_doc": "Change",
 	"delete_doc": "Delete",

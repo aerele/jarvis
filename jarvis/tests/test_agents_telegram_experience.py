@@ -319,7 +319,7 @@ class TestTelegramExperience(_Runner):
 		with patch("jarvis.agents.telegram_out.get_url", side_effect=lambda p: "https://erp.example.com" + p):
 			runner.execute(run)
 		(msg,) = self.sends()[before:]
-		self.assertIn("Waiting for your approval: 2 item(s).", msg["text"])
+		self.assertIn("Waiting for your answer: 2 change(s).", msg["text"])
 		self.assertTrue(
 			self.buttons(msg)["Open the approval"].startswith("https://erp.example.com/jarvis/approvals/")
 		)

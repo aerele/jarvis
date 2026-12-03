@@ -42,6 +42,7 @@ import json
 
 import frappe
 
+from jarvis.agents import agent_apps
 from jarvis.connectors import action_rows, listing_budget, policy, readiness, schema_view
 from jarvis.connectors.action_rows import ACTIONS_FIELD, CONNECTOR_DOCTYPE
 
@@ -103,10 +104,13 @@ def list_connector_actions(connector: str | None = None, action: str | None = No
 	The ``inputSchema`` is untrusted server data and never influences the allow
 	decision, which reads only the stored child-row flags.
 	"""
+	# A user agent sees only the apps on its own list (Amendments 34).
+	scope = agent_apps.context_scope()
 	if action:
-		return _schema_view(_resolve_connectors(connector), action, single=bool(connector))
+		by_key = agent_apps.keep(_resolve_connectors(connector), scope)
+		return _schema_view(by_key, action, single=bool(connector))
 	by_key, truncated = _fetch_connectors(connector, readiness.ROW_FIELDS)
-	return _listing_view(by_key, truncated)
+	return _listing_view(agent_apps.keep(by_key, scope), truncated)
 
 
 def _resolve_connectors(connector: str | None, extra_fields: tuple[str, ...] = ()) -> dict[str, dict]:

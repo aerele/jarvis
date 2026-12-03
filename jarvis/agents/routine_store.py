@@ -24,7 +24,16 @@ IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop
 # Routines one person may keep on one agent (Amendments 9).
 MAX_PER_AGENT = 20
 FULL = "This agent already has {0} of your routines. Delete one first."
-_NOT_SETTABLE = ("name", "doctype", "owner", "routine_owner", "enabled", "version", "next_run_at")
+_NOT_SETTABLE = (
+	"name",
+	"doctype",
+	"owner",
+	"routine_owner",
+	"enabled",
+	"version",
+	"next_run_at",
+	"needs_fix",
+)
 
 
 def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:

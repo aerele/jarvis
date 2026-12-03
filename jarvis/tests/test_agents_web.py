@@ -17,6 +17,7 @@ import re
 from unittest.mock import patch
 
 import frappe
+import requests
 from frappe.utils import add_days, add_to_date, now_datetime
 
 from jarvis import api
@@ -596,7 +597,7 @@ class TestSearchServiceClient(WebCase):
 	def test_one_retry_then_the_plain_failure(self):
 		for answers in (
 			((502, {"error": "search_unavailable"}),),
-			(TimeoutError("slow"),),
+			(OSError("reset"),),
 			((200, None),),
 			((200, {"results": "nope"}),),
 		):
@@ -604,8 +605,16 @@ class TestSearchServiceClient(WebCase):
 			with self.subTest(answers=answers), self.assertRaises(client.SearchUnavailable):
 				self.query(fake)
 			self.assertEqual(len(fake.calls), 2)
-		fake = FakeService(TimeoutError("slow"), (200, GOOD))
+		fake = FakeService(OSError("reset"), (200, GOOD))
 		self.assertEqual(len(self.query(fake)["results"]), 2)
+
+	def test_a_timeout_is_not_retried_so_a_paid_call_is_not_repeated(self):
+		for error in (TimeoutError("slow"), requests.exceptions.ReadTimeout("slow")):
+			fake = FakeService(error, (200, GOOD))
+			with self.subTest(error=type(error)), self.assertRaises(client.SearchUnavailable):
+				self.query(fake)
+			self.assertEqual(len(fake.calls), 1)
+		self.assertEqual(client.TIMEOUT_S, 10)
 
 	def test_a_refusal_of_the_service_is_not_retried(self):
 		for status in (400, 401, 429):
@@ -807,6 +816,37 @@ class TestSearchHardening(WebCase):
 		self.assertEqual(self.rows()[-1].allowed, 1)
 		self.assertIn(web.DEGRADED_MARK, self.last_detail())
 		self.assertEqual(web.web_stats(1)["total"]["searches"]["degraded"], 1)
+
+	def test_source_and_attribution_pass_through_and_bad_ones_are_dropped(self):
+		for extra, want in (
+			({"source": "brave", "attribution": "Powered by Brave"}, ("brave", "Powered by Brave")),
+			({"source": "searxng"}, ("searxng", None)),
+			({"source": "tavily"}, ("tavily", None)),
+			({"source": "bing", "attribution": "x" * 41}, (None, None)),
+			({"source": 5, "attribution": ["a"]}, (None, None)),
+		):
+			with conf(SEARCH), patch.object(client, "_transport", FakeService((200, _service_answer(**extra)))):
+				out = client.query("polo makers")
+			self.assertEqual((out.get("source"), out.get("attribution")), want)
+
+	def test_a_tavily_answer_has_no_attribution_and_no_credit_line(self):
+		conv = self.thread()
+		out = self.search(conv, FakeService((200, _service_answer(source="tavily"))))
+		self.assertNotIn("attribution", out)
+		self.assertNotIn("Show the words", out.get("message", ""))
+
+	def test_a_brave_answer_tells_the_model_to_show_the_attribution(self):
+		conv = self.thread()
+		extra = {"source": "brave", "attribution": "Powered by Brave"}
+		out = self.search(conv, FakeService((200, _service_answer(**extra))))
+		self.assertEqual(out["attribution"], "Powered by Brave")
+		self.assertEqual(
+			out["message"], 'Results powered by Brave. Show the words "Powered by Brave" under these results.'
+		)
+		degraded = self.search(conv, FakeService((200, _service_answer(degraded=True, **extra))))
+		self.assertTrue(degraded["message"].startswith(client.LIMITED))
+		self.assertTrue(degraded["message"].endswith("under these results."))
+		self.assertNotIn("attribution", self.search(conv, FakeService((200, _service_answer()))))
 
 	def test_an_old_service_without_the_flag_is_not_degraded(self):
 		conv = self.thread()

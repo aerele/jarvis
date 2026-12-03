@@ -75,7 +75,11 @@
 								<div
 									class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1"
 								>
-									<AgentAppsSection />
+									<AgentAppsSection
+										:key="'apps-' + agent.name"
+										:agent="agent"
+										@choose="openAbilitiesSettings"
+									/>
 									<AgentTelegramSection
 										v-if="agent.is_owner"
 										:key="'telegram-' + agent.name"
@@ -194,6 +198,11 @@ function openSettings() {
 }
 function openComputerSettings() {
 	settingsSection.value = "computer";
+	settingsOpen.value = true;
+}
+// "Choose apps" opens the Abilities tab, where the agent's apps are ticked.
+function openAbilitiesSettings() {
+	settingsSection.value = "abilities";
 	settingsOpen.value = true;
 }
 const accessOpen = ref(false);

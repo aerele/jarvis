@@ -508,6 +508,10 @@ def _search(row, person: str, query, count, site, fresh, guest=None) -> dict:
 	answer = {"done": True, "query": q, "results": results}
 	if degraded:
 		answer["message"] = web_search_client.LIMITED
+	if attribution := out.get("attribution"):
+		answer["attribution"] = attribution
+		credit = f'Results {attribution[0].lower()}{attribution[1:]}. Show the words "{attribution}" under these results.'
+		answer["message"] = f"{answer['message']} {credit}" if degraded else credit
 	return answer
 
 

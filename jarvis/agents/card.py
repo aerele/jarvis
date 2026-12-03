@@ -198,6 +198,11 @@ def _build(row, user: str, extras: dict) -> dict:
 			"visibility": row.visibility or "Private",
 			"access": extras["access"].get(row.name, []) if is_owner else [],
 			"connector_actions": extras["actions"].get(row.name, []),
+			# Amendments 34: the apps this agent may use, by connector key, in list order.
+			"apps": [
+				{"key": key, "label": extras["app_labels"].get(key, key)}
+				for key in extras["apps"].get(row.name, [])
+			],
 			"skills": skill_list(row.skills_json),
 			"memory_enabled": bool(cint(row.memory_enabled)),
 			# Amendments 20: the add-on switches. A row without the field gets the default.
@@ -309,6 +314,7 @@ def _extras(rows: list, user: str) -> dict:
 	return {
 		"access": _children(owned, ACCESS, "access", ["principal_type", "principal"], _access_item),
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
+		**_apps_of(names),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
 		"tokens": _tokens_set(owned),
@@ -316,6 +322,16 @@ def _extras(rows: list, user: str) -> dict:
 		"computer_available": _computer_available(rows),
 		"web": _web_available(rows),
 	}
+
+
+def _apps_of(names: list[str]) -> dict:
+	"""``apps`` ({agent: [key]}) and ``app_labels`` ({key: label} as the caller sees the
+	app), two queries for every row."""
+	from jarvis.agents import agent_apps
+
+	apps = agent_apps.keys_by_agent(names)
+	keys = sorted({k for found in apps.values() for k in found})
+	return {"apps": apps, "app_labels": agent_apps.labels(keys)}
 
 
 def _computer_sites(row) -> list[str]:

@@ -17,25 +17,24 @@ vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 
 import AgentAppsSection from "./AgentAppsSection.vue";
 
-const mountSection = async () => {
-	const w = mount(AgentAppsSection);
+const agent = (extra = {}) => ({
+	name: "UA-1",
+	is_owner: true,
+	apps: [
+		{ key: "gmail", label: "Gmail" },
+		{ key: "zoom", label: "Zoom" },
+	],
+	...extra,
+});
+const mountSection = async (a = agent()) => {
+	const w = mount(AgentAppsSection, { props: { agent: a } });
 	await flushPromises();
 	return w;
 };
 
-const app = (label, extra = {}) => ({
-	connector: label.toLowerCase(),
-	label,
-	connected: true,
-	...extra,
-});
 const NAMES = ["Gmail", "Slack", "Notion", "Stripe", "Xero", "Zoom", "Figma"];
-const withApps = (n, extra) => {
-	api.listMyApps.mockResolvedValue({
-		apps: NAMES.slice(0, n).map((l) => app(l, extra)),
-		catalogue_route: "/connectors",
-	});
-};
+const listOf = (n) => NAMES.slice(0, n).map((l) => ({ key: l.toLowerCase(), label: l }));
+const withAgentApps = (n, extra) => agent({ apps: listOf(n), ...extra });
 
 beforeEach(() => {
 	api.listMyApps.mockReset();
@@ -43,112 +42,90 @@ beforeEach(() => {
 	router.resolve.mockReset();
 	shell.openSettings.mockReset();
 	api.listMyApps.mockResolvedValue({
-		apps: [app("Gmail"), app("Slack", { connected: false })],
+		apps: [
+			{ connector: "C-1", key: "gmail", label: "Gmail", connected: true },
+			{ connector: "C-2", key: "slack", label: "Slack", connected: true },
+		],
 		catalogue_route: "/connectors",
 	});
 });
 
+const open = async (w) => {
+	await w.find("[data-label='Show apps']").trigger("click");
+	return w.find(".dialog");
+};
+
 describe("AgentAppsSection row", () => {
-	it("shows the connected apps as logos and names, and skips apps that are not connected", async () => {
+	it("shows the agent's own apps as logos and names, not the viewer's other apps", async () => {
 		const w = await mountSection();
-		expect(w.findAll("[data-app-logo]")).toHaveLength(1);
+		expect(w.findAll("[data-app-logo]")).toHaveLength(2);
 		expect(w.find(".clogo").attributes("data-preset")).toBe("Gmail");
 		expect(w.find(".clogo").attributes("data-size")).toBe("15");
-		expect(w.text()).toContain("Apps");
-		expect(w.text()).toContain("Gmail");
+		expect(w.find("[data-apps-summary]").text()).toBe("Gmail, Zoom");
 		expect(w.text()).not.toContain("Slack");
-		expect(w.find("[data-app-more]").exists()).toBe(false);
+		expect(w.text()).not.toMatch(/[\u2013\u2014]/);
 	});
 
 	it("uses the preset for the logo when the server sends one, else the label", async () => {
 		api.listMyApps.mockResolvedValue({
-			apps: [app("My drive", { preset: "Google Drive" })],
+			apps: [{ key: "gmail", label: "Work mail", preset: "Gmail", connected: true }],
 		});
-		const w = await mountSection();
-		expect(w.find(".clogo").attributes("data-preset")).toBe("Google Drive");
-	});
-
-	it("two apps: two logos, both names in the sub line", async () => {
-		withApps(2);
-		const w = await mountSection();
-		expect(w.findAll("[data-app-logo]")).toHaveLength(2);
-		expect(w.text()).toContain("Gmail, Slack");
+		const w = await mountSection(agent({ apps: [{ key: "gmail", label: "Work mail" }] }));
+		expect(w.find(".clogo").attributes("data-preset")).toBe("Gmail");
 	});
 
 	it("three apps: three logos, all names", async () => {
-		withApps(3);
-		const w = await mountSection();
+		const w = await mountSection(withAgentApps(3));
 		expect(w.findAll("[data-app-logo]")).toHaveLength(3);
 		expect(w.find("[data-app-more]").exists()).toBe(false);
 		expect(w.text()).toContain("Gmail, Slack, Notion");
 	});
 
-	it("four or more apps: two logos, a +N chip and 'N apps connected'", async () => {
-		withApps(7);
-		const w = await mountSection();
+	it("four or more apps: two logos, a +N chip and 'N apps'", async () => {
+		const w = await mountSection(withAgentApps(7));
 		expect(w.findAll("[data-app-logo]")).toHaveLength(2);
 		expect(w.find("[data-app-more]").text()).toBe("+5");
-		expect(w.text()).toContain("7 apps connected");
-		expect(w.text()).not.toContain("Gmail, Slack");
+		expect(w.find("[data-apps-summary]").text()).toBe("7 apps");
 	});
 
-	it("no apps: None connected and a Connect button, no chevron", async () => {
-		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "/connectors" });
-		const w = await mountSection();
-		expect(w.text()).toContain("None connected");
+	it("no apps: the owner gets Choose apps, which asks for the settings", async () => {
+		const w = await mountSection(agent({ apps: [] }));
+		expect(w.find("[data-apps-summary]").text()).toBe("None chosen yet");
 		expect(w.find("[data-app-logos]").exists()).toBe(false);
 		expect(w.find("[data-label='Show apps']").exists()).toBe(false);
-		router.resolve.mockReturnValue({ matched: [{}] });
-		await w.find("[data-label='Connect']").trigger("click");
-		expect(router.push).toHaveBeenCalledWith("/connectors");
+		await w.find("[data-choose-apps]").trigger("click");
+		expect(w.emitted("choose")).toHaveLength(1);
+	});
+
+	it("no apps, shared agent: says so, no button", async () => {
+		const w = await mountSection(agent({ apps: [], is_owner: false }));
+		expect(w.find("[data-apps-summary]").text()).toBe("No apps yet");
+		expect(w.find("[data-choose-apps]").exists()).toBe(false);
+		expect(w.find("[data-label='Show apps']").exists()).toBe(false);
 	});
 });
 
 describe("AgentAppsSection dialog", () => {
-	const open = async (w) => {
-		await w.find("[data-label='Show apps']").trigger("click");
-		return w.find(".dialog");
-	};
-
-	it("opens from the chevron with the intro, the Connected (N) label and one row per app", async () => {
-		withApps(3, { scope: "Shared" });
+	it("lists the agent's apps, each Connected or not for the viewer", async () => {
 		const w = await mountSection();
 		expect(w.find(".dialog").exists()).toBe(false);
 		const d = await open(w);
 		expect(d.find("h2").text()).toBe("Apps");
-		expect(d.text()).toContain("Connect an app once. All your agents can use it.");
-		expect(d.text()).toContain("Connected (3)");
-		const rows = d.findAll("[data-app-row]");
-		expect(rows.map((r) => r.find(".truncate").text())).toEqual(["Gmail", "Slack", "Notion"]);
-		expect(rows[0].find(".clogo").attributes("data-size")).toBe("20");
-		expect(rows[0].text()).toContain("Shared by your team");
-	});
-
-	it("says 'Connected by you' for a personal app and nothing for an unknown scope", async () => {
-		api.listMyApps.mockResolvedValue({
-			apps: [app("Gmail", { scope: "Personal" }), app("Slack")],
-		});
-		const w = await mountSection();
-		const rows = (await open(w)).findAll("[data-app-row]");
-		expect(rows[0].text()).toContain("Connected by you");
-		expect(rows[1].text()).toBe("Slack");
-	});
-
-	it("has no disconnect, no Connected badge and no suggestions", async () => {
-		withApps(2);
-		const w = await mountSection();
-		const d = await open(w);
-		expect(d.text()).not.toMatch(/Disconnect|Add more|Suggest/);
-		expect(d.find(".badge").exists()).toBe(false);
+		expect(d.findAll("[data-app]").map((r) => r.attributes("data-app"))).toEqual([
+			"gmail",
+			"zoom",
+		]);
+		expect(d.find("[data-app='gmail'] .badge").text()).toBe("Connected");
+		expect(d.find("[data-app='zoom'] .badge").text()).toBe("Not connected");
+		expect(d.find("[data-app='gmail'] .clogo").attributes("data-size")).toBe("20");
+		expect(d.text()).not.toMatch(/Disconnect|Suggest/);
 	});
 
 	it("shows the search only with more than 5 apps, and it filters by name", async () => {
-		withApps(5);
-		const five = await mountSection();
+		const five = await mountSection(withAgentApps(5));
 		expect((await open(five)).find("input.fc").exists()).toBe(false);
 
-		withApps(7);
-		const w = await mountSection();
+		const w = await mountSection(withAgentApps(7));
 		const d = await open(w);
 		const search = d.find("input.fc");
 		expect(search.exists()).toBe(true);
@@ -157,8 +134,7 @@ describe("AgentAppsSection dialog", () => {
 		expect(d.find("[data-app-row]").text()).toContain("Slack");
 	});
 
-	it("Browse all apps closes the dialog and goes to the catalogue", async () => {
-		withApps(2);
+	it("Connect apps closes the dialog and goes to the catalogue", async () => {
 		router.resolve.mockReturnValue({ matched: [] });
 		const w = await mountSection();
 		const d = await open(w);
@@ -169,29 +145,20 @@ describe("AgentAppsSection dialog", () => {
 });
 
 describe("AgentAppsSection connect", () => {
-	it("Connect goes to the catalogue route when the router knows it", async () => {
-		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "/connectors" });
+	const connect = async (w) => (await open(w)).find("[data-browse-apps]").trigger("click");
+
+	it("goes to the catalogue route when the router knows it", async () => {
 		router.resolve.mockReturnValue({ matched: [{}] });
 		const w = await mountSection();
-		await w.find("[data-label='Connect']").trigger("click");
+		await connect(w);
 		expect(router.push).toHaveBeenCalledWith("/connectors");
 		expect(shell.openSettings).not.toHaveBeenCalled();
 	});
 
-	it("falls back to the Connectors pane of Settings: the router has no catalogue page", async () => {
-		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "/connectors" });
-		router.resolve.mockReturnValue({ matched: [] });
-		const w = await mountSection();
-		await w.find("[data-label='Connect']").trigger("click");
-		expect(router.push).not.toHaveBeenCalled();
-		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
-	});
-
 	it("treats the router's catch-all NotFound as unknown, not as the catalogue", async () => {
-		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "/connectors" });
 		router.resolve.mockReturnValue({ name: "NotFound", matched: [{}] });
 		const w = await mountSection();
-		await w.find("[data-label='Connect']").trigger("click");
+		await connect(w);
 		expect(router.push).not.toHaveBeenCalled();
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 	});
@@ -204,15 +171,17 @@ describe("AgentAppsSection connect", () => {
 			query: { settings: "connectors" },
 		});
 		const w = await mountSection();
-		await w.find("[data-label='Connect']").trigger("click");
+		await connect(w);
 		expect(router.push).not.toHaveBeenCalled();
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 	});
 
-	it("falls back too when the server sent no route or the call failed", async () => {
+	it("falls back when the call failed: every app shows Not connected", async () => {
 		api.listMyApps.mockRejectedValue(new Error("x"));
 		const w = await mountSection();
-		await w.find("[data-label='Connect']").trigger("click");
+		const d = await open(w);
+		expect(d.find("[data-app='gmail'] .badge").text()).toBe("Not connected");
+		await d.find("[data-browse-apps]").trigger("click");
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 	});
 });

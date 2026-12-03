@@ -40,7 +40,7 @@ def get_template(key: str) -> dict:
 
 
 def render(template: dict, answers: dict | None = None) -> dict:
-	"""``{title, trigger, steps}`` of ``template`` with the answers filled in.
+	"""``{title, trigger, steps, ask_first}`` of ``template`` with the answers filled in.
 
 	Each ``steps`` entry is ``{step, label, out, params}``. A question with no answer uses
 	its default; an answer of the wrong kind is refused."""
@@ -57,6 +57,7 @@ def render(template: dict, answers: dict | None = None) -> dict:
 		"title": template["title"],
 		"trigger": copy.deepcopy(template.get("trigger") or {}),
 		"steps": steps,
+		"ask_first": bool(template.get("ask_first")),
 	}
 
 

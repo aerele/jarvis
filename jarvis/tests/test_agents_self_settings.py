@@ -103,7 +103,7 @@ class TestNarrowingNeedsNoCard(SettingsCase):
 	def test_a_custom_agent_cannot_switch_the_extras_it_does_not_have(self):
 		custom = self.make_agent(agent_name="Picked", tools_json='["get_list"]', enabled=1)
 		conv = self.thread(agent=custom)
-		r, token, _c = self.settings({"action": "on", "what": "files"}, conv=conv)
+		r, token, _c = self.settings({"action": "on", "what": "apps"}, conv=conv)
 		self.assertFalse(r["ok"], r)
 		self.assertIsNone(token)
 		self.assertIn("picked my abilities", r["error"]["message"])
@@ -142,13 +142,25 @@ class TestNarrowingNeedsNoCard(SettingsCase):
 class TestWideningAsksTheOwner(SettingsCase):
 	def test_switch_on_parks_a_card_and_confirm_switches_it_on(self):
 		conv = self.thread()
-		r, token, card = self.settings({"action": "on", "what": "files"}, conv=conv)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
+		r, token, card = self.settings({"action": "on", "what": "memory"}, conv=conv)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
-		self.assertFalse(self.value("files_enabled"))
+		self.assertFalse(self.value("memory_enabled"))
 		self.assertEqual(card["kind"], "change")
-		self.assertIn("Switch on files and exports", card["headline"])
+		self.assertIn("Switch on memory", card["headline"])
 		self.assertTrue(self.confirm(token)["ok"])
-		self.assertEqual(self.value("files_enabled"), 1)
+		self.assertEqual(self.value("memory_enabled"), 1)
+
+	def test_files_are_not_a_switch(self):
+		conv = self.thread()
+		r, _t, _c = self.settings({"action": "show"}, conv=conv)
+		self.assertNotIn("files", r["data"]["switches"])
+		for action in ("on", "off"):
+			r, token, _c = self.settings({"action": action, "what": "files"}, conv=conv)
+			self.assertFalse(r["ok"], r)
+			self.assertIsNone(token)
+			self.assertIn("always on", json.dumps(r))
+		self.assertNotIn("files", self_settings.SWITCHES)
 
 	def test_a_new_name_parks_a_card_and_confirm_renames(self):
 		conv = self.thread()
@@ -170,14 +182,15 @@ class TestWideningAsksTheOwner(SettingsCase):
 		self.assertIn("my_settings", api._BRAKE)
 		conv = self.thread()
 		frappe.db.set_value("Jarvis Conversation", conv, "auto_mode", 1)
-		r, _t, _c = self.settings({"action": "on", "what": "files"}, conv=conv)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
+		r, _t, _c = self.settings({"action": "on", "what": "memory"}, conv=conv)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
-		self.assertFalse(self.value("files_enabled"))
+		self.assertFalse(self.value("memory_enabled"))
 
 	def test_the_confirm_body_refuses_an_agent_session(self):
 		self.thread()
 		with _as(OWNER), self.assertRaises(PermissionDeniedError):
-			self_settings.apply({"action": "on", "what": "files", "agent": self.agent.name, "seen": "x"})
+			self_settings.apply({"action": "on", "what": "memory", "agent": self.agent.name, "seen": "x"})
 
 	def test_a_change_that_can_only_fail_parks_no_card(self):
 		conv = self.thread()
@@ -208,11 +221,10 @@ class TestOnlyInItsOwnChat(SettingsCase):
 		r, token, _c = self.settings({"action": "off", "what": "memory"}, conv=conv)
 		self.assertFalse(r["ok"], r)
 		_agent_run_ctx.clear_session_key()
-		r, token, _c = self.settings({"action": "on", "what": "files"})
+		r, token, _c = self.settings({"action": "on", "what": "web"})
 		self.assertFalse(r["ok"], r)
 		self.assertIsNone(token)
 		self.assertEqual(self.value("memory_enabled"), 1)
-		self.assertFalse(self.value("files_enabled"))
 
 	def test_every_agent_has_the_settings_tool_and_it_is_never_picked(self):
 		row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)

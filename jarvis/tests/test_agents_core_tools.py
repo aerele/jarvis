@@ -331,7 +331,7 @@ class TestPersonaPerLevel(CoreCase):
 	def test_an_agent_says_what_to_do_when_there_is_no_way_to_do_it(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("You cannot send email.", body)
-		self.assertIn("With your owner's card you can switch on", body)
+		self.assertNotIn("files and exports (Extras)", body)
 		self.assertIn("Never claim what you did not do", body)
 		self.assertIn("You cannot create other agents", body)
 		self.assertNotRegex(body, "[\u2013\u2014]")
@@ -377,6 +377,19 @@ class TestCustomAgentsAreUntouched(CoreCase):
 		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
 		frappe.db.set_value("Jarvis User Agent", agent.name, "routines_enabled", 0)
 		self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, "save_routine"))
+
+
+class TestCustomFileToolsFollowThePicks(CoreCase):
+	def test_files_always_on_does_not_add_file_tools_to_a_custom_agent(self):
+		# OWNER 2026-12-02: files are always on for the levels; Custom keeps its own picks.
+		agent = self.make_agent(
+			tools_json=json.dumps(["get_list", "read_file"]), enabled=1, memory_enabled=0, files_enabled=0
+		)
+		row = frappe.db.get_value("Jarvis User Agent", agent.name, "*", as_dict=True)
+		tools = user_agents.effective_tools(row)
+		self.assertIn("read_file", tools)
+		self.assertNotIn("export_excel", tools)
+		self.assertNotIn("download_pdf", tools)
 
 
 class TestRoutineSentenceForLevels(CoreCase):

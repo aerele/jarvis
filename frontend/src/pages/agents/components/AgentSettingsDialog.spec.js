@@ -9,8 +9,11 @@ const api = vi.hoisted(() => ({
 	deleteSiteLogin: vi.fn(),
 	saveSiteLogin: vi.fn(),
 	removeChannelGroup: vi.fn(),
+	listMyApps: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
+const shell = vi.hoisted(() => ({ openSettings: vi.fn() }));
+vi.mock("@/stores/shell", () => ({ useShellStore: () => shell }));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 const syncLoop = vi.hoisted(() => ({ waitForAgentSync: vi.fn() }));
 vi.mock("@/lib/agentSync", () => syncLoop);
@@ -34,10 +37,16 @@ const agent = (extra = {}) => ({
 	can_change: false,
 	abilities: ["Reads records and runs reports"],
 	routines_enabled: true,
-	apps_enabled: true,
-	files_enabled: false,
+	apps: [{ key: "gmail", label: "Gmail" }],
 	...extra,
 });
+const MY_APPS = {
+	apps: [
+		{ connector: "C-1", key: "gmail", label: "Gmail", connected: true },
+		{ connector: "C-2", key: "slack", label: "Slack", connected: true },
+	],
+	catalogue_route: "/?settings=connectors",
+};
 const models = [
 	{ ref: "a/one", label: "One" },
 	{ ref: "a/two", label: "Two" },
@@ -70,6 +79,9 @@ beforeEach(() => {
 	api.listSiteLogins.mockResolvedValue([]);
 	api.listModels.mockResolvedValue(models);
 	api.getAgent.mockReset();
+	api.listMyApps.mockReset();
+	api.listMyApps.mockResolvedValue(MY_APPS);
+	shell.openSettings.mockReset();
 	syncLoop.waitForAgentSync.mockReset();
 	syncLoop.waitForAgentSync.mockResolvedValue("ready");
 });
@@ -574,49 +586,42 @@ describe("AgentSettingsDialog Logins tab", () => {
 describe("AgentSettingsDialog extras", () => {
 	const extra = (w, key) => w.find(`[data-extra='${key}'] .toggle`);
 
-	it("shows the three extras, each with a line of help", async () => {
+	it("shows the extras, each with a line of help", async () => {
 		const w = await mountAt("abilities");
 		const section = w.find("[data-section='extras']");
 		const text = section.text();
-		for (const label of ["Routines", "Connected apps", "Files and exports"]) {
-			expect(text).toContain(label);
-		}
+		expect(text).toContain("Routines");
+		expect(text).not.toContain("Connected apps");
 		expect(text).toContain("It can set up routines for itself in its own chat.");
-		expect(text).toContain("It can use the apps you have connected.");
-		expect(text).toContain("It can read uploaded files and make Excel and PDF files.");
-		expect(section.findAll(".toggle")).toHaveLength(3);
+		expect(text).not.toContain("Files and exports");
+		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
+		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
+		expect(section.findAll(".toggle")).toHaveLength(1);
 		expect(text).not.toMatch(/[_\u2013\u2014]/);
 	});
 
 	it("reflects what the agent has, with the defaults for an older server", async () => {
-		let w = await mountAt("abilities", {
-			agent: agent({ routines_enabled: false, apps_enabled: true, files_enabled: true }),
-		});
+		let w = await mountAt("abilities", { agent: agent({ routines_enabled: false }) });
 		expect(extra(w, "routines_enabled").element.checked).toBe(false);
-		expect(extra(w, "apps_enabled").element.checked).toBe(true);
-		expect(extra(w, "files_enabled").element.checked).toBe(true);
 		const bare = agent();
 		delete bare.routines_enabled;
-		delete bare.apps_enabled;
-		delete bare.files_enabled;
+		delete bare.apps;
 		w = await mountAt("abilities", { agent: bare });
 		expect(extra(w, "routines_enabled").element.checked).toBe(true);
-		expect(extra(w, "apps_enabled").element.checked).toBe(true);
-		expect(extra(w, "files_enabled").element.checked).toBe(false);
 		expect(save(w).attributes("disabled")).toBeDefined();
 	});
 
-	it("saves a flipped switch with the other changes in ONE update_agent call", async () => {
-		api.updateAgent.mockResolvedValue(agent({ files_enabled: true }));
+	it("saves a flipped switch and a ticked app in ONE update_agent call", async () => {
+		api.updateAgent.mockResolvedValue(agent());
 		const w = await mountAt("abilities");
-		await extra(w, "files_enabled").setValue(true);
+		await w.find("[data-app='slack'] .check").setValue(true);
 		await extra(w, "routines_enabled").setValue(false);
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.updateAgent).toHaveBeenCalledTimes(1);
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
 			routines_enabled: 0,
-			files_enabled: 1,
+			apps: ["gmail", "slack"],
 		});
 	});
 
@@ -625,12 +630,82 @@ describe("AgentSettingsDialog extras", () => {
 			agent: agent({ ability: "custom", ability_label: "Custom" }),
 		});
 		expect(w.find("[data-extra='routines_enabled']").exists()).toBe(true);
-		expect(w.find("[data-extra='apps_enabled']").exists()).toBe(false);
-		expect(w.find("[data-extra='files_enabled']").exists()).toBe(false);
+		expect(w.find("[data-section='apps']").exists()).toBe(false);
+		api.listMyApps.mockClear();
 		w = await mountAt("abilities", { agent: agent({ can_edit: false, is_owner: false }) });
-		expect(
-			w.find("[data-extra='files_enabled'] .toggle").attributes("disabled")
-		).toBeDefined();
+		expect(extra(w, "routines_enabled").attributes("disabled")).toBeDefined();
+		// a shared person sees the agent's apps, not their own, and cannot tick
+		expect(api.listMyApps).not.toHaveBeenCalled();
+		expect(w.findAll("[data-app]").map((r) => r.attributes("data-app"))).toEqual(["gmail"]);
+		expect(w.find("[data-app='gmail'] .check").attributes("disabled")).toBeDefined();
+	});
+});
+
+describe("AgentSettingsDialog apps", () => {
+	const ticks = (w) =>
+		w
+			.findAll("[data-app]")
+			.map((r) => [r.attributes("data-app"), r.find(".check").element.checked]);
+
+	it("lists the owner's connected apps, one tick each, with the agent's ticked", async () => {
+		const w = await mountAt("abilities");
+		expect(ticks(w)).toEqual([
+			["gmail", true],
+			["slack", false],
+		]);
+		expect(w.find("[data-section='apps']").text()).toContain(
+			"It uses only the apps you tick."
+		);
+		expect(w.find("[data-section='apps']").text()).not.toMatch(/[_\u2013\u2014]/);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("unticking an app saves the shorter list, and ticking it back is no change", async () => {
+		api.updateAgent.mockResolvedValue(agent({ apps: [] }));
+		const w = await mountAt("abilities");
+		await w.find("[data-app='gmail'] .check").setValue(false);
+		await w.find("[data-app='gmail'] .check").setValue(true);
+		expect(save(w).attributes("disabled")).toBeDefined();
+		await w.find("[data-app='gmail'] .check").setValue(false);
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { apps: [] });
+	});
+
+	it("an untick and re-tick in another order is no change", async () => {
+		const w = await mountAt("abilities", {
+			agent: agent({
+				apps: [
+					{ key: "gmail", label: "Gmail" },
+					{ key: "slack", label: "Slack" },
+				],
+			}),
+		});
+		await w.find("[data-app='gmail'] .check").setValue(false);
+		await w.find("[data-app='gmail'] .check").setValue(true);
+		expect(save(w).attributes("disabled")).toBeDefined();
+	});
+
+	it("keeps an app the owner no longer has connected, marked Not connected", async () => {
+		const w = await mountAt("abilities", {
+			agent: agent({ apps: [{ key: "zoom", label: "Zoom" }] }),
+		});
+		expect(ticks(w)).toEqual([
+			["gmail", false],
+			["slack", false],
+			["zoom", true],
+		]);
+		expect(w.find("[data-app='zoom'] .badge").text()).toBe("Not connected");
+	});
+
+	it("says there are no apps and links to the Connectors page", async () => {
+		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "" });
+		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
+		const empty = w.find("[data-apps-empty]");
+		expect(empty.text()).toContain("You have no connected apps.");
+		await empty.find("[data-label='Connect apps']").trigger("click");
+		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
+		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);
 	});
 });
 
@@ -649,7 +724,7 @@ describe("AgentSettingsDialog web search", () => {
 		expect(row.text()).toContain("It can search the web and read public pages.");
 		expect(row.text()).not.toMatch(/[_\u2013\u2014]/);
 		expect(extra(w, "web_enabled").element.checked).toBe(true);
-		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(4);
+		expect(w.find("[data-section='extras']").findAll(".toggle")).toHaveLength(2);
 	});
 
 	it("is on for an older server without the key, and a turn off is saved as web_enabled 0", async () => {
@@ -886,7 +961,7 @@ describe("AgentSettingsDialog one Save across tabs", () => {
 		});
 		await w.find("textarea.fc").setValue("Brief 2");
 		await goTo(w, "abilities");
-		await w.find("[data-extra='files_enabled'] .toggle").setValue(true);
+		await w.find("[data-app='gmail'] .check").setValue(false);
 		await goTo(w, "computer");
 		await w.find("[data-sites-mode='any']").trigger("click");
 		await goTo(w, "telegram");
@@ -897,7 +972,7 @@ describe("AgentSettingsDialog one Save across tabs", () => {
 		expect(api.updateAgent).toHaveBeenCalledTimes(1);
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
 			instructions: "Brief 2",
-			files_enabled: 1,
+			apps: [],
 			computer_sites_mode: "any",
 			telegram_enabled: 1,
 			telegram_bot_token: "123:abc",
@@ -931,7 +1006,7 @@ describe("AgentSettingsDialog one Save across tabs", () => {
 		api.updateAgent.mockRejectedValue({ messages: ["Nope."] });
 		const w = await mountDialog();
 		await goTo(w, "abilities");
-		await w.find("[data-extra='files_enabled'] .toggle").setValue(true);
+		await w.find("[data-app='gmail'] .check").setValue(false);
 		await goTo(w, "about");
 		await w.find("textarea.fc").setValue("x");
 		await save(w).trigger("click");

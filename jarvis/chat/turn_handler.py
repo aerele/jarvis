@@ -2134,7 +2134,7 @@ def _assemble_prompt(
 	user_message = _prepend_doc_context(user_message, context, conversation_id)
 	# The caller's usable connectors, so the agent reaches for one unprompted.
 	# Skipped under connector focus: the focus line below already names the app.
-	user_message = _prepend_connected_apps(user_message, context, chat_user)
+	user_message = _prepend_connected_apps(user_message, context, chat_user, conv)
 	# Composer connector-focus pill: a SEPARATE, additive prepend (not folded
 	# into _prepend_doc_context's branches above) so it can co-exist with a
 	# doc/report/page context and never has to touch that function's existing,
@@ -3175,16 +3175,18 @@ def _prepend_connector_focus(user_message: str, context) -> str:
 	)
 
 
-def _prepend_connected_apps(user_message: str, context, chat_user: str) -> str:
-	"""Prepend the caller's usable connectors (``jarvis.chat.connected_apps``).
-	Omitted when they have none, and under connector focus. Best-effort: a
-	failed lookup must never break the turn."""
+def _prepend_connected_apps(user_message: str, context, chat_user: str, conv=None) -> str:
+	"""Prepend the caller's usable connectors (``jarvis.chat.connected_apps``); in a
+	user agent's chat only the apps on its list (Amendments 34). Omitted when they
+	have none, and under connector focus. Best-effort: a failed lookup must never
+	break the turn."""
 	from jarvis.chat import connected_apps, connector_focus
+	from jarvis.chat.user_agents import bound_agent
 
 	if connector_focus.focus_of(context):
 		return user_message
 	try:
-		line = connected_apps.prompt_line(chat_user)
+		line = connected_apps.prompt_line(chat_user, bound_agent(conv))
 	except Exception:
 		frappe.log_error(title="connected apps prompt line failed", message=frappe.get_traceback())
 		return user_message

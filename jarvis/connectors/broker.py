@@ -335,11 +335,14 @@ def _agent_action_denial(
 	connector is never resolved, so a shared user always uses their own connections.
 
 	By level (Amendments 13): a Custom agent (or a blank level) allows only the actions
-	its owner picked on THIS row, as before. A "Read only" or "Can make changes" agent
-	allows a safe read (``is_safe_read``) on any of the person's own connectors; any
-	other action only at "Can make changes", and never in a routine run or a channel
-	session (neither has a confirm card; a routine writes through its gate steps). The connector's own allow
-	bit is checked before this (``policy.action_decision``). A missing agent fails closed."""
+	its owner picked on THIS row, as before. Any other agent uses only the apps on its own
+	list (M-098, Amendments 34), matched by the connector KEY, so a shared person's own row
+	of a listed app counts; an app not on the list is refused in one plain sentence, reads
+	too. On the list: a safe read (``is_safe_read``) always; any other action only at "Can
+	make changes", and never in a routine run or a channel session (neither has a confirm
+	card; a routine writes through its gate steps). The connector's own allow bit is
+	checked before this (``policy.action_decision``). A missing agent fails closed."""
+	from jarvis.agents import agent_apps
 	from jarvis.chat import user_agents
 
 	level_row = (
@@ -349,6 +352,8 @@ def _agent_action_denial(
 	)
 	level = user_agents.level_of(level_row) if level_row else user_agents.LEVEL_CUSTOM
 	if level_row and level != user_agents.LEVEL_CUSTOM:
+		if row.get("key") not in agent_apps.keys(agent):
+			return agent_apps.not_on_list(row.get("label") or row.get("key") or "This app")
 		if is_safe_read(row, action):
 			return None
 		if level == user_agents.LEVEL_CHANGE and not routine and not channel:

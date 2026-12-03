@@ -33,7 +33,7 @@ CARD = "Jarvis Channel Card"
 NAMESPACE = "jv"
 TTL_MIN = 10
 # T-3 (open): the changes a Telegram card may carry. Everything else stays read only there.
-CARD_TOOLS = frozenset({"create_doc", "update_doc"})
+CARD_TOOLS = frozenset({"create_doc", "update_doc", "attach_to_doc"})
 # The agent's own routines and settings (owner, 2026-12-02 "anything can be done via chat also"):
 # a widening change parks a Telegram card whose text is built from the web card of the sealed call.
 SELF_TOOLS = frozenset({"save_routine", "my_settings"})
@@ -113,9 +113,15 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 		full = bool(self_text)
 		text = self_text or SELF_TOO_LONG
 	else:
-		view = record_view(args.get("doctype"), args.get("name")) if tool != "create_doc" else None
+		view = record_view(args.get("doctype"), args.get("name")) if tool == "update_doc" else None
 		full = is_full(tool, args, view)
 		text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+		if full and tool != "attach_to_doc":
+			# Amendments 31: a change made soon after the person sent a file names that file.
+			from jarvis.agents import channel_files
+
+			if source := channel_files.source_line(user, agent):
+				text += "\n" + source
 	if chat != sender:
 		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
 		# (built by the site from their link), so Telegram notifies them.
@@ -227,10 +233,15 @@ def close_action(pa_name: str, reason_code: str) -> None:
 
 def expire_cards() -> int:
 	"""Cron: cards past their time are closed and their message says so. Returns the count."""
-	# system context (scheduler): card rows are server-written; nobody owns the sweep.
+	# system context (scheduler): card rows are server-written; nobody owns the sweep. A routine's
+	# "Ask me first" card ends with its run (``routine_ask.sweep``), never here.
 	names = frappe.get_all(
 		CARD,
-		filters={"status": ["in", LIVE[:2]], "expires_at": ["<", now_datetime()]},
+		filters={
+			"status": ["in", LIVE[:2]],
+			"expires_at": ["<", now_datetime()],
+			"routine_run": ["is", "not set"],
+		},
 		pluck="name",
 		limit=50,
 	)
@@ -275,8 +286,16 @@ def _reserve(
 		"name",
 		for_update=True,
 	)
+	# A routine's "Ask me first" card waits up to a day and never blocks a chat change card.
 	live = frappe.db.exists(
-		CARD, {"account": account, "user": user, "status": ["in", LIVE], "expires_at": [">", now_datetime()]}
+		CARD,
+		{
+			"account": account,
+			"user": user,
+			"status": ["in", LIVE],
+			"expires_at": [">", now_datetime()],
+			"routine_run": ["is", "not set"],
+		},
 	)
 	if live:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- release the link lock

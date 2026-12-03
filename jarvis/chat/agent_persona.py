@@ -438,8 +438,6 @@ def _cannot_line(row, have: set, computer: bool, web: str = "") -> str:
 	if not custom:
 		if not have & set(user_agents._CONNECTOR_TOOLS) and user_agents.connectors_available():
 			switch.append("connected apps (Extras)")
-		if not have & set(user_agents.FILES_TOOLS):
-			switch.append("files and exports (Extras)")
 	if not computer and not set(user_agents.COMPUTER_TOOLS) <= have and computer_module.available():
 		switch.append("the computer (Computer)")
 	# With the computer the agent reaches the web anyway: the line is left out (the budget).

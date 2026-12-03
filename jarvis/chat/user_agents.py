@@ -130,7 +130,9 @@ CORE_CHANGE = CORE_READ + ("create_doc", "update_doc", "delete_doc", "submit_doc
 ADDON_ROUTINES = "routines_enabled"
 ADDON_APPS = "apps_enabled"
 ADDON_FILES = "files_enabled"
-ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: True, ADDON_FILES: False}
+# ``apps_enabled`` is set by the agent's controller from its app list (Amendments 34): on while
+# the list has an app. A row read without it has no app tools: a new agent has no app.
+ADDON_DEFAULTS = {ADDON_ROUTINES: True, ADDON_APPS: False, ADDON_FILES: True}
 # Role-domain packs (a later change): ``{domain: (tool, ...)}``. Empty on purpose.
 DOMAIN_TOOLS: dict[str, tuple] = {}
 # The tools that make a file (PDF, Excel) for the caller. They are audited file writes
@@ -139,7 +141,7 @@ DOMAIN_TOOLS: dict[str, tuple] = {}
 # A channel session still refuses them (not pure reads, see ``tool_refusal``).
 EXPORT_TOOLS = ("download_pdf", "export_excel", "export_query", "export_document", "report_pdf")
 # What the "files" add-on gives a level agent (Amendments 20): read an uploaded file, and make
-# an Excel or PDF file. Off by default.
+# an Excel or PDF file. Always on (OWNER 2026-12-02, Amendments 32): no switch any more.
 FILES_TOOLS = ("read_file", "export_excel", "download_pdf")
 TELEGRAM_READ_ONLY = "Open Jarvis to make changes. On Telegram this agent can only read."
 # The agent's private computer (Amendments 17): a browser and a shell on the shared pool,
@@ -405,6 +407,9 @@ def level_tools(level: str) -> list[str]:
 def addon_on(row, field: str) -> bool:
 	"""Whether the add-on switch ``field`` is on for ``row``. A row read without the field
 	(or a stand-in dict) gets the default, so a default-on switch never reads as off."""
+	if field == ADDON_FILES:
+		# OWNER 2026-12-02: files are always on, whatever the stored value (the column stays).
+		return True
 	value = row.get(field) if row is not None else None
 	return ADDON_DEFAULTS[field] if value is None else bool(cint(value))
 
@@ -419,8 +424,9 @@ def connectors_available() -> bool:
 
 def addon_tools(row) -> list[str]:
 	"""The tools the add-on switches give an agent, sorted: the routine tools
-	(``routines_enabled``), the connected-app tools (``apps_enabled`` and a connector on
-	the site) and the file tools (``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
+	(``routines_enabled``), the connected-app tools (an app on the agent's list, which the
+	controller mirrors into ``apps_enabled``, and a connector on the site) and the file tools
+	(``files_enabled``), then ``DOMAIN_TOOLS`` (none yet).
 	Custom: only the routine tools, while the routines switch is on (Amendments 21).
 	``recall``, ``remember`` and the computer tools follow their own switches in
 	``effective_tools``."""
@@ -941,6 +947,11 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		if name not in MEMORY_TOOLS and not own_tool and not is_pure_read(name):
 			from jarvis.agents import telegram_cards
 
+			# Amendments 31: an export only turns what the linked person may read into a file;
+			# its file then goes to this chat (a private chat at once, a group after the
+			# person's card; ``channel_files.after_tool``). Never for an allowed request.
+			if name in EXPORT_TOOLS and not telegram_groups.GRANT_KEY_RE.fullmatch(key):
+				return None
 			if not telegram_cards.may_card(row.name, name):
 				return TELEGRAM_READ_ONLY
 	return None

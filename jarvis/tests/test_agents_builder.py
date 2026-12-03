@@ -313,9 +313,10 @@ class TestRoutineTools(BuilderCase):
 		out = self.tool("propose_routine", agent=self.agent.name, **SALES_ARGS)
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(self.routines(), 0)
-		self.assertEqual(len(out["plain_steps"]), 4)
-		self.assertTrue(out["plain_steps"][0].startswith("1. Find open quotations (Quotation)."))
-		self.assertIn("Waits for the person to approve.", out["plain_steps"][2])
+		self.assertEqual(len(out["plain_steps"]), 3)
+		self.assertTrue(out["plain_steps"][0].startswith("1. Find open quotations: Find Quotation records"))
+		self.assertIn("Send an email to the contact_email of each record of step 1", out["plain_steps"][2])
+		self.assertEqual(out["changes"], "Changes: asks you first")
 		self.assertEqual(out["when"], "Every weekday at 9:00 AM")
 
 	def test_propose_refuses_an_unregistered_step(self):
@@ -346,9 +347,8 @@ class TestRoutineTools(BuilderCase):
 		steps = frappe.get_all(
 			"Jarvis Routine Step", filters={"parent": row.name}, fields=["step"], order_by="idx asc"
 		)
-		self.assertEqual(
-			[s.step for s in steps], ["erp.list", "think.json", "gate.approval", "erp.send_email"]
-		)
+		self.assertEqual([s.step for s in steps], ["erp.list", "think.json", "erp.send_email"])
+		self.assertEqual(row.ask_first, 1, "the template asks before it sends")
 		self.assertEqual((out["doctype"], out["enabled"]), (ROUTINE, 0))
 
 	def test_the_save_call_parks_a_confirm_card(self):
@@ -386,14 +386,13 @@ class TestRoutineTools(BuilderCase):
 			self.tool("save_routine", agent=reader.name, **SALES_ARGS)
 		self.assertEqual(self.routines(), 0)
 
-	def test_save_refuses_a_write_with_no_approval_step(self):
+	def test_save_refuses_an_email_with_no_address_and_says_what_to_ask(self):
 		steps = [
 			{"step": "erp.list", "out": "q", "params": {"doctype": "Quotation", "fields": ["name"]}},
 			{
 				"step": "erp.send_email",
 				"params": {
 					"input_from": "q",
-					"to_from": "name",
 					"subject_from": "name",
 					"body_from": "name",
 					"doctype": "Quotation",
@@ -401,8 +400,11 @@ class TestRoutineTools(BuilderCase):
 				},
 			},
 		]
-		with self.assertRaisesRegex(frappe.ValidationError, "approval step must come before"):
-			self.tool("save_routine", agent=self.agent.name, title="No gate", steps=steps)
+		with self.assertRaisesRegex(frappe.ValidationError, "which email address should it send to"):
+			self.tool("save_routine", agent=self.agent.name, title="No address", steps=steps)
+		out = self.tool("propose_routine", agent=self.agent.name, title="No address", steps=steps)
+		self.assertFalse(out["valid"])
+		self.assertEqual(out["ask"][0]["missing"], "to")
 
 	def test_save_refuses_a_condition_on_a_field_the_user_cannot_read(self):
 		frappe.make_property_setter(
@@ -461,7 +463,7 @@ class TestRoutineTools(BuilderCase):
 		)
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["steps"][0]["params"]["filters"], {"actual_qty": ["<", 12]})
-		self.assertEqual(out["steps"][2]["params"]["template"], "{count} items are low on stock.")
+		self.assertEqual(out["steps"][1]["params"]["template"], "{count} items are low on stock.")
 
 	def test_a_document_event_needs_its_document_type(self):
 		out = self.tool(
@@ -592,8 +594,8 @@ FAR_PAST = "2000-01-01"
 
 class TestTemplatesRunEndToEnd(BuilderCase):
 	"""Each starter template is saved through ``save_routine`` for an agent that has its
-	tools, run with the model mocked at ``_call_route`` up to the approval, approved by the
-	owner, and must write once with exactly the approved values."""
+	tools, run with the model mocked at ``_call_route`` up to the owner's answer ("Ask me
+	first"), approved by the owner, and must write once with exactly the approved values."""
 
 	def setUp(self):
 		super().setUp()
@@ -711,8 +713,9 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		run, row = self.run_to_gate(user, routine, model)
 		with _as(user):
 			approval = api_routines.get_run(run)["data"]["approval"]
-		mine = [i for i in approval["items"] if i["name"] == name]
+		mine = [i for i in approval["items"] if i["change"].endswith(f"Sales Invoice {name}")]
 		self.assertEqual(len(mine), 1)
+		self.assertIn(email, mine[0]["change"], "the address is the invoice's own contact")
 		self.assertTrue(any("Will send" in line and "Sales Invoice" in line for line in approval["will"]))
 		self.assertEqual(self.mails_about("Sales Invoice", name), [], "nothing is sent before approval")
 		done = self.approve(user, run, row)
@@ -720,7 +723,7 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		(sent,) = self.mails_about("Sales Invoice", name)
 		self.assertEqual(sent.subject, mine[0]["subject"])
 		plain = frappe.utils.strip_html(sent.content)
-		for line in filter(None, mine[0]["body"].split("\n")):
+		for line in filter(None, mine[0]["text"].split("\n")):
 			self.assertIn(line, plain)
 		self.assertIn(email, sent.recipients)
 		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
@@ -750,7 +753,8 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		with _as(user):
 			data = api_routines.get_run(run)["data"]
 		self.assertEqual(
-			[i["name"] for i in data["approval"]["items"] if i["name"].startswith(self.marker)], [good]
+			[i["change"].rsplit(" ", 1)[1] for i in data["approval"]["items"] if self.marker in i["change"]],
+			[good],
 		)
 		sentence = f"Sales Invoice {bare} has no contact email. Add one to the sales invoice, then run again."
 		self.assertIn(sentence, [e for x in data["exceptions"] for e in x["errors"]])
@@ -777,19 +781,20 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		run, row = self.run_to_gate(user, routine, model)
 		with _as(user):
 			approval = api_routines.get_run(run)["data"]["approval"]
-		mine = [i for i in approval["items"] if i["name"] == name]
+		mine = [i for i in approval["items"] if i["change"].endswith(f"Quotation {name}")]
 		self.assertEqual(len(mine), 1)
 		done = self.approve(user, run, row)
 		self.assertEqual(done.status, "completed", done.error)
 		(sent,) = self.mails_about("Quotation", name)
 		self.assertEqual(sent.subject, mine[0]["subject"])
 		plain = frappe.utils.strip_html(sent.content)
-		for line in filter(None, mine[0]["body"].split("\n")):
+		for line in filter(None, mine[0]["text"].split("\n")):
 			self.assertIn(line, plain)
 		self.assertIn(email, sent.recipients)
 		self.assertEqual(frappe.db.count("Email Queue Recipient", {"recipient": email}), 1)
 
-	def test_low_stock_alert_waits_for_approval_then_tells_the_owner(self):
+	def test_low_stock_alert_tells_the_owner_without_asking(self):
+		# Reads never ask (M-104): the template has no change, so it runs straight through.
 		user, routine = self.agent_and_routine("low_stock_alert")
 		bin_name = f"{self.marker}-BIN"
 		item, warehouse = f"{self.marker}-ITEM", f"{self.marker} - WH"
@@ -802,20 +807,15 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 				"actual_qty": -1000000,
 			}
 		).db_insert()
-		run, row = self.run_to_gate(user, routine)
-		with _as(user):
-			approval = api_routines.get_run(run)["data"]["approval"]
-		self.assertIn(
-			{"item_code": item, "warehouse": warehouse, "actual_qty": -1000000.0}, approval["items"]
-		)
-		done = self.approve(user, run, row)
+		run = runner.start(routine, trigger="manual", run_user=user)
+		runner.execute(run)
+		done = frappe.db.get_value("Jarvis Routine Run", run, "*", as_dict=True)
 		self.assertEqual(done.status, "completed", done.error)
+		self.assertFalse(done.approval_request)
 		steps = frappe.get_all(
 			"Jarvis Routine Run Step", filters={"run": run}, fields=["step", "status"], order_by="step_no asc"
 		)  # nosemgrep: system context in a test
-		self.assertEqual(
-			[(s.step, s.status) for s in steps][-2:], [("gate.approval", "ok"), ("notify.owner", "ok")]
-		)
+		self.assertEqual([(s.step, s.status) for s in steps], [("erp.list", "ok"), ("notify.owner", "ok")])
 
 
 # --------------------------------------------------------------------------- #
@@ -1078,6 +1078,43 @@ class TestRoutineSaveCard(CardCase):
 		super().setUp()
 		self.agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1)
 
+	def test_ask_first_from_the_tool_reaches_the_check_the_card_the_row_and_the_listing(self):
+		steps = [
+			{
+				"step": "erp.list",
+				"out": "q",
+				"params": {"doctype": "ToDo", "fields": ["name", "description"]},
+			},
+			{
+				"step": "erp.create_draft",
+				"params": {"doctype": "ToDo", "values_from": "q", "fields": ["description"]},
+			},
+		]
+		args = {"agent": self.agent.name, "title": "Copy to dos", "steps": steps, "ask_first": True}
+		self.agent = frappe._dict(self.agent)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "tools_json", '["get_list", "create_doc"]')
+		out = self.tool("propose_routine", **args)
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["changes"], "Changes: asks you first")
+		card, sealed, token = self.parked("save_routine", args)
+		self.assertIn("Changes: asks you first.", card["will"])
+		self.assertIs(sealed["ask_first"], True)
+		with _as(OWNER):
+			self.assertTrue(confirm_tool(token)["ok"])
+		name = frappe.db.get_value(ROUTINE, {"title": "Copy to dos", "routine_owner": OWNER}, "name")
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "ask_first"), 1)
+		from jarvis.agents import self_routines
+
+		with _as(OWNER):
+			(entry,) = [
+				r for r in self_routines.list_routines(self.agent.name, OWNER) if r["routine"] == name
+			]
+		self.assertEqual(entry["changes"], "Changes: asks you first")
+		self.assertIn("Create a draft ToDo for each item of step 1", entry["steps"][1])
+		# without it, the default runs by itself
+		out = self.tool("propose_routine", **{**args, "ask_first": None, "title": "Other"})
+		self.assertEqual(out["changes"], "Changes: runs by itself")
+
 	def test_routine_card_shows_agent_trigger_steps_and_will_lines(self):
 		card, sealed, _token = self.parked("save_routine", {"agent": self.agent.name, **SALES_ARGS})
 		self.assertEqual(card["kind"], "routine")
@@ -1094,15 +1131,19 @@ class TestRoutineSaveCard(CardCase):
 		self.assertNotIn("0 9", trigger["text"])
 		self.assertIs(trigger["schedule_custom"], False)
 		self.assertNotIn("Asia/", trigger["text"], "the person's own time zone is not repeated")
-		self.assertEqual(len(card["steps"]), 4)
-		self.assertTrue(card["steps"][0].startswith("Find open quotations ("))
+		self.assertEqual(len(card["steps"]), 3)
+		self.assertTrue(card["steps"][0].startswith("Find open quotations: "))
 		self.assertIn("Quotation", card["steps"][0])
-		self.assertEqual(card["will"], ["Will send emails about Quotation records."])
+		self.assertEqual(
+			card["will"], ["Will send emails about Quotation records.", "Changes: asks you first."]
+		)
+		self.assertEqual(card["changes"], "Changes: asks you first")
 		self.assertEqual((card["max_items"], card["max_model_calls"]), (50, 60))
 		self.assertIs(card["enabled"], False)
 		# The sealed call is the concrete routine: no template left to resolve at confirm.
 		self.assertNotIn("template", sealed)
-		self.assertEqual(len(sealed["steps"]), 4)
+		self.assertEqual(len(sealed["steps"]), 3)
+		self.assertIs(sealed["ask_first"], True)
 		self.assertEqual(sealed["trigger"]["cron"], "0 9 * * 1-5")
 		with _as(OWNER):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)

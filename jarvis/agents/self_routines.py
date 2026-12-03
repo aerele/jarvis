@@ -2,9 +2,11 @@
 
 The two routine tools take an ``action``. ``propose_routine`` reads: ``list`` (the routines
 with their state and next run) and ``runs`` (the last runs and their results). ``save_routine``
-changes: ``run``, ``off`` and ``stop`` run at once (no card); ``on``, ``schedule`` and ``delete``
-park a confirm card (``jarvis.api`` parks every ``save_routine`` call except the three no-card
-actions, ``no_card``). Every action reuses the panel's server path: ``routine_store`` for the
+changes: ``run``, ``off``, ``stop`` and ``ask_first`` run at once (no card: they narrow); ``on``,
+``schedule``, ``delete``, ``send_to`` and ``by_itself`` park a confirm card (``jarvis.api`` parks
+every ``save_routine`` call except the no-card actions, ``no_card``). ``ask_first`` and
+``by_itself`` set how the routine makes its ERP changes (M-104): ask the owner once per run, or
+run by itself. Every action reuses the panel's server path: ``routine_store`` for the
 switch, the schedule and the delete, ``runner.start`` (trigger ``manual``) for a run and
 ``runner.stop`` for a stop, so the same owner checks, run log, budget and one-run-at-a-time rule
 apply.
@@ -23,16 +25,25 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, api_routines, routine_names, routine_store, runner, schedule_text
+from jarvis.agents import (
+	access,
+	api_routines,
+	routine_names,
+	routine_store,
+	runner,
+	schedule_text,
+	step_registry,
+	step_words,
+)
 from jarvis.chat import user_agents
 from jarvis.exceptions import PermissionDeniedError
 
 ROUTINE = "Jarvis Routine"
 READ_ACTIONS = ("list", "runs")
-NO_CARD = ("run", "off", "stop")
+NO_CARD = ("run", "off", "stop", "ask_first")
 # ``send_to`` (Amendments 29, slice 2): also send each run's message to a registered Telegram
 # group of the agent (``deliver_to`` "group:<title>"), or only to the owner again ("me").
-CARD = ("on", "schedule", "delete", "send_to")
+CARD = ("on", "schedule", "delete", "send_to", "by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 MAX_LIST = 20
@@ -45,6 +56,8 @@ NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
 SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
 NOTHING_RUNNING = "This routine has no run in progress."
+ASKS_NOW = "Done. From the next change on, this routine asks you once per run before it changes anything."
+BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
 STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
 	"queued": "Waiting to start.",
@@ -53,6 +66,8 @@ STATE_WORDS = {
 	"stopped": "Stopped.",
 	"failed": "Failed.",
 }
+WAITING = "Waiting for your answer before it changes anything."
+NEEDS_FIX = "Needs a clearer step: {0}"
 
 
 # --------------------------------------------------------------------------- #
@@ -156,8 +171,9 @@ def read(action: str, routine=None) -> dict:
 
 def list_routines(agent: str, user: str) -> list[dict]:
 	rows = api_routines.list_routines(agent)["data"][:MAX_LIST]
-	return [
-		{
+	out = []
+	for r in rows:
+		item = {
 			"routine": r["name"],
 			"title": r["title"],
 			"on": bool(r["enabled"]),
@@ -165,11 +181,16 @@ def list_routines(agent: str, user: str) -> list[dict]:
 			"next_run": str(r["next_run_at"] or "") if r["enabled"] else "",
 			"last_run": STATE_WORDS.get((r["last_run"] or {}).get("status"), "")
 			if (r["last_run"] or {}).get("status") != "waiting_approval"
-			else "Waiting for your approval.",
+			else WAITING,
 			"yours": bool(r["is_owner"]),
+			"steps": step_words.plain_steps(r["steps"]),
 		}
-		for r in rows
-	]
+		if any(s["step"] in step_registry.WRITE_STEPS for s in r["steps"]):
+			item["changes"] = step_words.changes_words(r.get("ask_first"))
+		if r.get("needs_fix"):
+			item["note"] = NEEDS_FIX.format(r["needs_fix"])
+		out.append(item)
+	return out
 
 
 def last_runs(agent: str, routine: str | None, limit: int = MAX_RUNS) -> list[dict]:
@@ -187,7 +208,7 @@ def run_words(dto: dict) -> dict:
 	approval = dto.get("approval") or {}
 	if dto["status"] == "waiting_approval":
 		count = len(approval.get("items") or [])
-		state = f"It is waiting for your approval: {count} item{'' if count == 1 else 's'}."
+		state = f"It is waiting for your answer: {count} change{'' if count == 1 else 's'}."
 	else:
 		state = STATE_WORDS.get(dto["status"], dto["status"])
 	return {
@@ -224,6 +245,11 @@ def change_now(action: str, routine) -> dict:
 		with store_scope():
 			routine_store.set_enabled(row.name, False, owner=user)
 		return {"name": row.name, "enabled": 0, "note": "Switched off."}
+	if action == "ask_first":
+		# Narrowing (M-104): at once. A run that already waits keeps its card.
+		with store_scope():
+			routine_store.save_routine({"ask_first": 1}, owner=user, name=row.name)
+		return {"name": row.name, "ask_first": 1, "note": ASKS_NOW}
 	active = frappe.db.get_value(
 		api_routines.RUN,
 		{"routine": row.name, "run_user": user, "status": ["in", list(runner.ACTIVE)]},
@@ -256,6 +282,8 @@ def precheck(action: str, args: dict) -> dict:
 		_draft(row.name, _trigger_fields(call["trigger"]))
 	elif action == "send_to":
 		call["group"] = _group_of(agent, user, args.get("deliver_to"))
+	elif action == "by_itself":
+		pass  # nothing to check beyond the owner: the card shows the change
 	elif routine_store.run_in_progress([row.name]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	return call
@@ -283,6 +311,9 @@ def apply(call: dict) -> dict:
 				_group_check(row.agent, user, group)
 			routine_store.save_routine({"deliver_to_group": group}, owner=user, name=row.name)
 			return {"name": row.name, "note": _sent_to_words(row.agent, group)}
+		if action == "by_itself":
+			routine_store.save_routine({"ask_first": 0}, owner=user, name=row.name)
+			return {"name": row.name, "ask_first": 0, "note": BY_ITSELF_NOW}
 		if action == "schedule":
 			routine_store.save_routine(_trigger_fields(call["trigger"]), owner=user, name=row.name)
 			fields = frappe.db.get_value(ROUTINE, row.name, ["enabled", "next_run_at"], as_dict=True)
@@ -311,6 +342,16 @@ def card(call: dict) -> dict:
 		rows.append({"label": "Now", "value": _when_row(row)})
 		rows.append({"label": "New", "value": _when(call["trigger"])})
 		rows.append({"label": "Switched on", "value": "Yes" if cint(row.enabled) else "No"})
+	elif action == "by_itself":
+		headline = f"Let {row.title} make its changes by itself?"
+		rows.append({"label": "Now", "value": step_words.changes_words(1)})
+		rows.append({"label": "New", "value": step_words.changes_words(0)})
+		rows.append(
+			{
+				"label": "What it means",
+				"value": "Each run writes exactly what its steps say, with no question.",
+			}
+		)
 	elif action == "send_to":
 		group = call.get("group") or ""
 		title = frappe.db.get_value("Jarvis Channel Group", group, "title") if group else ""
@@ -348,6 +389,8 @@ def describe(call: dict) -> str:
 		"off": "Switch off routine",
 		"stop": "Stop the run of routine",
 		"send_to": "Change where it sends the message of routine",
+		"ask_first": "Ask before changes in routine",
+		"by_itself": "Let it make its changes by itself in routine",
 	}
 	return f"{verb.get(call.get('action'), 'Change routine')} {title}".strip()
 

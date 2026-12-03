@@ -8,7 +8,8 @@ then be left out). Telegram sessions and routine runs are refused.
 once; ``on``, ``schedule`` (with ``trigger``) and ``delete`` ask on a card. ``seen`` is set by the
 gate when it seals the call, never by the model (``jarvis.agents.self_routines``). ``send_to``
 (Amendments 29) takes ``deliver_to`` ("me" or "group:<title>"); ``group`` is the group row the
-gate resolved and sealed, checked again at Confirm."""
+gate resolved and sealed, checked again at Confirm. ``ask_first`` (Amendments 35): each run asks
+the person once before its ERP changes; ``ask_first`` and ``by_itself`` change it later."""
 
 from jarvis.agents import builder
 
@@ -22,6 +23,7 @@ def save_routine(
 	trigger: dict | None = None,
 	action: str | None = None,
 	routine: str | None = None,
+	ask_first: bool | None = None,
 	seen: str | None = None,
 	deliver_to: str | None = None,
 	group: str | None = None,
@@ -35,6 +37,7 @@ def save_routine(
 		trigger=trigger,
 		action=action,
 		routine=routine,
+		ask_first=ask_first,
 		seen=seen,
 		deliver_to=deliver_to,
 		group=group,

@@ -1,11 +1,12 @@
 <template>
-	<!-- One row of the Connections card: up to three small logos, the title and the names. -->
+	<!-- One row of the Connections card: this agent's apps as up to three small logos, the
+	     title and the names. -->
 	<div data-section="apps">
 		<div class="flex items-center gap-3 px-4 py-3">
-			<div v-if="connected.length" data-app-logos class="flex shrink-0 items-center">
+			<div v-if="listed.length" data-app-logos class="flex shrink-0 items-center">
 				<span
 					v-for="(a, i) in logos"
-					:key="a.connector"
+					:key="a.key"
 					data-app-logo
 					class="flex size-6 items-center justify-center rounded-md border border-outline-gray-1 bg-surface-white ring-2 ring-surface-gray-1"
 					:class="i ? '-ml-1' : ''"
@@ -22,11 +23,18 @@
 			<FeatherIcon v-else name="grid" class="size-5 shrink-0 text-ink-gray-6" />
 			<div class="min-w-0 flex-1">
 				<div class="truncate text-base text-ink-gray-9">Apps</div>
-				<div class="truncate text-p-sm text-ink-gray-7">{{ summary }}</div>
+				<div class="truncate text-p-sm text-ink-gray-7" data-apps-summary>
+					{{ summary }}
+				</div>
 			</div>
-			<Button v-if="!connected.length" label="Connect" @click="connect" />
 			<Button
-				v-else
+				v-if="!listed.length && agent.is_owner"
+				data-choose-apps
+				label="Choose apps"
+				@click="emit('choose')"
+			/>
+			<Button
+				v-else-if="listed.length"
 				variant="ghost"
 				icon="chevron-right"
 				label="Show apps"
@@ -38,13 +46,11 @@
 			<template #body-content>
 				<div class="flex flex-col gap-3">
 					<p class="text-p-base text-ink-gray-7">
-						Connect an app once. All your agents can use it.
+						The apps {{ agent.agent_name }} may use. It works in an app once you have
+						connected it.
 					</p>
-					<h3 class="px-1 text-sm text-ink-gray-7">
-						Connected ({{ connected.length }})
-					</h3>
 					<FormControl
-						v-if="connected.length > SEARCH_FROM"
+						v-if="listed.length > SEARCH_FROM"
 						v-model="query"
 						type="text"
 						placeholder="Search apps"
@@ -54,8 +60,9 @@
 						class="max-h-72 divide-y divide-outline-gray-1 overflow-y-auto rounded-xl bg-surface-gray-1"
 					>
 						<div
-							v-for="a in listed"
-							:key="a.connector"
+							v-for="a in shown"
+							:key="a.key"
+							:data-app="a.key"
 							data-app-row
 							class="flex items-center gap-3 px-4 py-3"
 						>
@@ -64,15 +71,14 @@
 							>
 								<ConnectorLogo :preset="presetOf(a)" :size="20" />
 							</span>
-							<div class="min-w-0 flex-1">
-								<div class="truncate text-base text-ink-gray-9">{{ a.label }}</div>
-								<div
-									v-if="scopeLine(a)"
-									class="truncate text-p-sm text-ink-gray-7"
-								>
-									{{ scopeLine(a) }}
-								</div>
-							</div>
+							<span class="min-w-0 flex-1 truncate text-base text-ink-gray-9">{{
+								a.label
+							}}</span>
+							<Badge
+								variant="subtle"
+								:theme="a.connected ? 'green' : 'gray'"
+								:label="a.connected ? 'Connected' : 'Not connected'"
+							/>
 						</div>
 					</div>
 					<div class="rounded-xl bg-surface-gray-1">
@@ -80,7 +86,7 @@
 							variant="ghost"
 							data-browse-apps
 							class="!h-auto !w-full !justify-between !rounded-xl !px-4 !py-3 !text-base"
-							label="Browse all apps"
+							label="Connect apps"
 							iconRight="chevron-right"
 							@click="browse"
 						/>
@@ -92,15 +98,22 @@
 </template>
 
 <script setup>
-// The Apps row of the Connections card: the apps the person has connected (connect once, every
-// agent can use them) as a stack of logos, and the way to connect more: the existing connector
-// catalogue. A click on the row opens the Apps Dialog with every connected app.
+// The Apps row of the Connections card: the apps this agent may use (its own list,
+// AgentDTO.apps, in its order) as a stack of logos. A click opens the Apps Dialog: every app of
+// the list, marked Connected when the viewer has connected it (list_my_apps, by key), and the
+// way to connect more: the existing connector catalogue. With no apps, the owner gets
+// "Choose apps" (the Abilities tab of the settings, where the list is ticked).
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { Button, Dialog, FeatherIcon, FormControl } from "frappe-ui";
+import { Badge, Button, Dialog, FeatherIcon, FormControl } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { useShellStore } from "@/stores/shell";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
+
+const props = defineProps({
+	agent: { type: Object, required: true },
+});
+const emit = defineEmits(["choose"]);
 
 const router = useRouter();
 const shell = useShellStore();
@@ -114,27 +127,34 @@ const SEARCH_FROM = 5;
 // up to 3 logos; from 4 apps on, 2 logos and a "+N" chip
 const STACK = 3;
 
-const connected = computed(() => apps.value.filter((a) => a.connected));
-const stacked = computed(() => connected.value.length >= STACK + 1);
-const logos = computed(() => connected.value.slice(0, stacked.value ? STACK - 1 : STACK));
-const extra = computed(() => (stacked.value ? connected.value.length - (STACK - 1) : 0));
-const summary = computed(() => {
-	const n = connected.value.length;
-	if (!n) return "None connected";
-	return n <= STACK ? connected.value.map((a) => a.label).join(", ") : `${n} apps connected`;
-});
+// The agent's list, in its order, with the viewer's own connection state (and the preset of
+// the connector, when the server sends one, for the logo).
 const listed = computed(() => {
+	const mine = new Map(apps.value.filter((a) => a.connected).map((a) => [a.key, a]));
+	return (props.agent.apps || []).map((a) => ({
+		...a,
+		preset: a.preset || (mine.get(a.key) || {}).preset || "",
+		connected: mine.has(a.key),
+	}));
+});
+const stacked = computed(() => listed.value.length >= STACK + 1);
+const logos = computed(() => listed.value.slice(0, stacked.value ? STACK - 1 : STACK));
+const extra = computed(() => (stacked.value ? listed.value.length - (STACK - 1) : 0));
+const summary = computed(() => {
+	const n = listed.value.length;
+	if (!n) return props.agent.is_owner ? "None chosen yet" : "No apps yet";
+	return n <= STACK ? listed.value.map((a) => a.label).join(", ") : `${n} apps`;
+});
+const shown = computed(() => {
 	const q = query.value.trim().toLowerCase();
 	return q
-		? connected.value.filter((a) => String(a.label).toLowerCase().includes(q))
-		: connected.value;
+		? listed.value.filter((a) => String(a.label).toLowerCase().includes(q))
+		: listed.value;
 });
 
-// list_my_apps does not send a preset yet: the label names the logo, and a name with no mark
-// gets the generic icon.
+// The logo is keyed on the connector preset; without one the label names it, and a name with
+// no mark gets the generic icon.
 const presetOf = (a) => a.preset || a.label;
-const SCOPE = { Personal: "Connected by you", Shared: "Shared by your team" };
-const scopeLine = (a) => SCOPE[a.scope] || "";
 
 function browse() {
 	dialogOpen.value = false;

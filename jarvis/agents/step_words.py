@@ -1,0 +1,142 @@
+"""Each routine step in plain words, built from its saved params (never from a label alone).
+
+Used by the save card, ``propose_routine`` and the routine listing in the chat, so the person
+reads what the step really does: what it finds or changes, on which records, and which fields,
+with no tool names. A label the model wrote is shown beside these words, never instead of them.
+"""
+
+from __future__ import annotations
+
+import json
+
+from frappe import _
+
+from jarvis.agents import step_registry
+
+CHANGES_BY_ITSELF = "Changes: runs by itself"
+CHANGES_ASKS_FIRST = "Changes: asks you first"
+MAX_VALUE = 60
+
+
+def changes_words(ask_first) -> str:
+	return _(CHANGES_ASKS_FIRST) if ask_first else _(CHANGES_BY_ITSELF)
+
+
+def plain_steps(rows: list[dict]) -> list[str]:
+	"""``["1. Find ToDo records: name, description.", ...]`` in run order."""
+	rows = step_registry.ordered(rows)
+	return [f"{n}. {step_line(n, row, rows[: n - 1])}" for n, row in enumerate(rows, start=1)]
+
+
+def step_line(n: int, row: dict, before: list[dict]) -> str:
+	params = step_registry.params_of(row) or {}
+	step = row.get("step")
+	words = _words(step, params, before)
+	label = (row.get("label") or "").strip()
+	return f"{label}: {words}" if label and label.rstrip(".") != words.rstrip(".") else words
+
+
+def _words(step: str, params: dict, before: list[dict]) -> str:
+	doctype = params.get("doctype") or ""
+	if step == "erp.list":
+		limit = f" (at most {params['limit']})" if params.get("limit") else ""
+		return _("Find {0} records: {1}{2}.").format(doctype, _list(params.get("fields")), limit)
+	if step == "erp.get":
+		which = params.get("name") or _from(params.get("name_from"), before)
+		return _("Open the {0} {1}: {2}.").format(doctype, which, _list(params.get("fields")))
+	if step == "think.json":
+		props = list(((params.get("output_schema") or {}).get("properties") or {}).keys())
+		each = (
+			_(" for each item of {0}").format(_out(params.get("input_from"), before))
+			if params.get("for_each")
+			else _(" from {0}").format(_out(params.get("input_from"), before))
+		)
+		return _("The model writes {0}{1} (values only).").format(_list(props), each)
+	if step == "check.rule":
+		return _("Keep the items of {0} that pass the check {1}.").format(
+			_out(params.get("input_from"), before), params.get("rule") or ""
+		)
+	if step == "erp.create_draft":
+		return _("Create a draft {0} for each item of {1}{2}.").format(
+			doctype, _out(params.get("values_from"), before), _sets(params)
+		)
+	if step == "erp.update":
+		target = (
+			_("the {0} {1}").format(doctype, params["name"])
+			if params.get("name")
+			else _("the {0} named by {1} of each record of {2}").format(
+				doctype, params.get("name_from") or "?", _root(params.get("values_from"), before)
+			)
+		)
+		return _("Update {0}{1}.").format(target, _sets(params))
+	if step == "erp.send_email":
+		to = params.get("to") or _("the {0} of each record of {1}").format(
+			params.get("to_from") or "?", _root(params.get("input_from"), before)
+		)
+		about = (
+			_("{0} {1}").format(doctype, params["name"])
+			if params.get("name")
+			else _("its {0}").format(doctype)
+		)
+		return _("Send an email to {0}, about {1}: subject {2} and text {3} from {4}.").format(
+			to,
+			about,
+			params.get("subject_from") or "?",
+			params.get("body_from") or "?",
+			_out(params.get("input_from"), before),
+		)
+	if step == "notify.owner":
+		text = params.get("template") or ""
+		if params.get("body_from"):
+			text = (text + " " if text else "") + _("the text of {0}").format(
+				_out(params.get("body_from"), before)
+			)
+		return _("Tell you: {0}.").format(_short(text) or _("a summary"))
+	if step in step_registry.RETIRED:
+		return _("An approval step (no longer used).")
+	return _("Unknown step.")
+
+
+def _sets(params: dict) -> str:
+	key = params.get("name_from")
+	fields = [f for f in params.get("fields") or [] if f != key]
+	fixed = [f"{k} = {_short(json.dumps(v, default=str))}" for k, v in (params.get("defaults") or {}).items()]
+	parts = []
+	if fields:
+		parts.append(_("sets {0} from the item").format(_list(fields)))
+	if fixed:
+		parts.append(_("sets {0}").format(", ".join(fixed)))
+	return ": " + "; ".join(parts) if parts else ""
+
+
+def _out(ref, before: list[dict]) -> str:
+	""" "step N" for an output name, or the run's start for ``context``."""
+	head = (ref or "").split(".", 1)[0]
+	if head == step_registry.CONTEXT:
+		return _("the record that started the run")
+	for n, row in enumerate(before, start=1):
+		if (row.get("out") or "").strip() == head:
+			return _("step {0}").format(n)
+	return _("an earlier step")
+
+
+def _root(ref, before: list[dict]) -> str:
+	root = step_registry.item_source(before, ref or "").get("root")
+	return _("step {0}").format(root["no"]) if root else _out(ref, before)
+
+
+def _from(ref, before: list[dict]) -> str:
+	if not ref:
+		return ""
+	head, _sep, key = str(ref).partition(".")
+	return _("named by {0} of {1}").format(key or head, _out(head, before))
+
+
+def _list(values) -> str:
+	values = [str(v) for v in values or [] if isinstance(v, str)]
+	return ", ".join(values) if values else _("no fields")
+
+
+def _short(text) -> str:
+	text = " ".join(str(text or "").split())
+	return text if len(text) <= MAX_VALUE else text[: MAX_VALUE - 3].rstrip() + "..."

@@ -64,7 +64,7 @@ class TestRunReply(_Runner):
 		run = self.go(self.gated(), conv)
 		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "waiting_approval")
 		(msg,) = self.said(conv)
-		self.assertIn("waiting for your approval: 2 item(s)", msg.content)
+		self.assertIn("waiting for your answer before it changes anything: 2 change(s)", msg.content)
 		self.assertIn("/approvals/", msg.content)
 		from jarvis.agents import run_reply
 
