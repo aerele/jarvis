@@ -100,11 +100,22 @@ def user_preferences_clause(user: str) -> str:
 			return ""
 		return _CLAUSE_PREFIX + " | ".join(phrases)
 	except Exception:
-		try:
-			frappe.logger("jarvis").error("user_preferences_clause failed for %s", user)
-		except Exception:
-			pass
+		# Every turn calls this, so log at most once an hour per site: enough to
+		# see that saved preferences stopped applying, without flooding Error Log.
+		_log_clause_failure(user)
 		return ""
+
+
+def _log_clause_failure(user: str) -> None:
+	try:
+		from jarvis._redis_lock import claim
+
+		if not claim("jarvis:prefs_clause_error_logged", 3600):
+			frappe.logger("jarvis").exception("user_preferences_clause failed for %s", user)
+			return
+	except Exception:
+		pass  # Redis is down too: still log below
+	frappe.log_error(title="preferences: clause failed", message=f"user={user}\n{frappe.get_traceback()}")
 
 
 # --------------------------------------------------------------------------- #
@@ -123,33 +134,34 @@ def save_preference(
 	returns the existing row (a double-click is harmless)."""
 	if not preference_types.is_valid(pref_type, value):
 		frappe.throw(_("This preference type or value is not allowed."))
-	from jarvis._redis_lock import redis_lock
-
-	with redis_lock(f"jarvis_pref::{user}", timeout_s=30, blocking_timeout_s=5) as acquired:
-		if not acquired:
-			frappe.throw(_("Please try again in a moment."))
-		current = frappe.db.get_value(
-			PREFERENCE,
-			{"user": user, "pref_type": pref_type, "status": "Active"},
-			["name", "value"],
-			as_dict=True,
-		)
-		if current and current.value == value:
-			return current.name
-		if current:
-			_mark_removed(current.name, "replaced")
-		doc = frappe.get_doc(
-			{
-				"doctype": PREFERENCE,
-				"user": user,
-				"pref_type": pref_type,
-				"value": value,
-				"status": "Active",
-				"source": source,
-				"suggestion": suggestion,
-			}
-		)
-		doc.insert(ignore_permissions=True)
+	# Row lock on the user, held until this transaction commits: two saves of
+	# the same type (two tabs) run one after the other, so the second sees the
+	# first's row and only one Active row is left. A Redis lock is released
+	# before commit and cannot give that.
+	frappe.db.get_value("User", user, "name", for_update=True)
+	current = frappe.db.get_value(
+		PREFERENCE,
+		{"user": user, "pref_type": pref_type, "status": "Active"},
+		["name", "value"],
+		as_dict=True,
+		for_update=True,  # a locking read sees the latest commit, not this transaction's snapshot
+	)
+	if current and current.value == value:
+		return current.name
+	if current:
+		_mark_removed(current.name, "replaced")
+	doc = frappe.get_doc(
+		{
+			"doctype": PREFERENCE,
+			"user": user,
+			"pref_type": pref_type,
+			"value": value,
+			"status": "Active",
+			"source": source,
+			"suggestion": suggestion,
+		}
+	)
+	doc.insert(ignore_permissions=True)
 	clear_cache(user)
 	return doc.name
 

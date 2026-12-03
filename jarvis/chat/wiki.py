@@ -921,6 +921,17 @@ def _maybe_nudge(conversation_id: str, user: str) -> None:
 	if not entities:
 		return
 
+	# One post-turn card at a time: the in-chat preference suggestion
+	# (jarvis.learning.preference_suggest) claims the same slot, so the two
+	# never stack under one turn. Take it before the cooldown, so losing it
+	# does not spend this conversation's nudge window.
+	from jarvis._redis_lock import claim, release
+	from jarvis.learning.preference_suggest import POSTTURN_CARD_KEY, POSTTURN_CARD_TTL_S
+
+	slot_key = POSTTURN_CARD_KEY.format(conv=conversation_id)
+	if not claim(slot_key, POSTTURN_CARD_TTL_S):
+		return
+
 	hours = cint(frappe.db.get_single_value(SETTINGS, "wiki_nudge_cooldown_hours")) or _DEFAULT_COOLDOWN_HOURS
 	# Cooldown is stamped even though the user may ignore the nudge — one
 	# prompt per conversation per window, never a nag loop. Atomic NX set
@@ -933,14 +944,7 @@ def _maybe_nudge(conversation_id: str, user: str) -> None:
 		ex=hours * 3600,
 	)
 	if not won:
-		return
-	# One post-turn card at a time: the in-chat preference suggestion
-	# (jarvis.learning.preference_suggest) claims the same slot, so the two
-	# never stack under one turn.
-	from jarvis._redis_lock import claim
-	from jarvis.learning.preference_suggest import POSTTURN_CARD_KEY, POSTTURN_CARD_TTL_S
-
-	if not claim(POSTTURN_CARD_KEY.format(conv=conversation_id), POSTTURN_CARD_TTL_S):
+		release(slot_key)
 		return
 	publish_to_user(
 		user,

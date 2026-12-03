@@ -4,14 +4,20 @@ Owner-scoped: a desk user reads and removes only their own preferences. Same
 gate as the Personalise tab (``personalise_api._require_system_user``): Guest
 and portal users are rejected, the caller must hold Jarvis access.
 
-The in-chat suggestion endpoints (respond / undo / seen / pending) land here in
-the next phase; the write logic lives in ``jarvis.chat.preferences``.
+The in-chat card endpoints (respond / undo / seen / pending) are here too. The
+write logic lives in ``jarvis.chat.preferences``.
 """
 
 from __future__ import annotations
 
 import frappe
 from frappe import _
+
+
+class SuggestionClosedError(frappe.ValidationError):
+	"""The card was already settled (answered elsewhere, or by daily
+	housekeeping). The card closes instead of staying on screen."""
+
 
 from jarvis.chat import preferences
 
@@ -123,7 +129,7 @@ def respond_to_suggestion(name: str, action: str) -> dict:
 		)
 		return {"ok": True, "status": "Accepted", "preference": preferences.serialize(row) if row else None}
 	if doc.status != "Shown":
-		frappe.throw(_("This suggestion is no longer open."))
+		frappe.throw(_("This suggestion is no longer open."), exc=SuggestionClosedError)
 
 	out = {"ok": True}
 	if action == "yes":
@@ -141,6 +147,9 @@ def respond_to_suggestion(name: str, action: str) -> dict:
 		doc.status = "Declined"
 		doc.decided_at = frappe.utils.now_datetime()
 	doc.flags.ignore_permissions = True
+	# Evidence or the anchor may point at a chat deleted since; the answer
+	# must still save.
+	doc.flags.ignore_links = True
 	doc.save()
 	out["status"] = doc.status
 	return out

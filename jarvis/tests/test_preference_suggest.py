@@ -161,6 +161,12 @@ class PrefSuggestCase(FrappeTestCase):
 	def _offer(self, conv, user=USER_A):
 		return ps._maybe_offer(conv, user)
 
+	def _delete_chat(self, conv):
+		"""Delete like the app does: messages first, then the chat with its hooks."""
+		frappe.db.delete(MSG, {"conversation": conv})
+		frappe.delete_doc(CONV, conv, force=True, ignore_permissions=True)
+		frappe.db.commit()
+
 
 class TestOfferJob(PrefSuggestCase):
 	def test_offers_a_relevant_ready_suggestion(self):
@@ -260,13 +266,111 @@ class TestOfferJob(PrefSuggestCase):
 		self.assertIsNone(self._offer(conv))
 
 	def test_shares_the_post_turn_slot_with_the_wiki_nudge(self):
-		self._suggestion()
+		"""Losing the slot to the wiki nudge must not use up the chat's one card:
+		once the slot is free, a later turn still offers."""
+		name = self._suggestion()
 		conv, _ = self._chat()
-		_redis_lock.claim(ps.POSTTURN_CARD_KEY.format(conv=conv), 60)
+		slot = ps.POSTTURN_CARD_KEY.format(conv=conv)
+		_redis_lock.claim(slot, 60)
 		try:
 			self.assertIsNone(self._offer(conv))
 		finally:
-			frappe.cache().delete_value(ps.POSTTURN_CARD_KEY.format(conv=conv))
+			_redis_lock.release(slot)
+		self.assertEqual(self._offer(conv), name)
+
+	def test_a_lost_gap_claim_gives_back_the_earlier_claims(self):
+		"""Another card took the gap between the early checks and the claims."""
+		conv, _ = self._chat()
+		gap = ps._GAP_KEY.format(user=USER_A)
+		_redis_lock.claim(gap, 60)
+		try:
+			self.assertFalse(ps._claim_all(conv, USER_A))
+		finally:
+			_redis_lock.release(gap)
+		self.assertTrue(ps._claim_all(conv, USER_A))  # nothing was left held
+		_redis_lock.release(*ps._claim_keys(conv, USER_A))
+
+	def test_a_failed_write_gives_back_the_claims(self):
+		name = self._suggestion()
+		conv, _ = self._chat()
+		real = frappe.db.set_value
+
+		def fail_once(doctype, *args, **kwargs):
+			if doctype == SUGGESTION:
+				raise frappe.ValidationError("db down")
+			return real(doctype, *args, **kwargs)
+
+		with mock.patch.object(frappe.db, "set_value", side_effect=fail_once):
+			ps.maybe_offer(conv, USER_A)  # logs, never raises
+		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "status"), "Ready")
+		self.assertEqual(self._offer(conv), name)
+
+	def test_wiki_nudge_backs_off_while_a_card_holds_the_slot(self):
+		from jarvis.chat import wiki
+
+		conv, _ = self._chat()
+		slot = ps.POSTTURN_CARD_KEY.format(conv=conv)
+		_redis_lock.claim(slot, 60)
+		try:
+			with (
+				mock.patch.object(wiki, "wiki_enabled", return_value=True),
+				mock.patch.object(
+					wiki, "_nudge_entities", return_value=[{"doctype": "Customer", "name": "X"}]
+				),
+				mock.patch.object(wiki, "publish_to_user") as pub,
+			):
+				wiki._maybe_nudge(conv, USER_A)
+			pub.assert_not_called()
+			# The cooldown was not spent: the next turn can still nudge.
+			self.assertFalse(
+				frappe.cache().get_value(wiki._NUDGE_COOLDOWN_KEY.format(conv=conv), expires=True)
+			)
+		finally:
+			_redis_lock.release(slot)
+
+	def test_not_in_a_file_box_chat(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		frappe.db.set_value(CONV, conv, "file_box", 1, update_modified=False)
+		self.assertIsNone(self._offer(conv))
+
+	def test_not_in_a_shared_chat(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		with mock.patch("jarvis.chat.collaboration_realtime.is_shared", return_value=True):
+			self.assertIsNone(self._offer(conv))
+
+	def test_not_when_sharing_cannot_be_checked(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		with mock.patch("jarvis.chat.collaboration_realtime.is_shared", side_effect=RuntimeError("down")):
+			self.assertIsNone(self._offer(conv))
+
+	def test_not_in_a_macro_run_chat(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		run = frappe.get_doc({"doctype": "Jarvis Macro Run", "conversation": conv})
+		run.insert(ignore_permissions=True)
+		self.addCleanup(frappe.db.delete, "Jarvis Macro Run", {"name": run.name})
+		self.assertIsNone(self._offer(conv))
+
+	def test_never_for_administrator_or_guest(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		for user in ("Administrator", "Guest"):
+			self.assertIsNone(self._offer(conv, user=user))
+
+	def test_not_while_a_draft_waits(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		with mock.patch("jarvis.chat.live_draft.has_pending_draft", return_value=True):
+			self.assertIsNone(self._offer(conv))
+
+	def test_not_when_the_draft_check_fails(self):
+		self._suggestion()
+		conv, _ = self._chat()
+		with mock.patch("jarvis.chat.live_draft.has_pending_draft", side_effect=RuntimeError("down")):
+			self.assertIsNone(self._offer(conv))
 
 	def test_not_while_a_confirmation_card_waits(self):
 		self._suggestion()
@@ -330,11 +434,31 @@ class TestCardEndpoints(PrefSuggestCase):
 			preferences_api.respond_to_suggestion(name, "yes")
 
 	def test_closed_card_cannot_be_answered(self):
+		"""A typed error, so the card can close itself instead of staying open."""
 		name, _ = self._shown()
 		frappe.set_user(USER_A)
 		preferences_api.respond_to_suggestion(name, "no")
-		with self.assertRaises(frappe.ValidationError):
+		with self.assertRaises(preferences_api.SuggestionClosedError):
 			preferences_api.respond_to_suggestion(name, "yes")
+
+	def test_cannot_mark_another_users_card_seen(self):
+		name, _ = self._shown()
+		frappe.set_user(USER_B)
+		with self.assertRaises(frappe.PermissionError):
+			preferences_api.mark_suggestion_seen(name)
+		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "seen"), 0)
+
+	def test_card_can_be_answered_after_its_chat_is_deleted(self):
+		name, conv = self._shown()
+		self._delete_chat(conv)
+		# The delete hook put the card back to Ready; show it in a new chat.
+		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "status"), "Ready")
+		frappe.cache().delete_value(ps._GAP_KEY.format(user=USER_A))
+		frappe.cache().delete_value(ps._DAY_KEY.format(user=USER_A, day=nowdate()))
+		conv2, _ = self._chat()
+		self.assertEqual(self._offer(conv2), name)
+		frappe.set_user(USER_A)
+		self.assertEqual(preferences_api.respond_to_suggestion(name, "yes")["status"], "Accepted")
 
 	def test_mark_seen(self):
 		name, _ = self._shown()
@@ -371,7 +495,55 @@ class TestHousekeeping(PrefSuggestCase):
 		ps.daily_housekeeping()
 		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "status"), "Ready")
 
+	def test_one_bad_row_does_not_stop_the_others(self):
+		bad = self._suggestion(status="Shown", seen=0, shown_at=add_days(now_datetime(), -3))
+		good = self._suggestion(value="excel", status="Shown", seen=0, shown_at=add_days(now_datetime(), -2))
+		real = ps._settle_unanswered
+
+		def settle(name, seen):
+			if name == bad:
+				raise frappe.ValidationError("broken row")
+			return real(name, seen)
+
+		with mock.patch.object(ps, "_settle_unanswered", side_effect=settle):
+			ps.daily_housekeeping()
+		self.assertEqual(frappe.db.get_value(SUGGESTION, bad, "status"), "Shown")
+		self.assertEqual(frappe.db.get_value(SUGGESTION, good, "status"), "Ready")
+
+	def test_settles_a_card_whose_chat_is_gone(self):
+		"""Evidence citing a chat deleted without hooks must not block the save."""
+		conv, _ = self._chat()
+		name = self._suggestion(status="Shown", seen=1, shown_at=add_days(now_datetime(), -2))
+		frappe.db.set_value(
+			"Jarvis Preference Evidence", {"parent": name}, "conversation", conv, update_modified=False
+		)
+		frappe.db.delete(MSG, {"conversation": conv})
+		frappe.db.delete(CONV, {"name": conv})
+		frappe.db.commit()
+		ps.daily_housekeeping()
+		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "status"), "Snoozed")
+
 	def test_recent_card_is_left_alone(self):
 		name = self._suggestion(status="Shown", seen=1, shown_at=now_datetime())
 		ps.daily_housekeeping()
 		self.assertEqual(frappe.db.get_value(SUGGESTION, name, "status"), "Shown")
+
+
+class TestConversationDelete(PrefSuggestCase):
+	def test_delete_drops_evidence_and_frees_the_card(self):
+		name, conv = self._shown_in_new_chat()
+		frappe.db.set_value(
+			"Jarvis Preference Evidence", {"parent": name}, "conversation", conv, update_modified=False
+		)
+		self._delete_chat(conv)
+		row = frappe.db.get_value(
+			SUGGESTION, name, ["status", "shown_conversation", "anchor_message"], as_dict=True
+		)
+		self.assertEqual((row.status, row.shown_conversation, row.anchor_message), ("Ready", None, None))
+		self.assertFalse(frappe.db.exists("Jarvis Preference Evidence", {"conversation": conv}))
+
+	def _shown_in_new_chat(self):
+		name = self._suggestion()
+		conv, _ = self._chat()
+		self.assertEqual(self._offer(conv), name)
+		return name, conv

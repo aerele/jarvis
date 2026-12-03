@@ -131,7 +131,8 @@ const graph3dOn = renderer3dEnabled();
 const tabs = computed(() => {
 	const t = [{ label: "Skills", value: "skills" }];
 	if (personaliseAllowed.value) {
-		// No unanswered-questions badge: Personalise now shows only My Preferences.
+		// No unanswered-questions badge: Personalise shows My Preferences plus org
+		// and reviewer questions; learning questions are no longer counted.
 		t.push({ label: "Personalise", value: "personalise" });
 		t.push({ label: "Wiki", value: "wiki" });
 		if (graph3dOn) t.push({ label: "Knowledge Graph", value: "graph" });

@@ -91,7 +91,10 @@ MAX_TRANSCRIPT_PROMPT_CHARS = 6000
 MIN_DISTINCT_DAYS = 3
 MAX_EVIDENCE_ROWS = 10
 MAX_QUOTE_LEN = 200
-MIN_QUOTE_LEN = 4
+# A quote must be a real phrase, matched on word boundaries: a lone word such
+# as "show" is in almost every message and proves nothing.
+MIN_QUOTE_LEN = 8
+MIN_QUOTE_WORDS = 2
 
 _EXCLUDE_OWNERS = ("Administrator", "Guest")
 # Only messages a person typed count as evidence (not macro steps, agent
@@ -164,18 +167,11 @@ _MINING_SYSTEM = (
 # scheduler entry + enqueue
 # --------------------------------------------------------------------------- #
 def process_daily() -> None:
-	"""Hooks ``daily`` entry. Bails on the site_config kill switch, the mining
-	toggle (NULL=ON), the personalise master toggle (preferences are part of
-	Personalise) and a quiet chat window; otherwise enqueues the
-	deduped worker. Never raises out of the scheduler."""
-	from jarvis.learning import questions, voice_facts
-
+	"""Hooks ``daily`` entry. Bails when mining is off (``mining_enabled``) or
+	the chat window is quiet; otherwise enqueues the deduped worker. Never
+	raises out of the scheduler."""
 	try:
-		if frappe.conf.get("jarvis_chat_mining_disabled"):
-			return
-		if not voice_facts._flag_on("chat_question_mining_enabled"):
-			return
-		if not questions._enabled():
+		if not mining_enabled():
 			return
 		if not _has_new_activity():
 			return
@@ -185,6 +181,18 @@ def process_daily() -> None:
 			title="jarvis chat mining: daily scheduling failed",
 			message=frappe.get_traceback(),
 		)
+
+
+def mining_enabled() -> bool:
+	"""Mined habits are only ever used by the in-chat cards, so chats are read
+	only while the cards can show: the site_config kill switches, the mining
+	toggle (NULL=ON), Personalise, the card toggle and a daily cap > 0
+	(``preference_suggest.site_enabled``)."""
+	from jarvis.learning import preference_suggest
+
+	if frappe.conf.get("jarvis_chat_mining_disabled"):
+		return False
+	return preference_suggest.site_enabled()
 
 
 def _has_new_activity() -> bool:
@@ -251,6 +259,8 @@ def _process_all() -> None:
 
 
 def _process_locked() -> str:
+	if not mining_enabled():
+		return "skipped: chat mining or preference cards are off"
 	watermark = _watermark()
 	cutoff = now_datetime()
 	candidates = _candidate_conversations(watermark, cutoff)
@@ -277,7 +287,7 @@ def _process_locked() -> str:
 	# eligible ones whose transcript came up empty.
 	processed.update(c.name for c in candidates if not c.eligible or not _user_allows_mining(c.owner))
 
-	stats = {"items": 0, "added": 0, "ready": 0, "testing": 0}
+	stats = {"items": 0, "added": 0, "ready": 0, "testing": 0, "rejected": 0}
 	failed_batches = 0
 	llm_calls = 0
 	for batch in batches:
@@ -303,24 +313,11 @@ def _process_locked() -> str:
 		if items is None:
 			failed_batches += 1
 			continue
-		for item in items:
-			ev = _clean_item(item, transcripts)
-			if ev is None:
-				continue
-			stats["items"] += 1
-			try:
-				outcome = _record_evidence(owner, ev)
-			except Exception:
-				frappe.log_error(
-					title="jarvis chat mining: evidence write failed",
-					message=frappe.get_traceback(),
-				)
-				continue
-			if outcome == "ready":
-				stats["ready"] += 1
-				stats["added"] += 1
-			elif outcome == "added":
-				stats["added"] += 1
+		if not _record_batch(owner, items, transcripts, stats):
+			# Nothing from this batch is kept and its chats are not marked
+			# processed, so the watermark holds and the next run retries them.
+			failed_batches += 1
+			continue
 		processed.update(t["conv"].name for t in transcripts)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- batch progress
 
@@ -334,6 +331,35 @@ def _process_locked() -> str:
 	_stamp_watermark(new_watermark)
 	_log_run(len(candidates), llm_calls, stats)
 	return _summary(candidates, processed, deferred, failed_batches, stats)
+
+
+def _record_batch(owner: str, items: list, transcripts: list[dict], stats: dict) -> bool:
+	"""Record one batch's habits. On a failed write, roll the batch back and
+	return False. Re-recording on the retry is safe: a chat that already
+	counted is skipped."""
+	counts = {"items": 0, "added": 0, "ready": 0, "rejected": 0}
+	for item in items:
+		ev = _clean_item(item, transcripts)
+		if ev is None:
+			counts["rejected"] += 1
+			continue
+		counts["items"] += 1
+		try:
+			outcome = _record_evidence(owner, ev)
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(
+				title="jarvis chat mining: evidence write failed",
+				message=f"owner={owner}\n{frappe.get_traceback()}",
+			)
+			return False
+		if outcome in ("ready", "added"):
+			counts["added"] += 1
+		if outcome == "ready":
+			counts["ready"] += 1
+	for key, n in counts.items():
+		stats[key] += n
+	return True
 
 
 # --------------------------------------------------------------------------- #
@@ -694,10 +720,11 @@ def _clean_item(item, transcripts: list[dict]) -> dict | None:
 	if not isinstance(quote, str):
 		return None
 	needle = _normalize(quote)[:MAX_QUOTE_LEN]
-	if len(needle) < MIN_QUOTE_LEN:
+	if len(needle) < MIN_QUOTE_LEN or len(needle.split()) < MIN_QUOTE_WORDS:
 		return None
+	pattern = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
 	t = transcripts[idx - 1]
-	day = next((d for text, d in t["lines"] if needle in _normalize(text)), None)
+	day = next((d for text, d in t["lines"] if pattern.search(_normalize(text))), None)
 	if day is None:
 		return None  # not the owner's words: hallucinated, or a colleague/Jarvis line
 	return {
@@ -729,9 +756,13 @@ def _record_evidence(owner: str, ev: dict) -> str:
 			return "skipped"  # the user said no: never collect again
 		if doc.status == "Accepted":
 			# Accepted, but the preference has since been replaced by another
-			# value: start collecting afresh.
+			# value: start collecting afresh. Reset everything the old round
+			# earned, or an old explicit flag would skip the 3-day rule.
 			doc.status = "Collecting"
 			doc.set("evidence", [])
+			doc.explicit = 0
+			doc.snooze_count = 0
+			doc.ignored_count = 0
 	else:
 		doc = frappe.get_doc(
 			{
@@ -765,6 +796,7 @@ def _record_evidence(owner: str, ev: dict) -> str:
 		)
 		became_ready = True
 	doc.flags.ignore_permissions = True
+	doc.flags.ignore_links = True  # older evidence may cite a chat deleted since
 	if doc.is_new():
 		doc.insert()
 	else:
@@ -788,6 +820,8 @@ def _summary(candidates: list, processed: set[str], deferred: int, failed_batche
 	bits = [f"{len(processed)}/{len(candidates)} conversation(s) processed"]
 	if stats["testing"]:
 		bits.append(f"{stats['testing']} skipped as testing")
+	if stats["rejected"]:
+		bits.append(f"{stats['rejected']} item(s) rejected (off the list, or not the owner's words)")
 	if stats["items"]:
 		bits.append(
 			f"{stats['items']} habit(s) found ({stats['added']} recorded, {stats['ready']} ready to suggest)"
@@ -795,7 +829,7 @@ def _summary(candidates: list, processed: set[str], deferred: int, failed_batche
 	if deferred:
 		bits.append(f"{deferred} conversation(s) deferred to the next run (batch cap)")
 	if failed_batches:
-		bits.append(f"{failed_batches} batch(es) failed extraction (watermark held; see Error Log)")
+		bits.append(f"{failed_batches} batch(es) failed (watermark held; see Error Log)")
 	prefix = "partial" if failed_batches else "ok"
 	return f"{prefix}: " + ", ".join(bits)
 
@@ -806,16 +840,17 @@ def _log_run(candidate_n: int, llm_calls: int, stats: dict) -> None:
 		from jarvis.chat.latency import get_logger
 
 		get_logger().info(
-			"chat_mining candidates=%d llm_calls=%d items=%d added=%d ready=%d testing=%d",
+			"chat_mining candidates=%d llm_calls=%d items=%d rejected=%d added=%d ready=%d testing=%d",
 			candidate_n,
 			llm_calls,
 			stats["items"],
+			stats["rejected"],
 			stats["added"],
 			stats["ready"],
 			stats["testing"],
 		)
 	except Exception:
-		pass
+		frappe.log_error(title="jarvis chat mining: run telemetry failed", message=frappe.get_traceback())
 
 
 def _stamp_watermark(mark) -> None:
