@@ -83,12 +83,6 @@ class TestSignedRoutes(FrappeTestCase):
 		expected = hmac.new(KEY.encode(), canonical.encode(), hashlib.sha256).hexdigest()
 		self.assertEqual(h["X-Jarvis-Signature"], expected)
 
-	def test_canvas_path_keeps_nested_names_and_refuses_traversal(self):
-		self.assertEqual(plugin_routes.canvas_path("charts/x y.svg"), "/jarvis/canvas/charts/x%20y.svg")
-		for bad in ("", "../etc/passwd", "a/../b", "a//b", "./a"):
-			with self.assertRaises(plugin_routes.PluginRouteError):
-				plugin_routes.canvas_path(bad)
-
 	def test_missing_key_or_url_raises_a_fixed_error(self):
 		with (
 			patch("jarvis.chat.plugin_routes._callback_key", return_value=""),
@@ -125,35 +119,7 @@ class TestSignedRoutes(FrappeTestCase):
 
 
 class TestCanvasUsesPluginRoute(FrappeTestCase):
-	def test_canvas_fetch_uses_plugin_route(self):
-		from jarvis.chat import canvas
-
-		with (
-			patch_signer(),
-			patch("requests.request", return_value=_response(body=b"<svg/>")) as req,
-		):
-			out = canvas.fetch_canvas(AGENT_URL, SESSION, "charts/x.svg")
-		self.assertEqual(out, (b"<svg/>", "svg"))
-		self.assertEqual(req.call_args.args, ("GET", f"{HTTP_BASE}/jarvis/canvas/charts/x.svg"))
-		headers = req.call_args.kwargs["headers"]
-		self.assertEqual(headers["X-Jarvis-Session"], SESSION)
-		self.assertNotIn("Authorization", headers)
-
-	def test_canvas_fetch_never_passes_a_traversal_name(self):
-		from jarvis.chat import canvas
-
-		with patch_signer(), patch("requests.request") as req:
-			self.assertIsNone(canvas.fetch_canvas(AGENT_URL, SESSION, "../secret.html"))
-		req.assert_not_called()
-
-	def test_canvas_fetch_without_a_session_makes_no_call(self):
-		from jarvis.chat import canvas
-
-		with patch("requests.request") as req:
-			self.assertIsNone(canvas.fetch_canvas(AGENT_URL, "", "a.svg"))
-		req.assert_not_called()
-
-	def test_persist_rich_outputs_signs_canvas_with_the_conversation_session(self):
+	def test_persist_rich_outputs_calls_persist_canvases_with_the_message_and_content_only(self):
 		from jarvis.chat import turn_handler
 
 		settings = Mock(agent_url=AGENT_URL)
@@ -177,7 +143,7 @@ class TestCanvasUsesPluginRoute(FrappeTestCase):
 			patch("jarvis.chat.turn_handler._publish_to_user"),
 		):
 			turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 0)
-		persist.assert_called_once_with("MSG-1", "", AGENT_URL, SESSION)
+		persist.assert_called_once_with("MSG-1", "")
 
 
 class TestMediaUsesDeviceBearer(FrappeTestCase):

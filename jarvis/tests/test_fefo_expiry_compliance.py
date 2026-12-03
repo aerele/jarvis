@@ -1435,11 +1435,13 @@ class TestFefoExpiryCompliance(FrappeTestCase):
 				"assert_fefo_message_artifact_scope",
 				side_effect=InvalidArgumentError("proof unavailable"),
 			),
-			patch.object(canvas, "fetch_canvas") as fetch_canvas,
+			patch.object(canvas.frappe.db, "set_value") as set_value,
+			patch("jarvis.chat.plugin_routes.route_request") as route_request,
 			self.assertRaises(InvalidArgumentError),
 		):
-			canvas.persist_canvases("FEFO-MSG", "canvas/unsafe.html", "ws://127.0.0.1:1", "token")
-		fetch_canvas.assert_not_called()
+			canvas.persist_canvases("FEFO-MSG", "canvas/unsafe.html")
+		set_value.assert_not_called()
+		route_request.assert_not_called()
 
 		with (
 			patch.object(

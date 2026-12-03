@@ -1,31 +1,28 @@
-"""Artifact handling for the chat surface — render agent's file outputs inline.
+"""Canvas references in chat replies, and the canvas helpers that tool receipts use.
 
-The agent emits rich outputs (charts, reports, PDFs, images, exports) by
-writing a file under the container's canvas directory (including
-subdirectories) and referencing its path in the reply; the gateway serves it at
-the gateway canvas endpoint. The live WS stream does NOT carry file content
-blocks, so this is the mechanism for getting them.
+The agent can write a file under the canvas directory of its container and name it in the reply
+(``canvas/<path>.<ext>``, or an ``[embed ...]`` marker for a hosted document). The canvas
+directory is ONE directory for every user and every session of a tenant, so a name in a reply
+proves nothing about who made the file. A canvas that the model names is therefore never fetched
+(OD-10-9): ``persist_canvases`` removes the runtime reference forms from the stored reply and
+nothing else, and the plugin canvas route answers 404 for every name.
 
-This module detects every artifact the agent referenced this turn, fetches it
-from the gateway (binary-safe), persists it as a private Frappe File on the
-assistant message, and stamps a ``canvas`` JSON field
-``[{name, title, type, file_url}]`` so the UI renders it by type:
-HTML/SVG inline (iframe srcdoc), PDF embedded, images shown, and anything else
-(xlsx/csv/…) offered as a download card.
+``_type_for`` and ``_title_for`` classify the Files that the site's own tools produce (tool
+receipts); ``strip_saved_host_client`` sanitizes saved dashboard HTML.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+from bisect import bisect_right
+from functools import lru_cache
 
 import frappe
 
-from jarvis.chat.runtime_profile import get_profile
+from jarvis.chat.runtime_profile import RuntimeProfileError, get_profile
 
 MSG = "Jarvis Chat Message"
-
-# Cap how many artifacts we'll fetch per turn (defensive).
-_MAX_CANVAS_PER_TURN = 8
 
 # Supported artifact extension -> render type.
 #   html/svg -> sandboxed iframe srcdoc
@@ -52,49 +49,33 @@ _EXT_TYPE = {
 # Longest-first so the alternation matches "html" before "htm", "jpeg" before "jpg".
 _EXTS = "|".join(sorted(_EXT_TYPE, key=len, reverse=True))
 
-# A canvas reference: ".../canvas/<path-incl-subdirs>.<ext>". The path allows
-# nested subdirs (canvas/charts/foo.html). ``(?![\w])`` stops "foo.htmlx" from
-# matching as "foo.html".
+# A canvas path: "<dir>/<dir>/<file>.<ext>"; ``(?![\w])`` stops "foo.htmlx" from matching "foo.html".
 _PATH = r"(?:[\w.\-]+/)*[\w.\-]+"
-_CANVAS_REF = re.compile(rf"canvas/({_PATH}\.(?:{_EXTS}))(?![\w])", re.IGNORECASE)
+_TARGET = rf"{_PATH}\.(?:{_EXTS})"
 
-# Markdown link / bare path to a canvas artifact — stripped from the visible
-# reply (the artifact renders inline below, so the container-path link is noise).
-_CANVAS_LINK = re.compile(rf"\[[^\]]*\]\(\s*\S*?canvas/{_PATH}\.(?:{_EXTS})\S*?\s*\)", re.IGNORECASE)
-_CANVAS_BARE = re.compile(rf"\S*?canvas/{_PATH}\.(?:{_EXTS})(?![\w])", re.IGNORECASE)
+# The fallback of the profile's canvas route, for a bench with no usable runtime profile.
+_FALLBACK_ROUTE = "/__openclaw__/canvas/"
 
-# agent 2026.6+ "hosted embed" markers. The runtime's own system prompt
-# teaches the model to publish rich HTML as a hosted canvas document and
-# reference it with ``[embed ref="<id>" title="..." /]`` (or an explicit
-# a hosted-canvas URL marker). The gateway serves ref
-# documents at ``canvas/documents/<id>/index.html``, so refs fold into the
-# same fetch/persist path as plain canvas file references.
-#
-# On at least one observed runtime build, that route did not intercept these
-# requests at all (nonexistent AND real refs both came back HTTP 200 from the
-# runtime's own web UI, falling through as a catch-all) even though the
-# published document existed on disk with the right content. See
-# ``_gateway_fakes_missing_canvas_as_ok`` — persistence is skipped for the
-# whole turn when that is detected, rather than saving that page.
-_EMBED_MARKER = re.compile(r"\[embed\s[^\]]*\]", re.IGNORECASE)
-_EMBED_REF = re.compile(r"\[embed\s[^\]]*?\bref=[\"']([\w.\-]+)[\"'][^\]]*\]", re.IGNORECASE)
+# The reply that replaces one which held nothing but references.
+_NOT_SHOWN = "(A canvas was not shown.)"
 
+# A hosted-embed marker ``[embed ref="<id>" title="..." /]``. The body is at most 512 characters,
+# on one line; a quoted value may hold ``]``. The body is matched inside a window of that size
+# (so every attempt is bounded), and the pieces of the pattern exclude each other by their first
+# character (so a failed attempt is linear).
+_EMBED_OPEN = re.compile(r"\[embed(?=[\s\]])")
+_EMBED_BODY = re.compile(r"""(?:[^\]"'\n]|"[^"\n]*"|'[^'\n]*')*\]""")
+_EMBED_BODY_MAX = 512
+_LINK_TEXT_MAX = 512
 
-def _embed_ref_name(ref: str) -> str:
-	return f"documents/{ref}/index.html"
+# Code, as the chat renderer sees it (``frontend/src/markdown.js``): a fence opens on a line of
+# "```" with an optional language and closes on a line of "```"; an unclosed fence runs to the end
+# of the text; "~~~" is not a fence. Inline code is ``...`` outside the fences.
+_FENCE_LANG = re.compile(r"[A-Za-z0-9_-]*")
+_INLINE_CODE = re.compile(r"`[^`]+`")
 
-
-# The canvas host appends its own client script to hosted documents (a
-# live-reload WebSocket + user-action channel on the gateway live-reload endpoint). Inside
-# the Jarvis sandbox that channel cannot exist — the iframe CSP blocks all
-# egress — so the script is dead weight that logs a CSP violation on every
-# render. Drop any script block that references the host socket.
+# Script blocks that the canvas host adds to a hosted document (live-reload socket).
 _SCRIPT_BLOCK = re.compile(r"<script\b.*?</script>", re.IGNORECASE | re.DOTALL)
-
-
-def _strip_host_client(text: str) -> str:
-	marker = get_profile().live_reload_route[1:]
-	return _SCRIPT_BLOCK.sub(lambda m: "" if marker in m.group(0) else m.group(0), text)
 
 
 def strip_saved_host_client(text: str) -> str:
@@ -104,29 +85,6 @@ def strip_saved_host_client(text: str) -> str:
 	profile = get_saved_content_profile()
 	marker = profile.live_reload_route[1:]
 	return _SCRIPT_BLOCK.sub(lambda m: "" if marker in m.group(0) else m.group(0), text or "")
-
-
-def detect_canvas_names(text: str) -> list[str]:
-	"""Return canvas artifact paths referenced in ``text``, de-duplicated, in order.
-
-	Paths keep their subdir (e.g. ``charts/sales.html``) so the gateway fetch
-	hits the right URL. Hosted-embed refs are mapped to their gateway document
-	path (``documents/<id>/index.html``).
-	"""
-	if not text:
-		return []
-	seen: dict[str, None] = {}
-	for m in _CANVAS_REF.finditer(text):
-		name = m.group(1)
-		# Reject path traversal: `_PATH` permits `..` segments, so a reply of
-		# `canvas/../../etc/passwd.html` would otherwise be fetched from the
-		# gateway through the signed route. Only in-tree canvas paths are allowed.
-		if ".." in name.split("/"):
-			continue
-		seen.setdefault(name, None)
-	for m in _EMBED_REF.finditer(text):
-		seen.setdefault(_embed_ref_name(m.group(1)), None)
-	return list(seen)[:_MAX_CANVAS_PER_TURN]
 
 
 def _type_for(name: str) -> str:
@@ -142,71 +100,6 @@ def _http_base(agent_url: str) -> str:
 	if base.startswith("wss://"):
 		return "https://" + base[len("wss://") :]
 	return base
-
-
-def fetch_canvas(agent_url: str, session_key: str, name: str) -> tuple[bytes, str] | None:
-	"""GET one artifact through the plugin's signed canvas route (binary-safe). Returns
-	(raw_bytes, type) or None if it can't be fetched.
-
-	The plugin holds the gateway owner token; this site signs the request with its callback
-	key and names the conversation's session key, which the plugin vouches before it reads."""
-	from jarvis.chat import plugin_routes
-
-	if not agent_url or not session_key:
-		return None
-	try:
-		r = plugin_routes.route_request(
-			agent_url, "GET", plugin_routes.canvas_path(name), session_key, read_timeout_s=20
-		)
-	except plugin_routes.PluginRouteError:
-		return None
-	if 300 <= r.status_code < 400:
-		frappe.log_error(
-			title="chat canvas: gateway redirect refused",
-			message=f"Canvas fetch for {name} answered HTTP {r.status_code}; redirects are not followed, so the artifact was not fetched.",
-		)
-		return None
-	if r.status_code != 200 or not r.content:
-		return None
-	return r.content, _type_for(name)
-
-
-def _gateway_fakes_missing_canvas_as_ok(agent_url: str, session_key: str) -> bool:
-	"""True only when the gateway is confirmed to answer EVERY canvas path with
-	HTTP 200, including one that cannot possibly exist.
-
-	When the runtime's own web UI ends up as the catch-all for unmatched
-	the gateway canvas endpoint requests (its route never intercepted, for
-	whatever reason on that gateway build/version), it answers with HTTP 200
-	and its own app shell for ANY path — real artifact, wrong ref, or a
-	fabricated one alike. ``fetch_canvas`` only checks for a 200 with a body,
-	so that shell would otherwise get saved and rendered as if it were the
-	published artifact. Probing with a name that cannot exist tells them
-	apart: a gateway that is actually serving the canvas directory 404s an
-	unknown document; one that fell through to its own UI does not.
-
-	A probe that can't even complete (network error, timeout) is NOT treated
-	as broken — that's inconclusive, not confirmed, so callers fall back to
-	letting each real fetch below fail on its own merits.
-	"""
-	import uuid
-
-	from jarvis.chat import plugin_routes
-
-	if not agent_url or not session_key:
-		return False
-	sentinel = f"documents/jarvis-canvas-probe-{uuid.uuid4().hex}/index.html"
-	try:
-		r = plugin_routes.route_request(
-			agent_url, "GET", plugin_routes.canvas_path(sentinel), session_key, read_timeout_s=10
-		)
-	except Exception:
-		# Best-effort probe: any failure to complete it is inconclusive, not broken.
-		return False
-	# 401/403 is the plugin refusing this site, not the runtime's catch-all: inconclusive.
-	if r.status_code in (401, 403):
-		return False
-	return r.status_code != 404
 
 
 def _title_for(name: str, content: bytes | None, typ: str) -> str:
@@ -225,123 +118,154 @@ def _title_for(name: str, content: bytes | None, typ: str) -> str:
 	return stem.title() or base
 
 
-def _save_file(message_name: str, name: str, content: bytes) -> str:
-	"""Persist artifact bytes as a private File attached to the message. The File
-	is named after the basename (subdir stripped). Returns file_url."""
-	from frappe.utils.file_manager import save_file
-
-	f = save_file(name.rsplit("/", 1)[-1], content, MSG, message_name, is_private=1)
-	return f.file_url
+def _canvas_route() -> str:
+	try:
+		return get_profile().canvas_route
+	except RuntimeProfileError:
+		return _FALLBACK_ROUTE
 
 
-def strip_canvas_refs(content: str, names: list[str]) -> str:
-	"""Remove the dead container-path artifact link(s) from the visible reply so
-	the user sees clean text + the rendered artifact, not a broken file link."""
-	if not content or not names:
-		return content
-
-	# Hosted-embed markers first (before the bare-path strip mangles a
-	# url= form into marker residue): drop any [embed ...] whose ref or
-	# embedded canvas url resolved to a persisted artifact.
-	def _drop_embed(m: re.Match) -> str:
-		marker = m.group(0)
-		ref = _EMBED_REF.match(marker)
-		if ref and _embed_ref_name(ref.group(1)) in names:
-			return ""
-		if any(n in marker for n in names):
-			return ""
-		return marker
-
-	out = _EMBED_MARKER.sub(_drop_embed, content)
-	out = _CANVAS_LINK.sub("", out)
-	out = _CANVAS_BARE.sub("", out)
-	out = re.sub(r"[ \t]+([.,;:])", r"\1", out)
-	out = re.sub(r"\n{3,}", "\n\n", out)
-	return out.strip()
+@lru_cache(maxsize=8)
+def _token_patterns(route: str) -> tuple[re.Pattern, re.Pattern]:
+	"""(markdown link, bare token) for the canvas prefixes: ``canvas/``, ``./canvas/`` and the
+	profile's route. Both are case-sensitive and start-anchored: a bare token starts at the start
+	of the text or after whitespace, ``(``, ``"`` or ``'``; so ``https://x/canvas/a.pdf``,
+	``/srv/x/canvas/a.html`` and ``Canvas/README.md`` never match."""
+	prefix = "|".join(re.escape(p) for p in ("canvas/", "./canvas/", route))
+	link = re.compile(rf"\[[^\[\]\n]{{0,{_LINK_TEXT_MAX}}}\]\(\s{{0,16}}(?:{prefix}){_TARGET}\s{{0,16}}\)")
+	bare = re.compile(rf"""(?<![^\s("'])(?:{prefix}){_TARGET}(?![\w])""")
+	return link, bare
 
 
-def persist_canvases(
-	assistant_msg_name: str,
-	content: str,
-	agent_url: str,
-	session_key: str,
-) -> list[dict]:
-	"""Detect artifacts referenced in the assistant reply, fetch each through the plugin's
-	canvas route (signed for the conversation's ``session_key``), save as private Files, stamp the message's ``canvas`` JSON field,
-	strip the dead links, and return ``[{name, title, type, file_url}]``."""
-	# A FEFO delegate can create a canvas before writeback. The Run association and
-	# opaque visibility proof are resolved by server data before even probing the
-	# gateway, so an invalid proof cannot cause a source fetch or private File save.
+def _code_spans(text: str) -> list[tuple[int, int]]:
+	"""Sorted, disjoint (start, end) spans of fenced and inline code."""
+	spans: list[tuple[int, int]] = []
+	plain: list[tuple[int, int]] = []  # text outside the fences
+	fence_start: int | None = None
+	plain_start = 0
+	pos = 0
+	for line in text.split("\n"):
+		line_end = pos + len(line)
+		stripped = line.strip()
+		if fence_start is None:
+			if stripped.startswith("```") and _FENCE_LANG.fullmatch(stripped[3:].strip()):
+				plain.append((plain_start, pos))
+				fence_start = pos
+		elif stripped == "```":
+			spans.append((fence_start, min(line_end + 1, len(text))))
+			fence_start = None
+			plain_start = min(line_end + 1, len(text))
+		pos = line_end + 1
+	if fence_start is not None:
+		spans.append((fence_start, len(text)))
+	else:
+		plain.append((plain_start, len(text)))
+	for start, end in plain:
+		spans.extend(m.span() for m in _INLINE_CODE.finditer(text, start, end))
+	spans.sort()
+	return spans
+
+
+def _embed_spans(text: str):
+	for opening in _EMBED_OPEN.finditer(text):
+		window = text[opening.end() : opening.end() + _EMBED_BODY_MAX + 1]
+		if "]" not in window:
+			continue
+		body = _EMBED_BODY.match(window)
+		if body:
+			yield opening.start(), opening.end() + body.end()
+
+
+def _reference_spans(text: str) -> list[tuple[int, int]]:
+	"""Sorted, disjoint (start, end) spans of the runtime reference forms outside code."""
+	link, bare = _token_patterns(_canvas_route())
+	found = list(_embed_spans(text))
+	found.extend(m.span() for m in link.finditer(text))
+	found.extend(m.span() for m in bare.finditer(text))
+	if not found:
+		return []
+	code = _code_spans(text)
+	code_starts = [start for start, _end in code]
+	kept: list[tuple[int, int]] = []
+	last_end = 0
+	for start, end in sorted(found, key=lambda span: (span[0], -span[1])):
+		if start < last_end:
+			continue  # inside an earlier reference
+		i = bisect_right(code_starts, start)
+		if i and code[i - 1][1] > start:
+			continue  # starts inside code
+		if i < len(code) and code[i][0] < end:
+			continue  # runs into code
+		kept.append((start, end))
+		last_end = end
+	return kept
+
+
+def remove_canvas_references(text: str) -> tuple[str, int]:
+	"""``(text, count)``: ``text`` without its runtime canvas references, and how many were removed.
+
+	Removed, outside code: a single-line ``[embed ...]`` marker; a markdown link whose target is a
+	scheme-less canvas path; a token that starts with ``canvas/``, ``./canvas/`` or the profile's
+	canvas route and ends in a known extension. Never removed: anything with a scheme or a host
+	(``https://x/canvas/a.pdf``), absolute container paths, words that only contain ``canvas`` and
+	everything inside code. The rest of the text is not changed, except one space next to a removed
+	reference. A reply that is empty after a removal becomes one fixed line."""
+	if not text:
+		return text or "", 0
+	spans = _reference_spans(text)
+	if not spans:
+		return text, 0
+	out: list[str] = []
+	pos = 0
+	for start, end in spans:
+		if start > pos and text[start - 1] in " \t":
+			start -= 1
+		elif end < len(text) and text[end] in " \t":
+			end += 1
+		out.append(text[pos:start])
+		pos = end
+	out.append(text[pos:])
+	cleaned = "".join(out)
+	return (cleaned if cleaned.strip() else _NOT_SHOWN), len(spans)
+
+
+def _logger() -> logging.Logger:
+	"""The ``jarvis.chat.canvas`` logger, level pinned to INFO.
+
+	``frappe.logger`` defaults to ERROR (WARNING on a dev server), which would drop the one line
+	``persist_canvases`` writes. Same pattern as ``jarvis.chat.latency``; the logger has its own
+	file (``logs/jarvis.chat.canvas.log``), so no other logger gets chattier."""
+	logger = frappe.logger("jarvis.chat.canvas", allow_site=True)
+	if logger.level == 0 or logger.level > logging.INFO:
+		logger.setLevel(logging.INFO)
+	return logger
+
+
+def _log_removed(assistant_msg_name: str, count: int) -> None:
+	"""One INFO line: the message and a count, never a name, id, URL or key. Never raises: a
+	broken log file must not stop the write."""
+	try:
+		_logger().info("canvas references removed, not fetched msg=%s count=%d", assistant_msg_name, count)
+	except Exception:
+		pass
+
+
+def persist_canvases(assistant_msg_name: str, content: str) -> list:
+	"""Remove the canvas references from the assistant reply; fetch nothing (OD-10-9).
+
+	A canvas name in model text proves nothing about who made the file, so no canvas is fetched,
+	attached or stamped on the message. The runtime reference forms are removed from the stored
+	reply and one INFO line records the count. Returns ``[]`` (the caller publishes only a
+	non-empty list)."""
+	# A FEFO delegate can name a canvas before writeback. The Run association and opaque
+	# visibility proof are resolved by server data first, so an invalid proof cannot cause a write.
 	from jarvis.chat.agent_scope import assert_fefo_message_artifact_scope
 
 	assert_fefo_message_artifact_scope(assistant_msg_name)
-	names = detect_canvas_names(content)
-	if not names:
+	cleaned, count = remove_canvas_references(content)
+	if not count:
 		return []
-
-	if _gateway_fakes_missing_canvas_as_ok(agent_url, session_key):
-		frappe.log_error(
-			title="chat canvas: gateway fallback detected",
-			message=(
-				"The agent runtime answered a nonexistent canvas document with "
-				"something other than 404, so its canvas route is not actually "
-				"intercepting these requests (they are falling through to the "
-				"runtime's own web UI as a catch-all). Every artifact fetch this "
-				"turn would 200 with that page instead of the real content, so "
-				f"persistence is skipped entirely. msg={assistant_msg_name!r} names={names!r}"
-			),
-		)
-		# Nothing was persisted, but the reply text still carries the raw
-		# [embed ref=...] marker(s) / dead canvas link(s) - the frontend has no
-		# handling for those on their own, so left alone they would show up as
-		# literal internal markup in the chat transcript. Strip them here too,
-		# same as the success path, so the turn reads as clean prose with no
-		# canvas rather than a page or raw markup leaking through.
-		cleaned = strip_canvas_refs(content, names)
-		if cleaned != content:
-			frappe.db.set_value(MSG, assistant_msg_name, "content", cleaned)
-			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- cleaned reply survives later failure
-		return []
-
-	items: list[dict] = []
-	for name in names:
-		fetched = fetch_canvas(agent_url, session_key, name)
-		if not fetched:
-			continue
-		body, typ = fetched
-		if typ == "html" and name.startswith("documents/"):
-			try:
-				body = _strip_host_client(body.decode("utf-8")).encode("utf-8")
-			except Exception:
-				pass
-		try:
-			file_url = _save_file(assistant_msg_name, name, body)
-		except Exception:
-			frappe.log_error(
-				title="chat canvas: save_file failed",
-				message=f"name={name!r} msg={assistant_msg_name!r}\n\n{frappe.get_traceback()}",
-			)
-			continue
-		items.append(
-			{
-				"name": name,
-				"title": _title_for(name, body, typ),
-				"type": typ,
-				"file_url": file_url,
-			}
-		)
-
-	if not items:
-		return []
-
-	cleaned = strip_canvas_refs(content, [i["name"] for i in items])
-	frappe.db.set_value(
-		MSG,
-		assistant_msg_name,
-		{
-			"content": cleaned,
-			"canvas": frappe.as_json(items),
-		},
-	)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- canvases survive a later failure
-	return items
+	_log_removed(assistant_msg_name, count)
+	frappe.db.set_value(MSG, assistant_msg_name, "content", cleaned)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the cleaned reply survives a later failure
+	return []
