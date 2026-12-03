@@ -898,6 +898,8 @@ def _bucket_preflight(
 
 def _static_skip(company: str) -> str | None:
 	try:
+		# Closed on v15 on purpose. The bucket build and its exactness proof are verified only on ERPNext 16.
+		# To open v15, audit the engine method pins in test_payment_calendar_cache_buckets_engine.py.
 		if source_profile().major != "16":
 			return "unsupported_major"
 	except CalendarSourceUnavailable:
