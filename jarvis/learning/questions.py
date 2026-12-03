@@ -50,10 +50,13 @@ SETTINGS = "Jarvis Settings"
 LEARNING_ORIGINS = ("Behavioural Learning", "From your chat patterns")
 ORG_ORIGIN = "From your organisation"
 
-# 0: Behavioural Learning findings no longer become Personalise questions. The
-# Personalise page shows only My Preferences, and findings are used where people
-# work instead (jarvis.learning.draft_fills auto-fill; the Review tab for admins).
-# An admin can raise personalise_daily_question_cap again if the inbox returns.
+# Learning and chat-pattern questions are not shown anywhere now: Personalise lists
+# only organisation and reviewer questions, and admins handle findings in the
+# Review tab instead.
+# So they are not created at all, whatever personalise_daily_question_cap says. The
+# cap an admin set is left as it is, and applies again if this is turned back on
+# together with a screen that shows these questions.
+LEARNING_QUESTIONS_SHOWN = False
 DEFAULT_DAILY_CAP = 0
 MAX_QUESTION_LEN = 500
 MAX_CONTEXT_LEN = 4000
@@ -88,7 +91,7 @@ def _enabled() -> bool:
 
 
 def _daily_cap() -> int:
-	"""``personalise_daily_question_cap``; an absent row reads as the default 5,
+	"""``personalise_daily_question_cap``; an absent row reads as ``DEFAULT_DAILY_CAP`` (0),
 	an explicit value (including 0 = disable learning questions) is honored."""
 	try:
 		rows = frappe.db.sql(
@@ -136,7 +139,7 @@ def materialize_questions_daily() -> dict:
 	immediate hook). Never raises."""
 	stats = {"created": 0, "patterns": 0}
 	try:
-		if not _enabled():
+		if not _enabled() or not LEARNING_QUESTIONS_SHOWN:
 			return stats
 		# Coarse filter (DESIGN.md 3): only patterns with NO linked question yet.
 		minted = {
@@ -198,6 +201,8 @@ def _materialize_for_pattern(pattern) -> list[str]:
 	"""Create one question per identifiable target user, cap + dedupe enforced.
 	Does NOT commit (the caller decides). Returns the users a question was
 	created for."""
+	if not LEARNING_QUESTIONS_SHOWN:
+		return []  # no screen shows them: never fill a hidden inbox
 	users, origin = _pattern_targets(pattern)
 	if not users:
 		return []

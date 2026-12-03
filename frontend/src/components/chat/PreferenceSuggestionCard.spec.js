@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import fs from "node:fs";
+import path from "node:path";
 
 /**
  * The floating preference card: no icon, Save as default / Not now / Don't ask
@@ -7,7 +9,16 @@ import { mount, flushPromises } from "@vue/test-utils";
  * receipt hides after 6 s.
  */
 
-vi.mock("frappe-ui", () => ({ toast: { error: vi.fn() } }));
+vi.mock("frappe-ui", () => ({
+	Button: {
+		inheritAttrs: false,
+		props: ["label", "disabled", "loading", "variant", "size", "icon", "route"],
+		emits: ["click"],
+		template:
+			'<button v-bind="$attrs" :aria-label="label" :disabled="disabled || loading" @click="$emit(\'click\')">{{ label }}</button>',
+	},
+	toast: { error: vi.fn() },
+}));
 vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
 
 const api = vi.hoisted(() => ({
@@ -31,7 +42,6 @@ const SUGGESTION = {
 function mountCard() {
 	return mount(PreferenceSuggestionCard, {
 		props: { suggestion: SUGGESTION },
-		global: { stubs: { "router-link": { template: "<a class='manage'><slot /></a>" } } },
 	});
 }
 function byText(w, text) {
@@ -54,23 +64,15 @@ describe("PreferenceSuggestionCard", () => {
 		expect(api.markSuggestionSeen).toHaveBeenCalledWith("s1");
 	});
 
-	it("hides itself after 10 seconds", async () => {
+	it("stays open until the user answers or closes it", async () => {
 		const w = mountCard();
-		vi.advanceTimersByTime(9900);
+		vi.advanceTimersByTime(10 * 60 * 1000);
 		expect(w.emitted("done")).toBeFalsy();
-		vi.advanceTimersByTime(200);
-		expect(w.emitted("done")[0]).toEqual(["timeout"]);
-	});
-
-	it("does not hide while the pointer is on it", async () => {
-		const w = mountCard();
-		vi.advanceTimersByTime(5000);
 		await w.trigger("mouseenter");
-		vi.advanceTimersByTime(20000);
-		expect(w.emitted("done")).toBeFalsy();
 		await w.trigger("mouseleave");
-		vi.advanceTimersByTime(5100);
-		expect(w.emitted("done")[0]).toEqual(["timeout"]);
+		vi.advanceTimersByTime(60000);
+		expect(w.emitted("done")).toBeFalsy();
+		expect(w.text()).toContain("Save as default");
 	});
 
 	it("Save as default shows the receipt, Undo works, then it hides", async () => {
@@ -130,17 +132,47 @@ describe("PreferenceSuggestionCard", () => {
 		expect(w.text()).toContain("always send me reports as PDF");
 	});
 
-	it("waits while the tab is hidden", async () => {
+	it("switching tabs never closes the question", async () => {
 		const vis = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
 		const w = mountCard();
+		document.dispatchEvent(new Event("visibilitychange"));
 		vi.advanceTimersByTime(60000);
-		expect(w.emitted("done")).toBeFalsy();
 		vis.mockReturnValue("visible");
 		document.dispatchEvent(new Event("visibilitychange"));
-		vi.advanceTimersByTime(9900);
+		vi.advanceTimersByTime(60000);
 		expect(w.emitted("done")).toBeFalsy();
-		vi.advanceTimersByTime(200);
-		expect(w.emitted("done")[0]).toEqual(["timeout"]);
 		vis.mockRestore();
+	});
+
+	it("the receipt waits while the pointer is on it", async () => {
+		api.respondToSuggestion.mockResolvedValue({ ok: true, preference: { name: "p1" } });
+		const w = mountCard();
+		await byText(w, "Save as default").trigger("click");
+		await flushPromises();
+		await w.trigger("mouseenter");
+		vi.advanceTimersByTime(20000);
+		expect(w.emitted("done")).toBeFalsy();
+		await w.trigger("mouseleave");
+		vi.advanceTimersByTime(6100);
+		expect(w.emitted("done")[0]).toEqual(["finished"]);
+	});
+});
+
+describe("PreferenceSuggestionCard placement", () => {
+	// Read the sources: ChatView is too large to mount here.
+	const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), "utf8");
+
+	it("sits in the chat column above the composer, not in the window corner", () => {
+		const chat = read("../../views/ChatView.vue");
+		const above = chat.slice(chat.indexOf("<template #above>"));
+		const slot = above.slice(0, above.indexOf("</template>\n\t\t\t\t\t\t<template #"));
+		expect(slot).toContain("<PreferenceSuggestionCard");
+		expect(chat).not.toMatch(/<Teleport[^>]*>\s*<PreferenceSuggestionCard/);
+	});
+
+	it("is not fixed to the viewport", () => {
+		const css = read("./PreferenceSuggestionCard.vue").split("<style")[1];
+		expect(css).not.toMatch(/position:\s*fixed/);
+		expect(css).toMatch(/width:\s*100%/);
 	});
 });

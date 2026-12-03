@@ -885,7 +885,7 @@ def get_personalisation_settings() -> dict:
 	chat-mining run status so an operator can see the daily sweep is alive."""
 	_admin_guard()
 	return {
-		"daily_question_cap": _single_int("personalise_daily_question_cap", 5),
+		"daily_question_cap": _single_int("personalise_daily_question_cap", 0),
 		"personalise_enabled": _single_bool("personalise_enabled", True),
 		"chat_question_mining_enabled": _single_bool("chat_question_mining_enabled", True),
 		"chat_preference_suggestions_enabled": _single_bool("chat_preference_suggestions_enabled", True),

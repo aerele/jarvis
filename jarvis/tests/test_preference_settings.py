@@ -1,11 +1,13 @@
 """Tests for Phase 4 of chat preference suggestions: retiring old chat-pattern
 questions (the ``retired`` flag, its patch and the list/count filters), the admin
 Personalisation Settings keys for the in-chat card, and each user's own
-"Suggest preferences in chat" switch.
+"Suggest preferences in chat" switch. Also: Behavioural Learning no longer creates
+Personalise questions (cap 0 everywhere, no patch that resets an admin's cap).
 """
 
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import frappe
@@ -13,7 +15,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import personalise_api, preferences_api
 from jarvis.learning import preference_suggest as ps
-from jarvis.patches import v2_34_retire_chat_questions, v2_35_stop_learning_questions
+from jarvis.patches import v2_34_retire_chat_questions
 from jarvis.tests import _singles_snapshot
 
 QUESTION = "Jarvis Personalise Question"
@@ -133,19 +135,6 @@ class TestOrgQuestions(PrefSettingsCase):
 			personalise_api.list_questions_page(origins="Anything")
 
 
-class TestStopLearningQuestionsPatch(PrefSettingsCase):
-	def _run(self, cap):
-		frappe.db.set_single_value(SETTINGS, "personalise_daily_question_cap", cap)
-		v2_35_stop_learning_questions.execute()
-		return frappe.db.get_single_value(SETTINGS, "personalise_daily_question_cap")
-
-	def test_the_old_default_becomes_zero(self):
-		self.assertEqual(self._run(5), 0)
-
-	def test_an_admin_chosen_cap_is_kept(self):
-		self.assertEqual(self._run(3), 3)
-
-
 class TestAdminSettings(PrefSettingsCase):
 	def test_read_and_write_suggestion_settings(self):
 		frappe.set_user(ADMIN)
@@ -206,3 +195,79 @@ class TestUserSwitch(PrefSettingsCase):
 			frappe.db.set_single_value(SETTINGS, field, off, update_modified=False)
 			self.assertFalse(preferences_api.list_my_preferences()["suggestions_site_enabled"], field)
 			frappe.db.set_single_value(SETTINGS, field, 1, update_modified=False)
+
+
+class TestLearningQuestionsOff(FrappeTestCase):
+	"""Behavioural Learning findings no longer become Personalise questions: no
+	screen shows them. Review item: new sites must not keep the old cap of 5, and
+	no patch may reset a cap an admin set."""
+
+	FIELDS = ("personalise_daily_question_cap",)
+	JLP = "Jarvis Learned Pattern"
+	PFX = "prefset-lq"
+
+	def setUp(self):
+		frappe.set_user("Administrator")
+		self._snap = _singles_snapshot.snapshot(SETTINGS, self.FIELDS)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		_singles_snapshot.restore(SETTINGS, self._snap)
+		frappe.db.commit()
+
+	def _drop_cap_row(self):
+		frappe.db.sql(
+			"delete from tabSingles where doctype=%s and field='personalise_daily_question_cap'", (SETTINGS,)
+		)
+
+	def test_learning_questions_off_by_default(self):
+		from jarvis.learning import questions
+
+		self._drop_cap_row()
+		self.assertEqual(questions._daily_cap(), 0)
+
+	def test_new_site_defaults_are_zero(self):
+		"""The JSON default, the migrate seeder and the admin read all say 0, so a
+		new site never gets the old cap of 5."""
+		from jarvis.learning import roles
+
+		meta = frappe.get_meta(SETTINGS)
+		self.assertEqual(meta.get_field("personalise_daily_question_cap").default, "0")
+		self.assertEqual(roles._PERSONALISE_SETTINGS_DEFAULTS["personalise_daily_question_cap"], 0)
+		self._drop_cap_row()
+		self.assertEqual(personalise_api.get_personalisation_settings()["daily_question_cap"], 0)
+
+	def test_learning_questions_are_not_created_and_the_cap_is_kept(self):
+		"""No screen shows learning questions, so none are created, even with a cap
+		an admin set. The cap itself is never changed."""
+		from jarvis.learning import questions
+
+		frappe.db.set_single_value(SETTINGS, "personalise_daily_question_cap", 5, update_modified=False)
+		prev = frappe.flags.jarvis_pattern_engine
+		frappe.flags.jarvis_pattern_engine = True
+		try:
+			jlp = frappe.get_doc(
+				{
+					"doctype": self.JLP,
+					"detector_id": "sell-customer-payment-terms",
+					"pattern_key": f"{self.PFX}-{frappe.generate_hash(length=8)}",
+					"domain": "selling",
+					"pattern_statement": f"{self.PFX} hidden question probe",
+					"skill_draft": "- x",
+					"status": "Proposed",
+					"evidence": json.dumps({"antecedent": "x", "consequent": "y"}),
+				}
+			).insert(ignore_permissions=True)
+		finally:
+			frappe.flags.jarvis_pattern_engine = prev
+		self.addCleanup(frappe.db.delete, self.JLP, {"name": jlp.name})
+		self.assertFalse(questions.LEARNING_QUESTIONS_SHOWN)
+		self.assertEqual(questions.maybe_materialize_for_pattern(jlp.name), {"created": 0})
+		self.assertEqual(questions.materialize_questions_daily()["created"], 0)
+		self.assertFalse(frappe.db.exists(QUESTION, {"source_pattern": jlp.name}))
+		self.assertEqual(questions._daily_cap(), 5)
+
+	def test_no_patch_resets_the_cap(self):
+		from frappe.modules.patch_handler import get_all_patches
+
+		self.assertFalse([p for p in get_all_patches() if "stop_learning_questions" in p])

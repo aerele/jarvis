@@ -259,13 +259,23 @@ def _process_locked() -> str:
 		_stamp_watermark(cutoff)
 		return "ok: no new chat activity"
 
-	eligible = [c for c in candidates if c.eligible]
+	from jarvis.learning import preference_suggest
+
+	user_on: dict[str, bool] = {}
+
+	def _user_allows_mining(owner: str) -> bool:
+		if owner not in user_on:
+			user_on[owner] = preference_suggest.user_enabled(owner)
+		return user_on[owner]
+
+	eligible = [c for c in candidates if c.eligible and _user_allows_mining(c.owner)]
 	batches, deferred = _build_batches(eligible)
 
 	processed: set[str] = set()
-	# Excluded conversations are "done" for watermark purposes (they are never
-	# mined by design), as are eligible ones whose transcript came up empty.
-	processed.update(c.name for c in candidates if not c.eligible)
+	# Excluded conversations (including owners who turned off "Suggest preferences")
+	# are "done" for watermark purposes (they are never mined by design), as are
+	# eligible ones whose transcript came up empty.
+	processed.update(c.name for c in candidates if not c.eligible or not _user_allows_mining(c.owner))
 
 	stats = {"items": 0, "added": 0, "ready": 0, "testing": 0}
 	failed_batches = 0

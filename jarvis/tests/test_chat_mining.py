@@ -448,6 +448,62 @@ class TestChatMiningGuardrails(ChatMiningTestCase):
 # selection + transcript
 # --------------------------------------------------------------------------- #
 class TestChatMiningExclusions(ChatMiningTestCase):
+	def _suggest_preferences(self, user, on):
+		"""Set the user's own "Suggest preferences" switch; restored on cleanup."""
+		US = "Jarvis User Settings"
+		existed = frappe.db.exists(US, user)
+		before = frappe.db.get_value(US, user, "suggest_preferences") if existed else None
+		if not existed:
+			frappe.get_doc({"doctype": US, "user": user}).insert(ignore_permissions=True)
+		frappe.db.set_value(US, user, "suggest_preferences", 1 if on else 0, update_modified=False)
+		frappe.db.commit()
+
+		def restore():
+			if existed:
+				frappe.db.set_value(US, user, "suggest_preferences", before, update_modified=False)
+			else:
+				frappe.db.delete(US, {"user": user})
+			frappe.db.commit()
+
+		self.addCleanup(restore)
+
+	def test_user_switched_off_is_never_sent_to_the_model(self):
+		self._suggest_preferences(USER_A, False)
+		self._pdf_conv(USER_A)
+		with _mock_llm(_items_json(_item())) as m:
+			self._run()
+		m.assert_not_called()
+		self.assertEqual(self._suggestions(USER_A), [])
+
+	def test_switched_off_user_is_dropped_but_others_are_mined(self):
+		self._suggest_preferences(USER_A, False)
+		conv_a = self._pdf_conv(USER_A)
+		self._pdf_conv(USER_B)
+		with _mock_llm(_items_json(_item())) as m:
+			self._run()
+		self.assertEqual(m.call_count, 1)
+		self.assertNotIn(conv_a, str(m.call_args))  # A's chat never reached the model
+		self.assertEqual(self._suggestions(USER_A), [])
+		self.assertEqual(len(self._suggestions(USER_B)), 1)
+
+	def test_switched_off_chats_are_not_mined_after_turning_back_on(self):
+		"""The watermark moves past the chats made while the switch was off."""
+		self._suggest_preferences(USER_A, False)
+		self._pdf_conv(USER_A)
+		with _mock_llm(_items_json(_item())):
+			self._run()
+		self._suggest_preferences(USER_A, True)
+		with _mock_llm(_items_json(_item())) as m:
+			self._run()
+		m.assert_not_called()
+
+	def test_switch_on_or_no_settings_row_is_mined(self):
+		self._suggest_preferences(USER_A, True)
+		self._pdf_conv(USER_A)
+		with _mock_llm(_items_json(_item())) as m:
+			self._run()
+		self.assertEqual(m.call_count, 1)
+
 	def test_file_box_conversation_excluded(self):
 		conv = self._conversation(USER_A, file_box=1)
 		self._msg(conv, 1, "user", PDF_ASK)
