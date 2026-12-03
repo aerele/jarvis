@@ -1,21 +1,14 @@
 <template>
 	<div class="flex flex-col">
-		<div class="flex items-center justify-end pb-3">
-			<Button
-				:label="showHistory ? __('Back to candidates') : __('History')"
-				:icon-left="showHistory ? 'arrow-left' : 'clock'"
-				variant="subtle"
-				@click="toggleHistory"
-			/>
-		</div>
-
 		<!-- ══════════ History ══════════ -->
-		<template v-if="showHistory">
+		<!-- The "History" toggle sits on the host's tab row (ReviewTab), not here, so
+		     the list starts right under the tabs. -->
+		<template v-if="history">
 			<ListView
-				v-if="history.rows.length"
+				v-if="historyList.rows.length"
 				class="!w-full"
 				:columns="HISTORY_COLUMNS"
-				:rows="history.rows"
+				:rows="historyList.rows"
 				row-key="name"
 				:options="{ selectable: false, resizeColumn: false, showTooltip: true }"
 			>
@@ -48,17 +41,19 @@
 					</div>
 				</template>
 			</ListView>
-			<div v-else-if="history.loading" class="flex justify-center py-10"><JvSpinner /></div>
+			<div v-else-if="historyList.loading" class="flex justify-center py-10">
+				<JvSpinner />
+			</div>
 			<div v-else class="flex flex-col items-center gap-1 py-16 text-center">
 				<FeatherIcon name="clock" class="size-7.5 text-ink-gray-5" />
 				<span class="text-lg font-medium text-ink-gray-8">{{
 					__("No decisions yet")
 				}}</span>
 			</div>
-			<div v-if="history.hasMore" class="flex justify-center py-3">
+			<div v-if="historyList.hasMore" class="flex justify-center py-3">
 				<Button
 					:label="__('Load More')"
-					:loading="history.loading"
+					:loading="historyList.loading"
 					@click="loadHistory(true)"
 				/>
 			</div>
@@ -147,11 +142,11 @@
 
 <script setup>
 // SkillCandidates - Review tab > "Skill candidates": organisation-level
-// Behavioural Learning findings waiting for a decision (auto-fill findings live in
-// Review > Auto-filling; customer/supplier findings are never candidates). One
+// Behavioural Learning findings waiting for a decision (customer/supplier
+// findings are never candidates). One
 // click "Apply to skills" approves and applies; "Reject" rejects. Past decisions
 // show under History, only when asked for.
-import { ref, reactive, onMounted } from "vue";
+import { ref, reactive, onMounted, watch } from "vue";
 import {
 	Badge,
 	Button,
@@ -174,6 +169,10 @@ import { brand } from "@/branding";
 import { errHtml } from "@/lib/errors";
 import { __ } from "@/lib/i18n";
 
+const props = defineProps({
+	// Show the decision history instead of the candidates (the host's History button).
+	history: { type: Boolean, default: false },
+});
 const emit = defineEmits(["count", "applied"]);
 
 const COLUMNS = [
@@ -193,8 +192,7 @@ const HISTORY_COLUMNS = [
 const rows = ref([]);
 const loading = ref(false);
 const busy = ref(null);
-const showHistory = ref(false);
-const history = reactive({ rows: [], loading: false, hasMore: false });
+const historyList = reactive({ rows: [], loading: false, hasMore: false });
 
 async function reload() {
 	loading.value = true;
@@ -209,22 +207,25 @@ async function reload() {
 }
 
 async function loadHistory(more = false) {
-	history.loading = true;
+	historyList.loading = true;
 	try {
-		const out = (await listCandidateHistory(more ? history.rows.length : 0)) || {};
-		history.rows = more ? [...history.rows, ...(out.rows || [])] : out.rows || [];
-		history.hasMore = !!out.has_more;
+		const out = (await listCandidateHistory(more ? historyList.rows.length : 0)) || {};
+		historyList.rows = more ? [...historyList.rows, ...(out.rows || [])] : out.rows || [];
+		historyList.hasMore = !!out.has_more;
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
-		history.loading = false;
+		historyList.loading = false;
 	}
 }
 
-function toggleHistory() {
-	showHistory.value = !showHistory.value;
-	if (showHistory.value) loadHistory();
-}
+watch(
+	() => props.history,
+	(on) => {
+		if (on) loadHistory();
+	},
+	{ immediate: true }
+);
 
 async function decide(row, action) {
 	busy.value = row.name + ":" + action;

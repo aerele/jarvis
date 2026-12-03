@@ -94,10 +94,6 @@ def _insert_one(
 	The field type check runs first (``_field_values``): a value Frappe would store
 	as 0 or the database would refuse is rejected naming the field (R2-3)."""
 	doc = build_doc(doctype, values)
-	# Marks a document made through Jarvis: Behavioural Learning settles its
-	# auto-fills only against these (jarvis.learning.draft_fills._settle).
-	if getattr(doc, "flags", None) is not None:
-		doc.flags.jarvis_created = True
 	if ignore_mandatory:
 		doc.flags.ignore_mandatory = True
 	if doctype == "Landed Cost Voucher":

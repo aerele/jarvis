@@ -64,7 +64,6 @@ def set_suggest_preferences(enabled: int) -> dict:
 	doc = usage.get_or_create_user_settings(frappe.session.user)
 	doc.suggest_preferences = 1 if frappe.utils.cint(enabled) else 0
 	doc.save(ignore_permissions=True)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	return {"ok": True, "suggest_preferences": bool(doc.suggest_preferences)}
 
 
@@ -73,7 +72,6 @@ def remove_preference(name: str) -> dict:
 	"""Remove one of the caller's preferences. Jarvis will not suggest it again."""
 	_require_system_user()
 	out = preferences.remove_preference(frappe.session.user, name, reason="user")
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	return out
 
 
@@ -144,7 +142,6 @@ def respond_to_suggestion(name: str, action: str) -> dict:
 		doc.decided_at = frappe.utils.now_datetime()
 	doc.flags.ignore_permissions = True
 	doc.save()
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	out["status"] = doc.status
 	return out
 
@@ -155,7 +152,6 @@ def undo_preference(name: str) -> dict:
 	it as a "No" (the habit may be offered again after 30 days)."""
 	_require_system_user()
 	out = preferences.remove_preference(frappe.session.user, name, reason="undo")
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	return out
 
 
@@ -167,7 +163,6 @@ def mark_suggestion_seen(name: str) -> dict:
 	doc = _own_suggestion(name)
 	if doc.status == "Shown" and not doc.seen:
 		frappe.db.set_value(SUGGESTION, name, "seen", 1, update_modified=False)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	return {"ok": True}
 
 
@@ -176,5 +171,4 @@ def restore_preference(name: str) -> dict:
 	"""Undo a Remove from My Preferences: make the removed value Active again."""
 	_require_system_user()
 	out = preferences.restore_preference(frappe.session.user, name)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- user-initiated write
 	return out

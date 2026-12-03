@@ -15,15 +15,21 @@
 			<span class="psc-text">
 				{{ __("Saved: {0} · {1}", [suggestion.type_label, suggestion.value_label]) }}
 			</span>
-			<button type="button" class="psc-link" :disabled="!!busy" @click="undo">
-				{{ __("Undo") }}
-			</button>
-			<router-link
-				:to="{ name: 'SkillsList', hash: '#personalise' }"
-				class="psc-link"
+			<Button
+				variant="ghost"
+				size="sm"
+				:label="__('Undo')"
+				:loading="busy === 'undo'"
+				:disabled="!!busy"
+				@click="undo"
+			/>
+			<Button
+				variant="ghost"
+				size="sm"
+				:label="__('Manage')"
+				:route="{ name: 'SkillsList', hash: '#personalise' }"
 				@click="managePersonalise"
-				>{{ __("Manage") }}</router-link
-			>
+			/>
 		</div>
 
 		<!-- undone -->
@@ -35,58 +41,51 @@
 		<template v-else>
 			<div class="psc-head">
 				<p class="psc-text">{{ suggestion.text }}</p>
-				<button
-					type="button"
-					class="psc-x"
-					:aria-label="__('Close')"
+				<Button
+					variant="ghost"
+					size="sm"
+					icon="x"
+					:label="__('Close')"
 					@click="hide('closed')"
-				>
-					<svg
-						width="14"
-						height="14"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="2"
-						stroke-linecap="round"
-						aria-hidden="true"
-					>
-						<path d="M6 6l12 12M18 6 6 18" />
-					</svg>
-				</button>
+				/>
 			</div>
 			<p v-if="suggestion.replaces_label" class="psc-muted psc-small">
 				{{ __("This replaces: {0}", [suggestion.replaces_label]) }}
 			</p>
 			<div class="psc-actions">
-				<button
-					type="button"
-					class="psc-primary"
+				<Button
+					variant="solid"
+					size="sm"
+					:label="__('Save as default')"
+					:loading="busy === 'yes'"
 					:disabled="!!busy"
 					@click="respond('yes')"
-				>
-					{{ busy === "yes" ? __("Saving…") : __("Save as default") }}
-				</button>
-				<button
-					type="button"
-					class="psc-secondary"
+				/>
+				<Button
+					variant="subtle"
+					size="sm"
+					:label="__('Not now')"
+					:loading="busy === 'later'"
 					:disabled="!!busy"
 					@click="respond('later')"
-				>
-					{{ __("Not now") }}
-				</button>
-				<button type="button" class="psc-link" :disabled="!!busy" @click="respond('no')">
-					{{ __("Don't ask again") }}
-				</button>
-				<button
+				/>
+				<Button
+					variant="ghost"
+					size="sm"
+					:label="__('Don\'t ask again')"
+					:loading="busy === 'no'"
+					:disabled="!!busy"
+					@click="respond('no')"
+				/>
+				<Button
 					v-if="suggestion.evidence && suggestion.evidence.length"
-					type="button"
-					class="psc-link psc-why"
+					variant="ghost"
+					size="sm"
+					class="psc-why"
+					:label="__('Why?')"
 					:aria-expanded="whyOpen"
 					@click="whyOpen = !whyOpen"
-				>
-					{{ __("Why?") }}
-				</button>
+				/>
 			</div>
 			<ul v-if="whyOpen" class="psc-why-list">
 				<li v-for="(e, i) in suggestion.evidence" :key="i">
@@ -98,20 +97,21 @@
 </template>
 
 <script setup>
-// PreferenceSuggestionCard - the in-chat "Make PDF your default?" card. Floats at
-// the bottom right of the chat, styled with the chat's own tokens (the wiki-nudge
-// look), and hides itself after a few seconds: OPEN_MS for the question, DONE_MS for
-// the "Saved · Undo" receipt. The timer pauses while the pointer or keyboard focus is
-// on the card, so it never disappears mid-click. Emits `done(reason)` when it goes:
-// "later" / "no" (answered), "timeout" / "closed" (left alone: the server only waits
-// longer before offering it again, never declines), "finished" (after Yes / Undo).
+// PreferenceSuggestionCard - the in-chat "Make PDF your default?" card. Sits in the
+// chat column just above the composer, like the wiki nudge, styled with the chat's
+// own tokens and frappe-ui Buttons (theme-aware, so they read in dark mode). The
+// question stays until the user answers it or closes it: it never hides by itself.
+// Only the "Saved · Undo" receipt after an answer hides itself after DONE_MS; that
+// timer pauses while the pointer or keyboard focus is on the card, or the tab is
+// hidden, so it never disappears mid-click. Emits `done(reason)` when it goes:
+// "later" / "no" (answered), "closed" (closed with X: the server only waits longer
+// before offering it again, never declines), "finished" (after Yes / Undo).
 import { ref, onMounted, onBeforeUnmount } from "vue";
-import { toast } from "frappe-ui";
+import { Button, toast } from "frappe-ui";
 import { respondToSuggestion, undoPreference, markSuggestionSeen } from "@/api/preferences";
 import { errHtml } from "@/lib/errors";
 import { __ } from "@/lib/i18n";
 
-const OPEN_MS = 10000;
 const DONE_MS = 6000;
 
 const props = defineProps({
@@ -126,18 +126,21 @@ const savedPreference = ref(null);
 const root = ref(null);
 
 let timer = null;
-let remaining = OPEN_MS;
+let remaining = DONE_MS;
 let startedAt = 0;
 let paused = false;
+let running = false; // only the receipt counts down
 
-// The countdown only runs while the user can actually see the card: pointer or
-// keyboard focus on it, or the tab being hidden, holds it.
+// The receipt's countdown only runs while the user can actually see the card:
+// pointer or keyboard focus on it, or the tab being hidden, holds it.
 let holds = 0;
 function pageHidden() {
 	return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 function start(ms) {
 	clearTimeout(timer);
+	running = true;
+	paused = holds > 0;
 	remaining = ms;
 	startedAt = Date.now();
 	if (!paused && !pageHidden()) timer = setTimeout(timeUp, remaining);
@@ -148,13 +151,13 @@ function onVisibility() {
 	else if (!holds) resume();
 }
 function pause() {
-	if (paused) return;
+	if (!running || paused) return;
 	paused = true;
 	clearTimeout(timer);
 	remaining = Math.max(1000, remaining - (Date.now() - startedAt));
 }
 function resume() {
-	if (!paused) return;
+	if (!running || !paused) return;
 	paused = false;
 	startedAt = Date.now();
 	timer = setTimeout(timeUp, remaining);
@@ -169,10 +172,11 @@ function release() {
 }
 function timeUp() {
 	if (busy.value) return start(2000); // never vanish mid-request
-	hide(state.value === "open" ? "timeout" : "finished");
+	hide("finished");
 }
 function hide(reason) {
 	clearTimeout(timer);
+	running = false;
 	emit("done", reason);
 }
 
@@ -219,30 +223,26 @@ function managePersonalise() {
 }
 
 onMounted(() => {
-	// A fixed corner card is on screen as soon as it mounts.
+	// The card sits right above the composer, so it is on screen as soon as it mounts.
 	markSuggestionSeen(props.suggestion.name).catch(() => {});
 	document.addEventListener("visibilitychange", onVisibility);
-	start(OPEN_MS);
 });
 onBeforeUnmount(() => {
 	clearTimeout(timer);
 	document.removeEventListener("visibilitychange", onVisibility);
 });
 
-defineExpose({ OPEN_MS, DONE_MS });
+defineExpose({ DONE_MS });
 </script>
 
 <style scoped>
-/* The chat's own tokens (--surface-2, --border, --text, --text-2, --cta) and the
-   wiki nudge / composer look: soft lift, 13px radius, the same slide-in. */
+/* The chat's own tokens (--surface-2, --border, --text, --text-2) and the
+   wiki nudge / composer look: soft lift, 13px radius, the same slide-in. It sits
+   in the composer's "above" slot, so it takes the chat column's width. */
 .psc {
-	position: fixed;
-	right: 24px;
-	/* above the composer, so it never covers the send button */
-	bottom: 132px;
-	z-index: 60;
-	width: 360px;
-	max-width: calc(100vw - 32px);
+	box-sizing: border-box;
+	width: 100%;
+	margin: 0 0 8px;
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -250,7 +250,7 @@ defineExpose({ OPEN_MS, DONE_MS });
 	background: var(--surface-2, #fff);
 	border: 1px solid var(--border, #e5e5e5);
 	border-radius: 13px;
-	box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.07);
 	color: var(--text, #171717);
 	font-family: "Inter", system-ui, sans-serif;
 	font-size: 13px;
@@ -301,48 +301,6 @@ defineExpose({ OPEN_MS, DONE_MS });
 	flex-wrap: wrap;
 	gap: 6px;
 }
-.psc-primary,
-.psc-secondary {
-	border-radius: 8px;
-	padding: 5px 10px;
-	font-family: inherit;
-	font-size: 12.5px;
-	cursor: pointer;
-}
-.psc-primary {
-	border: 1px solid transparent;
-	background: var(--cta, #171717);
-	color: #fff;
-}
-.psc-secondary {
-	border: 1px solid var(--border, #e5e5e5);
-	background: transparent;
-	color: var(--text, #171717);
-}
-.psc-primary:disabled,
-.psc-secondary:disabled,
-.psc-link:disabled {
-	opacity: 0.6;
-	cursor: default;
-}
-.psc-secondary:hover:not(:disabled) {
-	background: var(--surface-1, #f5f5f5);
-}
-.psc-link {
-	border: none;
-	background: transparent;
-	padding: 4px 6px;
-	font-family: inherit;
-	font-size: 12px;
-	color: var(--text-2, #6b6b6b);
-	text-decoration: underline;
-	cursor: pointer;
-	border-radius: 6px;
-}
-.psc-link:hover:not(:disabled) {
-	color: var(--text, #171717);
-	background: var(--surface-1, #f5f5f5);
-}
 .psc-why {
 	margin-left: auto;
 }
@@ -350,23 +308,6 @@ defineExpose({ OPEN_MS, DONE_MS });
 	margin: 0;
 	padding-left: 16px;
 	font-size: 12px;
-	color: var(--text, #171717);
-}
-.psc-x {
-	flex: none;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 24px;
-	height: 24px;
-	border: none;
-	background: transparent;
-	border-radius: 6px;
-	color: var(--text-2, #6b6b6b);
-	cursor: pointer;
-}
-.psc-x:hover {
-	background: var(--surface-1, #f5f5f5);
 	color: var(--text, #171717);
 }
 </style>

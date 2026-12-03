@@ -115,14 +115,6 @@ export const getLearningStatus = () => call(LR + "get_learning_status");
 // render their counts without a second round-trip.
 export const getReviewAccess = () => call(LR + "get_review_access");
 
-// ── Auto-filling (Behavioural Learning draft fills) ─────────────────────────
-// → { rows: [{ name, for, for_kind, field, value, mode, evidence, strong, company,
-//             state: "on"|"off"|"forgotten"|"changed_recently", filled, kept, changed }] }
-export const listAutofillPatterns = () => call(LR + "list_autofill_patterns");
-// Turn one pattern's auto-fill off / back on (on also clears a silent forget).
-export const setPatternAutofill = (name, on) =>
-	call(LR + "set_pattern_autofill", { name, on: on ? 1 : 0 });
-
 // ── Skill candidates (clean list: organisation-level findings only) ──────────
 // → { rows: [{ name, statement, area, company, evidence, strength, changed, changed_note }] }
 export const listSkillCandidates = () => call(LR + "list_skill_candidates");

@@ -48,10 +48,7 @@
     "flags_count",
     "flag_band_cap",
     "overlap_warning",
-    "personalise_origin",
-    "autofill_section",
-    "autofill_off",
-    "autofill_forgotten_value"
+    "personalise_origin"
   ],
   "fields": [
     {
@@ -325,26 +322,6 @@
       "default": "0",
       "read_only": 1,
       "description": "Security review PART 2 TASK 16: a contribution to this pattern came from a user's PRIVATE Personalise answer note. A reviewer promoting it org-wide must scrub personal names/nuances first (a non-blocking warning is shown on the board), since the owner did not themselves request the promotion."
-    },
-    {
-      "fieldname": "autofill_section",
-      "fieldtype": "Section Break",
-      "label": "Auto-fill",
-      "collapsible": 1
-    },
-    {
-      "fieldname": "autofill_off",
-      "fieldtype": "Check",
-      "label": "Auto-fill Off",
-      "default": "0",
-      "description": "An admin turned this pattern off: it is never used to fill drafts (jarvis.learning.draft_fills)."
-    },
-    {
-      "fieldname": "autofill_forgotten_value",
-      "fieldtype": "Data",
-      "label": "Forgotten Value",
-      "read_only": 1,
-      "description": "The value users kept changing when it was auto-filled. Not used while the finding still says this value; a nightly refresh to a different value re-enables auto-fill."
     }
   ],
   "permissions": [

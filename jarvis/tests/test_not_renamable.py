@@ -79,7 +79,6 @@ NOT_RENAMABLE = (
 	"Jarvis Physical Count",
 	"Jarvis User Preference",
 	"Jarvis Preference Suggestion",
-	"Jarvis Pattern Use",
 )
 
 NOT_RENAMABLE_CHILD = (

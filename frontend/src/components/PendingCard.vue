@@ -25,7 +25,6 @@ import {
 	verbSentence,
 } from "@/lib/actionSummary";
 import PlanOutline from "./PlanOutline.vue";
-import PatternFillsNote from "./chat/PatternFillsNote.vue";
 
 const props = defineProps({
 	card: { type: Object, required: true },
@@ -119,8 +118,6 @@ function tableNote(t) {
 				</div>
 				<div v-if="tableNote(t)" class="jv-pcard-more">{{ tableNote(t) }}</div>
 			</div>
-			<!-- values Behavioural Learning filled / suggests (jarvis.learning.draft_fills) -->
-			<PatternFillsNote :card="card" />
 		</template>
 
 		<!-- update: from -> to diff -->
