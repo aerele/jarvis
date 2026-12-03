@@ -1,30 +1,29 @@
-"""Repair legacy chat File owners during migrate."""
+"""Queue the legacy chat File owner repair after migrate commits the patch."""
 
-import traceback
 from contextlib import suppress
 
 import frappe
 
+from jarvis.chat.file_owner_fix import PATCH_FAILED
+
 
 def execute():
+	if frappe.conf.get("jarvis_hold_chat_file_owner_fix"):
+		return
 	try:
-		if frappe.conf.get("jarvis_hold_chat_file_owner_fix"):
-			print("Chat file owner fix: held")
-			return
-		from jarvis.chat.file_owner_fix import apply
+		frappe.enqueue(
+			"jarvis.chat.file_owner_fix.run_job",
+			queue="long",
+			enqueue_after_commit=True,
+			job_id="jarvis_chat_file_owner_fix",
+			deduplicate=True,
+		)
+	except Exception as error:
+		message = f"{type(error).__name__}: {error}"
+	else:
+		return
 
-		report = apply(budget_s=240)
-		print(f"Chat file owner fix: {report}")
-		if report["stopped"] == "done":
-			return
-	except Exception:
-		message = traceback.format_exc()
-		with suppress(Exception):
-			frappe.db.rollback()
-		with suppress(Exception):
-			frappe.log_error(title="Chat file owner fix: patch failed", message=message)
-			frappe.db.commit()
-		with suppress(Exception):
-			print(message)
+	# Log outside the exception handler to omit the traceback and its context.
+	# The hourly sweep still runs the repair if the queue is unavailable.
 	with suppress(Exception):
-		print("Chat file owner fix: INCOMPLETE — the hourly sweep continues; see status()")
+		frappe.log_error(title=PATCH_FAILED, message=message)
