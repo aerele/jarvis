@@ -32,6 +32,7 @@ from frappe.model.document import Document
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import now_datetime
 from frappe.utils.file_manager import save_file
+from pypika.terms import Criterion
 from werkzeug.datastructures import MultiDict
 
 from jarvis.chat import agent_runs, collaboration_files, turn_handler
@@ -123,6 +124,9 @@ class TestChatFileOwnerFix(FrappeTestCase):
 				frappe.get_doc({"doctype": "User", **self.deleted_users[user]}).db_insert()
 			if frappe.db.exists("User", user):
 				frappe.delete_doc("User", user, ignore_permissions=True, force=True)
+		side_effects = list(self.fixture_side_effects(files))
+		for table, matches in side_effects:
+			frappe.qb.from_(table).delete().where(matches).run()
 		frappe.db.delete("Error Log", {"method": ["in", ERRORS], "creation": [">=", self.t0]})
 		frappe.db.delete("DefaultValue", {"parent": fix.CONTROL})
 		for row in self.control_before:
@@ -134,6 +138,65 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		frappe.set_user(self.previous_user)
 		self.assertEqual(self.disk_paths(), set())
 		self.assertFalse(frappe.db.exists("File", {"file_name": ["like", f"{self.tag}%"]}))
+		for table, matches in side_effects:
+			leftover = frappe.qb.from_(table).select(table.name).where(matches).limit(1).run()
+			self.assertFalse(leftover, f"Fixture rows remain in {table.get_table_name()}")
+
+	def fixture_side_effects(self, files):
+		tagged = f"%{self.tag}%"
+		contact = frappe.qb.DocType("Contact")
+		contact_matches = contact.name.like(tagged) | contact.email_id.like(tagged)
+		contacts = frappe.qb.from_(contact).select(contact.name).where(contact_matches).run(pluck=True)
+		for doctype in ("Contact Email", "Dynamic Link"):
+			child = frappe.qb.DocType(doctype)
+			matches = child.parent.like(tagged)
+			if contacts:
+				matches |= child.parent.isin(contacts)
+			if doctype == "Contact Email":
+				matches |= child.email_id.like(tagged)
+			yield child, (child.parenttype == "Contact") & matches
+		yield contact, contact_matches
+
+		fixture_names = {
+			"User": self.users,
+			"Notification Settings": self.users,
+			"Contact": contacts,
+			"File": sorted(files),
+			MESSAGE: self.messages,
+			CONV: self.conversations,
+			"ToDo": self.todos,
+		}
+		yield from self.fixture_log_matches(
+			{doctype: names for doctype, names in fixture_names.items() if names}, tagged
+		)
+
+	def fixture_log_matches(self, fixture_names, tagged):
+		archive = frappe.qb.DocType("Deleted Document")
+		archive_names = [
+			(archive.deleted_doctype == doctype) & archive.deleted_name.isin(names)
+			for doctype, names in fixture_names.items()
+		]
+		# Match complete JSON strings for fixture names that do not contain the tag.
+		doc_names = {name for names in fixture_names.values() for name in names if self.tag not in name}
+		archive_refs = Criterion.any(
+			[
+				archive.deleted_name.like(tagged),
+				archive.data.like(tagged),
+				*(archive.data.like(f"%{json.dumps(name)}%") for name in sorted(doc_names)),
+			]
+		)
+		yield archive, Criterion.any([*archive_names, (archive.creation >= self.t0) & archive_refs])
+
+		if fixture_names and frappe.db.table_exists("Permission Log"):
+			log = frappe.qb.DocType("Permission Log")
+			log_matches = [
+				((log.for_doctype == doctype) & log.for_document.isin(names))
+				| ((log.reference_type == doctype) & log.reference.isin(names))
+				for doctype, names in fixture_names.items()
+			]
+			if self.users:
+				log_matches.append(log.changed_by.isin(self.users))
+			yield log, Criterion.any(log_matches)
 
 	def user(self, label, *, role="Jarvis User", enabled=1):
 		email = f"{self.tag}-{label}@example.com"
@@ -676,17 +739,6 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		self.assertEqual(self.grant(replacement.name), replacement)
 		self.assertEqual(self.grant(everyone_replacement.name), everyone_replacement)
 
-	def test_t15_all_walks_runs_newest_first(self):
-		first = self.png()
-		one = self.apply()
-		second = self.png()
-		two = self.apply()
-		result = fix.revert(all=True, dry_run=False)
-		self.assertEqual([row["run_id"] for row in result["runs"]], [two["run_id"], one["run_id"]])
-		self.assertEqual([row["restored"] for row in result["runs"]], [[second.name], [first.name]])
-		self.assertEqual([self.owner(file) for file in (first, second)], [self.a, self.a])
-		self.assertEqual(fix.revert(all=True)["runs"], [])
-
 	def test_t15b_later_run_takes_precedence_even_if_old_cas_matches(self):
 		again, once = self.png(), self.png()
 		one = self.apply()
@@ -753,6 +805,7 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		self.assertEqual(self.file_shares([file.name]), shares_before)
 		for run in (one, two):
 			self.assertTrue(fix._marker(run["run_id"]).exists())
+		self.assertEqual(fix.revert(all=True)["runs"], [])
 
 	def test_t15c_revert_waits_for_apply_and_sets_hold_before_next_batch(self):
 		files = sorted([self.png() for _ in range(4)], key=lambda file: file.name)
