@@ -5,8 +5,8 @@ best-effort from the same three post-turn sites as the wiki nudge: the finalize
 ``wiki_nudge`` effect, the legacy worker's clean exit and turn recovery). When
 every gate passes, it picks ONE Ready suggestion relevant to this turn, marks it
 Shown (anchored to the turn's assistant message) and publishes a
-``preference:suggest`` realtime event; the SPA renders the card under that
-message. The card survives a reload through
+``preference:suggest`` realtime event; the SPA renders the card in the chat
+column, above the composer. The card survives a reload through
 ``preferences_api.get_pending_suggestion``.
 
 Anti-annoyance gates (all must pass, cheapest first):
@@ -19,7 +19,7 @@ Anti-annoyance gates (all must pass, cheapest first):
   * the user is not moving fast (< ``FAST_PACE_MESSAGES`` in ``FAST_PACE_WINDOW_S``);
   * nothing else is waiting on the user: no parked confirmation card, no pending
 	draft;
-  * at most one card per conversation (ever), one post-turn card (wiki nudge or
+  * at most one card per conversation (``CONV_CARD_TTL_S``), one post-turn card (wiki nudge or
 	this) per conversation per ``POSTTURN_CARD_TTL_S``, a ``GAP_HOURS`` gap after
 	any card, and the admin's daily cap per user;
   * a Ready / Snoozed / Undone suggestion whose ``next_eligible_at`` has passed and
@@ -37,13 +37,14 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, add_to_date, cint, now_datetime, nowdate
 
-from jarvis._redis_lock import claim
+from jarvis._redis_lock import claim, release
 from jarvis.learning import preference_types
 
 CONV = "Jarvis Conversation"
 MSG = "Jarvis Chat Message"
 SETTINGS = "Jarvis Settings"
 SUGGESTION = "Jarvis Preference Suggestion"
+EVIDENCE = "Jarvis Preference Evidence"
 
 EVENT_KIND = "preference:suggest"
 OFFERABLE = ("Ready", "Snoozed", "Undone")
@@ -143,29 +144,27 @@ def _maybe_offer(conversation_id: str, user: str) -> str | None:
 	if not suggestion:
 		return None
 
-	# Atomic claims, in order: one card per conversation, one post-turn card at a
-	# time (shared with the wiki nudge), the per-user gap. Then count the day.
-	if not claim(_CONV_KEY.format(conv=conversation_id), CONV_CARD_TTL_S):
+	if not _claim_all(conversation_id, user):
 		return None
-	if not claim(POSTTURN_CARD_KEY.format(conv=conversation_id), POSTTURN_CARD_TTL_S):
-		return None
-	if not claim(_GAP_KEY.format(user=user), GAP_HOURS * 3600):
-		return None
+	try:
+		frappe.db.set_value(
+			SUGGESTION,
+			suggestion,
+			{
+				"status": "Shown",
+				"shown_at": now_datetime(),
+				"shown_conversation": conversation_id,
+				"anchor_message": anchor,
+				"seen": 0,
+			},
+			update_modified=False,
+		)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- short-queue job
+	except Exception:
+		frappe.db.rollback()
+		release(*_claim_keys(conversation_id, user))
+		raise
 	_count_day(user)
-
-	frappe.db.set_value(
-		SUGGESTION,
-		suggestion,
-		{
-			"status": "Shown",
-			"shown_at": now_datetime(),
-			"shown_conversation": conversation_id,
-			"anchor_message": anchor,
-			"seen": 0,
-		},
-		update_modified=False,
-	)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- short-queue job
 
 	from jarvis.chat.events import publish_to_user
 
@@ -197,11 +196,11 @@ def site_enabled() -> bool:
 
 def user_enabled(user: str) -> bool:
 	"""The user's own switch (Jarvis User Settings.suggest_preferences). No row
-	yet, or a site before the column arrived, reads as ON."""
-	try:
-		value = frappe.db.get_value("Jarvis User Settings", {"user": user}, "suggest_preferences")
-	except Exception:
+	yet, or a site before the column arrived, reads as ON. Any other error
+	propagates: chat mining uses this as the opt-out gate and must fail closed."""
+	if not frappe.db.has_column("Jarvis User Settings", "suggest_preferences"):
 		return True
+	value = frappe.db.get_value("Jarvis User Settings", {"user": user}, "suggest_preferences")
 	return True if value is None else bool(cint(value))
 
 
@@ -217,6 +216,28 @@ def daily_cap() -> int:
 	if not rows or rows[0][0] in (None, ""):
 		return DEFAULT_DAILY_CAP
 	return max(0, cint(rows[0][0]))
+
+
+def _claim_keys(conversation_id: str, user: str) -> list[str]:
+	"""In claim order. The post-turn slot comes first: the wiki nudge races for
+	it, and losing it must not use up this chat's one card."""
+	return [
+		POSTTURN_CARD_KEY.format(conv=conversation_id),
+		_CONV_KEY.format(conv=conversation_id),
+		_GAP_KEY.format(user=user),
+	]
+
+
+def _claim_all(conversation_id: str, user: str) -> bool:
+	"""Take every claim, or none: a failed claim gives back the ones before it."""
+	ttls = (POSTTURN_CARD_TTL_S, CONV_CARD_TTL_S, GAP_HOURS * 3600)
+	taken = []
+	for key, ttl in zip(_claim_keys(conversation_id, user), ttls, strict=True):
+		if not claim(key, ttl):
+			release(*taken)
+			return False
+		taken.append(key)
+	return True
 
 
 def _is_shared(conversation_id: str) -> bool:
@@ -369,11 +390,28 @@ def snooze(doc) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# conversation delete (doc_events on_trash)
+# --------------------------------------------------------------------------- #
+def on_conversation_trash(doc, method=None) -> None:
+	"""Remove links to a deleted chat. Its evidence rows go (the chat no longer
+	counts), and a card still shown in it goes back to Ready, as if never seen."""
+	frappe.db.delete(EVIDENCE, {"parenttype": SUGGESTION, "conversation": doc.name})
+	for name, status in frappe.get_all(
+		SUGGESTION, filters={"shown_conversation": doc.name}, fields=["name", "status"], as_list=True
+	):
+		values = {"shown_conversation": None, "anchor_message": None}
+		if status == "Shown":
+			values.update(status="Ready", next_eligible_at=now_datetime())
+		frappe.db.set_value(SUGGESTION, name, values, update_modified=False)
+
+
+# --------------------------------------------------------------------------- #
 # daily housekeeping (hooks daily)
 # --------------------------------------------------------------------------- #
 def wait_after_ignored(doc) -> None:
 	"""A seen card left unanswered: wait 14, 30, then 90 days before offering it
-	again. Only an explicit "Not now" or "No" can decline a habit."""
+	again. Ignoring a card never declines it: only "Don't ask again", the third
+	"Not now", or removing the saved preference does."""
 	doc.ignored_count = cint(doc.ignored_count) + 1
 	doc.status = "Snoozed"
 	doc.next_eligible_at = add_days(
@@ -384,26 +422,36 @@ def wait_after_ignored(doc) -> None:
 def daily_housekeeping() -> None:
 	"""Settle cards left unanswered for a day: a card the user saw waits longer
 	before it is offered again (never declined); one they never scrolled to goes
-	back to Ready (no penalty)."""
-	try:
-		cutoff = add_days(now_datetime(), -1)
-		rows = frappe.get_all(
-			SUGGESTION,
-			filters={"status": "Shown", "shown_at": ["<", cutoff]},
-			fields=["name", "seen"],
-			limit=500,
-		)
-		for r in rows:
-			doc = frappe.get_doc(SUGGESTION, r.name)
-			if cint(r.seen):
-				wait_after_ignored(doc)
-			else:
-				doc.status = "Ready"
-				doc.next_eligible_at = now_datetime()
-			doc.shown_conversation = None
-			doc.anchor_message = None
-			doc.flags.ignore_permissions = True
-			doc.save()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler batch
-	except Exception:
-		frappe.log_error(title="preference suggest: housekeeping failed", message=frappe.get_traceback())
+	back to Ready (no penalty). One bad row is logged and skipped, so it cannot
+	stop the rows after it."""
+	cutoff = add_days(now_datetime(), -1)
+	rows = frappe.get_all(
+		SUGGESTION,
+		filters={"status": "Shown", "shown_at": ["<", cutoff]},
+		fields=["name", "seen"],
+		limit=500,
+	)
+	for r in rows:
+		try:
+			_settle_unanswered(r.name, cint(r.seen))
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler batch, one row at a time
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(
+				title="preference suggest: housekeeping failed",
+				message=f"suggestion={r.name}\n{frappe.get_traceback()}",
+			)
+
+
+def _settle_unanswered(name: str, seen: bool) -> None:
+	doc = frappe.get_doc(SUGGESTION, name)
+	if seen:
+		wait_after_ignored(doc)
+	else:
+		doc.status = "Ready"
+		doc.next_eligible_at = now_datetime()
+	doc.shown_conversation = None
+	doc.anchor_message = None
+	doc.flags.ignore_permissions = True
+	doc.flags.ignore_links = True  # the card's chat or message may be gone
+	doc.save()

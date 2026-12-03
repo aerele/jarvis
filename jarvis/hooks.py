@@ -550,7 +550,8 @@ scheduler_events = {
 		# Skills-area rework (DESIGN.md section 3): daily backstops for the
 		# Personalise question bank. materialize_questions_daily mints questions
 		# for Proposed learned-pattern findings that missed the immediate
-		# lifecycle hook (per-user daily cap + dedupe); materialize_rule_questions
+		# lifecycle hook (per-user daily cap + dedupe; currently off, see
+		# questions.LEARNING_QUESTIONS_SHOWN); materialize_rule_questions
 		# fans admin-authored question rules out to in-scope users (uncapped).
 		"jarvis.learning.questions.materialize_questions_daily",
 		"jarvis.learning.questions.materialize_rule_questions",
@@ -733,6 +734,9 @@ doc_events["Jarvis Conversation"] = {
 	"on_update": "jarvis.chat.sharing.on_conversation_update",
 	"on_trash": [
 		"jarvis.chat.collaboration_lifecycle.on_conversation_trash",
+		# Drop preference evidence and card anchors that point at the chat, or
+		# every later save of those suggestions fails the link check.
+		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.

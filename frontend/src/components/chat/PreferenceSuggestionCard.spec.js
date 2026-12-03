@@ -4,9 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * The floating preference card: no icon, Save as default / Not now / Don't ask
- * again, hides itself after 10 s (paused while hovered), and the "Saved · Undo"
- * receipt hides after 6 s.
+ * The preference card above the composer: no icon, Save as default / Not now /
+ * Don't ask again. The question stays until answered or closed; the "Saved · Undo"
+ * receipt hides after 6 s (paused while hovered).
  */
 
 vi.mock("frappe-ui", () => ({
@@ -17,7 +17,7 @@ vi.mock("frappe-ui", () => ({
 		template:
 			'<button v-bind="$attrs" :aria-label="label" :disabled="disabled || loading" @click="$emit(\'click\')">{{ label }}</button>',
 	},
-	toast: { error: vi.fn() },
+	toast: { error: vi.fn(), info: vi.fn() },
 }));
 vi.mock("@/lib/errors", () => ({ errHtml: (e) => String(e) }));
 
@@ -62,6 +62,31 @@ describe("PreferenceSuggestionCard", () => {
 		expect(w.text()).toContain("This replaces: Excel");
 		expect(w.text()).not.toContain("💡");
 		expect(api.markSuggestionSeen).toHaveBeenCalledWith("s1");
+	});
+
+	it("closes itself when the server says the card was already settled", async () => {
+		const { toast } = await import("frappe-ui");
+		api.respondToSuggestion.mockRejectedValueOnce(
+			Object.assign(new Error("This suggestion is no longer open."), {
+				exc_type: "SuggestionClosedError",
+			})
+		);
+		const w = mountCard();
+		await byText(w, "Save as default").trigger("click");
+		await flushPromises();
+		expect(w.emitted("done")).toEqual([["finished"]]);
+		expect(toast.info).toHaveBeenCalled();
+		expect(toast.error).not.toHaveBeenCalled();
+	});
+
+	it("keeps the card and shows the error for any other failure", async () => {
+		const { toast } = await import("frappe-ui");
+		api.respondToSuggestion.mockRejectedValueOnce(new Error("network down"));
+		const w = mountCard();
+		await byText(w, "Save as default").trigger("click");
+		await flushPromises();
+		expect(w.emitted("done")).toBeFalsy();
+		expect(toast.error).toHaveBeenCalled();
 	});
 
 	it("stays open until the user answers or closes it", async () => {

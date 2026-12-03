@@ -29,6 +29,7 @@ _SETTINGS_FIELDS = (
 	"preference_suggestion_daily_cap",
 	"chat_question_mining_enabled",
 	"personalise_daily_question_cap",
+	"personalise_enabled",
 )
 
 
@@ -65,14 +66,23 @@ class PrefSettingsCase(FrappeTestCase):
 
 	def setUp(self):
 		frappe.set_user("Administrator")
-		self._before = _singles_snapshot.snapshot(SETTINGS, _SETTINGS_FIELDS)
+		before = _singles_snapshot.snapshot(SETTINGS, _SETTINGS_FIELDS)
+		# Registered at once, so a failure later in setUp still restores settings.
+		self.addCleanup(self._restore, before)
+		# The cards need Personalise on; set it so the tests do not depend on the site.
+		frappe.db.set_single_value(SETTINGS, "personalise_enabled", 1, update_modified=False)
+		frappe.db.commit()
 
-	def tearDown(self):
+	def _restore(self, before):
 		frappe.set_user("Administrator")
 		frappe.db.delete(QUESTION, {"user": USER})
 		frappe.db.delete(USER_SETTINGS, {"user": USER})
-		_singles_snapshot.restore(SETTINGS, self._before)
+		_singles_snapshot.restore(SETTINGS, before)
 		frappe.db.commit()
+
+	def _retire(self, *names):
+		"""Run the patch's update on these rows only: never the site's real questions."""
+		v2_34_retire_chat_questions.retire_open_chat_questions(list(names))
 
 	def _question(self, origin, status):
 		doc = frappe.get_doc(
@@ -96,7 +106,7 @@ class TestRetireChatQuestions(PrefSettingsCase):
 		ignored_chat = self._question("From your chat patterns", "Ignored")
 		answered_chat = self._question("From your chat patterns", "Answered")
 		learning = self._question("Behavioural Learning", "Unanswered")
-		v2_34_retire_chat_questions.execute()
+		self._retire(open_chat, ignored_chat, answered_chat, learning)
 		retired = {
 			n: frappe.db.get_value(QUESTION, n, "retired")
 			for n in (open_chat, ignored_chat, answered_chat, learning)
@@ -106,9 +116,9 @@ class TestRetireChatQuestions(PrefSettingsCase):
 		self.assertEqual(frappe.db.get_value(QUESTION, open_chat, "status"), "Unanswered")
 
 	def test_retired_questions_are_hidden_from_lists_and_counts(self):
-		self._question("From your chat patterns", "Unanswered")
+		chat = self._question("From your chat patterns", "Unanswered")
 		keep = self._question("Behavioural Learning", "Unanswered")
-		v2_34_retire_chat_questions.execute()
+		self._retire(chat, keep)
 		frappe.set_user(USER)
 		page = personalise_api.list_questions_page(status="Unanswered")
 		self.assertEqual([r["name"] for r in page["rows"]], [keep])
@@ -173,6 +183,11 @@ class TestUserSwitch(PrefSettingsCase):
 		self.assertTrue(ps.user_enabled(USER))
 
 	def test_switched_off_user_gets_no_card(self):
+		# Site gates on, so only the user's own switch can stop the offer.
+		frappe.db.set_single_value(SETTINGS, "chat_preference_suggestions_enabled", 1, update_modified=False)
+		frappe.db.set_single_value(SETTINGS, "preference_suggestion_daily_cap", 1, update_modified=False)
+		self.assertTrue(ps._enabled())
+		self.assertGreater(ps.daily_cap(), 0)
 		frappe.set_user(USER)
 		preferences_api.set_suggest_preferences(0)
 		frappe.set_user("Administrator")
