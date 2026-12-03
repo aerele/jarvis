@@ -5,7 +5,7 @@ transports is covered by the worker / pump / recovery tests.
 """
 
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import quote
 
 import frappe
@@ -403,14 +403,19 @@ class TestMediaRefusalWatch(unittest.TestCase):
 			(["reasons: bad_shape=1"], "bad_shape=1"),
 			(["reasons: bad_escape=1"], "bad_escape=1"),
 			(["reasons: other_session=6", "reasons: empty_key=5"], "empty_key=5, other_session=6"),
+			(["reasons: other_session=1"] * 250, "other_session=250"),
 		)
 		now = frappe.utils.get_datetime("2026-12-02 12:00:00")
 		since = frappe.utils.get_datetime("2026-12-01 12:00:00")
 		for errors, expected in cases:
+
+			def get_error_page(doctype, *, limit_start, limit_page_length, **kwargs):
+				return errors[limit_start : limit_start + limit_page_length]
+
 			with (
-				self.subTest(errors),
+				self.subTest(expected=expected),
 				patch("frappe.utils.now_datetime", return_value=now),
-				patch("frappe.get_all", return_value=errors) as rows,
+				patch("frappe.get_all", side_effect=get_error_page) as rows,
 				patch("frappe.db.exists", side_effect=[None, "RECENT-ALERT"]) as exists,
 				patch("frappe.log_error") as log,
 			):
@@ -418,17 +423,28 @@ class TestMediaRefusalWatch(unittest.TestCase):
 				gm.media_refusal_watch()
 			log.assert_called_once()
 			self.assertEqual(log.call_args.kwargs["title"], self.alert)
-			self.assertIn(expected, log.call_args.kwargs["message"])
-			rows.assert_called_with(
-				"Error Log",
-				filters={
-					"method": [
-						"in",
-						["chat media: block refused", "chat media: block refused (format drift)"],
-					],
-					"creation": [">=", since],
-				},
-				pluck="error",
+			message = log.call_args.kwargs["message"]
+			self.assertIn(f"{expected},", f"{message},")
+			self.assertEqual(
+				rows.call_args_list,
+				[
+					call(
+						"Error Log",
+						filters={
+							"method": [
+								"in",
+								["chat media: block refused", "chat media: block refused (format drift)"],
+							],
+							"creation": [">=", since],
+						},
+						pluck="error",
+						order_by="name asc",
+						limit_start=start,
+						limit_page_length=100,
+					)
+					for start in range(0, len(errors) + 1, 100)
+				]
+				* 2,
 			)
 			exists.assert_called_with("Error Log", {"method": self.alert, "creation": [">=", since]})
 
