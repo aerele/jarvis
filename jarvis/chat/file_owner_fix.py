@@ -1,4 +1,9 @@
-"""Repair legacy chat File owners with a durable audit and a guarded revert."""
+"""Repair legacy chat File owners with a durable audit and a guarded revert.
+
+The hourly sweep saves its cursor between batches and resumes it on the next
+run. After the 14-day window, it stops scanning when a full pass ends with no
+changes across all its runs.
+"""
 
 import hashlib
 import json
@@ -14,7 +19,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import frappe
+from frappe.query_builder.functions import Coalesce
 from frappe.utils import get_datetime, now_datetime
+from pypika.terms import Case, Criterion, ValueWrapper
 
 AUDIT_DIR = None  # Test seam. Resolve the real path in the current site's context.
 CONTROL = "__jarvis_cfof"
@@ -34,6 +41,7 @@ ALERTS = {
 	"repeated": "Chat file owner fix: repeated failure",
 }
 
+# These queries are for owners to run by hand.
 READ_ONLY_SQL = {
 	"D1": """SELECT COALESCE(f.owner,'') AS old_owner, c.owner AS new_owner, COUNT(*) AS n, SUM(f.is_private = 0) AS public_n FROM `tabFile` f JOIN `tabJarvis Chat Message` m ON m.name = f.attached_to_name JOIN `tabJarvis Conversation` c ON c.name = m.conversation JOIN `tabUser` u ON u.name = c.owner WHERE f.attached_to_doctype = 'Jarvis Chat Message' AND f.attached_to_name IS NOT NULL AND COALESCE(f.is_folder,0) = 0 AND c.owner NOT IN ('', 'Guest') AND COALESCE(f.owner,'') NOT IN (c.owner, 'Administrator') GROUP BY COALESCE(f.owner,''), c.owner""",
 	"D2": """SELECT c.owner AS new_owner, COUNT(*) AS n, SUM(c.collaboration_active = 1) AS collaborative_n FROM `tabFile` f JOIN `tabJarvis Chat Message` m ON m.name = f.attached_to_name JOIN `tabJarvis Conversation` c ON c.name = m.conversation JOIN `tabUser` u ON u.name = c.owner WHERE f.attached_to_doctype = 'Jarvis Chat Message' AND f.attached_to_name IS NOT NULL AND COALESCE(f.is_folder,0) = 0 AND c.owner NOT IN ('', 'Guest', 'Administrator') AND f.owner = 'Administrator' GROUP BY c.owner""",
@@ -142,6 +150,18 @@ def apply(budget_s=PATCH_BUDGET, limit_names=None):
 	return run
 
 
+def run_job():
+	"""Run the repair queued by the migration patch."""
+	try:
+		# Frappe can fall back to calling the job inline if Redis is down during migrate.
+		if frappe.flags.in_migrate or _config_hold():
+			return {"stopped": "held", "changed": 0}
+		return apply(budget_s=PATCH_BUDGET)
+	except Exception:
+		_log_failure(PATCH_FAILED, traceback.format_exc())
+		return {"stopped": "error", "changed": 0}
+
+
 def status():
 	first_apply_at = _first_apply_at()
 	state = _load_state()
@@ -187,14 +207,16 @@ def revert(run_id=None, all=False, dry_run=True):
 		_require_revertible(run_id)
 	hold = json.dumps({"by": ADMIN, "at": str(_now()), "run_id": run_id or "all"})
 	_write_control("hold", hold)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold before waiting for lock
+	with _rollback_on_error():
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold before waiting for lock
 	with _site_lock(timeout=900) as lock:
 		if not lock:
 			return {"stopped": "busy"}
 		# Resume may have cleared the hold before this revert took the lock.
 		if not _control("hold"):
 			_write_control("hold", hold)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold again under lock
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold again under lock
 		return _revert_runs(run_id, dry_run=False, lock=lock)
 
 
@@ -205,7 +227,8 @@ def resume():
 			raise RuntimeError("The chat file owner fix is busy.")
 		frappe.db.delete("DefaultValue", {"parent": CONTROL, "defkey": "hold"})
 		frappe.cache_manager.clear_defaults_cache(CONTROL)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- clear hold before releasing lock
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- clear hold before releasing lock
 
 
 def sweep(limit_names=None):
@@ -220,14 +243,8 @@ def sweep(limit_names=None):
 				_alert(state, "held", f"The {hold} hold is set.", days=7)
 				return
 			first_apply_at = _first_apply_at()
-			last_full = next((run for run in reversed(state["runs"]) if run["full_pass"]), None)
-			if (
-				first_apply_at
-				and _now() > first_apply_at + timedelta(days=SWEEP_DAYS)
-				and last_full
-				and last_full["stopped"] == "done"
-				and last_full["changed"] == 0
-				and state["cursor"] is None
+			if first_apply_at and _clean_pass_finished_after(
+				state, first_apply_at + timedelta(days=SWEEP_DAYS)
 			):
 				return
 		result = apply(budget_s=SWEEP_BUDGET, limit_names=limit_names)
@@ -236,11 +253,26 @@ def sweep(limit_names=None):
 		_log_failure(SWEEP_FAILED, traceback.format_exc())
 
 
+def _clean_pass_finished_after(state, cutoff):
+	if state["cursor"] is not None or not state["runs"]:
+		return False
+	last = state["runs"][-1]
+	if last["stopped"] != "done" or not last.get("completed") or get_datetime(last["completed"]) <= cutoff:
+		return False
+	for run in reversed(state["runs"]):
+		if run["changed"] or run["stopped"] not in {"done", "budget", "held"}:
+			return False
+		if run["full_pass"]:
+			return True
+	return False
+
+
 def _apply_locked(state, lock, deadline, limit_names):
 	first_apply_at = _first_apply_at()
 	if first_apply_at is None:
 		_write_control("first_apply_at", str(_now()))
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist first apply time before scanning
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist first apply time before scanning
 		first_apply_at = _first_apply_at()
 	run = {
 		"run_id": _new_run_id(state),
@@ -311,6 +343,7 @@ def _run_batches(state, run, lock, first_apply_at, deadline, limit_names):
 			break
 	state["cursor"] = None
 	run["stopped"] = "done"
+	run["completed"] = str(_now())
 
 
 def _prepare_batch(run_id, batch, names, first_apply_at):
@@ -363,6 +396,7 @@ def _commit_batch(run_id, records):
 		except OSError as error:
 			raise _AuditError("Could not sync the chat File owner audit.") from error
 	for record in records:
+		# MariaDB's null-safe compare-and-set also matches a missing old owner.
 		frappe.db.sql(
 			"""UPDATE `tabFile` SET owner = %s, modified = %s,
 				modified_by = 'Administrator' WHERE name = %s AND owner <=> %s""",
@@ -373,31 +407,95 @@ def _commit_batch(run_id, records):
 		if record.removed_shares:
 			frappe.db.delete("DocShare", {"name": ["in", [share.name for share in record.removed_shares]]})
 		frappe.clear_document_cache("File", record.file)
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- commit each batch after syncing its audit
+	with _rollback_on_error():
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- commit each batch after syncing its audit
 
 
 def _scan(cursor, limit_names):
-	if limit_names is not None and not limit_names:
+	if limit_names is None:
+		return _scan_with_index(cursor)
+	if not limit_names:
 		return []
-	filters = [_SCOPE]
-	values = {"scan": SCAN}
+	file, query = _file_flags()
+	query = query.where(_in_scope(file) & file.name.isin(tuple(limit_names)))
 	if cursor is not None:
-		filters.append(_KEYSET)
+		attached, name = cursor
+		query = query.where(
+			(file.attached_to_name > attached) | ((file.attached_to_name == attached) & (file.name > name))
+		)
+	return query.orderby(file.attached_to_name, file.name).limit(SCAN).run(as_dict=True)
+
+
+def _scan_with_index(cursor):
+	values = {"scan": SCAN}
+	keyset = ""
+	if cursor is not None:
+		keyset = _KEYSET
 		values.update(attached=cursor[0], name=cursor[1])
-	index_hint = ""
-	if limit_names is not None:
-		filters.append("AND f.name IN %(names)s")
-		values["names"] = tuple(limit_names)
-	else:
-		# Force range access so MariaDB starts each batch at the keyset cursor.
-		index_hint = " FORCE INDEX (attached_to_doctype_attached_to_name_index)"
-	where = " ".join(filters)
-	return frappe.db.sql(
-		f"{_FLAG_COLUMNS} FROM `tabFile` f{index_hint}{_FLAG_JOINS}"
-		f" WHERE {where} ORDER BY f.attached_to_name, f.name LIMIT %(scan)s",
+	# Keep the File index hint so MariaDB uses range access from the keyset cursor.
+	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed scan clauses, all cursor values bound
+		f"{_FLAG_COLUMNS} FROM `tabFile` f FORCE INDEX (attached_to_doctype_attached_to_name_index)"
+		f"{_FLAG_JOINS} WHERE {_SCOPE}{keyset} ORDER BY f.attached_to_name, f.name LIMIT %(scan)s",
 		values,
 		as_dict=True,
 	)
+
+
+def _in_scope(file):
+	return (
+		(file.attached_to_doctype == "Jarvis Chat Message")
+		& file.attached_to_name.notnull()
+		& (Coalesce(file.is_folder, 0) == 0)
+	)
+
+
+def _file_flags():
+	file = frappe.qb.DocType("File")
+	message = frappe.qb.DocType("Jarvis Chat Message")
+	conversation = frappe.qb.DocType("Jarvis Conversation")
+	user = frappe.qb.DocType("User")
+	# Coalesce with NULL lets PyPika alias a compound predicate and keeps its value.
+	query = (
+		frappe.qb.from_(file)
+		.left_join(message)
+		.on(message.name == file.attached_to_name)
+		.left_join(conversation)
+		.on(conversation.name == message.conversation)
+		.left_join(user)
+		.on(user.name == conversation.owner)
+		.select(
+			file.name,
+			file.owner,
+			file.creation,
+			file.modified,
+			file.modified_by,
+			file.is_private,
+			file.file_url,
+			file.content_hash,
+			file.is_folder,
+			file.attached_to_doctype,
+			file.attached_to_name,
+			Coalesce(_in_scope(file), None).as_("in_scope"),
+			_null_safe_equal(file.owner, conversation.owner).as_("owner_eq"),
+			(file.owner == ADMIN).as_("owner_admin"),
+			message.name.notnull().as_("has_msg"),
+			conversation.name.notnull().as_("has_conv"),
+			Coalesce(user.name.notnull() & conversation.owner.notin(("", "Guest")), None).as_(
+				"conv_owner_ok"
+			),
+			conversation.owner.as_("conv_owner"),
+			Coalesce(conversation.collaboration_active, 0).as_("collab"),
+		)
+	)
+	return file, query
+
+
+def _null_safe_equal(left, right):
+	return Coalesce((left == right) | (left.isnull() & right.isnull()), 0)
+
+
+def _matches_value(field, value):
+	return field.isnull() if value is None else field == value
 
 
 def _classified(rows, first_apply_at):
@@ -405,20 +503,23 @@ def _classified(rows, first_apply_at):
 
 
 def _lock_files(names):
-	return frappe.db.sql_list(
-		"SELECT name FROM `tabFile` FORCE INDEX (PRIMARY) WHERE name IN %s ORDER BY name FOR UPDATE",
-		(tuple(names),),
+	file = frappe.qb.DocType("File")
+	return (
+		frappe.qb.from_(file)
+		.force_index("PRIMARY")
+		.select(file.name)
+		.where(file.name.isin(tuple(names)))
+		.orderby(file.name)
+		.for_update()
+		.run(pluck=True)
 	)
 
 
 def _read_locked_files(names):
 	if not names:
 		return []
-	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _FLAG_COLUMNS and _FLAG_JOINS only, no user input
-		f"{_FLAG_COLUMNS} FROM `tabFile` f{_FLAG_JOINS} WHERE f.name IN %s ORDER BY f.name",
-		(tuple(names),),
-		as_dict=True,
-	)
+	file, query = _file_flags()
+	return query.where(file.name.isin(tuple(names))).orderby(file.name).run(as_dict=True)
 
 
 def _read_shares(classified, *, lock=False):
@@ -426,34 +527,34 @@ def _read_shares(classified, *, lock=False):
 	if not classified:
 		return shares
 	owners = {name: owner for name, (_, kind, owner) in classified.items() if kind != "KA" and owner}
+	table = frappe.qb.DocType("DocShare")
+	scoped = frappe.qb.from_(table).where(
+		(table.share_doctype == "File") & table.share_name.isin(tuple(classified))
+	)
 	if lock:
-		keys = frappe.db.sql(
-			"SELECT name, share_name FROM `tabDocShare` WHERE share_doctype = 'File' AND share_name IN %s",
-			(tuple(classified),),
-			as_dict=True,
-		)
+		keys = scoped.select(table.name, table.share_name).run(as_dict=True)
 		lock_names = [key.name for key in keys if key.share_name in owners]
 		for key in keys:
 			if key.share_name not in owners:
 				shares[key.share_name].append(key)
 		if not lock_names:
 			return shares
-		where = "name IN %s ORDER BY name FOR UPDATE"
-		index = " FORCE INDEX (PRIMARY)"
-		targets = tuple(lock_names)
+		query = (
+			frappe.qb.from_(table)
+			.force_index("PRIMARY")
+			.where(table.name.isin(lock_names))
+			.orderby(table.name)
+			.for_update()
+		)
 	else:
-		where = "share_doctype = 'File' AND share_name IN %s"
-		index = ""
-		targets = tuple(classified)
-	cases = " ".join("WHEN %s THEN %s" for _ in owners)
-	owner_expr = f"CASE share_name {cases} END" if cases else "NULL"
-	params = tuple(value for pair in owners.items() for value in pair)
-	for share in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed index and WHERE clauses, CASE uses placeholders only
-		f"""SELECT *, (everyone = 1 OR NOT (user <=> {owner_expr})) AS remove_grant
-			FROM `tabDocShare`{index} WHERE {where}""",
-		(*params, targets),
-		as_dict=True,
-	):
+		query = scoped
+	remove_grant = ValueWrapper(False)
+	if owners:
+		new_owner = Case()
+		for name, owner in owners.items():
+			new_owner = new_owner.when(table.share_name == name, owner)
+		remove_grant = Coalesce((table.everyone == 1) | (_null_safe_equal(table.user, new_owner) == 0), None)
+	for share in query.select(table.star, remove_grant.as_("remove_grant")).run(as_dict=True):
 		if share.share_doctype == "File" and share.share_name in classified:
 			share.remove_grant = share.share_name in owners and share.remove_grant
 			shares[share.share_name].append(share)
@@ -481,20 +582,26 @@ def _public_details(row, kind):
 def _list_residuals(result, row, owner):
 	if not row.file_url:
 		return
-	for other in frappe.db.sql(
-		"""SELECT name, owner, attached_to_doctype, attached_to_name, creation, is_private,
-			(creation > %(creation)s) AS newer, (owner <=> %(owner)s) AS was_old_owner
-			FROM `tabFile` WHERE file_url = %(file_url)s AND name <> %(name)s
-			AND COALESCE(owner, '') NOT IN ('Administrator', %(new_owner)s)""",
-		{
-			"name": row.name,
-			"file_url": row.file_url,
-			"creation": row.creation,
-			"owner": row.owner,
-			"new_owner": owner,
-		},
-		as_dict=True,
-	):
+	file = frappe.qb.DocType("File")
+	query = (
+		frappe.qb.from_(file)
+		.select(
+			file.name,
+			file.owner,
+			file.attached_to_doctype,
+			file.attached_to_name,
+			file.creation,
+			file.is_private,
+			(file.creation > row.creation).as_("newer"),
+			Coalesce(_matches_value(file.owner, row.owner), 0).as_("was_old_owner"),
+		)
+		.where(
+			(file.file_url == row.file_url)
+			& (file.name != row.name)
+			& Coalesce(file.owner, "").notin((ADMIN, owner))
+		)
+	)
+	for other in query.run(as_dict=True):
 		pair = {
 			"file": row.name,
 			"newer": bool(other.pop("newer")),
@@ -516,18 +623,24 @@ def _with_residual_shares(residuals):
 
 
 def _residual_shares(audited):
+	share = frappe.qb.DocType("DocShare").as_("s")
+	file = frappe.qb.DocType("File").as_("f")
 	out = []
 	for name, record in audited.items():
 		if record["class"] == "KA":
 			continue
 		out.extend(
-			frappe.db.sql(
-				"""SELECT s.* FROM `tabDocShare` s JOIN `tabFile` f ON f.name = s.share_name
-					WHERE s.share_doctype = 'File' AND s.share_name = %s AND f.owner <=> %s
-					AND (s.everyone = 1 OR NOT (s.user <=> %s))""",
-				(name, record.new_owner, record.new_owner),
-				as_dict=True,
+			frappe.qb.from_(share)
+			.join(file)
+			.on(file.name == share.share_name)
+			.select(share.star)
+			.where(
+				(share.share_doctype == "File")
+				& (share.share_name == name)
+				& _matches_value(file.owner, record.new_owner)
+				& ((share.everyone == 1) | (Coalesce(_matches_value(share.user, record.new_owner), 0) == 0))
 			)
+			.run(as_dict=True)
 		)
 	return out
 
@@ -577,6 +690,7 @@ def _revert_record(record, dry_run):
 			return "share conflict"
 		if dry_run:
 			return None
+		# MariaDB's null-safe compare-and-set checks the audited owner and timestamp.
 		frappe.db.sql(
 			"""UPDATE `tabFile` SET owner = %s, modified = %s, modified_by = %s
 				WHERE name = %s AND owner <=> %s AND modified <=> %s""",
@@ -594,7 +708,8 @@ def _revert_record(record, dry_run):
 		if shares:
 			_restore_shares(shares)
 		frappe.clear_document_cache("File", record.file)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist this file and its restored shares together
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist this file and its restored shares together
 		return None
 	except Exception as error:
 		if frappe.db.is_primary_key_violation(error) or frappe.db.is_unique_key_violation(error):
@@ -607,47 +722,50 @@ def _revert_record(record, dry_run):
 
 def _restore_shares(shares):
 	columns = frappe.db.get_table_columns("DocShare")
+	table = frappe.qb.DocType("DocShare")
 	for share in shares:
 		fields = [column for column in columns if column in share]
 		if len(fields) != len(share):
 			raise ValueError("The audit has a DocShare field that is not in this site's schema.")
-		names = ", ".join("`" + field.replace("`", "``") + "`" for field in fields)
-		placeholders = ", ".join("%s" for _ in fields)
-		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- quoted DocShare schema columns and placeholders only
-			f"INSERT INTO `tabDocShare` ({names}) VALUES ({placeholders})",
-			tuple(share[field] for field in fields),
-		)
+		frappe.qb.into(table).columns(*fields).insert(*(share[field] for field in fields)).run()
 
 
 def _share_conflict(name, shares, *, lock):
+	table = frappe.qb.DocType("DocShare")
 	clauses = [
-		"(everyone = 1)" if share["everyone"] == 1 else "(COALESCE(everyone, 0) <> 1 AND user <=> %s)"
+		(table.everyone == 1)
+		if share["everyone"] == 1
+		else (Coalesce(table.everyone, 0) != 1) & _matches_value(table.user, share["user"])
 		for share in shares
 	]
-	users = tuple(share["user"] for share in shares if share["everyone"] != 1)
-	logical = " OR ".join(clauses)
-	lock_clause = "FOR UPDATE" if lock else ""
-	conflict = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed conflict predicates and lock clause, all values bound
-		f"""SELECT name FROM `tabDocShare` WHERE share_doctype = 'File' AND share_name = %s
-			AND ({logical}) {lock_clause}""",
-		(name, *users),
+	logical = (
+		frappe.qb.from_(table)
+		.select(table.name)
+		.where((table.share_doctype == "File") & (table.share_name == name) & Criterion.any(clauses))
 	)
-	return bool(
-		conflict
-		or frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- literal lock clause only, no user input
-			f"""SELECT name FROM `tabDocShare` FORCE INDEX (PRIMARY) WHERE name IN %s {lock_clause}""",
-			(tuple(share["name"] for share in shares),),
-		)
+	by_name = (
+		frappe.qb.from_(table)
+		.force_index("PRIMARY")
+		.select(table.name)
+		.where(table.name.isin([share["name"] for share in shares]))
 	)
+	if lock:
+		logical, by_name = logical.for_update(), by_name.for_update()
+	return bool(logical.run() or by_name.run())
 
 
 def _matches_update(record):
+	file = frappe.qb.DocType("File")
 	return bool(
-		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _SCOPE only, no user input
-			f"""SELECT 1 FROM `tabFile` f WHERE f.name = %s AND f.owner <=> %s
-				AND f.modified <=> %s AND {_SCOPE}""",
-			(record.file, record.new_owner, record.new_modified),
+		frappe.qb.from_(file)
+		.select(ValueWrapper(1))
+		.where(
+			(file.name == record.file)
+			& _matches_value(file.owner, record.new_owner)
+			& _matches_value(file.modified, record.new_modified)
+			& _in_scope(file)
 		)
+		.run()
 	)
 
 
@@ -676,18 +794,21 @@ def _sweep_alerts(result, limit_names):
 			run.get("last_late_at") and get_datetime(run["last_late_at"]) >= cutoff for run in state["runs"]
 		):
 			_alert(state, "late", "New wrong-owner rows after the fix. Check for processes running old code.")
-		limit = "" if limit_names is None else " AND f.name IN %s"
-		if (
-			(limit_names is None or limit_names)
-			and frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _SCOPE and literal name filter, no user input
-				f"SELECT 1 FROM `tabFile` f WHERE {_SCOPE} AND f.is_private = 0{limit} LIMIT 1",
-				() if limit_names is None else (tuple(limit_names),),
-			)
-		):
+		if _has_public_files(limit_names):
 			_alert(state, "public", "Public chat Files need owner review. See status().")
 		runs = state["runs"][-2:]
 		if len(runs) == 2 and all(run["stopped"] in {"error", "lock_lost"} for run in runs):
 			_alert(state, "repeated", "Two runs stopped with an error or lost lock. See status().")
+
+
+def _has_public_files(limit_names):
+	if limit_names is not None and not limit_names:
+		return False
+	file = frappe.qb.DocType("File")
+	query = frappe.qb.from_(file).select(ValueWrapper(1)).where(_in_scope(file) & (file.is_private == 0))
+	if limit_names is not None:
+		query = query.where(file.name.isin(tuple(limit_names)))
+	return bool(query.limit(1).run())
 
 
 def _alert(state, kind, message, *, days=1):
@@ -695,7 +816,8 @@ def _alert(state, kind, message, *, days=1):
 	last_at = state["alerts"].get(kind)
 	if not last_at or get_datetime(last_at) <= now - timedelta(days=days):
 		frappe.log_error(title=ALERTS[kind], message=message)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist alert before saving its timestamp
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist alert before saving its timestamp
 		state["alerts"][kind] = str(now)
 		_save_state(state)
 
@@ -720,6 +842,7 @@ def _write_control(key, value):
 		else "defvalue = VALUES(defvalue), modified = VALUES(modified)"
 	)
 	now = _now()
+	# MariaDB's duplicate-key clause writes a hold or keeps the first apply time.
 	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed duplicate-key clauses, all values bound
 		f"""INSERT INTO `tabDefaultValue`
 			(name, parent, parenttype, parentfield, defkey, defvalue, creation, modified, owner, modified_by)
@@ -760,12 +883,14 @@ def _site_lock(timeout=0):
 	won = None
 	try:
 		with connection.cursor() as cursor:
+			# GET_LOCK acquires the site lock on this dedicated MariaDB connection.
 			cursor.execute("SELECT GET_LOCK(%s, %s), CONNECTION_ID()", (name, timeout))
 			won, connection_id = cursor.fetchone()
 		yield (connection, name, connection_id) if won == 1 else None
 	finally:
 		if won == 1:
 			with suppress(Exception), connection.cursor() as cursor:
+				# RELEASE_LOCK releases the named lock on the connection that owns it.
 				cursor.execute("SELECT RELEASE_LOCK(%s)", (name,))
 		with suppress(Exception):
 			connection.close()
@@ -775,6 +900,7 @@ def _lock_held(lock):
 	connection, name, connection_id = lock
 	try:
 		with connection.cursor() as cursor:
+			# IS_USED_LOCK verifies the dedicated connection still owns the named lock.
 			cursor.execute("SELECT IS_USED_LOCK(%s)", (name,))
 			return cursor.fetchone()[0] == connection_id
 	except Exception:
@@ -785,13 +911,24 @@ def _batch_error(state, run):
 	return f"Run {run['run_id']}, cursor {state['cursor']}:\n{traceback.format_exc()}"
 
 
+@contextmanager
+def _rollback_on_error():
+	try:
+		yield
+	except Exception:
+		with suppress(Exception):
+			frappe.db.rollback()
+		raise
+
+
 def _log_failure(title, message):
 	# A broken database or logger must not stop migrate or the scheduler.
 	with suppress(Exception):
 		frappe.db.rollback()
 	with suppress(Exception):
 		frappe.log_error(title=title, message=message)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist failure after rollback
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist failure after rollback
 	with suppress(Exception):
 		frappe.logger("jarvis").error("%s\n%s", title, message)
 
@@ -840,7 +977,8 @@ def _load_state(*, rebuild=False):
 		pass
 	if rebuild and (_first_apply_at() is not None or _audit_runs()):
 		frappe.log_error(title=STATE_REBUILT, message="The scan cursor and run state were reset.")
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist state recovery warning before scanning
+		with _rollback_on_error():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist state recovery warning before scanning
 	return {"cursor": None, "runs": [], "alerts": {}}
 
 

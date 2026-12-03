@@ -9,18 +9,17 @@ M24 T06/T18, M25 AC-DF-8, M26 T18 lifted hold, M27 AC-DF-13.
 """
 
 import inspect
-import io
 import json
 import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import frappe
 import frappe.client
@@ -30,12 +29,12 @@ from frappe.core.doctype.file.file import File
 from frappe.core.doctype.file.utils import find_file_by_url
 from frappe.model.document import Document
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import now_datetime
+from frappe.utils import CallbackManager, background_jobs, now_datetime
 from frappe.utils.file_manager import save_file
 from pypika.terms import Criterion
 from werkzeug.datastructures import MultiDict
 
-from jarvis.chat import agent_runs, collaboration_files, turn_handler
+from jarvis.chat import agent_runs, collaboration_files, sharing, turn_handler
 from jarvis.chat import file_owner_fix as fix
 from jarvis.exceptions import InvalidArgumentError
 from jarvis.intake import capture
@@ -43,7 +42,7 @@ from jarvis.patches import v2_34_chat_file_owner_fix as patch_entry
 from jarvis.permissions import ensure_jarvis_user_role
 from jarvis.tests._collaboration_committed import repeatable_read
 from jarvis.tests._collaboration_test_site import require_collaboration_test_site
-from jarvis.tests._share_helpers import as_user, make_message, make_user
+from jarvis.tests._share_helpers import SHARE, as_user, make_message, make_user
 from jarvis.tests.test_chat_file_owner import make_png
 from jarvis.tools.read_file import read_file
 from jarvis.triggers import engine as triggers
@@ -114,6 +113,7 @@ class TestChatFileOwnerFix(FrappeTestCase):
 			("File", "name", files),
 			("Comment", "reference_name", [*self.messages, *files, *self.conversations]),
 			(MESSAGE, "name", self.messages),
+			(SHARE, "conversation", self.conversations),
 			(CONV, "name", self.conversations),
 			("ToDo", "name", self.todos),
 		):
@@ -203,13 +203,11 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		self.users.append(email)
 		return make_user(email, role, enabled=enabled)
 
-	def chat(self, owner, *, collaborative=False):
+	def chat(self, owner):
 		with as_user(owner):
 			doc = frappe.get_doc({"doctype": CONV, "title": self.tag})
 			doc.insert(ignore_permissions=True)
 		self.conversations.append(doc.name)
-		if collaborative:
-			frappe.db.set_value(CONV, doc.name, "collaboration_active", 1)
 		return doc.name
 
 	def message_on(self, conversation):
@@ -287,9 +285,6 @@ class TestChatFileOwnerFix(FrappeTestCase):
 	def apply(self, budget=240):
 		frappe.db.commit()
 		return fix.apply(budget_s=budget, limit_names=self.files)
-
-	def limit_patch_apply(self):
-		return patch.object(fix, "apply", side_effect=partial(fix.apply, limit_names=self.files))
 
 	def sweep(self):
 		frappe.db.commit()
@@ -573,9 +568,9 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		with (
 			patch.object(fix, "SCAN", 1),
 			patch.object(frappe.db, "delete", side_effect=crash),
-			self.limit_patch_apply(),
 		):
-			patch_entry.execute()
+			run = fix.apply(limit_names=self.files)
+		self.assertEqual(run["stopped"], "error")
 		(run_id,) = fix._audit_runs()
 		self.assertEqual([record.file for record in self.records(run_id)], [file.name for file in files])
 		self.assertEqual([self.owner(file) for file in files], [self.b, self.a])
@@ -738,6 +733,102 @@ class TestChatFileOwnerFix(FrappeTestCase):
 			self.assertEqual(self.owner(file), self.b)
 		self.assertEqual(self.grant(replacement.name), replacement)
 		self.assertEqual(self.grant(everyone_replacement.name), everyone_replacement)
+
+	def test_failed_commits_roll_back_at_each_site(self):
+		pending, repaired = self.png(), self.png()
+		for file in (pending, repaired):
+			self.share(file, self.c)
+		commit = frappe.db.commit
+		commit()
+		run_id = fix.apply(limit_names=[repaired.name])["run_id"]
+		(record,) = self.records(run_id)
+		state_path = self.audit / "state.json"
+		state_path.unlink()
+		# Keep the audit so _load_state(rebuild=True) takes its recovery path.
+		frappe.db.delete("DefaultValue", {"parent": fix.CONTROL, "defkey": "first_apply_at"})
+		commit()
+		files_before = [self.row(file) for file in (pending, repaired)]
+		shares_before = self.file_shares(self.files)
+		state = fix._load_state()
+		batch_id = fix._new_run_id(state)
+		site_lock = fix._site_lock
+
+		def revert_after_resume():
+			def lock_after_resume(timeout):
+				# Resume can clear the first hold while revert waits for the lock.
+				frappe.db.delete("DefaultValue", {"parent": fix.CONTROL, "defkey": "hold"})
+				commit()
+				return site_lock(timeout=timeout)
+
+			with patch.object(fix, "_site_lock", side_effect=lock_after_resume):
+				fix.revert(run_id, dry_run=False)
+
+		def commit_batch():
+			records = fix._prepare_batch(batch_id, 1, [pending.name], None)
+			fix._commit_batch(batch_id, records)
+
+		# Frappe can store Error Log in MyISAM, which keeps inserts after rollback.
+		((log_transactions,),) = frappe.db.sql(
+			"""SELECT e.TRANSACTIONS FROM information_schema.TABLES t
+			JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+			WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = 'tabError Log'"""
+		)
+		log_titles = {
+			"alert": fix.ALERTS["held"],
+			"failure log": fix.BATCH_FAILED,
+			"state rebuild": fix.STATE_REBUILT,
+		}
+		cases = (
+			("revert before lock", partial(fix.revert, run_id, dry_run=False), 1, 1),
+			("revert under lock", revert_after_resume, 2, 1),
+			("first apply", partial(fix._apply_locked, state, None, 0, self.files), 1, 1),
+			("batch", commit_batch, 1, 1),
+			("revert record", partial(fix._revert_record, record, dry_run=False), 1, 2),
+			("alert", partial(fix._alert, state, "held", "Injected test alert"), 1, 1),
+			("failure log", partial(fix._log_failure, fix.BATCH_FAILED, "Injected test failure"), 1, 2),
+			("state rebuild", partial(fix._load_state, rebuild=True), 1, 1),
+			("resume", fix.resume, 1, 1),
+		)
+		for site, operation, failed_commit, rollback_count in cases:
+			with self.subTest(site=site):
+				hold = None
+				if site == "resume":
+					hold = '{"by": "Administrator"}'
+					fix._write_control("hold", hold)
+					commit()
+
+				logs_before = {title: self.logs(title) for title in log_titles.values()}
+				with (
+					patch.object(
+						frappe.db,
+						"commit",
+						wraps=commit,
+						side_effect=[DEFAULT] * (failed_commit - 1)
+						+ [RuntimeError("injected commit failure")],
+					) as commit_spy,
+					patch.object(frappe.db, "rollback", wraps=frappe.db.rollback) as rollback,
+				):
+					if site == "failure log":
+						self.assertIsNone(operation())
+					else:
+						with self.assertRaisesRegex(RuntimeError, "injected commit failure"):
+							operation()
+				self.assertEqual(commit_spy.call_count, failed_commit)
+				# Revert also rolls back in finally. Failure logging rolls back before inserting.
+				self.assertEqual(rollback.call_count, rollback_count)
+				self.assertEqual(fix._control("hold"), hold)
+				self.assertIsNone(fix._first_apply_at())
+				self.assertEqual([self.row(file) for file in (pending, repaired)], files_before)
+				self.assertEqual(self.file_shares(self.files), shares_before)
+				for title, count_before in logs_before.items():
+					log_survives = log_transactions == "NO" and log_titles.get(site) == title
+					self.assertEqual(self.logs(title), count_before + int(log_survives), title)
+				self.assertEqual(state, {"cursor": None, "runs": [], "alerts": {}})
+				self.assertFalse(state_path.exists())
+				self.assertFalse(fix._marker(run_id).exists())
+				if site == "batch":
+					# The audit is synced before the attempted database commit.
+					self.assertEqual([row.file for row in self.records(batch_id)], [pending.name])
 
 	def test_t15b_later_run_takes_precedence_even_if_old_cas_matches(self):
 		again, once = self.png(), self.png()
@@ -936,35 +1027,100 @@ class TestChatFileOwnerFix(FrappeTestCase):
 			(self.b.upper(), f"{self.b} "),
 		)
 
-	def test_t17_patch_entry_hold_apply_and_exception(self):
-		file = self.png()
-		frappe.db.commit()
+	def test_t17_patch_only_enqueues_once_after_commit(self):
+		queue = Mock()
+		job = Mock()
+		job.get_status.return_value = background_jobs.JobStatus.QUEUED
+		callbacks = CallbackManager()
+
+		def get_job(job_id):
+			queued = queue.enqueue_call.call_args
+			if queued and queued.kwargs["job_id"] == background_jobs.create_job_id(job_id):
+				return job
+			return None
+
 		with (
-			patch.dict(frappe.conf, {"jarvis_hold_chat_file_owner_fix": 1}),
-			self.limit_patch_apply(),
-			redirect_stdout(io.StringIO()) as out,
+			patch.dict(frappe.flags, {"in_migrate": True}),
+			patch.object(frappe.db, "after_commit", callbacks),
+			patch.object(frappe.db, "commit") as commit,
+			patch.object(frappe, "enqueue", wraps=frappe.enqueue) as enqueue,
+			patch.object(fix, "apply") as apply,
+			patch.object(background_jobs, "get_queue", return_value=queue) as get_queue,
+			patch.object(background_jobs, "_check_queue_size"),
+			patch.object(background_jobs, "get_job", side_effect=get_job),
 		):
+			with patch.dict(frappe.conf, {"jarvis_hold_chat_file_owner_fix": 1}):
+				patch_entry.execute()
+			enqueue.assert_not_called()
 			patch_entry.execute()
-		self.assertIn("held", out.getvalue())
-		self.assertIsNone(fix._first_apply_at())
-		self.assertEqual(self.owner(file), self.a)
-		with self.limit_patch_apply() as entry:
+			enqueue.assert_called_once_with(
+				"jarvis.chat.file_owner_fix.run_job",
+				queue="long",
+				enqueue_after_commit=True,
+				job_id="jarvis_chat_file_owner_fix",
+				deduplicate=True,
+			)
+			queue.enqueue_call.assert_not_called()
+			callbacks.run()
+			queue.enqueue_call.assert_called_once()
 			patch_entry.execute()
-		entry.assert_called_once_with(budget_s=240)
-		self.assertEqual(self.owner(file), self.b)
-		with (
-			patch.object(fix, "apply", side_effect=RuntimeError("injected patch failure")),
-			redirect_stdout(io.StringIO()) as out,
+			callbacks.run()
+			queue.enqueue_call.assert_called_once()
+		get_queue.assert_called_once_with("long", is_async=True)
+		commit.assert_not_called()
+		apply.assert_not_called()
+
+	def test_t17_job_runs_apply_unless_held(self):
+		done = {"stopped": "done", "changed": 1}
+		with patch.object(fix, "apply", return_value=done) as apply:
+			with patch.dict(frappe.flags, {"in_migrate": True}):
+				self.assertEqual(fix.run_job()["stopped"], "held")
+			with patch.dict(frappe.conf, {"jarvis_hold_chat_file_owner_fix": 1}):
+				self.assertEqual(fix.run_job()["stopped"], "held")
+			apply.assert_not_called()
+			self.assertEqual(fix.run_job(), done)
+		apply.assert_called_once_with(budget_s=240)
+
+	def test_t17_job_returns_error_when_apply_or_logging_fails(self):
+		with patch.object(fix, "apply", side_effect=RuntimeError("injected job failure")):
+			self.assertEqual(fix.run_job(), {"stopped": "error", "changed": 0})
+			self.assertEqual(self.logs(fix.PATCH_FAILED), 1)
+			with patch.object(frappe, "log_error", side_effect=RuntimeError("injected log failure")):
+				self.assertEqual(fix.run_job(), {"stopped": "error", "changed": 0})
+
+	def test_t17_migrate_queue_fallback_does_not_apply(self):
+		for source, error in (
+			("get_job", background_jobs.ConnectionError("injected Redis connection failure")),
+			("get_queue", RuntimeError("injected queue setup failure")),
 		):
-			patch_entry.execute()
-		self.assertIn("INCOMPLETE", out.getvalue())
-		self.assertEqual(self.logs(fix.PATCH_FAILED), 1)
+			with self.subTest(source=source):
+				logs_before = self.logs(fix.PATCH_FAILED)
+				with (
+					patch.dict(frappe.flags, {"in_migrate": True}),
+					patch.object(
+						background_jobs,
+						"get_job",
+						return_value=None,
+						side_effect=error if source == "get_job" else None,
+					),
+					patch.object(
+						background_jobs, "get_queue", side_effect=error if source == "get_queue" else None
+					),
+					patch.object(fix, "apply") as apply,
+					patch.object(frappe.db, "commit") as commit,
+					patch.object(frappe, "log_error", wraps=frappe.log_error) as log_error,
+				):
+					self.assertIsNone(patch_entry.execute())
+					log_error.assert_called_once_with(
+						title=fix.PATCH_FAILED, message=f"{type(error).__name__}: {error}"
+					)
+					self.assertEqual(self.logs(fix.PATCH_FAILED), logs_before + 1)
+				apply.assert_not_called()
+				commit.assert_not_called()
 
 	def test_t18_sweep_starts_after_hold_and_repairs_late_writes(self):
 		file = self.png()
 		with patch.dict(frappe.conf, {"jarvis_hold_chat_file_owner_fix": 1}):
-			with self.limit_patch_apply(), redirect_stdout(io.StringIO()):
-				patch_entry.execute()
 			self.sweep()
 			self.sweep()
 			self.assertIsNone(fix._first_apply_at())
@@ -1055,6 +1211,22 @@ class TestChatFileOwnerFix(FrappeTestCase):
 				self.sweep()
 				scan.assert_not_called()
 
+	def test_t18_sweep_sunsets_after_a_clean_pass_across_runs(self):
+		first, _ = sorted((self.png(), self.png()), key=lambda file: file.name)
+		self.sweep()
+		frappe.db.set_value("File", first.name, "owner", self.a)
+		after_window = fix._first_apply_at() + timedelta(days=15)
+		with patch.object(fix, "_now", return_value=after_window), patch.object(fix, "SCAN", 1):
+			for expected_changes in ((1, 0, 0), (0, 0, 0)):
+				for stopped, changed in zip(("budget", "budget", "done"), expected_changes, strict=True):
+					with patch.object(fix, "_monotonic", side_effect=[0, 0, fix.SWEEP_BUDGET]):
+						self.sweep()
+					run = fix._load_state()["runs"][-1]
+					self.assertEqual((run["stopped"], run["changed"]), (stopped, changed))
+			with patch.object(fix, "apply", wraps=fix.apply) as apply:
+				self.sweep()
+			apply.assert_not_called()
+
 	def test_t19_collaborative_owner_reads_repaired_kw_and_ka_files(self):
 		conversation = self.chat(self.b)
 		message = self.message_on(conversation)
@@ -1072,6 +1244,34 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		with as_user(self.b):
 			for file in files:
 				self.assertEqual(collaboration_files.read_file(conversation, file.file_url).name, file.name)
+
+	def test_t19_collaborator_reads_repaired_file_and_non_member_is_denied(self):
+		conversation = self.chat(self.b)
+		message = self.message_on(conversation)
+		file = self.png(message)
+		frappe.db.set_value(MESSAGE, message, "canvas", json.dumps([{"file_url": file.file_url}]))
+		frappe.db.set_value(CONV, conversation, "collaboration_active", 1)
+		grant = frappe.get_doc(
+			{
+				"doctype": SHARE,
+				"conversation": conversation,
+				"user": self.c,
+				"shared_by": self.b,
+				"access_mode": "Chat",
+				"access_revision": 2,
+			}
+		)
+		grant.db_insert()
+		self.assertEqual(self.apply()["changed"], 1)
+		self.assertEqual(self.owner(file), self.b)
+		with patch.object(sharing, "sharing_enabled", return_value=True):
+			for user in (self.b, self.c):
+				with as_user(user):
+					self.assertEqual(
+						collaboration_files.read_file(conversation, file.file_url).name, file.name
+					)
+			with as_user(self.a), self.assertRaises(frappe.PermissionError):
+				collaboration_files.read_file(conversation, file.file_url)
 
 	def test_t20_pre_fix_document_cannot_save_after_repair(self):
 		file = self.png()
@@ -1109,8 +1309,6 @@ class TestChatFileOwnerFix(FrappeTestCase):
 		self.assertTrue(callable(agent_runs._fefo_conversation_owner))
 
 	def test_ac08_m25_keyset_has_range_access(self):
-		self.assertIn("f.attached_to_name > %(attached)s", fix._KEYSET)
-		self.assertIn("f.attached_to_name = %(attached)s AND f.name > %(name)s", fix._KEYSET)
 		index = frappe.db.get_index_name(["attached_to_doctype", "attached_to_name"])
 		file = self.png()
 		with patch.object(frappe.db, "sql", return_value=[]) as sql:
@@ -1191,8 +1389,21 @@ class TestChatFileOwnerFix(FrappeTestCase):
 			frappe.db.commit()
 			yield
 
+	def assert_unrestricted_and_locked_file_flag_projections_match(self, fixtures):
+		scanned = {row.name: row for row in fix._scan_with_index(None)}
+		locked = {row.name: row for row in fix._read_locked_files(fix._lock_files(scanned))}
+		self.assertEqual(scanned.keys(), locked.keys())
+		self.assertEqual({fix.classify(row)[0] for row in scanned.values()}, {"KO", "KX", "K0", "KA", "KW"})
+		self.assertIsNone(scanned[fixtures.null.name].owner)
+		self.assertIsNone(scanned[fixtures.invalid.name].owner)
+		self.assertIsNone(scanned[fixtures.invalid.name].conv_owner)
+		for name, row in scanned.items():
+			with self.subTest(file=name):
+				self.assertEqual(list(row), list(locked[name]))
+				self.assertEqual(dict(row), dict(locked[name]))
+
 	def test_unrestricted_repair_handles_bystanders_by_owner(self):
-		public = self.make_t16_files().public
+		fixtures = self.make_t16_files()
 		correct, wrong = self.bystanders
 		_, wrong_before = self.bystander_files_before
 		names = [*self.files, correct.name, wrong.name]
@@ -1209,6 +1420,8 @@ class TestChatFileOwnerFix(FrappeTestCase):
 			):
 				frappe.db.delete("DefaultValue", {"parent": fix.CONTROL, "defkey": "first_apply_at"})
 				frappe.db.commit()
+				if not scope:
+					self.assert_unrestricted_and_locked_file_flag_projections_match(fixtures)
 				report = fix.dry_run(**scope)
 				self.assertEqual(report["counts"], {"KO": 1, "KX": 1, "K0": 3, "KA": 1, "KW": 5})
 				run = fix.apply(**scope)
@@ -1256,7 +1469,7 @@ class TestChatFileOwnerFix(FrappeTestCase):
 					status = fix.status()
 					self.assertEqual(status["counts"], {"KO": 1, "KX": 1, "K0": 9, "KA": 0, "KW": 0})
 					self.assertEqual(sum(status["changes"].values()), 0)
-					self.assertEqual([row["name"] for row in status["public"]], [public.name])
+					self.assertEqual([row["name"] for row in status["public"]], [fixtures.public.name])
 					fix.sweep()
 					sweep = fix._load_state()["runs"][-1]
 					self.assertEqual((sweep["stopped"], sweep["changed"]), ("done", 0))
