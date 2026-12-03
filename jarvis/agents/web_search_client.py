@@ -32,6 +32,7 @@ BUSY = "Search is busy. Try again in a moment."
 LIMITED = "Search is limited right now, so these results may be fewer or less complete."
 SOURCES = frozenset({"searxng", "brave", "tavily"})
 MAX_ATTRIBUTION = 40
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 # Query parameters that only follow the click (never part of the page).
 _TRACKING = frozenset(
 	{
@@ -103,7 +104,7 @@ def _transport(url: str, body: dict, headers: dict, timeout: float) -> tuple[int
 
 
 def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = None) -> dict:
-	"""``{results: [{title, url, snippet, engine}], unresponsive_engines: [name], degraded: bool}``
+	"""``{results: [{title, url, snippet, engine, date?}], unresponsive_engines: [name], degraded: bool}``
 	(``degraded``: fewer than two engines answered; false from a service that does not say), plus
 	``source`` (``searxng``, ``tavily`` or ``brave``) and ``attribution`` (up to 40 characters, a paid source's
 	credit line) when the service sends a valid one.
@@ -173,14 +174,16 @@ def clean(items: list, count: int) -> list[dict]:
 		if key in seen:
 			continue
 		seen.add(key)
-		out.append(
-			{
-				"title": _text(item.get("title"), MAX_TITLE),
-				"url": link,
-				"snippet": _text(item.get("snippet"), MAX_SNIPPET),
-				"engine": _text(item.get("engine"), 40),
-			}
-		)
+		entry = {
+			"title": _text(item.get("title"), MAX_TITLE),
+			"url": link,
+			"snippet": _text(item.get("snippet"), MAX_SNIPPET),
+			"engine": _text(item.get("engine"), 40),
+		}
+		# The service's own day (YYYY-MM-DD, UTC); anything else is dropped, never guessed.
+		if isinstance(item.get("date"), str) and DATE_RE.match(item["date"]):
+			entry["date"] = item["date"]
+		out.append(entry)
 		if len(out) >= min(count, MAX_RESULTS):
 			break
 	return out

@@ -811,7 +811,7 @@ class TestSearchHardening(WebCase):
 		conv = self.thread()
 		out = self.search(conv, FakeService((200, _service_answer(degraded=True))))
 		self.assertTrue(out["done"])
-		self.assertEqual(out["message"], client.LIMITED)
+		self.assertEqual(out["message"], f"{client.LIMITED} {web.DATES_RULE}")
 		self.assertEqual(out["results"][0]["url"], "https://acmeknits.example/?id=7")
 		self.assertEqual(self.rows()[-1].allowed, 1)
 		self.assertIn(web.DEGRADED_MARK, self.last_detail())
@@ -841,17 +841,38 @@ class TestSearchHardening(WebCase):
 		out = self.search(conv, FakeService((200, _service_answer(**extra))))
 		self.assertEqual(out["attribution"], "Powered by Brave")
 		self.assertEqual(
-			out["message"], 'Results powered by Brave. Show the words "Powered by Brave" under these results.'
+			out["message"],
+			f'Results powered by Brave. Show the words "Powered by Brave" under these results. {web.DATES_RULE}',
 		)
 		degraded = self.search(conv, FakeService((200, _service_answer(degraded=True, **extra))))
 		self.assertTrue(degraded["message"].startswith(client.LIMITED))
-		self.assertTrue(degraded["message"].endswith("under these results."))
+		self.assertTrue(degraded["message"].endswith(web.DATES_RULE))
 		self.assertNotIn("attribution", self.search(conv, FakeService((200, _service_answer()))))
+
+	def test_a_result_date_passes_through_and_a_bad_one_is_dropped(self):
+		items = [
+			{"title": "a", "url": "https://dated.example/a", "snippet": "s", "engine": "x", "date": "2026-12-01"},
+			{"title": "b", "url": "https://bad.example/b", "snippet": "s", "engine": "x", "date": "yesterday"},
+			{"title": "c", "url": "https://none.example/c", "snippet": "s", "engine": "x"},
+			{"title": "d", "url": "https://int.example/d", "snippet": "s", "engine": "x", "date": 20261201},
+		]
+		with conf(SEARCH), patch.object(client, "_transport", FakeService((200, {"results": items}))):
+			out = client.query("polo")
+		self.assertEqual([r.get("date") for r in out["results"]], ["2026-12-01", None, None, None])
+
+	def test_the_answer_shows_dates_and_carries_the_dates_rule(self):
+		conv = self.thread()
+		items = [{"title": "a", "url": "https://dated.example/a", "snippet": "s", "engine": "x", "date": "2026-12-01"}]
+		out = self.search(conv, FakeService((200, {"results": items})))
+		self.assertEqual(out["results"][0]["date"], "2026-12-01")
+		self.assertIn("never call it latest or current", out["message"])
+		self.assertIn("search with a time range (fresh)", out["message"])
+		self.assertLess(len(web.DATES_RULE), 400)
 
 	def test_an_old_service_without_the_flag_is_not_degraded(self):
 		conv = self.thread()
 		out = self.search(conv, FakeService((200, _service_answer())))
-		self.assertNotIn("message", out)
+		self.assertEqual(out["message"], web.DATES_RULE, "only the dates rule, no degraded note")
 		self.assertNotIn(web.DEGRADED_MARK, self.last_detail())
 
 	def test_the_global_ceiling_is_busy_not_down_and_never_alerts(self):

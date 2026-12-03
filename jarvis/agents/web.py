@@ -63,6 +63,11 @@ BAD_QUERY = "Give a search of 1 to 200 characters, in general words, with no wor
 BAD_SITE = "Give one plain public web site name, like example.com, or leave the site out."
 BAD_FRESH = "Use day, week, month or year for how recent, or leave it out."
 NO_RESULTS = "No results. Try other or fewer words."
+DATES_RULE = (
+	"Dates: a result's date is when the page was published or updated, if the source said. "
+	"For prices, rates, news or anything 'latest', search with a time range (fresh) and say the date "
+	"of what you report. If a result has no date, say the date is not known; never call it latest or current."
+)
 SEARCH_LIMIT = "This agent has done all the web searches it may do today. Try again tomorrow."
 READ_LIMIT = "This agent has read all the pages it may read today. Try again tomorrow."
 NOT_THIS_AGENT = "This agent cannot use the web for this person now."
@@ -506,12 +511,13 @@ def _search(row, person: str, query, count, site, fresh, guest=None) -> dict:
 	# The engine names are for the operator's audit row: the model gets the list without them.
 	results = [{k: v for k, v in hit.items() if k != "engine"} for hit in out["results"]]
 	answer = {"done": True, "query": q, "results": results}
-	if degraded:
-		answer["message"] = web_search_client.LIMITED
+	notes = [web_search_client.LIMITED] if degraded else []
 	if attribution := out.get("attribution"):
 		answer["attribution"] = attribution
-		credit = f'Results {attribution[0].lower()}{attribution[1:]}. Show the words "{attribution}" under these results.'
-		answer["message"] = f"{answer['message']} {credit}" if degraded else credit
+		notes.append(
+			f'Results {attribution[0].lower()}{attribution[1:]}. Show the words "{attribution}" under these results.'
+		)
+	answer["message"] = " ".join([*notes, DATES_RULE])
 	return answer
 
 
