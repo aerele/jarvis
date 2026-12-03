@@ -187,14 +187,14 @@ def revert(run_id=None, all=False, dry_run=True):
 		_require_revertible(run_id)
 	hold = json.dumps({"by": ADMIN, "at": str(_now()), "run_id": run_id or "all"})
 	_write_control("hold", hold)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold before waiting for lock
 	with _site_lock(timeout=900) as lock:
 		if not lock:
 			return {"stopped": "busy"}
 		# Resume may have cleared the hold before this revert took the lock.
 		if not _control("hold"):
 			_write_control("hold", hold)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- publish hold again under lock
 		return _revert_runs(run_id, dry_run=False, lock=lock)
 
 
@@ -205,7 +205,7 @@ def resume():
 			raise RuntimeError("The chat file owner fix is busy.")
 		frappe.db.delete("DefaultValue", {"parent": CONTROL, "defkey": "hold"})
 		frappe.cache_manager.clear_defaults_cache(CONTROL)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- clear hold before releasing lock
 
 
 def sweep(limit_names=None):
@@ -240,7 +240,7 @@ def _apply_locked(state, lock, deadline, limit_names):
 	first_apply_at = _first_apply_at()
 	if first_apply_at is None:
 		_write_control("first_apply_at", str(_now()))
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist first apply time before scanning
 		first_apply_at = _first_apply_at()
 	run = {
 		"run_id": _new_run_id(state),
@@ -373,7 +373,7 @@ def _commit_batch(run_id, records):
 		if record.removed_shares:
 			frappe.db.delete("DocShare", {"name": ["in", [share.name for share in record.removed_shares]]})
 		frappe.clear_document_cache("File", record.file)
-	frappe.db.commit()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- commit each batch after syncing its audit
 
 
 def _scan(cursor, limit_names):
@@ -414,7 +414,7 @@ def _lock_files(names):
 def _read_locked_files(names):
 	if not names:
 		return []
-	return frappe.db.sql(
+	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _FLAG_COLUMNS and _FLAG_JOINS only, no user input
 		f"{_FLAG_COLUMNS} FROM `tabFile` f{_FLAG_JOINS} WHERE f.name IN %s ORDER BY f.name",
 		(tuple(names),),
 		as_dict=True,
@@ -448,7 +448,7 @@ def _read_shares(classified, *, lock=False):
 	cases = " ".join("WHEN %s THEN %s" for _ in owners)
 	owner_expr = f"CASE share_name {cases} END" if cases else "NULL"
 	params = tuple(value for pair in owners.items() for value in pair)
-	for share in frappe.db.sql(
+	for share in frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed index and WHERE clauses, CASE uses placeholders only
 		f"""SELECT *, (everyone = 1 OR NOT (user <=> {owner_expr})) AS remove_grant
 			FROM `tabDocShare`{index} WHERE {where}""",
 		(*params, targets),
@@ -594,7 +594,7 @@ def _revert_record(record, dry_run):
 		if shares:
 			_restore_shares(shares)
 		frappe.clear_document_cache("File", record.file)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist this file and its restored shares together
 		return None
 	except Exception as error:
 		if frappe.db.is_primary_key_violation(error) or frappe.db.is_unique_key_violation(error):
@@ -613,7 +613,7 @@ def _restore_shares(shares):
 			raise ValueError("The audit has a DocShare field that is not in this site's schema.")
 		names = ", ".join("`" + field.replace("`", "``") + "`" for field in fields)
 		placeholders = ", ".join("%s" for _ in fields)
-		frappe.db.sql(
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- quoted DocShare schema columns and placeholders only
 			f"INSERT INTO `tabDocShare` ({names}) VALUES ({placeholders})",
 			tuple(share[field] for field in fields),
 		)
@@ -627,14 +627,14 @@ def _share_conflict(name, shares, *, lock):
 	users = tuple(share["user"] for share in shares if share["everyone"] != 1)
 	logical = " OR ".join(clauses)
 	lock_clause = "FOR UPDATE" if lock else ""
-	conflict = frappe.db.sql(
+	conflict = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed conflict predicates and lock clause, all values bound
 		f"""SELECT name FROM `tabDocShare` WHERE share_doctype = 'File' AND share_name = %s
 			AND ({logical}) {lock_clause}""",
 		(name, *users),
 	)
 	return bool(
 		conflict
-		or frappe.db.sql(
+		or frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- literal lock clause only, no user input
 			f"""SELECT name FROM `tabDocShare` FORCE INDEX (PRIMARY) WHERE name IN %s {lock_clause}""",
 			(tuple(share["name"] for share in shares),),
 		)
@@ -643,7 +643,7 @@ def _share_conflict(name, shares, *, lock):
 
 def _matches_update(record):
 	return bool(
-		frappe.db.sql(
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _SCOPE only, no user input
 			f"""SELECT 1 FROM `tabFile` f WHERE f.name = %s AND f.owner <=> %s
 				AND f.modified <=> %s AND {_SCOPE}""",
 			(record.file, record.new_owner, record.new_modified),
@@ -677,9 +677,12 @@ def _sweep_alerts(result, limit_names):
 		):
 			_alert(state, "late", "New wrong-owner rows after the fix. Check for processes running old code.")
 		limit = "" if limit_names is None else " AND f.name IN %s"
-		if (limit_names is None or limit_names) and frappe.db.sql(
-			f"SELECT 1 FROM `tabFile` f WHERE {_SCOPE} AND f.is_private = 0{limit} LIMIT 1",
-			() if limit_names is None else (tuple(limit_names),),
+		if (
+			(limit_names is None or limit_names)
+			and frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- _SCOPE and literal name filter, no user input
+				f"SELECT 1 FROM `tabFile` f WHERE {_SCOPE} AND f.is_private = 0{limit} LIMIT 1",
+				() if limit_names is None else (tuple(limit_names),),
+			)
 		):
 			_alert(state, "public", "Public chat Files need owner review. See status().")
 		runs = state["runs"][-2:]
@@ -692,7 +695,7 @@ def _alert(state, kind, message, *, days=1):
 	last_at = state["alerts"].get(kind)
 	if not last_at or get_datetime(last_at) <= now - timedelta(days=days):
 		frappe.log_error(title=ALERTS[kind], message=message)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist alert before saving its timestamp
 		state["alerts"][kind] = str(now)
 		_save_state(state)
 
@@ -717,7 +720,7 @@ def _write_control(key, value):
 		else "defvalue = VALUES(defvalue), modified = VALUES(modified)"
 	)
 	now = _now()
-	frappe.db.sql(
+	frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- fixed duplicate-key clauses, all values bound
 		f"""INSERT INTO `tabDefaultValue`
 			(name, parent, parenttype, parentfield, defkey, defvalue, creation, modified, owner, modified_by)
 			VALUES (%s, %s, %s, 'system_defaults', %s, %s, %s, %s, 'Administrator', 'Administrator')
@@ -788,7 +791,7 @@ def _log_failure(title, message):
 		frappe.db.rollback()
 	with suppress(Exception):
 		frappe.log_error(title=title, message=message)
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist failure after rollback
 	with suppress(Exception):
 		frappe.logger("jarvis").error("%s\n%s", title, message)
 
@@ -837,7 +840,7 @@ def _load_state(*, rebuild=False):
 		pass
 	if rebuild and (_first_apply_at() is not None or _audit_runs()):
 		frappe.log_error(title=STATE_REBUILT, message="The scan cursor and run state were reset.")
-		frappe.db.commit()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist state recovery warning before scanning
 	return {"cursor": None, "runs": [], "alerts": {}}
 
 
@@ -884,6 +887,7 @@ def _append_audit(run_id, records):
 	folder = _audit_dir()
 	_make_dir(folder)
 	path = folder / f"{run_id}.jsonl"
+	# nosemgrep: frappe-security-file-traversal -- generated run ID in the site's private audit directory
 	with open(path, "a", encoding="utf-8", opener=_private_file) as audit:
 		for record in records:
 			audit.write(json.dumps(record, default=str) + "\n")
