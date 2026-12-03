@@ -5,12 +5,36 @@ from frappe.core.doctype.user_permission.user_permission import get_user_permiss
 from frappe.permissions import get_role_permissions
 
 from jarvis.exceptions import PermissionDeniedError
+from jarvis.payment_calendar import batch_permission
 from jarvis.permission_hooks import effective_hooks
 from jarvis.tools._company_scope import assert_company_permitted
 from jarvis.tools._ledger_access import gl_dimension_doctypes
 from jarvis.tools._report_scope import _assert_company_readable
 
 REPORTS = {"Payable": "Accounts Payable", "Receivable": "Accounts Receivable"}
+
+
+def row_filter_columns(columns):
+	"""Columns for Frappe's per-row report filter, without the Link-to-DocType ones.
+
+	ERPNext (15.124.2 and later) types the AP/AR party_type and voucher_type columns as
+	Link to "DocType" (they were Data). get_filtered_data then asks for a read match
+	condition on DocType itself and raises "No permission to read DocType" for any user
+	who is not a System Manager. A DocType name carries no row-level scope; the real
+	party and voucher visibility is applied by visible_names, so these columns are
+	filtered as the Data columns they used to be."""
+	return [
+		{**col, "fieldtype": "Data", "options": None}
+		if col.get("fieldtype") == "Link" and col.get("options") == "DocType"
+		else col
+		for col in columns
+	]
+
+
+def report_filter_columns(columns):
+	"""The columns for `get_filtered_data` and the eligibility link checks: `row_filter_columns` on Frappe 15,
+	unchanged on any other major (Frappe 16 does not throw on a Link-to-DocType column)."""
+	return row_filter_columns(columns) if frappe.__version__.split(".")[0] == "15" else columns
 
 
 def require_company(company: str) -> dict:
@@ -83,11 +107,13 @@ def incomplete_scope_reasons() -> list[str]:
 
 
 def visible_names(doctype: str, names, filters: dict | None = None) -> set[str]:
-	"""Use Frappe's read-or-select query gate, including custom party scopes."""
-	names = sorted(set(names))
+	"""Use Frappe's read-or-select query gate, including custom party scopes. A missing name (None or "")
+	names no document, so it is never visible."""
+	names = sorted({name for name in names if name})
 	allowed = set()
 	try:
 		for offset in range(0, len(names), 500):
+			batch_permission.check_permission_stop()
 			allowed.update(
 				frappe.get_list(
 					doctype,
@@ -101,15 +127,21 @@ def visible_names(doctype: str, names, filters: dict | None = None) -> set[str]:
 	hooks = effective_hooks("has_permission")
 	if hooks.get(doctype) or hooks.get("*"):
 		ptype = "select" if frappe.only_has_select_perm(doctype) else "read"
-		visible = set()
-		for name in allowed:
-			try:
-				if frappe.has_permission(doctype, ptype, doc=name):
-					visible.add(name)
-			except (frappe.DoesNotExistError, frappe.PermissionError):
-				continue
-		return visible
+		return batch_permission.batch_visible(doctype, allowed, ptype)
 	return allowed
+
+
+def _visible_names_per_doc(doctype: str, allowed: set[str], ptype: str) -> set[str]:
+	"""Today's loop: Frappe's own document check for every name (the fallback and the oracle of the batch)."""
+	visible = set()
+	for name in allowed:
+		batch_permission.check_permission_stop()
+		try:
+			if frappe.has_permission(doctype, ptype, doc=name):
+				visible.add(name)
+		except (frappe.DoesNotExistError, frappe.PermissionError):
+			continue
+	return visible
 
 
 def require_floor_write(company: str) -> None:

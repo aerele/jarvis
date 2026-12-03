@@ -6,6 +6,7 @@ data, schedule, payment or invoice is written by this adapter.
 """
 
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from functools import cache
@@ -19,10 +20,11 @@ from frappe.utils import flt, getdate
 
 from jarvis.payment_calendar import compatibility, read_log
 from jarvis.payment_calendar.books import validate_obligation_books
-from jarvis.payment_calendar.compatibility import require_obligation_scope, source_profile
+from jarvis.payment_calendar.compatibility import READER_MAJORS, require_obligation_scope, source_profile
 from jarvis.payment_calendar.errors import CalendarSourceUnavailable
 from jarvis.payment_calendar.permissions import (
 	incomplete_scope_reasons,
+	report_filter_columns,
 	require_company,
 	require_report,
 	visible_names,
@@ -37,6 +39,26 @@ PARTY_CHUNK = 500
 # False once any speed override fell back to upstream in this process; it stays False until restart.
 FAST_PATH = True
 _warned_fallbacks = set()
+# The dict that `voucher_count()` hands out while it is active; `CalendarReport.build_data` writes into it.
+_voucher_sink = None
+
+
+@contextmanager
+def voucher_count():
+	"""Yield a dict that `build_data` fills with `vouchers`, the number of positive-invoiced vouchers it found.
+
+	The count is written before the size guard runs, so it is there when the read refuses `too_large`. Only
+	the shadow uses it, to tell whether today's guarded read would have refused (`over_guard`). The reply,
+	the result and every signature stay as they are. The sink is a process global, like `lifted_guards`: it
+	is for the shadow's RQ job, which runs one unit at a time.
+	"""
+	global _voucher_sink
+	previous, sink = _voucher_sink, {}
+	_voucher_sink = sink
+	try:
+		yield sink
+	finally:
+		_voucher_sink = previous
 
 
 def money(value, precision: int) -> Decimal:
@@ -195,7 +217,7 @@ def _report_class():
 			super().prepare_ple_query()
 			# Upstream orders by (posting_date, party) only, so tied lines come back in an undefined
 			# order, and the last line of a tie wins the voucher's cost_center/project.
-			if source_profile().major == "16":
+			if source_profile().major in READER_MAJORS:
 				self.ple_query = self.ple_query.orderby(self.ple.name)
 
 		def _seed_party_details(self):
@@ -246,18 +268,30 @@ def _report_class():
 			# build_data sets the gate once; allocate can also run before it, and native() clones share it.
 			fast = getattr(self, "_fast", None)
 			if fast is None:
-				fast = source_profile().major == "16"
+				fast = source_profile().major in READER_MAJORS
 			if fast:
 				self.terms[_key(row)] = [frappe._dict(term) for term in row.payment_terms]
 			else:
 				self.terms[_key(row)] = deepcopy(row.payment_terms)
+
+		def voucher_limit(self):
+			"""The invoice count above which the read refuses `too_large`; None lifts the guard."""
+			return MAX_VOUCHERS
+
+		def has_multiple_invoice_accounts(self, counts):
+			"""True when one invoice appears under more than one ledger key, which refuses the read.
+
+			`counts` maps each (voucher_type, voucher_no) to the number of ledger keys (account, party)
+			it has. A subclass may only widen this refusal, never lift it.
+			"""
+			return any(count > 1 for count in counts.values())
 
 		def build_data(self):
 			if not isinstance(self.voucher_balance, dict):
 				raise CalendarSourceUnavailable()
 			# The upstream accumulator also contains zero-invoiced Payment Entry
 			# placeholders. Only actual positive invoice obligations need an overlay.
-			fast = self._fast = source_profile().major == "16"
+			fast = self._fast = source_profile().major in READER_MAJORS
 			if fast:
 				# set_defaults (in run) already reset party_details; get_data fills voucher_balance, and
 				# super().build_data() below is the first reader of party_details.
@@ -272,7 +306,10 @@ def _report_class():
 				for k, r in self.voucher_balance.items()
 				if self.is_invoice(r) and r.invoiced > 0
 			}
-			if len(self.pre) > MAX_VOUCHERS:
+			if _voucher_sink is not None:
+				_voucher_sink["vouchers"] = len(self.pre)
+			limit = self.voucher_limit()
+			if limit is not None and len(self.pre) > limit:
 				raise CalendarSourceUnavailable("too_large")
 			if fast:
 				# Per entry: upstream pops due_date from the source entries.
@@ -291,7 +328,7 @@ def _report_class():
 				for r in self.pre.values()
 				if self.is_invoice(r) and r.invoiced > 0
 			)
-			if any(count > 1 for count in counts.values()):
+			if self.has_multiple_invoice_accounts(counts):
 				raise CalendarSourceUnavailable("multiple_invoice_accounts")
 			super().build_data()
 			# The report's output alone cannot prove reconciliation: a malformed
@@ -387,7 +424,10 @@ def _report_class():
 					due = self.metadata.get(key[2], {}).get("due_date")
 					if key[2] in parents or (due and self.window_start <= getdate(due) <= self.window_end):
 						selected.add(key)
-			return selected
+			# In the order of `candidates`, not the set's: the order sets the overlay rows' positions, so their
+			# ids. A set of text keys iterates by hash, which differs between two sets of the same keys built
+			# in another order or size (the reader's candidates are fewer than today's) and between processes.
+			return [key for key in candidates if key in selected]
 
 	return CalendarReport
 
@@ -395,7 +435,9 @@ def _report_class():
 def _visible_rows(engine, report, rows):
 	from frappe.desk.query_report import get_filtered_data
 
-	filtered = get_filtered_data(report.ref_doctype, engine.columns, rows, frappe.session.user)
+	filtered = get_filtered_data(
+		report.ref_doctype, report_filter_columns(engine.columns), rows, frappe.session.user
+	)
 	# Apply the exact delivery predicate to every voucher, including JE/PE.
 	allowed = {}
 	for doctype in {r.voucher_type for r in filtered}:
@@ -467,6 +509,30 @@ def _ledger_rows_exceed(company, account_type, anchor, limit):
 
 
 def _read_obligations(company, account_type, as_of, window_start, window_end):
+	# builtin_reader.read_obligations repeats this sequence (inputs, books, engine, assemble) with its own
+	# reads and no size guards: a change to the gates or their order here needs the same change there.
+	report, start, end, anchor, company_values = _require_inputs(
+		company, account_type, as_of, window_start, window_end
+	)
+	fast = source_profile().major in READER_MAJORS
+	# On a reader major a bounded probe goes first: a huge ledger must not pay for the full-history book scan.
+	if fast and _ledger_rows_exceed(company, account_type, anchor, MAX_LEDGER_ROWS):
+		raise CalendarSourceUnavailable("too_large")
+	validate_obligation_books(company, account_type, anchor)
+	if (
+		not fast
+		and frappe.db.count(
+			"Payment Ledger Entry",
+			{"company": company, "account_type": account_type, "delinked": 0, "posting_date": ["<=", anchor]},
+		)
+		> MAX_LEDGER_ROWS
+	):
+		raise CalendarSourceUnavailable("too_large")
+	engine = _run_engine(_report_class(), _engine_filters(company, anchor), account_type, start, end)
+	return _assemble(engine, report, account_type, start, end, company_values)
+
+
+def _require_inputs(company, account_type, as_of, window_start, window_end):
 	if not as_of or not window_start or not window_end:
 		raise frappe.ValidationError("The accounting date and calendar window are required.")
 	report = require_report(company, account_type)
@@ -484,37 +550,28 @@ def _read_obligations(company, account_type, as_of, window_start, window_end):
 	if start > end:
 		raise frappe.ValidationError("Invalid calendar window.")
 	company_values = require_company(company)
-	fast = source_profile().major == "16"
-	# On v16 a bounded probe goes first: a huge ledger must not pay for the full-history book scan.
-	if fast and _ledger_rows_exceed(company, account_type, anchor, MAX_LEDGER_ROWS):
-		raise CalendarSourceUnavailable("too_large")
-	validate_obligation_books(company, account_type, anchor)
-	if (
-		not fast
-		and frappe.db.count(
-			"Payment Ledger Entry",
-			{"company": company, "account_type": account_type, "delinked": 0, "posting_date": ["<=", anchor]},
-		)
-		> MAX_LEDGER_ROWS
-	):
-		raise CalendarSourceUnavailable("too_large")
-	engine = _report_class()(
-		{
-			"company": company,
-			"report_date": anchor,
-			"based_on_payment_terms": 1,
-			"ageing_based_on": "Due Date",
-			"range": "30,60,90,120",
-			"group_by_party": 0,
-			"ignore_accounts": 0,
-			"show_future_payments": 0,
-			"in_party_currency": 0,
-			"for_revaluation_journals": 0,
-			"finance_book": None,
-		},
-		start,
-		end,
-	)
+	return report, start, end, anchor, company_values
+
+
+def _engine_filters(company, anchor):
+	return {
+		"company": company,
+		"report_date": anchor,
+		"based_on_payment_terms": 1,
+		"ageing_based_on": "Due Date",
+		"range": "30,60,90,120",
+		"group_by_party": 0,
+		"ignore_accounts": 0,
+		"show_future_payments": 0,
+		"in_party_currency": 0,
+		"for_revaluation_journals": 0,
+		"finance_book": None,
+	}
+
+
+def _run_engine(engine_factory, filters, account_type, start, end):
+	"""Build the engine with `engine_factory(filters, start, end)` (a class, or a callable) and run it."""
+	engine = engine_factory(filters, start, end)
 	if engine.ple_fetch_method not in ("Buffered Cursor", "UnBuffered Cursor"):
 		raise CalendarSourceUnavailable("source_configuration_unavailable")
 	try:
@@ -532,6 +589,10 @@ def _read_obligations(company, account_type, as_of, window_start, window_end):
 		not hasattr(engine, field) for field in ("currency_precision", "columns", "data", "terms", "metadata")
 	):
 		raise CalendarSourceUnavailable()
+	return engine
+
+
+def _assemble(engine, report, account_type, start, end, company_values):
 	precision = engine.currency_precision
 	canonical = _visible_rows(engine, report, engine.data)
 	# Upstream keeps positive float residues, including values below the currency
@@ -652,8 +713,8 @@ def _speed_fallback(name: str) -> None:
 		import erpnext
 
 		version = erpnext.__version__
-		# v15 has no pins by design: silent. Only an unknown v16 source needs an audit.
-		if version.split(".")[0] != "16" or name in _warned_fallbacks:
+		# Only a major with speed pins has an audit to bump; any other major runs upstream silently.
+		if version.split(".")[0] not in compatibility._SPEED_PINS or name in _warned_fallbacks:
 			return
 		_warned_fallbacks.add(name)
 		read_log.speed_fallback(name, compatibility.installed_hash(name), version)

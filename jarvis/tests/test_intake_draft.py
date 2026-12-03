@@ -1,12 +1,13 @@
 """Intake draft stage: link matching as the uploader, the required-field gate, the draft."""
 
 import json
+import types
 from unittest import mock
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.intake import draft, guards, notify, spec
+from jarvis.intake import draft, guards, notify, reader, spec
 from jarvis.intake import spec as intake_spec_module
 
 PARENT = "Intake Test Order"
@@ -19,6 +20,8 @@ READER_ROLE = "Intake Test Reader"
 MAKER = "intake-maker@example.com"
 READER_ONLY = "intake-reader@example.com"
 NO_PERM = "intake-noperm@example.com"
+# May create orders but not read customers: an exact-only link to a customer still resolves.
+MAKER_NO_READ = "intake-maker-noread@example.com"
 RECORD = "Intake Test Sheet"
 
 
@@ -66,6 +69,22 @@ def _user(email, roles):
 	).insert(ignore_permissions=True)
 
 
+class _FakeTaxDoc:
+	"""Stands in for an ERPNext document: only the surface ``_fill_taxes`` touches."""
+
+	def __init__(self, taxes=None, erpnext=True):
+		self.taxes = taxes or []
+		# A non-empty field: an empty frappe._dict() is falsy and reads as "no taxes table".
+		self.meta = frappe._dict(
+			get_field=lambda name: frappe._dict(fieldname="taxes") if name == "taxes" else None
+		)
+		if erpnext:
+			self.set_missing_values = mock.Mock()
+
+	def get(self, key):
+		return getattr(self, key, None)
+
+
 class TestIntakeDraft(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -99,6 +118,7 @@ class TestIntakeDraft(FrappeTestCase):
 				_field("notes", "Small Text"),
 				_field("priority", "Select", options="Low\nHigh"),
 				_field("urgency", "Select", options="Low\nMedium\nHigh", default="Medium"),
+				_field("grand_total", "Currency"),
 				_field("items", "Table", options=CHILD),
 			],
 			[
@@ -115,6 +135,7 @@ class TestIntakeDraft(FrappeTestCase):
 		_user(MAKER, [MAKER_ROLE, READER_ROLE])
 		_user(READER_ONLY, [READER_ROLE])
 		_user(NO_PERM, [])
+		_user(MAKER_NO_READ, [MAKER_ROLE])
 		frappe.db.commit()
 
 	@classmethod
@@ -123,7 +144,7 @@ class TestIntakeDraft(FrappeTestCase):
 		for dt in (PARENT, CHILD, CUSTOMER, RECORD):
 			frappe.db.delete(dt)
 			frappe.delete_doc("DocType", dt, force=True, ignore_permissions=True)
-		for u in (MAKER, READER_ONLY, NO_PERM):
+		for u in (MAKER, READER_ONLY, NO_PERM, MAKER_NO_READ):
 			frappe.delete_doc("User", u, force=True, ignore_permissions=True)
 		for role in (MAKER_ROLE, READER_ROLE):
 			frappe.delete_doc("Role", role, force=True, ignore_permissions=True)
@@ -272,6 +293,41 @@ class TestIntakeDraft(FrappeTestCase):
 		self.assertIsNone(values["items"][1]["supplier"])
 		self.assertEqual((unresolved[0]["field"], unresolved[0]["row"]), ("supplier", 2))
 
+	def test_exact_link_resolves_in_a_doctype_the_uploader_cannot_read(self):
+		rows = [
+			{"item_name": "a", "qty": 1, "supplier": "ACME"},
+			{"item_name": "b", "qty": 1, "supplier": "acme"},
+			{"item_name": "c", "qty": 1, "supplier": "NOPE"},
+		]
+		values, unresolved = self._resolve(MAKER_NO_READ, {"items": rows})
+		self.assertEqual([r["supplier"] for r in values["items"]], ["ACME", None, None])
+		self.assertEqual([(u["row"], u["candidates"]) for u in unresolved], [(2, []), (3, [])])
+
+	def test_unreadable_doctype_fallback_respects_user_permission_and_deny_list(self):
+		rows = [{"item_name": "a", "qty": 1, "supplier": "ACME"}]
+		perm = frappe.get_doc(
+			{"doctype": "User Permission", "user": MAKER_NO_READ, "allow": CUSTOMER, "for_value": "BRK-2290"}
+		).insert(ignore_permissions=True)
+		self.addCleanup(frappe.delete_doc, "User Permission", perm.name, force=True, ignore_permissions=True)
+		values, _unresolved = self._resolve(MAKER_NO_READ, {"items": rows})
+		self.assertIsNone(values["items"][0]["supplier"])
+		frappe.set_user("Administrator")
+		frappe.delete_doc("User Permission", perm.name, force=True, ignore_permissions=True)
+		with mock.patch.object(guards, "refused_by_name", return_value=True):
+			values, _unresolved = self._resolve(MAKER_NO_READ, {"items": rows})
+		self.assertIsNone(values["items"][0]["supplier"])
+
+	def test_exact_link_hidden_by_user_permission_stays_unresolved(self):
+		perm = frappe.get_doc(
+			{"doctype": "User Permission", "user": MAKER, "allow": CUSTOMER, "for_value": "BRK-2290"}
+		).insert(ignore_permissions=True)
+		# The class shares one transaction: other MAKER tests must not see this restriction.
+		self.addCleanup(frappe.delete_doc, "User Permission", perm.name, force=True, ignore_permissions=True)
+		rows = [{"item_name": "a", "qty": 1, "supplier": "ACME"}]
+		values, unresolved = self._resolve(MAKER, {"items": rows})
+		self.assertIsNone(values["items"][0]["supplier"])
+		self.assertEqual(unresolved[0]["row"], 1)
+
 	# ---- finish ---------------------------------------------------------------
 	def test_strict_missing_raises_review_no_draft(self):
 		rule = self._rule()
@@ -335,6 +391,9 @@ class TestIntakeDraft(FrappeTestCase):
 		)
 		self.assertIn("Qty, row 1: unreadable", comment)
 		self.assertIn("Title: unreadable", comment)
+		self.assertIn("Notes: blank", comment)
+		self.assertIn("Rate: blank in row 2", comment)
+		self.assertNotIn("Rate, row", comment)
 		self.assertIn("BRK-2299: not found, closest", comment)
 		self.assertEqual(
 			frappe.db.count(
@@ -362,17 +421,48 @@ class TestIntakeDraft(FrappeTestCase):
 		}
 		draft.finish(row, reading)
 		state = self._state(row)
-		# Mandatory Title and optional Notes (no default) are listed; Urgency is not.
-		self.assertIn("(2 field(s) to check)", state.summary)
+		# Mandatory Title is counted; optional Notes (no default) is listed as blank but not
+		# counted; Urgency is not listed.
+		self.assertIn("(1 field(s) to check)", state.summary)
 		comment = frappe.db.get_value(
 			"Comment",
 			{"reference_doctype": PARENT, "reference_name": state.draft_name, "comment_type": "Comment"},
 			"content",
 		)
 		self.assertIn("Title: unreadable", comment)
-		self.assertIn("Notes: unreadable", comment)
+		self.assertIn("Notes: blank", comment)
 		self.assertNotIn("Urgency", comment)
 		self.assertEqual(frappe.db.get_value(PARENT, state.draft_name, "urgency"), "Medium")
+
+	def test_only_optional_blanks_are_not_fields_to_check(self):
+		rule = self._rule(
+			{
+				"fields": ["title", "notes"],
+				"table": {"fieldname": "items", "columns": ["item_name", "qty", "rate"]},
+			}
+		)
+		row = self._row(rule)
+		draft.finish(
+			row,
+			{
+				"title": "T",
+				"notes": None,
+				"items": [
+					{"item_name": "a", "qty": 1, "rate": None},
+					{"item_name": "b", "qty": 2, "rate": None},
+				],
+			},
+		)
+		state = self._state(row)
+		self.assertEqual(state.status, "Success")
+		self.assertEqual(state.summary, f"Draft ready: {PARENT} {state.draft_name}")
+		comment = frappe.db.get_value(
+			"Comment",
+			{"reference_doctype": PARENT, "reference_name": state.draft_name, "comment_type": "Comment"},
+			"content",
+		)
+		self.assertIn("Notes: blank", comment)
+		self.assertIn("Rate: blank in rows 1, 2", comment)
 
 	def test_complete_reading_is_success(self):
 		rule = self._rule()
@@ -912,6 +1002,22 @@ class TestIntakeDraft(FrappeTestCase):
 			missing = draft.missing_fields(s, {"title": "other", "items": []}, [])
 			self.assertNotIn("notes", [m["field"] for m in missing])
 
+	def test_required_fetched_field_is_not_missing_once_its_source_is_read(self):
+		s = self._spec()
+		D = frappe._dict
+		meta = D(
+			fields=[],
+			get_field=lambda f: D(fetch_from="item_code.item_name") if f == "item_name" else D(),
+		)
+		with (
+			mock.patch.object(intake_spec_module, "mandatory_fields", return_value=([], ["item_name"])),
+			mock.patch.object(intake_spec_module, "_child_doctype", return_value="Row"),
+			mock.patch("frappe.get_meta", return_value=meta),
+		):
+			rows = [{"item_code": "BOLT"}, {"item_code": ""}]
+			missing = draft.missing_fields(s, {"items": rows}, [])
+		self.assertEqual([(m["field"], m["row"]) for m in missing], [("item_name", 2)])
+
 	def test_truncated_file_goes_to_review_in_strict_mode_and_the_reviewer_is_told(self):
 		rule = self._rule()
 		row = self._row(rule)
@@ -1000,7 +1106,7 @@ class TestIntakeDraft(FrappeTestCase):
 		draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "Success")
 
-	def test_write_back_leaves_a_submitted_record_alone_and_logs(self):
+	def test_write_back_leaves_a_submitted_record_alone_with_a_detail_line_and_no_error_log(self):
 		sheet = frappe.get_doc({"doctype": RECORD, "progress": "new"}).insert()
 		frappe.db.set_value(RECORD, sheet.name, "docstatus", 1, update_modified=False)
 		rule = self._rule(
@@ -1013,10 +1119,143 @@ class TestIntakeDraft(FrappeTestCase):
 		with mock.patch("frappe.log_error") as log:
 			draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "new")
-		self.assertEqual(log.call_args.kwargs["title"], "Jarvis intake: write-back skipped")
+		log.assert_not_called()  # a rule on submitted records is a normal setup, not a fault
+		state = self._state(row)
+		self.assertIn(f"{RECORD} {sheet.name} is submitted", state.detail)
+		self.assertNotIn("Status not written back", state.summary or "")
+
+	def test_write_back_with_no_field_configured_leaves_the_record_and_the_row_alone(self):
+		sheet = frappe.get_doc({"doctype": RECORD, "progress": "new"}).insert()
+		frappe.db.set_value(RECORD, sheet.name, "docstatus", 1, update_modified=False)
+		rule = self._rule(
+			intake_source="Record",
+			intake_folder=None,
+			intake_record_doctype=RECORD,
+		)
+		row = self._row(rule, target_docname=sheet.name)
+		with mock.patch("frappe.log_error") as log:
+			draft.finish(row, self._simple_reading())
+		log.assert_not_called()
+		self.assertEqual(frappe.db.get_value(RECORD, sheet.name, "progress"), "new")
+		self.assertFalse(self._state(row).detail)
 
 	def test_the_draft_belongs_to_the_uploader(self):
 		rule = self._rule()
 		row = self._row(rule, uploader=MAKER)
 		draft.finish(row, self._simple_reading())
 		self.assertEqual(frappe.db.get_value(PARENT, self._state(row).draft_name, "owner"), MAKER)
+
+	def _reading_row(self, reading):
+		# One rule per test: a second enabled rule for the same folder and target is refused.
+		if not getattr(self, "_total_rule", None):
+			self._total_rule = self._rule(
+				{"fields": ["title", "grand_total"], "table": None, "match": []},
+			)
+		return self._row(self._total_rule, reading_json=json.dumps(reading))
+
+	# ---- taxes -----------------------------------------------------------------
+	def test_erpnext_fills_its_missing_values_before_insert(self):
+		doc = _FakeTaxDoc()
+		draft._fill_taxes(doc)
+		doc.set_missing_values.assert_called_once_with()
+
+	def test_taxes_left_alone_when_rows_exist_or_not_erpnext(self):
+		rows = _FakeTaxDoc(taxes=[{"account_head": "x"}])
+		draft._fill_taxes(rows)
+		rows.set_missing_values.assert_not_called()
+		# A target without ERPNext's set_missing_values (this site's own test doctype) is untouched.
+		draft._fill_taxes(_FakeTaxDoc(erpnext=False))
+		draft._fill_taxes(frappe.get_doc({"doctype": PARENT, "title": "T"}))
+
+	def test_insert_fills_taxes_before_it_saves(self):
+		row = self._reading_row({"title": "T"})
+
+		def fill(doc):
+			doc.notes = "filled before insert"
+
+		with mock.patch("jarvis.intake.draft._fill_taxes", side_effect=fill):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		self.assertEqual(
+			frappe.db.get_value(PARENT, self._state(row).draft_name, "notes"), "filled before insert"
+		)
+
+	# ---- total check -----------------------------------------------------------
+	def _finish_with_total(self, made, read):
+		row = self._reading_row({"title": "T", "grand_total": made, "_document_total": read})
+		draft.finish(row, {"title": "T", "grand_total": made})
+		return row
+
+	def test_total_mismatch_is_a_warning_not_a_review_status(self):
+		row = self._finish_with_total(6716.10, 7925.00)
+		state = self._state(row)
+		# "Needs Review" with no approval request could never be cleared.
+		self.assertEqual(state.status, "Success")
+		self.assertEqual(
+			state.summary,
+			f"Draft ready: {PARENT} {state.draft_name}. Total differs: invoice 7,925.00, draft 6,716.10",
+		)
+		self.assertFalse(state.approval_request)
+		comment = frappe.db.get_value(
+			"Comment", {"reference_doctype": PARENT, "reference_name": state.draft_name}, "content"
+		)
+		self.assertIn("Total differs: invoice 7,925.00, draft 6,716.10", comment)
+
+	def _summary(self, made, read):
+		return self._state(self._finish_with_total(made, read)).summary
+
+	def test_total_within_tolerance_unread_or_uncomputed_adds_no_warning(self):
+		for made, read in ((7900.00, 7925.00), (100.00, None), (10.00, 10.90), (0, 500.00), (100.00, "n/a")):
+			self.assertNotIn("Total differs", self._summary(made, read), (made, read))
+		self.assertIn("Total differs", self._summary(10.00, 11.50))
+
+	def test_total_read_as_text_is_parsed_with_the_site_number_format(self):
+		self.assertIn("invoice 7,925.00", self._summary(6716.10, "7,925.00"))
+		self.assertNotIn("Total differs", self._summary(7925.00, "7,925.00"))
+
+	def test_rounded_total_within_tolerance_counts_as_a_match(self):
+		meta = frappe._dict(get_field=lambda name: frappe._dict(fieldname=name))
+		# Read 1,002.00, tolerance 5.01: grand_total 1,010.00 alone would differ, the rounded
+		# total 1,000.00 matches, so there is no warning; once neither matches there is one.
+		values = {"grand_total": 1010.00, "rounded_total": 1000.00}
+		# SimpleNamespace, not frappe._dict: a dict keeps its own .get, so get=... is ignored.
+		fake = types.SimpleNamespace(meta=meta, get=values.get)
+		row = frappe._dict(reading_json=json.dumps({"_document_total": 1002.00}))
+		self.assertEqual(draft._total_mismatch(row, fake), "")
+		values["rounded_total"] = 990.00
+		self.assertIn("Total differs", draft._total_mismatch(row, fake))
+
+	def test_filled_doc_applies_the_doctype_defaults_before_the_fill(self):
+		# ERPNext's fill needs defaults such as the company before insert(); get_doc only
+		# applies them inside insert(), so the fill stopped with "Please select a Company".
+		doc = draft._filled_doc({"doctype": PARENT, "title": "t"})
+		self.assertEqual(doc.urgency, "Medium")
+		self.assertEqual(doc.title, "t")
+
+	def test_a_failing_tax_fill_still_saves_the_draft_without_taxes(self):
+		row = self._reading_row({"title": "T"})
+
+		def blow_up(doc):
+			doc.notes = "half done"
+			raise RuntimeError("no company")
+
+		with (
+			mock.patch("jarvis.intake.draft._fill_taxes", side_effect=blow_up),
+			mock.patch("frappe.log_error") as log,
+		):
+			draft.finish(row, {"title": "T", "grand_total": None})
+		state = self._state(row)
+		self.assertEqual(state.status, "Success")
+		self.assertFalse(frappe.db.get_value(PARENT, state.draft_name, "notes"))
+		self.assertEqual(log.call_args.kwargs["title"], "Jarvis intake: tax fill skipped")
+
+	# ---- reader schema and prompt ------------------------------------------------
+	def test_total_is_asked_only_for_a_target_with_grand_total(self):
+		with_total = self._spec()
+		without = spec.IntakeSpec(target=CUSTOMER, fields=["title"], table=None, match=[], defaults={})
+		for s, asked in ((with_total, True), (without, False)):
+			data = next(b for b in spec.build_schema(s)["anyOf"] if "error" not in b["properties"])
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["properties"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in data["required"], asked)
+			self.assertEqual(spec.DOCUMENT_TOTAL in reader.build_prompt(s), asked)
+		# Never a field the admin picks: the merged values ignore it.
+		self.assertNotIn(spec.DOCUMENT_TOTAL, draft.merge_values(with_total, {spec.DOCUMENT_TOTAL: 5}))

@@ -23,9 +23,9 @@ vi.mock("frappe-ui", () => ({
 	// test can query by aria-label.
 	Button: {
 		name: "Button",
-		props: ["label", "icon", "variant"],
+		props: ["label", "icon", "variant", "loading"],
 		emits: ["click"],
-		template: `<button :aria-label="label" :data-icon="icon" @click="$emit('click')" />`,
+		template: `<button :aria-label="label" :data-icon="icon" :data-loading="loading ? '' : null" @click="$emit('click')"><slot /></button>`,
 	},
 }));
 
@@ -53,6 +53,32 @@ describe("DashboardFilterBar", () => {
 		const w = mount(DashboardFilterBar, { props: { defs: DEFS, modelValue: { item: "" } } });
 		await w.vm.pick("item", { value: "ITEM-001", label: "Widget" });
 		expect(w.emitted("update:modelValue")[0][0]).toEqual({ item: "ITEM-001" });
+	});
+	it("emits update:labels with the display label of a picked value", async () => {
+		const w = mount(DashboardFilterBar, { props: { defs: DEFS, modelValue: { item: "" } } });
+		await w.vm.pick("item", { value: "ITEM-001", label: "Widget" });
+		expect(w.emitted("update:labels")[0][0]).toEqual({
+			item: { value: "ITEM-001", label: "Widget" },
+		});
+	});
+	it("drops the label when the value is cleared", async () => {
+		const w = mount(DashboardFilterBar, { props: { defs: DEFS, modelValue: { item: "" } } });
+		await w.vm.pick("item", { value: "ITEM-001", label: "Widget" });
+		await w.vm.pick("item", null);
+		expect(w.emitted("update:labels")[1][0]).toEqual({});
+	});
+	it("does not label a field whose value changed since the pick", async () => {
+		const defs = [...DEFS, { ...DEFS[0], fieldname: "other", label: "Other" }];
+		const w = mount(DashboardFilterBar, {
+			props: { defs, modelValue: { item: "", other: "" } },
+		});
+		await w.vm.pick("item", { value: "ITEM-001", label: "Widget" });
+		// the page replaced item's value (a default lookup), then another field is picked
+		await w.setProps({ modelValue: { item: "ITEM-009", other: "" } });
+		await w.vm.pick("other", { value: "ITEM-002", label: "Gadget" });
+		expect(w.emitted("update:labels")[1][0]).toEqual({
+			other: { value: "ITEM-002", label: "Gadget" },
+		});
 	});
 	it("marks a control when errors flags it", () => {
 		const w = mount(DashboardFilterBar, {
@@ -174,5 +200,92 @@ describe("DashboardFilterBar", () => {
 	it("renders no clear button when the filter has no value", () => {
 		const w = mount(DashboardFilterBar, { props: { defs: DEFS, modelValue: { item: "" } } });
 		expect(w.find('[aria-label="Clear Item"]').exists()).toBe(false);
+	});
+
+	it("keeps a retargeted field's value when it is the new target's own declared default", async () => {
+		const v1 = {
+			fieldname: "loc",
+			label: "Location",
+			fieldtype: "Link",
+			options: "Warehouse",
+		};
+		const w = mount(DashboardFilterBar, {
+			props: { defs: [{ ...v1, default: "WH-1" }], modelValue: { loc: "WH-1" } },
+		});
+		await flushPromises();
+		await w.setProps({
+			defs: [{ ...v1, options: "Company", default: "ACME" }],
+			modelValue: { loc: "ACME" }, // the host revised both together
+		});
+		await flushPromises();
+		expect(w.emitted("update:modelValue")).toBeUndefined();
+	});
+
+	it("shows a quiet loading hint in a field whose default is being looked up", () => {
+		const w = mount(DashboardFilterBar, {
+			props: { defs: DEFS, modelValue: { item: "" }, loading: { item: true } },
+		});
+		expect(w.find("input").attributes("placeholder")).toBe("Loading your default Item...");
+		const idle = mount(DashboardFilterBar, {
+			props: { defs: DEFS, modelValue: { item: "" } },
+		});
+		expect(idle.find("input").attributes("placeholder")).toBe("Search Item…");
+	});
+
+	describe("failed default lookup", () => {
+		const failedProps = (extra = {}) => ({
+			defs: DEFS,
+			modelValue: { item: "" },
+			failed: { item: true },
+			...extra,
+		});
+		const byText = (w, text) => w.findAll("button").find((b) => b.text().startsWith(text));
+		const retryBtn = (w) => byText(w, "Retry loading default Item");
+		const clearBtn = (w) => byText(w, "Clear default for Item");
+		it("says the default could not be loaded and offers Retry and Clear default", () => {
+			const w = mount(DashboardFilterBar, { props: failedProps() });
+			expect(w.text()).toContain("Couldn't load your default Item");
+			expect(retryBtn(w).exists()).toBe(true);
+			expect(clearBtn(w).exists()).toBe(true);
+		});
+		it("is an alert whose buttons are small", () => {
+			const w = mount(DashboardFilterBar, { props: failedProps() });
+			expect(w.find('[role="alert"]').text()).toContain("Couldn't load your default Item");
+			expect(retryBtn(w).attributes("size")).toBe("sm");
+			expect(clearBtn(w).attributes("size")).toBe("sm");
+		});
+		it("shows the server's reason when there is one", () => {
+			const w = mount(DashboardFilterBar, {
+				props: failedProps({ reasons: { item: "Link options must name a DocType." } }),
+			});
+			expect(w.find('[role="alert"]').text()).toContain("Link options must name a DocType.");
+		});
+		it("says it still could not load after a Retry failed", () => {
+			const w = mount(DashboardFilterBar, {
+				props: failedProps({ retryFailed: { item: true } }),
+			});
+			expect(w.find('[role="alert"]').text()).toContain(
+				"Still couldn't load your default Item."
+			);
+		});
+		it("shows nothing extra for a field that did not fail", () => {
+			const w = mount(DashboardFilterBar, { props: failedProps({ failed: {} }) });
+			expect(w.text()).not.toContain("Couldn't load");
+			expect(retryBtn(w)).toBeUndefined();
+		});
+		it("hides the notice once a value is chosen", () => {
+			const w = mount(DashboardFilterBar, {
+				props: failedProps({ modelValue: { item: "ITEM-001" } }),
+			});
+			expect(w.text()).not.toContain("Couldn't load");
+		});
+		it("emits retry and clear-default, and shows Retry as loading while it runs", async () => {
+			const w = mount(DashboardFilterBar, { props: failedProps({ retrying: true }) });
+			expect(retryBtn(w).attributes("data-loading")).toBeDefined();
+			await retryBtn(w).trigger("click");
+			await clearBtn(w).trigger("click");
+			expect(w.emitted("retry")).toHaveLength(1);
+			expect(w.emitted("clear-default")[0]).toEqual(["item"]);
+		});
 	});
 });

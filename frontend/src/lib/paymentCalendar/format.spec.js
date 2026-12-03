@@ -1,6 +1,8 @@
 import {
 	exactMoney,
+	cellNet,
 	compactMoney,
+	compactSign,
 	netLabel,
 	shortMoney,
 	sign,
@@ -176,5 +178,136 @@ describe("snapshotMoney", () => {
 		expect(snapshotMoney(snapshot).exact("abc")).toBe("—");
 		expect(snapshotMoney(snapshot).signed(null)).toBe("Unavailable");
 		expect(snapshotMoney({ currency: "INR" }).exact("1.00")).toBe("₹1.00");
+	});
+});
+
+describe("Payment Calendar desktop and list net label stays as on develop (OD-RV1)", () => {
+	// Literal outputs of develop's netLabel: the compact cell ladder (k / M / B / T) is for the
+	// phone cell only, so the desktop pill and the List net keep L / Cr for every currency and
+	// keep the sign of a net that rounds to zero.
+	it.each([
+		["460000.00", "USD", "+$4.6L"],
+		["999950.00", "USD", "+$10.0L"],
+		["999500.00", "USD", "+$10.0L"],
+		["1234567890.00", "USD", "+$123.5Cr"],
+		["-2500000000000.00", "USD", "\u2212$250000.0Cr"],
+		["44202.00", "USD", "+$44.2k"],
+		["-19373.00", "EUR", "\u2212\u20AC19.4k"],
+		["9999999.00", "INR", "+\u20B9100.0L"],
+		["-9994999999.00", "INR", "\u2212\u20B9999.5Cr"],
+		["0.50", "INR", "+\u20B91"],
+	])("netLabel(%s, %s) is %s", (value, currency, label) => {
+		expect(netLabel(value, currency)).toBe(label);
+	});
+	it.each([
+		["-0.40", "INR", "\u2212\u20B90"],
+		["0.40", "INR", "+\u20B90"],
+		["-0.40", "USD", "\u2212$0"],
+		["0.40", "USD", "+$0"],
+	])("keeps the sign of a near-zero net: netLabel(%s, %s) is %s", (value, currency, label) => {
+		expect(netLabel(value, currency)).toBe(label);
+	});
+});
+
+describe("Payment Calendar compact cell net (cellNet)", () => {
+	it.each([
+		["0.00", "0"],
+		["0.40", "0"],
+		["-0.40", "0"],
+		["850.00", "+850"],
+		["-850.00", "\u2212850"],
+		["999.50", "+1000"],
+		["999.49", "+999"],
+		["45812.00", "+45.8k"],
+		["99950.00", "+100k"],
+		["100000.00", "+1.0L"],
+		["-590000.00", "\u22125.9L"],
+		["9999999.00", "+100L"],
+		["123456789.00", "+12Cr"],
+		["-9994999999.00", "\u2212999Cr"],
+		["9995000000.00", "\u25B2"],
+		["14999999999.00", "\u25B2"],
+		["1234567890123.00", "\u25B2"],
+		["-99500000000000.00", "\u25BC"],
+		["-9995000000.00", "\u25BC"],
+	])("INR %s is %s", (value, text) => {
+		expect(cellNet(value, "INR")).toBe(text);
+	});
+	it.each([
+		["999.50", "+1000"],
+		["460000.00", "+460k"],
+		["999500.00", "+1.0M"],
+		["1234567890.00", "+1.2B"],
+		["999499999999999.00", "+999T"],
+		["999500000000000.00", "\u25B2"],
+		["-999500000000000.00", "\u25BC"],
+	])("USD %s is %s", (value, text) => {
+		expect(cellNet(value, "USD")).toBe(text);
+	});
+	it.each([null, undefined, "NaN", "1e5", " 1", 123.45, {}, ""])(
+		"returns a dash for %j",
+		(value) => {
+			expect(cellNet(value, "INR")).toBe("\u2014");
+		}
+	);
+	it("never exceeds 6 characters and keeps 2 or more significant digits, or is whole below 1000, or is a cap", () => {
+		const values = [];
+		for (let exp = 0; exp <= 15; exp++)
+			for (const lead of [
+				"1",
+				"1.5",
+				"5",
+				"9",
+				"9.5",
+				"9.95",
+				"9.995",
+				"9.9995",
+				"12.34",
+				"99.5",
+				"99.95",
+				"999.5",
+			]) {
+				const base = BigInt(Math.round(Number(lead) * 10000)) * 10n ** BigInt(exp);
+				const text = base.toString().padStart(5, "0");
+				values.push(`${text.slice(0, -4)}.${text.slice(-4)}`);
+			}
+		for (const value of values)
+			for (const currency of ["INR", "USD"])
+				for (const signed of [value, "-" + value]) {
+					const cell = cellNet(signed, currency);
+					const caps = cell === "\u25B2" || cell === "\u25BC";
+					expect(cell.length, `${currency} ${signed} -> ${cell}`).toBeLessThanOrEqual(6);
+					if (caps) continue;
+					const digits = cell.replace(/[^0-9]/g, "");
+					const whole = /^[+\u2212]?\d+$/.test(cell) && Number(digits) < 1001;
+					expect(whole || digits.length >= 2, `${currency} ${signed} -> ${cell}`).toBe(
+						true
+					);
+				}
+	});
+	it("does not use a unit above the ladder: INR has no kCr or LCr", () => {
+		expect(cellNet("5000000000.00", "INR")).toBe("+500Cr");
+		expect(cellNet("5000000000.00", "INR")).not.toMatch(/kCr|LCr/);
+	});
+	it("rounds from the original value, never from an earlier rounding", () => {
+		// 99,949.99 reads 99.9k (one decimal), and 99,950 reads 100k: no double rounding.
+		expect(cellNet("99949.99", "INR")).toBe("+99.9k");
+		expect(cellNet("99950.00", "INR")).toBe("+100k");
+	});
+});
+
+describe("Payment Calendar compact sign", () => {
+	it.each([
+		["-0.40", 0],
+		["0.40", 0],
+		["0.00", 0],
+		["0.50", 1],
+		["-0.50", -1],
+		["-1500.00", -1],
+		["44202.00", 1],
+		[null, 0],
+		["NaN", 0],
+	])("%j has sign %s from the rounded value", (value, expected) => {
+		expect(compactSign(value)).toBe(expected);
 	});
 });
