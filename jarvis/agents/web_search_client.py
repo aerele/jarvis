@@ -28,6 +28,8 @@ MAX_RESULTS = 10
 NOT_ANSWERING = "Search is not answering. Try again or open the site directly."
 BUSY = "Search is busy. Try again in a moment."
 LIMITED = "Search is limited right now, so these results may be fewer or less complete."
+SOURCES = frozenset({"searxng", "brave"})
+MAX_ATTRIBUTION = 40
 # Query parameters that only follow the click (never part of the page).
 _TRACKING = frozenset(
 	{
@@ -102,7 +104,9 @@ def _transport(url: str, body: dict, headers: dict, timeout: float) -> tuple[int
 
 def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = None) -> dict:
 	"""``{results: [{title, url, snippet, engine}], unresponsive_engines: [name], degraded: bool}``
-	(``degraded``: fewer than two engines answered; false from a service that does not say).
+	(``degraded``: fewer than two engines answered; false from a service that does not say), plus
+	``source`` (``searxng`` or ``brave``) and ``attribution`` (up to 40 characters, a paid source's
+	credit line) when the service sends a valid one.
 	Raises ``SearchUnavailable``, or ``SearchBusy`` when the service's global ceiling is reached."""
 	url, token = settings()
 	if not url:
@@ -129,11 +133,23 @@ def query(q: str, count: int = 8, site: str | None = None, fresh: str | None = N
 	if answer is None:
 		raise SearchUnavailable("no usable answer")
 	down = [str(e)[:40] for e in answer.get("unresponsive_engines") or [] if isinstance(e, str)]
-	return {
+	out = {
 		"results": clean(answer["results"], count),
 		"unresponsive_engines": down[:20],
 		"degraded": answer.get("degraded") is True,
 	}
+	return {**out, **_provenance(answer)}
+
+
+def _provenance(answer: dict) -> dict:
+	"""``source`` and ``attribution`` from the service when valid, else left out."""
+	out = {}
+	if answer.get("source") in SOURCES:
+		out["source"] = answer["source"]
+	attribution = answer.get("attribution")
+	if isinstance(attribution, str) and 0 < len(attribution.strip()) <= MAX_ATTRIBUTION:
+		out["attribution"] = " ".join(attribution.split())
+	return out
 
 
 def clean(items: list, count: int) -> list[dict]:

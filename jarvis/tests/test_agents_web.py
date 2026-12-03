@@ -808,6 +808,30 @@ class TestSearchHardening(WebCase):
 		self.assertIn(web.DEGRADED_MARK, self.last_detail())
 		self.assertEqual(web.web_stats(1)["total"]["searches"]["degraded"], 1)
 
+	def test_source_and_attribution_pass_through_and_bad_ones_are_dropped(self):
+		for extra, want in (
+			({"source": "brave", "attribution": "Powered by Brave"}, ("brave", "Powered by Brave")),
+			({"source": "searxng"}, ("searxng", None)),
+			({"source": "bing", "attribution": "x" * 41}, (None, None)),
+			({"source": 5, "attribution": ["a"]}, (None, None)),
+		):
+			with conf(SEARCH), patch.object(client, "_transport", FakeService((200, _service_answer(**extra)))):
+				out = client.query("polo makers")
+			self.assertEqual((out.get("source"), out.get("attribution")), want)
+
+	def test_a_brave_answer_tells_the_model_to_show_the_attribution(self):
+		conv = self.thread()
+		extra = {"source": "brave", "attribution": "Powered by Brave"}
+		out = self.search(conv, FakeService((200, _service_answer(**extra))))
+		self.assertEqual(out["attribution"], "Powered by Brave")
+		self.assertEqual(
+			out["message"], 'Results powered by Brave. Show the words "Powered by Brave" under these results.'
+		)
+		degraded = self.search(conv, FakeService((200, _service_answer(degraded=True, **extra))))
+		self.assertTrue(degraded["message"].startswith(client.LIMITED))
+		self.assertTrue(degraded["message"].endswith("under these results."))
+		self.assertNotIn("attribution", self.search(conv, FakeService((200, _service_answer()))))
+
 	def test_an_old_service_without_the_flag_is_not_degraded(self):
 		conv = self.thread()
 		out = self.search(conv, FakeService((200, _service_answer())))
