@@ -355,7 +355,7 @@ class TestListConnectorActionsSchema(unittest.TestCase):
 		):
 			return list_connector_actions.list_connector_actions(connector, action)
 
-	def test_named_action_the_grant_does_not_cover_returns_nothing(self):
+	def test_named_action_the_grant_does_not_cover_says_sign_in_again(self):
 		gmail = {
 			"name": "mail",
 			"key": "gmail",
@@ -375,7 +375,13 @@ class TestListConnectorActionsSchema(unittest.TestCase):
 			return_value={"mail": f"{_G}gmail.readonly"},
 		):
 			result = self._run(fake, action="send_message")
-		self.assertEqual(result["connectors"], [])
+		# The app allows it, the user's sign-in does not: say so, so the model can
+		# tell the user to sign in again, and never pull the action's schema.
+		(entry,) = result["connectors"]
+		self.assertEqual(entry["actions"], [])
+		self.assertEqual(entry["reason"], "scope_not_granted")
+		self.assertEqual(entry["message"], list_connector_actions.SCOPE_NOT_GRANTED_MESSAGE)
+		fake.db.get_values.assert_not_called()
 
 	def test_named_action_returns_schema_only_when_allowed(self):
 		schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}

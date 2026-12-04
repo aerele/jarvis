@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import frappe
+from frappe.tests import timeout
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
@@ -2090,6 +2091,7 @@ class TestRevokedSignInIsDropped(_McpOauthTestCase):
 		self.assertEqual(transport.calls, [])
 		self.assertTrue(self._has_token(name))
 
+	@timeout(5, "A locked token row must not be waited on")
 	def test_a_locked_token_row_is_not_waited_on(self):
 		# The winning refresh holds the row lock until its request ends; the loser
 		# treats a busy row as changed instead of blocking the chat turn.
@@ -2100,6 +2102,10 @@ class TestRevokedSignInIsDropped(_McpOauthTestCase):
 		with self.secondary_connection():
 			self.assertFalse(mcp_oauth_store.delete_token_if_unchanged(name, PLAIN_A, token.modified))
 		self.assertTrue(self._has_token(name))
+		# Release the lock now: Frappe's own rollback runs after tearDown, whose
+		# cleanup deletes this row and would otherwise wait on the lock.
+		with self.primary_connection():
+			frappe.db.rollback()
 
 	def test_a_401_whose_refresh_works_keeps_the_new_token(self):
 		name = self._signed_in("early-expiry", refresh_token="old")
