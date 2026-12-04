@@ -522,10 +522,6 @@ test("asRows: query/get_list arrays and non-report values are unchanged", () => 
 	assert.deepEqual(asRows({ columns: [] }), { columns: [] });
 });
 
-test("RUNTIME_JS: data:result resolves through asRows", () => {
-	assert.ok(RUNTIME_JS.includes("asRows(d.rows, d.complete, rec && rec.onRead)"));
-});
-
 // The canvas posts the reply with postMessage; structuredClone is the same
 // algorithm, and it drops non-index array properties, so `complete` rides on
 // the message and asRows re-attaches it.
@@ -666,35 +662,57 @@ test("filters: the author cannot reach the values through a window global", () =
 // A small fake DOM + manual clock around the real runtime, so the 1.5 s idle
 // window is exercised without waiting.
 function fakeEl(tag) {
-	return {
+	const el = {
 		tagName: tag,
 		attrs: {},
 		style: {},
 		parentNode: null,
-		textContent: "",
+		text: "",
+		detachedWrites: 0, // text writes made while the element was not in the document
 		setAttribute(k, v) {
 			this.attrs[k] = v;
 		},
 	};
+	// Records a text write made while the element is not in the document.
+	Object.defineProperty(el, "textContent", {
+		get() {
+			return this.text;
+		},
+		set(v) {
+			if (!this.parentNode) this.detachedWrites += 1;
+			this.text = v;
+		},
+	});
+	return el;
 }
 
-function bootRuntime(sourceNames) {
+function bootRuntime(sourceNames, opts = {}) {
 	const posted = [];
 	const handlers = {};
 	const timers = new Map();
 	let tid = 0;
 	let now = 0;
-	const children = [];
-	const body = {
-		scrollHeight: 0,
-		appendChild(el) {
-			el.parentNode = body;
-			children.push(el);
-		},
-		removeChild(el) {
-			children.splice(children.indexOf(el), 1);
-			el.parentNode = null;
-		},
+	const observers = [];
+	const observed = [];
+	const makeBody = () => {
+		const kids = [];
+		const body = {
+			kids,
+			baseHeight: 0,
+			// The content height: a fixed base plus 50 px for each child, so the note adds to it.
+			get scrollHeight() {
+				return this.baseHeight + 50 * kids.length;
+			},
+			appendChild(el) {
+				el.parentNode = body;
+				kids.push(el);
+			},
+			removeChild(el) {
+				kids.splice(kids.indexOf(el), 1);
+				el.parentNode = null;
+			},
+		};
+		return body;
 	};
 	const sourcesJson = JSON.stringify({
 		sources: sourceNames.map((n) => ({ source_name: n, tool: "query", spec: {} })),
@@ -702,10 +720,10 @@ function bootRuntime(sourceNames) {
 	const win = {
 		document: {
 			readyState: "complete",
-			body,
+			body: makeBody(),
+			documentElement: {},
 			addEventListener() {},
-			getElementById: (id) =>
-				id === "jarvis-sources" ? { textContent: sourcesJson } : null,
+			getElementById: (id) => (id === "jarvis-sources" ? { textContent: sourcesJson } : null),
 			createElement: fakeEl,
 		},
 		setTimeout: (fn, ms) => (timers.set(++tid, { fn, at: now + ms }), tid),
@@ -714,7 +732,19 @@ function bootRuntime(sourceNames) {
 		clearInterval() {},
 		addEventListener: (type, fn) => (handlers[type] = fn),
 		parent: { postMessage: (m) => posted.push(m) },
+		MutationObserver: class {
+			constructor(cb) {
+				this.cb = cb;
+				observers.push(this);
+			}
+			observe(target, options) {
+				// The real API throws without childList; the fake does the same.
+				if (!options || !options.childList) throw new TypeError("observe needs childList");
+				observed.push({ target, options });
+			}
+		},
 	};
+	if (opts.noObserver) delete win.MutationObserver;
 	win.window = win;
 	vm.createContext(win);
 	vm.runInContext(RUNTIME_JS, win);
@@ -739,7 +769,46 @@ function bootRuntime(sourceNames) {
 		return { answer };
 	};
 	const load = (name, rows, complete) => ask(name).answer(rows, complete);
-	return { ask, load, advance, children, handlers, posted, note: () => children[0] };
+	// The page empties its body: every child goes, then the observers fire.
+	const replaceBody = () => {
+		const b = win.document.body;
+		for (const c of b.kids) c.parentNode = null;
+		b.kids.length = 0;
+		fire();
+	};
+	// The page swaps in a new body element, as document.body = x does.
+	const swapBody = () => {
+		win.document.body = makeBody();
+		fire();
+	};
+	// Observers fire, as after a mutation the page made without touching the note.
+	const fire = () => {
+		for (const o of observers) o.cb();
+	};
+	return {
+		ask,
+		load,
+		advance,
+		handlers,
+		posted,
+		observed,
+		observers,
+		api: () => win.jarvis,
+		replaceBody,
+		swapBody,
+		fire,
+		get body() {
+			return win.document.body;
+		},
+		get children() {
+			return win.document.body ? win.document.body.kids : [];
+		},
+		// The page has no body element for a while (null), or a body is set back.
+		setBody: (b) => {
+			win.document.body = b;
+		},
+		note: () => (win.document.body ? win.document.body.kids[0] : undefined),
+	};
 }
 
 const IDLE = 1500;
@@ -753,10 +822,7 @@ test("partial note: shown when a cut source's complete flag is never read", asyn
 	rt.advance(1);
 	assert.equal(rt.children.length, 1);
 	const note = rt.note();
-	assert.equal(
-		note.textContent,
-		"Partial data: orders returned only the first 3 rows; more exist."
-	);
+	assert.equal(note.textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
 	assert.equal(note.attrs.role, "status");
 	assert.equal(note.attrs["aria-live"], "polite");
 	assert.match(note.style.cssText, /var\(--jd-muted/);
@@ -774,10 +840,86 @@ test("partial note: a page that reads .complete gets no note", async () => {
 test("partial note: reading the flag after the note shows removes it", async () => {
 	const rt = bootRuntime(["orders"]);
 	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.body.baseHeight = 190;
 	rt.advance(IDLE);
 	assert.equal(rt.children.length, 1);
+	const heightsBefore = rt.posted.filter((m) => m.type === "height").length;
 	assert.equal(rows.complete, false);
 	assert.equal(rt.children.length, 0);
+	const heightsAfter = rt.posted.filter((m) => m.type === "height").length;
+	assert.ok(heightsAfter > heightsBefore, "a height message follows the removal, so the frame shrinks");
+	assert.equal(rt.posted.filter((m) => m.type === "height").pop().height, 190, "the frame shrinks to the base height");
+});
+
+test("partial note: a note that comes back after removal writes its text after it is attached", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	const el = rt.note();
+	assert.equal(rows.complete, false);
+	assert.equal(rt.children.length, 0);
+	const writesBefore = el.detachedWrites;
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.note(), el, "the same element is re-attached");
+	assert.equal(el.detachedWrites, writesBefore, "no text was written while the element was detached");
+});
+
+test("partial note: a fault while drawing the note is not reported as a page error", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.body.appendChild = () => {
+		throw new Error("append refused");
+	};
+	rt.advance(IDLE);
+	assert.equal(rt.posted.filter((m) => m.type === "page-error").length, 0);
+	assert.equal(rows.complete, false);
+});
+
+test("partial note: the posted height is the body height at the time of the note", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	rt.body.baseHeight = 190;
+	rt.advance(IDLE);
+	const last = rt.posted.filter((m) => m.type === "height").pop();
+	assert.equal(last.height, 240, "190 base plus one 50 px note, measured after the note is added");
+});
+
+test("partial note: the text is written only after the note is in the document (live region)", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.note().detachedWrites, 0, "the element was attached before its text was set");
+});
+
+test("partial note: reading the flag again after it was read posts no further height", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.equal(rows.complete, false);
+	const heightsAfterFirstRead = rt.posted.filter((m) => m.type === "height").length;
+	assert.equal(rows.complete, false);
+	assert.equal(rt.posted.filter((m) => m.type === "height").length, heightsAfterFirstRead);
+});
+
+test("partial note: the note's css sets overflow-wrap so a long source name cannot widen the frame", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	rt.advance(IDLE);
+	assert.match(rt.note().style.cssText, /overflow-wrap:anywhere/);
+});
+
+test("partial note: a source named __proto__ is listed by name, not confused with the record map", async () => {
+	const rt = bootRuntime(["__proto__"]);
+	await rt.load("__proto__", rowsOf(3), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(
+		rt.note().textContent,
+		"Partial data: __proto__ returned only the first 3 rows; more exist, so the figures may be incomplete."
+	);
 });
 
 test("partial note: none for complete true or an absent flag", async () => {
@@ -796,8 +938,18 @@ test("partial note: two cut sources share one element naming both", async () => 
 	assert.equal(rt.children.length, 1);
 	assert.equal(
 		rt.note().textContent,
-		"Partial data: a returned only the first 1 row; b returned only the first 5 rows; more exist."
+		"Partial data: a returned only the first 1 row; b returned only the first 5 rows; more exist, so the figures may be incomplete."
 	);
+});
+
+test("partial note: a height message follows the note, so the parent frame grows to show it", async () => {
+	const rt = bootRuntime(["a"]);
+	await rt.load("a", rowsOf(2), false);
+	const heightsBefore = rt.posted.filter((m) => m.type === "height").length;
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	const heightsAfter = rt.posted.filter((m) => m.type === "height").length;
+	assert.ok(heightsAfter > heightsBefore, "a height message is posted when the note is drawn");
 });
 
 test("partial note: waits while another request is in flight", async () => {
@@ -846,19 +998,155 @@ test("partial note: source names are set as text, never parsed as markup", async
 	const rt = bootRuntime([evil]);
 	await rt.load(evil, rowsOf(2), false);
 	rt.advance(IDLE);
-	assert.equal(
-		rt.note().textContent,
-		`Partial data: ${evil} returned only the first 2 rows; more exist.`
-	);
+	assert.equal(rt.note().textContent, `Partial data: ${evil} returned only the first 2 rows; more exist, so the figures may be incomplete.`);
 	assert.ok(!("innerHTML" in rt.note()));
-	assert.ok(
-		!/innerHTML/.test(
-			RUNTIME_JS.slice(
-				RUNTIME_JS.indexOf("var partialNote"),
-				RUNTIME_JS.indexOf("function boot")
-			)
-		)
-	);
+	assert.ok(!/innerHTML/.test(RUNTIME_JS.slice(RUNTIME_JS.indexOf("var partialNote"), RUNTIME_JS.indexOf("function boot"))));
+});
+
+test("partial note: a cut with no rows gets no note", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", [], false);
+	rt.advance(IDLE * 2);
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: a note the page empties out of its body is put back", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	const first = rt.note();
+	rt.replaceBody();
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.note(), first);
+	assert.equal(first.textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+});
+
+test("partial note: after the page reads the flag, a body change does not bring it back", async () => {
+	const rt = bootRuntime(["orders"]);
+	const rows = await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rows.complete, false);
+	assert.equal(rt.children.length, 0, "reading the flag removes the note");
+	rt.replaceBody();
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: one observer, on the root and the body, however often the note is drawn", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	rt.replaceBody();
+	rt.replaceBody();
+	assert.equal(rt.observers.length, 1);
+	assert.equal(rt.observed.length, 2, "the root, then the body, each observed once");
+	assert.ok(rt.observed.every((o) => o.options.childList === true));
+	assert.ok(rt.observed.some((o) => o.target === rt.body));
+});
+
+test("partial note: a page that swaps its body element gets the note back", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	rt.swapBody();
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.note().textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+	assert.equal(rt.observers.length, 1);
+	assert.ok(rt.observed.some((o) => o.target === rt.body), "the new body is watched");
+});
+
+test("partial note: a body missing when the idle window ends gets the note when it returns", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.setBody(null);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 0);
+	rt.swapBody();
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.note().textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+});
+
+test("partial note: a fresh cut after the cap gets a fresh restore budget", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	for (let i = 0; i < 20; i++) rt.replaceBody();
+	rt.replaceBody();
+	assert.equal(rt.children.length, 0, "the cap is reached");
+	await rt.load("orders", rowsOf(4), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1, "the new cut draws the note");
+	rt.replaceBody();
+	assert.equal(rt.children.length, 1, "and the budget is fresh");
+});
+
+test("partial note: unrelated body changes do not use up the restores", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	const note = rt.note();
+	for (let i = 0; i < 25; i++) {
+		rt.body.appendChild({});
+		rt.fire();
+	}
+	rt.replaceBody();
+	assert.equal(rt.children.length, 1, "still restored after 25 unrelated changes");
+	assert.equal(rt.note(), note);
+});
+
+test("partial note: after the page reads the flag, a new cut waits for the idle window", async () => {
+	const rt = bootRuntime(["orders"]);
+	const first = await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(first.complete, false);
+	assert.equal(rt.children.length, 0, "reading the flag removes the note");
+	await rt.load("orders", rowsOf(4), false);
+	rt.replaceBody();
+	assert.equal(rt.children.length, 0, "no note before the new idle window ends");
+});
+
+test("partial note: a body change before the idle window draws nothing", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.replaceBody();
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: the page can strip the note 20 times, then the restore stops", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	for (let i = 0; i < 20; i++) {
+		rt.replaceBody();
+		assert.equal(rt.children.length, 1, `restore ${i + 1}`);
+	}
+	rt.replaceBody();
+	assert.equal(rt.children.length, 0);
+});
+
+test("partial note: without a MutationObserver the note still shows", async () => {
+	const rt = bootRuntime(["orders"], { noObserver: true });
+	await rt.load("orders", rowsOf(3), false);
+	rt.advance(IDLE);
+	assert.equal(rt.children.length, 1);
+	assert.equal(rt.observers.length, 0);
+});
+
+test("sources: an undeclared name such as constructor is refused, not read from the prototype", { timeout: 2000 }, async () => {
+	const rt = bootRuntime(["orders"]);
+	for (const name of ["constructor", "toString"]) {
+		const err = await rt.api().data(name).then(
+			() => null,
+			(e) => e
+		);
+		assert.equal(err && err.code, "NotFound", name);
+	}
+	assert.equal(rt.posted.filter((m) => m.type === "data").length, 0);
+});
+
+test("RUNTIME_JS: data:result resolves through asRows", () => {
+	assert.ok(RUNTIME_JS.includes("asRows(d.rows, d.complete, rec && rec.onRead)"));
 });
 
 test("an uncaught page error is posted to the parent once, capped", () => {
@@ -869,4 +1157,17 @@ test("an uncaught page error is posted to the parent once, capped", () => {
 	assert.equal(errs.length, 1);
 	assert.equal(errs[0].jarvis, 1);
 	assert.equal(errs[0].message.length, 300);
+});
+
+test("partial note: after a render fault the observer is armed, so the note is drawn once the fault clears", async () => {
+	const rt = bootRuntime(["orders"]);
+	await rt.load("orders", rowsOf(2), false);
+	const realAppend = rt.body.appendChild;
+	rt.body.appendChild = () => {
+		throw new Error("append refused");
+	};
+	rt.advance(IDLE);
+	rt.body.appendChild = realAppend;
+	rt.fire();
+	assert.equal(rt.children.length, 1, "the note is drawn once the fault clears");
 });
