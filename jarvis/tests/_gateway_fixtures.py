@@ -33,9 +33,14 @@ def synthetic_runtime_profile():
 		yield TEST_PROFILE
 
 
-def transcript_message(role: str, content: str, *, seq: int) -> dict:
-	"""Build one sequenced synthetic message, with fresh metadata per call."""
-	return {"role": role, "content": content, "__test_gateway": {"seq": seq}}
+def transcript_message(role: str, content: str, *, seq: int, stop_reason: str | None = "stop") -> dict:
+	"""Build one sequenced synthetic message, with fresh metadata per call. An assistant
+	message carries ``stopReason`` (a finished reply, as the gateway writes it) unless
+	``stop_reason`` is None."""
+	m = {"role": role, "content": content, "__test_gateway": {"seq": seq}}
+	if role == "assistant" and stop_reason is not None:
+		m["stopReason"] = stop_reason
+	return m
 
 
 def install_synthetic_runtime_profile():

@@ -885,6 +885,8 @@ def _reconcile_gateway_active(ctx: "PumpContext", snap: dict | None = None) -> N
 	ga = snap.get("gateway_active")
 	if ok is None:
 		ok = ga is not None
+	listed = snap.get("listed_session_keys")
+	ctx.listed_session_keys = set(listed) if ok and listed is not None else None
 	if ok and ga is not None:
 		ctx.gateway_active = int(ga)
 		ctx.gateway_active_known = True
@@ -1500,7 +1502,12 @@ def _update_tool_end_row(conversation: str, tool_call_id: str, status: str | Non
 	return name
 
 
-_SNAPSHOT_FAILED = {"gateway_active": None, "active_session_keys": None, "snapshot_ok": False}
+_SNAPSHOT_FAILED = {
+	"gateway_active": None,
+	"active_session_keys": None,
+	"listed_session_keys": None,
+	"snapshot_ok": False,
+}
 
 
 def _parse_snapshot_frame(ctx: "PumpContext", frame: dict) -> dict:
@@ -1520,7 +1527,14 @@ def _parse_snapshot_frame(ctx: "PumpContext", frame: dict) -> dict:
 		active_keys = {s.get("key") for s in sessions if s.get("hasActiveRun") and s.get("key")}
 		local_keys = _local_active_session_keys(ctx.relay_target_id)
 		foreign = len([k for k in active_keys if k not in local_keys])
-		return {"gateway_active": foreign, "active_session_keys": active_keys, "snapshot_ok": True}
+		# Every LISTED key: the list is paged, so a key missing from it is unknown, not idle.
+		listed = {s.get("key") for s in sessions if s.get("key")}
+		return {
+			"gateway_active": foreign,
+			"active_session_keys": active_keys,
+			"listed_session_keys": listed,
+			"snapshot_ok": True,
+		}
 	except Exception:
 		return dict(_SNAPSHOT_FAILED)
 
@@ -1768,6 +1782,9 @@ class PumpContext:
 	gateway_active_known: bool = True
 	conservative_hold_done: bool = False  # retained field (CDX-11 hold telemetry); unused gate
 	last_snapshot_mono: float = 0.0
+	# Every key the newest snapshot listed (None: unknown). Only a listed idle session can be
+	# called cut (``_cut_quick_fail_due``).
+	listed_session_keys: set | None = None
 	lease_lost: str | None = None
 	identity_lost: bool = False
 	soft_deadline: float = 0.0
@@ -3788,8 +3805,20 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	messages = payload.get("messages") or []
 	from jarvis.chat import egress_rules
 	from jarvis.chat.generated_media import limit_terminal_media_urls
-	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls
+	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls, tail_verdict
 
+	# Settled final only when the tail shows a complete answer: a fragment the gateway cut
+	# (a restart, a crash, a roll), narration before a tool call or an empty window is not
+	# one. openclaw resumes a cut run under a new run id, so the turn re-attaches and the
+	# next hop's reconcile reads the tail again, until the resume's answer lands or the
+	# quick-fail holds (``_cut_quick_fail_due``).
+	if tail_verdict(messages, min_seq=pr.min_seq, max_seq=pr.max_seq) != "ended":
+		if _cut_quick_fail_due(ctx, pr, messages):
+			_settle_cut(ctx, pr, messages)
+		else:
+			_reattach_lane(ctx, pr.r)
+		return
+	_forget_cut_looks(pr.r["run_id"])
 	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
 	# Give this session's blocks priority in the payload. The seeder checks
 	# each candidate against the conversation's current key before fetching.
@@ -3806,6 +3835,52 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls)
 	else:
 		_settle_recovered_errored(ctx, pr.r)
+
+
+def _cut_quick_fail_due(ctx: PumpContext, pr: _PendingRecovery, messages: list) -> bool:
+	"""May a streamed turn whose tail did not end be errored now? Its session was idle at the
+	reconcile that issued the tail and is LISTED in the newest snapshot (the list is paged:
+	missing is unknown); the turn was parked (or dispatched, when never parked)
+	``_QUICK_FAIL_MIN_AGE_S`` ago; and two idle looks at least that far apart saw the same
+	transcript, timed from the first idle look after the restart (kept in the cache, so it
+	survives the hop handoff). The 600 s budget stays the ceiling."""
+	from jarvis.chat import turn_recovery
+
+	listed = ctx.listed_session_keys
+	if listed is None or pr.session_key not in listed:
+		return False
+	started = frappe.db.get_value(
+		TURN, pr.r["run_id"], ["recovery_started_at", "dispatching_at"], as_dict=True
+	)
+	since = started and (started.recovery_started_at or started.dispatching_at)
+	if not since:
+		return False
+	age = frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), since)
+	if age < turn_recovery._QUICK_FAIL_MIN_AGE_S:
+		return False
+	gap = max(turn_recovery._QUICK_FAIL_LOOK_GAP_S, turn_recovery._QUICK_FAIL_MIN_AGE_S)
+	return turn_recovery.note_idle_look(
+		f"run:{pr.r['run_id']}", turn_recovery.transcript_max_seq(messages), gap_s=gap
+	)
+
+
+def _forget_cut_looks(run_id: str) -> None:
+	from jarvis.chat import turn_recovery
+
+	try:
+		turn_recovery.forget_idle_looks(f"run:{run_id}")
+	except Exception:
+		pass
+
+
+def _settle_cut(ctx: PumpContext, pr: _PendingRecovery, messages: list) -> None:
+	"""Error a turn whose run was cut with ``RESTART_ERROR_MESSAGE``, keeping its partial text
+	(redacted, like a recovered final)."""
+	from jarvis.chat.turn_recovery import RESTART_ERROR_MESSAGE, _partial_text
+
+	partial = _partial_text(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
+	_forget_cut_looks(pr.r["run_id"])
+	_settle_recovered_errored(ctx, pr.r, error=RESTART_ERROR_MESSAGE, partial=partial)
 
 
 def _settle_recovered_final(
@@ -3873,19 +3948,30 @@ def _settle_recovered_final(
 	_telemetry("snapshot_recover", run_id=run_id)
 
 
-def _settle_recovered_errored(ctx: PumpContext, r: dict) -> None:
+def _settle_recovered_errored(
+	ctx: PumpContext, r: dict, *, error: str | None = None, partial: str = ""
+) -> None:
 	"""OARF-2: the run ended (session gone) with NO durable output in this turn's
 	watermark window. Settle ``errored`` with an honest user-visible reason +
 	credit release — NEVER surface a prior turn's leftover answer. Routes through
 	settlement's ``relay:error`` path (Message ``streaming=0`` + error + fenced
-	``run:error``)."""
+	``run:error``). A cut answer passes ``error`` and its ``partial`` text: the
+	partial fills the row only when nothing streamed into it, so it stays visible
+	above the error."""
 	run_id = r["run_id"]
 	v = int(r["version"])
-	payload = {"state": "error", "error": _STALLED_ERROR}
+	payload = {"state": "error", "error": error or _STALLED_ERROR}
 	if not ts.mark_terminal_observed(run_id, v, ctx.epoch, "relay:error", payload):
 		if _epoch_lost(ctx, run_id):
 			ts.lease_lost_exit(run_id)
 		return
+	am = r.get("assistant_message")
+	if partial and am:
+		# Only once this hop won the terminal, and only into an empty row.
+		ts._run_cas(
+			f"UPDATE `tab{MSG}` SET content=%(c)s WHERE name=%(m)s AND IFNULL(content, '')=''",
+			{"c": partial, "m": am},
+		)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
 	owner = frappe.db.get_value(CONV, r["conversation"], "owner")
 	ctx.deps.invoke_settlement(
