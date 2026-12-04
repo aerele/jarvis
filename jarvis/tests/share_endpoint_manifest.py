@@ -280,6 +280,7 @@ _unrelated(
     oauth_signin_status
     probe_connector_auth
     set_allowed_actions
+    set_oauth_access_level
     set_oauth_client_credentials
     test_connector
     update_connector

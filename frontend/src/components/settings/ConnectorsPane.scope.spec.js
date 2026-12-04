@@ -52,8 +52,8 @@ vi.mock("@/components/settings/ConnectorDirectory.vue", () => ({
 vi.mock("@/components/settings/AddConnectorDialog.vue", () => ({
 	default: {
 		name: "AddConnectorDialog",
-		props: ["modelValue", "scope", "preset"],
-		template: `<div class="dialog" :data-open="modelValue" :data-scope="scope" />`,
+		props: ["modelValue", "scope", "preset", "connector"],
+		template: `<div class="dialog" :data-open="modelValue" :data-scope="scope" :data-row="connector && connector.name" />`,
 	},
 }));
 
@@ -98,6 +98,19 @@ describe("ConnectorsPane: scope of a new connector", () => {
 		const wrapper = await mountPane();
 		const dialog = await addFromSection(wrapper, 1);
 		expect(dialog.attributes("data-scope")).toBe("Personal");
+	});
+
+	it("an app already on Mine opens that row, never a second blank one", async () => {
+		window.is_system_manager = false;
+		api.listConnectors.mockResolvedValue({
+			shared: [],
+			mine: [{ name: "row-1", preset: "GitHub", scope: "Personal", auth_method: "OAuth" }],
+			catalog: [],
+		});
+		const wrapper = await mountPane();
+		const dialog = await addFromSection(wrapper, 0);
+		expect(dialog.attributes("data-open")).toBe("true");
+		expect(dialog.attributes("data-row")).toBe("row-1");
 	});
 
 	it("a plain user only has the Mine button and gets Only me", async () => {

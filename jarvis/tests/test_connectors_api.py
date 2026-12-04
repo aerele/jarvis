@@ -1778,6 +1778,63 @@ class TestCatalogPresetFlows(_McpOauthTestCase):
 		self.assertEqual(row.get_password("credential", raise_exception=False), "tok")
 
 
+_GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+class _GmailScopeCase(_McpOauthTestCase):
+	def _mk_gmail(self, key: str) -> str:
+		# A Gmail row: levels and tool scopes are keyed by preset.
+		name = self._mk_mcp_connector(key, mode="static", client_id="cid-1")
+		frappe.db.set_value(CONNECTOR, name, "preset", "Gmail", update_modified=False)
+		frappe.db.commit()
+		return name
+
+
+class TestSetOauthAccessLevel(_GmailScopeCase):
+	def test_owner_picks_a_level_and_the_sign_in_asks_for_it(self):
+		name = self._mk_gmail("gmail-level")
+		frappe.set_user(PLAIN_A)
+		out = connectors_api.set_oauth_access_level(name, "full")
+		self.assertEqual(out["access_level"], "full")
+		full = connectors_api.scope_access.level_by_key("Gmail", "full")
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "scope"), full.scopes)
+
+	def test_another_user_cannot_change_the_level(self):
+		name = self._mk_gmail("gmail-level-b")  # owned by PLAIN_A
+		before = frappe.db.get_value(CLIENT_DT, name, "scope")
+		frappe.set_user(PLAIN_B)
+		with self.assertRaises(frappe.PermissionError):
+			connectors_api.set_oauth_access_level(name, "full")
+		self.assertEqual(frappe.db.get_value(CLIENT_DT, name, "scope"), before)
+
+	def test_an_unknown_level_is_refused(self):
+		name = self._mk_gmail("gmail-level-x")
+		frappe.set_user(PLAIN_A)
+		with self.assertRaises(frappe.ValidationError):
+			connectors_api.set_oauth_access_level(name, "everything")
+
+
+class TestScopeGate(_GmailScopeCase):
+	def test_an_action_the_sign_in_did_not_grant_is_refused(self):
+		name = self._mk_gmail("gmail-gate")
+		token = self._mk_mcp_token(name, PLAIN_A)
+		frappe.db.set_value(TOKEN_DT, token.name, "granted_scopes", _GMAIL_READ, update_modified=False)
+		frappe.set_user(PLAIN_A)
+		row = frappe.get_doc(CONNECTOR, name)
+
+		broker._scope_gate(row, "search_threads")  # granted: no refusal
+		broker._scope_gate(row, "trash_message")  # unmapped: unknown, never refused
+		with self.assertRaises(broker._BrokerError) as caught:
+			broker._scope_gate(row, "send_message")
+		self.assertEqual(caught.exception.code, "scope_not_granted")
+
+	def test_no_recorded_grant_refuses_nothing(self):
+		name = self._mk_gmail("gmail-gate-none")
+		self._mk_mcp_token(name, PLAIN_A)  # granted_scopes left blank
+		frappe.set_user(PLAIN_A)
+		broker._scope_gate(frappe.get_doc(CONNECTOR, name), "send_message")
+
+
 class TestSetOauthClientCredentials(_McpOauthTestCase):
 	def test_owner_configures_their_own_personal_connector(self):
 		# A Personal row is the owner's own app and own connector: the same trust as

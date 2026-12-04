@@ -234,6 +234,35 @@
 										<FeatherIcon name="external-link" class="size-3" />
 									</a>
 								</div>
+								<div v-if="showAccessLevel" class="mt-3 flex flex-col gap-2">
+									<ConnectorAccessLevel
+										:levels="accessLevels"
+										:modelValue="accessLevel"
+										:disabled="savingLevel || testing"
+										:agentName="brand.agentName"
+										@change="changeAccessLevel"
+									/>
+									<p v-if="levelError" class="text-xs text-ink-red-4">
+										{{ levelError }}
+									</p>
+								</div>
+								<div
+									v-if="signinMissingScopes"
+									data-signin-missing
+									class="mt-3 jv-split-row"
+								>
+									<p class="jv-copy">
+										Your sign-in does not have all the access this app asks
+										for. Sign in again to get it.
+									</p>
+									<Button
+										variant="subtle"
+										size="sm"
+										label="Sign in again"
+										class="shrink-0"
+										@click="beginSignIn"
+									/>
+								</div>
 							</template>
 
 							<template v-else-if="connectError">
@@ -274,6 +303,21 @@
 											you switch on next, even if {{ signinAppName }} asks
 											for more.
 										</p>
+										<div v-if="showAccessLevel" class="mt-3">
+											<ConnectorAccessLevel
+												:levels="accessLevels"
+												:modelValue="accessLevel"
+												:disabled="savingLevel"
+												:agentName="brand.agentName"
+												@change="changeAccessLevel"
+											/>
+											<p
+												v-if="levelError"
+												class="mt-1.5 text-xs text-ink-red-4"
+											>
+												{{ levelError }}
+											</p>
+										</div>
 									</div>
 									<Button
 										variant="solid"
@@ -676,7 +720,8 @@
 									>
 										<Checkbox
 											class="mt-0.5 shrink-0"
-											:modelValue="!!selected[a.action]"
+											:modelValue="isOn(a)"
+											:disabled="a.granted === false"
 											@update:modelValue="
 												(on) => setActionAllowed(a.action, on)
 											"
@@ -696,6 +741,13 @@
 													variant="subtle"
 													size="sm"
 													label="Destructive"
+												/>
+												<Badge
+													v-if="a.granted === false"
+													theme="gray"
+													variant="subtle"
+													size="sm"
+													label="Not allowed by your sign-in"
 												/>
 											</span>
 											<span
@@ -825,6 +877,7 @@ import {
 	toast,
 } from "frappe-ui";
 import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
+import ConnectorAccessLevel from "@/components/settings/ConnectorAccessLevel.vue";
 import { CUSTOM_URL_TOKEN_HINT } from "@/components/settings/connectorHelp.js";
 // oauthSignin.js's signIn() - opens the vendor tab synchronously and returns
 // a promise (with a .cancel()) that resolves once the flow has a verdict.
@@ -837,6 +890,7 @@ import {
 	oauthSigninStatus,
 	probeConnectorAuth,
 	setConnectorAllowedActions,
+	setOauthAccessLevel,
 	setOauthClientCredentials,
 	testConnector,
 	updateConnector,
@@ -1010,6 +1064,7 @@ function resetCustomUrlOauthState() {
 	probeError.value = "";
 	probeDone.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
 	rowRedirectUri.value = "";
 	staticClient.id = "";
 	staticClient.secret = "";
@@ -1157,6 +1212,7 @@ function resetForCreate() {
 	rowOauthConnected.value = false;
 	signinHost.value = "";
 	signingIn.value = false;
+	savingLevel.value = false; // a save from a closed session must not keep the picker locked
 	signInStartedThisSession.value = false;
 	savedThisClose.value = false;
 	connectError.value = "";
@@ -1181,6 +1237,7 @@ function resetForEdit(row) {
 	rowOauthConnected.value = !!row.oauth_connected;
 	signinHost.value = row.signin_host || "";
 	signingIn.value = false;
+	savingLevel.value = false; // a save from a closed session must not keep the picker locked
 	signInStartedThisSession.value = false;
 	savedThisClose.value = false;
 	connectError.value = "";
@@ -1197,6 +1254,7 @@ function resetForEdit(row) {
 		probeDone.value = true;
 	}
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	const alreadyConnected = rowOauthConnected.value || row.last_test_status === "Passed";
 	step.value = alreadyConnected ? 2 : 1;
@@ -1241,6 +1299,7 @@ async function discardPlaceholderRow() {
 	createdThisSession.value = false;
 	rowOauthConnected.value = false;
 	rowNeedsStaticClient.value = false;
+	applyAccessMeta(null);
 	rowRedirectUri.value = "";
 	testState.status = "idle";
 	testState.tools = [];
@@ -1293,8 +1352,45 @@ function applyOauthRowMeta(row) {
 	if (!row) return;
 	rowOauthConnected.value = !!row.oauth_connected;
 	rowNeedsStaticClient.value = !!row.needs_static_client;
+	applyAccessMeta(row);
 	rowRedirectUri.value = row.oauth_redirect_uri || "";
 	if (row.signin_host) signinHost.value = row.signin_host;
+}
+
+// ── access level: what the sign-in asks the provider for ─────────────────
+const accessLevels = ref([]);
+const accessLevel = ref("");
+const signinMissingScopes = ref(false);
+const savingLevel = ref(false);
+let levelSaveGen = 0;
+const levelError = ref("");
+// The same people who may save the app's details may pick its level.
+const showAccessLevel = computed(
+	() => accessLevels.value.length > 0 && canSetStaticClient.value && !!rowName.value
+);
+function applyAccessMeta(row) {
+	accessLevels.value = (row && row.access_levels) || [];
+	accessLevel.value = (row && row.access_level) || "";
+	signinMissingScopes.value = !!(row && row.signin_missing_scopes);
+	levelError.value = "";
+}
+async function changeAccessLevel(key) {
+	if (savingLevel.value || !rowName.value) return;
+	const gen = sessionGen;
+	// Its own counter for the busy flag: a sign-in started meanwhile bumps
+	// sessionGen, and must not leave the picker locked.
+	const saveGen = ++levelSaveGen;
+	savingLevel.value = true;
+	levelError.value = "";
+	try {
+		const row = await setOauthAccessLevel(rowName.value, key);
+		if (gen !== sessionGen) return; // closed or reopened meanwhile
+		applyOauthRowMeta(row);
+	} catch (e) {
+		if (gen === sessionGen) levelError.value = errMessage(e, "Could not change the access.");
+	} finally {
+		if (saveGen === levelSaveGen) savingLevel.value = false;
+	}
 }
 // Shared shape for every "create the row this connect press needs" call -
 // always enabled:0 (F8): a row nobody has finished setting up yet stays
@@ -1635,29 +1731,36 @@ watch(
 		touchedActions.value = new Set();
 		const rTools = tools.filter((t) => t.read_only);
 		const wTools = tools.filter((t) => !t.read_only);
-		readMasterEnabled.value = rTools.length ? rTools.some((t) => !!next[t.action]) : true;
-		writeMasterEnabled.value = wTools.some((t) => !!next[t.action]);
+		const on = (t) => t.granted !== false && !!next[t.action];
+		readMasterEnabled.value = rTools.length ? rTools.some(on) : true;
+		writeMasterEnabled.value = wTools.some(on);
 		readExpanded.value = true;
 		writeExpanded.value = true;
 	}
 );
 function setActionAllowed(action, value) {
+	// Not granted by this user's sign-in: left untouched, so Save keeps its stored
+	// setting for when the scope is granted again.
+	if (notGranted.value.has(action)) return;
 	selected.value[action] = value;
 	touchedActions.value.add(action);
 	if (readOnlyTools.value.some((t) => t.action === action)) {
-		readMasterEnabled.value = readOnlyTools.value.some((t) => !!selected.value[t.action]);
+		readMasterEnabled.value = readOnlyTools.value.some(isOn);
 	} else {
-		writeMasterEnabled.value = writeTools.value.some((t) => !!selected.value[t.action]);
+		writeMasterEnabled.value = writeTools.value.some(isOn);
 	}
+}
+// Actions the user's own sign-in does not cover (the server refuses them).
+const notGranted = computed(
+	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
+);
+function isOn(t) {
+	return !notGranted.value.has(t.action) && !!selected.value[t.action];
 }
 const readOnlyTools = computed(() => testState.tools.filter((t) => t.read_only));
 const writeTools = computed(() => testState.tools.filter((t) => !t.read_only));
-const readEnabledCount = computed(
-	() => readOnlyTools.value.filter((t) => !!selected.value[t.action]).length
-);
-const writeEnabledCount = computed(
-	() => writeTools.value.filter((t) => !!selected.value[t.action]).length
-);
+const readEnabledCount = computed(() => readOnlyTools.value.filter(isOn).length);
+const writeEnabledCount = computed(() => writeTools.value.filter(isOn).length);
 function matchesQuery(t) {
 	const q = actionQuery.value.trim().toLowerCase();
 	if (!q) return true;
@@ -1864,7 +1967,11 @@ async function onClosed() {
 	// saved (Cancel/close after a sign-in, or the late-arriving token just
 	// above) - the pane's own lists don't know about it yet, so ask for a
 	// reload. Skipped after a real Save, which already asked via "saved".
-	if (!wasSavedThisClose && wasCreatedThisSession && keep) {
+	// The same for a row kept for its saved own-app details, not signed in yet:
+	// unannounced, the pane would offer a blank form, and saving that would hit
+	// "You already have a Personal connector".
+	const survived = !!name && (!wasPlaceholder || keep);
+	if (!wasSavedThisClose && wasCreatedThisSession && survived) {
 		emit("kept");
 	}
 	testState.status = "idle";

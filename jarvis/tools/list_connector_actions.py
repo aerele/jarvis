@@ -42,7 +42,15 @@ import json
 
 import frappe
 
-from jarvis.connectors import action_rows, listing_budget, policy, readiness, schema_view
+from jarvis.connectors import (
+	action_rows,
+	listing_budget,
+	mcp_oauth_store,
+	policy,
+	readiness,
+	schema_view,
+	scope_access,
+)
 from jarvis.connectors.action_rows import ACTIONS_FIELD, CONNECTOR_DOCTYPE
 
 _ACTION_FIELDS = ["action", "allowed", "read_only", "destructive", "description"]
@@ -126,7 +134,7 @@ def _fetch_connectors(connector: str | None, extra_fields: tuple[str, ...]) -> t
 	rows = frappe.get_list(
 		CONNECTOR_DOCTYPE,
 		filters=filters,
-		fields=["name", "key", "label", "scope", *extra_fields],
+		fields=["name", "key", "label", "scope", "preset", *extra_fields],
 		# "Personal" sorts before "Shared" - the de-dupe below keeps the
 		# FIRST row seen per key, so this ordering is what makes Personal win.
 		order_by="scope asc, label asc",
@@ -145,10 +153,13 @@ def _listing_view(by_key: dict[str, dict], truncated: bool = False) -> dict:
 	rows = list(by_key.values())
 	actions_by_parent = action_rows.by_parent([row["name"] for row in rows], _ACTION_FIELDS)
 	why_not = readiness.reasons(rows, actions_by_parent)
+	granted = _granted(rows)
 	listing: dict = {
 		"connectors": [
 			{
-				**_connector_entry(row, _allowed_actions(actions_by_parent.get(row["name"], []))),
+				**_connector_entry(
+					row, _allowed_actions(row, actions_by_parent.get(row["name"], []), granted)
+				),
 				**_ready_keys(why_not[row["name"]]),
 			}
 			for row in rows
@@ -173,10 +184,13 @@ def _schema_view(by_key: dict[str, dict], action: str, single: bool) -> dict:
 	# Decide FIRST, then read tools_cache ONCE for only the rows that passed the
 	# gate: the untrusted schema blob is never pulled for a denied action or a
 	# non-match, and never row-by-row (no get_value in a loop).
+	granted = _granted(rows)
 	matched: dict[str, dict | None] = {}
 	for row in rows:
 		children = actions_by_parent.get(row["name"], [])
-		if policy.action_decision({ACTIONS_FIELD: children}, action) is None:
+		if policy.action_decision({ACTIONS_FIELD: children}, action) is None and not _not_granted(
+			row, action, granted
+		):
 			matched[row["name"]] = _child_for(children, action)
 	caches = _tools_caches(list(matched))
 	connectors = []
@@ -273,14 +287,16 @@ def _connector_entry(row: dict, actions: list[dict]) -> dict:
 	}
 
 
-def _allowed_actions(children: list[dict]) -> list[dict]:
-	"""The subset of ``children`` ``policy.action_decision`` currently permits,
-	each trimmed to a compact ``{action, description}``. Not capped here:
-	``listing_budget`` bounds the whole listing by size instead."""
-	row = {ACTIONS_FIELD: children}
+def _allowed_actions(row: dict, children: list[dict], granted: dict[str, str]) -> list[dict]:
+	"""The subset of ``children`` ``policy.action_decision`` currently permits and
+	the user's sign-in grants, each trimmed to a compact ``{action, description}``.
+	Not capped here: ``listing_budget`` bounds the whole listing by size instead."""
+	gate_row = {ACTIONS_FIELD: children}
 	actions = []
 	for child in children:
-		if policy.action_decision(row, child["action"]) is not None:
+		if policy.action_decision(gate_row, child["action"]) is not None:
+			continue
+		if _not_granted(row, child["action"], granted):
 			continue
 		actions.append(
 			{
@@ -289,3 +305,14 @@ def _allowed_actions(children: list[dict]) -> list[dict]:
 			}
 		)
 	return actions
+
+
+def _granted(rows: list[dict]) -> dict[str, str]:
+	"""The current user's granted scopes per listed connector, in one read."""
+	return mcp_oauth_store.granted_scopes([row["name"] for row in rows], frappe.session.user)
+
+
+def _not_granted(row: dict, action: str, granted: dict[str, str]) -> bool:
+	"""True only when the user's sign-in is known NOT to cover ``action``; the
+	broker refuses the same call with ``scope_not_granted``."""
+	return scope_access.covers(row.get("preset"), action, granted.get(row["name"], "")) is False
