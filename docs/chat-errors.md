@@ -477,6 +477,26 @@ site `logs/`):
   `redispatch_reason=empty_reply`. The refused-session re-send adds no reason;
   it logs `pump redispatch_refused_session`.
 
+### Canvas references not fetched
+
+The assistant can name a canvas file in its reply. The reference is `canvas/<path>.<ext>`, a
+link to such a path, or an `[embed ...]` marker. The site does not fetch the file. A canvas
+folder is shared by all users of a site, so a name in a reply does not show who made the file.
+
+The site removes the reference from the stored reply and writes one INFO line to
+`logs/jarvis.chat.canvas.log`:
+
+- `canvas references removed, not fetched msg=<name> count=<n>`: one line for each reply that
+  held at least one reference. The line has no file name, id, link or session key.
+
+This is not an error. The event is normal on a reply that names a canvas. It writes no Error Log
+and it does not go to the errors lane. The user sees the reply without the reference. Links with
+a scheme or host (`https://...`), absolute container paths and text in code are not changed.
+
+A reply that held only references is stored as `(A canvas was not shown.)`. Dashboards, inline
+charts and tool receipts are not changed. If a user asks why a canvas is missing, this is the
+reason.
+
 ## Macro runs waiting for a report
 
 A macro step that needs a Prepared Report (one that takes longer than a tool call
