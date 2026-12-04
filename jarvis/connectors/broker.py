@@ -98,7 +98,7 @@ NOT_READY_MESSAGE = "This connector needs to be tested in Settings before it can
 # The user's sign-in did not grant a scope this action needs (scope_access).
 SCOPE_NOT_GRANTED_MESSAGE = (
 	"Your sign-in to this app does not allow this action. Sign in again in Settings > "
-	"Connectors and allow it, or ask your admin to choose a wider access level."
+	"Connectors and allow it on the provider's page."
 )
 # The app wants a person to approve this exact call (Gmail: every send / reply /
 # forward). Only a card the person confirmed can give that approval
@@ -761,7 +761,7 @@ def _log(row, action, error_code, message, started, run_id, args, result) -> Non
 # Map a broker error code (empty == success) to the DocType's status vocabulary
 # (Success / Failed / Denied / Blocked - see Jarvis Connector Log.validate).
 _DENIED_CODES = frozenset(
-	{"action_denied", "action_unknown", "connector_disabled", CONFIRMATION_REQUIRED_CODE}
+	{"action_denied", "action_unknown", "connector_disabled", "scope_not_granted", CONFIRMATION_REQUIRED_CODE}
 )
 _BLOCKED_CODES = frozenset({"ssrf_blocked", "egress_denied"})
 

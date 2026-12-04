@@ -15,7 +15,8 @@ const api = vi.hoisted(() => ({
 	updateConnector: vi.fn(),
 }));
 vi.mock("@/api", () => api);
-vi.mock("@/components/settings/oauthSignin", () => ({ signIn: vi.fn() }));
+const oauth = vi.hoisted(() => ({ signIn: vi.fn() }));
+vi.mock("@/components/settings/oauthSignin", () => oauth);
 vi.mock("@/components/settings/ConnectorLogo.vue", () => ({
 	default: { name: "ConnectorLogo", template: `<span />` },
 }));
@@ -158,6 +159,28 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(wrapper.find('button[data-label="Try again"]').exists()).toBe(true);
 		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
 		expect(wrapper.find("[data-perm-list]").exists()).toBe(false);
+	});
+
+	it("updates the note from each test result, not the row it opened with", async () => {
+		// Opened before a partial sign-in finished: the test result knows better.
+		api.testConnector.mockResolvedValue({ ok: true, tools, signin_missing_scopes: true });
+		const wrapper = await open(gmailRow({ signin_missing_scopes: false }));
+		await openPermissions(wrapper);
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
+		expect(wrapper.find("[data-signin-missing]").exists()).toBe(true);
+
+		// "Sign in again" and allow everything: the test after the sign-in clears it.
+		api.testConnector.mockResolvedValue({ ok: true, tools, signin_missing_scopes: false });
+		oauth.signIn.mockReturnValue(
+			Object.assign(Promise.resolve({ status: "connected" }), { cancel: vi.fn() })
+		);
+		await wrapper
+			.find('[data-signin-missing] button[data-label="Sign in again"]')
+			.trigger("click");
+		await flushPromises();
+		expect(api.testConnector).toHaveBeenCalledTimes(2);
+		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
 	});
 
 	it("shows no note when the sign-in allowed everything", async () => {

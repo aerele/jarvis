@@ -1,7 +1,7 @@
 """Which of a vendor's tools a sign-in's scopes let a connector run.
 
 A bring-your-own-app sign-in asks for every scope the preset's tools can use
-(the catalog ``scopes``, stored as the row's ``MCP OAuth Client.scope``). The
+(the catalog ``scopes`` as they are now; see ``connectors_api._signin_scope``). The
 person allows what they want on the vendor's consent page, and their own app
 can allow less. The vendor answers with what was granted
 (``MCP OAuth Token.granted_scopes``), and only the tools those scopes cover are

@@ -40,7 +40,12 @@ vi.mock("@/components/settings/SettingsPane.vue", () => ({
 	},
 }));
 vi.mock("@/components/settings/ConnectorRow.vue", () => ({
-	default: { name: "ConnectorRow", template: `<div />` },
+	default: {
+		name: "ConnectorRow",
+		props: ["row"],
+		emits: ["test"],
+		template: `<button class="row-test" :data-connected="!!row.oauth_connected" @click="$emit('test')" />`,
+	},
 }));
 vi.mock("@/components/settings/ConnectorDirectory.vue", () => ({
 	default: {
@@ -119,5 +124,25 @@ describe("ConnectorsPane: scope of a new connector", () => {
 		expect(byLabel(wrapper, "Add connector")).toHaveLength(1);
 		const dialog = await addFromSection(wrapper, 0);
 		expect(dialog.attributes("data-scope")).toBe("Personal");
+	});
+
+	it("a Test that finds the sign-in revoked shows the row as not connected", async () => {
+		window.is_system_manager = false;
+		api.listConnectors.mockResolvedValue({
+			shared: [],
+			mine: [{ name: "row-1", preset: "Gmail", scope: "Personal", oauth_connected: 1 }],
+			catalog: [],
+		});
+		api.testConnector.mockResolvedValue({
+			ok: false,
+			signed_out: true,
+			error: { message: "The connector did not accept the sign-in." },
+		});
+		const wrapper = await mountPane();
+		const row = wrapper.find(".row-test");
+		expect(row.attributes("data-connected")).toBe("true");
+		await row.trigger("click");
+		await flushPromises();
+		expect(wrapper.find(".row-test").attributes("data-connected")).toBe("false");
 	});
 });

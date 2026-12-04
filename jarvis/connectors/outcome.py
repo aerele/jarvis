@@ -23,6 +23,9 @@ NOT_SENT_CODES = frozenset(
 		# The app answered "a person must approve this first" and ran nothing
 		# (``broker.CONFIRMATION_REQUIRED_CODE``).
 		"confirmation_required",
+		# The user's own sign-in did not grant a scope the action needs
+		# (``broker._scope_gate``); refused before anything was sent.
+		"scope_not_granted",
 	}
 )
 

@@ -1256,9 +1256,22 @@ def test_connector(name: str) -> dict:
 	envelope, wrote = persist_probe_result(doc, result, now_datetime(), can_write=can_write)
 	if wrote:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- GET request writes
-	if not envelope["ok"] and oauth.is_oauth(doc):
-		envelope.update(_signed_out(doc))
+	if oauth.is_oauth(doc):
+		envelope.update(_signin_state(doc, envelope["ok"]))
 	return envelope
+
+
+def _signin_state(doc, ok: bool) -> dict:
+	"""The sign-in facts a Test result refreshes in the dialog: whether the grant
+	leaves out actions (the "Sign in again" note), or, after a failure, whether the
+	sign-in is gone."""
+	state = {} if ok else _signed_out(doc)
+	if not state:
+		client = mcp_oauth_store.client_for(doc.name)
+		token = mcp_oauth_store.load_token(doc.name, frappe.session.user)
+		if client:
+			state = _access_status(doc.get("preset"), _signin_scope(doc, client), token)
+	return state
 
 
 def _signed_out(doc) -> dict:
