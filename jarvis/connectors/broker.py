@@ -440,9 +440,17 @@ def _do_call(
 			raise _confirmation_required() from exc
 		if _is_transport_failure(exc):
 			breaker.record_failure()
+		_recheck_if_unauthorized(row, exc)
 		raise _BrokerError(_mcp_code(exc), _clean(str(exc))) from exc
 	breaker.record_success()
 	return result
+
+
+def _recheck_if_unauthorized(row, exc: mcp_client.McpError) -> None:
+	"""A 401 says the vendor no longer accepts this user's sign-in. Check it now
+	rather than at token expiry: a revoked grant is dropped, as on Disconnect."""
+	if exc.kind == mcp_client.ERR_HTTP and exc.code == 401:
+		oauth.recheck_after_rejection(row)
 
 
 def _is_transport_failure(exc: mcp_client.McpError) -> bool:
@@ -627,7 +635,7 @@ class _NullBreaker:
 
 
 def _test_probe(
-	base_url: str, credential: str | None, breaker, total_timeout: float = TOTAL_TIMEOUT_S
+	base_url: str, credential: str | None, breaker, total_timeout: float = TOTAL_TIMEOUT_S, *, row=None
 ) -> dict:
 	"""Run connect (era detection) + tools/list against ``base_url`` and return
 	``{ok: True, tools, protocol_version, tools_ttl_ms}`` or ``{ok: False, error: {code, message}}``,
@@ -659,6 +667,8 @@ def _test_probe(
 	except mcp_client.McpError as exc:
 		if _is_transport_failure(exc):
 			breaker.record_failure()
+		if row is not None:
+			_recheck_if_unauthorized(row, exc)
 		return {"ok": False, "error": {"code": _mcp_code(exc), "message": _clean(str(exc))}}
 	breaker.record_success()
 	return {
@@ -716,7 +726,7 @@ def test_connector(row) -> dict:
 	total_timeout = max(MIN_CALL_TIMEOUT_S, TOTAL_TIMEOUT_S - (time.monotonic() - started))
 	try:
 		with cap.slot():
-			return _test_probe(row.get("base_url"), credential, breaker, total_timeout)
+			return _test_probe(row.get("base_url"), credential, breaker, total_timeout, row=row)
 	except AtCapacityError:
 		return {
 			"ok": False,

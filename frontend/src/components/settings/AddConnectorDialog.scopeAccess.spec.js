@@ -146,6 +146,20 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(note.find('button[data-label="Sign in again"]').exists()).toBe(true);
 	});
 
+	it("goes back to Connect when the provider revoked the sign-in", async () => {
+		api.testConnector.mockResolvedValue({
+			ok: false,
+			signed_out: true,
+			error: { code: "http_error", message: "The connector did not accept the sign-in." },
+		});
+		const wrapper = await open(gmailRow({ signin_missing_scopes: true }));
+		await openPermissions(wrapper);
+		expect(wrapper.text()).toContain("The connector did not accept the sign-in.");
+		expect(wrapper.find('button[data-label="Try again"]').exists()).toBe(true);
+		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
+		expect(wrapper.find("[data-perm-list]").exists()).toBe(false);
+	});
+
 	it("shows no note when the sign-in allowed everything", async () => {
 		const wrapper = await open(gmailRow({ signin_missing_scopes: false }));
 		await wrapper.find(".jv-stepper__item").trigger("click");

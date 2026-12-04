@@ -112,6 +112,21 @@ def _parse_token_response(result) -> TokenSet:
 	)
 
 
+def _raise_if_grant_revoked(result) -> None:
+	"""A refresh the server refused because the grant itself is dead (RFC 6749
+	section 5.2 ``invalid_grant``: invalid, expired or revoked) gets its own code,
+	so the caller can drop the stored sign-in. Any other failure may be temporary
+	and stays ``token_request_failed``."""
+	body = result.json if isinstance(result.json, dict) else {}
+	# RFC 6749 sends it with 400 only: a server error never reads as a revoked grant.
+	if result.status == 400 and body.get("error") == "invalid_grant":
+		raise OAuthTokenError(
+			"invalid_grant",
+			"The refresh token is no longer valid.",
+			detail=transport_module.provider_error_detail(result),
+		)
+
+
 def _client_auth(creds: ClientCreds) -> tuple[dict, dict]:
 	"""``(form_fields, headers)`` carrying this client's credentials the way the
 	authorization server registered us to send them.
@@ -210,6 +225,7 @@ def refresh(
 		read_timeout=read_timeout,
 		total_timeout=total_timeout,
 	)
+	_raise_if_grant_revoked(result)
 	token_set = _parse_token_response(result)
 	if token_set.refresh_token is None:
 		token_set = dataclasses.replace(token_set, refresh_token=refresh_token)
