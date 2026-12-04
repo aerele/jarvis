@@ -242,7 +242,9 @@ def note_idle_look(key: str, max_seq: int, now: float | None = None, *, gap_s: f
 	cache = frappe.cache()
 	prior = None
 	try:
-		raw = cache.get_value(cache_key)
+		# expires=True: v15 keeps a miss in the request-local cache, so a later look in the
+		# same process would never see the stamp written to Redis.
+		raw = cache.get_value(cache_key, expires=True)
 		prior = json.loads(raw) if isinstance(raw, str | bytes) else raw
 	except Exception:
 		prior = None
@@ -265,7 +267,7 @@ def mark_compacting(message_name: str) -> None:
 
 
 def _is_compacting(message_name: str) -> bool:
-	return bool(frappe.cache().get_value(f"jarvis:recovery_compacting:{message_name}"))
+	return bool(frappe.cache().get_value(f"jarvis:recovery_compacting:{message_name}", expires=True))
 
 
 def _latest_assistant_text(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
