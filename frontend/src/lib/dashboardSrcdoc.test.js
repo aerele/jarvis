@@ -723,7 +723,8 @@ function bootRuntime(sourceNames, opts = {}) {
 			body: makeBody(),
 			documentElement: {},
 			addEventListener() {},
-			getElementById: (id) => (id === "jarvis-sources" ? { textContent: sourcesJson } : null),
+			getElementById: (id) =>
+				id === "jarvis-sources" ? { textContent: sourcesJson } : null,
 			createElement: fakeEl,
 		},
 		setTimeout: (fn, ms) => (timers.set(++tid, { fn, at: now + ms }), tid),
@@ -822,7 +823,10 @@ test("partial note: shown when a cut source's complete flag is never read", asyn
 	rt.advance(1);
 	assert.equal(rt.children.length, 1);
 	const note = rt.note();
-	assert.equal(note.textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+	assert.equal(
+		note.textContent,
+		"Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete."
+	);
 	assert.equal(note.attrs.role, "status");
 	assert.equal(note.attrs["aria-live"], "polite");
 	assert.match(note.style.cssText, /var\(--jd-muted/);
@@ -847,8 +851,15 @@ test("partial note: reading the flag after the note shows removes it", async () 
 	assert.equal(rows.complete, false);
 	assert.equal(rt.children.length, 0);
 	const heightsAfter = rt.posted.filter((m) => m.type === "height").length;
-	assert.ok(heightsAfter > heightsBefore, "a height message follows the removal, so the frame shrinks");
-	assert.equal(rt.posted.filter((m) => m.type === "height").pop().height, 190, "the frame shrinks to the base height");
+	assert.ok(
+		heightsAfter > heightsBefore,
+		"a height message follows the removal, so the frame shrinks"
+	);
+	assert.equal(
+		rt.posted.filter((m) => m.type === "height").pop().height,
+		190,
+		"the frame shrinks to the base height"
+	);
 });
 
 test("partial note: a note that comes back after removal writes its text after it is attached", async () => {
@@ -863,7 +874,11 @@ test("partial note: a note that comes back after removal writes its text after i
 	rt.advance(IDLE);
 	assert.equal(rt.children.length, 1);
 	assert.equal(rt.note(), el, "the same element is re-attached");
-	assert.equal(el.detachedWrites, writesBefore, "no text was written while the element was detached");
+	assert.equal(
+		el.detachedWrites,
+		writesBefore,
+		"no text was written while the element was detached"
+	);
 });
 
 test("partial note: a fault while drawing the note is not reported as a page error", async () => {
@@ -883,7 +898,11 @@ test("partial note: the posted height is the body height at the time of the note
 	rt.body.baseHeight = 190;
 	rt.advance(IDLE);
 	const last = rt.posted.filter((m) => m.type === "height").pop();
-	assert.equal(last.height, 240, "190 base plus one 50 px note, measured after the note is added");
+	assert.equal(
+		last.height,
+		240,
+		"190 base plus one 50 px note, measured after the note is added"
+	);
 });
 
 test("partial note: the text is written only after the note is in the document (live region)", async () => {
@@ -998,9 +1017,19 @@ test("partial note: source names are set as text, never parsed as markup", async
 	const rt = bootRuntime([evil]);
 	await rt.load(evil, rowsOf(2), false);
 	rt.advance(IDLE);
-	assert.equal(rt.note().textContent, `Partial data: ${evil} returned only the first 2 rows; more exist, so the figures may be incomplete.`);
+	assert.equal(
+		rt.note().textContent,
+		`Partial data: ${evil} returned only the first 2 rows; more exist, so the figures may be incomplete.`
+	);
 	assert.ok(!("innerHTML" in rt.note()));
-	assert.ok(!/innerHTML/.test(RUNTIME_JS.slice(RUNTIME_JS.indexOf("var partialNote"), RUNTIME_JS.indexOf("function boot"))));
+	assert.ok(
+		!/innerHTML/.test(
+			RUNTIME_JS.slice(
+				RUNTIME_JS.indexOf("var partialNote"),
+				RUNTIME_JS.indexOf("function boot")
+			)
+		)
+	);
 });
 
 test("partial note: a cut with no rows gets no note", async () => {
@@ -1018,7 +1047,10 @@ test("partial note: a note the page empties out of its body is put back", async 
 	rt.replaceBody();
 	assert.equal(rt.children.length, 1);
 	assert.equal(rt.note(), first);
-	assert.equal(first.textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+	assert.equal(
+		first.textContent,
+		"Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete."
+	);
 });
 
 test("partial note: after the page reads the flag, a body change does not bring it back", async () => {
@@ -1050,9 +1082,15 @@ test("partial note: a page that swaps its body element gets the note back", asyn
 	rt.advance(IDLE);
 	rt.swapBody();
 	assert.equal(rt.children.length, 1);
-	assert.equal(rt.note().textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+	assert.equal(
+		rt.note().textContent,
+		"Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete."
+	);
 	assert.equal(rt.observers.length, 1);
-	assert.ok(rt.observed.some((o) => o.target === rt.body), "the new body is watched");
+	assert.ok(
+		rt.observed.some((o) => o.target === rt.body),
+		"the new body is watched"
+	);
 });
 
 test("partial note: a body missing when the idle window ends gets the note when it returns", async () => {
@@ -1063,7 +1101,10 @@ test("partial note: a body missing when the idle window ends gets the note when 
 	assert.equal(rt.children.length, 0);
 	rt.swapBody();
 	assert.equal(rt.children.length, 1);
-	assert.equal(rt.note().textContent, "Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete.");
+	assert.equal(
+		rt.note().textContent,
+		"Partial data: orders returned only the first 3 rows; more exist, so the figures may be incomplete."
+	);
 });
 
 test("partial note: a fresh cut after the cap gets a fresh restore budget", async () => {
@@ -1133,17 +1174,24 @@ test("partial note: without a MutationObserver the note still shows", async () =
 	assert.equal(rt.observers.length, 0);
 });
 
-test("sources: an undeclared name such as constructor is refused, not read from the prototype", { timeout: 2000 }, async () => {
-	const rt = bootRuntime(["orders"]);
-	for (const name of ["constructor", "toString"]) {
-		const err = await rt.api().data(name).then(
-			() => null,
-			(e) => e
-		);
-		assert.equal(err && err.code, "NotFound", name);
+test(
+	"sources: an undeclared name such as constructor is refused, not read from the prototype",
+	{ timeout: 2000 },
+	async () => {
+		const rt = bootRuntime(["orders"]);
+		for (const name of ["constructor", "toString"]) {
+			const err = await rt
+				.api()
+				.data(name)
+				.then(
+					() => null,
+					(e) => e
+				);
+			assert.equal(err && err.code, "NotFound", name);
+		}
+		assert.equal(rt.posted.filter((m) => m.type === "data").length, 0);
 	}
-	assert.equal(rt.posted.filter((m) => m.type === "data").length, 0);
-});
+);
 
 test("RUNTIME_JS: data:result resolves through asRows", () => {
 	assert.ok(RUNTIME_JS.includes("asRows(d.rows, d.complete, rec && rec.onRead)"));
