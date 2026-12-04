@@ -293,6 +293,8 @@ scheduler_events = {
 			# Shared delivery recovery also runs with rollout/admission off.
 			# Never re-send an ambiguous model request or revive an owner session.
 			"jarvis.chat.collaboration_recovery.sweep",
+			# Re-queue trigger evaluations held back by an image-update hold once it lifts.
+			"jarvis.triggers.llm_action.release_held",
 		],
 		"*/5 * * * *": [
 			# Document Intake: start Queued files whose job was lost or found no slot.
