@@ -1,8 +1,8 @@
 """PF-3: a chat turn's generated Files belong to the turn owner, not to the pump chain user.
 
 Real users (A = the chain user, B = the conversation owner, C = an unrelated user), real
-``save_file``, real File permission code and real list queries. Only the gateway edge is patched
-(canvas fetch, media fetch, media URL fetch, generated-media pull, device bearer, runtime profile).
+``save_file``, real File permission code and real list queries. The gateway fixture patches
+media block fetch, device bearer, and the runtime profile.
 Fixtures are committed (the code under test commits) and removed in ``tearDown``.
 """
 
@@ -14,6 +14,7 @@ import zlib
 from contextlib import ExitStack, contextmanager
 from glob import glob
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote
 
 import frappe
 import frappe.client
@@ -22,15 +23,14 @@ import frappe.handler
 import frappe.share
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis import admin_client
-from jarvis.chat import agent_runs, agent_scope, canvas, generated_media, turn_handler, turn_recovery
+from jarvis.chat import agent_runs, agent_scope, generated_media, turn_handler, turn_recovery
 from jarvis.chat import turn_state as ts
 from jarvis.chat.file_permissions import file_query_conditions
 from jarvis.exceptions import InvalidArgumentError
 from jarvis.permissions import ensure_jarvis_admin_role, ensure_jarvis_user_role
 from jarvis.tests._collaboration_committed import CommittedCollaborationCase
 from jarvis.tests._collaboration_test_site import require_collaboration_test_site
-from jarvis.tests._gateway_fixtures import synthetic_runtime_profile, transcript_message
+from jarvis.tests._gateway_fixtures import TEST_PROFILE, synthetic_runtime_profile, transcript_message
 from jarvis.tests._share_helpers import OUTSIDER, OWNER, as_user, make_message, make_user
 
 CONV = "Jarvis Conversation"
@@ -52,9 +52,6 @@ ERROR_TITLES = (
 	"chat worker: save gateway media block failed",
 	"chat worker: canvas persist failed",
 	"chat worker: native media persist failed",
-	"chat canvas: save_file failed",
-	"chat canvas: gateway fallback detected",
-	"chat canvas: gateway redirect refused",
 	"chat worker: FEFO artifact persistence refused",
 	"chat worker: post-yield media harvest failed",
 	"chat worker: generated-image persist failed",
@@ -62,6 +59,8 @@ ERROR_TITLES = (
 	"chat worker: native media fetch returned no content",
 	"chat worker: gateway media block fetch returned no content",
 	"chat worker: gateway media block persist failed",
+	"chat media: block refused",
+	"chat media: stored media path not fetched",
 	"turn_recovery: rich-output persist failed",
 	"finalize.rich_outputs",
 )
@@ -84,12 +83,6 @@ def make_png(marker: str, width: int = 7, height: int = 5) -> bytes:
 		+ chunk(b"tEXt", b"marker\x00" + marker.encode())
 		+ chunk(b"IDAT", zlib.compress(row * height))
 		+ chunk(b"IEND", b"")
-	)
-
-
-def make_svg(marker: str) -> bytes:
-	return (
-		f'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>{marker}</title></svg>'.encode()
 	)
 
 
@@ -195,10 +188,12 @@ class FileOwnerCase(FrappeTestCase):
 		return value
 
 	def new_conversation(self, owner, *, session_key: str = "") -> str:
+		# OD-10: a media block is fetched only when its URL names the conversation's session key,
+		# so every conversation of this module carries a real-format key.
+		session_key = session_key or f"agent:main:dashboard:{uuid.uuid4()}"
 		with as_user(owner):
 			doc = frappe.get_doc({"doctype": CONV, "title": "pf3 file owner"})
-			if session_key:
-				doc.session_key = session_key
+			doc.session_key = session_key
 			doc.insert(ignore_permissions=True)
 		frappe.db.commit()
 		self.conversations.append(doc.name)
@@ -213,10 +208,13 @@ class FileOwnerCase(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value(MSG, name, "owner"), inserted_by)
 		return name
 
-	def media(self, tag: str):
-		"""(container path, bytes) of one native media item with unique bytes."""
-		path = f"/srv/test-gateway/media/tool-image-generation/pf3{tag}.png"
-		return path, make_png(tag)
+	def block(self, tag: str, conversation=None):
+		"""Return a media block for the conversation's session and its unique image bytes."""
+		key = frappe.db.get_value(CONV, conversation or self.conversation, "session_key")
+		attachment = str(uuid.uuid4())
+		self.uniques.append(attachment)
+		url = f"/api/chat/media/outgoing/{quote(key, safe='')}/{attachment}/full"
+		return {"url": url, "mime_type": "image/png"}, make_png(tag)
 
 	def new_files(self, message: str) -> list[dict]:
 		return frappe.get_all(
@@ -230,34 +228,17 @@ class FileOwnerCase(FrappeTestCase):
 		return frappe.get_all("Error Log", filters, ["name", "method", "error"])
 
 	@contextmanager
-	def gateway(self, *, media: dict | None = None, svg: dict | None = None, generated=None, urls=None):
-		"""Patch only the gateway edge. ``media``: container path -> bytes; ``svg``: canvas name ->
-		bytes; ``generated``: list for ``get_generated_media``; ``urls``: url -> bytes."""
-		media, svg, urls = media or {}, svg or {}, urls or {}
+	def gateway(self, *, urls: dict | None = None):
+		"""Patch the gateway edge. Map media block URLs to bytes."""
+		urls = urls or {}
 		with ExitStack() as stack:
 			stack.enter_context(synthetic_runtime_profile())
 			stack.enter_context(
 				patch.object(
-					canvas,
-					"fetch_canvas",
-					side_effect=lambda _u, _k, name: (svg[name], "svg") if name in svg else None,
-				)
-			)
-			stack.enter_context(
-				patch.object(canvas, "_gateway_fakes_missing_canvas_as_ok", return_value=False)
-			)
-			stack.enter_context(
-				patch.object(generated_media, "fetch_media", side_effect=lambda _u, _t, path: media.get(path))
-			)
-			stack.enter_context(
-				patch.object(
 					generated_media,
 					"fetch_media_url",
-					side_effect=lambda _u, _t, url, mime_type=None: urls.get(url),
+					side_effect=lambda _u, _t, url, *, mime_type=None, failure_counts=None: urls.get(url),
 				)
-			)
-			stack.enter_context(
-				patch("jarvis.admin_client.get_generated_media", return_value=generated or [])
 			)
 			stack.enter_context(patch.object(turn_handler.device, "device_bearer", return_value="pf3-token"))
 			stack.enter_context(patch.object(turn_handler, "_publish_to_user"))
@@ -330,7 +311,7 @@ class TestChatFileOwner(FileOwnerCase):
 		except AttributeError:
 			pass
 
-	def settled_turn_ctx(self, message, media_path):
+	def settled_turn_ctx(self, message, block_item):
 		run_id = f"pf3-ctx-{uuid.uuid4().hex[:8]}"
 		frappe.get_doc(
 			{
@@ -344,7 +325,7 @@ class TestChatFileOwner(FileOwnerCase):
 				"seed_message": message,
 				"assistant_message": message,
 				"enqueued_at": frappe.utils.now(),
-				"terminal_payload": json.dumps({"text": "ok", "media_rels": [media_path]}),
+				"terminal_payload": json.dumps({"text": "ok", "media_urls": [block_item]}),
 			}
 		).insert(ignore_permissions=True)
 		frappe.db.commit()
@@ -383,9 +364,9 @@ class TestChatFileOwner(FileOwnerCase):
 
 	def test_t1_finalize_effect_writes_file_as_turn_owner(self):
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		message = self.assistant_message()
-		ctx = self.settled_turn_ctx(message, path)
+		ctx = self.settled_turn_ctx(message, item)
 		from jarvis.chat import finalize
 		from jarvis.triggers import engine
 
@@ -401,7 +382,7 @@ class TestChatFileOwner(FileOwnerCase):
 				enqueued.append({"method": str(method), **kwargs})
 
 			with (
-				self.gateway(media={path: data}),
+				self.gateway(urls={item["url"]: data}),
 				patch(
 					"jarvis.intake.capture._capture",
 					side_effect=lambda *a, **k: seen_capture.append(frappe.session.user),
@@ -492,15 +473,15 @@ class TestChatFileOwner(FileOwnerCase):
 
 	def test_t1_full_run_finalize_as_chain_user(self):
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		message = self.assistant_message()
-		ctx = self.settled_turn_ctx(message, path)
+		ctx = self.settled_turn_ctx(message, item)
 		ts.insert_required_effects(ctx.run_id, ["rich_outputs"])
 		frappe.db.commit()
 		from jarvis.chat import finalize
 
 		with as_user(USER_A):
-			with self.gateway(media={path: data}), patch.object(ts, "publish_fenced"):
+			with self.gateway(urls={item["url"]: data}), patch.object(ts, "publish_fenced"):
 				result = finalize.run_finalize(ctx.run_id)
 			self.assertEqual(frappe.session.user, USER_A)
 		self.assertTrue(result["ok"], result)
@@ -512,29 +493,15 @@ class TestChatFileOwner(FileOwnerCase):
 	# ---- T2 ----------------------------------------------------------------- #
 
 	def test_t2_each_writer_saves_as_turn_owner(self):
-		for kind in ("canvas", "native media", "media url block"):
-			with self.subTest(kind=kind):
-				tag = self.tag()
-				path, data = self.media(tag)
-				kwargs, gateway, content = {}, {}, ""
-				if kind == "canvas":
-					content = f"chart at canvas/pf3{tag}.svg"
-					gateway = {"svg": {f"pf3{tag}.svg": make_svg(tag)}}
-				elif kind == "native media":
-					kwargs["media_rels"] = [path]
-					gateway = {"media": {path: data}}
-				else:
-					url = f"/assistant-media/pf3{tag}"
-					kwargs["media_urls"] = [{"url": url, "mime_type": "image/png"}]
-					gateway = {"urls": {url: data}}
-				message = self.assistant_message(content=content)
-				with self.gateway(**gateway):
-					self.persist(message, USER_B, **kwargs)
-				files = self.new_files(message)
-				self.assertEqual(len(files), 1, kind)
-				self.assertEqual(files[0].owner, USER_B, kind)
-				self.assertFalse(self.read_ok(files[0].name, USER_A), kind)
-				self.assertTrue(self.read_ok(files[0].name, USER_B), kind)
+		item, data = self.block(self.tag())
+		message = self.assistant_message()
+		with self.gateway(urls={item["url"]: data}):
+			self.persist(message, USER_B, media_urls=[item])
+		files = self.new_files(message)
+		self.assertEqual(len(files), 1)
+		self.assertEqual(files[0].owner, USER_B)
+		self.assertFalse(self.read_ok(files[0].name, USER_A))
+		self.assertTrue(self.read_ok(files[0].name, USER_B))
 
 	# ---- T3 ----------------------------------------------------------------- #
 
@@ -542,23 +509,25 @@ class TestChatFileOwner(FileOwnerCase):
 		for owner in (None, "", "Guest"):
 			with self.subTest(owner=owner):
 				tag = self.tag()
-				path, data = self.media(tag)
+				item, data = self.block(tag)
 				message = self.assistant_message(content=f"canvas/pf3{tag}.svg imagegen")
 				baseline = len(self.error_logs("chat worker: rich outputs skipped, no turn owner"))
 				with (
-					self.gateway(media={path: data}, svg={f"pf3{tag}.svg": make_svg(tag)}),
+					self.gateway(urls={item["url"]: data}),
+					patch("jarvis.chat.plugin_routes.route_request") as route_request,
 					patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], [])) as harvest,
 					patch.object(agent_scope, "assert_fefo_message_artifact_scope") as gate,
+					patch.object(generated_media, "persist_generated_images") as imagegen,
 				):
 					# No media given + yield_continuation: the harvest is what would run first.
 					self.persist(message, owner, yield_continuation=True)
-					self.persist(message, owner, media_rels=[path], yield_continuation=True)
+					self.persist(message, owner, media_urls=[item], yield_continuation=True)
 					harvest.assert_not_called()
 					gate.assert_not_called()
 					self.assertEqual(self.set_user_calls, 0)
-					canvas.fetch_canvas.assert_not_called()
-					generated_media.fetch_media.assert_not_called()
-					admin_client.get_generated_media.assert_not_called()
+					route_request.assert_not_called()
+					generated_media.fetch_media_url.assert_not_called()
+					imagegen.assert_not_called()
 				self.assertEqual(self.new_files(message), [])
 				logs = self.error_logs("chat worker: rich outputs skipped, no turn owner")
 				self.assertEqual(len(logs), baseline + 2)
@@ -572,11 +541,11 @@ class TestChatFileOwner(FileOwnerCase):
 	# ---- T4 ----------------------------------------------------------------- #
 
 	def test_t4_snapshot_recovery_writes_as_conversation_owner(self):
-		session_key = f"sk_pf3_{uuid.uuid4().hex[:8]}"
+		session_key = f"agent:main:dashboard:{uuid.uuid4()}"
 		conversation = self.new_conversation(USER_B, session_key=session_key)
 		self.conversation = conversation
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag, conversation)
 		with as_user(USER_A):
 			doc = frappe.get_doc(
 				{
@@ -595,8 +564,15 @@ class TestChatFileOwner(FileOwnerCase):
 		frappe.db.commit()
 		sess = MagicMock()
 		sess._request = lambda *a, **k: {"payload": {}}
+		# OD-10 (A1): recover the session's media block from a separate transcript message.
 		sess.get_session_messages = lambda key, limit=50: [
-			transcript_message("assistant", f"Here it is.\nAttachment: {path}", seq=2)
+			transcript_message("assistant", "Here it is.", seq=2),
+			{
+				"role": "assistant",
+				"content": [{"type": "image", "url": item["url"], "mimeType": "image/png"}],
+				"stopReason": "stop",
+				TEST_PROFILE.message_metadata_key: {"seq": 3},
+			},
 		]
 		sess.is_run_active = lambda key, timeout_s=None: False
 
@@ -606,7 +582,7 @@ class TestChatFileOwner(FileOwnerCase):
 
 		with as_user("Administrator"):
 			with (
-				self.gateway(media={path: data}),
+				self.gateway(urls={item["url"]: data}),
 				patch.object(turn_recovery, "_recovery_connection", fake_conn),
 				patch.object(turn_recovery, "publish_to_user"),
 				patch.object(
@@ -622,25 +598,25 @@ class TestChatFileOwner(FileOwnerCase):
 
 	def test_t5_direct_path_as_owner_is_a_no_op(self):
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		message = self.assistant_message()
 		with as_user(USER_B):
 			with (
-				self.gateway(media={path: data}),
+				self.gateway(urls={item["url"]: data}),
 				patch.object(frappe, "set_user", wraps=frappe.set_user) as set_user,
 			):
 				turn_handler.persist_rich_outputs(
-					message, self.conversation, USER_B, "pf3-run", 0, media_rels=[path]
+					message, self.conversation, USER_B, "pf3-run", 0, media_urls=[item]
 				)
 				self.assertEqual(set_user.call_count, 0)
 		self.assertEqual([f.owner for f in self.new_files(message)], [USER_B])
 
 	def test_t10_realtime_direct_path_runs_as_administrator(self):
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		message = self.assistant_message()
-		with self.gateway(media={path: data}):
-			self.persist(message, USER_B, session="Administrator", media_rels=[path])
+		with self.gateway(urls={item["url"]: data}):
+			self.persist(message, USER_B, session="Administrator", media_urls=[item])
 		self.assertEqual(frappe.session.user, "Administrator")
 		self.assertEqual([f.owner for f in self.new_files(message)], [USER_B])
 
@@ -650,7 +626,7 @@ class TestChatFileOwner(FileOwnerCase):
 		from frappe.utils.file_manager import get_file_data_from_hash, save_file
 
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		with as_user(USER_C):
 			theirs = save_file(f"pf3-c-{tag}.png", data, None, None, is_private=1)
 		frappe.db.commit()
@@ -659,8 +635,11 @@ class TestChatFileOwner(FileOwnerCase):
 		message = self.assistant_message()
 		before = len(self.error_logs())
 		published = MagicMock()
-		with self.gateway(media={path: data}), patch.object(turn_handler, "_publish_to_user", published):
-			self.persist(message, USER_B, media_rels=[path])
+		with (
+			self.gateway(urls={item["url"]: data}),
+			patch.object(turn_handler, "_publish_to_user", published),
+		):
+			self.persist(message, USER_B, media_urls=[item])
 		self.assertEqual(self.new_files(message), [])
 		self.assertFalse(frappe.db.exists("File", {"owner": USER_B}))
 		canvas_json = frappe.db.get_value(MSG, message, "canvas") or ""
@@ -668,7 +647,7 @@ class TestChatFileOwner(FileOwnerCase):
 		self.assertNotIn(theirs.file_url, json.dumps([c.args for c in published.call_args_list], default=str))
 		logs = self.error_logs()
 		self.assertEqual(len(logs) - before, 1)
-		self.assertEqual(logs[0].method, "chat worker: save native media failed")
+		self.assertEqual(logs[0].method, "chat worker: save gateway media block failed")
 		for user in (USER_A, USER_B):
 			self.assertFalse(self.read_ok(theirs.name, user))
 
@@ -805,19 +784,27 @@ class TestCollaborativeRead(CommittedCollaborationCase):
 		from jarvis.chat.chat_permissions import has_message_permission
 
 		self.tags.append(uuid.uuid4().hex[:10])
-		path = f"/srv/test-gateway/media/tool-image-generation/pf3{self.tags[0]}.png"
+		# OD-10: the turn's image is a block of the conversation's own session, never a path.
+		session_key = f"agent:main:dashboard:{uuid.uuid4()}"
+		frappe.db.set_value(CONV, self.conversation, "session_key", session_key, update_modified=False)
+		attachment = str(uuid.uuid4())
+		self.tags.append(attachment)
+		item = {
+			"url": f"/api/chat/media/outgoing/{quote(session_key, safe='')}/{attachment}/full",
+			"mime_type": "image/png",
+		}
 		with as_user(OUTSIDER):
 			message = make_message(self.conversation, role="assistant", content="")
 		frappe.db.commit()
 		with (
 			synthetic_runtime_profile(),
-			patch.object(generated_media, "fetch_media", return_value=make_png(self.tags[0])),
+			patch.object(generated_media, "fetch_media_url", return_value=make_png(self.tags[0])),
 			patch.object(turn_handler.device, "device_bearer", return_value="pf3-token"),
 			patch.object(turn_handler, "_publish_to_user"),
 		):
 			with as_user(OUTSIDER):
 				turn_handler.persist_rich_outputs(
-					message, self.conversation, OWNER, "pf3-run", 0, media_rels=[path]
+					message, self.conversation, OWNER, "pf3-run", 0, media_urls=[item]
 				)
 		# The chat turns collaborative AFTER the private turn wrote its File.
 		frappe.db.set_value(CONV, self.conversation, "collaboration_active", 1)
@@ -913,10 +900,10 @@ class TestFefoCleanupOwners(FileOwnerCase):
 		"""A File written by Part 1 (owner B, placeholder owned by A) is deleted by the real
 		cleanup, with real rows; only the Run association check is stubbed."""
 		tag = self.tag()
-		path, data = self.media(tag)
+		item, data = self.block(tag)
 		message = self.assistant_message()
-		with self.gateway(media={path: data}):
-			self.persist(message, USER_B, media_rels=[path])
+		with self.gateway(urls={item["url"]: data}):
+			self.persist(message, USER_B, media_urls=[item])
 		(file,) = self.new_files(message)
 		self.assertEqual(file.owner, USER_B)
 		self.assertEqual(frappe.db.get_value(MSG, message, "owner"), USER_A)

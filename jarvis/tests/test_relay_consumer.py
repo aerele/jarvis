@@ -522,7 +522,7 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out, {"kind": "relay:final", "text": "done", "yield_continuation": True})
 
-	def test_final_extracts_and_strips_embedded_media_path(self):
+	def test_final_strips_embedded_media_path_without_a_fetch_target(self):
 		from jarvis.tests._gateway_fixtures import TEST_PROFILE
 
 		path = TEST_PROFILE.media_root + "tool-image-generation/x---abcd1234.png"
@@ -539,7 +539,9 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out["kind"], "relay:final")
 		self.assertEqual(out["text"], "Here it is.")
-		self.assertEqual(out["media_rels"], [path])
+		# OD-10: the path is stripped from the text but never handed on for a fetch
+		self.assertNotIn("media_rels", out)
+		self.assertNotIn(path, out["text"])
 		self.assertNotIn("/home/node", out["text"])
 
 	def test_different_session_key_never_consumed(self):
@@ -754,12 +756,13 @@ class TestRelayStrippedMediaMarker(FrappeTestCase):
 	def _final(self, text):
 		return _chat_frame("r1", "sk", "final", message={"content": [{"type": "text", "text": text}]})
 
-	def test_media_path_from_the_end_frame(self):
+	def test_a_media_path_on_the_end_frame_is_never_fetched(self):
+		# A path names no session: media reaches the bench only as a session-checked block.
 		end = _agent_frame(
 			"r1", "lifecycle", {"phase": "end", "terminalReply": {"text": f"Chart.\nMEDIA:{self._PATH}"}}
 		)
 		out = list(self._sess([end, self._final("Chart.")]).relay_turn_events("sk", "r1"))
-		self.assertEqual(out[-1], {"kind": "relay:final", "text": "Chart.", "media_rels": [self._PATH]})
+		self.assertEqual(out[-1], {"kind": "relay:final", "text": "Chart."})
 
 	def test_a_late_end_frame_asks_for_one_transcript_read(self):
 		out = list(self._sess([self._final("Chart.")]).relay_turn_events("sk", "r1"))
