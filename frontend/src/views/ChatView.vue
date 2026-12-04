@@ -859,8 +859,11 @@
 							v-else
 							variant="row"
 							:html="
-								m.error || exportSummary(m) ? '' : render(m.content, m.streaming)
+								(m.error && !keepsPartial(m)) || exportSummary(m)
+									? ''
+									: render(m.content, m.streaming)
 							"
+							:notice-after-body="!!m.error && keepsPartial(m)"
 							:attachments="m.canvas"
 							:timestamp="msgTime(m)"
 							:timestampFull="msgTimeFull(m)"
@@ -1019,6 +1022,10 @@
 								     version, restored). -->
 								<ReportScope :tools="reportToolsByTurn[m.name] || []" />
 								<ExportCard v-if="exportSummary(m)" :summary="exportSummary(m)" />
+							</template>
+							<!-- The cancelled note or the error card. A reply a restart cut off shows it
+							     after what it wrote (noticeAfterBody); every other reply shows it above. -->
+							<template #notice>
 								<!-- Phase-0 admission (SUXI-4): a cancelled/aged-out queued turn
 								     leaves a durable marker. Render it as a MUTED note, not the
 								     red error alert - the user (or the system) cancelled it; it
@@ -6336,6 +6343,11 @@ function errorInfo(m) {
 		errorInfoCache.set(key, info);
 	}
 	return info;
+}
+// A reply a gateway restart cut off keeps what it had written above the error card, so the
+// customer sees how far it got before sending the message again. Every other error hides it.
+function keepsPartial(m) {
+	return !!m.content && errorInfo(m).code === "restarted";
 }
 // Live elapsed timer shown next to the status line so a long turn reads as
 // "still working" (time ticking) rather than a frozen spinner. Hidden for the
