@@ -1849,6 +1849,33 @@ class TestPermissionsFollowTheGrant(_GmailScopeCase):
 		self.assertEqual(granted, {"search_threads": True, "send_message": False})
 
 
+_OLD_GMAIL_SCOPES = f"{_GMAIL_READ} https://www.googleapis.com/auth/gmail.compose"
+
+
+class TestCatalogScopesReachExistingRows(_GmailScopeCase):
+	"""A row made before a scope was added to the catalog still has the old copy on
+	its client. Sign-in and the "Sign in again" check follow the catalog, not it."""
+
+	def _stale_gmail(self, key: str) -> str:
+		name = self._mk_gmail(key)
+		frappe.db.set_value(CLIENT_DT, name, "scope", _OLD_GMAIL_SCOPES, update_modified=False)
+		return name
+
+	def test_sign_in_asks_for_the_catalog_scopes_of_today(self):
+		name = self._stale_gmail("gmail-stale-connect")
+		frappe.set_user(PLAIN_A)
+		url, _state = self._connect(name)
+		asked = parse_qs(urlparse(url).query)["scope"][0]
+		self.assertEqual(asked, catalog.by_name("Gmail").scopes)
+
+	def test_a_grant_from_the_old_list_offers_sign_in_again(self):
+		name = self._stale_gmail("gmail-stale-note")
+		self._grant(name, _OLD_GMAIL_SCOPES)
+		frappe.set_user(PLAIN_A)
+		summary = connectors_api._connector_summary(frappe.get_doc(CONNECTOR, name))
+		self.assertTrue(summary["signin_missing_scopes"])
+
+
 class TestScopeGate(_GmailScopeCase):
 	def test_an_action_the_sign_in_did_not_grant_is_refused(self):
 		name = self._mk_gmail("gmail-gate")

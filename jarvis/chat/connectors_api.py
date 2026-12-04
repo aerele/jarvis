@@ -411,8 +411,19 @@ def _mcp_oauth_status(doc) -> dict:
 		# An admin registering by hand needs the exact callback to paste at the
 		# provider, so ship it with the row rather than making them find it.
 		status["oauth_redirect_uri"] = oauth_redirect_uri()
-	status.update(_access_status(doc.get("preset"), client.get("scope") or "", token))
+	status.update(_access_status(doc.get("preset"), _signin_scope(doc, client), token))
 	return status
+
+
+def _signin_scope(doc, client) -> str:
+	"""What a sign-in asks for. A catalog app asks for the catalog's scopes as they
+	are now, not the copy seeded into its client when the row was made, so a scope
+	added in a release reaches existing rows at their next sign-in with no patch.
+	Any other row asks for what discovery stored."""
+	provider = _catalog_seed_provider((doc.get("preset") or "").strip())
+	if provider is not None and (provider.scopes or "").strip():
+		return provider.scopes.strip()
+	return client.get("scope") or ""
 
 
 def _access_status(preset: str, requested: str, token) -> dict:
@@ -1513,6 +1524,7 @@ def _connect_mcp_oauth(doc) -> dict:
 	# ``mcp_oauth_store.resource_indicator``).
 	resource = client.get("resource") or ""
 	indicator = mcp_oauth_store.resource_indicator(client)
+	scope = _signin_scope(doc, client)
 	mcp_oauth_store.put_state(
 		state,
 		{
@@ -1524,14 +1536,14 @@ def _connect_mcp_oauth(doc) -> dict:
 			"redirect_uri": redirect_uri,
 			"resource": resource,
 			"resource_indicator": indicator,
-			"scope": client.get("scope") or "",
+			"scope": scope,
 		},
 	)
 	url = mcp_oauth.build_authorize_url(
 		mcp_oauth_store.discovery_from_client(client),
 		client_id,
 		redirect_uri,
-		scope=client.get("scope") or "",
+		scope=scope,
 		resource=indicator,
 		state=state,
 		code_challenge=mcp_oauth.pkce_challenge(code_verifier),
