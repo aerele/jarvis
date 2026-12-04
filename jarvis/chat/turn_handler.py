@@ -2203,7 +2203,7 @@ def handle_chat_send(payload: dict) -> None:
 			# just compact sooner - the customer never sees the raw
 			# overflow either way.
 			if "context overflow" in err_text.lower():
-				_mark_recovering(assistant_msg.name)
+				_mark_recovering(assistant_msg.name, compacting=True)
 				_publish_to_user(
 					user,
 					{
@@ -3449,10 +3449,16 @@ def _mark_errored(assistant_msg_name: str, error: str) -> None:
 	_maybe_apply_llm_switch()
 
 
-def _mark_recovering(assistant_msg_name: str) -> None:
+def _mark_recovering(assistant_msg_name: str, *, compacting: bool = False) -> None:
 	"""Park a managed turn for snapshot recovery instead of erroring: agent
 	is still running/finished and turn_recovery will finalize it from the
-	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error."""
+	gateway snapshot. streaming stays 1 (spinner up); no error, no run:error.
+	``compacting``: the gateway retries the run after compacting its context, so
+	the recovery quick-fail must leave it alone."""
+	if compacting:
+		from jarvis.chat import turn_recovery
+
+		turn_recovery.mark_compacting(assistant_msg_name)
 	frappe.db.set_value(
 		MSG,
 		assistant_msg_name,
