@@ -2,7 +2,7 @@
 
 Real users (A = the chain user, B = the conversation owner, C = an unrelated user), real
 ``save_file``, real File permission code and real list queries. The gateway fixture patches
-canvas fetch, media block fetch, device bearer, and the runtime profile.
+media block fetch, device bearer, and the runtime profile.
 Fixtures are committed (the code under test commits) and removed in ``tearDown``.
 """
 
@@ -23,7 +23,7 @@ import frappe.handler
 import frappe.share
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.chat import agent_runs, agent_scope, canvas, generated_media, turn_handler, turn_recovery
+from jarvis.chat import agent_runs, agent_scope, generated_media, turn_handler, turn_recovery
 from jarvis.chat import turn_state as ts
 from jarvis.chat.file_permissions import file_query_conditions
 from jarvis.exceptions import InvalidArgumentError
@@ -52,9 +52,6 @@ ERROR_TITLES = (
 	"chat worker: save gateway media block failed",
 	"chat worker: canvas persist failed",
 	"chat worker: native media persist failed",
-	"chat canvas: save_file failed",
-	"chat canvas: gateway fallback detected",
-	"chat canvas: gateway redirect refused",
 	"chat worker: FEFO artifact persistence refused",
 	"chat worker: post-yield media harvest failed",
 	"chat worker: generated-image persist failed",
@@ -86,12 +83,6 @@ def make_png(marker: str, width: int = 7, height: int = 5) -> bytes:
 		+ chunk(b"tEXt", b"marker\x00" + marker.encode())
 		+ chunk(b"IDAT", zlib.compress(row * height))
 		+ chunk(b"IEND", b"")
-	)
-
-
-def make_svg(marker: str) -> bytes:
-	return (
-		f'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><title>{marker}</title></svg>'.encode()
 	)
 
 
@@ -237,21 +228,11 @@ class FileOwnerCase(FrappeTestCase):
 		return frappe.get_all("Error Log", filters, ["name", "method", "error"])
 
 	@contextmanager
-	def gateway(self, *, svg: dict | None = None, urls: dict | None = None):
-		"""Patch the gateway edge. Map canvas names and media block URLs to bytes."""
-		svg, urls = svg or {}, urls or {}
+	def gateway(self, *, urls: dict | None = None):
+		"""Patch the gateway edge. Map media block URLs to bytes."""
+		urls = urls or {}
 		with ExitStack() as stack:
 			stack.enter_context(synthetic_runtime_profile())
-			stack.enter_context(
-				patch.object(
-					canvas,
-					"fetch_canvas",
-					side_effect=lambda _u, _k, name: (svg[name], "svg") if name in svg else None,
-				)
-			)
-			stack.enter_context(
-				patch.object(canvas, "_gateway_fakes_missing_canvas_as_ok", return_value=False)
-			)
 			stack.enter_context(
 				patch.object(
 					generated_media,
@@ -512,25 +493,15 @@ class TestChatFileOwner(FileOwnerCase):
 	# ---- T2 ----------------------------------------------------------------- #
 
 	def test_t2_each_writer_saves_as_turn_owner(self):
-		for kind in ("canvas", "media url block"):
-			with self.subTest(kind=kind):
-				tag = self.tag()
-				kwargs, content = {}, ""
-				if kind == "canvas":
-					content = f"chart at canvas/pf3{tag}.svg"
-					gateway = {"svg": {f"pf3{tag}.svg": make_svg(tag)}}
-				else:
-					item, data = self.block(tag)
-					kwargs["media_urls"] = [item]
-					gateway = {"urls": {item["url"]: data}}
-				message = self.assistant_message(content=content)
-				with self.gateway(**gateway):
-					self.persist(message, USER_B, **kwargs)
-				files = self.new_files(message)
-				self.assertEqual(len(files), 1, kind)
-				self.assertEqual(files[0].owner, USER_B, kind)
-				self.assertFalse(self.read_ok(files[0].name, USER_A), kind)
-				self.assertTrue(self.read_ok(files[0].name, USER_B), kind)
+		item, data = self.block(self.tag())
+		message = self.assistant_message()
+		with self.gateway(urls={item["url"]: data}):
+			self.persist(message, USER_B, media_urls=[item])
+		files = self.new_files(message)
+		self.assertEqual(len(files), 1)
+		self.assertEqual(files[0].owner, USER_B)
+		self.assertFalse(self.read_ok(files[0].name, USER_A))
+		self.assertTrue(self.read_ok(files[0].name, USER_B))
 
 	# ---- T3 ----------------------------------------------------------------- #
 
@@ -542,7 +513,8 @@ class TestChatFileOwner(FileOwnerCase):
 				message = self.assistant_message(content=f"canvas/pf3{tag}.svg imagegen")
 				baseline = len(self.error_logs("chat worker: rich outputs skipped, no turn owner"))
 				with (
-					self.gateway(urls={item["url"]: data}, svg={f"pf3{tag}.svg": make_svg(tag)}),
+					self.gateway(urls={item["url"]: data}),
+					patch("jarvis.chat.plugin_routes.route_request") as route_request,
 					patch.object(turn_handler, "_harvest_post_yield_media", return_value=([], [])) as harvest,
 					patch.object(agent_scope, "assert_fefo_message_artifact_scope") as gate,
 					patch.object(generated_media, "persist_generated_images") as imagegen,
@@ -553,7 +525,7 @@ class TestChatFileOwner(FileOwnerCase):
 					harvest.assert_not_called()
 					gate.assert_not_called()
 					self.assertEqual(self.set_user_calls, 0)
-					canvas.fetch_canvas.assert_not_called()
+					route_request.assert_not_called()
 					generated_media.fetch_media_url.assert_not_called()
 					imagegen.assert_not_called()
 				self.assertEqual(self.new_files(message), [])

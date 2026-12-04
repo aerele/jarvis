@@ -241,22 +241,14 @@ def _persist_rich_outputs(
 
 	settings = frappe.get_single("Jarvis Settings")
 
-	# Rich outputs: detect any canvas/chart artifact the agent produced this
-	# turn (HTML or SVG), fetch it from the gateway, persist it as a private
-	# File, and publish a 'canvas' event so the UI renders it inline. Failure
-	# here never fails the turn.
+	# Canvas references in the reply (``canvas/<path>.<ext>``, ``[embed ...]``) are
+	# removed from the stored reply and never fetched (OD-10-9): a name in model text
+	# does not say which session made the file. Failure here never fails the turn.
 	try:
 		from jarvis.chat import canvas as canvas_mod
 
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
-		# The canvas route is signed for the conversation's session key: the plugin
-		# vouches the key with this site before it reads the artifact.
-		canvas_items = canvas_mod.persist_canvases(
-			assistant_msg_name,
-			final_content,
-			settings.agent_url or "",
-			frappe.db.get_value(CONV, conversation_id, "session_key") or "",
-		)
+		canvas_items = canvas_mod.persist_canvases(assistant_msg_name, final_content)
 		if canvas_items:
 			_publish_to_user(
 				user,
@@ -2554,17 +2546,10 @@ def _dashboard_theme_cheatsheet(theme_key: str) -> str:
 
 
 def _dashboard_has_canvas(conversation_id: str) -> bool:
-	"""Has any turn in this conversation already drawn an HTML canvas artifact?
+	"""Check for a saved HTML canvas in this conversation.
 
-	``persist_canvases`` stamps the assistant message's ``canvas`` JSON field for
-	every turn that published one, and that same field is what ``get_conversation``
-	hands the builder. Only an ``html`` item can render on the builder canvas, and
-	``generated_media`` stamps the SAME field with ``type: "image"`` items - so the
-	rule here is the client's (``builderCanvasFrame``): an image drawn in this
-	conversation is not a dashboard.
-
-	Fails to True on any error: an unreadable state must degrade to today's
-	build-immediately behaviour, never to re-interrogating the user every turn.
+	The builder reads the same message ``canvas`` field and renders only ``html`` items.
+	Return True on error so the builder can start without asking more questions.
 	"""
 	if not conversation_id:
 		return False
