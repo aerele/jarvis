@@ -269,7 +269,9 @@ class TestGetBalanceOn(FrappeTestCase):
 			patch("erpnext.accounts.utils.get_balance_on", return_value=5.0),
 			patch(
 				"frappe.db.get_value",
-				side_effect=_lookup({("Account", "company"): "_T-Co", ("Company", "default_currency"): "INR"}),
+				side_effect=_lookup(
+					{("Account", "company"): "_T-Co", ("Company", "default_currency"): "INR"}
+				),
 			) as lookup,
 		):
 			out = get_balance_on(account="_T-Acct", in_account_currency=False)
@@ -346,7 +348,9 @@ class TestGetBalanceOn(FrappeTestCase):
 		self.assertIn("could not be determined", out["currency_note"])
 		log_error.assert_called_once()
 		self.assertEqual(log_error.call_args.kwargs["title"], "jarvis.get_balance_on.currency_lookup")
-		self.assertIn("party_type=Customer party=_T-Cust company=_T-Co", log_error.call_args.kwargs["message"])
+		self.assertIn(
+			"party_type=Customer party=_T-Cust company=_T-Co", log_error.call_args.kwargs["message"]
+		)
 
 	def test_failed_error_log_write_still_gives_the_degraded_result_and_a_trace(self):
 		with (
