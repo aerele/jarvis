@@ -161,7 +161,10 @@ async function mountPage() {
 	return w;
 }
 
+// Freeze Date so the default From date, 30 days before today, differs from every fixed test date.
 beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(2026, 11, 20, 12));
 	api.getUserActivity.mockReset();
 	nav.route.query = {};
 	nav.push.mockClear();
@@ -172,6 +175,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	mounted.splice(0).forEach((w) => w.unmount());
+	vi.useRealTimers();
 });
 
 const lastCall = () => api.getUserActivity.mock.calls.at(-1)[0];

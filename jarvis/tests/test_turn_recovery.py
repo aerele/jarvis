@@ -648,11 +648,10 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 		self.assertEqual(args[1], self.conv.name)
 		self.assertEqual(args[3], "recovered")
 
-	def test_finalize_threads_media_rels_into_persist_rich_outputs(self):
-		# A recovered deferred image-gen reply (the agent runtime's image/video/music
-		# tools' unconditional background-detach abort - the turn parked here by
-		# the deadline/watchdog path when the yield-wait itself couldn't finish
-		# in time) must still seed its image, not just the text.
+	def test_finalize_never_takes_an_embedded_path_as_a_fetch_target(self):
+		# A recovered deferred image-gen reply names the file's path in free text. OD-10: the
+		# path is stripped from the text but never handed to persist_rich_outputs - the image,
+		# if the runtime posted one, arrives as a media block of THIS session (A1).
 		path = "/srv/test-gateway/media/tool-image-generation/x.png"
 		sess = self._fake_sess(
 			messages_by_key={
@@ -668,7 +667,8 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 		with patch("jarvis.chat.turn_handler.persist_rich_outputs") as rich:
 			self._run(sess)
 		rich.assert_called_once()
-		self.assertEqual(rich.call_args.kwargs.get("media_rels"), [path])
+		self.assertEqual(rich.call_args.kwargs.get("media_rels"), [])
+		self.assertEqual(rich.call_args.kwargs.get("media_urls"), [])  # a text-only window
 		row = self._row()
 		self.assertEqual(row.content, "Here it is.")
 

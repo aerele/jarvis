@@ -369,6 +369,56 @@ in the period (the switch is off, or no plain empty reply passed the rules). The
   with no reply text can wait on the desktop chat for the silent-run resync
   before its error card shows.
 
+### On-call: imagegen pull is off
+
+The bench no longer attaches images from the tenant-wide fleet pull to a chat turn (jarvis
+OD-7). The pull reads one `codex-home` that every user of the tenant shares and carries no
+session id, so it could show one user's generated image in another user's chat. Each call of
+`generated_media.persist_generated_images` now writes one INFO line on the logger
+`jarvis.chat.generated_media` (`logs/jarvis.chat.generated_media.log`, in the bench `logs/` and
+the site `logs/`):
+
+```
+imagegen pull skipped: no per-turn key message=<name> conversation=<name>
+```
+
+One line means one call: a retried finalize writes a second line. The line is at INFO and the
+logger is pinned to INFO, so it shows at the production log level. It is not an error and no
+Error Log row goes with it.
+
+- A user says "the image did not show": a codex image now arrives only as a gateway `image`
+  block. If the tenant's agent runtime does not send that block, the reply text stays and the
+  image does not show. Fix: upgrade the agent runtime on that tenant. Do not turn the pull back on.
+- Snapshot recovery can attach matching gateway media blocks from the recovered turn's window.
+- To see how often it runs: `grep -c "imagegen pull skipped" logs/jarvis.chat.generated_media.log`.
+- Do not revert this change to bring the images back. A revert re-opens the leak.
+
+### OD-10 rollout
+
+The bench fetches and attaches a gateway media block only if the decoded
+session key in its URL exactly matches the conversation's session key.
+The bench still strips `MEDIA:` lines and skips fetching stored `MEDIA:` paths.
+It accepts only HTTP 200, follows no redirects, and caps each fetch at 8 MiB.
+The limit is 8 matching blocks with distinct attachment IDs per reply.
+
+The bench half is closed. The gateway half (OD-10-4, the plugin's media-origin
+hooks) is still open and requires the agent runtime 2026.9.3 or later.
+
+1. Deploy the bench change first.
+2. Deploy the plugin with the OD-10-4 hooks once the fleet runs the agent runtime
+   2026.9.3 or later.
+
+#### On-call: gateway media refusals
+
+- `chat media: block refused` means the conversation has no session key
+  (`empty_key`) or the block belongs to another session (`other_session`).
+  Use the message and conversation IDs in the log to check session setup for
+  `empty_key` or gateway session routing for `other_session`.
+- `chat media: block refused (format drift)` means the URL shape or encoding
+  failed validation (`bad_shape` or `bad_escape`). A gateway change to the URL
+  format can cause this. Check the gateway and plugin versions. Do not loosen
+  the parser.
+
 ### Log lines
 
 These lines go to `logs/jarvis.chat.latency.log` (in the bench `logs/` and the

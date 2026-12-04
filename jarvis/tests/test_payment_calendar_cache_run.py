@@ -73,6 +73,7 @@ class RunCase(SideCase):
 		self.clock = Clock()
 		self.script = []
 		self.released = []
+		self.start(patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44}))
 		self.digest = read_log.company_digest(self.company)
 		self.addCleanup(self.drop_skip_memos)
 		self.drop_skip_memos()
@@ -80,7 +81,7 @@ class RunCase(SideCase):
 		fixed = {
 			"_clock": self.clock,
 			"_scheduler_inactive": lambda: False,
-			"_tdr_running": lambda: False,
+			"_tdr_running": lambda company: False,
 			"_free_disk_bytes": lambda: 10**15,
 			"_control": lambda company, side: cache_refresh.Control(
 				frozenset({"Sales Invoice"}), CONTROL_LINES
@@ -407,12 +408,12 @@ class TestSkips(RunCase):
 		self.assertEqual(frappe.db.sql(f"select count(*) from `tab{HEAD}`")[0][0], 0)
 
 	def test_a_preflight_skip_makes_no_generation_and_frees_the_slot(self):
-		with patch.object(cache_refresh, "_tdr_running", lambda: True):
+		with patch.object(cache_refresh, "_tdr_running", lambda company: True):
 			self.skipped("deletion_running")
 		self.assertEqual(len(self.released), 1)
 
 	def test_a_running_deletion_is_no_failure_and_sets_no_memo(self):
-		with patch.object(cache_refresh, "_tdr_running", lambda: True):
+		with patch.object(cache_refresh, "_tdr_running", lambda company: True):
 			self.skipped("deletion_running")
 			self.skipped("deletion_running")
 		frappe.db.rollback()

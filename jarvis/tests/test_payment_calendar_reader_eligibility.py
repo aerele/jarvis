@@ -1,14 +1,15 @@
 """OC2: the built-in reader serves only users for whom the report narrows nothing; unknown means no."""
 
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import frappe
 
-from jarvis.payment_calendar import compatibility, eligibility
+from jarvis.payment_calendar import compatibility, eligibility, permissions
 from jarvis.payment_calendar.errors import ReaderFallback
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
-from jarvis.tests.payment_calendar_majors import GATE_NO_MASKED_FIELDS, v16_only
+from jarvis.tests.payment_calendar_majors import GATE_NO_MASKED_FIELDS, IS_V15, v16_only
 
 COMPANY = "Acme"
 RESTRICTION = "erpnext.stock.doctype.company_restriction.company_restriction."
@@ -30,6 +31,8 @@ def inputs(**overrides):
 		"linked_doctypes": frozenset({"Territory", "Customer Group", "Warehouse", "Cost Center"}),
 		"column_match_filters": {},
 		"masked_report_fields": False,
+		"shared_only": False,
+		"ledger_unreadable": False,
 	}
 	base.update(overrides)
 	return base
@@ -44,16 +47,19 @@ def permitted_all(doctype, *args, **kwargs):
 def unrestricted_fields(test):
 	"""Make the field gate independent of live site meta (permlevels, masks) for this test case.
 
-	`test.masked` maps a doctype to the fields the patched Meta.get_masked_fields reports.
+	`test.masked` maps a doctype to the fields the patched Meta.get_masked_fields reports. Frappe 15 has
+	no such method and the reader does not call it there, so it is patched only where it exists.
 	"""
 	test.masked = {}
-	for target, kwargs in (
-		("jarvis.payment_calendar.eligibility.get_permitted_fields", {"side_effect": permitted_all}),
-		(
-			"frappe.model.meta.Meta.get_masked_fields",
-			{"autospec": True, "side_effect": lambda meta, *a, **k: test.masked.get(meta.name, [])},
-		),
-	):
+	patches = [("jarvis.payment_calendar.eligibility.get_permitted_fields", {"side_effect": permitted_all})]
+	if compatibility.has_native_field_masks():
+		patches.append(
+			(
+				"frappe.model.meta.Meta.get_masked_fields",
+				{"autospec": True, "side_effect": lambda meta, *a, **k: test.masked.get(meta.name, [])},
+			)
+		)
+	for target, kwargs in patches:
 		patcher = patch(target, **kwargs)
 		patcher.start()
 		test.addCleanup(patcher.stop)
@@ -225,9 +231,40 @@ class TestIneligibilityReasons(TestCase):
 				["column_filter", "company_permission", "incomplete_scope"],
 			),
 		]
+		rows.append(("shares only", {"shared_only": True}, ["shared_only"]))
+		rows.append(("ledger unreadable", {"ledger_unreadable": True}, ["ledger_unreadable"]))
 		for label, overrides, expected in rows:
 			with self.subTest(label):
 				self.assertEqual(eligibility.ineligibility_reasons(**inputs(**overrides)), expected)
+
+	def test_the_two_permission_inputs_of_s6_are_required(self):
+		"""A caller that forgets one must fail, not be eligible."""
+		for name in ("shared_only", "ledger_unreadable"):
+			kwargs = inputs()
+			del kwargs[name]
+			with self.subTest(name), self.assertRaises(TypeError):
+				eligibility.ineligibility_reasons(**kwargs)
+
+	def test_the_ledger_read_rule_is_for_frappe_15_where_today_refuses(self):
+		"""Frappe 15 raises for a user with neither `read` nor `select` on the ledger, and narrows an owner-only
+		role to its own lines; Frappe 16 does not, so nothing changes there."""
+		cases = (
+			("15", {}, True),
+			("15", {"read": 1}, False),
+			("15", {"select": 1}, False),
+			("15", {"write": 1}, True),
+			("15", {"read": 1, "if_owner": {"read": 1}}, True),
+			("15", {"read": 1, "if_owner": {"report": 1}}, False),
+			("16", {}, False),
+			("16", {"read": 1, "if_owner": {"read": 1}}, False),
+		)
+		for major, perms, expected in cases:
+			with (
+				self.subTest(major=major, perms=perms),
+				patch.object(frappe, "__version__", f"{major}.0.0"),
+				patch.object(eligibility, "get_role_permissions", return_value=perms),
+			):
+				self.assertEqual(eligibility._ledger_unreadable(), expected)
 
 	def test_guarded_doctypes_are_each_checked_for_query_hooks(self):
 		for doctype in eligibility.GUARDED_DOCTYPES:
@@ -248,9 +285,9 @@ class TestIneligibilityReasons(TestCase):
 
 	def test_the_audited_source_names_are_derived_from_the_audited_hooks(self):
 		every_path = {path for paths in eligibility.AUDITED_HOOKS.values() for path in paths}
-		self.assertEqual(set(eligibility._AUDITED_SOURCE_NAMES), every_path)
-		self.assertEqual(len(eligibility._AUDITED_SOURCE_NAMES), 4)
-		self.assertEqual(list(eligibility._AUDITED_SOURCE_NAMES), sorted(every_path))
+		self.assertEqual(set(eligibility.AUDITED_SOURCE_NAMES), every_path)
+		self.assertEqual(len(eligibility.AUDITED_SOURCE_NAMES), 4)
+		self.assertEqual(list(eligibility.AUDITED_SOURCE_NAMES), sorted(every_path))
 
 	def test_audited_hooks_are_the_company_restriction_functions(self):
 		self.assertEqual(
@@ -265,9 +302,125 @@ class TestIneligibilityReasons(TestCase):
 		)
 
 
+class TestColumnMatchFilters(TestCase):
+	"""Class A of the first v15 probe: Frappe 15 raises for a column doctype the user cannot read."""
+
+	DOCTYPES = ["Account", "Supplier Group", "Territory"]
+
+	def ask(self, version, behaviour, doctypes=None):
+		"""`_column_match_filters` under a patched Frappe major; `behaviour` maps a doctype to its answer or error."""
+		calls = []
+
+		def fake(asked, user):
+			calls.append(list(asked))
+			found = {}
+			for doctype in asked:
+				answer = behaviour[doctype]
+				if isinstance(answer, Exception):
+					raise answer
+				if answer:
+					found[doctype] = answer
+			return found
+
+		with (
+			patch.object(frappe, "__version__", version),
+			patch("frappe.desk.query_report.get_user_match_filters", side_effect=fake),
+		):
+			try:
+				return eligibility._column_match_filters(doctypes or self.DOCTYPES, "someone"), calls
+			except Exception as exc:
+				return exc, calls
+
+	def test_frappe_15_skips_a_doctype_the_user_cannot_read_and_keeps_the_other_filters(self):
+		denied = frappe.PermissionError("No permission to read Supplier Group")
+		found, calls = self.ask(
+			"15.127.1", {"Account": [{"Account": ["A-1"]}], "Supplier Group": denied, "Territory": denied}
+		)
+		self.assertEqual(found, {"Account": [{"Account": ["A-1"]}]})
+		self.assertEqual(calls, [["Account"], ["Supplier Group"], ["Territory"]])
+
+	def test_frappe_15_with_nothing_denied_answers_as_one_call_would(self):
+		found, _ = self.ask(
+			"15.127.1",
+			{"Account": [{"Account": ["A-1"]}], "Supplier Group": None, "Territory": [{"Territory": ["T"]}]},
+		)
+		self.assertEqual(found, {"Account": [{"Account": ["A-1"]}], "Territory": [{"Territory": ["T"]}]})
+
+	def test_frappe_15_does_not_swallow_any_other_error(self):
+		boom = RuntimeError("database gone")
+		error, _ = self.ask("15.127.1", {"Account": boom, "Supplier Group": None, "Territory": None})
+		self.assertIs(error, boom)
+
+	def test_other_majors_ask_once_for_all_doctypes_and_let_an_error_through(self):
+		for version in ("16.56.0", "17.0.0-dev"):
+			with self.subTest(version=version):
+				found, calls = self.ask(
+					version, {"Account": [{"Account": ["A-1"]}], "Supplier Group": None, "Territory": None}
+				)
+				self.assertEqual(found, {"Account": [{"Account": ["A-1"]}]})
+				self.assertEqual(calls, [self.DOCTYPES])
+				denied = frappe.PermissionError("No permission to read Supplier Group")
+				error, _ = self.ask(version, {"Account": None, "Supplier Group": denied, "Territory": None})
+				self.assertIs(error, denied)
+
+
+class TestReportFilterColumnsWiring(TestCase):
+	"""AC-5b on develop CI: every call of Frappe's per-row filter goes through `report_filter_columns`."""
+
+	COLUMNS = [
+		{"fieldname": "party_type", "fieldtype": "Link", "options": "DocType"},
+		{"fieldname": "party_account", "fieldtype": "Link", "options": "Account"},
+	]
+
+	def filtered_columns(self, call):
+		with patch("frappe.desk.query_report.get_filtered_data", return_value=[]) as filtered:
+			for version, expected_type in (("15.127.1", "Data"), ("16.56.0", "Link")):
+				filtered.reset_mock()
+				with patch.object(frappe, "__version__", version):
+					call()
+				columns = filtered.call_args.args[1]
+				self.assertEqual(columns[0]["fieldtype"], expected_type, version)
+				self.assertEqual(columns[1], self.COLUMNS[1], version)
+
+	def test_the_publish_check_reads_the_report_filter_columns(self):
+		from jarvis.payment_calendar import sources
+
+		engine = SimpleNamespace(columns=self.COLUMNS, filters=SimpleNamespace(company="X"))
+		self.filtered_columns(
+			lambda: sources._visible_rows(engine, SimpleNamespace(ref_doctype="Report"), [])
+		)
+
+	def test_the_read_path_proof_check_reads_the_report_filter_columns(self):
+		from jarvis.payment_calendar import access
+
+		self.filtered_columns(
+			lambda: access._check_proofs(SimpleNamespace(ref_doctype="Report"), self.COLUMNS, [], "someone")
+		)
+
+
 class TestLinkedDoctypes(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
+
+	def test_report_filter_columns_changes_only_the_columns_of_frappe_15(self):
+		columns = [
+			{"fieldname": "party_type", "fieldtype": "Link", "options": "DocType"},
+			{"fieldname": "party_account", "fieldtype": "Link", "options": "Account"},
+		]
+		with patch.object(frappe, "__version__", "15.127.1"):
+			filtered = permissions.report_filter_columns(columns)
+		self.assertEqual(filtered[0], {"fieldname": "party_type", "fieldtype": "Data", "options": None})
+		self.assertEqual(filtered[1], columns[1])
+		for version in ("16.56.0", "17.0.0-dev", "14.0.0"):
+			with self.subTest(version=version), patch.object(frappe, "__version__", version):
+				self.assertIs(permissions.report_filter_columns(columns), columns)
+
+	def test_linked_doctypes_read_the_report_filter_columns(self):
+		columns = [{"fieldname": "zebra", "fieldtype": "Link", "options": "Zebra Doctype"}]
+		self.assertIn("Zebra Doctype", eligibility.linked_doctypes(columns, ["Customer"]))
+		with patch.object(permissions, "report_filter_columns", return_value=[]) as filtered:
+			self.assertNotIn("Zebra Doctype", eligibility.linked_doctypes(columns, ["Customer"]))
+		filtered.assert_called_once_with(columns)
 
 	def test_header_link_targets_columns_party_types_and_dimensions_are_linked(self):
 		columns = [
@@ -297,7 +450,6 @@ class TestLinkedDoctypes(TestCase):
 				self.assertLessEqual(fields, set(frappe.get_meta(doctype).get_valid_columns()))
 
 
-@v16_only(GATE_NO_MASKED_FIELDS)
 class TestReaderIneligibility(TestCase):
 	"""The wrapper, with live permissions on a fixture company."""
 
@@ -344,7 +496,7 @@ class TestReaderIneligibility(TestCase):
 		self.assertTrue(all(name.startswith(RESTRICTION) for name in names))
 
 	def test_a_pin_drift_of_the_audited_sources_is_ineligible_only_when_a_hook_is_registered(self):
-		self.pin_drift.return_value = list(eligibility._AUDITED_SOURCE_NAMES)
+		self.pin_drift.return_value = list(eligibility.AUDITED_SOURCE_NAMES)
 		hooks = {"permission_query_conditions": {"*": [AUDITED_QUERY]}, "has_permission": {}}
 		real = frappe.get_hooks
 
@@ -352,7 +504,59 @@ class TestReaderIneligibility(TestCase):
 			return hooks[kind] if kind in hooks else real(kind, *args, **kwargs)
 
 		with patch("frappe.get_hooks", get_hooks):
-			self.assertEqual(self.reasons(), ["permission_hook"])
+			# D-S6-4: on Frappe 15 the audited `"*"` query hook is kept (no audit of it exists there), so the
+			# scope check also reports `custom_accounting_scope`; on 16 it is dropped for this user.
+			expected = ["incomplete_scope", "permission_hook"] if IS_V15 else ["permission_hook"]
+			self.assertEqual(self.reasons(), expected)
+
+	def test_eligibility_link_doctypes_come_from_the_report_filter_columns(self):
+		"""AC-5b: a Link-to-DocType column (the AP/AR party_type and voucher_type on ERPNext 15) never reaches
+		Frappe's match filter, which throws for a user who is not a System Manager."""
+		user = self.fx.user()
+		frappe.set_user(user)
+		columns = [
+			{"fieldname": "party_type", "fieldtype": "Link", "options": "DocType"},
+			{"fieldname": "territory", "fieldtype": "Link", "options": "Territory"},
+		]
+		with (
+			patch.object(
+				permissions, "report_filter_columns", side_effect=permissions.row_filter_columns
+			) as filtered,
+			patch("frappe.desk.query_report.get_user_match_filters", return_value={}) as match,
+		):
+			self.reasons(columns)
+		filtered.assert_called()
+		self.assertEqual(match.call_args.args[0], ["Territory"])
+
+	def test_a_user_without_a_ledger_read_is_ineligible(self):
+		with patch.object(eligibility, "_ledger_unreadable", return_value=True):
+			self.assertEqual(self.reasons(), ["ledger_unreadable"])
+		with patch.object(eligibility, "_ledger_unreadable", return_value=False):
+			self.assertEqual(self.reasons(), [])
+
+	def test_a_user_who_reads_a_voucher_only_through_shares_is_ineligible(self):
+		real = frappe.has_permission
+		for doctype in eligibility._HEADER_DOCTYPES:
+
+			def has_permission(dt, ptype=None, *args, doctype=doctype, **kwargs):
+				if dt == doctype and ptype == "read":
+					return not kwargs.get("ignore_share_permissions")
+				return real(dt, ptype, *args, **kwargs)
+
+			with self.subTest(doctype), patch("frappe.has_permission", has_permission):
+				self.assertEqual(self.reasons(), ["shared_only"])
+
+	def test_a_user_who_reads_a_voucher_with_or_without_shares_is_not_flagged(self):
+		real = frappe.has_permission
+		for readable in (True, False):
+
+			def has_permission(dt, ptype=None, *args, readable=readable, **kwargs):
+				if dt == "Sales Invoice" and ptype == "read":
+					return readable
+				return real(dt, ptype, *args, **kwargs)
+
+			with self.subTest(readable=readable), patch("frappe.has_permission", has_permission):
+				self.assertNotIn("shared_only", self.reasons())
 
 	def test_a_customer_permission_is_ineligible_with_incomplete_scope(self):
 		user = self.fx.user()
@@ -461,15 +665,17 @@ class TestReaderIneligibility(TestCase):
 				"disabled": 0,
 			}
 		).insert(ignore_permissions=True)
-		frappe.client_cache.delete_value("server_script_map")
-		self.addCleanup(frappe.client_cache.delete_value, "server_script_map")
+		# Frappe 16 keeps the map in the client cache, Frappe 15 in the site cache.
+		cache = getattr(frappe, "client_cache", frappe.cache)
+		cache.delete_value("server_script_map")
+		self.addCleanup(cache.delete_value, "server_script_map")
 		self.assertEqual(self.reasons(), ["permission_hook"])
 
 	def test_pins_proved_by_the_caller_are_not_checked_again(self):
 		for proved in (True, False):
 			with self.subTest(proved=proved):
 				self.pin_drift.reset_mock()
-				self.pin_drift.return_value = list(eligibility._AUDITED_SOURCE_NAMES)
+				self.pin_drift.return_value = list(eligibility.AUDITED_SOURCE_NAMES)
 				hooks = {"permission_query_conditions": {"*": [AUDITED_QUERY]}, "has_permission": {}}
 				real = frappe.get_hooks
 
@@ -481,7 +687,9 @@ class TestReaderIneligibility(TestCase):
 						self.fx.company, "Receivable", [], audited_sources_ok=proved
 					)
 				self.pin_drift.assert_not_called()
-				self.assertEqual(found, [] if proved else ["permission_hook"])
+				# D-S6-4: on Frappe 15 the kept audited hook adds `incomplete_scope` whatever `proved` says.
+				scope = ["incomplete_scope"] if IS_V15 else []
+				self.assertEqual(found, [*scope, *([] if proved else ["permission_hook"])])
 
 	def test_any_unreadable_input_is_unknown(self):
 		for target in (
@@ -576,7 +784,6 @@ class TestReaderIneligibility(TestCase):
 					self.reasons()
 
 
-@v16_only(GATE_NO_MASKED_FIELDS)
 class TestReaderFieldsRestricted(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
@@ -589,6 +796,32 @@ class TestReaderFieldsRestricted(TestCase):
 	def test_unrestricted_administrator(self):
 		self.assertFalse(eligibility.reader_fields_restricted())
 
+	def test_masks_are_not_asked_where_the_source_has_none(self):
+		with (
+			patch.object(compatibility, "has_native_field_masks", return_value=False),
+			patch(
+				"frappe.model.meta.Meta.get_masked_fields",
+				side_effect=AssertionError("asked for masks"),
+				create=True,
+			),
+		):
+			self.assertFalse(eligibility.reader_fields_restricted())
+			# The permlevel part still applies.
+			with patch.object(
+				eligibility,
+				"get_permitted_fields",
+				lambda dt, *a, **k: sorted(eligibility.READER_FIELDS[dt])[:-1],
+			):
+				self.assertTrue(eligibility.reader_fields_restricted())
+
+	@v16_only(GATE_NO_MASKED_FIELDS)
+	def test_masks_are_asked_where_the_source_has_them(self):
+		self.assertTrue(compatibility.has_native_field_masks())
+		with patch("frappe.model.meta.Meta.get_masked_fields", return_value=[]) as asked:
+			self.assertFalse(eligibility.reader_fields_restricted())
+		self.assertEqual(asked.call_count, len(eligibility.READER_FIELDS))
+
+	@v16_only(GATE_NO_MASKED_FIELDS)
 	def test_a_masked_field_the_reader_reads_is_restricted(self):
 		for doctype, fieldname in (
 			("Sales Invoice", "outstanding_amount"),
@@ -600,6 +833,7 @@ class TestReaderFieldsRestricted(TestCase):
 				self.masked = {doctype: [frappe._dict(fieldname=fieldname)]}
 				self.assertTrue(eligibility.reader_fields_restricted())
 
+	@v16_only(GATE_NO_MASKED_FIELDS)
 	def test_a_masked_field_the_reader_does_not_read_is_not_restricted(self):
 		self.masked = {"Sales Invoice": [frappe._dict(fieldname="remarks")]}
 		self.assertFalse(eligibility.reader_fields_restricted())
@@ -619,7 +853,6 @@ class TestReaderFieldsRestricted(TestCase):
 				self.assertTrue(eligibility.reader_fields_restricted())
 
 
-@v16_only(GATE_NO_MASKED_FIELDS)
 class TestReaderFieldsRestrictedThroughFrappe(TestCase):
 	"""The real get_permitted_fields path; the permlevel grant is patched, so no shared state changes."""
 
@@ -629,9 +862,10 @@ class TestReaderFieldsRestrictedThroughFrappe(TestCase):
 		frappe.db.savepoint("calendar_permlevel")
 		self.addCleanup(frappe.db.rollback, save_point="calendar_permlevel")
 		self.addCleanup(frappe.set_user, "Administrator")
-		patcher = patch("frappe.model.meta.Meta.get_masked_fields", return_value=[])
-		patcher.start()
-		self.addCleanup(patcher.stop)
+		if compatibility.has_native_field_masks():
+			patcher = patch("frappe.model.meta.Meta.get_masked_fields", return_value=[])
+			patcher.start()
+			self.addCleanup(patcher.stop)
 
 	def test_a_user_without_the_permlevel_of_a_reader_field_is_restricted(self):
 		user = CalendarFixtures().user()

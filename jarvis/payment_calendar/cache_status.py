@@ -8,7 +8,10 @@ The status shows, per company and side: the state (`fresh`, `due`, `running`, `m
 current generation, the last outcome and failure class, the failure count and backoff level, the generation counts
 by state, the duration p95 of the last `P95_DAYS` days, and the last oracle outcome with the nights counted on the
 deployed build. A generation above the measured size (`cache_state.within_measured_size`) is no night: the side
-shows `size_gate` (`within` or `above_measured`, by its current generation). At the top: the switch, the build,
+shows `size_gate` (`within` or `above_measured`, by its current generation). Bucket mode (S4 B5): the top level
+shows `buckets_flag`; a side shows `bucket_hint` (stored and live for this build), `bucket_hint_holds` (live and not
+older than `cache.HINT_MAX_AGE_S`), the state `night_pending` (a bucketed side that waits for its night) and
+`bucket_build` (its newest bucket generation), all read only when the columns exist. At the top: the switch, the build,
 the lane (`day_lane` is `live` or `absent`; `refresh` is `day+night` or `night-only`, the bench with no day lane
 whose generation ages by day), and the skip counters of today and yesterday (`cache.count_skip`).
 
@@ -64,6 +67,7 @@ def build_status() -> dict:
 	return {
 		"mode": settings.mode,
 		"effective_mode": settings.effective_mode,
+		"buckets_flag": cache_state.buckets_enabled(),
 		"full_cadence": settings.full_cadence,
 		"build": routing.cache_build(),
 		"lane": {"workers": workers, "live": live},
@@ -156,6 +160,9 @@ def _side(company, side, settings, head, metric, latest, counts, oracle, p95, ga
 		"last_outcome": latest.get("outcome"),
 		"failure_class": latest.get("failure_class"),
 		"failure_trace": latest.get("failure_trace"),
+		"bucket_build": latest.get("bucket_build"),
+		"bucket_hint": bool(head and head.bucket_hint),
+		"bucket_hint_holds": bool(head and cache.hint_holds(head)),
 		"bytes": latest.get("bytes"),
 		"generations": counts,
 		"oracle": oracle,
@@ -170,6 +177,8 @@ def _state(head, settings) -> str:
 		return "running"
 	if head.memo_live:
 		return "backoff" if head.last_failure == "history_too_large" else "memo"
+	if cache.hint_holds(head):
+		return "night_pending"
 	return "due" if cache.stale(head, settings) else "fresh"
 
 
@@ -207,22 +216,44 @@ def head_metrics() -> dict:
 
 
 def latest_generations() -> dict:
-	"""The newest generation of each side: its state, outcome, failure class and bytes."""
+	"""The newest generation of each side: its state, outcome, failure class and bytes.
+
+	`bucket_build` is the newest generation of the side that was built in buckets (a failed attempt after it does
+	not hide it), or None; it is read only when the migrate has added the columns.
+	"""
 	rows = frappe.db.sql(
 		"SELECT g.company, g.side, g.state, g.outcome, g.failure_class, g.bytes, g.failure_trace "
 		f"FROM `tab{GENERATION}` g JOIN (SELECT MAX(name) AS newest FROM `tab{GENERATION}` "
 		"GROUP BY company, side) n ON g.name = n.newest"
 	)
-	return {
+	found = {
 		(company, side): {
 			"state": state,
 			"outcome": outcome,
 			"failure_class": failure,
 			"bytes": size,
 			"failure_trace": trace,
+			"bucket_build": None,
 		}
 		for company, side, state, outcome, failure, size, trace in rows
 	}
+	if not cache_store.bucket_columns_exist():
+		return found
+	for company, side, number, state, count, merges, largest, spill in frappe.db.sql(
+		"SELECT g.company, g.side, g.name, g.state, g.bucket_count, g.bucket_merges, g.max_bucket_mb, g.spill_bytes "
+		f"FROM `tab{GENERATION}` g JOIN (SELECT MAX(name) AS newest FROM `tab{GENERATION}` "
+		"WHERE build_mode = 'buckets' GROUP BY company, side) n ON g.name = n.newest"
+	):
+		if (company, side) in found:
+			found[(company, side)]["bucket_build"] = {
+				"generation": number,
+				"state": state,
+				"buckets": count or 0,
+				"merges": merges or 0,
+				"max_bucket_mb": largest or 0,
+				"spill_bytes": spill or 0,
+			}
+	return found
 
 
 def generation_counts() -> dict:
@@ -261,8 +292,9 @@ def nearest_rank(values: list, share: float):
 def oracle_records(days: int = ORACLE_DAYS) -> list[dict]:
 	"""The stored night records of the last `days` days, newest first. Name-free: fixed words and counts only."""
 	records = []
-	for company, side, generation, build, age, text, lines, rows in frappe.db.sql(
-		f"SELECT company, side, name, cache_build, TIMESTAMPDIFF(SECOND, as_of, NOW(6)), shadow, ledger_lines, row_count "
+	mode_column = "build_mode" if cache_store.bucket_columns_exist() else "NULL"
+	for company, side, generation, build, age, text, lines, rows, mode in frappe.db.sql(
+		f"SELECT company, side, name, cache_build, TIMESTAMPDIFF(SECOND, as_of, NOW(6)), shadow, ledger_lines, row_count, {mode_column} "
 		f"FROM `tab{GENERATION}` FORCE INDEX (as_of) WHERE shadow IS NOT NULL AND shadow != '' AND state != 'purged' "
 		"AND as_of >= NOW(6) - INTERVAL %s DAY ORDER BY name DESC LIMIT %s",
 		(days, MAX_GENERATIONS),
@@ -274,7 +306,7 @@ def oracle_records(days: int = ORACLE_DAYS) -> list[dict]:
 				"generation": generation,
 				"cache_build": build,
 				"age_s": age,
-				"within_size": cache_state.within_measured_size(side, lines or 0, rows or 0),
+				"within_size": cache_state.within_measured_size(side, lines or 0, rows or 0, mode),
 				**_record(text),
 			}
 		)
@@ -317,11 +349,12 @@ def oracle_by_side() -> dict:
 def size_gates() -> dict:
 	"""`{(company, side): "within" | "above_measured"}` by the current generation of each head."""
 	gates = {}
-	for company, side, lines, rows in frappe.db.sql(
-		"SELECT g.company, g.side, g.ledger_lines, g.row_count "
+	mode_column = "g.build_mode" if cache_store.bucket_columns_exist() else "NULL"
+	for company, side, lines, rows, mode in frappe.db.sql(
+		f"SELECT g.company, g.side, g.ledger_lines, g.row_count, {mode_column} "
 		f"FROM `tab{GENERATION}` g JOIN `tab{HEAD}` h ON g.name = h.current_generation"
 	):
-		within = cache_state.within_measured_size(side, lines or 0, rows or 0)
+		within = cache_state.within_measured_size(side, lines or 0, rows or 0, mode)
 		gates[(company, side)] = WITHIN if within else ABOVE_MEASURED
 	return gates
 

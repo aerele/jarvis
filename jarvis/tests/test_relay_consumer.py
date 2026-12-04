@@ -509,7 +509,7 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out, {"kind": "relay:final", "text": "done", "yield_continuation": True})
 
-	def test_final_extracts_and_strips_embedded_media_path(self):
+	def test_final_strips_embedded_media_path_without_a_fetch_target(self):
 		from jarvis.tests._gateway_fixtures import TEST_PROFILE
 
 		path = TEST_PROFILE.media_root + "tool-image-generation/x---abcd1234.png"
@@ -526,7 +526,9 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out["kind"], "relay:final")
 		self.assertEqual(out["text"], "Here it is.")
-		self.assertEqual(out["media_rels"], [path])
+		# OD-10: the path is stripped from the text but never handed on for a fetch
+		self.assertNotIn("media_rels", out)
+		self.assertNotIn(path, out["text"])
 		self.assertNotIn("/home/node", out["text"])
 
 	def test_different_session_key_never_consumed(self):

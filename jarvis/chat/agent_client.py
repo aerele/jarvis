@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 import time
 import uuid
@@ -589,12 +588,8 @@ def _chat_final_failed(payload: dict, text: str | None) -> bool:
 	  * a final that DOES carry an assistant message with no text and a non-error
 	    ``stopReason`` stays a normal empty-text relay:final.
 
-	A turn that produced no assistant text at all is NOT distinguishable here
-	from a hypothetical rich-output-only success - agent omits ``message``
-	for both. Surfacing the failure is the safer of the two: today's silence
-	renders a failed turn as an in-progress one that never resolves, whereas the
-	worst case in the other direction is an honest error on a turn that said
-	nothing anyway."""
+	A final without a ``message`` gives the worker no content to deliver.
+	Treat it as a failure so the client can clear the in-progress state."""
 	if isinstance(text, str) and text.strip() == _STREAM_ERROR_SENTINEL:
 		return True
 	if text:
@@ -643,28 +638,21 @@ def _is_yield_aborted_final(payload: dict, text: str | None) -> bool:
 # BLOCK on the final chat message, not text - the runtime's own
 # buildManagedMediaBlock: {"type":"image"|"audio"|"video", "url": ..., ...} or
 # {"type":"attachment","attachment":{"url": ..., ...}} for a document. The url
-# is a RELATIVE path served by the tenant's own gateway (same host as
-# agent_url, same bearer token Jarvis already holds) - never an absolute URL,
-# a traversal, or any other prefix.
-_MEDIA_URL_RE = re.compile(r"^/api/chat/media/outgoing/[A-Za-z0-9%._~:@-]+/[0-9a-f-]{36}/full")
-# Mirrors generated_media._MAX_MEDIA_PER_TURN (a separate cap: these blocks are
-# a distinct delivery mechanism from the native MEDIA:/embedded-path markers).
-_MAX_MEDIA_URLS_PER_TURN = 8
-
-
-def _valid_media_url(url) -> bool:
-	if not isinstance(url, str) or not url:
-		return False
-	if ".." in url or "\\" in url:
-		return False
-	return bool(_MEDIA_URL_RE.match(url))
+# is a relative path served by the tenant's gateway.
+def _is_outgoing_media_candidate(url) -> bool:
+	return (
+		isinstance(url, str)
+		and url.startswith("/api/chat/media/outgoing/")
+		and "\\" not in url
+		and ".." not in url.split("/")
+	)
 
 
 def _chat_final_media_urls(payload: dict) -> list[dict]:
-	"""Extract qualifying media/attachment blocks from a chat final's
-	``message.content``: ``{"url": <relative path>, "mime_type": <str|None>}``,
-	capped per turn. A block with a missing/invalid url (absolute, traversal,
-	wrong prefix) is silently skipped - never fetched, never raises."""
+	"""Extract outgoing block candidates from a chat final's ``message.content``.
+	The seeder checks the full URL shape, records refusals and caps fetches
+	after the session check. Keep candidates with a changed shape in this
+	namespace so the seeder can report format drift."""
 	msg = payload.get("message")
 	if not isinstance(msg, dict):
 		return []
@@ -685,11 +673,9 @@ def _chat_final_media_urls(payload: dict) -> list[dict]:
 			url, mime = att.get("url"), att.get("mimeType")
 		else:
 			continue
-		if not _valid_media_url(url):
+		if not _is_outgoing_media_candidate(url):
 			continue
 		out.append({"url": url, "mime_type": mime})
-		if len(out) >= _MAX_MEDIA_URLS_PER_TURN:
-			break
 	return out
 
 
@@ -1593,15 +1579,15 @@ class AgentSession:
 							"error": failed_final_error(failure_detail),
 						}
 						return
-					# Not a failed-final -> consume the MEDIA marker, redact the surfaced
-					# reply + fire the once-per-turn tripwire (classification ran on raw
-					# text). media_rels rides the terminal so the worker seeds the image.
-					_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=run_id)
+					# Strip marker lines and redact the reply. The worker uses the marker
+					# flag to clear streamed text and seeds media from gateway blocks.
+					_red, _rels, marker_count = egress_rules.redact_final_with_media(text, run_id=run_id)
 					_final = {"kind": "relay:final", "text": _red}
-					if _rels:  # fetchable media -> seed downstream (only set when present)
+					if _rels:  # Reserved payload field. Path detection returns an empty list.
 						_final["media_rels"] = _rels
-					if _marked:  # any MEDIA: line stripped -> force the content overwrite
+					if marker_count:
 						_final["marker_stripped"] = True
+						_final["marker_count"] = marker_count
 					_urls = _chat_final_media_urls(payload)
 					if _urls:  # gateway-attached image/video/audio/document content blocks
 						_final["media_urls"] = _urls
@@ -1672,7 +1658,7 @@ class AgentSession:
 		user was never shown it running.
 
 		NEVER raises. Terminal yields (mirrors ``relay_turn_events``):
-		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True}
+		  {"kind": "relay:final", "text": str, media_rels?: [...], marker_stripped?: True, marker_count?: int}
 		  {"kind": "relay:error", "state": "error"|"aborted"|"failed_final", "error": str}
 		  {"kind": "relay:interrupted", "reason": "deadline"|"transport"|"cancelled"}
 		"""
@@ -1705,12 +1691,15 @@ class AgentSession:
 						"state": "failed_final",
 						"error": failed_final_error(None),
 					}
-				_red, _rels, _marked = egress_rules.redact_final_with_media(text, run_id=payload.get("runId"))
+				_red, _rels, marker_count = egress_rules.redact_final_with_media(
+					text, run_id=payload.get("runId")
+				)
 				out: dict[str, Any] = {"kind": "relay:final", "text": _red}
 				if _rels:
 					out["media_rels"] = _rels
-				if _marked:
+				if marker_count:
 					out["marker_stripped"] = True
+					out["marker_count"] = marker_count
 				_urls = _chat_final_media_urls(payload)
 				if _urls:  # gateway-attached image/video/audio/document content blocks
 					out["media_urls"] = _urls
