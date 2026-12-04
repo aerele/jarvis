@@ -185,6 +185,7 @@
 					<span v-if="timestamp" class="jv-msg-when">{{ timestamp }}</span>
 				</div>
 				<slot name="above-body" />
+				<slot :name="noticeBefore" />
 				<!-- v-html body: markdown (chat, bodyClass="jv-md") or bare
 				     Helpdesk HTML (support, bodyClass="jv-html"). Both style
 				     blocks live in this component's scoped <style> and use
@@ -197,6 +198,7 @@
 					v-html="html"
 					@click="onBodyClick"
 				></div>
+				<slot :name="noticeAfter" />
 				<slot name="below-body" />
 				<!-- Built-in trailer (attachments + Copy bar) for consumers that
 				     do NOT take over the post-body region via #below-body — i.e.
@@ -300,6 +302,9 @@ const props = defineProps({
 	// Which body-style block `html` gets: 'jv-md' (markdown, chat) or
 	// 'jv-html' (bare element HTML, support tickets). Both variants.
 	bodyClass: { type: String, default: "jv-md" },
+	// #notice: a status or error card for the reply, above the body by default. A reply cut off
+	// mid-answer shows what it wrote first (noticeAfterBody), then the card.
+	noticeAfterBody: { type: Boolean, default: false },
 	// Plain bubble text — the variant="bubble" body when no `html` is passed.
 	// Chat always uses this branch.
 	text: { type: String, default: "" },
@@ -349,6 +354,10 @@ const emit = defineEmits([
 // built-in attachments + Copy trailer must yield to avoid double-rendering.
 const slots = useSlots();
 const hasBelowBody = computed(() => !!slots["below-body"]);
+// The #notice slot has an outlet before and one after the body; the unused one takes a name no
+// caller fills, so it renders nothing (a v-if would add a comment node to the row markup).
+const noticeBefore = computed(() => (props.noticeAfterBody ? "notice-unused" : "notice"));
+const noticeAfter = computed(() => (props.noticeAfterBody ? "notice" : "notice-unused"));
 
 // A code block's copy button (markdown.js ``copyCode``, #2170). The body is v-html,
 // so the click is caught here and copies that block's <code> text, exactly as shown.
