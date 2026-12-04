@@ -603,6 +603,10 @@
 				</div>
 
 				<template v-else>
+					<p v-if="!canEditActions" data-admin-policy class="jv-copy">
+						Your admin chooses the actions {{ brand.agentName }} may use for everyone.
+						Your own sign-in can allow fewer.
+					</p>
 					<FormControl
 						v-if="testState.tools.length > 5"
 						type="text"
@@ -660,7 +664,7 @@
 								<div class="shrink-0" @click.stop>
 									<Switch
 										:modelValue="sec.masterEnabled"
-										:disabled="sec.noneGranted"
+										:disabled="!canEditActions || sec.noneGranted"
 										@update:modelValue="sec.toggleMaster"
 									/>
 								</div>
@@ -680,14 +684,14 @@
 											variant="ghost"
 											size="sm"
 											label="All"
-											:disabled="sec.noneGranted"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(true)"
 										/>
 										<Button
 											variant="ghost"
 											size="sm"
 											label="None"
-											:disabled="sec.noneGranted"
+											:disabled="!canEditActions || sec.noneGranted"
 											@click="sec.setAll(false)"
 										/>
 									</div>
@@ -706,7 +710,7 @@
 										<Checkbox
 											class="mt-0.5 shrink-0"
 											:modelValue="isOn(a)"
-											:disabled="locked.has(a.action)"
+											:disabled="!canEditActions || locked.has(a.action)"
 											@update:modelValue="
 												(on) => setActionAllowed(a.action, on)
 											"
@@ -728,12 +732,21 @@
 													label="Destructive"
 												/>
 												<Badge
+													v-if="!canEditActions && !selected[a.action]"
+													data-admin-off
+													theme="orange"
+													variant="subtle"
+													size="sm"
+													label="Turned off by your admin"
+												/>
+												<Badge
 													v-if="a.granted === false"
+													data-not-granted
 													theme="gray"
 													variant="subtle"
 													size="sm"
 													:label="
-														form.scope === 'Shared'
+														setsSharedPolicy
 															? 'Not in your own sign-in'
 															: 'Not allowed by your sign-in'
 													"
@@ -781,7 +794,7 @@
 			</div>
 			<div v-else class="flex items-center justify-end gap-2">
 				<Button
-					v-if="isEdit"
+					v-if="isEdit && canEditActions"
 					variant="ghost"
 					theme="red"
 					label="Delete"
@@ -797,7 +810,13 @@
 					@click="openPermissionsTab"
 				/>
 				<Button
-					v-if="step === 2"
+					v-if="step === 2 && !canEditActions"
+					variant="solid"
+					label="Close"
+					@click="show = false"
+				/>
+				<Button
+					v-if="step === 2 && canEditActions"
 					variant="solid"
 					label="Save"
 					:loading="saving"
@@ -1721,7 +1740,7 @@ watch(
 function setActionAllowed(action, value) {
 	// Not granted by this user's sign-in: left untouched, so Save keeps its stored
 	// setting for when the scope is granted again.
-	if (locked.value.has(action)) return;
+	if (!canEditActions.value || locked.value.has(action)) return;
 	selected.value[action] = value;
 	touchedActions.value.add(action);
 	if (readOnlyTools.value.some((t) => t.action === action)) {
@@ -1734,10 +1753,15 @@ function setActionAllowed(action, value) {
 const notGranted = computed(
 	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
 );
-// Actions this dialog cannot turn on. A Shared row sets the policy for everyone,
-// and each user's call is checked against their own sign-in, so the admin's own
-// grant only informs (the badge) and locks nothing.
-const locked = computed(() => (form.scope === "Shared" ? new Set() : notGranted.value));
+// An admin on a Shared row sets the policy for everyone. Each user's call is
+// checked against their own sign-in, so the admin's own grant only informs (the
+// badge) and locks nothing.
+const setsSharedPolicy = computed(() => form.scope === "Shared" && isAdmin);
+// A plain user on a Shared row only sees the admin's policy: the server refuses
+// their save (can_edit_connector).
+const canEditActions = computed(() => form.scope !== "Shared" || isAdmin);
+// Actions this user cannot turn on: those their own sign-in does not cover.
+const locked = computed(() => (setsSharedPolicy.value ? new Set() : notGranted.value));
 // Switching between Shared and Personal changes what is locked: keep the section
 // switches in step with the checkboxes they summarize.
 watch(locked, () => {
