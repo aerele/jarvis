@@ -3694,8 +3694,7 @@ def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
 	already aborted) even though the deferred tool is still generating, so the
 	missed-terminal snapshot recovery below would find an empty transcript
 	window and error the turn out immediately, discarding the reply. Parking
-	lets ``turn_recovery``'s cron poll the transcript properly (its own longer
-	ceiling), with the media_rels wiring already threaded through it."""
+	lets ``turn_recovery`` poll the transcript for the reply and gateway media blocks."""
 	if _yield_pending(r["run_id"]):
 		_park_recovering(ctx, r["run_id"], reason="agent-yield")
 		return
@@ -3899,28 +3898,36 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	payload = frame.get("payload") or frame.get("result") or {}
 	messages = payload.get("messages") or []
 	from jarvis.chat import egress_rules
-	from jarvis.chat.turn_recovery import _latest_assistant_raw, tail_proves_run_ended
+	from jarvis.chat.generated_media import limit_terminal_media_urls
+	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls, tail_proves_run_ended
 
 	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
+	# Give this session's blocks priority in the payload. The seeder checks
+	# each candidate against the conversation's current key before fetching.
+	urls = limit_terminal_media_urls(
+		_window_media_urls(messages, min_seq=pr.min_seq, max_seq=pr.max_seq), pr.session_key
+	)
 	# The relay never saw this turn's terminal, so its step strip never ran, and the
 	# runtime's stored final carries the narration the user saw as steps (#2367: 5 of 6
 	# leaked replies in the 2026-10-29 bake-off were recovered turns). Strip what the
 	# pump cached for this run, the same rules the relay's terminal applies, BEFORE
 	# redaction so both sides of the match are the same raw text.
 	raw = _strip_cached_steps(pr.r["run_id"], raw)
-	text, rels, marker_stripped = egress_rules.redact_final_with_media(raw)
+	text, rels, marker_count = egress_rules.redact_final_with_media(raw)
 	if pr.quiet and not _quiet_still_unsettled(pr):
 		return  # frames arrived or the row moved while the tail was in flight: the lane owns it
 	if pr.quiet:
 		ended = tail_proves_run_ended(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
-		has_output = bool(text or marker_stripped)
+		has_output = bool(text or marker_count)
 		empty_proven = not raw and pr.rechecks + 1 >= QUIET_EMPTY_ERROR_RECHECKS
 		if not ended and not empty_proven:
 			_schedule_quiet_recheck(ctx, pr, pr.rechecks + 1)
 			return
 		_detach_lane(ctx, pr.r)
 		if has_output:
-			_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_stripped=marker_stripped)
+			_settle_recovered_final(
+				ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls
+			)
 		else:
 			_settle_recovered_errored(ctx, pr.r)
 		return
@@ -3928,10 +3935,9 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	# final with the clean (empty) text so the raw marker never lingers in stored
 	# content, rather than erroring and leaving the streamed tail. Parity with cron
 	# _recover_one. An empty window with no marker still errors honestly (Amendment D).
-	# ``rels`` rides through so a recovered deferred image-gen reply still seeds
-	# its image, not just the text (previously dropped here).
-	if text or marker_stripped:
-		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_stripped=marker_stripped)
+	# Carry gateway blocks through to finalize for the session check and delivery.
+	if text or marker_count:
+		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls)
 	else:
 		_settle_recovered_errored(ctx, pr.r)
 
@@ -3988,21 +3994,25 @@ def _settle_recovered_final(
 	text: str,
 	*,
 	media_rels: list[str] | None = None,
-	marker_stripped: bool = False,
+	marker_count: int = 0,
+	media_urls: list[dict] | None = None,
 ) -> None:
 	"""Genuine missed-terminal recovery: advance streaming->terminal_observed under
 	this epoch with the in-window durable text, mark ``was_recovered`` (SUX-6 — the
 	client may do a visible replacement), and settle to final. ``marker_stripped``
-	rides the payload so settlement forces the content overwrite on a marker-only
-	reply (empty text) instead of keeping the raw streamed tail. ``media_rels``
-	rides it too so ``finalize._effect_rich_outputs`` seeds the image."""
+	forces settlement to clear the streamed text on a marker-only reply.
+	``marker_count`` supports the delivery log. Finalize verifies the session for
+	each gateway media block in ``media_urls`` before it fetches it."""
 	run_id = r["run_id"]
 	v = int(r["version"])
 	payload = {"text": text}
 	if media_rels:
 		payload["media_rels"] = media_rels
-	if marker_stripped:
+	if media_urls:
+		payload["media_urls"] = media_urls
+	if marker_count:
 		payload["marker_stripped"] = True
+		payload["marker_count"] = marker_count
 
 	def observe() -> bool:
 		"""streaming->terminal_observed plus the recovery stamps, committed together.

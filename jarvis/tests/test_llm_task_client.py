@@ -11,8 +11,7 @@ from jarvis.triggers import llm_task_client as lt
 
 
 def _streamed_response(status=200, body=b"{}"):
-	"""A Mock mimicking requests' streamed response context manager (same
-	shape used by jarvis.chat.generated_media's fetch_media tests)."""
+	"""A mock of the streamed response context manager from requests."""
 	resp = Mock()
 	resp.status_code = status
 	resp.iter_content = Mock(return_value=[body] if body else [b""])
