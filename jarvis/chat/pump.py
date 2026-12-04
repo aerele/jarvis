@@ -1769,6 +1769,7 @@ class PumpContext:
 	conservative_hold_done: bool = False  # retained field (CDX-11 hold telemetry); unused gate
 	last_snapshot_mono: float = 0.0
 	lease_lost: str | None = None
+	identity_lost: bool = False
 	soft_deadline: float = 0.0
 	hard_deadline: float = 0.0
 	last_heartbeat: float = 0.0
@@ -1829,6 +1830,7 @@ def run_pump_hop(
 	exception ⇒ roll back, log, and the bounded transport-exit succession (M-01): a
 	hop never ends successor-less while the shard has live work. ``max_slices``
 	/ ``soft_budget_s`` are test knobs; production uses the constants."""
+	hop_user = frappe.session.user
 	deps = deps or _default_deps()
 	site = frappe.local.site
 	holder = f"jarvis-pump::{site}::{relay_target_id}::hop{hop_counter}"
@@ -1924,6 +1926,11 @@ def run_pump_hop(
 					outcome = "db_disconnect"
 					break
 				_backoff_reconnect(op_errors)
+				if not _restore_hop_user(hop_user, target=relay_target_id):
+					# Leave the lease to expire. Mux teardown must also skip quarantine writes.
+					ctx.identity_lost = True
+					outcome = "identity_lost"
+					break
 				continue
 			except Exception as e:
 				# A slice step (dispatch, cancel sweep, yield sweep) lost a snapshot race:
@@ -3361,6 +3368,8 @@ def _make_handler(ctx: PumpContext, rs: _RunState) -> LaneHandler:
 			ctx.lease_lost = rs.run_id
 
 	def on_quarantine(reason: str) -> None:
+		if ctx.identity_lost:
+			return
 		# The mux fenced this lane off (precious fault / overflow). Flush any batched
 		# deltas (so partial content persists), then park the turn toward recovering
 		# (out of band, D5 §5-c).
@@ -3667,8 +3676,7 @@ def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
 	already aborted) even though the deferred tool is still generating, so the
 	missed-terminal snapshot recovery below would find an empty transcript
 	window and error the turn out immediately, discarding the reply. Parking
-	lets ``turn_recovery``'s cron poll the transcript properly (its own longer
-	ceiling), with the media_rels wiring already threaded through it."""
+	lets ``turn_recovery`` poll the transcript for the reply and gateway media blocks."""
 	if _yield_pending(r["run_id"]):
 		_park_recovering(ctx, r["run_id"], reason="agent-yield")
 		return
@@ -3779,18 +3787,23 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	payload = frame.get("payload") or frame.get("result") or {}
 	messages = payload.get("messages") or []
 	from jarvis.chat import egress_rules
-	from jarvis.chat.turn_recovery import _latest_assistant_raw
+	from jarvis.chat.generated_media import limit_terminal_media_urls
+	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls
 
 	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
-	text, rels, marker_stripped = egress_rules.redact_final_with_media(raw)
+	# Give this session's blocks priority in the payload. The seeder checks
+	# each candidate against the conversation's current key before fetching.
+	urls = limit_terminal_media_urls(
+		_window_media_urls(messages, min_seq=pr.min_seq, max_seq=pr.max_seq), pr.session_key
+	)
+	text, rels, marker_count = egress_rules.redact_final_with_media(raw)
 	# A media/marker-only reply strips to "" but IS real in-window output — settle
 	# final with the clean (empty) text so the raw marker never lingers in stored
 	# content, rather than erroring and leaving the streamed tail. Parity with cron
 	# _recover_one. An empty window with no marker still errors honestly (Amendment D).
-	# ``rels`` rides through so a recovered deferred image-gen reply still seeds
-	# its image, not just the text (previously dropped here).
-	if text or marker_stripped:
-		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_stripped=marker_stripped)
+	# Carry gateway blocks through to finalize for the session check and delivery.
+	if text or marker_count:
+		_settle_recovered_final(ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls)
 	else:
 		_settle_recovered_errored(ctx, pr.r)
 
@@ -3801,21 +3814,25 @@ def _settle_recovered_final(
 	text: str,
 	*,
 	media_rels: list[str] | None = None,
-	marker_stripped: bool = False,
+	marker_count: int = 0,
+	media_urls: list[dict] | None = None,
 ) -> None:
 	"""Genuine missed-terminal recovery: advance streaming->terminal_observed under
 	this epoch with the in-window durable text, mark ``was_recovered`` (SUX-6 — the
 	client may do a visible replacement), and settle to final. ``marker_stripped``
-	rides the payload so settlement forces the content overwrite on a marker-only
-	reply (empty text) instead of keeping the raw streamed tail. ``media_rels``
-	rides it too so ``finalize._effect_rich_outputs`` seeds the image."""
+	forces settlement to clear the streamed text on a marker-only reply.
+	``marker_count`` supports the delivery log. Finalize verifies the session for
+	each gateway media block in ``media_urls`` before it fetches it."""
 	run_id = r["run_id"]
 	v = int(r["version"])
 	payload = {"text": text}
 	if media_rels:
 		payload["media_rels"] = media_rels
-	if marker_stripped:
+	if media_urls:
+		payload["media_urls"] = media_urls
+	if marker_count:
 		payload["marker_stripped"] = True
+		payload["marker_count"] = marker_count
 
 	def observe() -> bool:
 		"""streaming->terminal_observed plus the recovery stamps, committed together.
@@ -5079,7 +5096,9 @@ def _backoff_reconnect(attempt: int) -> None:
 	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn, closes
 	the old connection, sleeps (capped), and installs a fresh connection (it opens at
 	the next query). Never spins: the caller counts consecutive failures and parks
-	after DB_BACKOFF_ATTEMPTS."""
+	after DB_BACKOFF_ATTEMPTS.
+	The reconnect keeps the hop's user by skipping the switch to Administrator, and ``run_pump_hop`` verifies it afterward.
+	"""
 	try:
 		frappe.db.rollback()
 	except Exception:
@@ -5094,9 +5113,37 @@ def _backoff_reconnect(attempt: int) -> None:
 		pass
 	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))
 	try:
-		frappe.connect()
+		# PF-2: Keep the hop user. frappe.connect() defaults to Administrator. _restore_hop_user checks and restores it.
+		frappe.connect(set_admin_as_user=False)
 	except Exception:
 		pass
+	# Keep the reconnect's cache reset so v15 re-reads DocType metadata after schema changes.
+	frappe.local.cache = {}
+
+
+def _restore_hop_user(user: str, *, target: str) -> bool:
+	"""Restore the hop user if needed. A partial set_user still fails closed."""
+	got = None
+	try:
+		got = frappe.session.user
+		if got == user:
+			return True
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- restores the job's own user (PF-2)
+		ok = frappe.session.user == user
+	except Exception:
+		ok = False
+	_telemetry("identity_restored" if ok else "identity_lost", target=target, expected=user, got=got)
+	if not ok:
+		try:
+			# Defer the Error Log so its document hooks run outside this hop.
+			frappe.log_error(
+				title="pump.identity_lost",
+				message=f"expected={user} got={got} after={getattr(frappe.session, 'user', None)} target={target}",
+				defer_insert=True,
+			)
+		except Exception:
+			pass
+	return ok
 
 
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."

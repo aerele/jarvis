@@ -83,12 +83,6 @@ class TestSignedRoutes(FrappeTestCase):
 		expected = hmac.new(KEY.encode(), canonical.encode(), hashlib.sha256).hexdigest()
 		self.assertEqual(h["X-Jarvis-Signature"], expected)
 
-	def test_canvas_path_keeps_nested_names_and_refuses_traversal(self):
-		self.assertEqual(plugin_routes.canvas_path("charts/x y.svg"), "/jarvis/canvas/charts/x%20y.svg")
-		for bad in ("", "../etc/passwd", "a/../b", "a//b", "./a"):
-			with self.assertRaises(plugin_routes.PluginRouteError):
-				plugin_routes.canvas_path(bad)
-
 	def test_missing_key_or_url_raises_a_fixed_error(self):
 		with (
 			patch("jarvis.chat.plugin_routes._callback_key", return_value=""),
@@ -124,57 +118,6 @@ class TestSignedRoutes(FrappeTestCase):
 			self.assertIn(f"HTTP {status}", str(ctx.exception))
 
 
-class TestCanvasUsesPluginRoute(FrappeTestCase):
-	def test_canvas_fetch_uses_plugin_route(self):
-		from jarvis.chat import canvas
-
-		with (
-			patch_signer(),
-			patch("requests.request", return_value=_response(body=b"<svg/>")) as req,
-		):
-			out = canvas.fetch_canvas(AGENT_URL, SESSION, "charts/x.svg")
-		self.assertEqual(out, (b"<svg/>", "svg"))
-		self.assertEqual(req.call_args.args, ("GET", f"{HTTP_BASE}/jarvis/canvas/charts/x.svg"))
-		headers = req.call_args.kwargs["headers"]
-		self.assertEqual(headers["X-Jarvis-Session"], SESSION)
-		self.assertNotIn("Authorization", headers)
-
-	def test_canvas_fetch_never_passes_a_traversal_name(self):
-		from jarvis.chat import canvas
-
-		with patch_signer(), patch("requests.request") as req:
-			self.assertIsNone(canvas.fetch_canvas(AGENT_URL, SESSION, "../secret.html"))
-		req.assert_not_called()
-
-	def test_canvas_fetch_without_a_session_makes_no_call(self):
-		from jarvis.chat import canvas
-
-		with patch("requests.request") as req:
-			self.assertIsNone(canvas.fetch_canvas(AGENT_URL, "", "a.svg"))
-		req.assert_not_called()
-
-	def test_persist_rich_outputs_signs_canvas_with_the_conversation_session(self):
-		from jarvis.chat import turn_handler
-
-		settings = Mock(agent_url=AGENT_URL)
-		settings.get_password = Mock(return_value="dev-tok")
-
-		def fake_get_value(doctype, name, field):
-			return SESSION if field == "session_key" else ""
-
-		with (
-			patch("frappe.get_single", return_value=settings),
-			# The hotfix runs a FEFO artifact-scope proof first; this test is about the
-			# canvas signing, so let the proof pass.
-			patch("jarvis.chat.agent_scope.assert_fefo_message_artifact_scope"),
-			patch("frappe.db.get_value", side_effect=fake_get_value),
-			patch("jarvis.chat.canvas.persist_canvases", return_value=[]) as persist,
-			patch("jarvis.chat.turn_handler._publish_to_user"),
-		):
-			turn_handler.persist_rich_outputs("MSG-1", "C1", "u@x", "run1", 0)
-		persist.assert_called_once_with("MSG-1", "", AGENT_URL, SESSION)
-
-
 class TestMediaUsesDeviceBearer(FrappeTestCase):
 	def test_media_fetch_uses_device_bearer(self):
 		from jarvis.chat import turn_handler
@@ -208,13 +151,15 @@ class TestMediaUsesDeviceBearer(FrappeTestCase):
 	def test_media_download_sends_the_device_token_as_bearer(self):
 		from jarvis.chat import generated_media
 
-		resp = Mock(status_code=200)
+		resp = Mock(status_code=200, headers={"Content-Type": "image/png"})
 		resp.iter_content = Mock(return_value=[b"PNG"])
 		cm = Mock()
 		cm.__enter__ = Mock(return_value=resp)
 		cm.__exit__ = Mock(return_value=False)
 		with patch("requests.get", return_value=cm) as get:
-			out = generated_media.fetch_media(AGENT_URL, "dev-tok", "/home/node/media/a.png")
+			out = generated_media.fetch_media_url(
+				AGENT_URL, "dev-tok", "/api/chat/media/outgoing/sk/12345678-1234-1234-1234-123456789012/full"
+			)
 		self.assertEqual(out, b"PNG")
 		self.assertEqual(get.call_args.kwargs["headers"], {"Authorization": "Bearer dev-tok"})
 

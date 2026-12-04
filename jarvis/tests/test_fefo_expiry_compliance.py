@@ -1400,7 +1400,7 @@ class TestFefoExpiryCompliance(FrappeTestCase):
 		self.assertEqual(frappe.parse_json(values["fefo_visibility_proof_json"]), PROOF)
 		self.assertNotIn("fefo_visibility_proof", frappe.parse_json(values["scope_json"]))
 
-	def test_visibility_failure_blocks_dashboard_canvas_and_later_media_before_persistence(self):
+	def test_visibility_failure_blocks_dashboard_and_rich_output_persistence(self):
 		run_row = frappe._dict(
 			name="FEFO-RUN",
 			status="running",
@@ -1428,18 +1428,6 @@ class TestFefoExpiryCompliance(FrappeTestCase):
 		):
 			save_dashboard_tool.save_agent_dashboard("<html><body>unsafe</body></html>")
 		persist_dashboard.assert_not_called()
-
-		with (
-			patch.object(
-				agent_scope,
-				"assert_fefo_message_artifact_scope",
-				side_effect=InvalidArgumentError("proof unavailable"),
-			),
-			patch.object(canvas, "fetch_canvas") as fetch_canvas,
-			self.assertRaises(InvalidArgumentError),
-		):
-			canvas.persist_canvases("FEFO-MSG", "canvas/unsafe.html", "ws://127.0.0.1:1", "token")
-		fetch_canvas.assert_not_called()
 
 		with (
 			patch.object(

@@ -149,6 +149,8 @@ def persist_rich_outputs(
 	media_rels: list[str] | None = None,
 	media_urls: list[dict] | None = None,
 	yield_continuation: bool = False,
+	marker_stripped: bool = False,
+	marker_count: int | None = None,
 ) -> None:
 	"""Best-effort canvas + media persistence and publish for one
 	finished turn. Shared by the worker's clean exit and snapshot recovery
@@ -160,15 +162,19 @@ def persist_rich_outputs(
 	makes no gateway call and logs one Error Log.
 
 	``media_rels`` (native ``MEDIA:`` marker paths, detected + stripped upstream
-	before egress) is passed on the delivering transports (direct relay inline;
-	pump via the Turn row in ``finalize``) and omitted on recovery (strip-but-
-	don't-deliver). ``media_urls`` (gateway-attached image/video/audio/document
+	before egress) is empty for every new turn: OD-10, a path the model wrote is never
+	fetched (only a Turn row stored before the deploy still carries some, and
+	``seed_media`` only logs them). ``media_urls`` (gateway-attached image/video/audio/document
 	content blocks on the final chat message - a distinct delivery mechanism,
-	see ``agent_client._chat_final_media_urls``) rides the same two transports.
+	see ``agent_client._chat_final_media_urls``) rides the delivering transports and both
+	recoveries (the turn's own in-window blocks, ``turn_recovery._window_media_urls``). Each
+	block is compared with the conversation's session key in ``generated_media.seed_media_urls``.
 	``yield_continuation`` (also from both transports) marks a turn that
 	settled via the deferred-reply yield-wait: when neither media_rels nor
 	media_urls landed on the terminal itself, poll the transcript for the
 	image that arrives moments later (see ``_harvest_post_yield_media``).
+	``marker_count`` records how many marker lines were removed if delivery had no gateway block.
+	Older terminals carry only the ``marker_stripped`` flag.
 	Never raises."""
 	# First statement: before the FEFO gate and the (up to 20 s) transcript harvest.
 	if not user or user == "Guest":
@@ -190,6 +196,8 @@ def persist_rich_outputs(
 			media_rels,
 			media_urls,
 			yield_continuation,
+			marker_stripped,
+			marker_count,
 		)
 
 
@@ -202,12 +210,14 @@ def _persist_rich_outputs(
 	media_rels: list[str] | None,
 	media_urls: list[dict] | None,
 	yield_continuation: bool,
+	marker_stripped: bool,
+	marker_count: int | None,
 ) -> None:
 	"""The body of :func:`persist_rich_outputs`, run as the turn owner."""
-	# All four blocks below persist private Files/canvas metadata.  Do one server
-	# proof gate before any gateway fetch, the (disabled) generated-image pull, native MEDIA seed,
-	# or gateway media-block seed.  ``persist_canvases`` has its own gate because it
-	# is callable independently; this gate covers the later generated-media paths.
+	from jarvis.chat import generated_media as gen_media
+
+	# Check the server proof before any gateway fetch. ``persist_canvases``
+	# has its own gate because other callers can use it directly.
 	try:
 		from jarvis.chat.agent_scope import assert_fefo_message_artifact_scope
 
@@ -217,6 +227,8 @@ def _persist_rich_outputs(
 			title="chat worker: FEFO artifact persistence refused",
 			message=frappe.get_traceback(),
 		)
+		if marker_count or marker_stripped:
+			gen_media.log_marker_without_block(assistant_msg_name, marker_count)
 		return
 	if yield_continuation and not media_rels and not media_urls:
 		try:
@@ -229,22 +241,14 @@ def _persist_rich_outputs(
 
 	settings = frappe.get_single("Jarvis Settings")
 
-	# Rich outputs: detect any canvas/chart artifact the agent produced this
-	# turn (HTML or SVG), fetch it from the gateway, persist it as a private
-	# File, and publish a 'canvas' event so the UI renders it inline. Failure
-	# here never fails the turn.
+	# Canvas references in the reply (``canvas/<path>.<ext>``, ``[embed ...]``) are
+	# removed from the stored reply and never fetched (OD-10-9): a name in model text
+	# does not say which session made the file. Failure here never fails the turn.
 	try:
 		from jarvis.chat import canvas as canvas_mod
 
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
-		# The canvas route is signed for the conversation's session key: the plugin
-		# vouches the key with this site before it reads the artifact.
-		canvas_items = canvas_mod.persist_canvases(
-			assistant_msg_name,
-			final_content,
-			settings.agent_url or "",
-			frappe.db.get_value(CONV, conversation_id, "session_key") or "",
-		)
+		canvas_items = canvas_mod.persist_canvases(assistant_msg_name, final_content)
 		if canvas_items:
 			_publish_to_user(
 				user,
@@ -270,8 +274,6 @@ def _persist_rich_outputs(
 	try:
 		final_content = frappe.db.get_value(MSG, assistant_msg_name, "content") or ""
 		if "imagegen" in final_content:
-			from jarvis.chat import generated_media as gen_media
-
 			gen_items = gen_media.persist_generated_images(
 				assistant_msg_name,
 				conversation_id,
@@ -294,17 +296,10 @@ def _persist_rich_outputs(
 			message=frappe.get_traceback(),
 		)
 
-	# Native media (MEDIA: marker): the agent's native image tool writes to the
-	# agent media store and emits a MEDIA:<path> marker; it's detected + the
-	# line stripped upstream (before egress), with the path(s) threaded here as
-	# media_rels. Fetch each directly from the container gateway + seed as a File
-	# + canvas item. MUST run AFTER the canvas block above — persist_canvases
-	# OVERWRITES the `canvas` field wholesale, whereas this appends; reordering
-	# would clobber these items. Failure never fails a turn.
+	# Pre-deploy terminal payloads can still contain media_rels. The seeder only
+	# records their count and the message ID.
 	try:
 		if media_rels:
-			from jarvis.chat import generated_media as gen_media
-
 			media_items = gen_media.seed_media(
 				assistant_msg_name,
 				settings.agent_url or "",
@@ -339,12 +334,11 @@ def _persist_rich_outputs(
 
 	# Gateway-attached content blocks (image/video/audio/document on the final
 	# chat message itself - the runtime's own buildManagedMediaBlock, a distinct
-	# delivery mechanism from the MEDIA:/embedded-path markers above). Same
-	# ordering requirement as the block above: MUST run after persist_canvases.
+	# delivery mechanism from the MEDIA:/embedded-path markers above). Run this
+	# after persist_canvases, which can overwrite the canvas field.
+	url_items = []
 	try:
 		if media_urls:
-			from jarvis.chat import generated_media as gen_media
-
 			url_items = gen_media.seed_media_urls(
 				assistant_msg_name,
 				settings.agent_url or "",
@@ -371,14 +365,15 @@ def _persist_rich_outputs(
 			title="chat worker: gateway media block persist failed",
 			message=frappe.get_traceback(),
 		)
+	if (marker_count or marker_stripped) and not url_items:
+		gen_media.log_marker_without_block(assistant_msg_name, marker_count)
 
 
 def _message_timestamp_ms(message: dict) -> int | None:
 	"""Best-effort epoch-ms timestamp for a transcript message, checking every
 	plausible field name (the exact wire key is unconfirmed) - accepts an
 	epoch number or an ISO/parseable string. None when no usable field is
-	present, in which case the caller treats the message as in-window rather
-	than risk silently dropping the real image over a naming guess."""
+	present."""
 	for key in ("timestamp", "createdAt", "ts", "time"):
 		v = message.get(key)
 		if isinstance(v, (int, float)):
@@ -392,41 +387,40 @@ def _message_timestamp_ms(message: dict) -> int | None:
 
 
 def _scan_history_for_media(messages: list, turn_start_ms: int) -> tuple[list[str], list[dict]]:
-	"""Scan a chat.history transcript for the yielded turn's actual media,
-	restricted to ASSISTANT messages at/after this turn's start. Prefers a
-	``MEDIA:`` path over a content-block url for the SAME delivery (the live
-	capture shows the runtime posting the image both ways) - only falls back
-	to urls when no MEDIA: path was found at all, so a plain image never
-	seeds twice as two separate canvas items."""
-	from jarvis.chat import generated_media
-	from jarvis.chat.agent_client import _chat_final_media_urls, _chat_final_text
+	"""Collect assistant media after the newest user message.
 
-	rels: list[str] = []
+	Use the turn timestamp too when the assistant message has one. The user
+	boundary excludes older media with missing timestamps.
+	"""
+	from jarvis.chat.agent_client import _chat_final_media_urls
+
 	urls: list[dict] = []
-	for m in messages or []:
-		if not isinstance(m, dict) or (m.get("role") or "").lower() != "assistant":
+	for m in reversed(messages or []):
+		role = m.get("role") if isinstance(m, dict) else None
+		if not isinstance(role, str):
+			continue
+		role = role.lower()
+		if role == "user":
+			break
+		if role != "assistant":
 			continue
 		ts = _message_timestamp_ms(m)
 		if ts is not None and ts < turn_start_ms:
 			continue
-		payload = {"message": m}
-		text = _chat_final_text(payload) or ""
-		if text:
-			rels.extend(generated_media.detect_media_paths(text))
-		urls.extend(_chat_final_media_urls(payload))
-	return (rels, []) if rels else ([], urls)
+		urls.extend(reversed(_chat_final_media_urls({"message": m})))
+	urls.reverse()
+	return [], urls
 
 
 def _harvest_post_yield_media(conversation_id: str, turn_start_ms: int) -> tuple[list[str], list[dict]]:
 	"""Poll the session's display transcript (chat.history) for the deferred-
 	reply yield's actual media - it arrives as separate transcript messages
 	AFTER the continuation's own final, past the point relay_turn_events /
-	relay_mux can still see them (their lane has already retired). Stops as
-	soon as anything is found; gives up empty-handed after
-	_YIELD_MEDIA_POLL_TIMEOUT_S. Uses the same pooled gateway connection as
-	the rest of a turn (agent_session_pool), not a dedicated one. Best-effort:
-	returns ([], []) on any connect/RPC failure rather than raising."""
-	from jarvis.chat import agent_session_pool
+	relay_mux can still see them (their lane has already retired). Stop when a
+	block matches this session or the polling deadline expires. Return observed
+	candidates so the seeder can record refusals once. Use the pooled connection
+	and retry connect or RPC failures until the deadline."""
+	from jarvis.chat import agent_session_pool, generated_media
 
 	session_key = frappe.db.get_value(CONV, conversation_id, "session_key")
 	settings = frappe.get_single("Jarvis Settings")
@@ -434,17 +428,21 @@ def _harvest_post_yield_media(conversation_id: str, turn_start_ms: int) -> tuple
 	if not session_key or not gateway_url:
 		return [], []
 	deadline = time.monotonic() + _YIELD_MEDIA_POLL_TIMEOUT_S
+	candidates: dict[str, dict] = {}
 	while True:
 		try:
 			with agent_session_pool.checkout(gateway_url) as sess:
 				history = sess.get_history(session_key, limit=20)
 		except Exception:
 			history = {}
-		rels, urls = _scan_history_for_media(history.get("messages") or [], turn_start_ms)
-		if rels or urls:
-			return rels, urls
-		if time.monotonic() >= deadline:
-			return [], []
+		_, urls = _scan_history_for_media(history.get("messages") or [], turn_start_ms)
+		candidates.update((item["url"], item) for item in urls)
+		matches_session = any(
+			isinstance(generated_media._parse_session_media_url(item["url"], session_key), tuple)
+			for item in urls
+		)
+		if matches_session or time.monotonic() >= deadline:
+			return [], list(candidates.values())
 		time.sleep(_YIELD_MEDIA_POLL_INTERVAL_S)
 
 
@@ -2316,6 +2314,8 @@ def handle_chat_send(payload: dict) -> None:
 			media_rels=terminal.get("media_rels"),
 			media_urls=terminal.get("media_urls"),
 			yield_continuation=bool(terminal.get("yield_continuation")),
+			marker_stripped=bool(terminal.get("marker_stripped")),
+			marker_count=terminal.get("marker_count"),
 		)
 
 		# Chat-ask materialization (notify-approvals design Part 2): a final
@@ -2544,17 +2544,10 @@ def _dashboard_theme_cheatsheet(theme_key: str) -> str:
 
 
 def _dashboard_has_canvas(conversation_id: str) -> bool:
-	"""Has any turn in this conversation already drawn an HTML canvas artifact?
+	"""Check for a saved HTML canvas in this conversation.
 
-	``persist_canvases`` stamps the assistant message's ``canvas`` JSON field for
-	every turn that published one, and that same field is what ``get_conversation``
-	hands the builder. Only an ``html`` item can render on the builder canvas, and
-	``generated_media`` stamps the SAME field with ``type: "image"`` items - so the
-	rule here is the client's (``builderCanvasFrame``): an image drawn in this
-	conversation is not a dashboard.
-
-	Fails to True on any error: an unreadable state must degrade to today's
-	build-immediately behaviour, never to re-interrogating the user every turn.
+	The builder reads the same message ``canvas`` field and renders only ``html`` items.
+	Return True on error so the builder can start without asking more questions.
 	"""
 	if not conversation_id:
 		return False

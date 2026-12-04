@@ -980,6 +980,9 @@ def ast_hash(obj) -> str:
 
 
 def proof_dependencies() -> dict:
+	import hashlib
+	import json
+
 	from jarvis.payment_calendar import builtin_reader, sources
 
 	engine, report = builtin_reader._builtin_class(), sources._report_class()
@@ -988,7 +991,11 @@ def proof_dependencies() -> dict:
 	items["Discovery.invoices"] = builtin_reader.Discovery.invoices
 	items.update({f"report.{name}": getattr(report, name) for name in REPORT_METHODS})
 	items["sources._assemble"] = sources._assemble
-	return {name: ast_hash(obj) for name, obj in items.items()}
+	digests = {name: ast_hash(obj) for name, obj in items.items()}
+	# The method source hash does not cover the field map that _narrow_invoice_details reads.
+	fields = json.dumps(builtin_reader._INVOICE_DETAIL_FIELDS, sort_keys=True, separators=(",", ":"))
+	digests["builtin_reader._INVOICE_DETAIL_FIELDS"] = hashlib.sha256(fields.encode()).hexdigest()
+	return digests
 
 
 ENGINE_METHODS = (
@@ -1019,6 +1026,7 @@ PINS: dict = {
 	"builtin_reader.sort_like_the_report": "a90ce5696dc2c89c17b73c67d0e926ead88907d49310c4517831678aa5c9a249",
 	"builtin_reader.collation_ranks": "fedbfb8ed1892097d03efd6c7c2098bff5cf16b37bf31a9c9a9645f012ca7c5c",
 	"builtin_reader.plain_ranks": "087a67f2dcdb8ee2e56c3cd373ed8e8454f4a8f966e148b39815fd7a12b92726",
+	"builtin_reader._INVOICE_DETAIL_FIELDS": "5a852948aa682f0a5a8a111e4c84914168a8b75775169ee4afc58aefbc4f4ada",
 	"Discovery.invoices": "6df42ce5d33a57633f21be55d80b56e6cf2dbc625a9b572444ba2a4215b577c7",
 	"report.prepare_ple_query": "bc00c2e1f05bb7bb659a1e8ea4f6d26f92c50904755ce2d98c14b1e20dba0a77",
 	"report.build_data": "b48113bcec2543bb75cdefed9f57ed2d9facddaa6f60693f5be3045a72b9d73d",
