@@ -1,5 +1,5 @@
-"""Unit tests for ``jarvis.connectors.scope_access``: access levels and which
-tools a granted scope covers. Plain ``unittest``; the module is frappe-free."""
+"""Unit tests for ``jarvis.connectors.scope_access``: which tools a granted
+scope covers, and what a sign-in asks for. Plain ``unittest``; the module is frappe-free."""
 
 from __future__ import annotations
 
@@ -10,24 +10,26 @@ from jarvis.connectors import catalog, scope_access
 _G = "https://www.googleapis.com/auth/"
 
 
-class TestLevels(unittest.TestCase):
-	def test_default_level_is_the_catalog_scope(self):
-		# A row seeded before levels existed must read as its preset's default level.
-		for preset in ("Gmail", "Google Calendar", "Google Drive", "Google Sheets", "Google Docs"):
-			with self.subTest(preset=preset):
-				default = scope_access.levels(preset)[0]
-				self.assertEqual(
-					scope_access.normalize(default.scopes),
-					scope_access.normalize(catalog.by_name(preset).scopes),
-				)
-				self.assertEqual(scope_access.level_key(preset, catalog.by_name(preset).scopes), default.key)
+_PRESETS = ("Gmail", "Google Calendar", "Google Drive", "Google Sheets", "Google Docs")
 
-	def test_level_key_ignores_order_and_unknown_sets(self):
-		self.assertEqual(
-			scope_access.level_key("Gmail", f"{_G}gmail.compose {_G}gmail.readonly"), "read_write"
-		)
-		self.assertEqual(scope_access.level_key("Gmail", f"{_G}gmail.send"), "")
-		self.assertEqual(scope_access.levels("GitHub"), ())
+
+class TestSignInAsksForEverything(unittest.TestCase):
+	def test_catalog_scopes_cover_every_mapped_tool(self):
+		# The sign-in asks for the catalog scopes. If one tool were left out, nobody
+		# could ever allow it on the consent page.
+		for preset in _PRESETS:
+			asked = catalog.by_name(preset).scopes
+			for action in scope_access._TOOL_SCOPES[preset]:
+				with self.subTest(preset=preset, action=action):
+					self.assertIs(scope_access.covers(preset, action, asked), True)
+
+	def test_leaves_out_actions_when_the_person_allowed_less(self):
+		asked = catalog.by_name("Gmail").scopes
+		self.assertTrue(scope_access.leaves_out_actions("Gmail", asked, f"{_G}gmail.readonly"))
+		self.assertFalse(scope_access.leaves_out_actions("Gmail", asked, asked))
+		# Unknown grant or a preset without a map: nothing to offer.
+		self.assertFalse(scope_access.leaves_out_actions("Gmail", asked, ""))
+		self.assertFalse(scope_access.leaves_out_actions("GitHub", "repo", "read:org"))
 
 
 class TestCovers(unittest.TestCase):

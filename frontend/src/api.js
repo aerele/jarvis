@@ -1160,11 +1160,6 @@ export const setOauthClientCredentials = (name, client_id, client_secret) =>
 		client_secret: client_secret || "",
 	});
 
-// The owner of a Personal row, or an admin: choose what the row's sign-in asks the
-// provider for, one of its access_levels. Returns the updated row.
-export const setOauthAccessLevel = (name, level) =>
-	call(CN + "set_oauth_access_level", { name, level });
-
 // --- Support panel (Plan 3) -------------------------------------------------
 export const supportListTickets = () => call("jarvis.support.api.list_tickets");
 export const supportCreateTicket = (subject, body) =>

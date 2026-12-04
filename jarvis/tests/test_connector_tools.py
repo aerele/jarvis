@@ -575,7 +575,7 @@ class TestListConnectorActionsSchema(unittest.TestCase):
 		# cannot drift the fields / ordering / cap that make Personal win.
 		kwargs = fake.get_list.call_args.kwargs
 		self.assertEqual(
-			kwargs["fields"], ["name", "key", "label", "scope", "last_test_status", "auth_method"]
+			kwargs["fields"], ["name", "key", "label", "scope", "preset", "last_test_status", "auth_method"]
 		)
 		self.assertEqual(kwargs["order_by"], "scope asc, label asc")
 		# 200 listed, plus one row read to tell a cut from an exact fit.

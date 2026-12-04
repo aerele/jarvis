@@ -1,10 +1,11 @@
-"""What a sign-in's scopes let a connector do: the access levels an admin picks
-from, and which scopes each of the vendor's tools accepts.
+"""Which of a vendor's tools a sign-in's scopes let a connector run.
 
-A bring-your-own-app sign-in asks for the scopes of the level the admin picked
-(stored as the row's ``MCP OAuth Client.scope``). The vendor answers with the
-scopes the user actually granted (``MCP OAuth Token.granted_scopes``), and only
-the tools those scopes cover are shown and callable.
+A bring-your-own-app sign-in asks for every scope the preset's tools can use
+(the catalog ``scopes``, stored as the row's ``MCP OAuth Client.scope``). The
+person allows what they want on the vendor's consent page, and their own app
+can allow less. The vendor answers with what was granted
+(``MCP OAuth Token.granted_scopes``), and only the tools those scopes cover are
+shown and callable.
 
 Tool scopes come from Google's per-tool MCP reference pages ("Authorization
 Scopes", any one of). A tool missing from a map is unknown: never hidden, and
@@ -13,74 +14,8 @@ the vendor's own ``insufficient_scope`` answer still applies. No frappe import.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 _GOOGLE_PREFIX = "https://www.googleapis.com/auth/"
 _GMAIL_FULL = "https://mail.google.com/"
-
-
-@dataclass(frozen=True)
-class Level:
-	key: str
-	label: str
-	#: Space-separated, in the form the authorize request sends.
-	scopes: str
-
-
-def _google(*names: str) -> str:
-	return " ".join(_GOOGLE_PREFIX + name for name in names)
-
-
-# The default level of each preset (the first) is the catalog's own ``scopes``,
-# so a row seeded before levels existed reads as that level.
-_LEVELS: dict[str, tuple[Level, ...]] = {
-	"Gmail": (
-		Level("read_write", "Read, draft and send", _google("gmail.readonly", "gmail.compose")),
-		Level("read", "Read only", _google("gmail.readonly")),
-		Level(
-			"full",
-			"Full: also labels, trash, spam and filters",
-			_google("gmail.modify", "gmail.compose", "gmail.settings.basic"),
-		),
-	),
-	"Google Calendar": (
-		Level(
-			"read_write",
-			"See calendars, create and change events",
-			_google("calendar.calendarlist.readonly", "calendar.events", "calendar.events.freebusy"),
-		),
-		Level(
-			"read",
-			"See calendars and events only",
-			_google("calendar.calendarlist.readonly", "calendar.events.readonly", "calendar.events.freebusy"),
-		),
-	),
-	"Google Drive": (
-		Level(
-			"read_write",
-			"Read all files, change files Jarvis creates",
-			_google("drive.readonly", "drive.file"),
-		),
-		Level("read", "Read files only", _google("drive.readonly")),
-		Level("full", "Read and change all files", _google("drive")),
-	),
-	"Google Sheets": (
-		Level(
-			"read_write",
-			"Read and edit spreadsheets",
-			_google("drive.readonly", "drive.file", "spreadsheets.readonly", "spreadsheets"),
-		),
-		Level("read", "Read spreadsheets only", _google("drive.readonly", "spreadsheets.readonly")),
-	),
-	"Google Docs": (
-		Level(
-			"read_write",
-			"Read and edit documents",
-			_google("drive.readonly", "drive.file", "documents.readonly", "documents"),
-		),
-		Level("read", "Read documents only", _google("drive.readonly", "documents.readonly")),
-	),
-}
 
 _MAIL = "mail.google.com"
 _GMAIL_READ = frozenset(
@@ -214,21 +149,6 @@ _TOOL_SCOPES: dict[str, dict[str, frozenset[str]]] = {
 }
 
 
-def levels(preset: str) -> tuple[Level, ...]:
-	"""The access levels an admin may pick for ``preset``; empty when it has none."""
-	return _LEVELS.get((preset or "").strip(), ())
-
-
-def level_by_key(preset: str, key: str) -> Level | None:
-	return next((level for level in levels(preset) if level.key == key), None)
-
-
-def level_key(preset: str, scope: str) -> str:
-	"""The key of the level whose scopes are exactly ``scope``, else ``""``."""
-	wanted = normalize(scope)
-	return next((level.key for level in levels(preset) if normalize(level.scopes) == wanted), "")
-
-
 def covers(preset: str, action: str, granted_scope: str) -> bool | None:
 	"""Whether ``granted_scope`` lets ``action`` run. ``None`` when that is unknown:
 	the preset or action has no map, or no granted scopes are recorded."""
@@ -237,6 +157,16 @@ def covers(preset: str, action: str, granted_scope: str) -> bool | None:
 	if accepted is None or not granted:
 		return None
 	return bool(accepted & granted)
+
+
+def leaves_out_actions(preset: str, requested: str, granted: str) -> bool:
+	"""True when ``granted`` is known to block a tool that ``requested`` would
+	allow: the person did not allow everything on the consent page, so signing in
+	again can unlock more. False when the preset has no map or no grant is known."""
+	return any(
+		covers(preset, action, requested) and covers(preset, action, granted) is False
+		for action in _TOOL_SCOPES.get((preset or "").strip(), {})
+	)
 
 
 def normalize(scope: str | None) -> frozenset[str]:
