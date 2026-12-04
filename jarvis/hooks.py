@@ -533,6 +533,7 @@ scheduler_events = {
 	# (0 * * * *) enqueues on the long queue (scheduled_job_type.get_queue_name).
 	"hourly_long": [
 		"jarvis.activity_rollup.rollup_days",
+		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
 		"jarvis.onboarding.scheduled_sync_connection",
