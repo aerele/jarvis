@@ -355,6 +355,28 @@ class TestListConnectorActionsSchema(unittest.TestCase):
 		):
 			return list_connector_actions.list_connector_actions(connector, action)
 
+	def test_named_action_the_grant_does_not_cover_returns_nothing(self):
+		gmail = {
+			"name": "mail",
+			"key": "gmail",
+			"label": "Gmail",
+			"scope": "Personal",
+			"preset": "Gmail",
+			"auth_method": "OAuth",
+		}
+		fake = self._fake_frappe(
+			[gmail],
+			[self._action("mail", "send_message", allowed=1)],
+			caches={"mail": self._cache({"send_message": {"type": "object"}})},
+		)
+		with mock.patch.object(
+			list_connector_actions.mcp_oauth_store,
+			"granted_scopes",
+			return_value={"mail": f"{_G}gmail.readonly"},
+		):
+			result = self._run(fake, action="send_message")
+		self.assertEqual(result["connectors"], [])
+
 	def test_named_action_returns_schema_only_when_allowed(self):
 		schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
 		fake = self._fake_frappe(
@@ -583,6 +605,9 @@ class TestListConnectorActionsSchema(unittest.TestCase):
 		self.assertEqual(kwargs["filters"], {"enabled": 1})
 
 
+_G = "https://www.googleapis.com/auth/"
+
+
 class TestListingReadiness(unittest.TestCase):
 	"""The no-argument listing flags each connector ``ready`` or says why not,
 	lists past the old 30-row cap, and bounds its own size."""
@@ -607,7 +632,7 @@ class TestListingReadiness(unittest.TestCase):
 			"description": description,
 		}
 
-	def _run(self, rows, actions, token_connectors=()):
+	def _run(self, rows, actions, token_connectors=(), grants=None):
 		fake = mock.MagicMock()
 		fake.get_list.return_value = rows
 		fake.get_all.return_value = actions
@@ -618,12 +643,39 @@ class TestListingReadiness(unittest.TestCase):
 			mock.patch.object(list_connector_actions, "frappe", fake),
 			mock.patch.object(action_rows, "frappe", fake),
 			mock.patch.object(readiness, "frappe", token_fake),
+			mock.patch.object(
+				list_connector_actions.mcp_oauth_store, "granted_scopes", return_value=grants or {}
+			) as self.granted_scopes,
 		):
 			result = list_connector_actions.list_connector_actions()
 		return result, token_fake
 
 	def _by_key(self, result):
 		return {c["connector"]: c for c in result["connectors"]}
+
+	def _gmail(self, name, auth="OAuth"):
+		return {**self._row(name, auth=auth), "preset": "Gmail"}
+
+	def test_listing_leaves_out_what_the_grant_does_not_cover(self):
+		actions = [self._action("mail", "search_threads"), self._action("mail", "send_message")]
+		result, _ = self._run(
+			[self._gmail("mail")],
+			actions,
+			token_connectors=["mail"],
+			grants={"mail": f"{_G}gmail.readonly"},
+		)
+		listed = [a["action"] for a in self._by_key(result)["mail"]["actions"]]
+		self.assertEqual(listed, ["search_threads"])
+
+	def test_an_unknown_grant_hides_nothing(self):
+		actions = [self._action("mail", "search_threads"), self._action("mail", "send_message")]
+		result, _ = self._run([self._gmail("mail")], actions, token_connectors=["mail"])
+		listed = [a["action"] for a in self._by_key(result)["mail"]["actions"]]
+		self.assertEqual(listed, ["search_threads", "send_message"])
+
+	def test_api_key_rows_read_no_tokens(self):
+		self._run([self._row("github", auth="API Key")], [self._action("github", "read")])
+		self.granted_scopes.assert_not_called()
 
 	def test_untested_connector_is_listed_not_ready(self):
 		result, _ = self._run([self._row("a", status="Failed")], [self._action("a", "read")])

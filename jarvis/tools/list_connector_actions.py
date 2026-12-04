@@ -46,6 +46,7 @@ from jarvis.connectors import (
 	action_rows,
 	listing_budget,
 	mcp_oauth_store,
+	oauth,
 	policy,
 	readiness,
 	schema_view,
@@ -112,7 +113,7 @@ def list_connector_actions(connector: str | None = None, action: str | None = No
 	decision, which reads only the stored child-row flags.
 	"""
 	if action:
-		return _schema_view(_resolve_connectors(connector), action, single=bool(connector))
+		return _schema_view(_resolve_connectors(connector, ("auth_method",)), action, single=bool(connector))
 	by_key, truncated = _fetch_connectors(connector, readiness.ROW_FIELDS)
 	return _listing_view(by_key, truncated)
 
@@ -308,8 +309,12 @@ def _allowed_actions(row: dict, children: list[dict], granted: dict[str, str]) -
 
 
 def _granted(rows: list[dict]) -> dict[str, str]:
-	"""The current user's granted scopes per listed connector, in one read."""
-	return mcp_oauth_store.granted_scopes([row["name"] for row in rows], frappe.session.user)
+	"""The current user's granted scopes per listed OAuth connector, in one read.
+	A listing with no OAuth row (API key, open) reads nothing."""
+	names = [row["name"] for row in rows if oauth.is_oauth(row)]
+	if not names:
+		return {}
+	return mcp_oauth_store.granted_scopes(names, frappe.session.user)
 
 
 def _not_granted(row: dict, action: str, granted: dict[str, str]) -> bool:

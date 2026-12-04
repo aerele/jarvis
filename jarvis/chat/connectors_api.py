@@ -728,7 +728,7 @@ def persist_probe_result(doc, result, now, *, can_write: bool, background: bool 
 				"description": m["description"],
 				# False only when the sign-in is known not to cover it: the broker
 				# refuses such a call (scope_not_granted), so the card greys it out.
-				"granted": scope_access.covers(doc.preset, m["action"], scopes) is not False,
+				"granted": scope_access.covers(doc.get("preset"), m["action"], scopes) is not False,
 			}
 			for m in merged
 		],

@@ -671,12 +671,14 @@
 											variant="ghost"
 											size="sm"
 											label="All"
+											:disabled="sec.noneGranted"
 											@click="sec.setAll(true)"
 										/>
 										<Button
 											variant="ghost"
 											size="sm"
 											label="None"
+											:disabled="sec.noneGranted"
 											@click="sec.setAll(false)"
 										/>
 									</div>
