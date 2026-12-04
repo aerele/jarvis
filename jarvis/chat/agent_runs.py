@@ -380,6 +380,21 @@ def _fefo_dedicated_conversation(run_doc) -> str | None:
 	return conversation
 
 
+def _fefo_conversation_owner(conversation: str) -> str:
+	"""Owner of the verified dedicated Run conversation, or ``""`` when it cannot be read.
+
+	Rich-output Files are written as the turn owner (the conversation owner), which is not
+	always the user who owns the assistant placeholder row (prepare inserts it as the pump
+	chain user).  Cleanup accepts either owner; an empty answer means only the placeholder
+	owner is accepted, so a failed read never makes the cleanup delete more."""
+	try:
+		owner = frappe.db.get_value("Jarvis Conversation", conversation, "owner")
+	except Exception:
+		_fefo_cleanup_log("could not read the rejected FEFO conversation owner")
+		return ""
+	return owner.strip() if isinstance(owner, str) else ""
+
+
 def _fefo_canvas_messages(conversation: str) -> list[dict]:
 	"""Return only assistant canvas metadata from the verified Run conversation."""
 	try:
@@ -512,6 +527,7 @@ def clear_untrusted_fefo_artifacts(run_doc, inst, *, proof_must_be_invalid: bool
 	# an external URL, a public File, or an owner mismatch is retained and logged;
 	# it cannot abort terminal cleanup for other artifacts.
 	canvas_files = {}
+	conversation_owner = _fefo_conversation_owner(conversation) if canvas_messages else ""
 	for message in canvas_messages:
 		if not hasattr(message, "get"):
 			_fefo_cleanup_log("could not verify rejected FEFO assistant canvas message provenance")
@@ -556,7 +572,10 @@ def clear_untrusted_fefo_artifacts(run_doc, inst, *, proof_must_be_invalid: bool
 					and frappe.utils.cint(file_doc.get("is_private"))
 					and file_doc.get("attached_to_doctype") == "Jarvis Chat Message"
 					and file_doc.get("attached_to_name") == message_name
-					and file_doc.get("owner") == message.get("owner")
+					and (
+						file_doc.get("owner") == message.get("owner")
+						or (bool(conversation_owner) and file_doc.get("owner") == conversation_owner)
+					)
 				):
 					canvas_files[file_name] = file_doc
 				else:

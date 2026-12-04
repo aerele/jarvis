@@ -793,7 +793,15 @@ class AgentSession:
 		# the container under us - new container has empty pairing state),
 		# we wipe + re-pair once and try again. A second stale signal is a
 		# real failure, not a retry candidate.
-		return cls._attempt_connect(gateway_url, allow_repair=True)
+		from jarvis import connection_heal
+
+		try:
+			session = cls._attempt_connect(gateway_url, allow_repair=True)
+		except Exception as e:
+			connection_heal.note_container_connect(False, e)  # for the site health report
+			raise
+		connection_heal.note_container_connect(True)
+		return session
 
 	@classmethod
 	def _attempt_connect(cls, gateway_url: str, *, allow_repair: bool) -> AgentSession:

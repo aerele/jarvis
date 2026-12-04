@@ -33,12 +33,14 @@ import frappe.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable
 
 import frappe
 
-from jarvis.connectors import mcp_client, mcp_wire, oauth, policy, refresh, ssrf
+from jarvis.connectors import approval, mcp_client, mcp_wire, oauth, policy, refresh, ssrf
 from jarvis.connectors.limits import AtCapacityError, CircuitBreaker, ConcurrencyCap
 from jarvis.connectors.result_view import scrubbed_window
 from jarvis.connectors.secret_scrub import is_secret_key
@@ -83,6 +85,29 @@ CC_LIMIT = 4
 CC_TTL_S = int(TOTAL_TIMEOUT_S) + 20  # comfortably longer than one call
 
 NOT_READY_MESSAGE = "This connector needs to be tested in Settings before it can be used."
+# The app wants a person to approve this exact call (Gmail: every send / reply /
+# forward). Only a card the person confirmed can give that approval
+# (``jarvis.connectors.approval``); nothing ran.
+CONFIRMATION_REQUIRED_CODE = "confirmation_required"
+# A call nobody confirmed (a read that runs without a card): the same call made
+# again parks a card instead (``approval_requested``), and its Confirm approves it.
+CONFIRMATION_REQUIRED_MESSAGE = (
+	"This app needs the user to approve this call before it runs. Call call_connector again "
+	"with exactly the same connector, action and args: the user gets a confirmation card, and "
+	"confirming it approves the call. Nothing was read, sent or changed yet."
+)
+# A confirmed call the app still would not run: it asked for more than a plain
+# approval, which Jarvis does not answer on the person's behalf.
+CONFIRMATION_UNANSWERED_MESSAGE = (
+	"This app asked for an approval Jarvis cannot give on the user's behalf, so it did not run "
+	"the call. Nothing was sent or changed."
+)
+#: How long a call that needed approval keeps parking a card when made again.
+APPROVAL_REQUEST_TTL_S = 600
+_APPROVAL_KEY = "jarvis:connector_needs_approval:"
+# The in-band refusal Google's Workspace servers return to a client that did not
+# declare elicitation. Kept as a fallback should one still arrive.
+_CONFIRMATION_REQUIRED_MARKER = "CONFIRMATION_REQUIRED"
 
 _ARGS_SUMMARY_MAX = 2000
 _ARG_STRING_MAX = 200
@@ -368,6 +393,9 @@ def _do_call(
 			# Mcp-Param-* mirrors for x-mcp-header parameters (spec MUST; the
 			# client only sends them to a modern server).
 			header_params=mcp_wire.header_params(schema_obj, args),
+			# The app's own per-call approval is answered ("allow once") only for a
+			# call a person confirmed on its card; any other call is refused.
+			input_responder=approval.allow_once_responses if approval.is_person_confirmed() else None,
 			connect_timeout=CONNECT_TIMEOUT_S,
 			total_timeout=total_timeout,
 			egress_allowed=_egress_allowed,
@@ -382,6 +410,8 @@ def _do_call(
 		code = "egress_denied" if exc.kind == ssrf.ERR_EGRESS_DENIED else "ssrf_blocked"
 		raise _BrokerError(code, _ssrf_message(exc.kind)) from exc
 	except mcp_client.McpError as exc:
+		if exc.kind == mcp_client.ERR_INPUT_REQUIRED:
+			raise _confirmation_required() from exc
 		if _is_transport_failure(exc):
 			breaker.record_failure()
 		raise _BrokerError(_mcp_code(exc), _clean(str(exc))) from exc
@@ -423,6 +453,46 @@ def _ssrf_message(kind: str) -> str:
 	return "This connector address is not permitted."
 
 
+def _confirmation_required() -> _BrokerError:
+	message = (
+		CONFIRMATION_UNANSWERED_MESSAGE if approval.is_person_confirmed() else CONFIRMATION_REQUIRED_MESSAGE
+	)
+	return _BrokerError(CONFIRMATION_REQUIRED_CODE, message)
+
+
+def _approval_key(connector_key, action, args) -> str:
+	"""One exact call by the current user: connector, action and arguments."""
+	try:
+		body = json.dumps([connector_key, action, args or {}], sort_keys=True, default=str)
+	except (TypeError, ValueError):
+		body = repr([connector_key, action, args])
+	digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+	return f"{_APPROVAL_KEY}{frappe.session.user}:{digest}"
+
+
+def _request_approval(connector_key, action, args) -> None:
+	"""Remember that this exact call needs the user's approval, so the same call
+	made again parks a card (``approval_requested``) whose Confirm approves it.
+	Best-effort: without it the call still never runs unapproved."""
+	try:
+		frappe.cache().set_value(
+			_approval_key(connector_key, action, args), 1, expires_in_sec=APPROVAL_REQUEST_TTL_S
+		)
+	except Exception:
+		frappe.logger("jarvis.connectors").warning("could not remember an approval request", exc_info=True)
+
+
+def approval_requested(connector_key, action, args) -> bool:
+	"""True when this exact call came back needing the user's approval in the last
+	``APPROVAL_REQUEST_TTL_S`` seconds: the confirm gate then parks it as a card
+	instead of running it as a read. Fails closed to False (the read runs and is
+	refused again, never approved)."""
+	try:
+		return bool(frappe.cache().get_value(_approval_key(connector_key, action, args)))
+	except Exception:
+		return False
+
+
 # --------------------------------------------------------------------------- #
 # public entry point
 # --------------------------------------------------------------------------- #
@@ -446,6 +516,8 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 			# In-band tool-execution error (spec: isError:true) - a clean tool
 			# error, not a broker/transport failure.
 			message = mcp_wire.first_text(result) or "The connector reported an error."
+			if _CONFIRMATION_REQUIRED_MARKER in message:
+				raise _confirmation_required()
 			_log(row, action, "tool_error", message, started, run_id, args, result)
 			refresh.after_call(row, "tool_error")
 			return {"ok": False, "error": {"code": "tool_error", "message": _clean(message)}}
@@ -457,6 +529,8 @@ def call(connector_key: str, action: str, args: dict | None = None, *, run_id: s
 		if row is not None:
 			_log(row, action, exc.code, exc.message, started, run_id, args, None)
 			refresh.after_call(row, exc.code)
+		if exc.code == CONFIRMATION_REQUIRED_CODE and not approval.is_person_confirmed():
+			_request_approval(connector_key, action, args)
 		return exc.as_dict()
 	except Exception as exc:  # never let anything reach the turn as a 500
 		frappe.logger("jarvis.connectors").warning("connector broker unexpected error", exc_info=True)
@@ -648,7 +722,9 @@ def _log(row, action, error_code, message, started, run_id, args, result) -> Non
 
 # Map a broker error code (empty == success) to the DocType's status vocabulary
 # (Success / Failed / Denied / Blocked - see Jarvis Connector Log.validate).
-_DENIED_CODES = frozenset({"action_denied", "action_unknown", "connector_disabled"})
+_DENIED_CODES = frozenset(
+	{"action_denied", "action_unknown", "connector_disabled", CONFIRMATION_REQUIRED_CODE}
+)
 _BLOCKED_CODES = frozenset({"ssrf_blocked", "egress_denied"})
 
 

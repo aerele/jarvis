@@ -1262,7 +1262,9 @@ def get_connection(*, timeout_s: int = DEFAULT_TIMEOUT_S, proof_nonce: str | Non
 	from jarvis import __version__
 	from jarvis.source_version import source_details
 
-	body = {"jarvis_version": __version__}
+	# connection_heal: this site picks up a moved container's address by itself
+	# (jarvis.connection_heal). Sent on every call: a call without it reads as an older site.
+	body = {"jarvis_version": __version__, "client_capabilities": {"connection_heal": True}}
 	if proof_nonce:
 		body["proof_nonce"] = proof_nonce
 	source = source_details()
@@ -1276,6 +1278,9 @@ def get_connection(*, timeout_s: int = DEFAULT_TIMEOUT_S, proof_nonce: str | Non
 	from jarvis.chat.runtime_profile import RuntimeProfileError, get_profile, ingest_current
 
 	data = _post(path=_m("api.tenant.get_connection"), body=body, timeout_s=timeout_s)
+	from jarvis import connection_heal
+
+	connection_heal.note_admin_pull()
 	try:
 		ingest_current(data)
 		if data.get("chat_readiness") == "Ready":
@@ -2034,6 +2039,11 @@ def get_generated_media(since_ms: int = 0) -> list[dict]:
 	"""Pull recent codex ``imagegen`` output for this customer's running tenant
 	container (admin → fleet → container disk). Returns a list of
 	``{filename, mime, size, mtime_ms, b64}`` (capped by the fleet agent).
+
+	Tenant-wide and unscoped: never attach its items to a user's chat (jarvis OD-7). Only an
+	Admin that carries the OD-7 change (``fetch_generated_media`` answers an empty list) returns
+	``[]``; an older Admin still returns the real listing. The bench no longer calls this
+	function (``generated_media.persist_generated_images`` is a no-op).
 
 	Best-effort: the caller swallows failures - a missing generated image must
 	never fail a chat turn. Read-only on the container (no restart).

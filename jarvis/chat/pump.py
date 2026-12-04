@@ -1776,6 +1776,7 @@ class PumpContext:
 	conservative_hold_done: bool = False  # retained field (CDX-11 hold telemetry); unused gate
 	last_snapshot_mono: float = 0.0
 	lease_lost: str | None = None
+	identity_lost: bool = False
 	soft_deadline: float = 0.0
 	hard_deadline: float = 0.0
 	last_heartbeat: float = 0.0
@@ -1842,6 +1843,7 @@ def run_pump_hop(
 	exception ⇒ roll back, log, and the bounded transport-exit succession (M-01): a
 	hop never ends successor-less while the shard has live work. ``max_slices``
 	/ ``soft_budget_s`` are test knobs; production uses the constants."""
+	hop_user = frappe.session.user
 	deps = deps or _default_deps()
 	site = frappe.local.site
 	holder = f"jarvis-pump::{site}::{relay_target_id}::hop{hop_counter}"
@@ -1937,6 +1939,11 @@ def run_pump_hop(
 					outcome = "db_disconnect"
 					break
 				_backoff_reconnect(op_errors)
+				if not _restore_hop_user(hop_user, target=relay_target_id):
+					# Leave the lease to expire. Mux teardown must also skip quarantine writes.
+					ctx.identity_lost = True
+					outcome = "identity_lost"
+					break
 				continue
 			except Exception as e:
 				# A slice step (dispatch, cancel sweep, yield sweep) lost a snapshot race:
@@ -3376,6 +3383,8 @@ def _make_handler(ctx: PumpContext, rs: _RunState) -> LaneHandler:
 			ctx.lease_lost = rs.run_id
 
 	def on_quarantine(reason: str) -> None:
+		if ctx.identity_lost:
+			return
 		# The mux fenced this lane off (precious fault / overflow). Flush any batched
 		# deltas (so partial content persists), then park the turn toward recovering
 		# (out of band, D5 §5-c).
@@ -5306,18 +5315,57 @@ def _recovery_budget_exhausted(r: dict, now) -> bool:
 
 
 def _backoff_reconnect(attempt: int) -> None:
-	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn,
-	sleeps (capped), and probes the connection. Never spins: the caller counts
-	consecutive failures and parks after DB_BACKOFF_ATTEMPTS."""
+	"""Bounded backoff + reconnect attempt (D6 §6). Rolls back the failed txn, closes
+	the old connection, sleeps (capped), and installs a fresh connection (it opens at
+	the next query). Never spins: the caller counts consecutive failures and parks
+	after DB_BACKOFF_ATTEMPTS.
+	The reconnect keeps the hop's user by skipping the switch to Administrator, and ``run_pump_hop`` verifies it afterward.
+	"""
 	try:
 		frappe.db.rollback()
 	except Exception:
 		pass
-	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))
+	# PF-1: frappe.connect() does not close the connection it replaces. Close it here,
+	# so its session ends now - with any transaction a failed rollback left open, and
+	# that transaction's locks - and not when the garbage collector frees it. Keep it
+	# after the rollback: on a closed Database, rollback() would open a new connection.
 	try:
-		frappe.connect()
+		frappe.db.close()
 	except Exception:
 		pass
+	_sleep(min(DB_BACKOFF_BASE_S * (2 ** (attempt - 1)), DB_BACKOFF_CAP_S))
+	try:
+		# PF-2: Keep the hop user. frappe.connect() defaults to Administrator. _restore_hop_user checks and restores it.
+		frappe.connect(set_admin_as_user=False)
+	except Exception:
+		pass
+	# Keep the reconnect's cache reset so v15 re-reads DocType metadata after schema changes.
+	frappe.local.cache = {}
+
+
+def _restore_hop_user(user: str, *, target: str) -> bool:
+	"""Restore the hop user if needed. A partial set_user still fails closed."""
+	got = None
+	try:
+		got = frappe.session.user
+		if got == user:
+			return True
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- restores the job's own user (PF-2)
+		ok = frappe.session.user == user
+	except Exception:
+		ok = False
+	_telemetry("identity_restored" if ok else "identity_lost", target=target, expected=user, got=got)
+	if not ok:
+		try:
+			# Defer the Error Log so its document hooks run outside this hop.
+			frappe.log_error(
+				title="pump.identity_lost",
+				message=f"expected={user} got={got} after={getattr(frappe.session, 'user', None)} target={target}",
+				defer_insert=True,
+			)
+		except Exception:
+			pass
+	return ok
 
 
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."

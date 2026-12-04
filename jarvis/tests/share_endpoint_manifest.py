@@ -33,6 +33,24 @@ _unrelated(
 
 
 _unrelated(
+	"jarvis.payment_calendar.cache",
+	"System Manager operator command on the per-company cache (company and side only); shared chat identifiers grant no authority.",
+	"""
+    reset
+    """,
+)
+
+
+_unrelated(
+	"jarvis.payment_calendar.cache_status",
+	"System Manager operator status of the per-company cache (counters, no row, party or voucher name); shared chat identifiers grant no authority.",
+	"""
+    cache_status
+    """,
+)
+
+
+_unrelated(
 	"jarvis.holiday_touch.api",
 	"Holiday occasion lookup, scene-showing record and the admin-only support view; no transcript identifier, so shared chat identifiers grant no authority.",
 	"""
@@ -304,6 +322,7 @@ _unrelated(
     get_dashboards_caps
     list_dashboards_page
     preview_dashboard_source
+    resolve_filter_defaults
     run_dashboard_source
     save_dashboard
     """,
@@ -605,6 +624,7 @@ _unrelated(
     ping_admin
     ping_agent
     reset_agent_pairing
+    sync_connection_now
     """,
 )
 
@@ -634,6 +654,14 @@ _unrelated(
     list_mobile_devices
     revoke_all_mobile_devices
     revoke_mobile_device
+    """,
+)
+
+_unrelated(
+	"jarvis.connection_heal",
+	"Data-free sync ping: queues this site's own connection pull; identifiers do not grant conversation access.",
+	"""
+    nudge
     """,
 )
 
