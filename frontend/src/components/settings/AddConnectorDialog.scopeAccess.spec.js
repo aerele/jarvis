@@ -57,6 +57,8 @@ vi.mock("frappe-ui", () => ({
 	toast: { error: vi.fn(), success: vi.fn() },
 }));
 
+import AddConnectorDialog from "./AddConnectorDialog.vue";
+
 const gmailRow = (extra) => ({
 	name: "conn-gmail",
 	preset: "Gmail",
@@ -73,11 +75,9 @@ const tools = [
 	{ action: "send_message", read_only: false, allowed: true, granted: true },
 ];
 
-// The dialog reads the admin flag once, when its module loads: load it per role.
+// The dialog reads the admin flag when it mounts.
 async function open(connector, { admin = false } = {}) {
 	window.is_system_manager = admin;
-	vi.resetModules();
-	const { default: AddConnectorDialog } = await import("./AddConnectorDialog.vue");
 	const wrapper = mount(AddConnectorDialog, {
 		props: {
 			modelValue: false,
@@ -134,7 +134,7 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 
 		const action = actionLabel(wrapper, "get_message");
 		const box = action.find('input[type="checkbox"]');
-		expect(action.text()).toContain("Not in your own sign-in");
+		expect(action.find("[data-not-granted]").exists()).toBe(false);
 		expect(box.attributes("disabled")).toBeUndefined();
 		expect(box.element.checked).toBe(true);
 
