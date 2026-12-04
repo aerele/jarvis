@@ -124,6 +124,25 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(sent.map((a) => a.action)).toEqual(["search_threads"]);
 	});
 
+	it("lets an admin set a Shared row's actions whatever their own sign-in granted", async () => {
+		// Each user's call is checked against that user's own sign-in, so on a
+		// Shared row the admin's grant only informs.
+		const wrapper = await open(gmailRow({ scope: "Shared" }));
+		await openPermissions(wrapper);
+
+		const action = actionLabel(wrapper, "get_message");
+		const box = action.find('input[type="checkbox"]');
+		expect(action.text()).toContain("Not in your own sign-in");
+		expect(box.attributes("disabled")).toBeUndefined();
+		expect(box.element.checked).toBe(true);
+
+		await box.setValue(false);
+		await wrapper.find('button[data-label="Save"]').trigger("click");
+		await flushPromises();
+		const sent = api.setConnectorAllowedActions.mock.calls[0][1];
+		expect(sent).toEqual([{ action: "get_message", allowed: false }]);
+	});
+
 	it("disables the switch of a section the sign-in allowed nothing in", async () => {
 		api.testConnector.mockResolvedValue({
 			ok: true,

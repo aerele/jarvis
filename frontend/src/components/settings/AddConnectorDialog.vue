@@ -697,7 +697,7 @@
 										<Checkbox
 											class="mt-0.5 shrink-0"
 											:modelValue="isOn(a)"
-											:disabled="a.granted === false"
+											:disabled="locked.has(a.action)"
 											@update:modelValue="
 												(on) => setActionAllowed(a.action, on)
 											"
@@ -723,7 +723,11 @@
 													theme="gray"
 													variant="subtle"
 													size="sm"
-													label="Not allowed by your sign-in"
+													:label="
+														form.scope === 'Shared'
+															? 'Not in your own sign-in'
+															: 'Not allowed by your sign-in'
+													"
 												/>
 											</span>
 											<span
@@ -1691,7 +1695,7 @@ watch(
 		touchedActions.value = new Set();
 		const rTools = tools.filter((t) => t.read_only);
 		const wTools = tools.filter((t) => !t.read_only);
-		const on = (t) => t.granted !== false && !!next[t.action];
+		const on = (t) => !locked.value.has(t.action) && !!next[t.action];
 		readMasterEnabled.value = rTools.length ? rTools.some(on) : true;
 		writeMasterEnabled.value = wTools.some(on);
 		readExpanded.value = true;
@@ -1701,7 +1705,7 @@ watch(
 function setActionAllowed(action, value) {
 	// Not granted by this user's sign-in: left untouched, so Save keeps its stored
 	// setting for when the scope is granted again.
-	if (notGranted.value.has(action)) return;
+	if (locked.value.has(action)) return;
 	selected.value[action] = value;
 	touchedActions.value.add(action);
 	if (readOnlyTools.value.some((t) => t.action === action)) {
@@ -1714,8 +1718,19 @@ function setActionAllowed(action, value) {
 const notGranted = computed(
 	() => new Set(testState.tools.filter((t) => t.granted === false).map((t) => t.action))
 );
+// Actions this dialog cannot turn on. A Shared row sets the policy for everyone,
+// and each user's call is checked against their own sign-in, so the admin's own
+// grant only informs (the badge) and locks nothing.
+const locked = computed(() => (form.scope === "Shared" ? new Set() : notGranted.value));
+// Switching between Shared and Personal changes what is locked: keep the section
+// switches in step with the checkboxes they summarize.
+watch(locked, () => {
+	const rTools = readOnlyTools.value;
+	readMasterEnabled.value = rTools.length ? rTools.some(isOn) : true;
+	writeMasterEnabled.value = writeTools.value.some(isOn);
+});
 function isOn(t) {
-	return !notGranted.value.has(t.action) && !!selected.value[t.action];
+	return !locked.value.has(t.action) && !!selected.value[t.action];
 }
 const readOnlyTools = computed(() => testState.tools.filter((t) => t.read_only));
 const writeTools = computed(() => testState.tools.filter((t) => !t.read_only));
@@ -1772,7 +1787,7 @@ const permissionSections = computed(() => {
 			enabledCount: readEnabledCount.value,
 			activeTheme: "green",
 			masterEnabled: readMasterEnabled.value,
-			noneGranted: readOnlyTools.value.every((t) => notGranted.value.has(t.action)),
+			noneGranted: readOnlyTools.value.every((t) => locked.value.has(t.action)),
 			expanded: readExpanded.value,
 			showDestructiveBadge: false,
 			toggleExpanded: () => (readExpanded.value = !readExpanded.value),
@@ -1792,7 +1807,7 @@ const permissionSections = computed(() => {
 			enabledCount: writeEnabledCount.value,
 			activeTheme: "blue",
 			masterEnabled: writeMasterEnabled.value,
-			noneGranted: writeTools.value.every((t) => notGranted.value.has(t.action)),
+			noneGranted: writeTools.value.every((t) => locked.value.has(t.action)),
 			expanded: writeExpanded.value,
 			showDestructiveBadge: true,
 			toggleExpanded: () => (writeExpanded.value = !writeExpanded.value),
@@ -1808,7 +1823,9 @@ async function save() {
 	saving.value = true;
 	try {
 		const actions = testState.tools
-			.filter((t) => touchedActions.value.has(t.action))
+			// A locked action keeps its stored setting, even if it was touched
+			// before the row was switched from Shared to Personal.
+			.filter((t) => touchedActions.value.has(t.action) && !locked.value.has(t.action))
 			.map((t) => ({ action: t.action, allowed: !!selected.value[t.action] }));
 		await setConnectorAllowedActions(rowName.value, actions);
 		// F8: the row was created enabled:0 (or already was, in edit mode's case

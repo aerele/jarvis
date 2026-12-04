@@ -87,6 +87,12 @@ TOTAL_TIMEOUT_S = 20.0
 REFRESH_BUDGET_S = 10.0
 MIN_CALL_TIMEOUT_S = 5.0
 
+# A 401 rechecks the sign-in AFTER the concurrency slot is released, in what is
+# left of the same 25s ceiling, so a chat turn still ends before the plugin's 30s
+# abort. A call that used the whole ceiling skips the refresh; the next call, or
+# the token's expiry, checks the sign-in instead.
+CALL_CEILING_S = TOTAL_TIMEOUT_S + MIN_CALL_TIMEOUT_S
+
 # Circuit breaker + concurrency tunables.
 CB_THRESHOLD = 5
 CB_WINDOW_S = 60
@@ -166,6 +172,14 @@ class _BrokerError(Exception):
 
 	def as_dict(self) -> dict:
 		return {"ok": False, "error": {"code": self.code, "message": self.message}}
+
+
+class _SignInRejected(_BrokerError):
+	"""The connector answered 401. ``auth_error`` is its challenge's ``error``."""
+
+	def __init__(self, code: str, message: str, auth_error: str):
+		super().__init__(code, message)
+		self.auth_error = auth_error
 
 
 # --------------------------------------------------------------------------- #
@@ -392,6 +406,9 @@ def _execute(row, action: str, args: dict, schema_obj=None) -> dict:
 			"at_capacity",
 			"This connector is handling too many requests right now. Please try again shortly.",
 		) from exc
+	except _SignInRejected as exc:
+		_recheck_sign_in(row, credential, exc, started)
+		raise
 
 
 def _do_call(
@@ -440,17 +457,28 @@ def _do_call(
 			raise _confirmation_required() from exc
 		if _is_transport_failure(exc):
 			breaker.record_failure()
-		_recheck_if_unauthorized(row, exc)
-		raise _BrokerError(_mcp_code(exc), _clean(str(exc))) from exc
+		raise _call_error(exc) from exc
 	breaker.record_success()
 	return result
 
 
-def _recheck_if_unauthorized(row, exc: mcp_client.McpError) -> None:
-	"""A 401 says the vendor no longer accepts this user's sign-in. Check it now
-	rather than at token expiry: a revoked grant is dropped, as on Disconnect."""
+def _call_error(exc: mcp_client.McpError) -> _BrokerError:
+	"""A 401 is a :class:`_SignInRejected`, so the caller can recheck the sign-in
+	once it has released the concurrency slot."""
 	if exc.kind == mcp_client.ERR_HTTP and exc.code == 401:
-		oauth.recheck_after_rejection(row)
+		return _SignInRejected(_mcp_code(exc), _clean(str(exc)), exc.auth_error)
+	return _BrokerError(_mcp_code(exc), _clean(str(exc)))
+
+
+def _recheck_sign_in(row, credential: str, exc: _SignInRejected, started: float) -> None:
+	"""A 401 may mean the vendor no longer accepts this user's sign-in. Check it now
+	rather than at token expiry: a revoked grant is dropped, as on Disconnect."""
+	oauth.recheck_after_rejection(
+		row,
+		credential,
+		auth_error=exc.auth_error,
+		total_timeout=CALL_CEILING_S - (time.monotonic() - started),
+	)
 
 
 def _is_transport_failure(exc: mcp_client.McpError) -> bool:
@@ -667,9 +695,11 @@ def _test_probe(
 	except mcp_client.McpError as exc:
 		if _is_transport_failure(exc):
 			breaker.record_failure()
-		if row is not None:
-			_recheck_if_unauthorized(row, exc)
-		return {"ok": False, "error": {"code": _mcp_code(exc), "message": _clean(str(exc))}}
+		error = _call_error(exc)
+		if row is not None and isinstance(error, _SignInRejected):
+			# The caller rechecks the sign-in after it releases the slot.
+			raise error from exc
+		return error.as_dict()
 	breaker.record_success()
 	return {
 		"ok": True,
@@ -727,6 +757,9 @@ def test_connector(row) -> dict:
 	try:
 		with cap.slot():
 			return _test_probe(row.get("base_url"), credential, breaker, total_timeout, row=row)
+	except _SignInRejected as exc:
+		_recheck_sign_in(row, credential, exc, started)
+		return exc.as_dict()
 	except AtCapacityError:
 		return {
 			"ok": False,

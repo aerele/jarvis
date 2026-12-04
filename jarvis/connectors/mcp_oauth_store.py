@@ -350,12 +350,19 @@ def delete_token_if_unchanged(connector: str, user: str, loaded_modified) -> boo
 	"""Drop ``(connector, user)``'s tokens only if nobody saved them since they were
 	read at ``loaded_modified``. Two refreshes racing on one rotating refresh token:
 	the loser is told ``invalid_grant`` and must not delete what the winner saved.
-	A locking read, so a save still in flight finishes first and is seen."""
+
+	A locking read, because a plain one sees this transaction's old snapshot and
+	would delete the winner's token once it commits. It does not wait: the winner
+	holds the lock until its whole request ends, and a held lock already means
+	someone is saving a newer token."""
 	import frappe
 	from frappe.utils import get_datetime
 
 	name = token_name(connector, user)
-	current = frappe.db.get_value(TOKEN_DT, name, "modified", for_update=True)
+	try:
+		current = frappe.db.get_value(TOKEN_DT, name, "modified", for_update=True, wait=False)
+	except frappe.QueryTimeoutError:
+		return False
 	if current is None or get_datetime(current) != get_datetime(loaded_modified):
 		return False
 	frappe.delete_doc(TOKEN_DT, name, ignore_permissions=True, force=True, delete_permanently=True)

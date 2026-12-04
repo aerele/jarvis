@@ -53,6 +53,7 @@ from jarvis.connectors import (
 	scope_access,
 )
 from jarvis.connectors.action_rows import ACTIONS_FIELD, CONNECTOR_DOCTYPE
+from jarvis.connectors.broker import SCOPE_NOT_GRANTED_MESSAGE
 
 _ACTION_FIELDS = ["action", "allowed", "read_only", "destructive", "description"]
 
@@ -108,6 +109,10 @@ def list_connector_actions(connector: str | None = None, action: str | None = No
 	  * ``connector`` omitted -> a search across every visible connector,
 	    returning only the ones that allow the action (the matches), one action
 	    entry each. Connectors that do not offer the action are absent.
+	  * Either way, a connector that allows the action but whose sign-in for the
+	    caller does not grant it has ``actions: []``, ``reason:
+	    "scope_not_granted"`` and a ``message``: tell the user to sign in again
+	    in Settings > Connectors and allow it.
 
 	The ``inputSchema`` is untrusted server data and never influences the allow
 	decision, which reads only the stored child-row flags.
@@ -187,11 +192,14 @@ def _schema_view(by_key: dict[str, dict], action: str, single: bool) -> dict:
 	# non-match, and never row-by-row (no get_value in a loop).
 	granted = _granted(rows)
 	matched: dict[str, dict | None] = {}
+	not_granted: set[str] = set()
 	for row in rows:
 		children = actions_by_parent.get(row["name"], [])
-		if policy.action_decision({ACTIONS_FIELD: children}, action) is None and not _not_granted(
-			row, action, granted
-		):
+		if policy.action_decision({ACTIONS_FIELD: children}, action) is not None:
+			continue
+		if _not_granted(row, action, granted):
+			not_granted.add(row["name"])
+		else:
 			matched[row["name"]] = _child_for(children, action)
 	caches = _tools_caches(list(matched))
 	connectors = []
@@ -200,9 +208,21 @@ def _schema_view(by_key: dict[str, dict], action: str, single: bool) -> dict:
 		if name in matched:
 			item = _schema_item(action, matched[name], caches.get(name))
 			connectors.append(_connector_entry(row, [item]))
+		elif name in not_granted:
+			connectors.append(_scope_not_granted_entry(row))
 		elif single:
 			connectors.append(_connector_entry(row, []))
 	return {"connectors": connectors}
+
+
+def _scope_not_granted_entry(row: dict) -> dict:
+	"""An action the connector allows but the user's own sign-in does not cover:
+	signing in again fixes it, so say so instead of reading as "not offered"."""
+	return {
+		**_connector_entry(row, []),
+		"reason": "scope_not_granted",
+		"message": SCOPE_NOT_GRANTED_MESSAGE,
+	}
 
 
 def _tools_caches(names: list[str]) -> dict[str, object]:
