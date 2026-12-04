@@ -209,7 +209,11 @@ def _refresh_mcp_oauth_token(
 	except Exception:
 		_log_refresh_failure()
 		return None
-	mcp_oauth_store.save_token(connector, frappe.session.user, token_set, resource)
+	state = mcp_oauth_store.save_refreshed_token(connector, frappe.session.user, token_set, resource, loaded)
+	if state == mcp_oauth_store.GONE:
+		return None  # Disconnected meanwhile: this call does not use the sign-in either.
+	# CHANGED: a concurrent refresh saved first. Our new access token is still
+	# valid for this call; the stored row stays theirs.
 	return token_set.access_token
 
 

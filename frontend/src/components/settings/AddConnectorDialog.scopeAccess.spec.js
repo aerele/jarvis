@@ -199,7 +199,38 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 			.trigger("click");
 		await flushPromises();
 		expect(api.testConnector).toHaveBeenCalledTimes(2);
+		// The sign-in moved on to Permissions; the note lives on step 1.
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
 		expect(wrapper.find("[data-signin-missing]").exists()).toBe(false);
+	});
+
+	it("shows why a sign-in again failed, and keeps the sign-in", async () => {
+		const wrapper = await open(gmailRow({ signin_missing_scopes: true }));
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
+		oauth.signIn.mockReturnValue(
+			Object.assign(Promise.resolve({ status: "error", message: "Access was denied." }), {
+				cancel: vi.fn(),
+			})
+		);
+		await wrapper
+			.find('[data-signin-missing] button[data-label="Sign in again"]')
+			.trigger("click");
+		await flushPromises();
+		expect(wrapper.find("[data-connected-error]").text()).toBe("Access was denied.");
+		expect(wrapper.find("[data-signin-missing]").exists()).toBe(true);
+	});
+
+	it("shows why a Disconnect failed", async () => {
+		api.disconnectOauth.mockRejectedValue(new Error("Server is down."));
+		const wrapper = await open(gmailRow());
+		await wrapper.find(".jv-stepper__item").trigger("click");
+		await flushPromises();
+		await wrapper.find('button[data-label="Disconnect"]').trigger("click");
+		await flushPromises();
+		expect(wrapper.find("[data-connected-error]").exists()).toBe(true);
+		expect(wrapper.find('button[data-label="Disconnect"]').exists()).toBe(true);
 	});
 
 	it("shows no note when the sign-in allowed everything", async () => {

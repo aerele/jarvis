@@ -251,6 +251,15 @@
 										@click="beginSignIn"
 									/>
 								</div>
+								<!-- The sign-in stays: a failed "Sign in again" or Disconnect
+								shows its reason here, not in the signed-out block below. -->
+								<p
+									v-if="connectError"
+									data-connected-error
+									class="mt-3 text-xs leading-relaxed text-ink-red-4"
+								>
+									{{ connectError }}
+								</p>
 							</template>
 
 							<template v-else-if="connectError">
@@ -1465,6 +1474,7 @@ function clearSignIn() {
 async function disconnectInline() {
 	if (!rowName.value || disconnectingInline.value) return;
 	disconnectingInline.value = true;
+	connectError.value = "";
 	try {
 		await disconnectOauth(rowName.value);
 		clearSignIn();
