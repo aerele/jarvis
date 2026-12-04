@@ -233,6 +233,25 @@ describe("AddConnectorDialog: permissions follow the user's sign-in", () => {
 		expect(wrapper.find('button[data-label="Disconnect"]').exists()).toBe(true);
 	});
 
+	it("drops a Test result that lands after the dialog moved to another row", async () => {
+		let answerX;
+		api.testConnector.mockImplementationOnce(() => new Promise((r) => (answerX = r)));
+		const wrapper = await open(gmailRow({ name: "conn-x" }));
+		await wrapper.setProps({ modelValue: false });
+		await wrapper.setProps({ connector: gmailRow({ name: "conn-y" }), modelValue: true });
+		await flushPromises();
+		await openPermissions(wrapper);
+
+		answerX({
+			ok: false,
+			signed_out: true,
+			error: { code: "http_error", message: "Row X was revoked." },
+		});
+		await flushPromises();
+		expect(wrapper.text()).not.toContain("Row X was revoked.");
+		expect(wrapper.find("[data-perm-list]").exists()).toBe(true);
+	});
+
 	it("shows no note when the sign-in allowed everything", async () => {
 		const wrapper = await open(gmailRow({ signin_missing_scopes: false }));
 		await wrapper.find(".jv-stepper__item").trigger("click");

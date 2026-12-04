@@ -333,7 +333,10 @@ async function test(row) {
 		row.last_test_at = new Date().toISOString();
 		// The provider revoked the sign-in and the server dropped it: show the row
 		// as not connected, as after Disconnect.
-		if (res && res.signed_out) row.oauth_connected = false;
+		if (res && res.signed_out) {
+			row.oauth_connected = false;
+			row.signin_missing_scopes = false;
+		}
 		if (res && "signin_missing_scopes" in res) {
 			row.signin_missing_scopes = !!res.signin_missing_scopes;
 		}
