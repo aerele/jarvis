@@ -3787,14 +3787,8 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	payload = frame.get("payload") or frame.get("result") or {}
 	messages = payload.get("messages") or []
 	from jarvis.chat import egress_rules
-<<<<<<< HEAD
-	from jarvis.chat.turn_recovery import _latest_assistant_raw
-
-	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
-	text, rels, marker_stripped = egress_rules.redact_final_with_media(raw)
-=======
 	from jarvis.chat.generated_media import limit_terminal_media_urls
-	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls, tail_proves_run_ended
+	from jarvis.chat.turn_recovery import _latest_assistant_raw, _window_media_urls
 
 	raw = _latest_assistant_raw(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
 	# Give this session's blocks priority in the payload. The seeder checks
@@ -3802,31 +3796,7 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 	urls = limit_terminal_media_urls(
 		_window_media_urls(messages, min_seq=pr.min_seq, max_seq=pr.max_seq), pr.session_key
 	)
-	# The relay never saw this turn's terminal, so its step strip never ran, and the
-	# runtime's stored final carries the narration the user saw as steps (#2367: 5 of 6
-	# leaked replies in the 2026-10-29 bake-off were recovered turns). Strip what the
-	# pump cached for this run, the same rules the relay's terminal applies, BEFORE
-	# redaction so both sides of the match are the same raw text.
-	raw = _strip_cached_steps(pr.r["run_id"], raw)
 	text, rels, marker_count = egress_rules.redact_final_with_media(raw)
-	if pr.quiet and not _quiet_still_unsettled(pr):
-		return  # frames arrived or the row moved while the tail was in flight: the lane owns it
-	if pr.quiet:
-		ended = tail_proves_run_ended(messages, min_seq=pr.min_seq, max_seq=pr.max_seq)
-		has_output = bool(text or marker_count)
-		empty_proven = not raw and pr.rechecks + 1 >= QUIET_EMPTY_ERROR_RECHECKS
-		if not ended and not empty_proven:
-			_schedule_quiet_recheck(ctx, pr, pr.rechecks + 1)
-			return
-		_detach_lane(ctx, pr.r)
-		if has_output:
-			_settle_recovered_final(
-				ctx, pr.r, text, media_rels=rels, marker_count=marker_count, media_urls=urls
-			)
-		else:
-			_settle_recovered_errored(ctx, pr.r)
-		return
->>>>>>> 3357078 (fix(chat): attach gateway media only from the conversation's own session)
 	# A media/marker-only reply strips to "" but IS real in-window output — settle
 	# final with the clean (empty) text so the raw marker never lingers in stored
 	# content, rather than erroring and leaving the streamed tail. Parity with cron

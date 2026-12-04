@@ -509,13 +509,7 @@ class TestRelayYieldContinuation(FrappeTestCase):
 		out = sess.relay_yield_continuation("sk", soft_deadline_s=5)
 		self.assertEqual(out, {"kind": "relay:final", "text": "done", "yield_continuation": True})
 
-<<<<<<< HEAD
-	def test_final_extracts_and_strips_embedded_media_path(self):
-=======
 	def test_final_strips_embedded_media_path_without_a_fetch_target(self):
-		from jarvis.tests._gateway_fixtures import TEST_PROFILE
-
->>>>>>> 3357078 (fix(chat): attach gateway media only from the conversation's own session)
 		path = TEST_PROFILE.media_root + "tool-image-generation/x---abcd1234.png"
 		sess = self._sess(
 			[

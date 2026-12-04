@@ -124,21 +124,11 @@ def _media_lines(text: str):
 
 
 def _valid_media_path(path: str) -> bool:
-<<<<<<< HEAD
-	"""Root-confined, non-traversal, allowed-image-extension check shared by the
-	``MEDIA:`` marker and the embedded-path detectors below."""
+	"""Check whether an embedded path qualifies for stripping from the reply."""
 	media_root = get_profile().media_root
 	if not path.startswith(media_root):
 		return False
 	rel = path[len(media_root) :]
-	# ``..`` can't escape the media root (the gateway also realpath-confines),
-	# but reject it here so we never even send a traversal path.
-=======
-	"""Check whether an embedded path qualifies for stripping from the reply."""
-	if not path.startswith(get_profile().media_root):
-		return False
-	rel = path[len(get_profile().media_root) :]
->>>>>>> 3357078 (fix(chat): attach gateway media only from the conversation's own session)
 	if not rel or rel.startswith("/") or ".." in rel.split("/"):
 		return False
 	return path.lower().endswith(tuple(_IMAGE_EXTS))

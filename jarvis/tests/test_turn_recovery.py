@@ -648,20 +648,9 @@ class TestRecoveryRichOutputsAndWasRecovered(FrappeTestCase):
 		self.assertEqual(args[1], self.conv.name)
 		self.assertEqual(args[3], "recovered")
 
-<<<<<<< HEAD
-	def test_finalize_threads_media_rels_into_persist_rich_outputs(self):
-		# A recovered deferred image-gen reply (the agent runtime's image/video/music
-		# tools' unconditional background-detach abort - the turn parked here by
-		# the deadline/watchdog path when the yield-wait itself couldn't finish
-		# in time) must still seed its image, not just the text.
-		path = TEST_PROFILE.media_root + "tool-image-generation/x.png"
-=======
 	def test_finalize_never_takes_an_embedded_path_as_a_fetch_target(self):
-		# A recovered deferred image-gen reply names the file's path in free text. OD-10: the
-		# path is stripped from the text but never handed to persist_rich_outputs - the image,
-		# if the runtime posted one, arrives as a media block of THIS session (A1).
-		path = "/srv/test-gateway/media/tool-image-generation/x.png"
->>>>>>> 3357078 (fix(chat): attach gateway media only from the conversation's own session)
+		# A deferred reply can name a file in text. Only gateway media blocks provide fetch targets.
+		path = TEST_PROFILE.media_root + "tool-image-generation/x.png"
 		sess = self._fake_sess(
 			messages_by_key={
 				SK: [

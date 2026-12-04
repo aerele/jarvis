@@ -93,9 +93,9 @@ def outgoing(part: str, att: str, tail: str = "full") -> str:
 	return f"/api/chat/media/outgoing/{part}/{att}/{tail}"
 
 
-def tmsg(role: str, content, seq: int | None = None, **extra) -> dict:
+def tmsg(role: str, content, seq: int | None = None) -> dict:
 	"""One raw transcript message; ``seq=None`` leaves the metadata out."""
-	m = {"role": role, "content": content, **extra}
+	m = {"role": role, "content": content}
 	if seq is not None:
 		m[META] = {"seq": seq}
 	return m
@@ -1048,7 +1048,7 @@ class TestSnapshotRecovery(MediaCase):
 
 
 class TestPumpRecovery(Fakes, _PipelineCase):
-	"""R2, R3, R8, R9: the pump's missed-terminal recovery carries the window's blocks."""
+	"""R2, R8, R9: the pump's missed-terminal recovery carries the window's blocks."""
 
 	def setUp(self):
 		super().setUp()
@@ -1072,7 +1072,7 @@ class TestPumpRecovery(Fakes, _PipelineCase):
 		self.messages.append(name)
 		return name
 
-	def seed_streaming_gone(self, conv, rid, *, watermark, last_event_seq=3, dispatched_ago_s=0):
+	def seed_streaming_gone(self, conv, rid, *, watermark):
 		seed = self.message(conv, content="draw it")
 		amsg = self.message(
 			conv, role="assistant", content="partial", streaming=1, agent_seq_watermark=watermark
@@ -1087,9 +1087,9 @@ class TestPumpRecovery(Fakes, _PipelineCase):
 			pump_epoch=epoch,
 			reserved=1,
 			assistant_message=amsg,
-			last_event_seq=last_event_seq,
+			last_event_seq=3,
 			gateway_run_id=rid,
-			dispatching_at=frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=-dispatched_ago_s),
+			dispatching_at=frappe.utils.now_datetime(),
 			dispatch_payload=json.dumps({"session_key": self.key}),
 		)
 		self.turns.append(rid)
@@ -1122,8 +1122,8 @@ class TestPumpRecovery(Fakes, _PipelineCase):
 			tmsg("user", "draw it", 6),
 			tmsg("assistant", blocks_of(below2.item), 10),
 			tmsg("assistant", f"Here.\nMEDIA:{ROOT}tool-image-generation/p.png", 12),
-			tmsg("assistant", blocks_of(own.item), 13, stopReason="stop"),
-			tmsg("assistant", blocks_of(foreign.item), 14, stopReason="stop"),
+			tmsg("assistant", blocks_of(own.item), 13),
+			tmsg("assistant", blocks_of(foreign.item), 14),
 			tmsg("assistant", blocks_of(above.item), 40),
 		]
 		return messages, own, foreign
@@ -1134,11 +1134,9 @@ class TestPumpRecovery(Fakes, _PipelineCase):
 			run_id=rid, turn=turn, conversation=conv, owner=TEST_USER, errored=False, payload={}
 		)
 
-	def recover(self, rid, *, quiet=False):
+	def recover(self, rid):
 		conv = self.conversation()
-		amsg, epoch = self.seed_streaming_gone(
-			conv, rid, watermark=10, last_event_seq=0 if quiet else 3, dispatched_ago_s=120 if quiet else 0
-		)
+		amsg, epoch = self.seed_streaming_gone(conv, rid, watermark=10)
 		self.message(conv, role="assistant", content="next turn", agent_seq_watermark=30)  # max_seq
 		messages, own, foreign = self.transcript()
 		double = self._double()
@@ -1165,14 +1163,6 @@ class TestPumpRecovery(Fakes, _PipelineCase):
 		logs = self.error_logs(TITLE_REFUSED, amsg)
 		self.assertEqual(len(logs), 1)
 		self.assertIn("other_session=1", logs[0]["error"])
-
-	def test_r3_quiet_pump_turn_carries_the_window_blocks(self):
-		rid = "od10_r3"
-		conv, amsg, own, foreign = self.recover(rid, quiet=True)
-		self.assertEqual(self._state(rid), "finalizing")
-		self.assertEqual(
-			[i["url"] for i in self.payload_of(rid).get("media_urls", [])], [own.url, foreign.url]
-		)
 
 	def test_r8_a_key_change_after_dispatch_refuses_and_still_settles_the_text(self):
 		rid = "od10_r8"
