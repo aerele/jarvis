@@ -60,6 +60,7 @@
 				:entry="entry"
 				:category-label="CATEGORY_LABELS[entry.category] || entry.category"
 				:connected="isAdded(entry)"
+				:app-registered="isAppRegistered(entry)"
 				@connect="emit('add', entry.name)"
 			/>
 		</div>
@@ -152,6 +153,15 @@ function isAdded(entry) {
 			(row.scope === "Personal"
 				? row.auth_method !== "OAuth" || !!row.oauth_connected
 				: !row.needs_static_client)
+	);
+}
+
+// A bring-your-own-app preset needs setup until a row this viewer can see has
+// its OAuth app registered (an admin's Shared row, or their own).
+function isAppRegistered(entry) {
+	return props.installedRows.some(
+		(row) =>
+			row.preset === entry.name && row.auth_method === "OAuth" && !row.needs_static_client
 	);
 }
 </script>
