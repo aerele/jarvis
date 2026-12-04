@@ -55,7 +55,7 @@ RESTART_ERROR_MESSAGE = (
 	"Jarvis was restarted while answering, so this answer did not finish. Please send your message again."
 )
 # The quick-fail waits this long after the park, and needs two looks this far apart that both
-# saw the session idle and the transcript unchanged: openclaw resumes a cut run after a restart,
+# saw the session idle and the transcript unchanged: the gateway resumes a cut run after a restart,
 # and the resume may start a little after boot.
 _QUICK_FAIL_MIN_AGE_S = 240
 _QUICK_FAIL_LOOK_GAP_S = 120
@@ -149,7 +149,7 @@ _TOOL_STOP_REASONS = {"tooluse", "tool_use", "tool_calls", "toolcalls"}
 _TOOL_BLOCK_TYPES = {"toolcall", "tool_call", "tooluse", "tool_use"}
 # A run the gateway stopped: the committed fragment is not an answer.
 _CUT_STOP_REASONS = {"aborted", "error"}
-# openclaw's own notices for a session it could not resume after a restart (2026.9.3 and
+# the gateway's own notices for a session it could not resume after a restart (2026.9.3 and
 # 2026.11.10). Never delivered to the customer as the answer.
 _RESTART_NOTICES = (
 	"couldn't continue this session after a gateway restart",
@@ -178,7 +178,7 @@ def tail_verdict(messages: list, *, min_seq: int = 0, max_seq: int | None = None
 	"""How the windowed transcript ends: ``"ended"`` when the NEWEST message is an assistant reply
 	with a normal stop (a ``stopReason`` that is not a tool-use one, not ``aborted`` or ``error``,
 	and no tool-call block); ``"cut"`` when it is a fragment the gateway stopped (``aborted`` or
-	``error``) or openclaw's could-not-resume notice; ``"running"`` for anything else (narration
+	``error``) or the gateway's could-not-resume notice; ``"running"`` for anything else (narration
 	before a tool call, no ``stopReason``, a tool result or user message last, an empty window):
 	the run may still be working. Only ``"ended"`` may be delivered as a complete answer."""
 	metadata_key = get_profile().message_metadata_key
@@ -769,7 +769,7 @@ def _pump_owns(message_name: str) -> bool:
 
 
 def partial_raw(messages: list, *, min_seq: int = 0, max_seq: int | None = None) -> str:
-	"""The cut answer's RAW text: the newest windowed assistant text, leaving out openclaw's
+	"""The cut answer's RAW text: the newest windowed assistant text, leaving out the gateway's
 	could-not-resume notice (it is not the customer's answer)."""
 	kept = [m for m in messages or [] if not (isinstance(m, dict) and _is_restart_notice(m))]
 	metadata_key = get_profile().message_metadata_key

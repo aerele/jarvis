@@ -3809,7 +3809,7 @@ def _resolve_recovery_tail(ctx: PumpContext, pr: _PendingRecovery, frame: dict) 
 
 	# Settled final only when the tail shows a complete answer: a fragment the gateway cut
 	# (a restart, a crash, a roll), narration before a tool call or an empty window is not
-	# one. openclaw resumes a cut run under a new run id, so the turn re-attaches and the
+	# one. the gateway resumes a cut run under a new run id, so the turn re-attaches and the
 	# next hop's reconcile reads the tail again, until the resume's answer lands or the
 	# quick-fail holds (``_cut_quick_fail_due``).
 	if tail_verdict(messages, min_seq=pr.min_seq, max_seq=pr.max_seq) != "ended":
