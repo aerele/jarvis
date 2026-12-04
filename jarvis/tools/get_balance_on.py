@@ -30,6 +30,8 @@ and Loss account, the only case ERPNext narrows by cost center.
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError
@@ -48,7 +50,7 @@ def get_balance_on(
 ) -> dict:
 	"""Return the balance of an account (or of a party) as of ``date`` (defaults
 	to today), as ``{balance, account, date, party_type, party, company,
-	in_account_currency, currency}``.
+	in_account_currency, currency, currency_note}``.
 
 	Either ``account`` or (``party_type`` + ``party``) must be supplied.
 	Party-only queries return the party's net receivable / payable
@@ -61,7 +63,8 @@ def get_balance_on(
 	currency, converted at each entry's booking rate). The result echoes the
 	basis: ``in_account_currency`` and ``currency``, the code of the currency
 	``balance`` is in (null when it cannot be told, for example a party balance
-	with no ``company``).
+	with no ``company``). ``currency_note`` is a short plain-text reason when the
+	currency may not describe the whole balance, or when it is unknown; otherwise null.
 	"""
 	if not account and not (party_type and party):
 		raise InvalidArgumentError(
@@ -99,6 +102,9 @@ def get_balance_on(
 
 	from erpnext.accounts.utils import get_balance_on as _gbo
 
+	facts = _account_facts(account)
+	currency = _balance_currency(account, party_type, party, company, in_account_currency, facts)
+	note = _currency_note(account, party_type, party, company, in_account_currency, facts, currency)
 	balance = _gbo(
 		account=account,
 		date=date,
@@ -116,8 +122,63 @@ def get_balance_on(
 		"party": party,
 		"company": company,
 		"in_account_currency": in_account_currency,
-		"currency": _balance_currency(account, party_type, party, company, in_account_currency),
+		"currency": currency,
+		"currency_note": note,
 	}
+
+
+def _account_facts(account: str | None) -> dict:
+	"""The Account fields the currency helpers need, read in one query."""
+	if not account:
+		return {}
+	return frappe.db.get_value("Account", account, ["is_group", "account_currency", "company"], as_dict=True) or {}
+
+
+_PARTY_NO_COMPANY_NOTE = (
+	"party balance has no company, so it may add several currencies together; "
+	"give a company to get a single-currency figure"
+)
+_GROUP_FOREIGN_NOTE = (
+	"group account adds its child accounts in the account currency; the currency code may not fit every child; "
+	"the company-currency figure gives one consistent total, so offer it"
+)
+_UNKNOWN_CURRENCY_NOTE = "the currency could not be determined, so treat the figure as having no stated currency"
+
+
+def _company_currency(company: str | None, facts: dict) -> str | None:
+	"""The default currency of ``company``, else of the account's own company."""
+	company = company or facts.get("company")
+	return (frappe.db.get_value("Company", company, "default_currency") if company else None) or None
+
+
+def _currency_note(
+	account: str | None,
+	party_type: str | None,
+	party: str | None,
+	company: str | None,
+	in_account_currency: bool,
+	facts: dict,
+	currency: str | None,
+) -> str | None:
+	"""Why ``balance`` may mix currencies, or why its currency is unknown; None otherwise.
+	A party balance without a company sums every company's GL Entries, so one currency
+	code cannot describe it. A group account in a foreign currency sums its child
+	accounts' own-currency columns, and those children may be in other currencies."""
+	if not account and party_type and party and not company:
+		return _PARTY_NO_COMPANY_NOTE
+	if account and in_account_currency and facts.get("is_group"):
+		# ERPNext keeps the account basis unless the group's own currency is the company's;
+		# a blank currency is never equal to it, so it gets the note too.
+		account_currency = facts.get("account_currency")
+		if not account_currency:
+			return _GROUP_FOREIGN_NOTE
+		# the account's own company, the one ERPNext compares with; not the balance's company
+		company_currency = _company_currency(None, facts)
+		if company_currency and account_currency != company_currency:
+			return _GROUP_FOREIGN_NOTE
+	if currency is None:
+		return _UNKNOWN_CURRENCY_NOTE
+	return None
 
 
 def _bool_arg(value, name: str) -> bool:
@@ -140,6 +201,7 @@ def _balance_currency(
 	party: str | None,
 	company: str | None,
 	in_account_currency: bool,
+	facts: dict,
 ) -> str | None:
 	"""The currency code ``balance`` is in, or None when it cannot be told.
 
@@ -148,15 +210,40 @@ def _balance_currency(
 	for ``company`` (ERPNext's own lookup), which needs a company.
 	"""
 	if not in_account_currency:
-		company = company or (frappe.db.get_value("Account", account, "company") if account else None)
-		return (frappe.db.get_value("Company", company, "default_currency") if company else None) or None
+		return _company_currency(company, facts)
 	if account:
-		return frappe.db.get_value("Account", account, "account_currency") or None
+		return facts.get("account_currency") or _company_currency(None, facts)
 	if not company:
 		return None
 	from erpnext.accounts.party import get_party_account_currency
 
 	try:
 		return get_party_account_currency(party_type, party, company) or None
-	except Exception:
+	except Exception as err:
+		# Best effort: a failed lookup must not hide the degraded result.
+		_log_currency_lookup_failure(party_type, party, company, err)
 		return None
+
+
+def _log_currency_lookup_failure(
+	party_type: str | None,
+	party: str | None,
+	company: str | None,
+	err: Exception,
+) -> None:
+	"""Record a failed party-currency lookup: an Error Log row, else a log line. A failed write is logged, not raised."""
+	traceback_text = ""
+	with suppress(Exception):
+		traceback_text = frappe.get_traceback()
+	try:
+		frappe.log_error(
+			title="jarvis.get_balance_on.currency_lookup",
+			message=f"party_type={party_type} party={party} company={company}\n{traceback_text}",
+		)
+	except Exception:
+		with suppress(Exception):
+			frappe.logger("jarvis").exception(
+				"jarvis.get_balance_on: the currency_lookup Error Log row was not written; "
+				"party_type=%r party=%r company=%r; lookup error=%r\n%s",
+				party_type, party, company, err, traceback_text,
+			)
