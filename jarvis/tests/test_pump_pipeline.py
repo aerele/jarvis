@@ -866,7 +866,7 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 				transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted"),
 			],
 		)
-		# openclaw resumed the run under a new run id and finished it.
+		# the gateway resumed the run under a new run id and finished it.
 		double.arm_sessions_get(
 			"sess-rec",
 			[
@@ -904,7 +904,7 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		died pre-output. The session transcript still holds turn 1's 'PRIOR ANSWER'
 		@seq5; the second turn's watermark is 5 (captured before its send). Recovery
 		must NOT settle the second turn with turn 1's answer. An empty window is not a
-		finished run (openclaw may still resume it), so the first look waits; once the
+		finished run (the gateway may still resume it), so the first look waits; once the
 		session stayed idle with the same transcript it settles errored."""
 		from jarvis.chat import turn_recovery
 
