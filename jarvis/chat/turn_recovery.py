@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from traceback import extract_tb
 
 import frappe
 from frappe.query_builder import Order
@@ -276,7 +277,7 @@ def _latest_assistant_text(messages: list, *, min_seq: int = 0, max_seq: int | N
 
 	SIDE EFFECT: on a redaction hit fires the once-per-turn tripwire (egress_rules).
 	Call once per recovered turn — a second call would re-flag (harmlessly folded).
-	The recovery path strips but does NOT re-deliver the image (D1)."""
+	Recovery collects gateway media blocks separately from this text."""
 	return egress_rules.redact_final_with_media(
 		_latest_assistant_raw(messages, min_seq=min_seq, max_seq=max_seq)
 	)[0]
@@ -337,15 +338,19 @@ def _advance_macro(conversation_id: str, *, errored: bool, assistant_message: st
 	turn_message_binding.on_terminal_turn(conversation_id)
 
 
-def _finalize(row: dict, text: str, *, media_rels: list[str] | None = None) -> None:
+def _finalize(
+	row: dict,
+	text: str,
+	*,
+	media_rels: list[str] | None = None,
+	media_urls: list[dict] | None = None,
+	marker_count: int = 0,
+) -> None:
 	"""Authoritative completion (conditional + idempotent): overwrite content
 	from the raw snapshot, clear the flags, then publish for any live viewer.
 
-	``media_rels`` (native-media paths detected on the raw text - see
-	``egress_rules.redact_final_with_media``) rides through to
-	``persist_rich_outputs`` so a recovered turn seeds the SAME inline image a
-	live turn would have. Previously dropped here, silently leaving a recovered
-	deferred image-gen reply text-only."""
+	Pass the in-window media candidates and the marker flag to the same
+	rich-output step that handles live turns."""
 	if not _conditional_clear(
 		row["name"],
 		{
@@ -391,12 +396,9 @@ def _finalize(row: dict, text: str, *, media_rels: list[str] | None = None) -> N
 	)
 	_advance_macro(conv, errored=False, assistant_message=name)
 
-	# Best-effort: a recovered long turn is exactly the kind that produced
-	# charts, so it deserves the same rich-output persistence as the worker's
-	# clean-exit path. (The codex imagegen pull is off, jarvis OD-7; recovery has
-	# no media-block path, so a recovered codex-image reply shows no inline image.) Lazy import (codebase
-	# pattern - avoids any import-cycle question between turn_recovery and
-	# turn_handler).
+	# Save rich outputs from recovered turns, as on the worker's clean exit.
+	# The Codex imagegen pull is off (OD-7). Recovery gets images from the
+	# turn's own media blocks (OD-10 A1). Import here to avoid an import cycle.
 	try:
 		from jarvis.chat import turn_handler
 
@@ -407,6 +409,8 @@ def _finalize(row: dict, text: str, *, media_rels: list[str] | None = None) -> N
 			"recovered",
 			int(frappe.utils.get_datetime(row["creation"]).timestamp() * 1000) if row.get("creation") else 0,
 			media_rels=media_rels,
+			media_urls=media_urls,
+			marker_count=marker_count,
 		)
 	except Exception:
 		frappe.log_error(
@@ -620,6 +624,76 @@ def recover_pending_turns(limit: int = 20) -> dict:
 	return {"checked": len(rows), **counts}
 
 
+def _window_media_urls(
+	messages: list, *, min_seq: int = 0, max_seq: int | None = None, message_id: str | None = None
+) -> list[dict]:
+	"""Collect outgoing media candidates from the recovery window, oldest first.
+
+	Use integer sequence numbers. Treat missing and invalid numbers as zero.
+	Include assistant messages above a positive ``min_seq`` and at or below
+	``max_seq`` when it is set. Without a positive lower bound, start after the
+	last user message in the window. Start at the beginning if there is no
+	user message. An unset ``max_seq`` leaves the window open. The user boundary
+	and integer sequence check differ from text recovery and run-end detection
+	to reduce carryover of older attachments. An internal follow-up with role
+	``user`` can also cut off an earlier block. The seeder checks the session key
+	and applies the fetch cap.
+
+	A scan error skips that transcript message and logs one traceback per call.
+	Errors from loading the runtime profile, including ``RuntimeProfileError``,
+	propagate. A sequence bound that cannot be compared with an integer raises
+	``TypeError``."""
+	from jarvis.chat import agent_client
+
+	metadata_key = get_profile().message_metadata_key
+
+	def seq_of(m) -> int:
+		meta = m.get(metadata_key) if isinstance(m, dict) else None
+		value = meta.get("seq", 0) if isinstance(meta, dict) else 0
+		return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+	def role_of(m) -> str:
+		role = m.get("role") if isinstance(m, dict) else None
+		return role.lower() if isinstance(role, str) else ""
+
+	ordered = sorted(
+		((seq_of(m), i, m) for i, m in enumerate(messages if isinstance(messages, list) else [])),
+		key=lambda t: (t[0], t[1]),
+	)
+	if max_seq is not None:
+		ordered = [t for t in ordered if t[0] <= max_seq]
+	if min_seq > 0:
+		ordered = [t for t in ordered if t[0] > min_seq]
+	else:
+		users = [pos for pos, t in enumerate(ordered) if role_of(t[2]) == "user"]
+		if users:
+			ordered = ordered[users[-1] + 1 :]
+	out: list[dict] = []
+	failed = False
+	for seq, _, m in ordered:
+		if role_of(m) != "assistant":
+			continue
+		try:
+			out.extend(agent_client._chat_final_media_urls({"message": m}))
+		except Exception as exc:
+			if failed:
+				continue
+			failed = True
+			try:
+				# Keep stack frames only. Exception values can contain URLs or keys.
+				stack = "\n".join(f"{frame.name}:{frame.lineno}" for frame in extract_tb(exc.__traceback__))
+				ref = f"message={message_id}" if message_id else f"transcript_seq={seq}"
+				frappe.log_error(
+					title="chat recovery: media block scan failed",
+					message=f"{ref}\nTraceback ({type(exc).__name__}):\n{stack}",
+					reference_doctype=MSG if message_id else None,
+					reference_name=message_id,
+				)
+			except Exception:
+				pass
+	return out
+
+
 def _recover_one(sess: AgentSession, row: dict, active: dict, *, quick_fail: bool = True) -> str:
 	"""Drive one eligible (latest-per-conversation) recovering row. Returns
 	'finalized' | 'active' | 'waiting' | 'errored'. The ceiling is handled by the caller.
@@ -642,14 +716,15 @@ def _recover_one(sess: AgentSession, row: dict, active: dict, *, quick_fail: boo
 	verdict = tail_verdict(messages, min_seq=min_seq, max_seq=max_seq)
 	if verdict == "ended":
 		raw = _latest_assistant_raw(messages, min_seq=min_seq, max_seq=max_seq)
-		text, rels, marker_stripped = egress_rules.redact_final_with_media(raw)
+		text, rels, marker_count = egress_rules.redact_final_with_media(raw)
 		# Finalize on real text OR when a MEDIA: marker was stripped to empty — a
 		# media-only reply IS real output (not "no output yet"), so finalize with the
 		# stripped text ("" when marker-only) to ensure the raw marker never lingers in
-		# stored content. ``rels`` rides through to seed the image (see _finalize).
-		if text or marker_stripped:
+		# stored content. Finalize checks the window's gateway blocks before delivery.
+		if text or marker_count:
 			forget_idle_looks(row["name"])
-			_finalize(row, text, media_rels=rels)
+			urls = _window_media_urls(messages, min_seq=min_seq, max_seq=max_seq, message_id=row["name"])
+			_finalize(row, text, media_rels=rels, media_urls=urls, marker_count=marker_count)
 			return "finalized"
 		return "waiting"
 	if not quick_fail or not _quick_fail_due(row, session_key in active, messages):

@@ -17,10 +17,9 @@ JSON string literal so ``details.json`` IS the finding text; ``llm_task_complete
 prefers that and only falls back to the ``content`` text block when it isn't a
 string.
 
-Same SSRF-safe conventions as ``fetch_media``: the host is ALWAYS the tenant's
-own ``agent_url`` (never attacker-influenced), redirects are disabled, and the
-response body is read bounded/streamed. The signing key is never logged or
-included in a raised error.
+Requests go to the tenant's configured ``agent_url``. The client disables
+redirects and limits the response size as it reads. Logs and errors omit the
+signing key.
 """
 
 from __future__ import annotations
@@ -197,9 +196,7 @@ def _call_route(path: str, body: dict, read_timeout_s: float) -> tuple[int, byte
 	session_claims.claim(session_key)
 	sent = False
 	try:
-		# route_request never follows a redirect: the route only ever answers
-		# 200/4xx/5xx, so a 3xx would mean a compromised gateway trying to pivot the
-		# bench at an internal URL (same reasoning as generated_media.fetch_media).
+		# route_request disables redirects to keep the request on the tenant's gateway.
 		with plugin_routes.route_request(
 			agent_url,
 			"POST",

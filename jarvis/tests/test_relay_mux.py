@@ -954,6 +954,23 @@ class TestRelayMuxFailedFinal(FrappeTestCase):
 		self.assertEqual(term[1]["text"], "Here it is.")
 		self.assertEqual(term[1]["media_urls"], [{"url": img_url, "mime_type": "image/png"}])
 
+	def test_pump_terminal_preserves_eight_distinct_matching_blocks_and_marker_count(self):
+		def image_urls(key):
+			return [f"/api/chat/media/outgoing/{key}/00000000-0000-0000-0000-{i:012}/full" for i in range(9)]
+
+		own = image_urls("s1")
+		urls = [*image_urls("other"), own[0], *own]
+		frame = _chat_final_frame("r1", "s1", "Here it is.\nMEDIA:first\nMEDIA:second")
+		frame["payload"]["message"]["content"].extend(
+			{"type": "image", "url": url, "mimeType": "image/png"} for url in urls
+		)
+		kind, payload = self._terminal_for([frame])
+		self.assertEqual(kind, "relay:final")
+		self.assertEqual(payload["text"], "Here it is.")
+		self.assertTrue(payload["marker_stripped"])
+		self.assertEqual(payload["marker_count"], 2)
+		self.assertEqual([item["url"] for item in payload["media_urls"]], own[:8])
+
 	def test_final_with_an_empty_message_and_benign_stop_reason_stays_final(self):
 		# A final that DOES carry an assistant message with no text and a non-error
 		# stopReason is the one empty shape that is not evidence of failure.
@@ -2256,10 +2273,9 @@ class TestReaderThreadIsFrappeFree(FrappeTestCase):
 
 
 class TestRelayMuxStrippedMediaMarker(FrappeTestCase):
-	"""The agent runtime strips a ``MEDIA:`` line from the streamed text AND from the chat final (2026.9.3 and
-	2026.10.6). The raw reply survives only on the lifecycle ``end`` frame (``terminalReply.text``),
-	which arrived before the final in 20/20 measured runs; when it does not, the final asks for one
-	transcript read instead."""
+	"""The agent runtime strips a ``MEDIA:`` line from the streamed text and the chat final, and the raw
+	reply still carries it on the lifecycle ``end`` frame. That path is model-named, so it is never
+	fetched; a final that beats the end frame asks for one transcript read for gateway blocks."""
 
 	_PATH = "/srv/test-gateway/media/probe/red.png"  # under the synthetic profile's media_root
 
@@ -2280,7 +2296,8 @@ class TestRelayMuxStrippedMediaMarker(FrappeTestCase):
 			{"phase": "end", "terminalReply": {"disposition": "visible", "text": text}},
 		)
 
-	def test_media_path_is_taken_from_the_end_frame(self):
+	def test_a_media_path_on_the_end_frame_is_never_fetched(self):
+		# The path is in the media root, so only the "never fetch a named path" rule keeps it out.
 		term = self._terminal_for(
 			[
 				self._end(f"Here is the chart.\nMEDIA:{self._PATH}"),
@@ -2288,10 +2305,7 @@ class TestRelayMuxStrippedMediaMarker(FrappeTestCase):
 			]
 		)
 		self.assertEqual(term[0], "relay:final")
-		self.assertEqual(term[1]["text"], "Here is the chart.")
-		self.assertEqual(term[1]["media_rels"], [self._PATH])
-		self.assertNotIn("harvest_history", term[1])
-		self.assertNotIn("marker_stripped", term[1])  # nothing left to strip from the final text
+		self.assertEqual(term[1], {"text": "Here is the chart."})
 
 	def test_a_reply_without_media_is_unchanged(self):
 		term = self._terminal_for(
@@ -2305,9 +2319,8 @@ class TestRelayMuxStrippedMediaMarker(FrappeTestCase):
 		self.assertTrue(term[1].get("harvest_history"))
 		self.assertNotIn("media_rels", term[1])
 
-	def test_an_invalid_path_on_the_end_frame_seeds_nothing(self):
+	def test_an_end_frame_before_the_final_needs_no_transcript_read(self):
 		term = self._terminal_for(
 			[self._end("See this.\nMEDIA:../../etc/passwd"), _chat_final_frame("r1", "s1", "See this.")]
 		)
-		self.assertNotIn("media_rels", term[1])
 		self.assertNotIn("harvest_history", term[1])

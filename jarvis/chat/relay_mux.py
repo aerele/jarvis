@@ -94,7 +94,11 @@ from jarvis.chat.agent_client import (
 	uncut_error_message,
 )
 from jarvis.chat.events import parse_event
-from jarvis.chat.generated_media import detect_media_paths, has_embedded_media_path, has_media_marker
+from jarvis.chat.generated_media import (
+	detect_media_paths,
+	limit_terminal_media_urls,
+	strip_media_lines_with_count,
+)
 from jarvis.chat.steps import (
 	display_line,
 	is_preamble_step,
@@ -323,12 +327,10 @@ class _Lane:
 		# there), so it needs no lock. Not terminal on its own: it just names the
 		# provider failure for a terminal that otherwise cannot.
 		self.failure_detail: str | None = None
-		# Raw reply text from the lifecycle ``end`` frame (events.parse_event ``terminal_reply_raw``):
-		# the fallback source for MEDIA: paths the runtime stripped from the chat final.
-		self.terminal_reply_raw: str = ""
-		# Whether that lifecycle ``end`` frame arrived before the chat final. It always did in
+		# Whether the lifecycle ``end`` frame arrived before the chat final. It always did in
 		# measured runs (20/20 on 2026.9.3 and 2026.10.6); when it has not, the final asks for one
-		# transcript read so a stripped MEDIA: image is still found (``harvest_history``).
+		# transcript read so a gateway media block that landed late is still found
+		# (``harvest_history``). A MEDIA: path named in any text is never fetched.
 		self.terminal_end_seen: bool = False
 		# True once a MEDIA_GEN_TOOL_NAMES tool call started on this run.
 		# Written in _route_agent, read in _route_terminal (same reader-thread-
@@ -775,8 +777,6 @@ class RelayMux:
 				lane.failure_detail = str(parsed["error"])
 			if parsed is not None and parsed.get("phase") == "end":
 				lane.terminal_end_seen = True
-			if parsed is not None and parsed.get("terminal_reply_raw"):
-				lane.terminal_reply_raw = parsed["terminal_reply_raw"]
 			return
 		kind = parsed.get("kind")
 		if kind == "assistant":
@@ -1033,10 +1033,11 @@ class RelayMux:
 					# free segment boundaries back together on the pump thread.
 					"tails": list(lane.segment_tails),
 					"stream_text": lane.stream_text,
-					"terminal_reply_raw": lane.terminal_reply_raw,
 					"terminal_end_seen": lane.terminal_end_seen,
 					"is_continuation": lane.is_continuation,
-					"media_urls": _chat_final_media_urls(payload),
+					"media_urls": limit_terminal_media_urls(
+						_chat_final_media_urls(payload), lane.session_key
+					),
 					"run_id": lane.run_id,
 					"reshow_seq": lane.next_seq(),
 				}
@@ -1085,21 +1086,11 @@ class RelayMux:
 		if kind_hint == "error":
 			error = egress_rules.redact(raw["error_message"])
 			return "relay:error", {"state": raw["state"], "error": error, "text": raw["text"]}, None
-		# kind_hint == "final". media_rels/marker_stripped ride term_payload ->
-		# the Turn row, where finalize._effect_rich_outputs re-reads media_rels
-		# to seed the image (the pump is the default transport, so this is the
-		# primary delivery path). Detected on the RAW text, BEFORE step-strip -
-		# exactly what redact_final_with_media always detected before this file
-		# moved off the reader thread - so a marker/path line the model wrote
-		# next to a step is never missed just because the step-strip below
-		# happens to remove that neighbouring line.
+		# Count markers before step stripping, which can remove a line next to
+		# a step. Settlement uses the flag to overwrite streamed text.
+		# Finalize checks gateway media blocks against the conversation's session.
 		rels = detect_media_paths(raw["text"])
-		marked = has_media_marker(raw["text"]) or has_embedded_media_path(raw["text"])
-		if not rels and raw.get("terminal_reply_raw"):
-			# The agent runtime strips a MEDIA: line from the final text itself, so the paths only survive on
-			# the lifecycle end frame. Seed from there; ``marked`` stays off (the final text has no
-			# marker left to strip, so no content overwrite is needed).
-			rels = detect_media_paths(raw["terminal_reply_raw"])
+		_, marker_count = strip_media_lines_with_count(raw["text"])
 		# R6: re-insert the paragraph break the runtime's own glued-segment
 		# boundaries dropped, BEFORE step-strip and redaction (a tail is a
 		# verbatim substring of the RAW text only; strip_steps below would
@@ -1156,15 +1147,16 @@ class RelayMux:
 				"shown": answer,
 			}
 		term_payload = {"text": answer}
-		if rels:  # fetchable media -> seed downstream (only set when present)
+		if rels:  # Reserved payload field. Path detection returns an empty list.
 			term_payload["media_rels"] = rels
-		if marked:  # any MEDIA: line stripped -> force the content overwrite
+		if marker_count:
 			term_payload["marker_stripped"] = True
+			term_payload["marker_count"] = marker_count
 		if raw["media_urls"]:  # gateway-attached image/video/audio/document content blocks
 			term_payload["media_urls"] = raw["media_urls"]
 		if not rels and not raw["media_urls"] and not raw.get("terminal_end_seen", True):
-			# The lifecycle end frame (the only one still carrying a stripped MEDIA: line) has not
-			# arrived yet: ask for one transcript read after the turn instead.
+			# The lifecycle end frame has not arrived yet: ask for one transcript read after the
+			# turn, for a gateway media block that may have landed after the final.
 			term_payload["harvest_history"] = True
 		if raw["is_continuation"]:
 			# Marks this as the yield's continuation outcome so the caller's
