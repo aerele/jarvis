@@ -917,6 +917,24 @@ class TestHarvestPostYieldMediaPolling(unittest.TestCase):
 		self.assertEqual((rels, urls), ([], []))
 		self.assertGreaterEqual(calls["n"], 1)
 
+	def test_a_single_read_does_not_poll(self):
+		# The finalize path asks for one read: polling there would hold the turn for the full timeout.
+		from jarvis.chat import turn_handler
+
+		sess = Mock()
+		sess.get_history = Mock(return_value={"messages": []})
+		sleep = Mock()
+		with (
+			patch("frappe.db.get_value", return_value=_SESSION_KEY),
+			patch("frappe.get_single", return_value=Mock(agent_url="ws://h:1")),
+			patch("jarvis.chat.agent_session_pool.checkout", self._fake_checkout(sess)),
+			patch("time.sleep", sleep),
+		):
+			result = turn_handler._harvest_post_yield_media("C1", turn_start_ms=0, poll=False)
+		self.assertEqual(result, ([], []))
+		self.assertEqual(sess.get_history.call_count, 1)
+		sleep.assert_not_called()
+
 	def test_missing_session_key_short_circuits(self):
 		from jarvis.chat import turn_handler
 

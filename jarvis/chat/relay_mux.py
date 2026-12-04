@@ -327,12 +327,10 @@ class _Lane:
 		# there), so it needs no lock. Not terminal on its own: it just names the
 		# provider failure for a terminal that otherwise cannot.
 		self.failure_detail: str | None = None
-		# Raw reply text from the lifecycle ``end`` frame (events.parse_event ``terminal_reply_raw``):
-		# the fallback source for MEDIA: paths the runtime stripped from the chat final.
-		self.terminal_reply_raw: str = ""
-		# Whether that lifecycle ``end`` frame arrived before the chat final. It always did in
+		# Whether the lifecycle ``end`` frame arrived before the chat final. It always did in
 		# measured runs (20/20 on 2026.9.3 and 2026.10.6); when it has not, the final asks for one
-		# transcript read so a stripped MEDIA: image is still found (``harvest_history``).
+		# transcript read so a gateway media block that landed late is still found
+		# (``harvest_history``). A MEDIA: path named in any text is never fetched.
 		self.terminal_end_seen: bool = False
 		# True once a MEDIA_GEN_TOOL_NAMES tool call started on this run.
 		# Written in _route_agent, read in _route_terminal (same reader-thread-
@@ -779,8 +777,6 @@ class RelayMux:
 				lane.failure_detail = str(parsed["error"])
 			if parsed is not None and parsed.get("phase") == "end":
 				lane.terminal_end_seen = True
-			if parsed is not None and parsed.get("terminal_reply_raw"):
-				lane.terminal_reply_raw = parsed["terminal_reply_raw"]
 			return
 		kind = parsed.get("kind")
 		if kind == "assistant":
@@ -1037,7 +1033,6 @@ class RelayMux:
 					# free segment boundaries back together on the pump thread.
 					"tails": list(lane.segment_tails),
 					"stream_text": lane.stream_text,
-					"terminal_reply_raw": lane.terminal_reply_raw,
 					"terminal_end_seen": lane.terminal_end_seen,
 					"is_continuation": lane.is_continuation,
 					"media_urls": limit_terminal_media_urls(
@@ -1160,8 +1155,8 @@ class RelayMux:
 		if raw["media_urls"]:  # gateway-attached image/video/audio/document content blocks
 			term_payload["media_urls"] = raw["media_urls"]
 		if not rels and not raw["media_urls"] and not raw.get("terminal_end_seen", True):
-			# The lifecycle end frame (the only one still carrying a stripped MEDIA: line) has not
-			# arrived yet: ask for one transcript read after the turn instead.
+			# The lifecycle end frame has not arrived yet: ask for one transcript read after the
+			# turn, for a gateway media block that may have landed after the final.
 			term_payload["harvest_history"] = True
 		if raw["is_continuation"]:
 			# Marks this as the yield's continuation outcome so the caller's

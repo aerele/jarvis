@@ -569,6 +569,8 @@ def seed_media_urls(assistant_msg_name: str, agent_url: str, token: str, items: 
 			# 2026.11 refuses the device bearer: ask for a one-time ticket, only for a block
 			# that already passed the session check above.
 			content = fetch_media_by_ticket(agent_url, session_key, item["artifact_id"], mime_type=mime_type)
+			if not content:
+				failure_counts["ticket_failed"] = failure_counts.get("ticket_failed", 0) + 1
 		if not content:
 			failed_ids.append(key)
 			continue
