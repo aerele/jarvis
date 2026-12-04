@@ -131,7 +131,10 @@ def _account_facts(account: str | None) -> dict:
 	"""The Account fields the currency helpers need, read in one query."""
 	if not account:
 		return {}
-	return frappe.db.get_value("Account", account, ["is_group", "account_currency", "company"], as_dict=True) or {}
+	return (
+		frappe.db.get_value("Account", account, ["is_group", "account_currency", "company"], as_dict=True)
+		or {}
+	)
 
 
 _PARTY_NO_COMPANY_NOTE = (
@@ -142,7 +145,9 @@ _GROUP_FOREIGN_NOTE = (
 	"group account adds its child accounts in the account currency; the currency code may not fit every child; "
 	"the company-currency figure gives one consistent total, so offer it"
 )
-_UNKNOWN_CURRENCY_NOTE = "the currency could not be determined, so treat the figure as having no stated currency"
+_UNKNOWN_CURRENCY_NOTE = (
+	"the currency could not be determined, so treat the figure as having no stated currency"
+)
 
 
 def _company_currency(company: str | None, facts: dict) -> str | None:
@@ -245,5 +250,9 @@ def _log_currency_lookup_failure(
 			frappe.logger("jarvis").exception(
 				"jarvis.get_balance_on: the currency_lookup Error Log row was not written; "
 				"party_type=%r party=%r company=%r; lookup error=%r\n%s",
-				party_type, party, company, err, traceback_text,
+				party_type,
+				party,
+				company,
+				err,
+				traceback_text,
 			)
