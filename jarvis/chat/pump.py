@@ -5170,7 +5170,8 @@ def _hold_seen_since(held: bool):
 		if not held:
 			cache.delete_value(_HOLD_SEEN_KEY)
 			return now
-		seen = cache.get_value(_HOLD_SEEN_KEY)
+		# expires=True: on v15 a cached miss would hide the stamp and restart the clock each look.
+		seen = cache.get_value(_HOLD_SEEN_KEY, expires=True)
 		if not seen:
 			cache.set_value(_HOLD_SEEN_KEY, now.isoformat(), expires_in_sec=7 * 86400)
 			return now

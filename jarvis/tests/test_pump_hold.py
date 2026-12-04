@@ -156,6 +156,13 @@ class TestPumpHoldDeferral(_PumpTestCase):
 			self._watchdog()
 		self.assertEqual(self._state("pmp_hold_fresh"), "ready")
 
+	def test_the_hold_clock_keeps_its_first_look_across_looks(self):
+		# The watchdog lives across many looks in one process: the first stamp must stick.
+		first = pump._hold_seen_since(True)
+		later = frappe.utils.add_to_date(first, seconds=600)
+		with patch.object(frappe.utils, "now_datetime", return_value=later):
+			self.assertEqual(pump._hold_seen_since(True), first)
+
 	def test_watchdog_leaves_an_old_ready_turn_alone_without_a_hold(self):
 		conv = self._mk_conv()
 		self._old_ready(conv, "pmp_hold_nohold")
