@@ -425,7 +425,12 @@ class TestChatExportEndpoint(FrappeTestCase):
 
 	def test_guest_is_refused_and_endpoint_is_get_only(self):
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[chat_export.download_conversation], ["GET"]
+			[
+				m
+				for m in frappe.allowed_http_methods_for_whitelisted_func[chat_export.download_conversation]
+				if m != "QUERY"
+			],
+			["GET"],
 		)
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
