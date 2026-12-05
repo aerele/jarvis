@@ -246,6 +246,16 @@ def run_prepare(run_id: str, relay_target_id: str | None = None) -> dict:
 	patch_session_model, session_model_ref = turn_handler._session_model_patch(conv)
 	managed_attachments = turn_handler._to_managed_attachments(ap.vision_parts) if ap.vision_parts else None
 
+	# jarvis #712 on the pump path: a conversation's session minted under a device
+	# pairing that no longer exists 401s on every tool call (the call_tool guard never
+	# self-heals). Treat it as "no session yet" so the mint branch below creates a fresh
+	# one under the CURRENT pairing; the old row stays dead. Before the waking publish,
+	# so a re-mint shows the same cold-start status as a first turn.
+	from jarvis.chat.device import conversation_session_is_stale
+
+	if conversation_session_is_stale(conv.session_key, settings.chat_device_id):
+		conv.session_key = ""
+
 	if not conv.session_key:
 		# Cold-start UX: tell the user we're waking the assistant (matches legacy).
 		try:
