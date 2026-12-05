@@ -568,7 +568,8 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 		finally:
 			frappe.local.jarvis_dispatch_depth = 0
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[approvals_api.continue_approval_chat], ["POST"]
+			list(frappe.allowed_http_methods_for_whitelisted_func[approvals_api.continue_approval_chat]),
+			["POST"],
 		)
 		# Not a scoped Chat question: File Box, or a non-Chat (legacy NULL) source.
 		frappe.db.set_value(
