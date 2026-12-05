@@ -104,10 +104,23 @@ def rows_from(value: list, kept: list | None = None) -> list[dict]:
 	have = {
 		r.get("skill_name"): (r.as_dict() if hasattr(r, "as_dict") else dict(r)) for r in kept or []
 	}
-	rows = [_row_for(item, have) for item in value]
-	rows = [clean_row(r) for r in rows]
+	rows = [clean_row(_row_for(item, have)) for item in value]
+	rows = _drop_exact_repeats(rows)
 	check_set(rows)
 	return rows
+
+
+def _drop_exact_repeats(rows: list[dict]) -> list[dict]:
+	"""A model may name the same skill twice: an exact repeat is dropped, while two
+	different skills under one name still fail ``check_set``."""
+	seen: set[tuple] = set()
+	out = []
+	for r in rows:
+		key = (r.get("skill_name"), r.get("description"), r.get("body"))
+		if key not in seen:
+			seen.add(key)
+			out.append(r)
+	return out
 
 
 def _row_for(item, have: dict) -> dict:

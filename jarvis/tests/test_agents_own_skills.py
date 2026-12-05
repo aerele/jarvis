@@ -48,6 +48,13 @@ class TestOwnSkillRules(UserAgentCase):
 		with self.assertRaises(frappe.ValidationError):
 			own_skills.check_set(big)
 
+	def test_an_exact_repeat_is_dropped_but_two_different_skills_under_one_name_fail(self):
+		one = own_skills.clean_row(ROW)
+		self.assertEqual(own_skills._drop_exact_repeats([one, dict(one)]), [one])
+		other = {**one, "body": one["body"] + " (changed)"}
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.check_set(own_skills._drop_exact_repeats([one, other]))
+
 	def test_push_keys_only_for_an_agent_with_skills(self):
 		self.assertEqual(own_skills.push_keys(frappe._dict(own_skills=[])), {})
 		keys = own_skills.push_keys(frappe._dict(own_skills=[ROW]))
