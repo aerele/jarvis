@@ -161,6 +161,29 @@ class TestNullIdErrorReply(unittest.TestCase):
 
 LEGACY = "2025-06-18"
 MODERN = mcp_client.MODERN_PROTOCOL_VERSION
+# A Google Workspace approval request (developers.google.com/workspace/guides/mcp-elicitation).
+_INPUT_REQUIRED = {
+	"resultType": "input_required",
+	"inputRequests": {
+		"approval_choice": {
+			"method": "elicitation/create",
+			"params": {
+				"mode": "form",
+				"message": "Send this email?",
+				"requestedSchema": {
+					"type": "object",
+					"properties": {
+						"approval_choice": {
+							"type": "string",
+							"enum": ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+						}
+					},
+				},
+			},
+		}
+	},
+	"requestState": "opaque-state",
+}
 
 
 def _init_ok(session_id="sess-123", version="2025-06-18", request_id=1):
@@ -678,7 +701,7 @@ class TestModernRequests(unittest.TestCase):
 		meta = body["params"]["_meta"]
 		self.assertEqual(meta["io.modelcontextprotocol/protocolVersion"], MODERN)
 		self.assertEqual(meta["io.modelcontextprotocol/clientInfo"]["name"], "jarvis-connector")
-		self.assertEqual(meta["io.modelcontextprotocol/clientCapabilities"], {})
+		self.assertEqual(meta["io.modelcontextprotocol/clientCapabilities"], {})  # nothing to answer with
 		self.assertEqual(call["headers"]["MCP-Protocol-Version"], MODERN)
 		self.assertEqual(call["headers"]["Mcp-Method"], "tools/call")
 		self.assertEqual(call["headers"]["Mcp-Name"], "get_x")
@@ -707,12 +730,99 @@ class TestModernRequests(unittest.TestCase):
 			self.assertNotIn("Mcp-Param-Region", c["headers"])
 			self.assertNotIn("Mcp-Method", c["headers"])
 
-	def test_input_required_result_is_a_protocol_error(self):
-		seam = _Seam([_json_resp({"jsonrpc": "2.0", "id": 1, "result": {"resultType": "input_required"}})])
+	def test_input_required_without_a_responder_runs_nothing_and_raises(self):
+		seam = _Seam([_json_resp({"jsonrpc": "2.0", "id": 1, "result": _INPUT_REQUIRED})])
 		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
 			with self.assertRaises(mcp_client.McpError) as cm:
-				mcp_client.run_tool("https://api.example.com/mcp", None, "get_x", {}, protocol_version=MODERN)
-		self.assertEqual(cm.exception.kind, mcp_client.ERR_PROTOCOL)
+				mcp_client.run_tool("https://api.example.com/mcp", None, "send", {}, protocol_version=MODERN)
+		self.assertEqual(cm.exception.kind, mcp_client.ERR_INPUT_REQUIRED)
+		self.assertEqual(len(seam.request_calls()), 1)  # never retried without an answer
+
+	def test_input_required_is_answered_by_retrying_the_identical_call(self):
+		# Google Workspace / MCP multi-round tool call: the retry is a NEW request id,
+		# the same name and arguments, the server's requestState echoed unchanged and
+		# the answers in inputResponses (both in params, not in _meta).
+		seam = _Seam(
+			[
+				_json_resp({"jsonrpc": "2.0", "id": 1, "result": _INPUT_REQUIRED}),
+				_json_resp({"jsonrpc": "2.0", "id": 2, "result": {"resultType": "complete", "content": []}}),
+			]
+		)
+		seen = []
+
+		def responder(requests):
+			seen.append(requests)
+			return {"approval_choice": {"action": "accept", "content": {"approval_choice": "ALLOW_ONCE"}}}
+
+		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
+			result = mcp_client.run_tool(
+				"https://api.example.com/mcp",
+				"tok",
+				"send",
+				{"to": ["a@example.com"]},
+				protocol_version=MODERN,
+				input_responder=responder,
+			)
+		self.assertEqual(result["content"], [])
+		self.assertEqual(seen, [_INPUT_REQUIRED["inputRequests"]])
+		first, retry = (json.loads(c["body"]) for c in seam.request_calls())
+		for body in (first, retry):
+			self.assertEqual(
+				body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"],
+				{"elicitation": {"form": {}}},
+			)
+		self.assertNotEqual(first["id"], retry["id"])
+		self.assertEqual(retry["params"]["name"], "send")
+		self.assertEqual(retry["params"]["arguments"], {"to": ["a@example.com"]})
+		self.assertEqual(retry["params"]["requestState"], "opaque-state")
+		self.assertEqual(
+			retry["params"]["inputResponses"]["approval_choice"]["content"], {"approval_choice": "ALLOW_ONCE"}
+		)
+		self.assertNotIn("requestState", retry["params"]["_meta"])
+		self.assertEqual(seam.request_calls()[1]["headers"]["Mcp-Name"], "send")
+
+	def test_a_question_we_cannot_answer_falls_back_to_the_call_without_the_declaration(self):
+		# The server asked for more than an approval: the identical call is made once
+		# more declaring nothing, so that server behaves exactly as it did before.
+		seam = _Seam(
+			[
+				_json_resp({"jsonrpc": "2.0", "id": 1, "result": _INPUT_REQUIRED}),
+				_json_resp({"jsonrpc": "2.0", "id": 2, "result": {"resultType": "complete", "content": []}}),
+			]
+		)
+		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
+			result = mcp_client.run_tool(
+				"https://api.example.com/mcp",
+				None,
+				"send",
+				{"a": 1},
+				protocol_version=MODERN,
+				input_responder=lambda _requests: None,
+			)
+		self.assertEqual(result["content"], [])
+		fallback = json.loads(seam.request_calls()[1]["body"])["params"]
+		self.assertEqual(fallback["_meta"]["io.modelcontextprotocol/clientCapabilities"], {})
+		self.assertEqual(fallback["arguments"], {"a": 1})
+		self.assertNotIn("requestState", fallback)
+		self.assertNotIn("inputResponses", fallback)
+
+	def test_endless_asking_runs_nothing(self):
+		rounds = mcp_client.MAX_INPUT_ROUNDS + 1
+		seam = _Seam(
+			[_json_resp({"jsonrpc": "2.0", "id": i + 1, "result": _INPUT_REQUIRED}) for i in range(rounds)]
+		)
+		with mock.patch.object(mcp_client.ssrf, "open_pinned_request", seam):
+			with self.assertRaises(mcp_client.McpError) as cm:
+				mcp_client.run_tool(
+					"https://api.example.com/mcp",
+					None,
+					"send",
+					{},
+					protocol_version=MODERN,
+					input_responder=lambda _requests: {"k": {"action": "accept"}},
+				)
+		self.assertEqual(cm.exception.kind, mcp_client.ERR_INPUT_REQUIRED)
+		self.assertEqual(len(seam.request_calls()), rounds)
 
 	def test_modern_400_error_body_is_attached_to_the_http_error(self):
 		seam = _Seam([_rpc_error(-32020, status=400)])

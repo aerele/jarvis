@@ -95,9 +95,10 @@ class TestCatalogShape(unittest.TestCase):
 		self.assertEqual(
 			counts,
 			{
-				catalog.AUTH_DCR: 24,
-				catalog.AUTH_STATIC: 15,
-				catalog.AUTH_TOKEN: 6,
+				# 2026-11-27: Monday.com + Airtable static -> dcr, Intercom + Zapier token -> dcr.
+				catalog.AUTH_DCR: 28,
+				catalog.AUTH_STATIC: 13,
+				catalog.AUTH_TOKEN: 4,
 				catalog.AUTH_OPEN: 3,
 			},
 		)
@@ -705,17 +706,32 @@ class TestAcceptsKey(unittest.TestCase):
 		"Hugging Face",
 	}
 
+	def test_presets_moved_to_self_registration(self):
+		# Their sign-in services now publish a registration_endpoint (probed
+		# 2026-11-27); the key option is unchanged for each (see the sets above).
+		for name in ("Monday.com", "Airtable", "Intercom", "Zapier"):
+			self.assertEqual(catalog.by_name(name).auth, catalog.AUTH_DCR, name)
+		self.assertIsNone(catalog.by_name("Monday.com").hint)
+		self.assertNotIn("Register your own", catalog.by_name("Airtable").hint or "")
+
+	#: The one sign-in preset that keeps the key option: a personal access token is
+	#: quicker than registering a GitHub app.
+	SIGN_IN_WITH_KEY = frozenset({"GitHub"})
+
 	def test_exact_set_of_presets_that_refuse_a_key(self):
 		refused = {p.name for p in catalog.PROVIDERS if not p.accepts_key}
-		self.assertEqual(refused, self.GOOGLE | self.NO_KEY)
+		sign_in = {p.name for p in catalog.PROVIDERS if p.auth in (catalog.AUTH_DCR, catalog.AUTH_STATIC)}
+		self.assertEqual(refused, sign_in - self.SIGN_IN_WITH_KEY)
 
-	def test_presets_with_a_documented_key_keep_the_option(self):
-		for name in self.KEEP_KEY:
-			self.assertTrue(catalog.accepts_key_of(name), name)
+	def test_only_token_open_and_github_keep_accepts_key(self):
+		kept = {p.name for p in catalog.PROVIDERS if p.accepts_key}
+		expected = {p.name for p in catalog.PROVIDERS if p.auth in (catalog.AUTH_TOKEN, catalog.AUTH_OPEN)}
+		self.assertEqual(kept, expected | self.SIGN_IN_WITH_KEY)
 
 	def test_accepts_key_of(self):
 		self.assertFalse(catalog.accepts_key_of("Google Drive"))
 		self.assertTrue(catalog.accepts_key_of("GitHub"))
+		self.assertFalse(catalog.accepts_key_of("Linear"))
 		self.assertTrue(catalog.accepts_key_of("Stripe"))
 		# Nothing is known about a Custom URL server, so a key stays on offer.
 		self.assertTrue(catalog.accepts_key_of(catalog.CUSTOM_URL))
@@ -724,6 +740,7 @@ class TestAcceptsKey(unittest.TestCase):
 		public = {row["name"]: row["accepts_key"] for row in catalog.to_public()}
 		self.assertFalse(public["Google Drive"])
 		self.assertTrue(public["GitHub"])
+		self.assertFalse(public["Linear"])
 
 	def test_only_a_sign_in_preset_may_refuse_a_key(self):
 		for base in ("Stripe", "Microsoft Learn"):

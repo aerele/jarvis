@@ -22,9 +22,7 @@ name: CI
 #     repo where Actions minutes are free; on a billed repo the from-scratch rebuild x4
 #     would be the wrong call. The real fix (fast AND cheap) is a prebaked :v15 image per
 #     the note above — add it and each shard's setup becomes a cheap pull like develop's.
-#     Each shard uploads its coverage data; the `coverage` job at the bottom combines all
-#     four and enforces the floor once (mirroring develop). A per-shard floor is impossible
-#     because each shard only covers about a quarter of the code.
+#     This line measures no coverage (see the test step); develop enforces the floor.
 #
 # The lint / frontend jobs are byte-identical to develop's: they never touch a bench, so
 # nothing about them is Frappe-version-specific. Keep them in lockstep when cherry-picking
@@ -469,7 +467,7 @@ jobs:
             echo "${apps}" | grep -q "\"${a}\"" || { echo "missing app: ${a}"; exit 1; }
           done
 
-      - name: Run tests + coverage (shard ${{ matrix.shard }} of 4)
+      - name: Run tests (shard ${{ matrix.shard }} of 4)
         working-directory: frappe-bench
         run: |
           # gevent: needed by jarvis/realtime/handlers.py (socketio_backend=python) and its
@@ -486,42 +484,18 @@ jobs:
           # CI-gated exit code are all still frappe's. See jarvis/ci/shard_split.py, including
           # how to regenerate the timings when the step's printed plan warns they are stale.
           #
-          # --with-coverage is this command's spelling of run-tests' --coverage (different
-          # click commands; do not "fix" one to match the other).
-          #
-          # Coverage is measured on push, not on pull requests. On Python 3.11 the tracer
-          # nearly doubles this step: shard 2, same bench, same 3,213 tests, took 1,662 s
-          # with --with-coverage and 913 s without (2026-11-16). A pull request here is a
-          # backport of code that already passed the coverage gate on develop, and the push
-          # that follows its merge runs this job again with coverage and the floor.
-          COVERAGE_FLAG="--with-coverage"
-          if [ "${{ github.event_name }}" = "pull_request" ]; then COVERAGE_FLAG=""; fi
+          # No coverage on this line, on pull requests or on push (2026-12-05). Python 3.11
+          # measures it with a sys.settrace tracer, which made the push run 2-3x slower (shard 2
+          # took 70 min against 19 min without) and broke tests that time a deadline or count
+          # bytes, so version-15-hotfix stayed red from 11-29 to 12-05 with nobody seeing it.
+          # Every change here is a backport of code that already passed the coverage floor on
+          # develop, where Python 3.12+ measures it cheaply with sys.monitoring.
           cd sites
           ../env/bin/python -m jarvis.ci.shard_split run -- \
             --site jarvis-ci.test run-parallel-tests \
             --app jarvis \
             --build-number ${{ matrix.shard }} \
-            --total-builds 4 \
-            $COVERAGE_FLAG
-
-      - name: Stash this shard's coverage under a non-hidden name
-        if: github.event_name != 'pull_request'
-        working-directory: frappe-bench
-        run: |
-          # frappe's CodeCoverage writes sites/.coverage. Renaming off the leading dot is
-          # deliberate: upload-artifact@v4 EXCLUDES hidden files, so uploading `.coverage`
-          # silently produces an empty artifact and the combine job then fails on "No data
-          # to report" long after the real cause scrolled past.
-          mv sites/.coverage "sites/coverage-data-${{ matrix.shard }}"
-
-      - name: Upload this shard's coverage
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-${{ matrix.shard }}
-          path: frappe-bench/sites/coverage-data-${{ matrix.shard }}
-          retention-days: 1
-          if-no-files-found: error
+            --total-builds 4
 
       - name: Verify v15 landed costs with India Compliance
         if: matrix.shard == 1
@@ -559,10 +533,10 @@ jobs:
   # succeeded, so a failing shard surfaces as one honest test failure, not that plus a
   # bogus coverage failure from the missing quarter.
   coverage:
-    # Not on pull requests: the shards measure no coverage there (see the test step).
-    # A skipped job still satisfies the required `coverage` check and takes no runner.
-    # The floor is enforced on every push to version-15-hotfix and version-15.
-    if: github.event_name != 'pull_request'
+    # Never runs on this line: the shards measure no coverage (see the test step). The job
+    # stays so the required `coverage` check exists; a skipped job satisfies it and takes no
+    # runner. The floor is enforced on develop.
+    if: false
     runs-on: ubuntu-latest
     needs: tests
     timeout-minutes: 10

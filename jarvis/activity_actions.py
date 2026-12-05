@@ -270,6 +270,7 @@ CLASSIFICATION = {
 	"jarvis.chat.dashboards_api.list_dashboard_conversations": ("SKIPPED", "read"),
 	"jarvis.chat.dashboards_api.list_dashboards_page": ("SKIPPED", "read"),
 	"jarvis.chat.dashboards_api.preview_dashboard_source": ("LOGGED", None, "read", None, 0),
+	"jarvis.chat.dashboards_api.resolve_filter_defaults": ("SKIPPED", "read"),
 	"jarvis.chat.dashboards_api.run_dashboard_source": ("LOGGED", None, "read", None, 0),
 	"jarvis.chat.dashboards_api.save_dashboard": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.dev_seed.seed_feature_pages": ("LOGGED", None, "action", None, 0),
