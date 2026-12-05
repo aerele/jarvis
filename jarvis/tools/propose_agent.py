@@ -19,6 +19,9 @@ def propose_agent(
 	enabled: bool | None = None,
 	role_hint: str | None = None,
 ) -> dict:
+	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
+	To copy a Jarvis skill pass ``{name, copied_from}`` (the Jarvis skill's name) and no body:
+	the text is copied once. A bare name string also copies that Jarvis skill."""
 	return builder.propose_agent(
 		agent=agent,
 		agent_name=agent_name,

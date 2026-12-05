@@ -23,6 +23,13 @@ MAX_NAME = contract.MAX_SKILL_NAME - len(contract.OWN_SKILL_PREFIX)
 _SEPARATORS = re.compile(r"[\s_]+")
 _STRAY = re.compile(r"[^a-z0-9-]")
 _DASHES = re.compile(r"-{2,}")
+# A leading YAML block: a first line of ``---`` up to the next line of ``---``.
+_FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+
+
+def strip_front_matter(text: str) -> str:
+	"""``text`` without a leading YAML front matter block (fleet writes its own)."""
+	return _FRONT_MATTER.sub("", text.lstrip(), count=1)
 
 
 def slugify(name) -> str:
@@ -53,7 +60,7 @@ def clean_row(item: dict) -> dict:
 				name, contract.MAX_OWN_SKILL_DESCRIPTION
 			)
 		)
-	body = str(item.get("body") or "").strip()
+	body = strip_front_matter(str(item.get("body") or "")).strip()
 	if not body:
 		frappe.throw(_("The skill {0} needs its instructions.").format(name))
 	if len(body) > contract.MAX_OWN_SKILL_BODY:

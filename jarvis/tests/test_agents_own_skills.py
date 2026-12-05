@@ -121,3 +121,29 @@ class TestOwnSkillsPatch(UserAgentCase):
 		frappe.db.set_value(CHILD, {"parent": agent.name}, "body", "Edited by the owner.")
 		patch_mod.execute()
 		self.assertEqual(frappe.db.get_value(CHILD, {"parent": agent.name}, "body"), "Edited by the owner.")
+
+
+class TestFrontMatterAndSchema(UserAgentCase):
+	def test_a_leading_front_matter_block_is_stripped(self):
+		text = "---\nname: x\ndescription: y\n---\n\n# Steps\nDo it.\n---\nnot a header"
+		row = own_skills.clean_row({"name": "a", "description": "d", "body": text})
+		self.assertEqual(row["body"], "# Steps\nDo it.\n---\nnot a header")
+		self.assertEqual(own_skills.strip_front_matter("No header\n---\nx"), "No header\n---\nx")
+		self.assertEqual(own_skills.strip_front_matter("---\nunclosed"), "---\nunclosed")
+
+	def test_a_body_that_is_only_front_matter_is_refused(self):
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.clean_row({"name": "a", "description": "d", "body": "---\nname: x\n---\n"})
+
+	def test_the_tools_accept_the_object_shape_and_the_guide_names_it(self):
+		import inspect
+
+		from jarvis.agents import builder
+		from jarvis.tools import propose_agent, save_agent
+
+		item = {"name": "late-fee", "description": "d", "body": "b", "copied_from": "x"}
+		for tool in (propose_agent.propose_agent, save_agent.save_agent):
+			inspect.signature(tool).bind(agent_name="A", skills=[item])
+			self.assertIn("copied_from", tool.__doc__)
+		self.assertIn("copied_from", builder.guide_text())
+		self.assertLess(len(builder.guide_text()), 8000)

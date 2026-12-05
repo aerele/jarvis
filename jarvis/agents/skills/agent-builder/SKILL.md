@@ -51,6 +51,16 @@ long.
 An agent that is switched off cannot get routines. `save_agent` switches a new
 agent on unless I pass `enabled=false`.
 
+## Skills
+
+Skills are added in this chat only; the Agents settings only list them. A skill is
+one of the agent's own copies, up to 20 per agent. To add one, pass
+`skills=[{"name": ..., "description": ..., "body": ...}]`: a short name, one line
+saying what it is for and when to use it, and the steps in plain Markdown. To copy a
+skill the person already has in Jarvis, pass `{"name": ..., "copied_from": <that skill's name>}`
+with no body: its text is copied once, and later edits in Jarvis do not change the
+agent. `skills` replaces the whole list, so repeat the skills to keep.
+
 ## Routines
 
 A routine is a list of steps the agent runs as the person. Routines are saved
