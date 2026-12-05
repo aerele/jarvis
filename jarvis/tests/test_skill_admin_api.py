@@ -258,7 +258,7 @@ class TestTheGates(SkillAdminBase):
 			with self.subTest(endpoint=endpoint):
 				fn = getattr(skills_admin_api, endpoint)
 				self.assertIn(fn, frappe.whitelisted)
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 				set_request(method="GET", path=f"/api/method/{PATH}{endpoint}")
 				with self.assertRaises(frappe.PermissionError):
 					is_valid_http_method(fn)
