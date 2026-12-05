@@ -285,10 +285,30 @@ function onTabChange(tab) {
 	if (tab === "browse") load({ silent: true });
 }
 function openAddDialog(preset) {
+	const scope = isAdmin ? browseScope.value : "Personal";
+	// One row per app and scope (the server refuses a second): open the one already
+	// there, such as a Personal row with saved app details that never signed in.
+	const existing =
+		preset !== "Custom URL" &&
+		((scope === "Personal" ? mine.value : shared.value).find((row) => row.preset === preset) ||
+			installedSharedSignIn(preset));
+	if (existing) {
+		openEdit(existing);
+		return;
+	}
 	editingRow.value = null;
 	addPreset.value = preset;
-	addScope.value = isAdmin ? browseScope.value : "Personal";
+	addScope.value = scope;
 	addOpen.value = true;
+}
+// A plain user with no row of their own signs in on the Shared row an admin
+// installed (its app registered), rather than starting a Personal row that needs
+// their own app. An admin picks Shared or Mine on purpose, so this is not for them.
+function installedSharedSignIn(preset) {
+	if (isAdmin) return null;
+	return shared.value.find(
+		(row) => row.preset === preset && row.auth_method === "OAuth" && !row.needs_static_client
+	);
 }
 function openAddCustomDialog() {
 	openAddDialog("Custom URL");
@@ -321,6 +341,15 @@ async function test(row) {
 		const res = await testConnector(row.name);
 		row.last_test_status = res && res.ok ? "Passed" : "Failed";
 		row.last_test_at = new Date().toISOString();
+		// The provider revoked the sign-in and the server dropped it: show the row
+		// as not connected, as after Disconnect.
+		if (res && res.signed_out) {
+			row.oauth_connected = false;
+			row.signin_missing_scopes = false;
+		}
+		if (res && "signin_missing_scopes" in res) {
+			row.signin_missing_scopes = !!res.signin_missing_scopes;
+		}
 		if (res && res.ok) {
 			const n = (res.tools || []).length;
 			toast.success(`Connected, ${n} ${n === 1 ? "action" : "actions"} found`);

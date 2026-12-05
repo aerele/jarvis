@@ -97,13 +97,22 @@ MAX_INPUT_ROUNDS = 3
 
 class McpError(Exception):
 	def __init__(
-		self, message: str, *, kind: str = ERR_TRANSPORT, code: int | None = None, rpc: dict | None = None
+		self,
+		message: str,
+		*,
+		kind: str = ERR_TRANSPORT,
+		code: int | None = None,
+		rpc: dict | None = None,
+		auth_error: str = "",
 	):
 		super().__init__(message)
 		self.kind = kind
 		self.code = code
 		#: The JSON-RPC error object behind an ERR_HTTP/ERR_RPC, when there was one.
 		self.rpc = rpc
+		#: The ``error`` of the response's ``WWW-Authenticate`` challenge, such as
+		#: ``invalid_token`` (RFC 6750), or blank.
+		self.auth_error = auth_error
 
 
 def era_for_version(protocol_version: str | None) -> str | None:
@@ -542,6 +551,7 @@ class McpClient:
 			kind=ERR_HTTP,
 			code=status,
 			rpc=mcp_wire.parse_rpc_error(raw) if is_request else None,
+			auth_error=challenge.get("error") or "",
 		)
 
 	def _error_body(self, resp) -> bytes:

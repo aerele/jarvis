@@ -54,13 +54,39 @@ describe("ConnectorDirectory coming soon", () => {
 		const w = mountIt();
 		const github = card(w, "GitHub");
 		const stripe = card(w, "Stripe");
-		expect(github.find(".badge").exists()).toBe(false);
+		// GitHub signs in with the customer's own OAuth app: setup first.
+		expect(github.find(".badge").text()).toBe("Setup required");
 		expect(stripe.find(".badge").text()).toBe("Setup required");
 		expect(github.attributes("aria-label")).toBeUndefined();
 		expect(github.classes()).not.toContain("is-disabled");
 		expect(connectButtons(w)).toHaveLength(2);
 		await github.find('button[data-label="Connect"]').trigger("click");
 		expect(w.emitted("add")).toEqual([["GitHub"]]);
+	});
+
+	it("drops Setup required once a visible row has its own app registered", () => {
+		const row = { preset: "GitHub", scope: "Shared", auth_method: "OAuth" };
+		const tagOf = (rows) =>
+			card(mount(ConnectorDirectory, { props: { catalog, installedRows: rows } }), "GitHub")
+				.text()
+				.includes("Setup required");
+		expect(tagOf([{ ...row, needs_static_client: true }])).toBe(true);
+		expect(tagOf([{ ...row, needs_static_client: false }])).toBe(false);
+	});
+
+	it("shows a Shared sign-in app as Connected only after this user signed in", () => {
+		const row = {
+			preset: "GitHub",
+			scope: "Shared",
+			auth_method: "OAuth",
+			needs_static_client: false,
+		};
+		const github = (rows) =>
+			card(mount(ConnectorDirectory, { props: { catalog, installedRows: rows } }), "GitHub");
+		const notSignedIn = github([{ ...row, oauth_connected: false }]);
+		expect(notSignedIn.find('button[data-label="Connect"]').exists()).toBe(true);
+		expect(notSignedIn.text()).not.toContain("Connected");
+		expect(github([{ ...row, oauth_connected: true }]).text()).toContain("Connected");
 	});
 
 	it("lists coming-soon cards after available ones", () => {
@@ -75,6 +101,21 @@ describe("ConnectorDirectory coming soon", () => {
 		await w.find('button[data-label="All"]').trigger("click");
 		await w.find(".search").setValue("lin");
 		expect(cards(w).map((c) => c.find(".jv-card__title").text())).toEqual(["Linear"]);
+	});
+
+	it("keeps Connect on a Personal sign-in row that never signed in", () => {
+		const row = { preset: "GitHub", scope: "Personal", auth_method: "OAuth" };
+		const notSignedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [row] },
+		});
+		expect(card(notSignedIn, "GitHub").text()).not.toContain("Connected");
+		expect(card(notSignedIn, "GitHub").find('button[data-label="Connect"]').exists()).toBe(
+			true
+		);
+		const signedIn = mount(ConnectorDirectory, {
+			props: { catalog, installedRows: [{ ...row, oauth_connected: true }] },
+		});
+		expect(card(signedIn, "GitHub").text()).toContain("Connected");
 	});
 
 	it("never shows Connected on a coming-soon card", () => {

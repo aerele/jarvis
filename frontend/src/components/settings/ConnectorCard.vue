@@ -56,15 +56,21 @@ const props = defineProps({
 	entry: { type: Object, required: true },
 	categoryLabel: { type: String, default: "" },
 	connected: { type: Boolean, default: false },
+	// A row this viewer can see already has its OAuth app registered, so a
+	// bring-your-own-app preset only needs a sign-in now.
+	appRegistered: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["connect"]);
 
 // One tag under the name: "Coming soon", or "Setup required" (orange) for a
-// preset that needs a pasted API key.
+// preset that needs a pasted API key, or the customer's own OAuth app that is
+// not registered yet.
+const SETUP_REQUIRED = { label: "Setup required", theme: "orange" };
 const tag = computed(() => {
 	if (props.entry.coming_soon) return { label: "Coming soon", theme: "gray" };
-	if (props.entry.auth === "token") return { label: "Setup required", theme: "orange" };
+	if (props.entry.auth === "token") return SETUP_REQUIRED;
+	if (props.entry.auth === "static" && !props.appRegistered) return SETUP_REQUIRED;
 	return null;
 });
 </script>

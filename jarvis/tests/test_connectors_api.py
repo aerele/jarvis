@@ -19,11 +19,12 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import frappe
+from frappe.tests import timeout
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis.chat import connectors_api
-from jarvis.connectors import broker, catalog, mcp_oauth_store, oauth
+from jarvis.connectors import broker, catalog, mcp_oauth, mcp_oauth_store, oauth, outcome
 from jarvis.connectors.mcp_client import McpClient
 from jarvis.connectors.mcp_oauth import canonical_resource, pkce_challenge
 from jarvis.connectors.mcp_oauth.transport import HttpResult
@@ -1776,6 +1777,410 @@ class TestCatalogPresetFlows(_McpOauthTestCase):
 		row = frappe.get_doc(CONNECTOR, out["name"])
 		self.assertFalse(row.mcp_oauth_client)
 		self.assertEqual(row.get_password("credential", raise_exception=False), "tok")
+
+
+_GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+class _GmailScopeCase(_McpOauthTestCase):
+	def _mk_gmail(self, key: str) -> str:
+		# A Gmail row whose sign-in asks for the catalog scopes: tool scopes are
+		# keyed by preset.
+		name = self._mk_mcp_connector(key, mode="static", client_id="cid-1")
+		frappe.db.set_value(CONNECTOR, name, "preset", "Gmail", update_modified=False)
+		frappe.db.set_value(CLIENT_DT, name, "scope", catalog.by_name("Gmail").scopes, update_modified=False)
+		frappe.db.commit()
+		return name
+
+	def _grant(self, name: str, scopes: str) -> None:
+		token = self._mk_mcp_token(name, PLAIN_A)
+		frappe.db.set_value(TOKEN_DT, token.name, "granted_scopes", scopes, update_modified=False)
+
+
+_GMAIL_PROBE = {
+	"ok": True,
+	"tools": [
+		{
+			"name": "search_threads",
+			"description": "Search mail",
+			"inputSchema": {"type": "object"},
+			"annotations": {"readOnlyHint": True, "destructiveHint": False},
+		},
+		{
+			"name": "send_message",
+			"description": "Send mail",
+			"inputSchema": {"type": "object"},
+			"annotations": {"readOnlyHint": False, "destructiveHint": False},
+		},
+	],
+}
+
+
+class TestPermissionsFollowTheGrant(_GmailScopeCase):
+	def _summary(self, name: str) -> dict:
+		frappe.set_user(PLAIN_A)
+		return connectors_api._connector_summary(frappe.get_doc(CONNECTOR, name))
+
+	def test_a_partial_grant_offers_sign_in_again(self):
+		name = self._mk_gmail("gmail-partial")
+		self._grant(name, _GMAIL_READ)
+		self.assertTrue(self._summary(name)["signin_missing_scopes"])
+
+	def test_a_full_grant_or_no_sign_in_offers_nothing(self):
+		full = self._mk_gmail("gmail-full")
+		self._grant(full, catalog.by_name("Gmail").scopes)
+		self.assertFalse(self._summary(full)["signin_missing_scopes"])
+		self.assertFalse(self._summary(self._mk_gmail("gmail-none"))["signin_missing_scopes"])
+
+	def test_disconnect_clears_the_grant_and_the_note(self):
+		name = self._mk_gmail("gmail-disconnect")
+		self._grant(name, _GMAIL_READ)
+		self.assertTrue(self._summary(name)["signin_missing_scopes"])
+		connectors_api.disconnect_oauth(name)
+		self.assertFalse(self._summary(name)["signin_missing_scopes"])
+		self.assertEqual(connectors_api._card_scopes(frappe.get_doc(CONNECTOR, name)), "")
+
+	def test_the_card_greys_out_what_the_grant_does_not_cover(self):
+		name = self._mk_gmail("gmail-card")
+		self._grant(name, _GMAIL_READ)
+		frappe.set_user(PLAIN_A)
+		with patch.object(broker, "test_connector", return_value=_GMAIL_PROBE):
+			out = connectors_api.test_connector(name)
+		granted = {tool["action"]: tool["granted"] for tool in out["tools"]}
+		self.assertEqual(granted, {"search_threads": True, "send_message": False})
+		# The reply also refreshes the dialog's "Sign in again" note.
+		self.assertTrue(out["signin_missing_scopes"])
+
+	def test_a_full_grant_tests_without_the_note(self):
+		name = self._mk_gmail("gmail-card-full")
+		self._grant(name, catalog.by_name("Gmail").scopes)
+		frappe.set_user(PLAIN_A)
+		with patch.object(broker, "test_connector", return_value=_GMAIL_PROBE):
+			out = connectors_api.test_connector(name)
+		self.assertFalse(out["signin_missing_scopes"])
+
+
+_OLD_GMAIL_SCOPES = f"{_GMAIL_READ} https://www.googleapis.com/auth/gmail.compose"
+
+
+class TestCatalogScopesReachExistingRows(_GmailScopeCase):
+	"""A row made before a scope was added to the catalog still has the old copy on
+	its client. Sign-in and the "Sign in again" check follow the catalog, not it."""
+
+	def _stale_gmail(self, key: str) -> str:
+		name = self._mk_gmail(key)
+		frappe.db.set_value(CLIENT_DT, name, "scope", _OLD_GMAIL_SCOPES, update_modified=False)
+		return name
+
+	def test_sign_in_asks_for_the_catalog_scopes_of_today(self):
+		name = self._stale_gmail("gmail-stale-connect")
+		frappe.set_user(PLAIN_A)
+		url, _state = self._connect(name)
+		asked = parse_qs(urlparse(url).query)["scope"][0]
+		self.assertEqual(asked, catalog.by_name("Gmail").scopes)
+
+	def test_a_grant_from_the_old_list_offers_sign_in_again(self):
+		name = self._stale_gmail("gmail-stale-note")
+		self._grant(name, _OLD_GMAIL_SCOPES)
+		frappe.set_user(PLAIN_A)
+		summary = connectors_api._connector_summary(frappe.get_doc(CONNECTOR, name))
+		self.assertTrue(summary["signin_missing_scopes"])
+
+
+class TestScopeGate(_GmailScopeCase):
+	def test_an_action_the_sign_in_did_not_grant_is_refused(self):
+		name = self._mk_gmail("gmail-gate")
+		self._grant(name, _GMAIL_READ)
+		frappe.set_user(PLAIN_A)
+		row = frappe.get_doc(CONNECTOR, name)
+
+		broker._scope_gate(row, "search_threads")  # granted: no refusal
+		broker._scope_gate(row, "trash_message")  # unmapped: unknown, never refused
+		with self.assertRaises(broker._BrokerError) as caught:
+			broker._scope_gate(row, "send_message")
+		self.assertEqual(caught.exception.code, "scope_not_granted")
+
+	def test_a_refusal_reads_as_denied_and_not_sent(self):
+		self.assertEqual(broker._status_for("scope_not_granted"), "Denied")
+		refused = {"ok": True, "data": {"ok": False, "error": {"code": "scope_not_granted"}}}
+		self.assertEqual(outcome.connector_reason(refused), "not_sent")
+
+	def test_no_recorded_grant_refuses_nothing(self):
+		name = self._mk_gmail("gmail-gate-none")
+		self._mk_mcp_token(name, PLAIN_A)  # granted_scopes left blank
+		frappe.set_user(PLAIN_A)
+		broker._scope_gate(frappe.get_doc(CONNECTOR, name), "send_message")
+
+	def test_the_schema_of_an_ungranted_action_says_to_sign_in_again(self):
+		# Not "not offered": the model must tell the user that signing in again
+		# and allowing it fixes it.
+		from jarvis.tools.list_connector_actions import list_connector_actions
+
+		name = self._mk_gmail("gmail-schema")
+		frappe.db.set_value(CONNECTOR, name, "enabled", 1, update_modified=False)
+		connectors_api._replace_allowed_actions(
+			name,
+			[
+				{
+					"action": "send_message",
+					"allowed": 1,
+					"read_only": 0,
+					"destructive": 0,
+					"description": "Send mail",
+				}
+			],
+		)
+		self._grant(name, _GMAIL_READ)
+		frappe.set_user(PLAIN_A)
+
+		for connector in ("gmail-schema", None):
+			with self.subTest(connector=connector):
+				listed = list_connector_actions(connector, "send_message")["connectors"]
+				(entry,) = [c for c in listed if c["connector"] == "gmail-schema"]
+				self.assertEqual(entry["actions"], [])
+				self.assertEqual(entry["reason"], "scope_not_granted")
+				self.assertEqual(entry["message"], broker.SCOPE_NOT_GRANTED_MESSAGE)
+
+
+_REVOKED = HttpResult(status=400, headers={}, json={"error": "invalid_grant"}, text="")
+
+
+def _rejected(status: int, auth_error: str = ""):
+	return broker.mcp_client.McpError(
+		"rejected", kind=broker.mcp_client.ERR_HTTP, code=status, auth_error=auth_error
+	)
+
+
+class TestRevokedSignInIsDropped(_McpOauthTestCase):
+	"""A sign-in the vendor revoked is dropped the way Disconnect drops it, so
+	Settings offers Connect and the permissions box no longer shows its grant."""
+
+	def _signed_in(self, key: str, **token) -> str:
+		name = self._mk_mcp_connector(key)
+		self._mk_mcp_token(name, PLAIN_A, **token)
+		frappe.set_user(PLAIN_A)
+		return name
+
+	def _has_token(self, name: str) -> bool:
+		return mcp_oauth_store.load_token(name, PLAIN_A) is not None
+
+	def test_a_revoked_grant_at_refresh_drops_the_token(self):
+		name = self._signed_in(
+			"revoked-refresh", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		with (
+			patch.object(oauth, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({MCP_TOKEN: _REVOKED})),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertFalse(self._has_token(name))
+
+	def test_a_refresh_that_lost_a_race_keeps_the_winners_token(self):
+		# A rotating vendor: another refresh already used the same refresh token and
+		# saved a new one, so this one is told invalid_grant. That is not a revoke.
+		name = self._signed_in(
+			"lost-race", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+
+		def _winner_then_refused(*args, **kwargs):
+			frappe.db.set_value(TOKEN_DT, f"{name}-{PLAIN_A}", "token_type", "Bearer")  # bumps modified
+			raise mcp_oauth.OAuthTokenError("invalid_grant", "refused")
+
+		with (
+			patch.object(oauth.mcp_oauth, "refresh", side_effect=_winner_then_refused),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertTrue(self._has_token(name))
+
+	def test_a_refresh_saved_first_elsewhere_keeps_theirs_and_this_call_works(self):
+		# A non-rotating vendor (Google): two calls refresh the same token at once.
+		# The second must not fail the call or overwrite the first one's token.
+		name = self._signed_in(
+			"refresh-twice", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		row = f"{name}-{PLAIN_A}"
+
+		def _other_request_saves_first(*args, **kwargs):
+			frappe.db.set_value(TOKEN_DT, row, "token_type", "Theirs")  # bumps modified
+			return mcp_oauth.TokenSet("mine", None, 3600, None, "Bearer")
+
+		with patch.object(oauth.mcp_oauth, "refresh", side_effect=_other_request_saves_first):
+			self.assertEqual(broker._credential(self._reload_doc(name)), "mine")
+		self.assertEqual(frappe.db.get_value(TOKEN_DT, row, "token_type"), "Theirs")
+		self.assertFalse(frappe.message_log)
+
+	def test_a_refresh_after_disconnect_does_not_sign_back_in(self):
+		name = self._signed_in(
+			"refresh-then-gone", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+
+		def _disconnected_meanwhile(*args, **kwargs):
+			mcp_oauth_store.delete_token(name, PLAIN_A)
+			return mcp_oauth.TokenSet("mine", None, 3600, None, "Bearer")
+
+		with (
+			patch.object(oauth.mcp_oauth, "refresh", side_effect=_disconnected_meanwhile),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertFalse(self._has_token(name))
+
+	@timeout(5, "A locked token row must not be waited on")
+	def test_a_refresh_while_another_saves_does_not_wait(self):
+		name = self._signed_in(
+			"refresh-locked", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		with self.primary_connection():
+			frappe.db.get_value(TOKEN_DT, token.name, "modified", for_update=True)
+		try:
+			with self.secondary_connection():
+				state = mcp_oauth_store.save_refreshed_token(
+					name, PLAIN_A, mcp_oauth.TokenSet("mine", None, 3600, None, None), "", token.modified
+				)
+			self.assertEqual(state, mcp_oauth_store.CHANGED)
+		finally:
+			with self.primary_connection():
+				frappe.db.rollback()
+
+	def test_a_temporary_refresh_failure_keeps_the_token(self):
+		name = self._signed_in(
+			"flaky-refresh", refresh_token="old", expires_at=add_to_date(now_datetime(), seconds=30)
+		)
+		down = HttpResult(status=503, headers={}, json=None, text="")
+		with (
+			patch.object(oauth, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({MCP_TOKEN: down})),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._credential(self._reload_doc(name))
+		self.assertTrue(self._has_token(name))
+
+	def test_a_401_on_test_rechecks_and_signs_the_user_out(self):
+		name = self._signed_in("revoked-test", refresh_token="old")
+		with (
+			patch.object(oauth, "MCP_OAUTH_TRANSPORT", _ScriptedTransport({MCP_TOKEN: _REVOKED})),
+			patch.object(broker.mcp_client, "probe", side_effect=_rejected(401)),
+		):
+			out = connectors_api.test_connector(name)
+		self.assertFalse(out["ok"])
+		self.assertTrue(out["signed_out"])
+		self.assertFalse(self._has_token(name))
+
+	def test_a_401_saying_invalid_token_drops_a_token_with_no_refresh(self):
+		name = self._signed_in("revoked-call")
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401, "invalid_token")),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertFalse(self._has_token(name))
+
+	def test_a_401_on_an_expired_token_with_no_refresh_drops_it(self):
+		name = self._signed_in("expired-call", expires_at=add_to_date(now_datetime(), seconds=-60))
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertFalse(self._has_token(name))
+
+	def test_a_bare_401_keeps_a_live_token_with_no_refresh(self):
+		# A gateway or WAF 401 says nothing about the token: one call fails, the
+		# sign-in stays.
+		name = self._signed_in("gateway-401", expires_at=add_to_date(now_datetime(), hours=1))
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertTrue(self._has_token(name))
+
+	def test_a_401_for_a_token_already_replaced_keeps_the_new_one(self):
+		# The user reconnected while a call with the old token was in flight: the
+		# 401 is for the old token and must not drop the new sign-in.
+		name = self._signed_in("reconnected")
+
+		def _reconnect_then_reject(*args, **kwargs):
+			frappe.delete_doc(TOKEN_DT, f"{name}-{PLAIN_A}", ignore_permissions=True, force=True)
+			self._mk_mcp_token(name, PLAIN_A, access_token="new-token")
+			raise _rejected(401, "invalid_token")
+
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_reconnect_then_reject),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		self.assertEqual(token.get_password("access_token", raise_exception=False), "new-token")
+
+	def test_the_recheck_runs_after_the_slot_is_released(self):
+		name = self._signed_in("slot-free", refresh_token="old")
+		seen = []
+
+		def _recheck(row, sent_token, *, auth_error, total_timeout):
+			# A cap of one only fits when the call's own slot is already released.
+			with broker.ConcurrencyCap(broker._store(), name, limit=1).slot():
+				seen.append(total_timeout)
+
+		with (
+			patch.object(broker.mcp_client, "run_tool", side_effect=_rejected(401)),
+			patch.object(broker.oauth, "recheck_after_rejection", side_effect=_recheck),
+			self.assertRaises(broker._BrokerError),
+		):
+			broker._execute(self._reload_doc(name), "list_issues", {})
+		self.assertEqual(len(seen), 1)
+		self.assertLessEqual(seen[0], broker.CALL_CEILING_S)
+
+	def test_a_recheck_with_too_little_time_left_does_not_refresh(self):
+		name = self._signed_in("late-401", refresh_token="old")
+		transport = _ScriptedTransport({})
+		with patch.object(oauth, "MCP_OAUTH_TRANSPORT", transport):
+			oauth.recheck_after_rejection(
+				self._reload_doc(name), "live-token", auth_error="invalid_token", total_timeout=1.0
+			)
+		self.assertEqual(transport.calls, [])
+		self.assertTrue(self._has_token(name))
+
+	@timeout(5, "A locked token row must not be waited on")
+	def test_a_locked_token_row_is_not_waited_on(self):
+		# The winning refresh holds the row lock until its request ends; the loser
+		# treats a busy row as changed instead of blocking the chat turn.
+		name = self._signed_in("locked-row", refresh_token="old")
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		with self.primary_connection():
+			frappe.db.get_value(TOKEN_DT, token.name, "modified", for_update=True)
+		with self.secondary_connection():
+			self.assertFalse(mcp_oauth_store.delete_token_if_unchanged(name, PLAIN_A, token.modified))
+		self.assertTrue(self._has_token(name))
+		# Release the lock now: Frappe's own rollback runs after tearDown, whose
+		# cleanup deletes this row and would otherwise wait on the lock.
+		with self.primary_connection():
+			frappe.db.rollback()
+
+	def test_a_401_whose_refresh_works_keeps_the_new_token(self):
+		name = self._signed_in("early-expiry", refresh_token="old")
+		transport = _ScriptedTransport({MCP_TOKEN: _token_response(access="fresh-access")})
+		with (
+			patch.object(oauth, "MCP_OAUTH_TRANSPORT", transport),
+			patch.object(broker.mcp_client, "probe", side_effect=_rejected(401)),
+		):
+			out = connectors_api.test_connector(name)
+		self.assertNotIn("signed_out", out)
+		token = mcp_oauth_store.load_token(name, PLAIN_A)
+		self.assertEqual(token.get_password("access_token", raise_exception=False), "fresh-access")
+
+	def test_a_403_is_not_a_sign_in_problem(self):
+		name = self._signed_in("forbidden", refresh_token="old")
+		transport = _ScriptedTransport({})
+		with (
+			patch.object(oauth, "MCP_OAUTH_TRANSPORT", transport),
+			patch.object(broker.mcp_client, "probe", side_effect=_rejected(403)),
+		):
+			out = connectors_api.test_connector(name)
+		self.assertNotIn("signed_out", out)
+		self.assertEqual(transport.calls, [], "a 403 must not trigger a refresh")
+		self.assertTrue(self._has_token(name))
 
 
 class TestSetOauthClientCredentials(_McpOauthTestCase):
