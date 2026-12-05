@@ -94,8 +94,11 @@ def outgoing(part: str, att: str, tail: str = "full") -> str:
 
 
 def tmsg(role: str, content, seq: int | None = None) -> dict:
-	"""One raw transcript message; ``seq=None`` leaves the metadata out."""
+	"""One raw transcript message; ``seq=None`` leaves the metadata out. An assistant message
+	is a finished reply (``stopReason`` "stop")."""
 	m = {"role": role, "content": content}
+	if role == "assistant":
+		m["stopReason"] = "stop"
 	if seq is not None:
 		m[META] = {"seq": seq}
 	return m

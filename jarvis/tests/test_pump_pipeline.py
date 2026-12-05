@@ -762,7 +762,7 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 	PRIOR turn's answer — it settles ``errored`` honestly (Amendment D: never
 	fabricate)."""
 
-	def _seed_streaming_gone(self, conv, rid, *, watermark, last_event_seq=3):
+	def _seed_streaming_gone(self, conv, rid, *, watermark, last_event_seq=3, dispatched_ago_s=0):
 		seed = self._mk_msg(conv, content="second question")
 		amsg = self._mk_msg(
 			conv, role="assistant", content="partial", streaming=1, agent_seq_watermark=watermark
@@ -779,16 +779,21 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 			assistant_message=amsg,
 			last_event_seq=last_event_seq,
 			gateway_run_id=rid,
-			dispatching_at=frappe.utils.now(),
+			dispatching_at=frappe.utils.add_to_date(frappe.utils.now_datetime(), seconds=-dispatched_ago_s),
 			dispatch_payload=json.dumps({"session_key": "sess-rec"}),
 		)
 		return amsg, epoch
 
-	def _ctx_for(self, double, epoch):
+	def _ctx_for(self, double, epoch, *, listed=frozenset({"sess-rec"})):
 		# A ctx whose snapshot reports the session as GONE (not in active_session_keys)
 		# so reconcile treats the terminal as missed and pulls the durable tail.
 		deps = self._deps(
-			double=double, snapshot=lambda ctx: {"gateway_active": 0, "active_session_keys": set()}
+			double=double,
+			snapshot=lambda ctx: {
+				"gateway_active": 0,
+				"active_session_keys": set(),
+				"listed_session_keys": set(listed),
+			},
 		)
 		ctx = pump.PumpContext(
 			relay_target_id=self._target,
@@ -805,14 +810,108 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		ctx.mux = deps.make_mux(self._target, epoch)
 		return ctx
 
+	def _look(self, ctx):
+		# One reconcile (a hop start): reads the tail of every idle in-flight turn.
+		pump._reconcile_on_start(ctx)
+		self._pump_until(ctx, lambda: not ctx.pending_recoveries)
+
+	def _second_look(self, ctx, *, min_age=0):
+		from jarvis.chat import turn_recovery
+
+		with (
+			patch.object(turn_recovery, "_QUICK_FAIL_LOOK_GAP_S", 0),
+			patch.object(turn_recovery, "_QUICK_FAIL_MIN_AGE_S", min_age),
+		):
+			self._look(ctx)
+
+	def _cut_turn(self, rid, transcript, *, listed=True):
+		from jarvis.chat import turn_recovery
+
+		conv = self._mk_conv()
+		turn_recovery.forget_idle_looks(f"run:{rid}")
+		amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5, dispatched_ago_s=300)
+		frappe.db.set_value(MSG, amsg, "content", "")
+		frappe.db.commit()
+		double = self._double()
+		double.arm_sessions_get("sess-rec", transcript)
+		ctx = self._ctx_for(double, epoch, listed={"sess-rec"} if listed else set())
+		self._look(ctx)
+		self.assertEqual(self._state(rid), "streaming", "one idle look never settles a cut run")
+		return amsg, ctx, double
+
+	def test_cut_streamed_answer_errors_with_its_partial_not_final(self):
+		from jarvis.chat import turn_recovery
+
+		rid = "pmp_rec_cut"
+		amsg, ctx, _double = self._cut_turn(
+			rid,
+			[
+				transcript_message("user", "q", seq=6),
+				transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted"),
+			],
+		)
+		self._second_look(ctx)
+		self.assertEqual(self._state(rid), "errored")
+		row = frappe.db.get_value(MSG, amsg, ["content", "error", "streaming"], as_dict=True)
+		self.assertEqual(row["error"], turn_recovery.RESTART_ERROR_MESSAGE)
+		self.assertEqual(row["content"], "half an ans")
+		self.assertEqual(int(row["streaming"]), 0)
+
+	def test_resumed_answer_after_a_cut_settles_final(self):
+		rid = "pmp_rec_resume"
+		amsg, ctx, double = self._cut_turn(
+			rid,
+			[
+				transcript_message("user", "q", seq=6),
+				transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted"),
+			],
+		)
+		# the gateway resumed the run under a new run id and finished it.
+		double.arm_sessions_get(
+			"sess-rec",
+			[
+				transcript_message("user", "q", seq=6),
+				transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted"),
+				transcript_message("assistant", "the whole answer", seq=9),
+			],
+		)
+		self._second_look(ctx)
+		self.assertEqual(self._state(rid), "finalizing")
+		self.assertEqual(frappe.db.get_value(MSG, amsg, "content"), "the whole answer")
+
+	def test_cut_streamed_answer_waits_out_the_age_from_its_first_idle_look(self):
+		# Dispatched long before the restart: the age is timed from the first idle look.
+		rid = "pmp_rec_age"
+		_amsg, ctx, _double = self._cut_turn(
+			rid, [transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted")]
+		)
+		self._second_look(ctx, min_age=240)
+		self.assertEqual(self._state(rid), "streaming")
+
+	def test_cut_streamed_answer_waits_when_its_session_is_not_listed(self):
+		rid = "pmp_rec_unlisted"
+		_amsg, ctx, _double = self._cut_turn(
+			rid,
+			[transcript_message("assistant", "half an ans", seq=7, stop_reason="aborted")],
+			listed=False,
+		)
+		self._second_look(ctx)
+		self._second_look(ctx)
+		self.assertEqual(self._state(rid), "streaming")
+
 	def test_two_turn_recovery_does_not_surface_prior_answer(self):
 		"""MANDATORY (OARF-2 regression): a two-turn conversation whose SECOND turn
 		died pre-output. The session transcript still holds turn 1's 'PRIOR ANSWER'
 		@seq5; the second turn's watermark is 5 (captured before its send). Recovery
-		must NOT settle the second turn with turn 1's answer — it settles errored."""
+		must NOT settle the second turn with turn 1's answer. An empty window is not a
+		finished run (the gateway may still resume it), so the first look waits; once the
+		session stayed idle with the same transcript it settles errored."""
+		from jarvis.chat import turn_recovery
+
 		conv = self._mk_conv()
 		rid = "pmp_rec_prior"
-		amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5)
+		turn_recovery.forget_idle_looks(f"run:{rid}")
+		amsg, epoch = self._seed_streaming_gone(conv, rid, watermark=5, dispatched_ago_s=300)
 		double = self._double()
 		# Durable transcript: only turn 1's answer @seq5 (<= watermark) + the user's
 		# second question @seq6. NO assistant message for the current (second) turn.
@@ -826,14 +925,15 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 		ctx = self._ctx_for(double, epoch)
 		self._pubs.clear()
 
-		pump._reconcile_on_start(ctx)  # issues the recovery-tail RPC (non-blocking)
-		self._pump_until(ctx, lambda: self._state(rid) in ("errored", "finalizing", "done"))
+		self._look(ctx)  # issues the recovery-tail RPC (non-blocking)
+		self.assertEqual(self._state(rid), "streaming", "one idle look never settles a run")
+		self._second_look(ctx)
 
 		# The second turn settled ERRORED — NEVER final with turn 1's answer.
 		self.assertEqual(self._state(rid), "errored", "no in-window output -> honest errored")
 		row = frappe.db.get_value(MSG, amsg, ["content", "error", "streaming"], as_dict=True)
 		self.assertNotEqual(row["content"], "PRIOR ANSWER", "must NOT adopt the prior turn's answer")
-		self.assertTrue(row["error"], "an honest user-visible error reason is set")
+		self.assertEqual(row["error"], turn_recovery.RESTART_ERROR_MESSAGE)
 		self.assertEqual(int(row["streaming"]), 0, "spinner cleared (no stuck bubble)")
 		self.assertEqual(int(self._val(rid, "reserved")), 0, "credit released")
 		self.assertNotIn("PRIOR ANSWER", [p.get("text") for p in self._pubs])
@@ -882,7 +982,7 @@ class TestSnapshotRecoveryWindow(_PipelineCase):
 			"sess-rec",
 			[
 				transcript_message("user", "second question", seq=6),
-				{"role": "assistant", "content": marker, "__test_gateway": {"seq": 7}},
+				{"role": "assistant", "content": marker, "stopReason": "stop", "__test_gateway": {"seq": 7}},
 			],
 		)
 		ctx = self._ctx_for(double, epoch)
