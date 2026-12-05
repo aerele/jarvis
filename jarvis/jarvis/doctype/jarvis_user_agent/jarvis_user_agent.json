@@ -25,6 +25,7 @@
   "abilities_section",
   "connector_actions",
   "skills_json",
+  "own_skills",
   "memory_enabled",
   "routines_enabled",
   "apps_enabled",
@@ -191,8 +192,17 @@
   {
    "fieldname": "skills_json",
    "fieldtype": "JSON",
+   "label": "Skills (old list)",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old list of site skill names. No longer used: the agent's own skills are in the table below (a patch copied the old names into it)."
+  },
+  {
+   "fieldname": "own_skills",
+   "fieldtype": "Table",
    "label": "Skills",
-   "description": "JSON list of site skill names the agent can use, at most 20."
+   "options": "Jarvis User Agent Skill",
+   "description": "The agent's own skills, at most 20. Each is a copy: later edits to a Jarvis skill do not change it."
   },
   {
    "fieldname": "memory_enabled",

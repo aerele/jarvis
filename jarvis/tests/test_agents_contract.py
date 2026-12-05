@@ -32,7 +32,7 @@ FIELDS = {
 		"access",
 		"connector_actions",
 		"memory_enabled",
-		"skills_json",
+		"own_skills",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_bot_username",
@@ -444,12 +444,11 @@ class TestAgentsContract(FrappeTestCase):
 					with self.assertRaises(frappe.ValidationError):
 						frappe.get_doc(_routine(agent_b, **over)).insert(ignore_permissions=True)
 
-	@patch("jarvis.agents.card.skills_problem", return_value=None)
 	@patch(
 		"jarvis.agents.card.models_offered",
 		return_value=[{"ref": "openrouter/anthropic/claude-sonnet-4.5", "label": "x", "is_default": True}],
 	)
-	def test_agent_card_fields_are_checked(self, _pool, _skills):
+	def test_agent_card_fields_are_checked(self, _pool):
 		def card(**over):
 			doc = frappe.new_doc("Jarvis User Agent")
 			doc.update({"agent_name": "afc", "instructions": "help"})
@@ -459,7 +458,7 @@ class TestAgentsContract(FrappeTestCase):
 		good = card(
 			avatar_color="#2f80ed",
 			model_ref="openrouter/anthropic/claude-sonnet-4.5",
-			skills_json='["gst-check", "gst-check"]',
+			own_skills=[{"skill_name": "GST Check_1", "description": "Check a return.", "body": "Do it."}],
 			visibility="Shared",
 			access=[
 				{"principal_type": "User", "principal": USER_B},
@@ -467,17 +466,36 @@ class TestAgentsContract(FrappeTestCase):
 			],
 		)
 		good._validate_card()
-		self.assertEqual((good.avatar_shape, good.skills_json), ("circle", '["gst-check"]'))
+		self.assertEqual((good.avatar_shape, good.own_skills[0].skill_name), ("circle", "gst-check-1"))
 		bad = {
 			"avatar shape": {"avatar_shape": "triangle"},
 			"avatar color": {"avatar_color": "blue"},
 			"model without provider": {"model_ref": "gpt-5.1"},
 			"model dot dot segment": {"model_ref": "openrouter/../x"},
 			"model empty segment": {"model_ref": "openrouter//x"},
-			"skills not a list": {"skills_json": '"gst-check"'},
-			"skill with a slash": {"skills_json": '["a/b"]'},
-			"skill dot dot": {"skills_json": '[".."]'},
-			"21 skills": {"skills_json": str([f"s{n}" for n in range(21)]).replace("'", '"')},
+			"skill without a name": {"own_skills": [{"skill_name": "!!", "description": "d", "body": "b"}]},
+			"skill name too long": {
+				"own_skills": [{"skill_name": "a" * 61, "description": "d", "body": "b"}]
+			},
+			"skill without a description": {
+				"own_skills": [{"skill_name": "a", "description": " ", "body": "b"}]
+			},
+			"skill description too long": {
+				"own_skills": [{"skill_name": "a", "description": "d" * 301, "body": "b"}]
+			},
+			"skill without a body": {"own_skills": [{"skill_name": "a", "description": "d", "body": " "}]},
+			"skill body too long": {
+				"own_skills": [{"skill_name": "a", "description": "d", "body": "b" * 20001}]
+			},
+			"two skills with one name": {
+				"own_skills": [
+					{"skill_name": "a b", "description": "d", "body": "b"},
+					{"skill_name": "A_B", "description": "d", "body": "b"},
+				]
+			},
+			"21 skills": {
+				"own_skills": [{"skill_name": f"s{n}", "description": "d", "body": "b"} for n in range(21)]
+			},
 			"share with Guest": {"access": [{"principal_type": "User", "principal": "Guest"}]},
 			"share with All": {"access": [{"principal_type": "Role", "principal": "All"}]},
 			"share with Administrator": {

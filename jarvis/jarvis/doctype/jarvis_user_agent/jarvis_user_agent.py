@@ -12,7 +12,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, escape_html
 
-from jarvis.agents import card, contract
+from jarvis.agents import card, contract, own_skills
 from jarvis.chat import user_agents
 from jarvis.permissions import NotRenamable
 
@@ -38,7 +38,6 @@ SYNC_FIELDS = (
 	"browser_mode",
 	"browser_sites",
 	"model_ref",
-	"skills_json",
 	"memory_enabled",
 	"routines_enabled",
 	"apps_enabled",
@@ -85,7 +84,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._recompute_next_run()
 
 	def on_update(self):
-		if any(self._changed(f) for f in SYNC_FIELDS):
+		if self._sync_changed():
 			from jarvis.chat import user_agent_sync
 
 			user_agent_sync.request_sync()
@@ -335,19 +334,16 @@ class JarvisUserAgent(NotRenamable, Document):
 			frappe.throw(problem)
 
 	def _validate_skills(self):
-		raw = self.skills_json
-		try:
-			value = frappe.parse_json(raw) if isinstance(raw, str) and raw.strip() else raw or []
-		except Exception:
-			value = None
-		if not isinstance(value, list) or not all(contract.skill_name_ok(v) for v in value):
-			frappe.throw(_("Skills must be a list of skill names, like gst-check."))
-		picked = list(dict.fromkeys(value))
-		if len(picked) > contract.MAX_SKILLS:
-			frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_SKILLS))
-		if self._changed("skills_json") and (problem := card.skills_problem(picked)):
-			frappe.throw(problem)
-		self.skills_json = json.dumps(picked)
+		own_skills.validate_rows(self)
+
+	def _skills_changed(self) -> bool:
+		before = self.get_doc_before_save()
+		if not before:
+			return True
+		return own_skills.signature(before.get("own_skills")) != own_skills.signature(self.get("own_skills"))
+
+	def _sync_changed(self) -> bool:
+		return any(self._changed(f) for f in SYNC_FIELDS) or self._skills_changed()
 
 	def _validate_access(self):
 		if self.visibility not in (VISIBILITY_PRIVATE, VISIBILITY_SHARED):
@@ -549,7 +545,7 @@ class JarvisUserAgent(NotRenamable, Document):
 				self.set(field, "Pending" if field == "sync_status" else None)
 
 	def _mark_pending(self):
-		if not self.is_new() and any(self._changed(f) for f in SYNC_FIELDS):
+		if not self.is_new() and self._sync_changed():
 			self.sync_status = "Pending"
 			self.sync_error = ""
 			self.sync_error_message = ""

@@ -24,7 +24,7 @@ import re
 import frappe
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import card
+from jarvis.agents import card, own_skills
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -70,7 +70,7 @@ _SUPPORT_SENTENCE = (
 # a 409 with one of these codes means the host lacks the feature these entry keys need. Only
 # the agents that carry such a key are affected: they are sent again without it.
 UNSUPPORTED_KEYS = {
-	"user_agents_unsupported_fleet": ("model", "skills"),
+	"user_agents_unsupported_fleet": ("model", "skills", "skill_files"),
 	"user_agent_telegram_unsupported": ("telegram",),
 }
 _MAX_ATTEMPTS = 6
@@ -202,7 +202,6 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 			"browser_mode",
 			"browser_sites",
 			"model_ref",
-			"skills_json",
 			"memory_enabled",
 			"routines_enabled",
 			"apps_enabled",
@@ -218,6 +217,9 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 	)
 	browser_on = user_agents.browser_switch_on()
 	rows = [row for row in rows if user_agents.ID_RE.match(row.agent_id or "")]
+	own = own_skills.files_by_agent([row.name for row in rows])
+	for row in rows:
+		row["own_skills"] = own.get(row.name, [])
 	gone = _unoffered_models(rows)
 	if dropped_models is not None:
 		dropped_models.update(gone)
@@ -256,7 +258,12 @@ def body_for(row, *, browser: bool = False, computer: bool = False, web: str = "
 	from jarvis.chat import agent_persona
 
 	return agent_persona.compose(
-		row, tools=user_agents.effective_tools(row), browser=browser, computer=computer, web=web
+		row,
+		tools=user_agents.effective_tools(row),
+		browser=browser,
+		computer=computer,
+		web=web,
+		skills=bool(row.get("own_skills")),
 	)
 
 
@@ -345,7 +352,8 @@ def _entry(row, browser_on: bool = False, drop_model: bool = False) -> dict:
 
 def _framework_keys(row, drop_model: bool = False) -> dict:
 	"""The frozen agents framework keys: ``model`` (provider/model or None),
-	``skills`` (site skill names) and ``telegram`` ({token, account} or None).
+	``skills`` (``own-`` names) with ``skill_files`` (the agent's own skills) and
+	``telegram`` ({token, account} or None).
 	Model and skills come from the validated card, ``telegram`` is the agent's own bot
 	(``channels.telegram_payload``): the token is read from the Password field here and
 	goes nowhere else. Like ``browser``, a key goes out only when it has a value: a
@@ -353,9 +361,8 @@ def _framework_keys(row, drop_model: bool = False) -> dict:
 	from jarvis.agents import channels
 
 	model: str | None = None if drop_model else (row.get("model_ref") or "").strip() or None
-	skills: list[str] = card.skill_list(row.get("skills_json"))
 	telegram: dict | None = channels.telegram_payload(row)
-	keys = {"model": model, "skills": skills, "telegram": telegram}
+	keys = {"model": model, **own_skills.push_keys(row), "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
 
 

@@ -287,6 +287,39 @@
 								others.
 							</p>
 						</div>
+						<!-- Skills: the agent's own copies, read-only (added in the builder chat) -->
+						<div
+							v-if="(agent.skills || []).length"
+							data-section="skills"
+							class="flex flex-col gap-2"
+						>
+							<div class="px-1">
+								<span class="text-sm text-ink-gray-7">Skills</span>
+							</div>
+							<div
+								class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-2"
+							>
+								<div
+									v-for="s in agent.skills"
+									:key="s.name"
+									:data-skill="s.name"
+									class="flex items-center gap-3 px-4 py-3"
+								>
+									<FeatherIcon
+										name="book-open"
+										class="size-4 shrink-0 text-ink-gray-7"
+									/>
+									<div class="min-w-0 flex-1">
+										<div class="truncate text-base text-ink-gray-9">
+											{{ s.name }}
+										</div>
+										<div class="text-p-sm text-ink-gray-7">
+											{{ s.description }}
+										</div>
+									</div>
+								</div>
+							</div>
+						</div>
 						<ErrorMessage :message="errors.abilities" />
 					</div>
 

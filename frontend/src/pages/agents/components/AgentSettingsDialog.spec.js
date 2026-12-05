@@ -1188,3 +1188,36 @@ describe("AgentSettingsDialog bot name", () => {
 		expect(sec(none).find("[data-bot-name]").exists()).toBe(false);
 	});
 });
+
+describe("AgentSettingsDialog skills", () => {
+	const skills = [
+		{ name: "payment-reminder", description: "How to word a payment reminder." },
+		{ name: "gst-check", description: "Check a GST invoice before it goes out." },
+	];
+
+	it("lists the agent's own skills with their descriptions, read-only", async () => {
+		const w = await mountAt("abilities", { agent: agent({ skills }) });
+		const section = w.find("[data-section='skills']");
+		expect(section.exists()).toBe(true);
+		expect(section.text()).toContain("Skills");
+		expect(section.findAll("[data-skill]").map((r) => r.attributes("data-skill"))).toEqual([
+			"payment-reminder",
+			"gst-check",
+		]);
+		expect(section.text()).toContain("How to word a payment reminder.");
+		expect(section.find("button").exists()).toBe(false);
+		expect(section.find("input").exists()).toBe(false);
+	});
+
+	it("shows the same list to a shared person who cannot edit", async () => {
+		const w = await mountAt("abilities", {
+			agent: agent({ skills, can_edit: false, is_owner: false }),
+		});
+		expect(w.findAll("[data-skill]")).toHaveLength(2);
+	});
+
+	it("hides the section when the agent has no skills", async () => {
+		expect((await mountAt("abilities", { agent: agent({ skills: [] }) })).find("[data-section='skills']").exists()).toBe(false);
+		expect((await mountAt("abilities")).find("[data-section='skills']").exists()).toBe(false);
+	});
+});

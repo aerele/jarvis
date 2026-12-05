@@ -219,12 +219,25 @@ _SMALL_JOBS = (
 _EXPORTS = ("export_excel", "download_pdf", "export_query", "export_document", "report_pdf")
 
 
-def compose(row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "") -> str:
+def compose(
+	row,
+	*,
+	tools: list[str],
+	browser: bool = False,
+	computer: bool = False,
+	web: str = "",
+	skills: bool = False,
+) -> str:
 	"""The agent's whole body: the framework sections, then the owner's instructions. ``web``:
 	``search`` (search and the page reader), ``read`` (the reader only) or "" (no web)."""
-	return (framework(row, tools=tools, browser=browser, computer=computer, web=web) + owner_text(row))[
-		:MAX_BODY
-	]
+	head = framework(row, tools=tools, browser=browser, computer=computer, web=web)
+	if skills:
+		head += SKILLS_LINE + "\n\n"
+	return (head + owner_text(row))[:MAX_BODY]
+
+
+# One line, only for an agent that has skills of its own (it opens the file with ``read``).
+SKILLS_LINE = "To use a skill, open its SKILL.md with the `read` tool."
 
 
 def owner_text(row) -> str:

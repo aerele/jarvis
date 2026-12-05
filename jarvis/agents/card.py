@@ -18,6 +18,7 @@ from jarvis.chat import user_agents
 DOCTYPE = user_agents.DOCTYPE
 ACCESS = "Jarvis User Agent Access"
 CONNECTOR_ACTION = "Jarvis User Agent Connector Action"
+OWN_SKILL = "Jarvis User Agent Skill"
 CONNECTOR = "Jarvis Connector"
 CONNECTOR_CHILD = "Jarvis Connector Action"
 SKILL = "Jarvis Custom Skill"
@@ -65,22 +66,23 @@ def readable_skills() -> list[dict]:
 		order_by="skill_name asc",
 		limit_page_length=MAX_SKILL_PICKS,
 	)
-	# System context: ``admin_hold`` is not readable by every skill reader; only the names
-	# of skills the caller already listed are looked up, and only to leave held ones out.
-	held = set(
-		frappe.get_all(
-			SKILL,
-			filters={"admin_hold": 1, "skill_name": ["in", [r.skill_name for r in rows]]},
-			pluck="skill_name",
-		)
-		if rows
-		else []
-	)
+	held = held_skill_names([r.skill_name for r in rows])
 	return [
 		{"name": r.skill_name, "title": r.skill_name, "description": r.description or ""}
 		for r in rows
 		if r.skill_name not in held
 	]
+
+
+def held_skill_names(names: list[str]) -> set[str]:
+	"""Which of ``names`` an admin holds back. System context: ``admin_hold`` is not
+	readable by every skill reader; only the names of skills the caller already listed
+	are looked up, and only to leave held ones out."""
+	if not names:
+		return set()
+	return set(
+		frappe.get_all(SKILL, filters={"admin_hold": 1, "skill_name": ["in", names]}, pluck="skill_name")
+	)
 
 
 def skills_problem(names: list[str]) -> str | None:
@@ -203,7 +205,7 @@ def _build(row, user: str, extras: dict) -> dict:
 				{"key": key, "label": extras["app_labels"].get(key, key)}
 				for key in extras["apps"].get(row.name, [])
 			],
-			"skills": skill_list(row.skills_json),
+			"skills": extras["skills"].get(row.name, []),
 			"memory_enabled": bool(cint(row.memory_enabled)),
 			# Amendments 20: the add-on switches. A row without the field gets the default.
 			**{key: user_agents.addon_on(row, key) for key in user_agents.ADDON_DEFAULTS},
@@ -314,6 +316,7 @@ def _extras(rows: list, user: str) -> dict:
 	return {
 		"access": _children(owned, ACCESS, "access", ["principal_type", "principal"], _access_item),
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
+		"skills": _children(names, OWN_SKILL, "own_skills", ["skill_name", "description"], _skill_item),
 		**_apps_of(names),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
@@ -322,6 +325,11 @@ def _extras(rows: list, user: str) -> dict:
 		"computer_available": _computer_available(rows),
 		"web": _web_available(rows),
 	}
+
+
+def _skill_item(row: dict) -> dict:
+	"""One own skill as the settings dialog lists it: its name and one-line description."""
+	return {"name": row["skill_name"], "description": row["description"] or ""}
 
 
 def _apps_of(names: list[str]) -> dict:

@@ -32,6 +32,7 @@ from jarvis.agents import (
 	access,
 	api_agents,
 	card,
+	own_skills,
 	routine_store,
 	schedule_text,
 	self_routines,
@@ -298,12 +299,20 @@ def _stored_value(doc, key: str):
 	if key == "ability":
 		return user_agents.level_word(doc)
 	if key == "skills":
-		return list(frappe.parse_json(doc.skills_json or "[]"))
+		return [_skill_item(r) for r in doc.get("own_skills") or []]
 	if key == "connector_actions":
 		return [{"connector": r.connector, "action": r.action} for r in doc.connector_actions or []]
 	if key == "enabled":
 		return cint(doc.enabled)
 	return doc.get(key) or ""
+
+
+def _skill_item(row) -> dict:
+	"""One own skill as the card carries it; ``copied_from`` only when there is one."""
+	item = {"name": row.skill_name, "description": row.description, "body": row.body}
+	if row.copied_from:
+		item["copied_from"] = row.copied_from
+	return item
 
 
 def _card_fields(spec: dict) -> dict:
@@ -353,7 +362,7 @@ def _agent_preview(doc) -> list[str]:
 	"""The draft in plain lines the person can read and confirm."""
 	picked = user_agents.ability_tools(doc)
 	actions = [f"{r.connector}: {r.action}" for r in doc.connector_actions or []]
-	skills = user_agents.picked_tools(doc.skills_json)
+	skills = own_skills.names_of(doc)
 	brief = " ".join((doc.instructions or "").split())
 	lines = [
 		f"Agent: {doc.agent_name}",
@@ -840,7 +849,9 @@ def _agent_card(user: str, call: dict) -> dict:
 			len(after["connector_actions"]),
 			items=_labelled_actions(after["connector_actions"]),
 		),
-		"skills": _section(changed("skills"), len(after["skills"]), items=after["skills"]),
+		"skills": _section(
+			changed("skills"), len(after["skills"]), items=[s["name"] for s in after["skills"]]
+		),
 		"instructions": {
 			"changed": changed("instructions"),
 			"text": after["instructions"] if changed("instructions") else "",

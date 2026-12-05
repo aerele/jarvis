@@ -918,7 +918,7 @@ class TestAgentSaveCard(CardCase):
 
 	def test_card_shows_instructions_model_connector_actions_and_skills(self):
 		conn = self.connector()
-		self.skill()
+		skill_docname = self.skill()
 		brief = "Follow up on quotes. " * 500  # about 10,500 characters: shown whole
 		card, sealed, _token = self.parked(
 			"save_agent",
@@ -944,7 +944,9 @@ class TestAgentSaveCard(CardCase):
 			],
 		)
 		self.assertEqual(card["skills"]["items"], ["afb-check"])
-		self.assertEqual(sealed["skills"], ["afb-check"])
+		self.assertEqual(sealed["skills"][0]["name"], "afb-check")
+		self.assertEqual(sealed["skills"][0]["body"], "Check it.")
+		self.assertEqual(sealed["skills"][0]["copied_from"], skill_docname)
 		self.assertTrue(card["memory"])
 		# No model named: the card says so.
 		plain, _sealed, _token = self.parked("save_agent", {"agent_name": "Plain", "tools": ["get_list"]})

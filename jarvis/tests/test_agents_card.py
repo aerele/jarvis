@@ -53,6 +53,7 @@ class AgentCardCase(UserAgentCase):
 		frappe.set_user("Administrator")
 		frappe.db.delete(DOCTYPE)
 		frappe.db.delete("Jarvis User Agent App")
+		frappe.db.delete("Jarvis User Agent Skill")
 		for name in frappe.get_all(CONNECTOR, filters={"key": ["like", "af%"]}, pluck="name"):
 			frappe.delete_doc(CONNECTOR, name, force=True, ignore_permissions=True)
 		for name in frappe.get_all(SKILL, filters={"skill_name": "gst-check"}, pluck="name"):
@@ -415,7 +416,34 @@ class TestAgentCard(AgentCardCase):
 		self.assertIn("no-such-skill", str(raised.exception))
 		self.skill("gst-check")
 		out = self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
-		self.assertEqual(out["skills"], ["gst-check"])
+		self.assertEqual(out["skills"], [{"name": "gst-check", "description": "Checks a GST return."}])
+
+	def test_a_plain_name_copies_the_skill_text_once(self):
+		docname = self.skill("gst-check")
+		agent = self.make_agent()
+		self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
+		row = self.agent_doc(agent.name).own_skills[0]
+		self.assertEqual((row.body, row.copied_from), ("Check it.", docname))
+		frappe.db.set_value(SKILL, docname, "instructions", "Changed later.")
+		self.api(api_agents.update_agent, OWNER, agent.name, skills=["gst-check"])
+		self.assertEqual(self.agent_doc(agent.name).own_skills[0].body, "Check it.")
+
+	def test_a_colleagues_skill_cannot_be_copied(self):
+		self.skill("gst-check", owner=OWNER)
+		agent = self.make_agent(owner=OTHER)
+		with _as(OTHER), self.assertRaises(frappe.ValidationError):
+			api_agents.update_agent(agent.name, skills=["gst-check"])
+
+	def test_an_object_skill_is_stored_as_written(self):
+		agent = self.make_agent()
+		item = {
+			"name": "Late Fee",
+			"description": "Wording for a late fee.",
+			"body": "# Late fee\nBe polite.",
+		}
+		out = self.api(api_agents.update_agent, OWNER, agent.name, skills=[item])
+		self.assertEqual(out["skills"], [{"name": "late-fee", "description": item["description"]}])
+		self.assertEqual(self.agent_doc(agent.name).own_skills[0].body, item["body"])
 
 	# sync
 
@@ -429,11 +457,25 @@ class TestAgentCard(AgentCardCase):
 		entry = self.entry(agent.name)
 		self.assertNotIn("model", entry)
 		self.assertNotIn("skills", entry)
+		self.assertNotIn("skill_files", entry)
 
 	def test_sync_entry_carries_skills(self):
 		self.skill("gst-check")
-		agent = self.make_agent(skills_json='["gst-check"]')
-		self.assertEqual(self.entry(agent.name)["skills"], ["gst-check"])
+		agent = self.make_agent(
+			own_skills=[{"skill_name": "gst-check", "description": "Checks a return.", "body": "Check it."}]
+		)
+		entry = self.entry(agent.name)
+		self.assertEqual(entry["skills"], ["own-gst-check"])
+		self.assertEqual(
+			entry["skill_files"],
+			[{"slug": "own-gst-check", "description": "Checks a return.", "body": "Check it."}],
+		)
+		self.assertIn("To use a skill, open its SKILL.md with the `read` tool.", entry["body"])
+
+	def test_sync_entry_without_skills_has_no_skill_keys_or_line(self):
+		entry = self.entry(self.make_agent().name)
+		self.assertNotIn("skill_files", entry)
+		self.assertNotIn("SKILL.md", entry["body"])
 
 	def test_model_and_skills_changes_mark_the_agent_pending(self):
 		self.skill("gst-check")

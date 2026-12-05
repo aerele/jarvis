@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, card, routine_store
+from jarvis.agents import access, card, own_skills, routine_store
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -479,7 +479,7 @@ def _apply(doc, key: str, value) -> None:
 	if key == "tools":
 		doc.tools_json = json.dumps(_as_list(value, "tools"))
 	elif key == "skills":
-		doc.skills_json = json.dumps(_as_list(value, "skills"))
+		doc.set("own_skills", own_skills.rows_from(_as_list(value, "skills"), doc.get("own_skills")))
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":

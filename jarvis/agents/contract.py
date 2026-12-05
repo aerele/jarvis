@@ -16,6 +16,12 @@ MAX_MODEL_ID = 128  # the model part after the provider
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SKILL_NAME = 64
 MAX_SKILLS = 20
+# An agent's own skills: pushed as files named ``own-<name>`` (the wire contract
+# plans/2026-12-05-own-skills-wire-contract.md; fleet is the final authority).
+OWN_SKILL_PREFIX = "own-"
+MAX_OWN_SKILL_DESCRIPTION = 300
+MAX_OWN_SKILL_BODY = 20000
+MAX_OWN_SKILLS_BODY_TOTAL = 200000
 
 
 def model_ref_ok(value) -> bool:
