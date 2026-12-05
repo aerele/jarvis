@@ -568,7 +568,8 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 		finally:
 			frappe.local.jarvis_dispatch_depth = 0
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[approvals_api.continue_approval_chat], ["POST"]
+			list(frappe.allowed_http_methods_for_whitelisted_func[approvals_api.continue_approval_chat]),
+			["POST"],
 		)
 		# Not a scoped Chat question: File Box, or a non-Chat (legacy NULL) source.
 		frappe.db.set_value(
@@ -807,16 +808,26 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 					for log in self.new_error_logs()
 					if log.method == "jarvis.approval.continuation_failed" and name in log.error
 				]
-				self.assertEqual(len(logs), 1)
-				# The error-capture hook can append a source location. It must not
-				# change the bounded message or include the exception's private text.
-				summary, marker, caller = logs[0].partition("\n\nLogged from:\n")
-				self.assertEqual(summary, f"{name} RuntimeError")
-				if marker:
-					self.assertRegex(
-						caller,
-						r'\A  File "apps/jarvis/jarvis/chat/approval_reviewers\.py", line \d+, in log_bounded\n\Z',
-					)
+				# Newer Frappe 16 catches a failing after-commit callback and logs it itself, so
+				# the failure never reaches Jarvis. The chat outcome below must stay the same.
+				frappe_logs_it = label == "after_commit raises" and hasattr(
+					frappe.db, "run_after_transaction_callbacks"
+				)
+				if frappe_logs_it:
+					self.assertEqual(logs, [])
+				else:
+					self.assertEqual(len(logs), 1)
+					# The error-capture hook can append a source location. It must not
+					# change the bounded message or include the exception's private text.
+					summary, marker, caller = logs[0].partition("\n\nLogged from:\n")
+					self.assertEqual(summary, f"{name} RuntimeError")
+					if marker:
+						self.assertRegex(
+							caller,
+							r'\A  File "apps/jarvis/jarvis/chat/approval_reviewers\.py", line \d+, in log_bounded\n\Z',
+						)
+				# Frappe's own log of the failed callback is scanned too: it is where a
+				# failing production callback now lands.
 				self.assertEqual(self.private_values_in_error_logs(), [])
 				with as_user(self.owner):
 					view = approvals_api.get_approval(name)

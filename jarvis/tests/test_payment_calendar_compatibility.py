@@ -336,20 +336,24 @@ class TestPaymentCalendarCompatibility(TestCase):
 			"RPR.prepare_ple_query": "9e431342f355878cb768683aac464ebaf2d8e9485e652ebe2aa3371386f5e974",
 			"RPR.update_voucher_balance": "5bdcfc25d6b2a49949469b1c782c21d22d2cc11403e3948cacd82e702dc8d4d0",
 			"erpnext.accounts.utils.build_qb_match_conditions": "191620a81236486bbb1352187da7ba676d15d96b18577dc296d92e997d31d2c7",
-			"erpnext.accounts.utils.update_voucher_outstanding": "a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
 			"RESTRICTION.get_inherited_permission_query_conditions": "e325af70ec524ddd4c8ee94108b9504b367e02b0ca524ff15ab13e6d3f936749",
 			"RESTRICTION.get_permission_query_conditions": "2b3c4cece676fea27a11739b1204f0657d04f0654c0c2b708413d6608244960f",
 			"RESTRICTION.has_inherited_permission": "f944694dddd8567c796442b2f399a9da09b77a976c527b6933b11dc53e9d2ff7",
 			"RESTRICTION.has_permission": "914bbd15fcee2abea64077347613cac3324044ce9a0304896347772655ae33c4",
 			"frappe.desk.query_report.get_filtered_data": "da077a20feb39ce209213809cf6bc577867a9b17d0810430ebca9414edfbdfa0",
 		}
+		expected = {name: (value,) for name, value in frozen.items()}
+		expected["erpnext.accounts.utils.update_voucher_outstanding"] = (
+			"a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
+			"b0cb30a6de116a897d68c10a547348ee4efe96e195578751f0d9ba874331c789",
+		)
 		actual = {
 			name.replace(compatibility._RPR, "RPR.").replace(
 				compatibility._RESTRICTION, "RESTRICTION."
 			): hashes
 			for name, hashes in compatibility._READER_PINS["16"].items()
 		}
-		self.assertEqual(actual, {name: (value,) for name, value in frozen.items()})
+		self.assertEqual(actual, expected)
 
 	def test_the_installed_get_payment_terms_is_the_source_the_speed_pin_of_its_major_audited(self):
 		"""The pin of the installed major holds the hash of the installed source (not a constant against a copy)."""
