@@ -3145,7 +3145,17 @@ class TestFrappe15Paths(ComputeTestCase):
 	def _without_monitoring(self):
 		return patch.object(sandbox._Watch, "start", return_value=False)
 
+	def _skip_under_a_line_tracer(self):
+		"""The deadline tests need a thread with no `sys.settrace` tracer, as in production.
+
+		On Python < 3.12 coverage traces with `sys.settrace`: the push run (coverage on) hung here until the 75
+		minute job limit, and one test asserts `sys.gettrace()` is None. The pull request runs (no coverage)
+		still run these tests on every version-15 change."""
+		if sys.gettrace() is not None:
+			self.skipTest("a sys.settrace tracer (coverage on Python < 3.12) is active")
+
 	def test_the_deadline_without_monitoring_is_cheap(self):
+		self._skip_under_a_line_tracer()
 		code = "l = list(range(100000))\nt = 0\nfor i in range(300):\n    t += max(x for x in l)\nresult = t"
 		with self._without_monitoring():
 			started = time.monotonic()
@@ -3155,6 +3165,7 @@ class TestFrappe15Paths(ComputeTestCase):
 		self.assertLess(elapsed, 15)
 
 	def test_the_deadline_without_monitoring_still_stops(self):
+		self._skip_under_a_line_tracer()
 		with self._without_monitoring(), patch.object(sandbox, "WALL_CLOCK_S", 1):
 			for code in (
 				"while True:\n    pass",
@@ -3170,6 +3181,7 @@ class TestFrappe15Paths(ComputeTestCase):
 						self.assertLess(time.monotonic() - started, 4)
 
 	def test_a_slow_report_without_monitoring_stops_and_nothing_leaks(self):
+		self._skip_under_a_line_tracer()
 		name = "CT Compute Slow Report 15"
 		if not frappe.db.exists("Report", name):
 			frappe.get_doc(

@@ -342,16 +342,32 @@ def raising_set():
 	raise MemoryError()
 
 
+@contextmanager
+def no_line_tracer():
+	"""Pause a `sys.settrace` tracer while memory is measured.
+
+	On Python < 3.12 coverage traces with `sys.settrace`, and its tracer allocates as it records lines, so the
+	push run (coverage on) read 424 B where the helper allocates 0 B. Python 3.12+ coverage uses
+	`sys.monitoring`, which this leaves alone."""
+	saved = sys.gettrace()
+	sys.settrace(None)
+	try:
+		yield
+	finally:
+		sys.settrace(saved)
+
+
 def traced_peak(call) -> int:
 	"""The peak of the memory that `call()` allocates, in bytes, as `tracemalloc` sees it."""
-	tracemalloc.start()
-	try:
-		base = tracemalloc.get_traced_memory()[0]
-		tracemalloc.reset_peak()
-		call()
-		return tracemalloc.get_traced_memory()[1] - base
-	finally:
-		tracemalloc.stop()
+	with no_line_tracer():
+		tracemalloc.start()
+		try:
+			base = tracemalloc.get_traced_memory()[0]
+			tracemalloc.reset_peak()
+			call()
+			return tracemalloc.get_traced_memory()[1] - base
+		finally:
+			tracemalloc.stop()
 
 
 def phase_one_peak(error, skip) -> int:
@@ -362,7 +378,7 @@ def phase_one_peak(error, skip) -> int:
 		peaks.append(tracemalloc.get_traced_memory()[1] - base[0])
 		return set()
 
-	with patch.object(snapshot, "set", probe_set, create=True):
+	with patch.object(snapshot, "set", probe_set, create=True), no_line_tracer():
 		tracemalloc.start()
 		try:
 			base[0] = tracemalloc.get_traced_memory()[0]
