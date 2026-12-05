@@ -44,13 +44,24 @@ def get_balance_on(
 	party: str | None = None,
 	company: str | None = None,
 	cost_center: str | None = None,
+	in_account_currency: bool = True,
 ) -> dict:
-	"""Return ``{balance, account, date}`` where ``balance`` is the
-	account balance as of ``date`` (defaults to today).
+	"""Return the balance of an account (or of a party) as of ``date`` (defaults
+	to today), as ``{balance, account, date, party_type, party, company,
+	in_account_currency, currency}``.
 
 	Either ``account`` or (``party_type`` + ``party``) must be supplied.
 	Party-only queries return the party's net receivable / payable
 	across all linked GL accounts.
+
+	``in_account_currency`` (optional bool, default true) picks the basis of
+	``balance``. True: the account's own currency (a USD account gives USD).
+	False: the company currency (debit minus credit as booked in each GL Entry,
+	so a foreign-currency account gives the amount in the company's default
+	currency, converted at each entry's booking rate). The result echoes the
+	basis: ``in_account_currency`` and ``currency``, the code of the currency
+	``balance`` is in (null when it cannot be told, for example a party balance
+	with no ``company``).
 	"""
 	if not account and not (party_type and party):
 		raise InvalidArgumentError(
@@ -84,6 +95,8 @@ def get_balance_on(
 				"party balance cannot be summed across every company in the bench"
 			)
 
+	in_account_currency = _bool_arg(in_account_currency, "in_account_currency")
+
 	from erpnext.accounts.utils import get_balance_on as _gbo
 
 	balance = _gbo(
@@ -93,6 +106,7 @@ def get_balance_on(
 		party=party,
 		company=company,
 		cost_center=cost_center,
+		in_account_currency=in_account_currency,
 	)
 	return {
 		"balance": float(balance or 0),
@@ -101,4 +115,48 @@ def get_balance_on(
 		"party_type": party_type,
 		"party": party,
 		"company": company,
+		"in_account_currency": in_account_currency,
+		"currency": _balance_currency(account, party_type, party, company, in_account_currency),
 	}
+
+
+def _bool_arg(value, name: str) -> bool:
+	"""A flag as a JSON client sends it: a bool, 0 / 1, or their text. Unset (None)
+	keeps the default (true). Anything else is refused, not guessed."""
+	if value is None:
+		return True
+	if isinstance(value, bool):
+		return value
+	if isinstance(value, int) and value in (0, 1):
+		return bool(value)
+	if isinstance(value, str) and value.strip().lower() in ("0", "1", "true", "false"):
+		return value.strip().lower() in ("1", "true")
+	raise InvalidArgumentError(f"{name} must be true or false")
+
+
+def _balance_currency(
+	account: str | None,
+	party_type: str | None,
+	party: str | None,
+	company: str | None,
+	in_account_currency: bool,
+) -> str | None:
+	"""The currency code ``balance`` is in, or None when it cannot be told.
+
+	Company basis: the default currency of ``company``, else of the account's company.
+	Account basis: the account's currency; in party mode, the party's account currency
+	for ``company`` (ERPNext's own lookup), which needs a company.
+	"""
+	if not in_account_currency:
+		company = company or (frappe.db.get_value("Account", account, "company") if account else None)
+		return (frappe.db.get_value("Company", company, "default_currency") if company else None) or None
+	if account:
+		return frappe.db.get_value("Account", account, "account_currency") or None
+	if not company:
+		return None
+	from erpnext.accounts.party import get_party_account_currency
+
+	try:
+		return get_party_account_currency(party_type, party, company) or None
+	except Exception:
+		return None

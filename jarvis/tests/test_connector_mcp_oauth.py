@@ -799,6 +799,35 @@ class RegistrationTests(unittest.TestCase):
 		self.assertEqual(registration.normalize_auth_method(None), registration.AUTH_POST)
 		self.assertEqual(registration.normalize_auth_method("none"), registration.AUTH_NONE)
 
+	def test_preferred_auth_method_selects_first_supported_by_as(self):
+		# Airtable advertises ["client_secret_basic", "none"] without client_secret_post.
+		self.assertEqual(
+			registration.preferred_auth_method(["client_secret_basic", "none"]),
+			registration.AUTH_BASIC,
+		)
+		self.assertEqual(registration.preferred_auth_method(["none"]), registration.AUTH_NONE)
+		self.assertEqual(
+			registration.preferred_auth_method(["client_secret_basic", "client_secret_post"]),
+			registration.AUTH_POST,
+		)
+		self.assertEqual(registration.preferred_auth_method(None), registration.AUTH_POST)
+
+	def test_register_dynamic_requests_as_supported_auth_method(self):
+		transport = _ScriptedTransport(
+			{self.REGISTRATION_ENDPOINT: _json_result({"client_id": "dcr-id"}, status=201)}
+		)
+		creds = registration.register_dynamic(
+			self.REGISTRATION_ENDPOINT,
+			redirect_uri="https://jarvis.example/oauth/callback",
+			scope="data.records:read",
+			client_name=self.CLIENT_NAME,
+			transport=transport,
+			supported_auth_methods=["client_secret_basic", "none"],
+		)
+		sent = json.loads(transport.calls[0]["body"])
+		self.assertEqual(sent["token_endpoint_auth_method"], registration.AUTH_BASIC)
+		self.assertEqual(creds.auth_method, registration.AUTH_BASIC)
+
 	def test_register_dynamic_missing_client_id_raises(self):
 		transport = _ScriptedTransport({self.REGISTRATION_ENDPOINT: _json_result({}, status=200)})
 

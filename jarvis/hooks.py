@@ -433,6 +433,9 @@ scheduler_events = {
 		# Queued runs and drives stale-run recovery. ``schedule_app_learning`` is
 		# likewise conditional (refuses while retired, schedules when re-enabled).
 		"*/10 * * * *": ["jarvis.learning.app_analysis.tick"],
+		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
+		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
+		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
 		"*/15 * * * *": [
 			# Behavioural pattern learning tick. Hooks cron is app-static
 			# (per-site rows are reset on migrate), so the window is
@@ -501,6 +504,8 @@ scheduler_events = {
 		# rate is high enough to suggest a sick gateway (deduped to roughly
 		# once a day inside the function).
 		"jarvis.chat.turn_recovery.recovery_rate_watch",
+		# Alert on media block format drift or a spike in session refusals.
+		"jarvis.chat.generated_media.media_refusal_watch",
 		# Plan-05 D2 (review P0-04): revoke + erase expired, unsaved pending OAuth
 		# captures so an abandoned chat-subscription sign-in never leaves a live
 		# provider token at rest. Retries transient revoke failures under a bounded
@@ -512,6 +517,7 @@ scheduler_events = {
 	# (0 * * * *) enqueues on the long queue (scheduled_job_type.get_queue_name).
 	"hourly_long": [
 		"jarvis.activity_rollup.rollup_days",
+		"jarvis.chat.file_owner_fix.sweep",  # Remove in the chat File owner fix sunset release (OD-DF-7).
 	],
 	"daily": [
 		"jarvis.onboarding.scheduled_sync_connection",
@@ -1003,9 +1009,14 @@ has_permission.update(
 # TASK 22: File is a GLOBAL doctype. Core already registers a permissive
 # permission_query_conditions["File"]; Frappe ANDs the hooks, so the Jarvis
 # fragment ONLY restricts rows attached to Jarvis Conversation (owner / linked-
-# conversation-owner) and lets every non-Jarvis file (avatars, print formats,
-# other doctypes' attachments) through. NO has_permission["File"] hook — core's
-# per-doc byte deferral already protects the bytes; a second hook could break it.
+# conversation-owner) and Jarvis Chat Message (linked-conversation-owner only, no
+# File.owner arm) and lets every non-Jarvis file (avatars, print formats, other
+# doctypes' attachments) through. NO has_permission["File"] hook: the private
+# download route calls core's File.has_permission directly and skips app hooks, and
+# core returns True for the File's OWNER before it checks the attached document. So
+# the bytes are protected by writing chat Files as the conversation owner
+# (turn_handler.persist_rich_outputs), not by a hook; a second hook could only break
+# the per-doc deferral.
 # TASK 23/24: Jarvis Macro / Macro Run scoped by the row owner at the ORM (Run's
 # owner is the macro owner by construction); the create arm of the Macro Run hook
 # also blocks attaching a run to another user's macro/conversation.

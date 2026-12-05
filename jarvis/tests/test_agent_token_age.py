@@ -91,7 +91,7 @@ class TestAgeNotice(FrappeTestCase):
 			with self.subTest(age_days=age_days):
 				notify = self._notices(age_days=age_days)
 				notify.assert_called_once()
-				self.assertIn("Rotate Agent Token", notify.call_args.args[1])
+				self.assertIn("Jarvis support", notify.call_args.args[1])
 
 	def test_quiet_otherwise_and_when_disabled(self):
 		for age_days, max_age_days in ((30, 90), (80, 90), (500, 0)):

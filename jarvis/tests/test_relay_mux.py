@@ -954,6 +954,23 @@ class TestRelayMuxFailedFinal(FrappeTestCase):
 		self.assertEqual(term[1]["text"], "Here it is.")
 		self.assertEqual(term[1]["media_urls"], [{"url": img_url, "mime_type": "image/png"}])
 
+	def test_pump_terminal_preserves_eight_distinct_matching_blocks_and_marker_count(self):
+		def image_urls(key):
+			return [f"/api/chat/media/outgoing/{key}/00000000-0000-0000-0000-{i:012}/full" for i in range(9)]
+
+		own = image_urls("s1")
+		urls = [*image_urls("other"), own[0], *own]
+		frame = _chat_final_frame("r1", "s1", "Here it is.\nMEDIA:first\nMEDIA:second")
+		frame["payload"]["message"]["content"].extend(
+			{"type": "image", "url": url, "mimeType": "image/png"} for url in urls
+		)
+		kind, payload = self._terminal_for([frame])
+		self.assertEqual(kind, "relay:final")
+		self.assertEqual(payload["text"], "Here it is.")
+		self.assertTrue(payload["marker_stripped"])
+		self.assertEqual(payload["marker_count"], 2)
+		self.assertEqual([item["url"] for item in payload["media_urls"]], own[:8])
+
 	def test_final_with_an_empty_message_and_benign_stop_reason_stays_final(self):
 		# A final that DOES carry an assistant message with no text and a non-error
 		# stopReason is the one empty shape that is not evidence of failure.
