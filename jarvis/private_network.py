@@ -171,13 +171,22 @@ def private_setup_targets() -> dict:
 	"""The Jarvis setup server the customer's network team must allow: the host name and its
 	IPv4 addresses. Called only after the customer picks the private option, so the address
 	is not on the first screen (design 11). Resolved here, not in the browser, from the same
-	admin URL ``admin_client`` uses."""
+	admin URLs ``admin_client`` uses: the admin URL first, then ``extra_hosts`` for each other
+	name the site calls (J-2: the API name and the old name its fallback may use). A public
+	bench gets no address and no ``extra_hosts`` key."""
 	require_jarvis_admin()
 	if admin_client._public_host_configured():
 		# A public bench never shows the setup server's address, even to an admin.
 		return {"admin_host": "", "admin_ips": []}
 	configured = frappe.db.get_single_value("Jarvis Settings", "jarvis_admin_url")
-	url = admin_client._admin_url(frappe._dict(jarvis_admin_url=configured))
+	urls = admin_client.admin_outbound_urls(frappe._dict(jarvis_admin_url=configured))
+	first, *rest = [_outbound_target(url) for url in urls]
+	# The first target is the human admin URL, as before. ``extra_hosts`` are the other names
+	# this site calls (the API name and the fallback name): each needs its own firewall rule.
+	return {**first, "extra_hosts": rest}
+
+
+def _outbound_target(url: str) -> dict:
 	parts = urlsplit(url)
 	host = (parts.hostname or "").lower()
 	try:
