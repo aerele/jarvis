@@ -254,8 +254,10 @@ _READER_PINS: dict[str, dict[str, tuple[str, ...]]] = {
 		_RPR + "build_data": ("e06946f70655cee1a4fee818b465e458e3c843c4c0d59758c1ea4177ecb702ab",),
 		_RPR + "get_return_entries": ("1aad0cf0bdeaa4d8d32ca0b90cb4842b37181cb8fa6e6d99169d7e014001ba9b",),
 		# Header semantics used for discovery: account currency, no posting-date filter.
+		# ERPNext 16.62.0 adds update_payment_schedule=False and a payment-schedule write behind it: the header outstanding is unchanged.
 		"erpnext.accounts.utils.update_voucher_outstanding": (
 			"a1796c5b901bfa6ad5493c04dfe213fb21520473794dd77090909f6ab2ac8196",
+			"b0cb30a6de116a897d68c10a547348ee4efe96e195578751f0d9ba874331c789",
 		),
 		# Eligibility: the match conditions behind the report's per-user narrowing, and the report's own
 		# per-row filter that the calendar runs on the engine's rows. A change in either may narrow more.
