@@ -1618,9 +1618,5 @@
    "write": 1
   }
  ],
-<<<<<<< HEAD
- "modified": "2026-11-24 14:00:00.000000"
-=======
  "modified": "2026-12-05 14:10:00.000000"
->>>>>>> 1f381ef (fix(settings): token max-age help text points at support, not the removed button)
 }
