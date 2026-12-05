@@ -369,6 +369,11 @@ class TestSettingsSave(InertCase):
 	def test_a_settings_save_works_and_a_reader_only_save_runs_no_llm_sync(self):
 		frappe.db.delete("Jarvis LLM Pool Model", {"parent": SETTINGS, "parenttype": SETTINGS})
 		frappe.db.set_single_value(SETTINGS, "preset", "")
+		# No legacy direct model either, whatever an earlier test file left: with one and no key,
+		# the save refuses ("API-key auth mode requires llm_api_key"), so this test depended on
+		# which file ran before it in its shard.
+		for field in ("llm_model", "llm_base_url", "llm_oauth_connected_at"):
+			frappe.db.set_single_value(SETTINGS, field, None)
 		self.assertTrue(all(stored(field) is None for field in routing.READER_FIELDS))
 		self.addCleanup(frappe.clear_document_cache, SETTINGS, SETTINGS)
 		cls = jarvis_settings.JarvisSettings
