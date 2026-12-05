@@ -21,8 +21,6 @@ AR = reviewers_fixture.AR
 CONV = reviewers_fixture.CONV
 MSG = "Jarvis Chat Message"
 FAILED_KIND = "approval:continuation_failed"
-# The Error Log title Frappe 16 uses for an after-commit callback that raised.
-FRAPPE_CALLBACK_LOG = "Failed to run after transaction callback"
 _FIXTURE_ATTRS = (
 	"owner",
 	"reviewer",
@@ -171,10 +169,8 @@ class ComposedChatReviewFixture:
 			fields=["name", "method", "error"],
 		)
 
-	def private_values_in_error_logs(self, skip_method=None):
-		"""Which private values any Error Log written by this test carries (G5/N16b).
-
-		`skip_method` leaves out Error Logs that Frappe itself writes with that title."""
+	def private_values_in_error_logs(self):
+		"""Which private values any Error Log written by this test carries (G5/N16b)."""
 		markers = {
 			"owner": self.owner,
 			"reviewer": self.reviewer,
@@ -186,8 +182,6 @@ class ComposedChatReviewFixture:
 			markers["conversation " + name] = self.conversation_of(name)
 		found = set()
 		for log in self.new_error_logs():
-			if skip_method and log.method == skip_method:
-				continue
 			text = (log.method or "") + "\n" + (log.error or "")
 			found |= {label for label, value in markers.items() if value and value in text}
 		return sorted(found)
@@ -832,8 +826,9 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 							caller,
 							r'\A  File "apps/jarvis/jarvis/chat/approval_reviewers\.py", line \d+, in log_bounded\n\Z',
 						)
-				skip = FRAPPE_CALLBACK_LOG if frappe_logs_it else None
-				self.assertEqual(self.private_values_in_error_logs(skip_method=skip), [])
+				# Frappe's own log of the failed callback is scanned too: it is where a
+				# failing production callback now lands.
+				self.assertEqual(self.private_values_in_error_logs(), [])
 				with as_user(self.owner):
 					view = approvals_api.get_approval(name)
 				self.assertEqual(
