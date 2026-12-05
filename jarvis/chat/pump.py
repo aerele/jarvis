@@ -1780,6 +1780,10 @@ class PumpContext:
 	pending_recoveries: dict[str, _PendingRecovery] = field(default_factory=dict)
 	# CDX-17: the in-flight mid-hop capacity-refresh RPC (issue-and-poll, never blocked on).
 	pending_snapshot: _PendingSnapshot | None = None
+	# The control-plane maintenance hold as read this slice (``_promote_queued``): while
+	# set, no turn is promoted or dispatched; in-flight lanes keep streaming.
+	hold_active: bool = False
+	last_hold_refresh_mono: float = 0.0
 	shared_preflights: dict = field(default_factory=dict)
 	# #773: conservative LOCAL lease bound (monotonic): the stamp taken just BEFORE the
 	# last successful lease_acquire/lease_renew plus LEASE_TTL_S. None (a hand-built
@@ -2114,8 +2118,15 @@ def drain_slice(ctx: PumpContext) -> str:
 	# or applied a mux frame) OR the pump is correctly capacity-blocked (fail-closed:
 	# gateway visibility UNKNOWN, where a takeover cannot help — not a wedge). Only a
 	# genuine "should be draining but isn't" leaves the progress stamp un-advanced.
+	# A maintenance hold is the same kind of correct block (new turns wait for it on
+	# purpose), but only while no lane is in flight: a stuck lane must still read stuck.
 	progressed = (
-		promoted > 0 or dispatched > 0 or applied > 0 or polled_progress or not ctx.gateway_active_known
+		promoted > 0
+		or dispatched > 0
+		or applied > 0
+		or polled_progress
+		or not ctx.gateway_active_known
+		or (ctx.hold_active and not ctx.runs)
 	)
 	_heartbeat_and_renew(ctx, progressed)
 
@@ -2202,12 +2213,17 @@ def _promote_queued(ctx: PumpContext) -> int:
 		_telemetry("capacity_conservative", target=target, held_closed=1)
 	try:
 		ts._lock_shard(target)  # commit-first; FOR UPDATE is the first statement
+		# Read after the lock's commit, so the snapshot is fresh. While an image update holds
+		# this workspace, queued turns stay queued (no credit, no prepare, no placeholder) and
+		# go out once the hold lifts; the watchdog cancels one that waits too long.
+		held = ctx.hold_active = _hold_active()
 		active_convs = _pump_active_convs(target)
 		promoted_convs: set[str] = set()
 
 		# (a) queued turns that ALREADY hold a credit (reserve-on-send winners):
-		#     dispatch prepare, no re-reserve (they are counted in local_res).
-		for row in _pump_queued_reserved(target):
+		#     dispatch prepare, no re-reserve (they are counted in local_res). A held
+		#     winner is left alone: the watchdog reclaims its credit and it retries.
+		for row in [] if held else _pump_queued_reserved(target):
 			conv = row["conversation"]
 			if conv in active_convs or conv in promoted_convs:
 				continue
@@ -2224,7 +2240,7 @@ def _promote_queued(ctx: PumpContext) -> int:
 		# refresh clears pending_snapshot and engages the _pump_usable_credit fail-closed path.
 		if ctx.pending_snapshot is not None:
 			_telemetry("capacity_refresh_hold", target=target, cold_held=1)
-		while ctx.pending_snapshot is None:
+		while not held and ctx.pending_snapshot is None:
 			usable = _pump_usable_credit(ctx)
 			if usable <= 0:
 				break
@@ -2242,6 +2258,9 @@ def _promote_queued(ctx: PumpContext) -> int:
 		ts.reset_lock_tracking()
 		raise
 	ts.reset_lock_tracking()
+	if held:
+		_telemetry("hold_defer", target=target)
+		_request_hold_refresh(ctx)
 
 	for run_id in to_prepare:
 		try:
@@ -2387,8 +2406,32 @@ def _turn_state_count(target: str, turn_class: str) -> int:
 # --------------------------------------------------------------------------- #
 
 
+def _hold_active() -> bool:
+	from jarvis import maintenance_notice
+
+	return maintenance_notice.hold_active_now()
+
+
+# How often a pump that holds turns back asks the control plane whether the hold is still
+# on. The refresh runs in a short job (never in a slice: it is a blocking HTTP call).
+HOLD_REFRESH_S = 30
+
+
+def _request_hold_refresh(ctx: PumpContext) -> None:
+	now = _monotonic()
+	if ctx.last_hold_refresh_mono and now - ctx.last_hold_refresh_mono < HOLD_REFRESH_S:
+		return
+	ctx.last_hold_refresh_mono = now
+	from jarvis import maintenance_notice
+
+	maintenance_notice.enqueue_refresh()
+
+
 def _dispatch_ready(ctx: PumpContext) -> int:
 	target = ctx.relay_target_id
+	if ctx.hold_active:
+		# Held (read this slice by _promote_queued): ready turns stay first in line.
+		return 0
 	# Only the closed pump executor predicate is formatted; target stays bound.
 	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""SELECT run_id FROM `tabJarvis Chat Turn`
@@ -4729,13 +4772,16 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 	# Only the closed legacy schema predicate is formatted; target and states stay bound.
 	rows = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection
 		f"""SELECT run_id, state, version, reserved, reservation_expires_at, enqueued_at,
-		       preparing_at, deadline_at, dispatching_at, recovery_started_at, conversation,
-		       assistant_message, seed_message, turn_class
+		       preparing_at, ready_at, deadline_at, dispatching_at, recovery_started_at,
+		       conversation, assistant_message, seed_message, turn_class, pump_epoch
 		FROM `tabJarvis Chat Turn`
 		WHERE relay_target_id=%(t)s AND state IN %(states)s {legacy_clause()}""",
 		{"t": target, "states": ts.NONTERMINAL_STATES},
 		as_dict=True,
 	)
+	held = _hold_active()
+	hold_since = _hold_seen_since(held)
+	age_out_reason = _HOLD_AGE_OUT_REASON if held else _AGE_OUT_REASON
 
 	live_work = False
 	for r in rows:
@@ -4768,13 +4814,13 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 			# reserved turn is reclaimed above, never cancelled by this path).
 			# A File Box drop waits longer than a typed message (#1567).
 			if not reserved and _older_than(r.get("enqueued_at"), ts.queued_max_age(r.get("turn_class"))):
-				if ts.cancel_queued_max_age(run_id, v, _AGE_OUT_REASON):
+				if ts.cancel_queued_max_age(run_id, v, age_out_reason):
 					# The cancel is committed BEFORE its side effects, as on the other
 					# cancel edges: the marker below runs its own transaction and rolls
 					# back on failure, which would undo an uncommitted CAS.
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
-					_publish_cancelled(r, _AGE_OUT_REASON)
-					_write_age_out_marker(conv)
+					_publish_cancelled(r, age_out_reason)
+					_write_age_out_marker(conv, age_out_reason)
 					summary["aged_out"] += 1
 					continue
 			live_work = True
@@ -4789,6 +4835,27 @@ def _watchdog_shard(target: str, deps: PumpDeps, summary: dict) -> None:
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
 					summary["reclaimed"] += 1
 			live_work = True
+
+		elif (
+			state == "ready"
+			and held
+			and _older_than(
+				max(frappe.utils.get_datetime(r.get("ready_at")), hold_since) if r.get("ready_at") else None,
+				ts.queued_max_age(r.get("turn_class")),
+			)
+		):
+			# A ready turn has no deadline of its own (it is stamped at dispatch), so one
+			# held back by a long hold would wait forever: cancel it like a queued turn.
+			# Measured from the later of ready_at and the hold's start: a re-sent turn keeps
+			# its first ready_at, and the hold must not cancel it at its first look.
+			if _cancel_ready_turn(r):
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- pump owns its transaction
+				_publish_cancelled(r, _HOLD_AGE_OUT_REASON)
+				_finish_stop_before_dispatch(conv, r)
+				_write_age_out_marker(conv, _HOLD_AGE_OUT_REASON)
+				summary["aged_out"] += 1
+			else:
+				live_work = True
 
 		elif state in ("ready", "dispatching", "streaming", "terminal_observed"):
 			# Deadline exceeded (per-turn soft deadline) -> park; budget exhausted
@@ -5146,7 +5213,31 @@ def _restore_hop_user(user: str, *, target: str) -> bool:
 	return ok
 
 
+_HOLD_SEEN_KEY = "jarvis:pump_hold_seen_at"
+
+
+def _hold_seen_since(held: bool):
+	"""When the watchdog first saw the current hold (a cache stamp, set on the first held
+	look and cleared on the first unheld one). Now when the cache cannot tell, which
+	only delays a cancel."""
+	now = frappe.utils.now_datetime()
+	try:
+		cache = frappe.cache()
+		if not held:
+			cache.delete_value(_HOLD_SEEN_KEY)
+			return now
+		# expires=True: on v15 a cached miss would hide the stamp and restart the clock each look.
+		seen = cache.get_value(_HOLD_SEEN_KEY, expires=True)
+		if not seen:
+			cache.set_value(_HOLD_SEEN_KEY, now.isoformat(), expires_in_sec=7 * 86400)
+			return now
+		return frappe.utils.get_datetime(seen)
+	except Exception:
+		return now
+
+
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."
+_HOLD_AGE_OUT_REASON = "Jarvis was being updated, so this message was not sent. Please send it again."
 _STALLED_ERROR = "The response was interrupted and could not be recovered."
 
 
@@ -5161,7 +5252,7 @@ def _publish_cancelled(r: dict, reason: str) -> None:
 		pass
 
 
-def _write_age_out_marker(conversation: str) -> None:
+def _write_age_out_marker(conversation: str, reason: str = _AGE_OUT_REASON) -> None:
 	"""Durable transcript row for a queue age-out (SUXI-4), the same marker the
 	Phase-0 age-out writes (``admission._sweep_age_out``).
 
@@ -5182,7 +5273,7 @@ def _write_age_out_marker(conversation: str) -> None:
 	try:
 		from jarvis.chat import admission
 
-		admission._write_cancel_marker(conversation, _AGE_OUT_REASON)
+		admission._write_cancel_marker(conversation, reason)
 	except Exception:
 		try:
 			frappe.db.rollback()
