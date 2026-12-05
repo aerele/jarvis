@@ -11,7 +11,6 @@ import hmac
 import json
 import secrets
 import time
-from urllib.parse import quote
 
 from jarvis._plugin_auth import _agent_token, _callback_key
 from jarvis.exceptions import JarvisError
@@ -29,7 +28,6 @@ class PluginRouteError(JarvisError):
 LLM_TASK_PATH = "/jarvis/llm-task"
 LLM_TASK_MODELS_PATH = "/jarvis/llm-task/models"
 VISION_TASK_PATH = "/jarvis/vision-task"
-CANVAS_PATH = "/jarvis/canvas/"
 SESSIONS_DELETE_PATH = "/jarvis/sessions/delete"
 SESSIONS_PATCH_PATH = "/jarvis/sessions/patch"
 
@@ -57,14 +55,6 @@ def signed_route_headers(session_key: str, body: bytes) -> dict:
 		"X-Jarvis-Nonce": nonce,
 		"X-Jarvis-Timestamp": timestamp,
 	}
-
-
-def canvas_path(name: str) -> str:
-	"""The canvas route path for an artifact name; nested names are kept, ``..`` never passes."""
-	segments = str(name).split("/")
-	if not name or any(seg in ("", ".", "..") for seg in segments):
-		raise PluginRouteError("Invalid canvas name.")
-	return CANVAS_PATH + "/".join(quote(seg, safe="") for seg in segments)
 
 
 def route_request(

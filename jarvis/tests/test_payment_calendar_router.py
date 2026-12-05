@@ -20,6 +20,7 @@ from rq.timeouts import JobTimeoutException
 
 from jarvis.payment_calendar import read_log, routing, snapshot, sources, store
 from jarvis.payment_calendar.errors import READER_FALLBACK_REASONS, CalendarSourceUnavailable, ReaderFallback
+from jarvis.tests.payment_calendar_majors import interface_error
 
 COMPANY = "Router Test Company"
 OTHER = "Another Router Company"
@@ -28,6 +29,7 @@ ARGS = (COMPANY, SIDE, "2026-11-20", "2026-11-20", "2026-12-20")
 TODAY_RESULT = {"rows": [{"id": "today"}]}
 READER_RESULT = {"rows": [{"id": "reader"}]}
 KEY = "k" * 44
+RESTRICTED_USER = "restricted.manager@example.com"
 SLOW = {"deadline", "assemble_budget", "too_many_lines"}
 DETERMINISTIC = {
 	"control_total",
@@ -227,8 +229,14 @@ class TestRoutingRules(RouterCase):
 		self.assertFalse(self.memo_set())
 
 	def test_each_refusing_step_refuses_without_calling_the_reader(self):
-		def v15():
-			return patch.object(routing, "source_profile", return_value=SimpleNamespace(major="15"))
+		def unsupported_major():
+			return patch.object(routing, "source_profile", return_value=SimpleNamespace(major="14"))
+
+		def mismatched_majors():
+			# Frappe and ERPNext on different majors: the profile refuses, the router steps out.
+			return patch.object(
+				routing, "source_profile", side_effect=CalendarSourceUnavailable("unsupported_major")
+			)
 
 		def no_key():
 			return patch.dict(frappe.conf, {"encryption_key": ""})
@@ -251,7 +259,8 @@ class TestRoutingRules(RouterCase):
 			return nullcontext()
 
 		cases = (
-			("v15", v15, monotonic()),
+			("unsupported_major", unsupported_major, monotonic()),
+			("unsupported_major", mismatched_majors, monotonic()),
 			("no_key", no_key, monotonic()),
 			("budget", nullcontext, monotonic() - 91),
 			("memo", memo, monotonic()),
@@ -276,9 +285,35 @@ class TestRoutingRules(RouterCase):
 					self.assertTrue(redis("EXISTS", routing.slot_key(0)))
 					self.assertFalse(redis("EXISTS", routing.inflight_key(COMPANY, SIDE)))
 
-	def test_mode_off_stops_before_the_v15_and_no_key_steps_and_the_probe(self):
+	def test_the_supported_majors_pass_the_early_step_to_the_memo_and_the_probe(self):
+		for major in routing.READER_MAJORS:
+			with self.subTest(major):
+				self.clean()
+				self.outcomes.clear()
+				self.reader.reset_mock()
+				self.probe.reset_mock()
+				self.probe.return_value = True
+				with patch.object(routing, "source_profile", return_value=SimpleNamespace(major=major)):
+					self.refusal()
+				# The probe step is past the major step: the reader is not called, the probe is.
+				self.assertEqual(self.outcomes[0]["step"], "probe")
+				self.probe.assert_called_once()
+				self.reader.assert_not_called()
+				self.clean()
+				self.probe.return_value = False
+				self.outcomes.clear()
+				with patch.object(routing, "source_profile", return_value=SimpleNamespace(major=major)):
+					self.assertIs(self.route(), READER_RESULT)
+				self.assertIsNone(self.outcomes[0].get("step"))
+				self.assertEqual(self.outcomes[0]["outcome"], "served")
+
+	def test_the_reader_majors_are_fifteen_and_sixteen_and_fourteen_is_not_one(self):
+		self.assertEqual(routing.READER_MAJORS, ("15", "16"))
+		self.assertNotIn("14", routing.READER_MAJORS)
+
+	def test_mode_off_stops_before_the_major_and_no_key_steps_and_the_probe(self):
 		self.settings.return_value = routing.ReaderSettings("off", (), ())
-		with patch.object(routing, "source_profile", return_value=SimpleNamespace(major="15")):
+		with patch.object(routing, "source_profile", return_value=SimpleNamespace(major="14")):
 			with patch.dict(frappe.conf, {"encryption_key": ""}):
 				self.refusal()
 		self.assertEqual(self.outcomes[0]["step"], "settings")
@@ -348,7 +383,10 @@ class TestProbeErrors(RouterCase):
 		self.reader.assert_not_called()
 
 	def test_a_lost_connection_in_the_probe_is_a_refused_probe_not_a_special_case(self):
-		for error in (frappe.db.OperationalError(2013, "lost"), frappe.db.InterfaceError("closed")):
+		for error in (
+			frappe.db.OperationalError(2013, "lost"),
+			interface_error(),
+		):
 			with self.subTest(type(error).__name__):
 				self.outcomes.clear()
 				self.probe.side_effect = error
@@ -416,6 +454,40 @@ class TestReaderOutcomes(RouterCase):
 		self.assertAlmostEqual(self.memo_ttl(), routing.MEMO_TTL_S, delta=5)
 		self.assertTrue(self.slots_free())
 
+	def test_a_permission_error_from_the_reader_is_a_per_user_refusal_and_sets_no_memo(self):
+		"""Same reply shape and same state as an ineligible user: the refusal, the class in the record, no memo."""
+		self.reader.side_effect = frappe.PermissionError("Customer Group")
+		self.refusal()
+		self.reader.assert_called_once()
+		self.assertEqual(self.outcomes[0]["reader_exception"], "PermissionError")
+		self.assertNotIn("Customer Group", repr(self.outcomes))
+		self.assertFalse(self.memo_set())
+		self.assertTrue(self.slots_free())
+
+	def test_a_user_the_reader_refuses_with_a_permission_error_does_not_turn_the_side_off_for_others(self):
+		"""A user who cannot read a column doctype is refused; the next user, and Administrator, are served."""
+
+		def read(*args, **kwargs):
+			if frappe.session.user == RESTRICTED_USER:
+				raise frappe.PermissionError("Territory")
+			return READER_RESULT
+
+		self.reader.side_effect = read
+		self.addCleanup(frappe.set_user, "Administrator")
+		for user in (RESTRICTED_USER, RESTRICTED_USER):
+			frappe.set_user(user)
+			self.refusal()
+			self.assertFalse(self.memo_set())
+		for user in ("someone.else@example.com", "Administrator"):
+			with self.subTest(user=user):
+				frappe.set_user(user)
+				self.outcomes.clear()
+				self.assertEqual(self.route(), READER_RESULT)
+				self.assertEqual(self.outcomes[0]["path"], "reader")
+				self.assertNotIn("step", self.outcomes[0])
+				self.assertFalse(self.memo_set())
+		self.assertEqual(self.reader.call_count, 4)
+
 	def test_a_failed_statement_in_the_reader_is_refused_as_a_reader_error(self):
 		self.reader.side_effect = frappe.db.OperationalError(1054, "Unknown column")
 		self.refusal()
@@ -450,7 +522,7 @@ class TestReaderOutcomes(RouterCase):
 	def test_a_lost_connection_in_the_reader_is_refused_like_any_other_error(self):
 		"""No special case: the snapshot view's exit check fails the job when the connection is really gone."""
 		for error in (
-			frappe.db.InterfaceError("closed"),
+			interface_error(),
 			frappe.db.OperationalError(2013, "lost"),
 			frappe.QueryDeadlockError("deadlock"),
 		):
@@ -749,15 +821,19 @@ class TestRealSettings(TestCase):
 		):
 			return routing.read_side(too_large, *ARGS, started=monotonic(), outcomes=[])
 
-	def test_on_with_the_company_listed_routes_and_off_does_not(self):
+	def test_on_with_the_company_listed_routes(self):
 		reader = MagicMock(return_value=READER_RESULT)
 		self.raw(routing.MODE_FIELD, "on")
 		self.raw(routing.SERVED_FIELD, f"{OTHER}\n{COMPANY}")
 		self.assertIs(self.route(reader), READER_RESULT)
+
+	def test_off_does_not_route(self):
+		reader = MagicMock(return_value=READER_RESULT)
 		self.raw(routing.MODE_FIELD, "off")
+		self.raw(routing.SERVED_FIELD, f"{OTHER}\n{COMPANY}")
 		with self.assertRaises(CalendarSourceUnavailable):
 			self.route(reader)
-		self.assertEqual(reader.call_count, 1)
+		reader.assert_not_called()
 
 
 class TestMayHaveRolledBack(TestCase):
@@ -767,7 +843,7 @@ class TestMayHaveRolledBack(TestCase):
 		rows = [
 			("deadlock", frappe.QueryDeadlockError("x"), True),
 			("lock wait", frappe.QueryTimeoutError("x"), True),
-			("interface error", frappe.db.InterfaceError("x"), True),
+			("interface error", interface_error("x"), True),
 		] + [
 			(f"operational {code}", frappe.db.OperationalError(code, "x"), True)
 			for code in (1213, 1205, 2006, 2013, 2055, 1927, 4031)
@@ -788,14 +864,32 @@ class TestMayHaveRolledBack(TestCase):
 	def test_internal_error_with_a_rollback_code_counts(self):
 		self.assertTrue(routing._may_have_rolled_back(frappe.db.InternalError(1213, "x")))
 
-	def test_a_driver_without_interface_error_is_still_classified(self):
-		"""v15 MariaDB has no `InterfaceError` on `frappe.db`."""
+	def test_a_driver_namespace_without_an_interface_error_attribute_is_still_classified(self):
+		"""A driver with no `InterfaceError` attribute: the interface check is its own `is_interface_error`."""
 		operational = frappe.db.OperationalError(1213, "x")
 		statement = frappe.db.OperationalError(1054, "x")
 		driver = SimpleNamespace(
-			OperationalError=frappe.db.OperationalError, InternalError=frappe.db.InternalError
+			OperationalError=frappe.db.OperationalError,
+			InternalError=frappe.db.InternalError,
+			is_interface_error=lambda error: False,
 		)
 		with patch.object(frappe, "db", driver):
 			self.assertTrue(routing._may_have_rolled_back(operational))
 			self.assertFalse(routing._may_have_rolled_back(statement))
 			self.assertTrue(routing._may_have_rolled_back(frappe.QueryDeadlockError("x")))
+
+	def test_the_interface_check_is_the_drivers_own_not_an_attribute_lookup(self):
+		"""A driver whose `is_interface_error` knows a class that `frappe.db` does not name: the check is consulted."""
+
+		class DriverInterfaceError(Exception):
+			pass
+
+		driver = SimpleNamespace(
+			OperationalError=frappe.db.OperationalError,
+			InternalError=frappe.db.InternalError,
+			InterfaceError=ValueError,  # a different class: a lookup by this name would say False
+			is_interface_error=lambda error: isinstance(error, DriverInterfaceError),
+		)
+		with patch.object(frappe, "db", driver):
+			self.assertTrue(routing._may_have_rolled_back(DriverInterfaceError("closed")))
+			self.assertFalse(routing._may_have_rolled_back(ValueError("closed")))

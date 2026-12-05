@@ -28,6 +28,12 @@ foreign-currency or multi-account residue). The reader shows their overlay rows 
 They are left as today for now; `comparable` drops their zero-money rows from both sides, and
 `night_oracle` records a refusal the generation did not know as `refusal_unseen`.
 
+A bucket build (S4 B5) keeps its rows in a spill file, so it has its own entry, `night_oracle_spilled`: the choice
+between the full compare and the sample follows the ACTUAL ledger rows of the side, the sample is a few
+components (merged ones first) in at most two groups sized to the address space left, and each group is compared
+with ERPNext's report for those parties against `serve` of their rows, read from the spill as a stream. A failure of
+the oracle (memory, time, any error) is a `not_compared` record: the build still publishes.
+
 `night_oracle(company, side, anchor, rows, payload)` runs inside the build's `consistent_read()` view of a night
 unit. It compares `serve` for the legacy 24-month window with today's read (guards lifted) row by row (`comparable`), or, on a
 side with more ledger rows than `ORACLE_FULL_LEDGER_ROWS`, with ERPNext's report read for a sample of parties.
@@ -40,6 +46,8 @@ at most `MAX_DIGESTS` HMAC digests, never a name (the record lands in the RQ res
 """
 
 import json
+import os
+import resource
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
@@ -60,9 +68,13 @@ from jarvis.payment_calendar import (
 	read_log,
 	routing,
 	shadow,
+	snapshot,
 )
 from jarvis.payment_calendar import sources as today_sources
-from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable
+from jarvis.payment_calendar.errors import TIMEOUTS, CalendarSourceUnavailable, ReaderFallback
+
+# Rows between two clock checks of a scan of the spill (as `refresh_reader.CLOCK_EVERY_ROWS`).
+CLOCK_EVERY_ROWS = 5000
 
 # --- Numbers T0 must confirm. Each is a default until the measurement sets it. ---
 # A side with more ledger lines than this is compared on a sample of parties (100,000 ledger rows).
@@ -70,6 +82,11 @@ ORACLE_FULL_LEDGER_ROWS = 100_000
 # The sample: random parties (seed = the anchor date), the largest by line count, and every shared name.
 SAMPLE_RANDOM = 20
 SAMPLE_LARGEST = 5
+# The bucket oracle: at most this many groups of sampled parties, and the bytes one ledger line of a sample takes
+# in the ERPNext report (T0: 2.6 KB, times 1.5 for headroom).
+ORACLE_MAX_GROUPS = 2
+ORACLE_BYTES_PER_LINE = int(2.6 * 1024 * 1.5)
+UNCAPPED_HEADROOM_BYTES = 1024 * 1024 * 1024
 # --- end of the T0-dependent numbers ---
 
 MAX_DIGESTS = 20
@@ -368,6 +385,157 @@ def night_oracle(company: str, side: str, anchor: date, rows: list, payload: dic
 		"cache_build": routing.cache_build()[:12],
 		"oracle_ms": int((monotonic() - started) * 1000),
 	}
+
+
+def night_oracle_spilled(
+	company, side, anchor, spill, payload, stats=None, plan=None, check=None
+) -> dict | None:
+	"""The proof of one night unit of a bucket build: `night_oracle` for rows that sit in a spill.
+
+	It never fails the build: memory, time or any other error is a `not_compared` record with a fixed reason.
+	`check` is the view's clock check: the scans of the spill call it every `CLOCK_EVERY_ROWS` rows.
+	"""
+	if side not in cache_store.SIDES or side == "Bank" or not cache_state.cache_settings().active:
+		return None
+	started = monotonic()
+	digest = read_log.ops_digest if frappe.conf.get("encryption_key") else None
+	try:
+		record = _spilled_oracle(company, side, getdate(anchor), spill, payload, plan, digest, check)
+	except TIMEOUTS:
+		raise
+	except MemoryError as exc:
+		snapshot.release_failed_read(exc, skip=1)
+		record = {"outcome": "not_compared", "reason": "oracle_memory"}
+	except ReaderFallback as exc:
+		reason = "oracle_deadline" if exc.reason == "deadline" else f"oracle_fallback:{exc.reason}"
+		record = {"outcome": "not_compared", "reason": reason}
+	except Exception as exc:
+		record = {"outcome": "not_compared", "reason": f"error:{type(exc).__name__}"}
+	return {
+		**record,
+		"cache_build": routing.cache_build()[:12],
+		"oracle_ms": int((monotonic() - started) * 1000),
+	}
+
+
+def _spilled_oracle(company, side, anchor, spill, payload, plan, digest, check=None) -> dict:
+	start, end = legacy_window(anchor)
+	if not today_sources._ledger_rows_exceed(company, side, anchor, ORACLE_FULL_LEDGER_ROWS):
+		# The full path holds the rows in a list, as the single pass does; a MemoryError is `oracle_memory`.
+		rows = [values for _, values in _scan(spill, check)]
+		return {**_side_oracle(company, side, anchor, rows, payload, digest), "build": "buckets"}
+	if plan is None:
+		return {"outcome": "not_compared", "reason": "no_sample_plan"}
+	if _spill_window_refused(spill, start, end, check):
+		return {
+			"outcome": "not_compared",
+			"reason": f"sample_served_refused:{WINDOW_REFUSAL}",
+			"mode": "sample",
+		}
+	groups, skipped = _sample_groups(plan)
+	if groups is None:
+		return {"outcome": "not_compared", "reason": "oracle_memory", "mode": "sample"}
+	records = [
+		_group_record(company, side, anchor, spill, payload, group, start, end, digest, check)
+		for group in groups
+	]
+	return _sample_record(records, groups, plan, skipped)
+
+
+_PARTY_AT = cache_store.ROW_FIELDS.index("party")
+_VOUCHER_AT = cache_store.ROW_FIELDS.index("voucher_no")
+_RESIDUE_AT = cache_store.ROW_FIELDS.index("residue")
+_REFUSAL_AT = cache_store.ROW_FIELDS.index("window_refusal")
+_DUE_DATES_AT = cache_store.ROW_FIELDS.index("window_due_dates")
+
+
+def _scan(spill, check=None):
+	"""`spill.stored_rows()` with the view's clock check every `CLOCK_EVERY_ROWS` rows (the scans are long)."""
+	for number, item in enumerate(spill.stored_rows(), 1):
+		if check is not None and number % CLOCK_EVERY_ROWS == 0:
+			check()
+		yield item
+
+
+def _spill_window_refused(spill, start: str, end: str, check=None) -> bool:
+	"""One scan of the spill for a window-refusal marker with a date inside the window (what `serve` would refuse)."""
+	for _, values in _scan(spill, check):
+		if values[_RESIDUE_AT] and values[_REFUSAL_AT]:
+			dates = json.loads(values[_DUE_DATES_AT]) if values[_DUE_DATES_AT] else []
+			if any(start <= due <= end for due in dates):
+				return True
+	return False
+
+
+def sample_budget_lines() -> int:
+	"""Ledger lines the ERPNext report may read for one group: the address space left, over the bytes of a line."""
+	soft = resource.getrlimit(resource.RLIMIT_AS)[0]
+	if soft == resource.RLIM_INFINITY:  # no cap on this process (a test or a console): the refresh's own cap
+		return UNCAPPED_HEADROOM_BYTES // ORACLE_BYTES_PER_LINE
+	with open("/proc/self/statm") as statm:  # nosemgrep: frappe-security-file-traversal -- constant path
+		size = int(statm.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+	return max(0, (soft - size) // ORACLE_BYTES_PER_LINE)
+
+
+def _sample_groups(plan, budget: int | None = None):
+	"""At most `ORACLE_MAX_GROUPS` groups of sampled components, each within the budget; `(None, 0)` if one is too big.
+
+	Use full-history ledger counts because the legacy report also reads settled lines outside the build window.
+	A component above the budget by itself makes the sample `oracle_memory`. Count components that fit in no group.
+	"""
+	budget = sample_budget_lines() if budget is None else budget
+	groups: list[list] = [[] for _ in range(ORACLE_MAX_GROUPS)]
+	loads = [0] * ORACLE_MAX_GROUPS
+	skipped = 0
+	for component in sorted(plan.components, key=lambda part: (-part.weight, part.parties[:1])):
+		if component.weight > budget:
+			return None, 0
+		for index in range(ORACLE_MAX_GROUPS):
+			if loads[index] + component.weight <= budget:
+				groups[index].append(component)
+				loads[index] += component.weight
+				break
+		else:
+			skipped += 1
+	return [group for group in groups if group], skipped
+
+
+def _group_record(company, side, anchor, spill, payload, group, start, end, digest, check=None) -> dict:
+	parties = sorted({party for component in group for party in component.parties})
+	chosen = frozenset(parties)
+	today, today_error = _attempt(_today_sample, company, side, anchor, start, end, parties)
+	if today_error is not None:
+		return {"outcome": "not_compared", "reason": f"sample_refused:{today_error.code}"}
+	rows = [values for _, values in _scan(spill, check) if values[_PARTY_AT] in chosen]
+	known = stored_vouchers(rows)
+	served, served_error = _attempt(serve, rows, payload, start, end)
+	if served_error is not None:
+		return {"outcome": "not_compared", "reason": f"sample_served_refused:{served_error.code}"}
+	record = compare_open(comparable(exempt(today, known), chosen), comparable(served, chosen), digest)
+	return {**record, "parties": len(parties)}
+
+
+def _sample_record(records, groups, plan, skipped) -> dict:
+	"""One record from the groups: `diff` wins, then `not_compared`, else `compared_sample`."""
+	counts = {
+		"parties": sum(record.get("parties", 0) for record in records),
+		"parties_total": plan.parties_total,
+		"components": sum(len(group) for group in groups),
+		"components_total": plan.components_total,
+		"groups": len(groups),
+		"skipped_components": skipped,
+	}
+	diffs = [record for record in records if record["outcome"] == "diff"]
+	if diffs:
+		for key in ("only_today", "only_cache", "excluded_differ"):
+			counts[key] = sum(record["counts"].get(key, 0) for record in diffs)
+		digests = [item for record in diffs for item in record.get("digests", [])][:MAX_DIGESTS]
+		return {"outcome": "diff", "mode": "sample", "counts": counts, "digests": digests}
+	refused = [record for record in records if record["outcome"] == "not_compared"]
+	if refused:
+		return {"outcome": "not_compared", "reason": refused[0]["reason"], "mode": "sample", "counts": counts}
+	counts["rows"] = sum(record["counts"].get("rows", 0) for record in records)
+	return {"outcome": "compared_sample", "mode": "sample", "counts": counts}
 
 
 def _attempt(read, *args):

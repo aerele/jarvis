@@ -137,6 +137,7 @@ class CacheCase(SideCase):
 		self.start(patch.object(cache_state, "lane_live", return_value=True))
 		cache.reset_lane_memo()
 		self.addCleanup(cache.reset_lane_memo)
+		self.start(patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or "k" * 44}))
 		self.digest = read_log.company_digest(self.company)
 		self.addCleanup(self.drop_skip_memos)
 		self.drop_skip_memos()

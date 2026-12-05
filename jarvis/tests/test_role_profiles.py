@@ -89,7 +89,7 @@ class TestRoleProfiles(FrappeTestCase):
 
 	def test_standard_tools_allow_excludes_drops_keeps_features(self):
 		allow = set(role_profiles.standard_tools_allow())
-		self.assertEqual(len(allow), 74)
+		self.assertEqual(len(allow), 75)
 		for kept in (
 			"exec",
 			"read",
@@ -112,6 +112,8 @@ class TestRoleProfiles(FrappeTestCase):
 			"jarvis__schedule_run",
 			"jarvis__call_connector",
 			"jarvis__list_connector_actions",
+			# read-only computation under the user's own permissions
+			"jarvis__compute",
 		):
 			self.assertIn(kept, allow)
 		for dropped in (
@@ -127,14 +129,15 @@ class TestRoleProfiles(FrappeTestCase):
 		):
 			self.assertNotIn(dropped, allow)
 
-	def test_tool_universe_is_103(self):
+	def test_tool_universe_is_104(self):
 		# The v16 standard tier adds query_file and query_report to its 99-tool universe,
-		# and the MCP connector backport adds call_connector / list_connector_actions (103).
+		# and the MCP connector backport adds call_connector / list_connector_actions (103),
+		# and compute after that (104), with no overlap and no gap.
 		allow = set(role_profiles.standard_tools_allow())
 		drop = set(role_profiles.STANDARD_DROP_TOOLS)
 		self.assertEqual(len(drop), 29)
 		self.assertEqual(allow & drop, set())
-		self.assertEqual(len(allow | drop), 103)
+		self.assertEqual(len(allow | drop), 104)
 
 	def test_shared_core_membership(self):
 		shared = role_profiles.SHARED_CORE_SKILLS
@@ -999,7 +1002,7 @@ class TestSessionProfilePick(FrappeTestCase):
 		row = frappe.get_doc(SESSION, {"session_key": key})
 		self.assertEqual(row.profile_agent_id, "role-hr")
 		self.assertEqual(row.profile_tier, "standard")
-		self.assertEqual(row.profile_n_tools, 74)
+		self.assertEqual(row.profile_n_tools, len(role_profiles.standard_tools_allow()))
 
 	def test_flag_off_uses_legacy_create_session_path(self):
 		settings = self._fake_settings(enable_role_profiles=False)

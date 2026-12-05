@@ -4414,6 +4414,7 @@ import {
 	parseGoto,
 	gotoFiredKey,
 	claimGotoFire,
+	answerBefore,
 	builderSeed,
 	requestBefore,
 	gotoDecision,
@@ -6182,6 +6183,7 @@ const TOOL_PHRASES = {
 	run_report: "Running the {d} report",
 	get_report_filters: "Checking report filters",
 	query: "Querying the database",
+	compute: "Working out the numbers",
 	summarize_dataset: "Summarizing the data",
 	get_stock_balance: "Checking stock balance",
 	get_balance_on: "Checking account balance",
@@ -6894,6 +6896,13 @@ function toolCallLabel(t) {
 		const label = (args && args.label) || (known && known.label) || key || "connector";
 		return action ? `${label} - ${action}` : label;
 	}
+	if (bare === "compute") {
+		// The one-sentence description the model gave for its code; the code itself
+		// stays in the row's args. Falls back to the plain name like any other tool.
+		const args = _connectorRowArgs(t);
+		const text = args && typeof args.description === "string" ? args.description.trim() : "";
+		return text ? text.slice(0, 160) : bare;
+	}
 	return bare;
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
@@ -7382,8 +7391,8 @@ function gotoOf(m) {
 // (set moments earlier, in the same tick or the one before) is what the
 // single resulting mount actually consumes.
 //
-// The builder is sent the restatement with the user's own words under it
-// (builderSeed), so a detail the restatement dropped still reaches the build.
+// The builder is sent the restatement with the user's own words and the chat's answer
+// under it (builderSeed), so a dropped detail or the chat's method still reaches the build.
 //
 // Storage can throw (private mode, blocked site data): a failed read counts as
 // "no stamp" and a failed write is skipped, so the hand-off itself still works.
@@ -7405,7 +7414,11 @@ function writeGotoStamp(key, value) {
 function gotoDashboards(prompt, messageId) {
 	const view = captureChatView(messageId || "");
 	if (!messageActionIsCurrent(view)) return;
-	const text = builderSeed(prompt, requestBefore(messages.value, messageId));
+	const text = builderSeed(
+		prompt,
+		requestBefore(messages.value, messageId),
+		answerBefore(messages.value, messageId)
+	);
 	const key = messageId ? gotoFiredKey(messageId) : null;
 	const claim = key ? claimGotoFire(readGotoStamp(key)) : { build: true };
 	if (claim.build) {
