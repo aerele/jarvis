@@ -788,7 +788,7 @@
    "fieldtype": "Int",
    "label": "Agent Token Max Age (days)",
    "default": 90,
-   "description": "Reject the bearer token if issued_at + this many days < now. Default 90 days. Set to 0 to disable expiry (not recommended). Operator rotates via the rotate_agent_token endpoint."
+   "description": "Reject the bearer token if issued_at + this many days < now. Default 90 days. Set to 0 to disable expiry (not recommended). Jarvis support rotates it from the admin console (Resync agent token)."
   },
   {
    "fieldname": "tenant_authority_generation",
@@ -1618,5 +1618,9 @@
    "write": 1
   }
  ],
+<<<<<<< HEAD
  "modified": "2026-11-24 14:00:00.000000"
+=======
+ "modified": "2026-12-05 14:10:00.000000"
+>>>>>>> 1f381ef (fix(settings): token max-age help text points at support, not the removed button)
 }
