@@ -386,7 +386,11 @@ def reader_pins_cover(names: Iterable[str]) -> bool:
 # fmt: off
 _PERMISSION_PINS: dict[str, dict[str, tuple[str, ...]]] = {
 	"16": {
-		"frappe.has_permission": ("7e66e753754009093d399907ce40fee5195545f8b44af6cdaa082114f23b79c0",),
+		# The second hash: Frappe 16 widened the docstring's `ptype` line to custom Permission Types; the code is unchanged.
+		"frappe.has_permission": (
+			"7e66e753754009093d399907ce40fee5195545f8b44af6cdaa082114f23b79c0",
+			"83367000da8be2d72c4e882dd48b13c3c2961b508b97d0cbb019732a744b33bd",
+		),
 		"frappe.permissions.has_permission": ("2116abae42c94524bddde4a8a9cdba15f7f88d536ddeb970e9dcadf707e40ce1",),
 		"frappe.permissions.print_has_permission_check_logs": ("43c094e9d07ee6953e36110d5f2e6ce5dbcf318f53660fa0c893ce8876aad869",),
 		"frappe.permissions.get_doc_permissions": ("c825ae94f6825068b4928b3801cf5638bffc6ec2bacbac9626127ce64608180c",),
