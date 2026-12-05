@@ -797,6 +797,7 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 					real_send_without_worker(),
 					failure,
 					patch("frappe.publish_realtime", side_effect=realtime),
+					patch("frappe.log_error", wraps=frappe.log_error) as log_error,
 				):
 					response = approvals_api.decide(name, "Yes")
 					frappe.db.commit()
@@ -805,16 +806,30 @@ class TestChatApprovalContinuation(ComposedChatReviewFixture, FrappeTestCase):
 					for log in self.new_error_logs()
 					if log.method == "jarvis.approval.continuation_failed" and name in log.error
 				]
-				self.assertEqual(len(logs), 1)
-				# The error-capture hook can append a source location. It must not
-				# change the bounded message or include the exception's private text.
-				summary, marker, caller = logs[0].partition("\n\nLogged from:\n")
-				self.assertEqual(summary, f"{name} RuntimeError")
-				if marker:
-					self.assertRegex(
-						caller,
-						r'\A  File "apps/jarvis/jarvis/chat/approval_reviewers\.py", line \d+, in log_bounded\n\Z',
-					)
+				# Frappe 16.63 (5ef2118ddf) catches a failing after_commit callback in
+				# run_after_transaction_callbacks and logs it itself, so jarvis never sees the
+				# exception and logs nothing. The check keys on that method, not on a version.
+				# Frappe's row is a deferred insert, so the spy (not the Error Log table) proves it.
+				frappe_catches = label == "after_commit raises" and hasattr(
+					frappe.db, "run_after_transaction_callbacks"
+				)
+				callback_logs = [
+					call
+					for call in log_error.call_args_list
+					if call.args[:1] == ("Failed to run after transaction callback",)
+				]
+				self.assertEqual(len(callback_logs), 1 if frappe_catches else 0)
+				self.assertEqual(len(logs), 0 if frappe_catches else 1)
+				for log in logs:
+					# The error-capture hook can append a source location. It must not
+					# change the bounded message or include the exception's private text.
+					summary, marker, caller = log.partition("\n\nLogged from:\n")
+					self.assertEqual(summary, f"{name} RuntimeError")
+					if marker:
+						self.assertRegex(
+							caller,
+							r'\A  File "apps/jarvis/jarvis/chat/approval_reviewers\.py", line \d+, in log_bounded\n\Z',
+						)
 				self.assertEqual(self.private_values_in_error_logs(), [])
 				with as_user(self.owner):
 					view = approvals_api.get_approval(name)
