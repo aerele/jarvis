@@ -558,13 +558,18 @@ def conversation_session_is_stale(session_key: str, current_device_id: str) -> b
 	A read failure counts as "not stale", like the ``call_tool`` guard's tolerance for
 	a bench whose Jarvis Chat Session has no ``chat_device_id`` column yet (pre-migrate,
 	mid-deploy): a missed heal leaves today's 401, a raise would fail every chat turn."""
-	if not session_key:
+	if not session_key or not (current_device_id or "").strip():
+		# No current pairing to compare against: never stale, so skip the read.
 		return False
 	try:
 		row_device = frappe.db.get_value(
 			"Jarvis Chat Session", {"session_key": session_key}, "chat_device_id"
 		)
 	except Exception:
+		# Logged without the key: a skipped heal leaves this conversation on the 401.
+		frappe.logger("jarvis.chat").warning(
+			"stale-session check skipped: chat session read failed", exc_info=True
+		)
 		row_device = ""
 	return session_device_is_stale(row_device or "", current_device_id or "")
 
