@@ -90,6 +90,14 @@ def _run(code: str, description: str = "Works out a test figure.") -> dict:
 	return compute(code, description)
 
 
+def skip_under_a_line_tracer(test):
+	"""Skip a test whose slow report must be stopped by `_AsyncStop` (Python < 3.12) while a `sys.settrace`
+	tracer is active. Coverage on Python 3.11 is one: the version-15 push run (coverage on) hung in these
+	tests until the 75 minute job limit. The pull request runs (no coverage) still run them on every change."""
+	if sys.gettrace() is not None:
+		test.skipTest("a sys.settrace tracer (coverage on Python < 3.12) is active")
+
+
 class ComputeTestCase(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -1527,6 +1535,7 @@ class TestReports(ComputeTestCase):
 		)
 
 	def test_a_report_past_the_deadline_says_narrow_the_filters(self):
+		skip_under_a_line_tracer(self)
 		self._report(0)
 
 		def slow(*args, **kwargs):
@@ -2463,6 +2472,7 @@ class TestReview5(ComputeTestCase):
 		self.assertGreater(rss, 10 * 2**20)
 
 	def test_a_slow_inline_prepared_report_stops_at_the_deadline(self):
+		skip_under_a_line_tracer(self)
 		name = "CT Compute Slow Prepared Report"
 		if not frappe.db.exists("Report", name):
 			frappe.get_doc(
@@ -3145,17 +3155,8 @@ class TestFrappe15Paths(ComputeTestCase):
 	def _without_monitoring(self):
 		return patch.object(sandbox._Watch, "start", return_value=False)
 
-	def _skip_under_a_line_tracer(self):
-		"""The deadline tests need a thread with no `sys.settrace` tracer, as in production.
-
-		On Python < 3.12 coverage traces with `sys.settrace`: the push run (coverage on) hung here until the 75
-		minute job limit, and one test asserts `sys.gettrace()` is None. The pull request runs (no coverage)
-		still run these tests on every version-15 change."""
-		if sys.gettrace() is not None:
-			self.skipTest("a sys.settrace tracer (coverage on Python < 3.12) is active")
-
 	def test_the_deadline_without_monitoring_is_cheap(self):
-		self._skip_under_a_line_tracer()
+		skip_under_a_line_tracer(self)
 		code = "l = list(range(100000))\nt = 0\nfor i in range(300):\n    t += max(x for x in l)\nresult = t"
 		with self._without_monitoring():
 			started = time.monotonic()
@@ -3165,7 +3166,7 @@ class TestFrappe15Paths(ComputeTestCase):
 		self.assertLess(elapsed, 15)
 
 	def test_the_deadline_without_monitoring_still_stops(self):
-		self._skip_under_a_line_tracer()
+		skip_under_a_line_tracer(self)
 		with self._without_monitoring(), patch.object(sandbox, "WALL_CLOCK_S", 1):
 			for code in (
 				"while True:\n    pass",
@@ -3181,7 +3182,7 @@ class TestFrappe15Paths(ComputeTestCase):
 						self.assertLess(time.monotonic() - started, 4)
 
 	def test_a_slow_report_without_monitoring_stops_and_nothing_leaks(self):
-		self._skip_under_a_line_tracer()
+		skip_under_a_line_tracer(self)
 		name = "CT Compute Slow Report 15"
 		if not frappe.db.exists("Report", name):
 			frappe.get_doc(
