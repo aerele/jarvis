@@ -42,6 +42,18 @@ import {
 } from "../lib/draftCardHost.js";
 import { isShowCardRequest } from "../lib/showCardRequest.js";
 import { isImeKey } from "../lib/composerEnter.js";
+import {
+	endsRecovering,
+	recoveringFromEvent,
+	recoveringLabel,
+	recoveringOnReload,
+} from "../lib/recovering.js";
+import {
+	canSendAgain as canSendAgainItem,
+	newestAssistantKey as newestKeyOf,
+	sendAgainBlocked,
+	sendAgainOutcome,
+} from "../lib/sendAgain.js";
 import { advanceViewGeneration, isViewCurrent } from "../lib/viewGeneration.js";
 import * as api from "../api";
 import { store } from "../store";
@@ -187,6 +199,9 @@ const settings = ref(null);
 // The turn in flight. Held separately from `messages` because it is not durable
 // yet: the row exists server-side but its content arrives as a stream.
 const live = ref(null); // { runId, messageId, text, tools[] }
+// A reply parked for background recovery ({ messageId, reason }): a note, never a spinner.
+const recovering = ref(null);
+const retryingId = ref("");
 // Stop is a UI-level cancel too — the backend may still finish the turn, so
 // ignore what comes back rather than letting a "stopped" reply reappear.
 const ignoredRuns = ref(new Set());
@@ -719,7 +734,9 @@ const view = (m) => {
 			!action &&
 			!m.error &&
 			!(m.canvas || []).length &&
-			!m.stopped,
+			!m.stopped &&
+			// A reply still being written (or parked for recovery) is not an empty one.
+			!m.streaming,
 	};
 };
 
@@ -733,6 +750,55 @@ function errorNote(m) {
 		// An admin is told the fix; a member, who can do it for them.
 		admin: !!globalThis.window?.is_jarvis_admin,
 	});
+}
+
+// Send again: offered on a reply a gateway restart cut off, and only on the newest reply (an
+// older one would re-run a question the chat has already moved past). Re-runs the same user
+// message server-side, as the desktop chat's Retry does.
+const newestAssistantKey = computed(() => newestKeyOf(items.value));
+const canSendAgain = (it) => canSendAgainItem(it, newestAssistantKey.value);
+async function sendAgain(m) {
+	const cid = convId.value;
+	const generation = viewGeneration;
+	if (!m?.name) return;
+	if (
+		sendAgainBlocked({
+			retrying: retryingId.value,
+			sending: sending.value,
+			holdActive: holdActive.value,
+		})
+	)
+		return;
+	retryingId.value = m.name;
+	errorBanner.value = "";
+	try {
+		const res = await api.retryMessage(m.name);
+		if (!isCurrent(cid, generation)) return;
+		const out = sendAgainOutcome(res, agentName, recoveryState.observedRuns);
+		if (out.kind === "refused") {
+			if (out.maintenance) {
+				// Same as a refused send: raise the hold banner and let it heal itself.
+				raiseHold(res?.message);
+				recheckMaintenance();
+			} else errorBanner.value = out.message;
+			return;
+		}
+		if (out.kind === "queued") {
+			queueGeneration++;
+			recoveryState.queued[cid] = {
+				run_id: out.runId,
+				state: "queued",
+				position: out.position,
+			};
+		} else if (out.kind === "started") recoveryState.starting[cid] = out.runId;
+		await load(true);
+	} catch (e) {
+		if (isCurrent(cid, generation))
+			errorBanner.value =
+				"Couldn't send that again. Check your connection and try once more.";
+	} finally {
+		if (retryingId.value === m.name) retryingId.value = "";
+	}
 }
 
 // Report error: only where Aerele support is the one who can fix the failure, and only for a
@@ -970,7 +1036,10 @@ async function load(force = false, staleRetry = true) {
 		// A reply still streaming when we (re)opened the chat: restore the busy
 		// state from the durable flag rather than assuming the turn is over.
 		const last = messages.value[messages.value.length - 1];
-		if (last?.role === "assistant" && last.streaming && !live.value) {
+		// A reply parked for recovery shows the note and leaves the composer open; its
+		// answer arrives later through the recovery path (run_id "recovered").
+		recovering.value = recoveringOnReload(messages.value);
+		if (last?.role === "assistant" && last.streaming && !last.recovering && !live.value) {
 			live.value = {
 				runId: last.run_id || recoveryState.starting[cid] || "",
 				messageId: last.name,
@@ -1729,6 +1798,7 @@ function onEvent(p) {
 		queueGeneration++;
 		queuedTurn.value.position = p.position;
 	}
+	if (endsRecovering(p, recovering.value)) recovering.value = null;
 	if (p.kind === "turn:cancelled") {
 		errorBanner.value = cancelCopy(p.reason);
 		load();
@@ -1742,6 +1812,16 @@ function onEvent(p) {
 			if (m && Array.isArray(p.replies)) m.suggested_replies = { replies: p.replies };
 			break;
 		}
+
+		case "run:recovering":
+			// The connection dropped mid-answer and the turn was parked: drop the live
+			// spinner, open the composer and say the answer is still coming.
+			if (ignored) return;
+			recovering.value = recoveringFromEvent(p);
+			sendBusy.value = false;
+			live.value = null;
+			break;
+
 		case "run:start":
 			if (ignored) return;
 			sendBusy.value = false;
@@ -1984,6 +2064,7 @@ watch(
 		safetyUpdateQueue.value = [];
 		olderCardsNote.value = false; // the note was about the previous conversation's cards
 		live.value = null;
+		recovering.value = null;
 		sendBusy.value = false;
 		errorBanner.value = "";
 		refreshQueue();
@@ -2289,6 +2370,15 @@ onUnmounted(() => {
 							>
 						</p>
 						<button
+							v-if="canSendAgain(it)"
+							class="jv-btn is-ghost jv-err-retry"
+							type="button"
+							:disabled="!!retryingId || sending || holdActive"
+							@click="sendAgain(it.msg)"
+						>
+							{{ retryingId === it.msg.name ? "Sending…" : "Send again" }}
+						</button>
+						<button
 							v-if="canReport(it.err)"
 							class="jv-err-link"
 							type="button"
@@ -2402,6 +2492,10 @@ onUnmounted(() => {
 				{{ queuedTurn.cancelling ? "Cancelling…" : "Cancel request" }}
 			</button>
 		</section>
+
+		<p v-if="recovering && !live" class="jv-recovering" role="status">
+			{{ recoveringLabel(recovering) }}
+		</p>
 
 		<!-- the turn in flight -->
 		<template v-if="live">
@@ -2833,6 +2927,19 @@ onUnmounted(() => {
 	font: inherit;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+.jv-recovering {
+	margin: 8px 0 0;
+	font-size: 12.5px;
+	line-height: 1.4;
+	color: var(--ink4);
+}
+.jv-err-retry {
+	flex: none;
+	height: 40px;
+	padding: 0 14px;
+	margin-top: 6px;
+	font-size: 13px;
 }
 /* The stop marker is muted (--ink5), never the error tone above it: the user
    pressed Stop on purpose, so this states what happened, it doesn't warn. */
