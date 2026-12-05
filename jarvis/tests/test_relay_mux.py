@@ -870,6 +870,50 @@ class TestRelayMuxFailedFinal(FrappeTestCase):
 		mux.dispatch()
 		return rec.terminal
 
+	def _lifecycle(self, phase, **data):
+		return _agent_frame("r1", "s1", "lifecycle", {"phase": phase, **data})
+
+	def test_bare_final_after_a_normal_end_is_a_neutral_line_not_an_error(self):
+		term = self._terminal_for(
+			[self._lifecycle("start"), self._lifecycle("end"), _chat_failed_final_frame("r1", "s1")]
+		)
+		self.assertEqual(term[0], "relay:final")
+		self.assertEqual(term[1]["text"], "Okay.")
+
+	def test_work_done_then_a_bare_final_after_a_normal_end_is_the_same_line(self):
+		tool = {"kind": "tool", "phase": "start", "name": "get_list", "toolCallId": "c1"}
+		term = self._terminal_for(
+			[
+				_agent_frame("r1", "s1", "item", tool),
+				self._lifecycle("end"),
+				_chat_failed_final_frame("r1", "s1", stop_reason="stop"),
+			]
+		)
+		self.assertEqual((term[0], term[1]["text"]), ("relay:final", "Okay."))
+
+	def test_the_silent_token_as_text_is_never_shown(self):
+		term = self._terminal_for([_chat_final_frame("r1", "s1", text="NO_REPLY")])
+		self.assertEqual((term[0], term[1]["text"]), ("relay:final", "Okay."))
+
+	def test_a_lifecycle_error_or_an_error_stop_reason_stays_a_failure_after_an_end(self):
+		term = self._terminal_for(
+			[
+				self._lifecycle("error", error="provider down (503)"),
+				self._lifecycle("end"),
+				_chat_failed_final_frame("r1", "s1"),
+			]
+		)
+		self.assertEqual((term[0], term[1]["state"]), ("relay:error", "failed_final"))
+		self.assertIn("503", term[1]["error"])
+		term = self._terminal_for(
+			[self._lifecycle("end"), _chat_failed_final_frame("r1", "s1", stop_reason="error")]
+		)
+		self.assertEqual(term[1]["error"], FAILED_FINAL_ERROR)
+
+	def test_a_normal_answer_is_unchanged(self):
+		term = self._terminal_for([self._lifecycle("end"), _chat_final_frame("r1", "s1", text="All done.")])
+		self.assertEqual((term[0], term[1]["text"]), ("relay:final", "All done."))
+
 	def test_final_without_a_message_is_a_terminal_error(self):
 		# Repro 1: a hard provider failure (429, failover chain exhausted) ends the
 		# run with a chat final that carries no assistant message at all.

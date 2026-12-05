@@ -2,8 +2,10 @@ import { createRouter, createWebHistory } from "vue-router";
 import { isWorkspaceReady } from "@/onboarding/readiness.js";
 import { createPreloadErrorHandler } from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
-// home, D33); every other page is a route-level dynamic import.
-import ChatView from "@/views/ChatView.vue";
+// home, D33); every other page is a route-level dynamic import. The chat routes render
+// the Agents frame, which renders ChatView and adds the agent strip and panel only for an
+// agent thread (the Agents chrome itself loads on demand).
+import AgentThreadFrame from "@/pages/agents/AgentThreadFrame.vue";
 
 // Both flags are boot-time globals (jarvis/www/jarvis.py:90-95), frozen for the
 // page's life — so this is a plain function, not a reactive check. Exported
@@ -35,8 +37,8 @@ const routes = [
 		name: "SharedConversation",
 		component: () => import("@/views/SharedChatView.vue"),
 	},
-	{ path: "/", name: "Chat", component: ChatView, meta: { chat: true } },
-	{ path: "/c/:id", name: "Conversation", component: ChatView, meta: { chat: true } },
+	{ path: "/", name: "Chat", component: AgentThreadFrame, meta: { chat: true } },
+	{ path: "/c/:id", name: "Conversation", component: AgentThreadFrame, meta: { chat: true } },
 	// /skills renders the two-tab shell (Skills | Learning). The name stays
 	// "SkillsList" so every router.push({name:'SkillsList'}), the sidebar link,
 	// the command palette and SkillsList's own breadcrumb keep resolving here;
@@ -237,6 +239,12 @@ const routes = [
 	{
 		path: "/agents",
 		name: "AgentsList",
+		component: () => import("@/pages/agents/AgentsHome.vue"),
+	},
+	// The marketplace (the former /agents page). Static, so it is registered before /agents/:slug.
+	{
+		path: "/agents/marketplace",
+		name: "AgentsMarketplace",
 		component: () => import("@/pages/agents/AgentsList.vue"),
 	},
 	// Billing — the in-SPA replacement for the retired
@@ -267,9 +275,9 @@ const routes = [
 	// Legacy round-2 tab routes — static, registered BEFORE :slug (§9). Point at
 	// the current hash-tabs (mine→Installed, activity→Activity); admin is now a
 	// per-agent detail tab, so it falls back to the catalog.
-	{ path: "/agents/mine", redirect: "/agents#installed" },
-	{ path: "/agents/activity", redirect: "/agents#activity" },
-	{ path: "/agents/admin", redirect: "/agents" },
+	{ path: "/agents/mine", redirect: "/agents/marketplace#installed" },
+	{ path: "/agents/activity", redirect: "/agents/marketplace#activity" },
+	{ path: "/agents/admin", redirect: "/agents/marketplace" },
 	{
 		path: "/agents/:slug",
 		name: "AgentDetail",

@@ -295,13 +295,23 @@ scheduler_events = {
 			"jarvis.chat.collaboration_recovery.sweep",
 			# Re-queue trigger evaluations held back by an image-update hold once it lifts.
 			"jarvis.triggers.llm_action.release_held",
+			# Kept computer work folders (Amendments 30): queue a check of each open computer
+			# (a save every 5 minutes when it changed, the final save of one that is going).
+			# Only enqueues; one config read when the site keeps nothing.
+			"jarvis.agents.computer_keep.tick",
 		],
 		"*/5 * * * *": [
+			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
+			"jarvis.agents.telegram_cards.expire_cards",
+			# Telegram group ask cards past their 10 minutes: closed, one line in the group (Amendments 29).
+			"jarvis.agents.telegram_groups.expire_asks",
 			# Payment Calendar cache: janitor, then enqueue the refreshes that are due. It only
 			# enqueues; with the cache off and no cache rows it returns after one Singles read.
 			"jarvis.payment_calendar.cache.tick",
 			# Document Intake: start Queued files whose job was lost or found no slot.
 			"jarvis.intake.worker.pump",
+			# Agent routines: start the schedule routines that are due (bounded per tick).
+			"jarvis.agents.triggers.run_due_routines",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
 			# Phase-0 admission backstop (chat concurrency, WP-0): reclaim lost
 			# reservations, reconcile dispatching Turn rows against Message truth,
@@ -417,6 +427,11 @@ scheduler_events = {
 			# SWEEP_TIME_BUDGET_S.
 			# Cheap no-op (one query on a small table) when nothing is due.
 			"jarvis.chat.agent_scheduler.run_due_agent_audits",
+			# Start any user agents whose schedule is due, each as its owner, in a new
+			# chat bound to the agent. Fails closed for Administrator, Guest, disabled
+			# owners and the site flag off. No-op while Jarvis Settings.enable_user_agents
+			# is off. See jarvis/chat/user_agent_scheduler.py.
+			"jarvis.chat.user_agent_scheduler.run_due_user_agents",
 			# Feedback outbox retry (admin-v2#715 F17): re-send stored feedback that
 			# admin has not acknowledged yet, with backoff, at most 6 rows a run, and
 			# stop at the first transient failure. Self-gating (skips a bench with no
@@ -450,7 +465,7 @@ scheduler_events = {
 		# operable: when re-enabled, this tick is the scheduler entry that starts due
 		# Queued runs and drives stale-run recovery. ``schedule_app_learning`` is
 		# likewise conditional (refuses while retired, schedules when re-enabled).
-		"*/10 * * * *": ["jarvis.learning.app_analysis.tick"],
+		"*/10 * * * *": ["jarvis.learning.app_analysis.tick", "jarvis.agents.runner.reap_stuck_runs"],
 		# Payment Calendar shadow (S2): starts or resumes the night's reader-vs-today comparison, 02:00-05:59
 		# site time. ONE entry: Frappe keeps one Scheduled Job Type per method, so a second one would replace it.
 		"*/15 2-5 * * *": ["jarvis.payment_calendar.shadow.dispatch"],
@@ -542,6 +557,10 @@ scheduler_events = {
 		# Jarvis Pending Action purge (D3): settled terminal rows older than 7 days,
 		# in committed batches; never Pending/Executing or a held row still resuming.
 		"jarvis.chat.pending_actions.purge",
+		"jarvis.agents.channels.purge_link_codes",  # Telegram link codes used or expired over a day ago.
+		"jarvis.agents.telegram_buttons.purge",  # Telegram next-step buttons expired over a day ago.
+		"jarvis.agents.telegram_groups.purge_asks",  # Telegram group ask rows over 30 days old (Amendments 29).
+		"jarvis.agents.computer_keep.purge_unused",  # kept computer work folders unused 30 days (Amendments 30).
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.
@@ -685,6 +704,14 @@ after_request.append("jarvis.activity_actions.record_request")
 # handler filters to Org scope itself and no-ops when the tenant is
 # unreachable — it never raises into the save path).
 _WIKI_MIRROR_SYNC = "jarvis.chat.wiki_mirror.on_wiki_page_change"
+# A connector added, removed or switched changes which agents get the connected-app tools.
+_CONNECTOR_SYNC = "jarvis.chat.user_agent_sync.on_connector_changed"
+doc_events["Jarvis Connector"] = {
+	"after_insert": _CONNECTOR_SYNC,
+	"on_update": _CONNECTOR_SYNC,
+	"on_trash": _CONNECTOR_SYNC,
+}
+
 doc_events["Jarvis Wiki Page"] = {
 	"after_insert": _WIKI_MIRROR_SYNC,
 	"on_update": _WIKI_MIRROR_SYNC,
@@ -710,12 +737,23 @@ doc_events["User"] = {
 		"jarvis.chat.sharing.on_user_update",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_update",
+		"jarvis.agents.channels.on_user_update",
+		"jarvis.agents.computer.on_user_update",
 	],
 	"on_trash": [
 		"jarvis.chat.sharing.on_user_trash",
 		"jarvis.chat.approval_reviewers.on_user_update",
 		"jarvis.payment_calendar.lifecycle.on_user_trash",
+		"jarvis.agents.lifecycle.on_user_trash",
 	],
+}
+
+# Agents framework F6: an agent change or delete drops the channel sessions and cached
+# sender lookups of people who may no longer use it (access is still checked on every call).
+doc_events["Jarvis User Agent"] = {
+	# an unshare switches the routines of people who lost the agent off (agents.lifecycle)
+	"on_update": ["jarvis.agents.channels.on_agent_update", "jarvis.agents.lifecycle.on_agent_update"],
+	"on_trash": "jarvis.agents.channels.on_agent_trash",
 }
 
 doc_events["Jarvis Approval Request"] = {
@@ -840,6 +878,11 @@ for _trigger_event in (
 	"on_update_after_submit",
 ):
 	_merge_doc_event(_star_doc_events, _trigger_event, _TRIGGER_DISPATCH)
+
+# Agent routines: start document-event routines. One cached map read per save when the
+# doctype has no routine; never raises into the save (jarvis.agents.triggers.on_doc_event).
+for _routine_event in ("after_insert", "on_update", "on_submit"):
+	_merge_doc_event(_star_doc_events, _routine_event, "jarvis.agents.triggers.on_doc_event")
 
 # Document Intake: watch File uploads (folder rules on insert, record rules when a
 # file gets attached to a saved record). No-op unless an Intake rule exists.
@@ -1186,6 +1229,59 @@ has_permission.update(
 	}
 )
 
+# Agents framework: a person's routines, runs, run steps, agent memory and channel
+# links stay theirs. The role rows are System Manager only (Jarvis User also owns
+# routines); these hooks scope every list read to the person's own rows, so the
+# agent's generic read tools never reach a colleague's rows.
+_AF_DOCTYPES = "jarvis.jarvis.doctype"
+permission_query_conditions.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.get_permission_query_conditions"
+		for dt, mod in (
+			("Jarvis Agent Memory", "jarvis_agent_memory"),
+			("Jarvis Routine", "jarvis_routine"),
+			("Jarvis Routine Run", "jarvis_routine_run"),
+			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
+			("Jarvis Channel Link", "jarvis_channel_link"),
+			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+			("Jarvis Computer Session", "jarvis_computer_session"),
+			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Computer File", "jarvis_computer_file"),
+			("Jarvis Web Action", "jarvis_web_action"),
+			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
+		)
+	}
+)
+# Jarvis User Agent: owner, people it is shared with (read), Administrator; no System Manager pass.
+permission_query_conditions["Jarvis User Agent"] = (
+	"jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent.get_permission_query_conditions"
+)
+has_permission["Jarvis User Agent"] = (
+	"jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent.has_permission"
+)
+has_permission.update(
+	{
+		dt: f"{_AF_DOCTYPES}.{mod}.{mod}.has_permission"
+		for dt, mod in (
+			("Jarvis Agent Memory", "jarvis_agent_memory"),
+			("Jarvis Routine", "jarvis_routine"),
+			("Jarvis Routine Run", "jarvis_routine_run"),
+			("Jarvis Routine Run Step", "jarvis_routine_run_step"),
+			("Jarvis Channel Link", "jarvis_channel_link"),
+			("Jarvis Channel Link Code", "jarvis_channel_link_code"),
+			("Jarvis Computer Session", "jarvis_computer_session"),
+			("Jarvis Computer Action", "jarvis_computer_action"),
+			("Jarvis Computer File", "jarvis_computer_file"),
+			("Jarvis Web Action", "jarvis_web_action"),
+			("Jarvis Site Login", "jarvis_site_login"),
+			("Jarvis Site Login Agent", "jarvis_site_login_agent"),
+			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
+		)
+	}
+)
+
 # ---------------------------------------------------------------------------
 # llm_switch (jarvis#1425 follow-up)
 # ---------------------------------------------------------------------------
@@ -1291,6 +1387,10 @@ persistent_cache_keys = [
 	"jarvis:activity_flood:",  # App-action dedupe (5 min) and per-person cap (1 min) must survive the clear.
 	"jarvis:activity_seen:",  # The 24 h app-action health counters (activity_actions) must survive it too.
 	"jarvis:report_snapshot",  # Report snapshot rows, meta, index, reload lock and rate survive the 5-minute full cache clear.
+	"jarvis:agent_runs:",  # The daily run budget per agent and person (agents.door) must survive the 5-minute clear.
+	"jarvis:chlink_tries:",  # The Telegram link try limit (5 per sender per hour) must survive the 5-minute clear.
+	"jarvis:agent_routine_starts:",  # The hourly start cap per routine (agents.runner) must survive the clear.
+	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

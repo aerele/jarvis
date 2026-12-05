@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { computed, nextTick, ref, watch } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { toolFailureCopy } from "@/lib/actionSummary";
+import { clearAgentThread, syncAgentThread } from "@/lib/agentThread";
 import { conversationLoadFailure } from "@/lib/conversationLoadFailure";
 import { heldNewestSeq, mergeNewestPage, refreshNames } from "@/lib/historyPaging";
 import { streamingRowIsLive } from "@/lib/silentRun";
@@ -70,6 +71,8 @@ function harness(rows) {
 		nextTick,
 		toolFailureCopy,
 		streamingRowIsLive,
+		clearAgentThread,
+		syncAgentThread,
 		conversationLoadFailure,
 		heldNewestSeq,
 		mergeNewestPage,

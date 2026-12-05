@@ -17,8 +17,8 @@
 				<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
 					<defs>
 						<linearGradient :id="gradId" x1="0" y1="0" x2="1" y2="1">
-							<stop offset="0%" stop-color="#6e8bff" />
-							<stop offset="100%" stop-color="#8b5cf6" />
+							<stop offset="0%" style="stop-color: var(--brand-1, #6e8bff)" />
+							<stop offset="100%" style="stop-color: var(--brand-2, #8b5cf6)" />
 						</linearGradient>
 					</defs>
 					<circle

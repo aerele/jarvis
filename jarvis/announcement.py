@@ -32,14 +32,17 @@ def _norm(field: str, value) -> str:
 	"""Comparable string form for the no-op-skip. The Datetime field is routed
 	through get_datetime so a stored ``datetime`` and the wire's string form of
 	the same instant compare equal - otherwise a set expiry would force a write
-	on every persist (H3). Everything else compares by its plain string."""
+	on every persist (H3). An empty and a minimum datetime both read as empty. Everything else compares by its plain string."""
 	if field == "announcement_expires_on":
 		if not value:
 			return ""
 		try:
-			return str(get_datetime(value))
+			stamp = get_datetime(value)
 		except Exception:
 			return str(value)
+		# A NULL Datetime single reads back as datetime(1, 1, 1): that is "no expiry",
+		# the same as the fresh value's "" (else every persist rewrote the settings).
+		return "" if not stamp or stamp.year <= 1 else str(stamp)
 	return str(value if value is not None else "")
 
 

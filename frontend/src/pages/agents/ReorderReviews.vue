@@ -4,7 +4,7 @@
 			<template #left-header
 				><Breadcrumbs
 					:items="[
-						{ label: 'Agents', route: { name: 'AgentsList' } },
+						{ label: 'Agents', route: { name: 'AgentsMarketplace' } },
 						{ label: 'Reorder reviews' },
 					]"
 			/></template>

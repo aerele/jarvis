@@ -18,10 +18,20 @@ their published names - no duplicates:
 """
 
 import hashlib
+import time
+from contextlib import contextmanager
 
 import frappe
 
-from jarvis import admin_client, announcement, compat, maintenance_notice, onboarding_contract, release_notice
+from jarvis import (
+	admin_client,
+	announcement,
+	compat,
+	maintenance_notice,
+	native_runtime,
+	onboarding_contract,
+	release_notice,
+)
 from jarvis.exceptions import (
 	AdminAuthError,
 	AdminRateLimitedError,
@@ -29,7 +39,8 @@ from jarvis.exceptions import (
 	AdminValidationError,
 )
 from jarvis.holiday_touch import policy as holiday_policy
-from jarvis.jarvis.pool_serialize import compute_pool_mode, pool_primary_model
+from jarvis.jarvis.pool_serialize import compute_pool_mode, pool_primary_model, subscription_only_models
+from jarvis.native_runtime import is_native_pool
 from jarvis.onboarding import _surface
 from jarvis.permissions import require_jarvis_access, require_jarvis_admin
 
@@ -47,6 +58,7 @@ SETTINGS = "Jarvis Settings"
 # suspension, a container restart) can stay hidden; the revision covers every
 # change this bench makes itself, immediately.
 _CHAT_GATE_CACHE_KEY = "jarvis:chat_readiness_gate"
+_NO_BOOKKEEPING_FLAG = "jarvis_gate_no_bookkeeping"
 _CHAT_GATE_CACHE_TTL_S = 30
 
 # Every LOCAL input that can change what admin answers about readiness. A change
@@ -362,6 +374,73 @@ def _apply_age_seconds(requested_at):
 		return None
 
 
+@contextmanager
+def no_gate_bookkeeping():
+	"""Run the chat gate without its Jarvis Settings bookkeeping (the notice mirrors and
+	the ready marker). ``send_message`` wraps its gate calls in this: a write made there
+	sits in the send's own transaction, and once the transaction holds a write the
+	conversation write can no longer be replayed after a snapshot conflict (1020), so
+	the user's message is lost. The readiness poll and the daily sync keep the mirrors.
+
+	Inside, the gate asks admin once: the first call holds admin's answer
+	(``_hold_gate``) and the send's later gate calls reuse it (``_held_gate``)."""
+	previous = frappe.flags.get(_NO_BOOKKEEPING_FLAG)
+	frappe.flags[_NO_BOOKKEEPING_FLAG] = True
+	try:
+		yield
+	finally:
+		frappe.flags[_NO_BOOKKEEPING_FLAG] = previous
+
+
+def _hold_gate(cache_key: str, **values) -> dict:
+	"""Keep admin's answer for the rest of this send: ``conn`` and ``raw`` (written by
+	``flush_gate_bookkeeping``) or the ``verdict`` of an unreachable admin."""
+	held = {"key": cache_key, "at": time.monotonic(), **values}
+	frappe.local.jarvis_gate_pending = held
+	return held
+
+
+def _held_gate(cache_key: str) -> dict | None:
+	"""The answer an earlier gate call of this send held, for the same local settings
+	and no older than the verdict cache; None outside ``no_gate_bookkeeping``."""
+	if not frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		return None
+	held = getattr(frappe.local, "jarvis_gate_pending", None)
+	if not held or held.get("key") != cache_key:
+		return None
+	if time.monotonic() - held["at"] > _CHAT_GATE_CACHE_TTL_S:
+		return None
+	return held
+
+
+def flush_gate_bookkeeping() -> None:
+	"""Write what a gate call held back inside ``no_gate_bookkeeping``, then cache a
+	Ready verdict so the next send asks admin nothing. ``send_message`` calls it after
+	its conversation write, where the transaction already holds writes and no replay is
+	left to protect. A send that exits before it caches nothing, so the next gate call
+	mirrors. Never raises: bookkeeping must not fail a send."""
+	held = getattr(frappe.local, "jarvis_gate_pending", None)
+	if not held or "conn" not in held or held.get("flushed"):
+		return
+	held["flushed"] = True  # the send's later gate calls reuse it and write nothing again
+	conn = held["conn"]
+	try:
+		_mirror_connection(conn)
+		if conn.get("chat_readiness") == "Ready":
+			_mark_chat_ready(held["raw"])
+	except Exception:
+		# Not cached either: the next gate call fetches and mirrors again.
+		frappe.log_error(title="gate bookkeeping after send failed", message=frappe.get_traceback())
+		return
+	if "notice" in held:
+		try:
+			frappe.cache().set_value(
+				held["key"], {"notice": held["notice"]}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S
+			)
+		except Exception:
+			pass  # a missed cache write only costs the next gate call one fetch
+
+
 def _write_is_durable() -> bool:
 	"""Would a write made right now survive the end of this request?
 
@@ -372,6 +451,8 @@ def _write_is_durable() -> bool:
 	for nothing. The paths that matter are POSTs (the SPA's readiness call, a chat
 	send) and background jobs, which is where the marker actually becomes durable.
 	"""
+	if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		return False
 	request = getattr(frappe.local, "request", None)
 	if request is None:
 		return True  # background job, CLI, test: no request to be rolled back
@@ -513,6 +594,41 @@ def _network_check_of(conn) -> dict:
 	return {key: str(raw.get(key) or "") for key in _NETWORK_CHECK_KEYS}
 
 
+def _mirror_connection(conn: dict) -> None:
+	"""Write the control plane's notices, redaction rules and policies from one
+	get_connection payload onto Jarvis Settings. Idempotent: each persist skips an
+	unchanged value."""
+	# Refresh the locally-mirrored release notice on this gate's cadence so an
+	# active user sees an activate/clear without waiting for the daily sync.
+	release_notice.persist(conn.get("release_notice") or {})
+	# Same cadence: mirror the fleet-wide operator announcement for the soft banner.
+	announcement.persist(conn.get("announcement") or {})
+	# Same cadence for the maintenance hold. Marker-aware (see persist_from_connection): an
+	# old/rolled-back CP (no marker) clears; present key = authoritative; an absent key on a
+	# current CP = transient -> keep last-known, so a partial payload can't clear a live hold.
+	maintenance_notice.persist_from_connection(conn)
+	# Same cadence: mirror the backend-owned egress redaction rules for the chat backstop.
+	from jarvis.chat import egress_rules
+
+	egress_rules.persist(conn.get("redaction_patterns"))
+
+	# Same cadence: mirror the operator's holiday-touch policy. daily=False: the gate runs
+	# about every 30 s, so it writes only on change and never stamps the sync time. Skipped
+	# when the request will not commit (the desk's boot GET is rolled back): the write would
+	# be discarded and would take a row lock on Jarvis Settings for nothing. persist never raises.
+	if _write_is_durable():
+		holiday_policy.persist(conn, daily=False)
+		try:
+			native_runtime.persist(conn)
+		except Exception:
+			# Bookkeeping must never block chat.
+			frappe.log_error(title="native_runtime.persist failed", message=frappe.get_traceback())
+	# Admin names a newer container (a move): heal in the background. Never raises.
+	from jarvis import connection_heal
+
+	connection_heal.consider(conn, "gate")
+
+
 def _admin_chat_gate() -> dict:
 	"""Last managed ready-gate: ask admin whether the customer's container is
 	actually provisioned enough to serve chat. v1-tolerant.
@@ -557,15 +673,26 @@ def _admin_chat_gate() -> dict:
 		# Tolerate the pre-upgrade shape (a bare 1) rather than re-asking admin.
 		notice = cached.get("notice") if isinstance(cached, dict) else {}
 		return {"ready": True, "reason": None, "billing_notice": notice or {}}
+	held = _held_gate(cache_key)
+	if held and "verdict" in held:
+		return dict(held["verdict"])  # admin did not answer a moment ago in this send
 	try:
-		conn = admin_client.get_connection(timeout_s=8) or {}
+		conn = held["conn"] if held else (admin_client.get_connection(timeout_s=8) or {})
 	except Exception as err:
 		# A site whose account was reconnected elsewhere fails auth here forever, so
 		# failing open sends it into a chat that cannot work. Ask the one question it
 		# can still ask before deciding.
 		moved = _site_replacement()
 		if moved.get("replaced"):
-			return {"ready": False, "reason": "site_replaced", "replaced_notice": moved, "billing_notice": {}}
+			verdict = {
+				"ready": False,
+				"reason": "site_replaced",
+				"replaced_notice": moved,
+				"billing_notice": {},
+			}
+			if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+				_hold_gate(cache_key, verdict=verdict)
+			return verdict
 		diag_code, retryable = _diagnostic_class(err)
 		verdict = _admin_unreachable_verdict(raw, diag_code=diag_code, retryable=retryable)
 		if verdict.get("reason") == _UNCONFIRMED_REASON:
@@ -579,30 +706,18 @@ def _admin_chat_gate() -> dict:
 				{"unconfirmed": True, "diag_code": diag_code, "retryable": retryable},
 				expires_in_sec=_UNCONFIRMED_CACHE_TTL_S,
 			)
+		if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+			# The send's next gate call answers the same, without a second time-out.
+			_hold_gate(cache_key, verdict=verdict)
 		return verdict
-	# Refresh the locally-mirrored release notice on this gate's cadence so an
-	# active user sees an activate/clear without waiting for the daily sync.
-	release_notice.persist(conn.get("release_notice") or {})
-	# Same cadence: mirror the fleet-wide operator announcement for the soft banner.
-	announcement.persist(conn.get("announcement") or {})
-	# Same cadence for the maintenance hold. Marker-aware (see persist_from_connection): an
-	# old/rolled-back CP (no marker) clears; present key = authoritative; an absent key on a
-	# current CP = transient -> keep last-known, so a partial payload can't clear a live hold.
-	maintenance_notice.persist_from_connection(conn)
-	# Same cadence: mirror the backend-owned egress redaction rules for the chat backstop.
-	from jarvis.chat import egress_rules
-
-	egress_rules.persist(conn.get("redaction_patterns"))
-	# Same cadence: mirror the operator's holiday-touch policy. daily=False: the gate runs
-	# about every 30 s, so it writes only on change and never stamps the sync time. Skipped
-	# when the request will not commit (the desk's boot GET is rolled back): the write would
-	# be discarded and would take a row lock on Jarvis Settings for nothing. persist never raises.
-	if _write_is_durable():
-		holiday_policy.persist(conn, daily=False)
-	# Admin names a newer container (a move): heal in the background. Never raises.
-	from jarvis import connection_heal
-
-	connection_heal.consider(conn, "gate")
+	if frappe.flags.get(_NO_BOOKKEEPING_FLAG):
+		# Inside a send's transaction: keep the payload, and the send writes it once
+		# its own conversation write is down (flush_gate_bookkeeping), which also caches
+		# the verdict. A send that never gets that far caches nothing, so the next gate
+		# call outside a send fetches and mirrors.
+		held = held or _hold_gate(cache_key, conn=conn, raw=raw)
+	else:
+		_mirror_connection(conn)
 	notice = conn.get("billing_notice") or {}
 	if "chat_readiness" in conn and conn["chat_readiness"] != "Ready":
 		# Authority-repair incident (review plan 04 P0-6): admin's strict resolver
@@ -684,7 +799,10 @@ def _admin_chat_gate() -> dict:
 	# must not be promoted into the cohort whose chat survives an outage.
 	if conn.get("chat_readiness") == "Ready":
 		_mark_chat_ready(raw)
-	cache.set_value(cache_key, {"notice": notice}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S)
+	if held is not None:
+		held["notice"] = notice  # cached by flush_gate_bookkeeping, after the mirrors
+	else:
+		cache.set_value(cache_key, {"notice": notice}, expires_in_sec=_CHAT_GATE_CACHE_TTL_S)
 	return {"ready": True, "reason": None, "billing_notice": notice}
 
 
@@ -1402,6 +1520,10 @@ def get_llm_usage() -> dict:
 	require_jarvis_admin()
 	settings = frappe.get_single("Jarvis Settings")
 	if not getattr(settings, "proxy_active", 0):
+		# A native tenant (no sidecars) has no proxy ledger in any shape: its api-key legs
+		# are priced here and its sign-in legs show tokens only.
+		if is_native_pool(settings):
+			return _direct_llm_usage(settings)
 		# Blank/unset llm_auth_mode coerces to "api_key" — the field is reqd with
 		# that default, and the two other reads in this file (account.py:688, :1511)
 		# treat a blank the same way, so a legacy row with no auth mode must still
@@ -1422,10 +1544,14 @@ def get_llm_usage() -> dict:
 	return data
 
 
-def _direct_llm_usage() -> dict:
+def _direct_llm_usage(settings=None) -> dict:
 	"""Real cost for a DIRECT (BYO api-key, no Bifrost sidecar) tenant: this
 	month's tenant-wide per-model token totals, priced off the admin
 	catalog's ``input_price_per_1m_usd`` / ``output_price_per_1m_usd``.
+
+	With ``settings`` of a native-pool tenant, a model served only by a chat sign-in is
+	listed with its tokens and ``cost_usd`` 0 (``subscription: True``) and stays out of the
+	total: a plan has no per-token price.
 
 	Returns the SAME shape ``get_llm_usage`` returns for a proxied tenant, so
 	the Billing/Metering chart renders it with no frontend change - see
@@ -1434,6 +1560,7 @@ def _direct_llm_usage() -> dict:
 	from jarvis.chat import pricing, usage
 
 	month = usage.current_month_key()
+	plan_models = subscription_only_models(settings) if settings is not None else set()
 	per_model = []
 	tokens_in_total = 0
 	tokens_out_total = 0
@@ -1442,17 +1569,19 @@ def _direct_llm_usage() -> dict:
 		model = row.get("model")
 		tokens_in = int(row.get("in_") or 0)
 		tokens_out = int(row.get("out_") or 0)
-		price_in, price_out = pricing.price_for_model(model)
+		on_plan = model in plan_models
+		price_in, price_out = (0.0, 0.0) if on_plan else pricing.price_for_model(model)
 		cost = (tokens_in / 1_000_000) * price_in + (tokens_out / 1_000_000) * price_out
-		per_model.append(
-			{
-				"model": model,
-				"provider": "",
-				"tokens_in": tokens_in,
-				"tokens_out": tokens_out,
-				"cost_usd": round(cost, 6),
-			}
-		)
+		entry = {
+			"model": model,
+			"provider": "",
+			"tokens_in": tokens_in,
+			"tokens_out": tokens_out,
+			"cost_usd": round(cost, 6),
+		}
+		if on_plan:
+			entry["subscription"] = True
+		per_model.append(entry)
 		tokens_in_total += tokens_in
 		tokens_out_total += tokens_out
 		cost_total += cost

@@ -2,7 +2,8 @@
 // Renders the server-built "what will change" summary (F9) for a parked write's
 // approval sheet - replacing the raw-JSON dump. The structured card comes from
 // jarvis/chat/confirm_card.py (kind = create | update | bulk_update | verb | email |
-// bulk_email | share | assign | skill | wiki | method | batch_create | import),
+// bulk_email | share | assign | skill | wiki | method | batch_create | import |
+// change | agent | routine),
 // already perm-filtered + size-capped + secret-masked server-side. Logic
 // (verbSentence) is the SAME helper the desktop uses (@shared). All values render
 // as escaped text; the raw dry-run JSON stays behind a Details expander.
@@ -18,6 +19,7 @@
 // ``multiline`` value in its own block, an update's ``lines`` diff beside the full
 // texts).
 import { computed } from "vue";
+import { Badge } from "frappe-ui";
 
 import {
 	cardBannerOf,
@@ -481,6 +483,223 @@ function tableNote(t) {
 				<summary>{{ card.mode === "replace" ? "New body" : "Added section" }}</summary>
 				<pre class="jv-pc-body">{{ card.body }}</pre>
 			</details>
+		</template>
+
+		<!-- The agent needs a sign-in. The form lives in the web app, so the phone only says so;
+		     the card never carries a secret. -->
+		<template v-else-if="card.kind === 'login_request'">
+			<div class="jv-pc-head">Sign in to {{ card.host }}</div>
+			<p class="jv-pc-consequence">
+				Open Jarvis on the web to sign in. Your password stays out of the chat.
+			</p>
+		</template>
+
+		<!-- everyday writes (Amendments 15): a plain headline, the records, and the exact
+		     text or tag that will be written, whole. Escaped text only, never v-html. -->
+		<template v-else-if="card.kind === 'change'">
+			<div class="jv-pc-head">{{ card.headline }}</div>
+			<div v-if="card.count > 1" class="jv-pc-kv">
+				<span>Records</span><b>{{ card.count }}</b>
+			</div>
+			<ul v-if="card.count > 1" class="jv-pc-list">
+				<li v-for="(t, i) in card.targets" :key="'ct' + i">{{ t }}</li>
+			</ul>
+			<div v-for="(r, i) in card.rows || []" :key="'cr' + i" class="jv-pc-kv">
+				<span>{{ r.label }}</span
+				><b style="white-space: pre-line">{{ r.value }}</b>
+			</div>
+			<template v-if="card.old_text">
+				<div class="jv-pc-kv">
+					<span>{{ card.old_text.label }}</span>
+				</div>
+				<pre class="jv-pc-body">{{ card.old_text.body }}</pre>
+			</template>
+			<template v-if="card.text">
+				<div class="jv-pc-kv">
+					<span>{{ card.text.label }}</span>
+				</div>
+				<pre class="jv-pc-body">{{ card.text.body }}</pre>
+			</template>
+		</template>
+
+		<!-- save_agent (Amendments 9): exactly what is saved. A new agent shows every
+		     setting; an update shows what changes and the counts of what stays. -->
+		<template v-else-if="card.kind === 'agent'">
+			<div class="jv-pc-head">
+				{{ card.action === "update" ? "Update agent" : "Create agent" }} ·
+				{{ card.action === "update" ? card.current_name : card.name }}
+			</div>
+			<div
+				v-if="card.action === 'update' && card.name !== card.current_name"
+				class="jv-pc-kv"
+			>
+				<span>New name</span><b>{{ card.name }}</b>
+			</div>
+			<div v-if="card.shared_with > 0" class="jv-pc-warn">
+				Shared with {{ card.shared_with }} people or roles
+			</div>
+			<div class="jv-pc-kv">
+				<span>State</span>
+				<b
+					><Badge
+						:label="card.enabled ? 'On' : 'Off'"
+						:theme="card.enabled ? 'green' : 'gray'"
+						variant="subtle"
+						size="sm"
+				/></b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>Model</span><b>{{ card.model_changed ? card.model : "Unchanged" }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
+			</div>
+			<template v-if="card.tools.changed">
+				<!-- A level (Amendments 15): its label and plain lines, never tool names.
+				     The level fully determines the tools, and the call carries the level. -->
+				<template v-if="card.ability_lines?.length">
+					<div class="jv-pc-kv">
+						<span>Can do</span>
+						<b
+							><Badge
+								:label="card.ability_label"
+								theme="blue"
+								variant="subtle"
+								size="sm"
+						/></b>
+					</div>
+					<ul class="jv-pc-list">
+						<li v-for="l in card.ability_lines" :key="'al' + l">{{ l }}</li>
+					</ul>
+				</template>
+				<template v-else>
+					<div v-if="!card.tools.count" class="jv-pc-kv">
+						<span>Tools</span><b>None</b>
+					</div>
+					<template v-if="card.tools.read.length">
+						<div class="jv-pc-kv">
+							<span>Can read</span><b>{{ card.tools.read.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.read" :key="'r' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.write.length">
+						<div class="jv-pc-kv">
+							<span
+								><Badge
+									label="Can change or send"
+									theme="orange"
+									variant="subtle"
+									size="sm"
+							/></span>
+							<b>{{ card.tools.write.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.write" :key="'w' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.files?.length">
+						<div class="jv-pc-kv">
+							<span>Makes files</span><b>{{ card.tools.files.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.files" :key="'f' + t">{{ t }}</li>
+						</ul>
+					</template>
+					<template v-if="card.tools.routines?.length">
+						<div class="jv-pc-kv">
+							<span>Adds routines to itself</span
+							><b>{{ card.tools.routines.length }}</b>
+						</div>
+						<ul class="jv-pc-list">
+							<li v-for="t in card.tools.routines" :key="'o' + t">{{ t }}</li>
+						</ul>
+					</template>
+				</template>
+			</template>
+			<div v-else class="jv-pc-kv">
+				<span>Tools: unchanged ({{ card.tools.count }})</span>
+			</div>
+			<template v-if="card.connector_actions.changed && card.connector_actions.count">
+				<div class="jv-pc-kv">
+					<span>Connector actions</span>
+					<b
+						><Badge
+							label="Can change or send"
+							theme="orange"
+							variant="subtle"
+							size="sm"
+					/></b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(a, i) in card.connector_actions.items" :key="'a' + i">
+						{{ a.label }}: {{ a.action }}
+					</li>
+				</ul>
+			</template>
+			<div v-else-if="!card.connector_actions.changed" class="jv-pc-kv">
+				<span>Connector actions: unchanged ({{ card.connector_actions.count }})</span>
+			</div>
+			<template v-if="card.skills.changed && card.skills.count">
+				<div class="jv-pc-kv">
+					<span>Skills</span><b>{{ card.skills.count }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="s in card.skills.items" :key="'s' + s">{{ s }}</li>
+				</ul>
+			</template>
+			<div v-else-if="!card.skills.changed" class="jv-pc-kv">
+				<span>Skills: unchanged ({{ card.skills.count }})</span>
+			</div>
+			<template v-if="card.instructions.changed">
+				<div class="jv-pc-kv"><span>Instructions</span></div>
+				<pre class="jv-pc-body">{{ card.instructions.text }}</pre>
+			</template>
+			<div v-else class="jv-pc-kv"><span>Instructions: unchanged</span></div>
+		</template>
+
+		<!-- save_routine (Amendments 9): the agent, when it runs, every step, what
+		     approving its writes will do, the caps. Always saved switched off. -->
+		<template v-else-if="card.kind === 'routine'">
+			<div class="jv-pc-head">Save routine · {{ card.title }}</div>
+			<div class="jv-pc-kv">
+				<span>Agent</span><b>{{ card.agent_name }}</b>
+			</div>
+			<div v-if="card.agent_owner" class="jv-pc-kv">
+				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
+			</div>
+			<div
+				v-if="card.trigger.schedule_custom && card.trigger.cron"
+				data-raw-schedule
+				class="text-xs text-ink-gray-5"
+			>
+				{{ card.trigger.cron }}
+			</div>
+			<div v-if="card.trigger.next_run" class="jv-pc-kv">
+				<span>First run once switched on</span><b>{{ card.trigger.next_run }}</b>
+			</div>
+			<div v-if="card.trigger.condition" class="jv-pc-kv">
+				<span>Only if</span><b>{{ card.trigger.condition }}</b>
+			</div>
+			<div class="jv-pc-kv"><span>Steps</span></div>
+			<ol class="jv-pc-list">
+				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
+			</ol>
+			<ul v-if="card.will.length" class="jv-pc-list">
+				<li v-for="(w, i) in card.will" :key="'wl' + i">{{ w }}</li>
+			</ul>
+			<div class="jv-pc-kv">
+				<span>Each run</span
+				><b>Up to {{ card.max_items }} items and {{ card.max_model_calls }} model calls</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>Saved switched off</span>
+				<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+			</div>
 		</template>
 
 		<template v-else-if="card.kind === 'method'">

@@ -135,6 +135,19 @@ SLICE_BLOCK_S = 0.2
 # acks; on expiry the mux raises the `ack-timeout` sentinel → park recovering.
 ACK_TIMEOUT_S = 15.0
 
+# R2: a successor hop finds a turn claimed (`dispatching`) whose chat.send ack died with
+# the previous hop. It sends the same request again under the same idempotency key: the
+# runtime answers a repeated key from its record of the first request and never starts a
+# second run ("being admitted, retry" while it still admits, then `in_flight` or the
+# cached ack). "Being admitted, retry" is retried every ADOPT_RETRY_S within the ack
+# window; any other refusal, or no answer, parks the turn `recovering` (ack-timeout). A claim older than
+# ADOPT_MAX_AGE_S (the pump was gone for minutes) is parked, not sent again. The runtime
+# keeps a finished key in memory for 300 s (DEDUPE_TTL_MS) and after that answers a
+# repeat from the transcript's `<key>:user` entry; the age limit stays inside the memory
+# window with margin all the same.
+ADOPT_RETRY_S = 1.0
+ADOPT_MAX_AGE_S = 240
+
 # #773 per-write lease admission. A gateway write may wait IO_GATE_WAIT_S (5) for the
 # socket and take IO_WRITE_TIMEOUT_S (10) to finish. It is started only when that,
 # plus IO_PRESEND_SLACK_S for the DB work between the check and the send, ends before
@@ -1179,6 +1192,18 @@ def chat_worker_status() -> dict:
 # --------------------------------------------------------------------------- #
 
 
+def _already_queued(job_id: str) -> bool:
+	"""The job is queued or running. Asking Frappe to dedupe it instead writes an ERROR log line
+	each time (the pump offers a queued turn again every few hundred ms). A failing check says no:
+	the enqueue then dedupes as before."""
+	try:
+		from frappe.utils.background_jobs import is_job_enqueued
+
+		return bool(is_job_enqueued(job_id))
+	except Exception:
+		return False
+
+
 def _default_dispatch_prepare(run_id: str, relay_target_id: str) -> None:
 	"""WP-1d SEAM 1 — prepare dispatcher. Enqueue the short prepare job (D1 stages
 	#16-#26 → queued->preparing->ready). WP-1d owns the job body + an
@@ -1196,11 +1221,14 @@ def _default_dispatch_prepare(run_id: str, relay_target_id: str) -> None:
 	``short`` when a dedicated short consumer is live, else the pre-#632 rule
 	(see the block comment above)."""
 	try:
+		job_id = f"jarvis-prepare::{run_id}::a{_attempt_suffix(run_id)}"
+		if _already_queued(job_id):
+			return
 		frappe.enqueue(
 			"jarvis.chat.prepare.run_prepare",
 			queue=_control_queue(),
 			timeout=HOP_TIMEOUT_S,
-			job_id=f"jarvis-prepare::{run_id}::a{_attempt_suffix(run_id)}",
+			job_id=job_id,
 			deduplicate=True,
 			run_id=run_id,
 			relay_target_id=relay_target_id,
@@ -1221,11 +1249,14 @@ def _default_enqueue_finalize(run_id: str, relay_target_id: str) -> None:
 
 	QUEUE (F1): routed via ``_control_queue`` (same rule as prepare)."""
 	try:
+		job_id = f"jarvis-finalize::{run_id}::a{_attempt_suffix(run_id)}"
+		if _already_queued(job_id):
+			return
 		frappe.enqueue(
 			"jarvis.chat.finalize.run_finalize",
 			queue=_control_queue(),
 			timeout=HOP_TIMEOUT_S,
-			job_id=f"jarvis-finalize::{run_id}::a{_attempt_suffix(run_id)}",
+			job_id=job_id,
 			deduplicate=True,
 			run_id=run_id,
 			relay_target_id=relay_target_id,
@@ -1740,6 +1771,20 @@ class _PendingAck:
 	deadline: float
 	rs: _RunState
 	drained_note_ids: list
+	# R2: set when this ack belongs to a re-send of an un-acked claim (the reconcile
+	# row); a failed re-send then retries or parks, never errors the turn.
+	adopted: _Adoption | None = None
+
+
+@dataclass
+class _Adoption:
+	"""R2: a claimed turn whose ack was lost with the previous hop, waiting for its
+	same-key re-send (``_flush_adoptions``). ``until`` (monotonic) bounds the retries:
+	the ack window, counted from the first re-send (None until then)."""
+
+	r: dict
+	due: float = 0.0
+	until: float | None = None
 
 
 @dataclass
@@ -1798,6 +1843,11 @@ class PumpContext:
 	peak_occupancy: int = 0  # max concurrent lanes this hop (C4 pump occupancy)
 	# OARF-5: in-flight RPCs the reactor polls (never blocks on) each slice.
 	pending_acks: dict[str, _PendingAck] = field(default_factory=dict)
+	# R2: claimed turns whose ack died with the previous hop, waiting to be re-sent.
+	pending_adoptions: dict[str, _Adoption] = field(default_factory=dict)
+	# R2: set once the hop is past its soft budget: no new chat.send, only the acks
+	# already out are waited for (up to the hard deadline) before the handoff.
+	sends_closed: bool = False
 	pending_recoveries: dict[str, _PendingRecovery] = field(default_factory=dict)
 	# #2583: quiet turns waiting for a bounded re-check: run_id -> (due monotonic, rechecks).
 	quiet_waits: dict[str, tuple[float, int]] = field(default_factory=dict)
@@ -1948,7 +1998,7 @@ def run_pump_hop(
 		_renew_lease(ctx)
 		_reconcile_on_start(ctx)
 		slices = 0
-		while _monotonic() < ctx.soft_deadline and _monotonic() < ctx.hard_deadline:
+		while _hop_continues(ctx):
 			try:
 				result = drain_slice(ctx)
 				op_errors = 0
@@ -2004,8 +2054,6 @@ def run_pump_hop(
 			if max_slices is not None and slices >= max_slices:
 				outcome = "max_slices"
 				break
-		else:
-			outcome = "handoff"
 		if outcome == "handoff":
 			_handoff(ctx)
 		elif outcome == "transport_closed":
@@ -2072,8 +2120,25 @@ def run_pump_hop(
 			io_deferrals=ctx.io_deferrals,
 			sends_returned=ctx.sends_returned,
 			abort_retries=ctx.abort_retries,
+			waited_for_ack=int(ctx.sends_closed),
 		)
 	return {"acquired": True, "exit": outcome, "epoch": epoch}
+
+
+def _hop_continues(ctx: PumpContext) -> bool:
+	"""The drain loop's budget. Before the soft budget: yes. Past it, the hop stays only
+	while a ``chat.send`` ack is still out (R2), sending nothing new, and never past the
+	hard deadline: an ack is processed by the hop whose connection it comes back on, so
+	the successor never inherits a claimed turn it cannot see acked."""
+	now = _monotonic()
+	if now >= ctx.hard_deadline:
+		return False
+	if now < ctx.soft_deadline:
+		return True
+	if not ctx.pending_acks:
+		return False
+	ctx.sends_closed = True
+	return True
 
 
 # --------------------------------------------------------------------------- #
@@ -2111,6 +2176,7 @@ def drain_slice(ctx: PumpContext) -> str:
 	"""
 	drain_wake(ctx.relay_target_id)
 	_flush_pending_observes(ctx)
+	_flush_adoptions(ctx)
 
 	# CDX-11 + CDX-17: issue -> POLL -> promote. ISSUE the due mid-hop capacity refresh
 	# (non-blocking), then RESOLVE it BEFORE promotion so an already-resolved refresh that
@@ -2121,7 +2187,9 @@ def drain_slice(ctx: PumpContext) -> str:
 	_maybe_refresh_capacity(ctx)
 	_poll_snapshot(ctx)  # CDX-11: fold a resolved refresh (or fail-close a timed-out one) pre-promote
 	promoted = _promote_queued(ctx)
-	dispatched = _dispatch_ready(ctx)  # OARF-5: issues chat.send acks, parks them (never blocks)
+	# OARF-5: issues chat.send acks, parks them (never blocks). R2: none once the hop is
+	# handing over; the successor dispatches them.
+	dispatched = 0 if ctx.sends_closed else _dispatch_ready(ctx)
 	pending_before = len(ctx.pending_acks) + len(ctx.pending_recoveries)
 	_poll_pending(ctx)  # OARF-5: resolve done acks/recovery tails; ack-timeout deadlines
 	# A turn advanced (ack -> streaming/errored, recovery tail settled) when the in-flight
@@ -2801,9 +2869,14 @@ def _settle_ack(ctx: PumpContext, pa: _PendingAck) -> bool:
 	try:
 		ack = pa.fut.result(0)
 	except AgentUnreachableError as exc:
+		if pa.adopted is not None:
+			_adopted_send_failed(ctx, pa, exc)
+			return False
 		_handle_ack_failure(ctx, pa.rs, exc)
 		return False
 	_on_ack_success(ctx, pa, ack)
+	if pa.adopted is not None:
+		_schedule_adopted_check(ctx, pa.rs.run_id)
 	return True
 
 
@@ -3730,7 +3803,138 @@ def _reconcile_one(ctx: PumpContext, r: dict, active_keys) -> None:
 		return
 
 	# dispatching / streaming — already re-stamped in place by lease_acquire.
+	if state == "dispatching" and not r.get("gateway_run_id"):
+		# R2: claimed, never acked. Its ack died with the previous hop's connection, and
+		# a re-attached ``dispatching`` lane drops every frame (each CAS needs
+		# ``streaming``). Ask the runtime again under the same key.
+		_adopt_unacked(ctx, r)
+		return
 	_reattach_or_recover(ctx, r, active_keys)
+
+
+def _adopt_unacked(ctx: PumpContext, r: dict) -> None:
+	"""R2: queue a same-key re-send of a claimed turn whose ack was lost in a hop
+	handoff (``_flush_adoptions`` sends it). A claim older than ``ADOPT_MAX_AGE_S`` is
+	parked ``recovering`` instead: the pump was gone for minutes and that route, not a
+	late repeat of the request, decides what happened to it."""
+	started = r.get("dispatching_at")
+	age = frappe.utils.time_diff_in_seconds(frappe.utils.now_datetime(), started) if started else None
+	if age is None or age > ADOPT_MAX_AGE_S:
+		_park_recovering(ctx, r["run_id"], reason="ack-timeout")
+		return
+	ctx.pending_adoptions[r["run_id"]] = _Adoption(r=r)
+
+
+def _flush_adoptions(ctx: PumpContext) -> None:
+	"""Send the due same-key re-sends (R2). Like every gateway write they wait for a
+	live transport and lease time (#773); a turn that cannot go now stays queued."""
+	if not ctx.pending_adoptions:
+		return
+	now = _monotonic()
+	for run_id, ad in list(ctx.pending_adoptions.items()):
+		if now < ad.due:
+			continue
+		if ctx.io_deferred or ctx.mux is None or ctx.mux.is_closed() or not _io_admit(ctx):
+			return
+		ctx.pending_adoptions.pop(run_id, None)
+		_resend_unacked(ctx, ad)
+
+
+def _resend_unacked(ctx: PumpContext, ad: _Adoption) -> None:
+	"""Send the claimed turn's request again, byte for byte (same key, message,
+	thinking, attachments), and park its ack like a fresh dispatch. The runtime keeps
+	one run per key: a repeat is answered from its record of the first request
+	(``in_flight``, the cached ack, or "being admitted, retry"), never run twice. The
+	ack then takes the usual ``dispatching -> streaming`` path."""
+	run_id = ad.r["run_id"]
+	turn = _read_dispatch_row(run_id)
+	if turn is None or turn["state"] != "dispatching" or turn.get("gateway_run_id"):
+		return  # settled, parked, stopped or acked meanwhile: nothing to adopt
+	if int(turn.get("pump_epoch") or 0) != ctx.epoch:
+		ts.lease_lost_exit(run_id)
+	dispatch = _load_dispatch(turn)
+	if turn.get("cancel_requested") or not dispatch["message"] or not dispatch["session_key"]:
+		# A Stop belongs to the cancel sweep (it aborts by session); a payload with no
+		# request is not repeated. Both keep the plain re-attach.
+		_reattach_lane(ctx, {**ad.r, "version": int(turn["version"])})
+		return
+	now = _monotonic()
+	if ad.until is None:
+		ad.until = now + _ack_window_s(dispatch)
+	rs = _RunState(
+		run_id=run_id,
+		conversation=turn["conversation"],
+		owner=frappe.db.get_value(CONV, turn["conversation"], "owner"),
+		assistant_message=turn.get("assistant_message"),
+		session_key=dispatch["session_key"],
+		version=int(turn["version"]),
+		send_key=_gateway_key(run_id, dispatch),
+		accept_ms=_dt_to_ms(turn.get("enqueued_at")),
+		stepped=True,  # steps from before the hop are unknown; never re-sent as empty
+	)
+	ctx.runs[run_id] = rs
+	ctx.peak_occupancy = max(ctx.peak_occupancy, len(ctx.runs))
+	try:
+		fut = ctx.mux.send_chat(
+			rs.session_key,
+			dispatch["message"],
+			rs.key,
+			_make_handler(ctx, rs),
+			timeout_s=ACK_TIMEOUT_S,
+			start_seq=int(turn.get("last_event_seq") or 0),
+			thinking=dispatch.get("thinking"),
+			attachments=dispatch.get("attachments"),
+		)
+	except SendNotStarted:
+		# No byte left: try again on a later slice, inside the same window.
+		ctx.runs.pop(run_id, None)
+		ctx.io_deferred = True
+		ctx.pending_adoptions[run_id] = ad
+		return
+	except AgentUnreachableError as exc:
+		ctx.runs.pop(run_id, None)
+		_adopted_send_failed(ctx, None, exc, ad=ad)
+		return
+	ctx.pending_acks[run_id] = _PendingAck(
+		fut=fut,
+		deadline=ad.until,
+		rs=rs,
+		drained_note_ids=dispatch.get("drained_note_ids"),
+		adopted=ad,
+	)
+	_telemetry("adopt_resend", target=ctx.relay_target_id, run_id=run_id)
+
+
+def _adopted_send_failed(
+	ctx: PumpContext, pa: _PendingAck | None, exc: AgentUnreachableError, *, ad: _Adoption | None = None
+) -> None:
+	"""A re-send failed or got no answer. A refusal of the SECOND copy proves nothing
+	about the first (it may be running), so this is never the definite-rejection error.
+	The runtime's "being admitted, retry the same request" (``UNAVAILABLE``) is retried
+	inside the ack window; anything else, or the window running out, parks
+	``recovering`` like an ack-timeout."""
+	ad = ad or pa.adopted
+	run_id = ad.r["run_id"]
+	if pa is not None:
+		ctx.runs.pop(run_id, None)
+	_telemetry(
+		"adopt_resend_failed", target=ctx.relay_target_id, run_id=run_id, code=getattr(exc, "code", None)
+	)
+	now = _monotonic()
+	retryable = getattr(exc, "code", None) == "UNAVAILABLE"
+	if retryable and ad.until is not None and now + ADOPT_RETRY_S < ad.until:
+		ad.due = now + ADOPT_RETRY_S
+		ctx.pending_adoptions[run_id] = ad
+		return
+	_park_recovering(ctx, run_id, reason="ack-timeout")
+
+
+def _schedule_adopted_check(ctx: PumpContext, run_id: str) -> None:
+	"""The duplicate ack proves the run, not that its frames reach this hop: a run that
+	ended in the handoff gap sent its final to the closed connection. Queue the quiet
+	turn transcript check (``_recheck_quiet``) after the next capacity snapshot; it
+	drops itself once the run streams, and settles only on proof the run ended."""
+	ctx.quiet_waits.setdefault(run_id, (_monotonic() + SNAPSHOT_REFRESH_S, 0))
 
 
 def _reattach_or_recover(ctx: PumpContext, r: dict, active_keys) -> None:
@@ -5341,6 +5545,9 @@ def _read_dispatch_row(run_id: str) -> dict | None:
 			"dispatching_at",
 			"deadline_at",
 			"collaboration_send_started_at",
+			# R2: an un-acked claim is re-sent only while no ack and no Stop landed.
+			"gateway_run_id",
+			"cancel_requested",
 		],
 		as_dict=True,
 	)

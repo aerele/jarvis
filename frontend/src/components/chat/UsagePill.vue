@@ -133,7 +133,7 @@ const barClass = computed(() =>
 	display: block;
 	height: 100%;
 	border-radius: 999px;
-	background: linear-gradient(90deg, #6e8bff, #8b5cf6);
+	background: linear-gradient(90deg, var(--brand-1, #6e8bff), var(--brand-2, #8b5cf6));
 	transition: width 300ms ease;
 }
 .jv-usage-warn .jv-usage-fill,

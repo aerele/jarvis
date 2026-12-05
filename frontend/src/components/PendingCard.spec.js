@@ -1,5 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
+
+// The card's Badge comes from frappe-ui, which does not load under vitest: a stand-in
+// that renders its label as text.
+vi.mock("frappe-ui", () => ({
+	Badge: { props: ["label", "theme", "variant", "size"], template: "<span>{{ label }}</span>" },
+}));
 
 import PendingCard from "./PendingCard.vue";
 

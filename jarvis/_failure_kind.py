@@ -30,7 +30,12 @@ import re
 import frappe
 
 from jarvis.connectors.outcome import FIXABLE_CODES, RETRY_LATER_CODES, inner_error_code
-from jarvis.exceptions import InvalidFieldValueError, ResultTooLargeError, RetryLaterError
+from jarvis.exceptions import (
+	InvalidFieldValueError,
+	ResultTooLargeError,
+	RetryLaterError,
+	RoutineNotReportError,
+)
 
 FIXABLE = "fixable"
 NOT_FIXABLE = "not_fixable"
@@ -54,6 +59,8 @@ FIXABLE_CLASSES: tuple[type[BaseException], ...] = (
 	frappe.DoesNotExistError,
 	# Raised by Jarvis before the write: the field type check and the bad-Date rule.
 	InvalidFieldValueError,
+	# A report name that is one of the person's routines: the model runs the routine instead.
+	RoutineNotReportError,
 )
 
 # Read tools only (``query``, ``get_list``). Kept apart from FIXABLE_CLASSES: nothing

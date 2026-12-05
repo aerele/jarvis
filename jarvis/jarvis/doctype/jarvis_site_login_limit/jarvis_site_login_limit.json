@@ -1,0 +1,30 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-02 12:00:00.000000",
+ "description": "One person's sign-in attempts on one website (the limits, the pause after a failure, the one-time sign-in cards already used). Its row lock orders parallel sign-ins. Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["person", "host", "attempts", "failed_at", "used_cards"],
+ "fields": [
+  {"fieldname": "person", "fieldtype": "Link", "label": "Person", "options": "User", "reqd": 1, "in_list_view": 1, "search_index": 1},
+  {"fieldname": "host", "fieldtype": "Data", "label": "Website", "reqd": 1, "in_list_view": 1},
+  {"fieldname": "attempts", "fieldtype": "Long Text", "label": "Attempts", "read_only": 1},
+  {"fieldname": "failed_at", "fieldtype": "Datetime", "label": "Last failure", "read_only": 1},
+  {"fieldname": "used_cards", "fieldtype": "Long Text", "label": "Sign-in cards used", "read_only": 1}
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Site Login Limit",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [{"read": 1, "role": "System Manager"}],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

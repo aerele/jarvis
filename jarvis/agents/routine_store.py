@@ -1,0 +1,133 @@
+"""The one sanctioned write path for Jarvis Routine rows.
+
+Jarvis User has no write role on a routine on purpose, so every insert, update,
+enable switch and delete goes through here (the routines API and the builder
+tools call these; they never save a routine themselves). Each function acts for
+``owner`` and refuses when the stored routine belongs to someone else.
+
+The callers (``jarvis.agents.api_routines`` and the builder tools) have already
+checked that ``owner`` is the session user and may use the agent. These functions
+check the stored row's owner again, because that is the last line before a write.
+"""
+
+import frappe
+from frappe import _
+from frappe.utils import cint
+
+# Fields a caller never sets through ``values``: identity, ownership, and the ones
+# the server or ``set_enabled`` own.
+RUN = "Jarvis Routine Run"
+RUN_STEP = "Jarvis Routine Run Step"
+APPROVAL = "Jarvis Approval Request"
+ACTIVE_STATUSES = ("queued", "running", "waiting_approval")
+IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop it first."
+# Routines one person may keep on one agent (Amendments 9).
+MAX_PER_AGENT = 20
+FULL = "This agent already has {0} of your routines. Delete one first."
+_NOT_SETTABLE = (
+	"name",
+	"doctype",
+	"owner",
+	"routine_owner",
+	"enabled",
+	"version",
+	"next_run_at",
+	"needs_fix",
+)
+
+
+def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:
+	"""Insert a routine for ``owner``, or update the routine ``name``; return its name.
+
+	A new routine is always saved off (``validate`` forces it); turn it on with
+	``set_enabled``. ``values`` never moves ownership, ``enabled``, ``version`` or
+	``next_run_at``. Raises ``frappe.PermissionError`` when ``name`` belongs to
+	another person."""
+	fields = {k: v for k, v in (values or {}).items() if k not in _NOT_SETTABLE}
+	if name:
+		doc = _owned(name, owner)
+		doc.update(fields)
+	else:
+		check_room(fields.get("agent"), owner)
+		doc = frappe.new_doc("Jarvis Routine")
+		doc.update(fields)
+		doc.routine_owner = owner
+	doc.owner = owner
+	doc.flags.from_agents_api = True
+	# system context: the caller (jarvis.agents.api_routines / the builder tools) has already checked
+	# that `owner` is the session user and may use the agent; Jarvis User has no write role on purpose
+	doc.save(ignore_permissions=True)
+	return doc.name
+
+
+def check_room(agent: str | None, owner: str) -> None:
+	"""Refuse a new routine when ``owner`` already keeps ``MAX_PER_AGENT`` on ``agent``.
+	Every insert path (the page's copy, the builder) comes through ``save_routine``."""
+	# system context: a count of the owner's own routines on one agent
+	if agent and frappe.db.count("Jarvis Routine", {"agent": agent, "routine_owner": owner}) >= MAX_PER_AGENT:
+		frappe.throw(_(FULL).format(MAX_PER_AGENT))
+
+
+def set_enabled(name: str, enabled: bool, *, owner: str) -> None:
+	"""Turn the routine on or off. The only path that can switch a routine on:
+	``validate`` saves every new routine off and the role row is read-only."""
+	doc = _owned(name, owner)
+	doc.enabled = 1 if cint(enabled) else 0
+	doc.flags.from_agents_api = True
+	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
+	doc.save(ignore_permissions=True)
+
+
+def delete_routine(name: str, *, owner: str) -> None:
+	"""Delete the routine together with its runs. Raises ``frappe.PermissionError`` for
+	another person's routine and ``frappe.ValidationError`` while a run of it is queued,
+	running or waiting for approval. Runs are the person's history of this routine, so
+	they go with it: the run steps and the gate requests of those runs too."""
+	_owned(name, owner)
+	if run_in_progress([name]):
+		frappe.throw(_(IN_PROGRESS))
+	delete_runs(name, owner)
+	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
+	frappe.delete_doc("Jarvis Routine", name, ignore_permissions=True)
+
+
+def run_in_progress(routines: list[str]) -> bool:
+	"""True when any of the routines has a queued, running or waiting run."""
+	if not routines:
+		return False
+	run = frappe.qb.DocType(RUN)
+	# system context: a yes/no about runs of routines the caller owns (checked by the caller)
+	return bool(
+		frappe.qb.from_(run)
+		.select(run.name)
+		.where(run.routine.isin(routines) & run.status.isin(ACTIVE_STATUSES))
+		.limit(1)
+		.run()
+	)
+
+
+def delete_runs(routine: str, owner: str) -> None:
+	"""Remove the owner's runs of the routine, their steps and gate requests, in the
+	caller's transaction."""
+	# system context: the routine is the caller's own (checked by _owned) and a run of it
+	# belongs to the run person; frappe.db.delete skips the Link check on purpose, since
+	# these rows are removed together with the routine.
+	runs = frappe.get_all(RUN, filters={"routine": routine, "run_user": owner}, pluck="name")
+	if not runs:
+		return
+	requests = frappe.get_all(APPROVAL, filters={"routine_run": ["in", runs]}, pluck="name")
+	frappe.db.delete(RUN_STEP, {"run": ["in", runs]})
+	frappe.db.delete(RUN, {"name": ["in", runs]})
+	if requests:
+		frappe.db.delete("DocShare", {"share_doctype": APPROVAL, "share_name": ["in", requests]})
+		frappe.db.delete(APPROVAL, {"name": ["in", requests]})
+
+
+def _owned(name: str, owner: str):
+	"""The stored routine, when ``owner`` owns it."""
+	stored = frappe.db.get_value("Jarvis Routine", name, "routine_owner")
+	if stored is None:
+		raise frappe.DoesNotExistError(_("Routine not found."))
+	if stored != owner:
+		frappe.throw(_("That routine belongs to someone else."), frappe.PermissionError)
+	return frappe.get_doc("Jarvis Routine", name)  # to save or delete it

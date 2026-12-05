@@ -1,0 +1,1058 @@
+"""The root agent's guided builder: four tools that let a person build an agent and its
+routines by talking to the main Jarvis chat.
+
+``propose_agent`` and ``propose_routine`` check a draft and answer in plain words; they
+never write. ``save_agent`` and ``save_routine`` write, as the session user, and are
+always gated: they sit in the always-ask set of ``jarvis.api`` (``_BRAKE``), so a
+confirm card is shown on every route and the tool body only runs after the person
+confirmed it. The save goes through the same code as the Agents page
+(``api_agents.create_card`` / ``update_card`` and ``routine_store.save_routine``), so the
+same validation, caps and owner-only rules apply.
+
+An agent must not build or change agents: every function here refuses inside a user
+agent session or a routine run (``user_agents.agent_context``), and ``propose_agent`` /
+``save_agent`` are never pickable (``user_agents.AGENT_BUILDER_TOOLS``). The one exception
+(Amendments 13): an agent's own web thread may check a routine and park a
+``save_routine`` card for a routine on that same agent (``refuse_agent_session``).
+"""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+from contextlib import contextmanager
+from pathlib import Path
+
+import frappe
+from frappe import _
+from frappe.permissions import AUTOMATIC_ROLES
+from frappe.utils import cint, get_system_timezone, now_datetime
+
+from jarvis.agents import (
+	access,
+	api_agents,
+	card,
+	own_skills,
+	routine_store,
+	schedule_text,
+	self_routines,
+	step_registry,
+	step_words,
+	templates,
+	triggers,
+)
+from jarvis.chat import user_agents
+from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
+
+ROUTINE = "Jarvis Routine"
+BRIEF_PREVIEW = 240
+MAX_NAME = 140  # Jarvis User Agent.agent_name
+MAX_TITLE = 140  # Jarvis Routine.title
+MAX_LABEL = 140  # a routine step's label
+NOT_FOUND = "This agent was not found, or it is not shared with you."
+OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
+WORKSPACE_DEFAULT = "Workspace default"
+MAX_CHOICES = 40
+CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
+SPEC_KEYS = (
+	*CARD_KEYS,
+	"ability",
+	"agent",
+	"agent_name",
+	"enabled",
+	"title",
+	"template",
+	"answers",
+	"steps",
+	"trigger",
+	"ask_first",
+)
+GUIDE_FILE = Path(__file__).parent / "skills" / "agent-builder" / "SKILL.md"
+TRIGGER_KEYS = (
+	"type",
+	"cron",
+	"timezone",
+	"skip_holidays",
+	"holiday_list",
+	"event_doctype",
+	"event",
+	"event_condition",
+)
+# Trigger settings that are text (a number or a list there is a plain refusal).
+TRIGGER_TEXT_KEYS = ("type", "cron", "timezone", "holiday_list", "event_doctype", "event")
+EVENT_WORDS = {"after_insert": "is created", "on_update": "is saved", "on_submit": "is submitted"}
+QUESTIONS = (
+	{"key": "job", "text": "What is the one job this agent does?", "choices": []},
+	{
+		"key": "voice",
+		"text": "How should it sound?",
+		"choices": ["Friendly and short", "Formal and careful", "Direct, facts only"],
+	},
+	{"key": "never", "text": "What must it never do?", "choices": []},
+	{"key": "tools", "text": "Which records and actions does it need?", "choices": []},
+	{
+		"key": "routine",
+		"text": "Should it do a job on its own on a schedule? Pick a starter, or none.",
+		"choices": ["none"],
+	},
+)
+
+
+# --------------------------------------------------------------------------- #
+# guards
+# --------------------------------------------------------------------------- #
+def refuse_agent_session(routine: bool = False) -> None:
+	"""Builder tools belong to the main chat. A user agent's session and a routine run
+	never build or change agents, the agent itself included.
+
+	The one exception (Amendments 13): ``routine=True`` (checking a routine, or parking
+	the card of a ``save_routine``) is allowed in an agent's own WEB thread, a person at
+	the browser. The routine is then held to that same agent (``_own_agent``). Channel
+	sessions and routine runs are refused. The ``save_routine`` body itself never runs in
+	an agent session: it runs only from the person's confirm, which has none."""
+	context = user_agents.agent_context()
+	if context is None:
+		return
+	if routine and context.agent and not context.routine and not context.get("channel"):
+		return
+	if routine and context.agent and not context.routine and context.get("channel"):
+		# A linked person's own Telegram chat (owner, 2026-12-02): the same scope as the web chat.
+		from jarvis.agents import self_routines
+
+		self_routines.person_scope()
+		return
+	raise PermissionDeniedError(
+		"An agent cannot build or change agents. Ask in the main Jarvis chat instead."
+	)
+
+
+def _own_agent(agent: str) -> str:
+	"""In an agent's own web thread, the routine's agent: that agent (when none is named,
+	or it is named by its row name or its ``agent_id``), else a refusal for any other
+	agent. Outside an agent session: ``agent``."""
+	context = user_agents.agent_context()
+	if context is None or not context.agent:
+		return agent
+	if not agent:
+		return context.agent
+	if agent != context.agent and agent != frappe.db.get_value(api_agents.DOCTYPE, context.agent, "agent_id"):
+		frappe.throw(_(OTHER_AGENT), frappe.PermissionError)
+	return context.agent
+
+
+def _begin(routine: bool = False) -> str:
+	"""The session user, after the checks every builder tool starts with."""
+	refuse_agent_session(routine)
+	user_agents.require_enabled()
+	return frappe.session.user
+
+
+@contextmanager
+def write_scope():
+	"""Open the one exception to "agents and routines change only on the Agents page":
+	a save tool body, which ``jarvis.api`` runs only after the person confirmed its card.
+
+	Refuses when the call is an uncarded write (auto mode, an armed macro, an approved
+	skill): the save tools always ask, so that is a gate bug and must not write."""
+	from jarvis.tools import _write_risk
+
+	if _write_risk.uncarded_write():
+		raise PermissionDeniedError("Saving an agent or a routine always asks you first.")
+	prev = frappe.flags.get("agent_builder_save")
+	frappe.flags.agent_builder_save = True
+	try:
+		yield
+	finally:
+		frappe.flags.agent_builder_save = prev
+
+
+# --------------------------------------------------------------------------- #
+# agents
+# --------------------------------------------------------------------------- #
+def propose_agent(**spec) -> dict:
+	"""Without any card field: what the interview needs (the guide, roles, tool choices,
+	starter routines, questions, limits). With card fields: check the draft and describe it."""
+	user = _begin()
+	fields = _card_fields(spec)
+	if not (spec.get("agent_name") or spec.get("agent") or fields):
+		return _interview(user, spec.get("role_hint"))
+	problems, doc = [], None
+	try:
+		doc = _agent_call(user, spec)[1]
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		problems.append(_plain(e))
+	return {
+		"valid": not problems,
+		"problems": problems,
+		"preview": _agent_preview(doc) if doc is not None else [],
+		"note": "Nothing is saved. Call save_agent with the same details after the person agrees.",
+	}
+
+
+def precheck(tool: str, args: dict) -> dict:
+	"""Run before a save tool parks its confirm card: raises when the save could only
+	fail, so the person is never asked to confirm a call that cannot run.
+
+	Returns the call in its final form (Amendments 9): text cleaned, lists parsed and
+	de-duplicated, defaults made explicit, a template resolved into its steps. The gate
+	builds the card from it, seals it, and Confirm runs exactly it."""
+	user = _begin(routine=tool == "save_routine")
+	if tool == "save_routine" and (action := self_routines.action_of(args)):
+		# Amendments 23: switch on, a new schedule or a delete of one of the agent's own routines.
+		return self_routines.precheck(action, args)
+	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
+	if tool == "save_agent":
+		return _agent_call(user, spec)[0]
+	return _routine_call(user, spec)[0]
+
+
+def _check_agent(user: str, spec: dict, fields: dict):
+	"""The draft agent document after every card check (the controller's own validate),
+	not saved. Raises a ``frappe.ValidationError`` or ``PermissionError`` on a problem."""
+	doc = _draft_doc(user, spec, fields)
+	with write_scope():
+		doc.validate()
+	return doc
+
+
+def save_agent(**spec) -> dict:
+	"""Create the caller's agent (``agent`` blank) or update their own (``agent`` set).
+
+	Saves the final form of the call (``_agent_call``): after a confirm that is the
+	sealed call the card was built from, which is already final, so what is written is
+	what the card showed."""
+	user = _begin()
+	name = _text(spec.get("agent"), _("The agent"))
+	if name and not access.may_edit(name, user):
+		raise PermissionDeniedError("This agent was not found, or it belongs to someone else.")
+	call = _agent_call(user, spec)[0]
+	fields = {k: v for k, v in call.items() if k not in ("agent", "agent_name")}
+	with write_scope():
+		if name:
+			if "agent_name" in call:
+				fields["agent_name"] = call["agent_name"]
+			doc = api_agents.update_card(name, fields)
+			created = False
+		else:
+			doc = api_agents.create_card(call["agent_name"], fields=fields)
+			created = True
+	return {
+		"doctype": api_agents.DOCTYPE,
+		"name": doc.name,
+		"agent": doc.name,
+		"agent_name": doc.agent_name,
+		"created": created,
+		"enabled": cint(doc.enabled),
+		"ability": user_agents.level_word(doc),
+		"spa_route": spa_route(doc.name),
+		"note": "Saved. It is private to the owner. The person can change or share it on the Agents page.",
+	}
+
+
+def spa_route(agent: str) -> str:
+	"""The Agents page route of ``agent``'s chat (router relative), for the receipt link."""
+	from urllib.parse import quote
+
+	return f"/agents?agent={quote(agent or '', safe='')}"
+
+
+def _agent_call(user: str, spec: dict):
+	"""``(call, doc)``: the save_agent call in its final form, and the checked draft.
+
+	Every value is read back from the draft after the controller's own validate, so it
+	is what the save stores (tools sorted and de-duplicated, skills de-duplicated, text
+	stripped). A new agent names every setting, so no default is applied later; an update
+	names only what it changes."""
+	spec = _clean_agent_spec(spec)
+	doc = _check_agent(user, spec, _card_fields(spec))
+	call: dict = {}
+	if spec.get("agent"):
+		call["agent"] = spec["agent"]
+		keys = [k for k in (*CARD_KEYS, "agent_name", "enabled") if spec.get(k) is not None]
+	else:
+		# A new agent names every setting. Its tools are the core ones, or, for a legacy
+		# Custom agent, the explicit list: so the form is a fixed point. ``ability`` is
+		# accepted and ignored (Amendments 21: one level).
+		custom = user_agents.level_of(doc) == user_agents.LEVEL_CUSTOM
+		keys = [k for k in CARD_KEYS if k != "tools" or custom]
+		keys += ["agent_name", "enabled"]
+	for key in keys:
+		call[key] = _stored_value(doc, key)
+	return call, doc
+
+
+def _clean_agent_spec(spec: dict) -> dict:
+	spec = dict(spec)
+	spec["agent"] = _text(spec.get("agent"), _("The agent"))
+	for key, what in (("instructions", _("The instructions")), ("model_ref", _("The model"))):
+		if spec.get(key) is not None:
+			spec[key] = _text(spec[key], what)
+	if spec.get("agent_name") is not None:
+		spec["agent_name"] = clean_label(spec["agent_name"], MAX_NAME, _("The agent name")) or None
+	return spec
+
+
+def _stored_value(doc, key: str):
+	"""``key`` of the save_agent call, as the checked draft will store it."""
+	if key == "tools":
+		return user_agents.picked_tools(doc.tools_json)
+	if key == "ability":
+		return user_agents.level_word(doc)
+	if key == "skills":
+		return [_skill_item(r) for r in doc.get("own_skills") or []]
+	if key == "connector_actions":
+		return [{"connector": r.connector, "action": r.action} for r in doc.connector_actions or []]
+	if key == "enabled":
+		return cint(doc.enabled)
+	return doc.get(key) or ""
+
+
+def _skill_item(row) -> dict:
+	"""One own skill as the card carries it; ``copied_from`` only when there is one."""
+	item = {"name": row.skill_name, "description": row.description, "body": row.body}
+	if row.copied_from:
+		item["copied_from"] = row.copied_from
+	return item
+
+
+def _card_fields(spec: dict) -> dict:
+	"""The card settings the caller named (only the ones that were given). ``ability`` is
+	accepted and ignored (Amendments 21): an explicit tool list is a legacy Custom agent."""
+	return {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
+
+
+def _draft_doc(user: str, spec: dict, fields: dict):
+	"""The agent document as it would be saved, not saved. Update drafts start from
+	the stored card of an agent the caller owns."""
+	name = _text(spec.get("agent"), _("The agent"))
+	if name:
+		if not access.may_edit(name, user):
+			raise frappe.PermissionError(_("This agent was not found, or it belongs to someone else."))
+		doc = frappe.get_doc(api_agents.DOCTYPE, name)  # a draft to validate, not saved
+		doc.load_doc_before_save()  # so saved rows are not checked again as new
+		if spec.get("agent_name"):
+			fields = {**fields, "agent_name": spec["agent_name"]}
+		extra = {"enabled": cint(spec["enabled"])} if spec.get("enabled") is not None else {}
+		api_agents.apply_fields(doc, {**fields, **extra})
+		return doc
+	agent_name = _text(spec.get("agent_name"), _("The agent name"))
+	if not agent_name:
+		raise frappe.ValidationError(_("Give the agent a name."))
+	# new_doc: the DocType defaults (memory on) are set as insert sets them, so the draft
+	# and the card show what the saved agent will have.
+	doc = frappe.new_doc(api_agents.DOCTYPE)
+	doc.update(
+		{
+			"agent_name": agent_name,
+			"instructions": api_agents.DEFAULT_BRIEF.format(name=agent_name),
+			"enabled": 0,
+			"visibility": "Private",
+			"owner": user,
+		}
+	)
+	if fields.get("instructions") is None:
+		fields["instructions"] = doc.instructions
+	enabled = spec.get("enabled")
+	fields["enabled"] = 1 if enabled is None else cint(enabled)
+	api_agents.apply_fields(doc, fields)
+	return doc
+
+
+def _agent_preview(doc) -> list[str]:
+	"""The draft in plain lines the person can read and confirm."""
+	picked = user_agents.ability_tools(doc)
+	actions = [f"{r.connector}: {r.action}" for r in doc.connector_actions or []]
+	skills = own_skills.names_of(doc)
+	brief = " ".join((doc.instructions or "").split())
+	lines = [
+		f"Agent: {doc.agent_name}",
+		"Switched on" if cint(doc.enabled) else "Switched off",
+		f"Brief: {brief[:BRIEF_PREVIEW]}{'...' if len(brief) > BRIEF_PREVIEW else ''}",
+		f"Can do: {user_agents.level_of(doc)}",
+		f"Tools ({len(picked)}): {', '.join(picked) or 'none'}",
+	]
+	if actions:
+		lines.append(f"Connector actions: {', '.join(actions)}")
+	if skills:
+		lines.append(f"Skills: {', '.join(skills)}")
+	if doc.model_ref:
+		lines.append(f"Model: {doc.model_ref}")
+	lines.append("Memory: on" if cint(doc.memory_enabled) else "Memory: off")
+	return lines
+
+
+def _interview(user: str, role_hint) -> dict:
+	"""What the root agent needs to ask good questions: the caller's roles, the tools an
+	agent may be given, the starter routines (the ones that suit the caller first)."""
+	roles = sorted(set(frappe.get_roles(user)) - set(AUTOMATIC_ROLES))
+	hint = (role_hint or "").strip().lower()
+	mine = {r.lower() for r in roles}
+	listed = []
+	for template in templates.list_templates():
+		suits = {r.lower() for r in template["roles"]}
+		fits = bool(suits & mine) or bool(hint and any(hint in r for r in suits))
+		listed.append(
+			{
+				"key": template["key"],
+				"title": template["title"],
+				"summary": template["summary"],
+				"tools": template["tools"],
+				"suggested": fits,
+				"steps": [s.get("label") or s["step"] for s in template["steps"]],
+			}
+		)
+	listed.sort(key=lambda t: not t["suggested"])
+	questions = [dict(q) for q in QUESTIONS]
+	questions[-1]["choices"] = ["none", *[t["key"] for t in listed]]
+	owned = frappe.db.count(api_agents.DOCTYPE, {"owner": user})
+	return {
+		"guide": guide_text(),
+		"roles": roles[:MAX_CHOICES],
+		"tool_choices": {g["label"]: [t["id"] for t in g["tools"]] for g in user_agents.pickable_groups()},
+		"core_tools": len(user_agents.level_tools(user_agents.LEVEL_CHANGE)),
+		"routine_templates": listed,
+		"questions": questions,
+		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
+		"my_agents": [
+			{"agent": r.name, "agent_name": r.agent_name, "enabled": cint(r.enabled)}
+			for r in frappe.get_list(
+				api_agents.DOCTYPE,
+				filters={"owner": user},
+				fields=["name", "agent_name", "enabled"],
+				order_by="creation asc",
+			)
+		],
+	}
+
+
+def guide_text() -> str:
+	"""How to interview the person and build well: the agent-builder skill text without
+	its header. Delivered here because the app has no shipped-skill channel, and only the
+	main chat can reach this tool."""
+	text = GUIDE_FILE.read_text(encoding="utf-8")
+	return text.split("---", 2)[2].strip() if text.startswith("---") else text.strip()
+
+
+# --------------------------------------------------------------------------- #
+# routines
+# --------------------------------------------------------------------------- #
+def propose_routine(**spec) -> dict:
+	"""Check a routine draft and describe it in plain words. Nothing is saved. Called with
+	neither a template nor steps it answers how to build one (``routine_guide``)."""
+	if action := self_routines.action_of(spec):
+		if action not in self_routines.READ_ACTIONS:
+			return {"valid": False, "problems": [_("Use the save action for {0}.").format(action)]}
+		return self_routines.read(action, spec.get("routine"))
+	user = _begin(routine=True)
+	if spec.get("template") is None and not spec.get("steps"):
+		return {
+			"valid": False,
+			"problems": ["Give a template, or the steps of the routine."],
+			"how_to": routine_guide(),
+			"plain_steps": [],
+			"note": _NOT_SAVED,
+		}
+	try:
+		draft = _routine_draft(user, spec)
+	except step_registry.VagueSteps as e:
+		return {
+			"valid": False,
+			"problems": [a["ask"] for a in e.asks],
+			"ask": e.asks,
+			"plain_steps": [],
+			"note": _ASK_FIRST_NOTE,
+		}
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		return {"valid": False, "problems": [_plain(e)], "plain_steps": [], "note": _NOT_SAVED}
+	return {
+		"valid": True,
+		"problems": [],
+		"title": draft["values"]["title"],
+		"agent": draft["values"]["agent"],
+		"when": _when_words(draft["values"]),
+		"changes": step_words.changes_words(draft["values"]["ask_first"]),
+		"plain_steps": _plain_steps(draft["steps"]),
+		"steps": [
+			{"step": s["step"], "label": s["label"], "params": json.loads(s["params_json"]), "out": s["out"]}
+			for s in draft["steps"]
+		],
+		"note": "Nothing is saved. A saved routine is switched off; switch it on for the person when asked.",
+	}
+
+
+def save_routine(**spec) -> dict:
+	"""Save the routine, switched off, owned by the caller. Saves the final form of the
+	call (``_routine_call``), which after a confirm is the sealed call the card showed.
+	With an ``action`` (Amendments 23): run, off and stop run at once in the agent's own chat;
+	on, schedule and delete run only from the person's confirm of the sealed call."""
+	if action := self_routines.action_of(spec):
+		if action in self_routines.NO_CARD:
+			return self_routines.change_now(action, spec.get("routine"))
+		if action in self_routines.READ_ACTIONS:
+			frappe.throw(_("Use propose_routine to read routines."))
+		_begin()
+		return self_routines.apply(spec)
+	user = _begin()
+	draft = _routine_call(user, spec)[1]
+	with write_scope():
+		name = routine_store.save_routine(draft["values"], owner=user)
+	return {
+		"doctype": ROUTINE,
+		"name": name,
+		"routine": name,
+		"agent": draft["values"]["agent"],
+		"enabled": 0,
+		"spa_route": spa_route(draft["values"]["agent"]),
+		"note": "Saved and switched off. Offer to switch it on or run it now.",
+	}
+
+
+_NOT_SAVED = "Nothing is saved."
+# A vague step: the model asks the person, in plain words, before it tries again.
+_ASK_FIRST_NOTE = (
+	"Nothing is saved. Some steps are not clear. Ask the person each question in ask, in plain "
+	"words and without step names, then check again with their answers."
+)
+# What an agent in its own chat reads to build a routine: it cannot reach the builder guide
+# (that comes from ``propose_agent``, refused there), so ``propose_routine`` with nothing to
+# check hands over the shapes (Amendments 21). Plain, no more than a few lines each.
+GUIDE_TRIGGER = (
+	"trigger: {type: manual | schedule | document_event}. schedule takes cron (for example "
+	"'0 9 * * *' is every day at 9) and timezone; document_event takes event_doctype and event."
+)
+GUIDE_STEPS = (
+	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
+	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
+	"from an earlier output (the model fills values only). Changes, always explicit: "
+	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
+	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
+	"name or name_from, subject_from, body_from}. values_from/input_from is the step whose items it "
+	"works on; name_from and to_from are fields of the records an erp.list or erp.get found (never "
+	"of a think answer); fields are what it sets from each item; defaults are fixed values. "
+	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
+	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
+)
+GUIDE_RULES = (
+	"A routine is saved switched off; switch it on with the on action when the person asks. Every "
+	"change comes after all reads and think steps. If a change is not clear (which record, which "
+	"address, which fields), the check answers with ask: put those questions to the person. "
+	"ask_first: true makes each run ask the person once before it changes anything; the default "
+	"runs by itself. Reading and telling the person never asks. To make one record per run: "
+	"erp.create_draft with values_from 'context' and the values in defaults. To send the person a summary: "
+	"erp.list, then think.json with output_schema {text: string}, then notify.owner with body_from "
+	"'summary.text' (the out of the think step is 'summary')."
+)
+
+
+def routine_guide() -> dict:
+	"""The shapes of a routine and the starter templates, for an agent that builds one."""
+	return {
+		"trigger": GUIDE_TRIGGER,
+		"steps": GUIDE_STEPS,
+		"rules": GUIDE_RULES,
+		"templates": [
+			{
+				"template": t["key"],
+				"title": t["title"],
+				"summary": t["summary"],
+				"answers": {q["key"]: q.get("default") for q in t.get("questions") or []},
+			}
+			for t in templates.list_templates()
+		],
+		"example": (
+			"template='daily_summary', trigger={type: 'schedule', cron: '0 9 * * *'}, "
+			"answers={doctype: 'Sales Order'}"
+		),
+	}
+
+
+def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
+	"""``(call, draft)``: the save_routine call in its final form (the concrete steps,
+	trigger and title; no template or answers left to resolve) and the checked draft."""
+	draft = _routine_draft(user, spec)
+	values = draft["values"]
+	trigger = {
+		"type": values["trigger_type"],
+		"cron": values.get("cron"),
+		"timezone": values.get("timezone"),
+		"skip_holidays": values.get("skip_holidays"),
+		"holiday_list": values.get("holiday_list"),
+		"event_doctype": values.get("event_doctype"),
+		"event": values.get("event"),
+		"event_condition": values.get("event_condition"),
+	}
+	call = {
+		"agent": values["agent"],
+		"title": values["title"],
+		"steps": [
+			{"step": r["step"], "label": r["label"], "out": r["out"], "params": json.loads(r["params_json"])}
+			for r in draft["steps"]
+		],
+		"trigger": {k: v for k, v in trigger.items() if v not in (None, "")},
+		"ask_first": bool(values["ask_first"]),
+	}
+	return call, draft
+
+
+def _routine_draft(user: str, spec: dict) -> dict:
+	"""``{values, steps}`` ready for ``routine_store.save_routine``, after every check:
+	the agent is usable by the caller, ``check_steps``, ``validate_condition``, the
+	per-agent cap and the routine's own save rules (``validate`` of a copy that is not
+	saved)."""
+	agent = _own_agent(_text(spec.get("agent"), _("The agent")))
+	_require_agent(agent, user)
+	steps, trigger, title, ask_first = _plan(spec)
+	rows = [
+		{
+			"step_no": n,
+			"step": s["step"],
+			"params_json": json.dumps(s["params"], sort_keys=True),
+			"out": s.get("out") or "",
+			"label": s.get("label") or "",
+		}
+		for n, s in enumerate(steps, start=1)
+	]
+	step_registry.check_steps(rows, agent=agent)
+	values = {
+		"agent": agent,
+		"title": title,
+		"steps": rows,
+		"ask_first": ask_first,
+		**_trigger_values(trigger),
+	}
+	if values["trigger_type"] == "document_event":
+		if not values.get("event_doctype") or not frappe.db.exists("DocType", values["event_doctype"]):
+			frappe.throw(_("Pick the document type that starts the routine."))
+		triggers.validate_condition(values["event_doctype"], values.get("event_condition"), user)
+	if frappe.db.exists(ROUTINE, {"agent": agent, "routine_owner": user, "title": title}):
+		frappe.throw(_("You already have a routine with this title on this agent. Pick another title."))
+	routine_store.check_room(agent, user)
+	doc = frappe.new_doc(ROUTINE)  # a draft to validate, not saved
+	doc.update({**values, "routine_owner": user})
+	with write_scope():
+		doc.validate()
+	return {"values": values, "steps": rows}
+
+
+def _require_agent(agent: str, user: str) -> None:
+	"""The caller may add a routine to ``agent``. A missing agent and one not shared with
+	the caller read the same, so the answer never tells whether an agent exists."""
+	if not agent:
+		raise InvalidArgumentError("agent is required")
+	if access.may_use(agent, user):
+		return
+	if frappe.db.get_value(api_agents.DOCTYPE, agent, "owner") == user:
+		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
+	frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+
+
+def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
+	"""``(steps, trigger, title, ask_first)`` from a template, or from steps the caller wrote.
+	Steps the caller wrote replace the template's; a trigger or ``ask_first`` the caller gave
+	replaces its."""
+	template = (
+		templates.render(templates.get_template(spec["template"]), spec.get("answers"))
+		if spec.get("template")
+		else None
+	)
+	steps = spec.get("steps")
+	if steps is None and template is None:
+		raise InvalidArgumentError("give a template, or the steps of the routine")
+	if steps is not None and not isinstance(steps, list):
+		frappe.throw(_("The steps must be a list."))
+	steps = [_step(i, s) for i, s in enumerate(template["steps"] if steps is None else steps, start=1)]
+	trigger = _trigger_of(spec.get("trigger"), template["trigger"] if template else {})
+	title = spec.get("title")
+	if title is None or title == "":
+		title = (template or {}).get("title")
+	title = clean_label(title, MAX_TITLE, _("The title"))
+	if not title:
+		raise InvalidArgumentError("title is required")
+	ask_first = spec.get("ask_first")
+	if ask_first is None:
+		ask_first = (template or {}).get("ask_first")
+	if ask_first is not None and not isinstance(ask_first, bool | int):
+		frappe.throw(_("ask_first must be true or false."))
+	return steps, trigger, title, 1 if ask_first else 0
+
+
+def _step(n: int, item) -> dict:
+	if not isinstance(item, dict) or not isinstance(item.get("step"), str):
+		frappe.throw(_("Step {0} needs a step type.").format(n))
+	params = item.get("params", {})
+	if isinstance(params, str):
+		try:
+			params = json.loads(params) if params.strip() else {}
+		except ValueError:
+			params = None
+	if not isinstance(params, dict):
+		frappe.throw(_("Step {0} has settings that are not a JSON object.").format(n))
+	out = item.get("out")
+	if out is not None and not isinstance(out, str):
+		frappe.throw(_("Step {0}: the output name must be text.").format(n))
+	return {
+		"step": item["step"].strip(),
+		"params": params,
+		"out": (out or "").strip(),
+		"label": clean_label(item.get("label"), MAX_LABEL, _("Step {0}: the label").format(n)),
+	}
+
+
+def _trigger_of(given, base: dict) -> dict:
+	if given is None:
+		return dict(base)
+	if not isinstance(given, dict):
+		frappe.throw(_("The trigger must be an object, like {0}.").format('{"type": "manual"}'))
+	unknown = sorted(set(given) - set(TRIGGER_KEYS))
+	if unknown:
+		frappe.throw(_("These trigger settings are not known: {0}.").format(", ".join(unknown)))
+	for key in TRIGGER_TEXT_KEYS:
+		if given.get(key) is not None and not isinstance(given[key], str):
+			frappe.throw(_("The trigger setting {0} must be text.").format(key))
+	condition = given.get("event_condition")
+	if condition is not None and not isinstance(condition, str | dict):
+		frappe.throw(_('The condition must be a JSON object of field filters, like {"status": "Open"}.'))
+	return dict(given)
+
+
+def _trigger_values(trigger: dict) -> dict:
+	condition = trigger.get("event_condition")
+	if isinstance(condition, dict):
+		condition = json.dumps(condition, sort_keys=True)
+	return {
+		"trigger_type": trigger.get("type") or "manual",
+		"cron": trigger.get("cron"),
+		"timezone": trigger.get("timezone"),
+		"skip_holidays": cint(trigger.get("skip_holidays")),
+		"holiday_list": trigger.get("holiday_list"),
+		"event_doctype": trigger.get("event_doctype"),
+		"event": trigger.get("event"),
+		"event_condition": condition,
+	}
+
+
+def _when_words(values: dict) -> str:
+	kind = values["trigger_type"]
+	if kind == "schedule":
+		return schedule_text.plain(values["cron"], values.get("timezone"))[0]
+	if kind == "document_event":
+		happens = EVENT_WORDS.get(values["event"]) or f"is changed ({values['event']})"
+		return f"When a {values['event_doctype']} {happens}"
+	return "Only when the person runs it"
+
+
+def _plain_steps(rows: list[dict]) -> list[str]:
+	"""One plain line per step, built from its saved params (``step_words``)."""
+	return step_words.plain_steps(rows)
+
+
+# --------------------------------------------------------------------------- #
+# text the model wrote
+# --------------------------------------------------------------------------- #
+def _text(value, what: str) -> str:
+	"""``value`` as stripped text ("" for None). Anything else is a plain refusal."""
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		frappe.throw(_("{0} must be text.").format(what))
+	return value.strip()
+
+
+def clean_label(value, limit: int, what: str) -> str:
+	"""A name, title or label the model wrote, as it is shown and saved: control and
+	format characters (line breaks, bidi and zero-width marks) removed, spaces collapsed,
+	at most ``limit`` characters. Refuses anything that is not text, and text with ``<``
+	or ``>`` (a card shows it as text, but other screens may not)."""
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		frappe.throw(_("{0} must be text.").format(what))
+	kept = "".join(
+		" " if unicodedata.category(ch) == "Cc" else ch
+		for ch in value
+		if not unicodedata.category(ch).startswith(("Cf", "Cs", "Co", "Cn"))
+	)
+	text = " ".join(kept.split())
+	if "<" in text or ">" in text:
+		frappe.throw(_("{0} cannot contain < or >. Remove them and try again.").format(what))
+	return text[:limit].strip()
+
+
+# --------------------------------------------------------------------------- #
+# the confirm card (Amendments 9)
+# --------------------------------------------------------------------------- #
+def confirm_card(tool: str, call: dict) -> dict:
+	"""The structured card of a parked save, built from the call in its final form
+	(``precheck``'s result, which is what is sealed and what Confirm runs). Raises on a
+	call it cannot describe: the gate then refuses the park instead of showing less."""
+	user = frappe.session.user
+	if tool == "save_agent":
+		return _agent_card(user, call)
+	if self_routines.action_of(call):
+		return self_routines.card(call)
+	return _routine_card(user, call)
+
+
+def _agent_card(user: str, call: dict) -> dict:
+	"""What the person confirms for save_agent. A new agent shows every setting; an
+	update shows what changes, the counts of what stays, the agent's current name and
+	how many people or roles it is shared with."""
+	name = call.get("agent") or ""
+	doc = _agent_call(user, call)[1]  # refuses an agent the caller does not own
+	stored = doc.get_doc_before_save() if name else None  # the update target as stored now
+	keys = (*CARD_KEYS, "enabled", "ability")
+	after = {k: _stored_value(doc, k) for k in keys}
+	before = {k: _stored_value(stored, k) for k in keys} if stored else None
+	# The card's tool list is what the agent will be able to use: its level's tools, or
+	# the explicit list of a Custom agent.
+	after["tools"] = user_agents.ability_tools(doc)
+	if before is not None:
+		before["tools"] = user_agents.ability_tools(stored)
+
+	def changed(key):
+		return before is None or (key in call and after[key] != before[key])
+
+	tools = after["tools"]
+	level = user_agents.level_of(doc)
+	# A level fully determines its tools (the server derives them from the level, see
+	# ``user_agents.level_tools``), and the sealed call carries the level, never a tool
+	# list. So the card shows the level and its plain lines, the same ones the AgentDTO
+	# gives (``card.level_lines``), and no tool names: what is shown is what is saved.
+	# Only a Custom save lists names (Amendments 15).
+	by_level = level != user_agents.LEVEL_CUSTOM
+	groups = {} if by_level else _tool_groups(tools)
+	return {
+		"kind": "agent",
+		"action": "update" if name else "create",
+		"agent": name,
+		"name": doc.agent_name,
+		"current_name": stored.agent_name if stored else "",
+		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
+		"enabled": bool(after["enabled"]),
+		"ability": after["ability"],
+		"ability_label": "Standard" if by_level else "Custom",
+		"ability_lines": card.level_lines(level, tools) if by_level else [],
+		"ability_changed": before is None or after["ability"] != before["ability"],
+		"model": after["model_ref"] or WORKSPACE_DEFAULT,
+		"model_changed": changed("model_ref"),
+		"memory": bool(cint(doc.memory_enabled)),
+		"tools": _section(
+			changed("tools"),
+			len(tools),
+			read=groups.get("read", []),
+			write=groups.get("write", []),
+			files=groups.get("files", []),
+			routines=groups.get("routines", []),
+		),
+		"connector_actions": _section(
+			changed("connector_actions"),
+			len(after["connector_actions"]),
+			items=_labelled_actions(after["connector_actions"]),
+		),
+		"skills": _section(
+			changed("skills"), len(after["skills"]), items=[s["name"] for s in after["skills"]]
+		),
+		"instructions": {
+			"changed": changed("instructions"),
+			"text": after["instructions"] if changed("instructions") else "",
+		},
+	}
+
+
+def _section(is_changed: bool, count: int, **lists) -> dict:
+	"""A card list: in full when it changes, else only its count."""
+	return {
+		"changed": is_changed,
+		"count": count,
+		**{k: (v if is_changed else []) for k, v in lists.items()},
+	}
+
+
+def _tool_groups(tools: list[str]) -> dict[str, list[str]]:
+	"""A Custom card's tools by their true nature: reads, files made (PDF, Excel),
+	routines the agent adds to itself, and everything that changes or sends."""
+	groups: dict[str, list[str]] = {"read": [], "write": [], "files": [], "routines": []}
+	for tool in sorted(tools):
+		if tool in user_agents.EXPORT_TOOLS:
+			groups["files"].append(tool)
+		elif tool in user_agents.ROUTINE_TOOLS:
+			groups["routines"].append(tool)
+		elif _changes_or_sends(tool):
+			groups["write"].append(tool)
+		else:
+			groups["read"].append(tool)
+	return groups
+
+
+def _changes_or_sends(tool: str) -> bool:
+	"""Whether a tool may change, send, delete, import or call out. Fails closed: only a
+	tool the catalogue lists as a read and no write set of the gate names is a read."""
+	return not user_agents.is_pure_read(tool)
+
+
+def _labelled_actions(actions: list[dict]) -> list[dict]:
+	"""Each connector action with its connector's label (the caller may give these
+	connectors: the draft's validate checked it)."""
+	ids = sorted({a["connector"] for a in actions})
+	labels = (
+		{
+			r.name: r.label
+			for r in frappe.get_list(
+				"Jarvis Connector", filters={"name": ["in", ids]}, fields=["name", "label"]
+			)
+		}
+		if ids
+		else {}
+	)
+	return [
+		{
+			"connector": a["connector"],
+			"label": labels.get(a["connector"]) or a["connector"],
+			"action": a["action"],
+		}
+		for a in actions
+	]
+
+
+def _routine_card(user: str, call: dict) -> dict:
+	"""What the person confirms for save_routine: the agent, the trigger in plain words,
+	every step in order, what its write steps will do once approved, the caps, and that
+	it is saved switched off."""
+	from jarvis.agents.steps import plan
+	from jarvis.jarvis.doctype.jarvis_routine.jarvis_routine import MAX_ITEMS, MAX_MODEL_CALLS
+
+	draft = _routine_call(user, call)[1]
+	values = draft["values"]
+	agent = frappe.db.get_value(api_agents.DOCTYPE, values["agent"], ["agent_name", "owner"], as_dict=True)
+	owner = ""
+	if agent.owner != user:
+		owner = frappe.db.get_value("User", agent.owner, "full_name") or agent.owner
+	wills = [
+		plan.will_line(r["step"], json.loads(r["params_json"]))
+		for r in draft["steps"]
+		if r["step"] in plan.WRITE_TOOLS
+	]
+	changes = step_words.changes_words(values["ask_first"])
+	if wills:
+		# Reads never ask: the setting is shown only for a routine that changes data.
+		wills.append(changes + ".")
+	return {
+		"kind": "routine",
+		"title": values["title"],
+		"agent": values["agent"],
+		"agent_name": agent.agent_name,
+		"agent_owner": owner,
+		"trigger": _trigger_card(values),
+		"steps": [_card_step(n, row, draft["steps"]) for n, row in enumerate(draft["steps"], start=1)],
+		"will": wills,
+		"changes": changes if len(wills) else "",
+		"max_items": MAX_ITEMS,
+		"max_model_calls": MAX_MODEL_CALLS,
+		"enabled": False,
+	}
+
+
+def _card_step(n: int, row: dict, rows: list[dict]) -> str:
+	"""One step in plain words, built from its saved params: what it finds or changes, on
+	which records, which fields. A label the model wrote is shown beside them, never instead."""
+	return step_words.step_line(n, row, step_registry.ordered(rows)[: n - 1])
+
+
+def _trigger_card(values: dict) -> dict:
+	kind = values["trigger_type"]
+	out = {
+		"type": kind,
+		"text": _when_words(values),
+		"cron": "",
+		"schedule_text": "",
+		"schedule_custom": False,
+		"timezone": "",
+		"next_run": "",
+		"doctype": "",
+		"event": "",
+		"condition": "",
+	}
+	if kind == "schedule":
+		out.update(cron=values["cron"], timezone=values.get("timezone") or get_system_timezone())
+		out["schedule_text"], out["schedule_custom"] = schedule_text.plain(
+			values["cron"], values.get("timezone")
+		)
+		out["next_run"] = _next_run_words(values)
+	elif kind == "document_event":
+		out.update(
+			doctype=values["event_doctype"],
+			event=values["event"],
+			condition=values.get("event_condition") or "",
+		)
+	return out
+
+
+def _next_run_words(values: dict) -> str:
+	"""When the routine would first run if it were switched on now, on its own clock."""
+	from zoneinfo import ZoneInfo
+
+	try:
+		at = triggers.next_run(
+			values["cron"],
+			values.get("timezone"),
+			now_datetime(),
+			values.get("holiday_list"),
+			bool(values.get("skip_holidays")),
+		)
+	except Exception:
+		return ""
+	tz = values.get("timezone") or get_system_timezone()
+	local = at.replace(tzinfo=ZoneInfo(get_system_timezone())).astimezone(ZoneInfo(tz))
+	clock = schedule_text.clock(local.hour, local.minute, schedule_text.hour12_for_site())
+	named = f" ({tz})" if tz and not schedule_text.same_zone(tz, schedule_text.own_timezone()) else ""
+	return f"{local:%a}, {local.day} {local:%b %Y} at {clock}{named}"
+
+
+def describe_save(tool: str, args: dict) -> str:
+	"""The plain line a parked save shows as its summary (the card says the rest)."""
+	a = args if isinstance(args, dict) else {}
+	if tool == "save_agent":
+		new_name = _shown(a.get("agent_name"), MAX_NAME)
+		target = a.get("agent") if isinstance(a.get("agent"), str) else ""
+		if target:
+			# Only the owner learns an agent's name from its id.
+			mine = access.may_edit(target, frappe.session.user)
+			stored = frappe.db.get_value(api_agents.DOCTYPE, target, "agent_name") if mine else None
+			current = _shown(stored or target, MAX_NAME)
+			line = f"Update agent {current}"
+			if new_name and new_name != current:
+				line += f", renamed to {new_name}"
+		else:
+			line = f"Create agent {new_name}"
+		picked = a.get("tools")
+		if isinstance(picked, list) and picked:
+			line += f" with {len(picked)} tools"
+		if a.get("enabled") is not None:
+			line += ", switched on" if cint(a["enabled"]) else ", switched off"
+		return line.strip()
+	if a.get("action") in self_routines.CHANGE_ACTIONS:
+		return self_routines.describe(a)
+	count = len(a["steps"]) if isinstance(a.get("steps"), list) else None
+	extra = (
+		f" with {count} steps"
+		if count
+		else f" from the {_shown(a['template'], MAX_LABEL)} template"
+		if a.get("template")
+		else ""
+	)
+	title = _shown(a.get("title") or a.get("template"), MAX_TITLE)
+	asks = ", asks you before changes" if a.get("ask_first") else ""
+	return f"Save routine {title}{extra}{asks}, switched off".strip()
+
+
+def _shown(value, limit: int) -> str:
+	"""Display text for the summary line: one line, no control characters, capped."""
+	text = str(value or "")
+	text = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in text)
+	return " ".join(text.split())[:limit]
+
+
+def _plain(error: Exception) -> str:
+	"""One plain sentence from a Frappe error (message text without markup)."""
+	text = frappe.utils.strip_html_tags(str(error)).strip()
+	return text or _("This could not be saved.")

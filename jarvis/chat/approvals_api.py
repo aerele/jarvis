@@ -94,6 +94,20 @@ def _ticket_triage_visible(a):
 
 
 def _approval_visibility(a, me, legacy_access):
+	"""Every list and count: the chat rules for every row except a routine gate request,
+	which only the run's routine owner sees (no role, not System Manager, not Administrator)."""
+	visible = _chat_visibility(a, me, legacy_access)
+	if not frappe.db.has_column(APPROVAL, "routine_run"):
+		return visible  # code served ahead of its migrate: no routine request exists yet
+	is_routine = Coalesce(a.source, "") == _ar.ROUTINE_SOURCE
+	run = frappe.qb.DocType("Jarvis Routine Run")
+	mine = ExistsCriterion(
+		frappe.qb.from_(run).select(1).where((run.name == a.routine_run) & (run.run_user == me))
+	)
+	return (visible & ~is_routine) | (is_routine & mine)
+
+
+def _chat_visibility(a, me, legacy_access):
 	"""Keep Chat review grants and native Cycle-Count read checks in one query."""
 	visible = approval_reviewers.visible_condition(a, me, legacy_access)
 	if me == "Administrator":
@@ -159,8 +173,32 @@ def _parse_options(raw: str | None) -> list[str]:
 			return []
 
 
-def _may_act_on(conversation: str | None) -> bool:
-	# SM, or the owner of the linked conversation.
+def _is_routine_gate(doc) -> bool:
+	return bool(doc) and doc.get("source") == _ar.ROUTINE_SOURCE
+
+
+def _owns_routine_gate(doc) -> bool:
+	"""The run's routine owner (``run_user`` of ``routine_run``) and nobody else."""
+	run_user = frappe.db.get_value("Jarvis Routine Run", doc.get("routine_run"), "run_user")
+	return bool(run_user) and run_user == frappe.session.user
+
+
+def _dismiss_routine_gate(doc) -> dict:
+	"""Dismissing a routine gate request stops its run at once (the routine owner only,
+	checked by the caller)."""
+	if doc.status != "Pending":
+		frappe.throw(f"Approval {doc.name} is already {doc.status}")
+	from jarvis.agents import runner
+
+	runner.stop(doc.routine_run, frappe.session.user)
+	return {"ok": True, "status": "Dismissed", "resumed": False}
+
+
+def _may_act_on(conversation: str | None, doc=None) -> bool:
+	# SM, or the owner of the linked conversation. A routine gate request is the
+	# routine owner's alone, whatever the role.
+	if _is_routine_gate(doc):
+		return _owns_routine_gate(doc)
 	if is_collaborative(conversation):
 		return False
 	if "System Manager" in frappe.get_roles():
@@ -769,7 +807,8 @@ def get_approval(name: str) -> dict:
 	chat_question = approval_reviewers.is_chat(doc)
 	requester = approval_reviewers.requester(doc) if chat_question else doc.owner
 	is_requester = requester == frappe.session.user
-	can_act = approval_reviewers.may_review(doc) if chat_question else _may_act_on(doc.conversation)
+	can_act = approval_reviewers.may_review(doc) if chat_question else _may_act_on(doc.conversation, doc)
+	routine_gate = _is_routine_gate(doc)
 	intake = _is_intake(doc)
 	if intake:
 		from jarvis.intake import review
@@ -785,6 +824,7 @@ def get_approval(name: str) -> dict:
 		and not can_act
 		and (
 			chat_question
+			or routine_gate  # a share never opens a routine gate request
 			or not frappe.db.exists(
 				"DocShare",
 				{"share_doctype": APPROVAL, "share_name": name, "user": frappe.session.user, "read": 1},
@@ -831,7 +871,7 @@ def get_approval(name: str) -> dict:
 		"can_act": int(can_act and not doc.get("sheet")),  # a sheet's question: answered in the sheet
 		"count_entry": count_entry,
 		"can_manage": int(is_requester) if chat_question else int(can_act),
-		"is_requester": int(is_requester) if chat_question else int(_may_act_on(doc.conversation)),
+		"is_requester": int(is_requester) if chat_question else int(_may_act_on(doc.conversation, doc)),
 		"requester": requester,
 		"requester_name": (frappe.db.get_value("User", requester, "full_name") or requester)
 		if chat_question
@@ -981,6 +1021,12 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 	if not decision:
 		frappe.throw("Decision text is required")
 	doc = frappe.get_doc(APPROVAL, name)
+	if doc.get("routine_run"):
+		# Before every chat path: a routine gate has no conversation, only the routine
+		# owner decides it, and an approval queues the run's resume.
+		from jarvis.agents import runner
+
+		return runner.decide_gate(doc, decision, bool(int(approve)))
 	if _is_intake(doc):
 		# Before every chat path: an Intake request has no conversation to resume.
 		from jarvis.intake import review
@@ -998,7 +1044,7 @@ def decide(name: str, decision: str, approve: int = 1) -> dict:
 		check_review(doc, bool(int(approve)))
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc)
-	elif not _may_act_on(doc.conversation):
+	elif not _may_act_on(doc.conversation, doc):
 		frappe.throw("Not permitted", frappe.PermissionError)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
@@ -1360,8 +1406,10 @@ def dismiss_approval(name: str) -> dict:
 		check_review(doc, False)
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
-	elif not _may_act_on(doc.conversation):
+	elif not _may_act_on(doc.conversation, doc):
 		frappe.throw("Not permitted", frappe.PermissionError)
+	if _is_routine_gate(doc):
+		return _dismiss_routine_gate(doc)
 	_refuse_if_linked(doc)
 	if doc.status != "Pending":
 		frappe.throw(f"Approval {name} is already {doc.status}")
@@ -1409,8 +1457,10 @@ def restore_approval(name: str) -> dict:
 		check_review(doc, False)
 	elif approval_reviewers.is_chat(doc):
 		approval_reviewers.check(doc, manage=True)
-	elif not _may_act_on(doc.conversation):
+	elif not _may_act_on(doc.conversation, doc):
 		frappe.throw("Not permitted", frappe.PermissionError)
+	if _is_routine_gate(doc):
+		frappe.throw("This run was stopped, so the request cannot be restored.")
 	_refuse_if_linked(doc)
 	if doc.get("routing"):
 		frappe.throw("A dismissed routing question was answered 'Skip this file': re-run the file instead.")

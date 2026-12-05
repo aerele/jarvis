@@ -313,7 +313,23 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	# The delegate keeps its wire result, but the server-error buffer receives
 	# only the fixed safe shape below.
 	api_errors.record_call_tool_failure(tool, _app_learning_safe_failure_result(tool, result))
+	# A user agent's model reads ``code: message`` and repeats it to the person, so its failed
+	# answers are made plain last, after the real code was recorded above (Amendments 21).
+	if isinstance(result, dict) and result.get("ok") is False and _get_header("X-Jarvis-Session"):
+		from jarvis.chat import agent_errors
+
+		result = agent_errors.plain_for_session(_get_header("X-Jarvis-Session"), result)
 	return result
+
+
+def _guest_args(args) -> dict:
+	"""A guest search's arguments as a dict (a JSON string is parsed; anything else is empty)."""
+	if isinstance(args, str):
+		try:
+			args = json.loads(args)
+		except ValueError:
+			return {}
+	return args if isinstance(args, dict) else {}
 
 
 def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | None = None) -> dict:
@@ -396,6 +412,15 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 			)
 			frappe.local.response.http_status_code = 403
 			return _error("PermissionError", "Custom App Learning tools are unavailable in shared chats.")
+		if tool == "web_search" and not shared_session:
+			# Amendments 29, slice 2 item 3: a guest in a registered Telegram group has no
+			# session row; only the web search answers that key, never an ERP tool.
+			from jarvis.agents import telegram_groups
+
+			if (guest := telegram_groups.guest_context(session_key)) is not None:
+				from jarvis.agents import web
+
+				return {"ok": True, "data": web.guest_search(guest, _guest_args(args))}
 		try:
 			plugin_user = (
 				resolve_binding(session_key).actor if shared_session else legacy_session_user(session_key)
@@ -429,6 +454,17 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 			_record_auth_rejected("user_disabled", actor=plugin_user)  # activity, plan 4.3(5)
 			frappe.local.response.http_status_code = 403
 			return _error("PermissionError", f"session user is disabled: {plugin_user}")
+
+		# A user agent's session gets no delegate Run row, so this is its allowlist:
+		# the agent must exist, be on, belong to the session user and have picked this
+		# tool. Ahead of every dispatch fork, shared chats included. Any other key is
+		# answered by one string check.
+		from jarvis.chat.user_agents import tool_refusal
+
+		if refusal := tool_refusal(session_key, plugin_user, tool):
+			_record_denied_call(tool, "PermissionError", actor=plugin_user, channel="chat")
+			frappe.local.response.http_status_code = 403
+			return _error("PermissionError", refusal)
 
 		# NOTE: no Jarvis-access role gate on the plugin path. It is
 		# machine-authenticated (token/HMAC proves the call came from agent),
@@ -574,7 +610,14 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 			return dispatch(session_key, tool, args, (_get_header("X-Jarvis-Tool-Call-Id") or "").strip())
 		if result_mode is not None:
 			return _dispatch_from_session(plugin_user, session_key, tool, args, result_mode=result_mode)
-		return _dispatch_from_session(plugin_user, session_key, tool, args)
+		result = _dispatch_from_session(plugin_user, session_key, tool, args)
+		if session_key.startswith("agent:agent-u-") and ":dashboard:" not in session_key:
+			# Amendments 31: an export on a Telegram key delivers its file to that chat (a card
+			# in a group); any other key keeps the result as it is (the web chat's link).
+			from jarvis.agents import channel_files
+
+			result = channel_files.after_tool(session_key, plugin_user, tool, result)
+		return result
 
 	# Standard Frappe auth path - Guest is rejected; everything else dispatches
 	# under the current Frappe session user.
@@ -631,6 +674,39 @@ def pairing_challenge(nonce: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+def web_check(
+	kind: str | None = None,
+	target: str | None = None,
+	rule: str | None = None,
+	unreadable: str | None = None,
+) -> dict:
+	"""May this user agent search the web or read this page now? Signed exactly like ``call_tool``.
+
+	The plugin's web guard calls it once per search or page read of a user agent session, after
+	its own rules (``rule`` is set when they already refused: the row records why). Answers
+	``{allowed, message}`` and writes one ``Jarvis Web Action`` row (``jarvis.agents.web``). A
+	session that is not a user agent's, or that resolves to nobody, is a 403: the plugin refuses
+	on anything but an allowed answer. ``unreadable`` (a short code such as ``status_403``) is
+	set by the plugin's result hook when the page reader could not read a page: the answer is then
+	``{allowed: True, message}`` with the line the agent is told (quick look)."""
+	try:
+		session_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import web
+
+	try:
+		return web.check(str(session_key), kind or "", target or "", rule, unreadable)
+	except frappe.PermissionError:
+		frappe.local.response.http_status_code = 403
+		return _error("PermissionError", "this session cannot use the web")
+	except frappe.ValidationError:
+		frappe.local.response.http_status_code = 400
+		return _error("InvalidArgumentError", "unknown web kind")
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def vouch_session(pinned_instance_id: str | None = None) -> dict:
 	"""Does this site know the plugin session key? Signed exactly like ``call_tool``.
 
@@ -671,6 +747,273 @@ def vouch_session(pinned_instance_id: str | None = None) -> dict:
 		except Exception:
 			frappe.log_error(title="site_pin: pin failed", message=frappe.get_traceback())
 	return {"known": known, "instance_id": own_id}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_session(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	session_key: str | None = None,
+) -> dict:
+	"""Who is this channel sender? Signed exactly like ``call_tool``; the session key is
+	the signed ``X-Jarvis-Session`` header, never the body (a body key that differs is
+	refused). ``channel``, ``account`` and ``sender_id`` are the agent server's own
+	event fields. Returns ``{linked: True}`` after writing the key's session row, or
+	``{linked: False, hint}`` with no row (see ``jarvis.agents.channels``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channels
+
+	if session_key and session_key != signed_key:
+		return {"linked": False, "hint": channels.HINT}
+	return channels.channel_session(signed_key, channel, account, sender_id)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_decide(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	decision: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a Telegram change card (Amendments 26). Signed like ``call_tool`` with
+	the presser's own direct message key; the fields are the runtime's own callback
+	fields. Returns ``{ok, action: "edit" | "reply", text}`` (``telegram_decide``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_decide
+
+	press = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"decision": decision,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_decide.decide(signed_key, press)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_press(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	verb: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a next-step button of a site message on Telegram (Run again, Run now, Show
+	more). Signed like ``call_tool`` with the presser's own direct message key; the fields are
+	the runtime's own callback fields. Returns ``{ok, action: "reply" | "done", text}``
+	(``telegram_buttons``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_buttons
+
+	req = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"verb": verb,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_buttons.press(signed_key, req)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_group(
+	channel: str | None = None,
+	account: str | None = None,
+	chat_id: str | None = None,
+	sender_id: str | None = None,
+	message_id: str | int | None = None,
+	text: str | None = None,
+	reply_to_sender: str | None = None,
+	files: int | str | None = None,
+) -> dict:
+	"""A message in a Telegram group (Amendments 29; ``files``: how many files it carries,
+	Amendments 31). Signed like ``call_tool`` with the
+	runtime's own group key (``agent:<agent>:telegram:group:<chat>``); the fields are the
+	runtime's own event fields. Returns ``{action: "ignore" | "reply" | "run", ...}``
+	(``telegram_groups.handle_message``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	msg = {
+		"channel": channel,
+		"account": account,
+		"chat_id": chat_id,
+		"sender_id": sender_id,
+		"message_id": message_id,
+		"text": text,
+		"reply_to_sender": reply_to_sender,
+		"files": files,
+	}
+	return telegram_groups.handle_message(signed_key, msg)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_ask(tool: str | None = None) -> dict:
+	"""A guest's turn in a group tried a tool (Amendments 29). Signed like ``call_tool`` with the
+	turn's own key; the site parks one ask card for the agent's owner. Returns ``{ok, kind,
+	text?}`` (``telegram_groups.ask``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	return telegram_groups.ask(signed_key, tool)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_allow(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	message_id: str | int | None = None,
+	decision: str | None = None,
+	token: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A press on a group ask card, Allow once or Reject (Amendments 29). Signed like
+	``channel_decide`` with the presser's own direct key. Returns ``{ok, action: "edit" |
+	"reply" | "rerun", text, run?}`` (``telegram_groups.allow``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_groups
+
+	press = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"message_id": message_id,
+		"decision": decision,
+		"token": token,
+		"is_group": is_group,
+	}
+	return telegram_groups.allow(signed_key, press)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_command(
+	command: str | None = None,
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	is_group: bool | None = None,
+) -> dict:
+	"""A text shortcut sent to an agent's bot (``/routines``, ``/start``, ``/help``, ``/link``),
+	answered with no model turn. Signed like ``call_tool`` with the sender's own direct message
+	key. Returns ``{ok, text}`` or ``{ok, sent: True}`` (``telegram_commands``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import telegram_commands
+
+	req = {
+		"command": command,
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"is_group": is_group,
+	}
+	return telegram_commands.command(signed_key, req)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_file_in(
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+	chat_id: str | None = None,
+	file_name: str | None = None,
+	size: int | str | None = None,
+	content: str | None = None,
+	caption: str | None = None,
+	images: str | int | None = None,
+) -> dict:
+	"""A file a person sent to an agent on Telegram (Amendments 31). Signed like ``call_tool``
+	with the turn's own key (a private chat's direct key, or the person's own group key); the
+	bytes are the file the agent server downloaded, base64. Returns ``{ok, file_id, file_name,
+	kind, note, images}`` or ``{ok: False, text}`` (``channel_files.take_in``)."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channel_files
+
+	body = {
+		"channel": channel,
+		"account": account,
+		"sender_id": sender_id,
+		"chat_id": chat_id,
+		"file_name": file_name,
+		"size": size,
+		"content": content,
+		"caption": caption,
+		"images": images,
+	}
+	return channel_files.take_in(signed_key, body)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def channel_link_claim(
+	code: str | None = None,
+	channel: str | None = None,
+	account: str | None = None,
+	sender_id: str | None = None,
+) -> dict:
+	"""Claim a one-time link code for this channel sender. Signed like ``call_tool``;
+	the signed session key must be this sender's own key. Returns ``{ok, message}``,
+	the message shown to the sender."""
+	try:
+		signed_key = validate_plugin_request(_request_body_bytes())
+	except PluginAuthError as e:
+		frappe.local.response.http_status_code = e.http_status
+		return _error(e.code, e.message)
+	from jarvis.agents import channels
+
+	if not isinstance(account, str) or not isinstance(sender_id, str):
+		return {"ok": False, "message": channels.BAD_CODE}
+	if signed_key != channels.session_key_for(account, sender_id):
+		return {"ok": False, "message": channels.BAD_CODE}
+	return channels.channel_link_claim(code, channel, account, sender_id)
 
 
 def _dispatch_current_user(tool: str, args: dict | str | None) -> dict:
@@ -2258,6 +2601,10 @@ def _parse_args(args: dict | str | None, tool: str | None = None) -> dict:
 		# them - dropping them silently keeps such calls dispatching cleanly.
 		for legacy in ("_user", "_session", "_session_key"):
 			args.pop(legacy, None)
+		if tool == "create_doc":
+			from jarvis.tools.create_doc import fold_common_shapes
+
+			fold_common_shapes(args)
 		if tool in _DUAL_FORM_TOOLS:
 			tool_params = _ACCEPTED_PARAMS.get(tool, frozenset())
 			for key in _BATCH_KEYS:
@@ -2309,9 +2656,19 @@ _WRITE_TOOLS = frozenset(
 		"update_wiki",
 		# A one-time macro: work the user asked to run later, as them.
 		"schedule_run",
+		# The root agent's builder saves (an agent card, a routine): always gated, always asks.
+		"save_agent",
+		"save_routine",
+		"my_settings",
 		# Rewrites the user's durable memory, which every later chat reads. Audited, not
 		# gated; a File Box, agent or scheduled run is refused it (remember.py).
 		"remember",
+		# Saves a file from the agent's computer as a private, unattached File of the
+		# person: a file of their own, like an export, so audited and never gated
+		# (Amendments 17). Attaching it to a record is attach_to_doc, which asks.
+		"computer_save",
+		# RC16: opening the computer asks the person once (a card), see _GATED_WRITES.
+		"computer_open",
 		# Audited but NOT gated (see _GATED_WRITES comment below):
 		# download_pdf/export_excel both insert a private, unattached File doc
 		# - real DB writes that need an audit trail, not a
@@ -2423,6 +2780,12 @@ _GATED_WRITES = frozenset(
 		"unassign_from",
 		# Sets work to run later, unattended, as the user (a one-time macro).
 		"schedule_run",
+		# Build or change the person's own agent or routine (jarvis.agents.builder).
+		"save_agent",
+		"save_routine",
+		"my_settings",
+		# RC16: a new computer for an agent opens only after the person confirms.
+		"computer_open",
 	}
 )
 # #493: the agent-facing wiki surface, refused wholesale when the operator has
@@ -2507,6 +2870,12 @@ _BRAKE = frozenset(
 		# Scheduling work to run later is the user's call every time: an armed macro
 		# or an approved skill never sets up more unattended runs on its own.
 		"schedule_run",
+		# An agent or a routine is what later runs unattended as the person: every save asks.
+		"save_agent",
+		"save_routine",
+		"my_settings",
+		# RC16: auto mode, "confirm all", a macro or a skill run never open the computer.
+		"computer_open",
 	}
 )
 # The unified COVERED set (design §3 A4): every gated write that is NOT a brake
@@ -2649,6 +3018,49 @@ _DOCTYPE_KEYS = ("doctype", "parenttype", "reference_doctype", "target_doctype",
 # Endpoints that start a learning sweep, which writes learned patterns: a person
 # sees the call (uncarded, the sweep's own saves would be refused as unseen).
 _LEARNING_ENTRY_PREFIXES = ("jarvis.chat.personalise_api.", "jarvis.chat.voice_notes_api.")
+
+
+# Amendments 21: the changing tools of a user agent's chat. In an agent session each of them
+# parks a confirm card in EVERY mode (auto mode, "confirm all", an armed macro, an approved
+# skill run), like the braked tools: ``_run_tool`` adds them to ``_must_card``. A routine run is
+# not a session (``agent_context().routine``): its writes wait on the routine's approval gate.
+_AGENT_ALWAYS_CARD = frozenset(
+	{"create_doc", "update_doc", "delete_doc", "submit_doc", "cancel_doc", "run_method"}
+)
+
+
+def _agent_always_card(tool: str) -> bool:
+	"""True when ``tool`` is one of ``_AGENT_ALWAYS_CARD`` and the call is in a user agent's
+	session. Fails closed: a session that cannot be read counts as an agent's."""
+	if tool not in _AGENT_ALWAYS_CARD:
+		return False
+	from jarvis.chat import user_agents
+
+	try:
+		context = user_agents.agent_context()
+	except Exception:
+		return True
+	return context is not None and not context.routine
+
+
+def _routine_no_card(args) -> bool:
+	"""A save_routine run, off or stop in the agent's own web chat (``self_routines.no_card``)."""
+	from jarvis.agents import self_routines
+
+	try:
+		return self_routines.no_card(args)
+	except Exception:
+		return False
+
+
+def _settings_no_card(args) -> bool:
+	"""A my_settings read or narrowing change in the agent's own web chat (``self_settings.no_card``)."""
+	from jarvis.agents import self_settings
+
+	try:
+		return self_settings.no_card(args)
+	except Exception:
+		return False
 
 
 def _run_method_brakes(args) -> bool:
@@ -3070,6 +3482,22 @@ def _describe_call(tool: str, args: dict) -> str:
 		if shown:
 			parts.append(f"targets=[{shown}]")
 		return " ".join(str(p) for p in parts)
+	if tool in ("save_agent", "save_routine"):
+		from jarvis.agents import builder
+
+		return builder.describe_save(tool, a)
+	if tool == "my_settings":
+		from jarvis.agents import self_settings
+
+		return self_settings.describe(a)
+	if tool == "computer_open":
+		from jarvis.agents import computer
+
+		return computer.describe(a)
+	if tool == "computer_act":
+		from jarvis.agents import computer
+
+		return computer.describe_login(a)
 	parts = [tool]
 	for key in (
 		"doctype",
@@ -3828,6 +4256,7 @@ def dispatch_confirmed(
 	provenance_name: str = "",
 	allow_risky: bool = False,
 	uncarded: bool = False,
+	conversation: str | None = None,
 ) -> dict:
 	"""Execute a confirmed gated write. Public seam used by ``confirm_tool``
 	AFTER ``pending_confirm.consume`` has validated owner + single-use. Runs
@@ -3862,6 +4291,16 @@ def dispatch_confirmed(
 	from jarvis.connectors import approval as connector_approval
 	from jarvis.tools import _guarded_structure, _write_risk
 
+	if tool == "call_connector" and (refusal := _agent_connector_refusal(args, conversation)):
+		return {"ok": True, "data": refusal}
+	if conversation and frappe.db.get_value("Jarvis Conversation", conversation, "user_agent"):
+		from jarvis.tools import _own_records
+
+		_own_records.mark_agent_confirm()
+		if message := _own_records.refusal(tool, args, in_agent_call=True):
+			return _error("PermissionDeniedError", message)
+	if tool == "run_method" and (refusal := _agent_method_refusal(args, conversation)):
+		return {"ok": True, "data": refusal}
 	try:
 		risk = _write_risk.check(tool, args, guarded=allow_risky)
 	except WriteRefusedError as e:
@@ -3934,6 +4373,53 @@ def dispatch_confirmed(
 			provenance=provenance,
 		)
 	return result
+
+
+def _level_method_refusal(args) -> str | None:
+	"""At park: the plain sentence when this ``run_method`` call comes from a user agent
+	whose level does not list the method (``tools._level_methods``). Not an agent: None."""
+	from jarvis.tools import _level_methods
+
+	in_agent, level = _level_methods.level_of_context()
+	return _level_methods.refusal(args, level) if in_agent else None
+
+
+def _agent_method_refusal(args, conversation: str | None) -> dict | None:
+	"""A confirmed ``run_method`` card of a chat bound to a user agent runs from the browser,
+	with no session key: ask again with the agent's level now (it may have changed since the
+	card was parked). Other chats: None."""
+	if not conversation:
+		return None
+	agent_id = frappe.db.get_value("Jarvis Conversation", conversation, "user_agent")
+	if not agent_id:
+		return None
+	from jarvis.chat import user_agents
+	from jarvis.tools import _level_methods
+
+	row = frappe.db.get_value(
+		user_agents.DOCTYPE, {"agent_id": agent_id}, ["name", "ability_level"], as_dict=True
+	)
+	message = _level_methods.refusal(args, user_agents.level_of(row) if row else None)
+	return _error("PermissionDeniedError", message) if message else None
+
+
+def _agent_connector_refusal(args, conversation: str | None) -> dict | None:
+	"""A confirmed ``call_connector`` card of a chat bound to a user agent runs from the
+	browser, with no plugin session key, so the broker's per-agent gate does not see it.
+	Ask it again here, as the confirming person: they must still be allowed to use the
+	agent, and the action must still be on its list. Other chats: None."""
+	if not conversation or not isinstance(args, dict):
+		return None
+	agent_id = frappe.db.get_value("Jarvis Conversation", conversation, "user_agent")
+	if not agent_id:
+		return None
+	agent = frappe.db.get_value("Jarvis User Agent", {"agent_id": agent_id}, "name")
+	from jarvis.connectors import broker
+
+	connector, action = args.get("connector"), args.get("action")
+	if not agent or not isinstance(connector, str) or not isinstance(action, str):
+		return broker.confirm_denial("", frappe.session.user, str(connector), str(action))
+	return broker.confirm_denial(agent, frappe.session.user, connector, action)
 
 
 def _never_fixable(result: dict) -> None:
@@ -4014,6 +4500,17 @@ def _build_park_card(
 	from jarvis.chat import confirm_card
 	from jarvis.tools import _write_risk
 
+	if tool in ("save_agent", "save_routine", "my_settings", "computer_open", "computer_act"):
+		# The card is the only place the person sees what an agent or routine save does
+		# (Amendments 9): no card, no park, never the one-line fallback.
+		card = confirm_card.build_card(tool, args, preview)
+		if not isinstance(card, dict):
+			return None, _error(
+				"ConfirmationUnavailableError",
+				"The confirmation card for this save could not be built, so nothing was saved. "
+				"Tell the user and stop; do not retry with other arguments.",
+			)
+		return card, None
 	if not sensitive and structural is None:
 		return confirm_card.build_card(tool, args, preview, draft), None
 	if confirm_card.too_large(None, args):
@@ -4245,6 +4742,30 @@ def _connector_precheck_refusal(tool: str, args) -> dict | None:
 	return {"ok": True, "data": refusal}
 
 
+def _computer_login_request(args) -> bool:
+	"""RC23: ``computer_act`` sign-in with no saved login of the chatting person for the
+	page's host. ``computer.login_needs_request`` answers False on any doubt."""
+	from jarvis.agents import computer
+
+	return computer.login_needs_request(args)
+
+
+def _computer_reuse_ok(args) -> bool:
+	"""RC16: ``computer_open`` without a card only to reuse the live computer the person
+	already confirmed (no new files). ``computer.reuse_without_card`` fails closed."""
+	from jarvis.agents import computer
+
+	return computer.reuse_without_card(args)
+
+
+def _computer_opens_directly(args) -> bool:
+	"""Amendments 21 (F): ``computer_open`` for the agent's owner in the owner's web chat runs
+	without a card unless the agent's ``computer_ask_first`` is on. Fails closed."""
+	from jarvis.agents import computer
+
+	return computer.opens_directly(args)
+
+
 def _connector_call_is_safe_read(args) -> bool:
 	"""Action-aware carve-out for ``call_connector``'s confirm-first gate: return
 	True ONLY for a connector action the CURRENT user has explicitly ALLOWED and
@@ -4306,14 +4827,9 @@ def _connector_call_is_safe_read(args) -> bool:
 		row = broker.resolve_for_status(connector)
 		if row is None or not row.get("enabled"):
 			return False
-		for child in row.get("allowed_actions") or []:
-			if child.get("action") != action:
-				continue
-			return (
-				bool(child.get("allowed")) and bool(child.get("read_only")) and not child.get("destructive")
-			)
-		# No child row for this action -> unknown -> confirm (and the broker denies it).
-		return False
+		# The one safe-read rule, shared with the broker's per-agent gate. No child row
+		# for this action -> unknown -> confirm (and the broker denies it).
+		return broker.is_safe_read(row, action)
 	except Exception:
 		# Any error resolving the row / reading the flags fails SAFE: park the call.
 		# The log itself is best-effort - a logging failure must never turn the
@@ -4780,6 +5296,13 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		args = _parse_args(raw_args, tool)
 	except JarvisError as e:
 		return _error(type(e).__name__, str(e))
+	# A user agent never reaches Jarvis's own records (``tools._own_records``); here so no
+	# card is parked for a call that dispatch would refuse.
+	from jarvis.tools import _own_records
+
+	if message := _own_records.refusal(tool, args):
+		_record_denied_call(tool, "PermissionDeniedError")
+		return _error("PermissionDeniedError", message)
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 
@@ -4825,6 +5348,9 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		# A person's button that promises a Confirm card (propose_next_action): parks
 		# in every mode, auto mode, armed macro and autorun included.
 		or bool(frappe.flags.get("jarvis_force_card"))
+		# A user agent's chat (Amendments 21): every agent can change records, so each
+		# change asks in every mode, as ``computer_open`` does.
+		or _agent_always_card(tool)
 	)
 	# Nor does a write to a skill or a learned skill, whichever tool names it: what
 	# they say is what later chats do, so a person sees each change. Two calls are
@@ -4934,11 +5460,25 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	# _SKILL_AUTORUN_NEVER unchanged (writes still park; the partition invariants
 	# hold); only a proven safe read is exempted here.
 	_connector_safe_read = tool == "call_connector" and _connector_call_is_safe_read(args)
+	# RC16: the computer the person already confirmed is reused without a second card.
+	# Amendments 21 (F): the agent's own owner opens it at once too, unless the agent asks first.
+	_computer_reuse = tool == "computer_open" and (_computer_reuse_ok(args) or _computer_opens_directly(args))
+	# RC23: a sign-in with no saved login for the page parks a sign-in request card. Not in
+	# _GATED_WRITES (every other computer_act call runs at once), so no armed, skill or
+	# auto mode branch below ever runs it uncarded.
+	_login_request = tool == "computer_act" and _computer_login_request(args)
+	# Amendments 23: the agent runs, switches off or stops one of its own routines at once, in
+	# its own interactive web chat only (``self_routines.no_card``, fails closed). Every other
+	# save_routine call, switching on, a new schedule and a delete included, parks its card.
+	_self_now = (tool == "save_routine" and _routine_no_card(args)) or (
+		tool == "my_settings" and _settings_no_card(args)
+	)
 	if (
 		tool in _GATED_WRITES
 		or (is_write and _is_bulk_call(args))
 		or (shared_permit and tool_kind(tool) == "write")
-	) and not _connector_safe_read:
+		or _login_request
+	) and not (_connector_safe_read or _computer_reuse or _self_now):
 		from jarvis.chat import events, pending_confirm
 		from jarvis.tools._bulk import _MAX_BATCH
 
@@ -5386,6 +5926,8 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			else (None, None)
 		)
 		_structure_lines = None
+		if tool == "run_method" and (message := _level_method_refusal(args)):
+			return _error("PermissionDeniedError", message)
 		if tool == "run_import":
 			# run_import cannot be sandbox-run (staging + a background job), so it has its
 			# own pre-park validation: refuse a blocked / non-importable / non-admin import
@@ -5424,6 +5966,57 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 					if fields and isinstance(refused.get("error"), dict):
 						refused["error"]["fields"] = fields
 				return refused
+		elif tool == "computer_open":
+			# RC16: the call in its sealed form (agent, chat and sites from the session),
+			# refused here when it can only fail (a routine, Telegram, no access).
+			from jarvis.agents import computer
+
+			try:
+				args = computer.precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
+			if note := computer.files_wait(args):
+				# What the model reads: the person is asked, wait (RC26b).
+				preview["note"] = note
+		elif tool == "computer_act":
+			# RC23: the sign-in request in its sealed form (agent, chat and page host from the
+			# session and the pool, never the model). It carries no secret.
+			from jarvis.agents import computer
+
+			try:
+				args = computer.login_precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
+			# What the model reads: wait for the person, never ask for the password.
+			preview["note"] = computer.login_wait(args)
+		elif tool == "my_settings":
+			# Amendments 24: the agent's own settings, sealed in their final form with the
+			# agent's modified time, checked on a copy first (no card for a change that can only fail).
+			from jarvis.agents import self_settings
+
+			try:
+				args = self_settings.precheck(args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
+		elif tool in ("save_agent", "save_routine"):
+			# No card for a save that can only fail (a sixth agent, an unknown step, the
+			# feature off): the same checks the save runs, before the person is asked.
+			from jarvis.agents import builder
+
+			try:
+				# From here on the call IS its final form (Amendments 9): the card is
+				# built from it, it is what gets sealed, and it is what Confirm runs.
+				args = builder.precheck(tool, args)
+			except (JarvisError, frappe.PermissionError, frappe.ValidationError) as e:
+				frappe.clear_messages()
+				return _preview_error(e)
+			preview = _pending_preview(tool, args)
 		else:
 			refused = _connector_precheck_refusal(tool, args)
 			if refused is not None:
@@ -5487,6 +6080,15 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 			if skill_docname and isinstance(preview.get("card"), dict):
 				preview["card"]["approve_run"] = True
 				preview["card"]["skill_slug"] = skill_slug
+		# A user agent's Telegram session (Amendments 26): never a chat card or a legacy
+		# token (it would reach the browser with no agent re-check). The card goes to the
+		# person's own Telegram chat with Approve / Reject, or the call is refused.
+		from jarvis.agents import telegram_cards
+
+		if (tg_parts := telegram_cards.session_parts()) is not None:
+			return telegram_cards.park(
+				tg_parts, tool, args, preview, exec_user, special=bool(_risk == "sensitive" or _guarded)
+			)
 		# A pending-action card never expires; a legacy (Redis) token keeps its 15 minutes.
 		now_s = int(time.time())
 		expires_at = None if pending_confirm.pa_minting(conv) else now_s + pending_confirm._TTL_S

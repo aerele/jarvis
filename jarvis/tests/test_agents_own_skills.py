@@ -1,0 +1,149 @@
+"""An agent's own skills: the rules, the push keys, the AGENTS.md line and the migration patch.
+
+Not run on this branch's worktree (the bench runs the test stack's checkout): run on a
+throwaway test site, never on jarvis.localhost, agents.localhost or an admin site."""
+
+from __future__ import annotations
+
+import frappe
+
+from jarvis.agents import contract, own_skills
+from jarvis.chat import agent_persona, user_agent_sync
+from jarvis.patches import v2_37_agent_own_skills as patch_mod
+from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
+
+SKILL = "Jarvis Custom Skill"
+CHILD = "Jarvis User Agent Skill"
+ROW = {"skill_name": "late-fee", "description": "Wording for a late fee.", "body": "# Late fee\nBe polite."}
+
+
+class TestOwnSkillRules(UserAgentCase):
+	def test_slugify(self):
+		self.assertEqual(own_skills.slugify("  Payment_Reminder  v2! "), "payment-reminder-v2")
+		self.assertEqual(own_skills.slugify("a -- b"), "a-b")
+		self.assertEqual(own_skills.slugify("!!"), "")
+
+	def test_clean_row_tidies_and_refuses(self):
+		row = own_skills.clean_row({"name": "Late Fee", "description": "a\n b ", "body": " text "})
+		self.assertEqual((row["skill_name"], row["description"], row["body"]), ("late-fee", "a b", "text"))
+		for bad in (
+			{"name": "", "description": "d", "body": "b"},
+			{"name": "a" * 61, "description": "d", "body": "b"},
+			{"name": "a", "description": "", "body": "b"},
+			{"name": "a", "description": "d" * 301, "body": "b"},
+			{"name": "a", "description": "d", "body": ""},
+			{"name": "a", "description": "d", "body": "b" * (contract.MAX_OWN_SKILL_BODY + 1)},
+		):
+			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError):
+				own_skills.clean_row(bad)
+
+	def test_the_set_is_checked_as_a_whole(self):
+		one = own_skills.clean_row(ROW)
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.check_set([one, one])
+		many = [{**one, "skill_name": f"s{n}"} for n in range(contract.MAX_SKILLS + 1)]
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.check_set(many)
+		big = [{**one, "skill_name": f"s{n}", "body": "b" * 20000} for n in range(11)]
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.check_set(big)
+
+	def test_push_keys_only_for_an_agent_with_skills(self):
+		self.assertEqual(own_skills.push_keys(frappe._dict(own_skills=[])), {})
+		keys = own_skills.push_keys(frappe._dict(own_skills=[ROW]))
+		self.assertEqual(keys["skills"], ["own-late-fee"])
+		self.assertEqual(
+			keys["skill_files"],
+			[{"slug": "own-late-fee", "description": ROW["description"], "body": ROW["body"]}],
+		)
+
+	def test_the_read_line_is_in_the_body_only_with_skills(self):
+		row = frappe._dict(agent_name="A", instructions="Help.", agent_id="x")
+		with_skills = user_agent_sync.body_for(frappe._dict(row, own_skills=[ROW]))
+		self.assertIn(agent_persona.SKILLS_LINE, with_skills)
+		self.assertNotIn("SKILL.md", user_agent_sync.body_for(row))
+
+	def test_saving_changed_skills_marks_the_agent_pending_and_asks_for_a_push(self):
+		agent = self.make_agent(own_skills=[ROW])
+		self.sync.reset_mock()
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, agent.name)
+			doc.own_skills[0].body = "Changed."
+			doc.save()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
+		self.sync.assert_called()
+
+
+class TestOwnSkillsPatch(UserAgentCase):
+	def setUp(self):
+		super().setUp()
+		self.addCleanup(self.wipe)
+		self.wipe()
+
+	def wipe(self):
+		frappe.set_user("Administrator")
+		frappe.db.delete(CHILD)
+		for name in frappe.get_all(SKILL, filters={"skill_name": ["like", "osp-%"]}, pluck="name"):
+			frappe.delete_doc(SKILL, name, force=True, ignore_permissions=True)
+
+	def skill(self, slug, owner=OWNER):
+		with _as(owner):
+			return frappe.get_doc(
+				{
+					"doctype": SKILL,
+					"skill_name": slug,
+					"description": "About " + slug,
+					"instructions": "Steps of " + slug,
+					"scope": "User",
+					"enabled": 1,
+				}
+			).insert().name
+
+	def test_names_become_copies_and_unreadable_ones_are_skipped(self):
+		docname = self.skill("osp-mine")
+		self.skill("osp-theirs", owner=OTHER)
+		agent = self.make_agent(skills_json='["osp-mine", "osp-theirs", "osp-gone"]')
+		patch_mod.execute()
+		rows = frappe.get_all(
+			CHILD, filters={"parent": agent.name}, fields=["skill_name", "description", "body", "copied_from"]
+		)
+		self.assertEqual(
+			[(r.skill_name, r.description, r.body, r.copied_from) for r in rows],
+			[("osp-mine", "About osp-mine", "Steps of osp-mine", docname)],
+		)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "skills_json"), agent.skills_json)
+
+	def test_running_again_changes_nothing(self):
+		self.skill("osp-mine")
+		agent = self.make_agent(skills_json='["osp-mine"]')
+		patch_mod.execute()
+		frappe.db.set_value(CHILD, {"parent": agent.name}, "body", "Edited by the owner.")
+		patch_mod.execute()
+		self.assertEqual(frappe.db.get_value(CHILD, {"parent": agent.name}, "body"), "Edited by the owner.")
+
+
+class TestFrontMatterAndSchema(UserAgentCase):
+	def test_a_leading_front_matter_block_is_stripped(self):
+		text = "---\nname: x\ndescription: y\n---\n\n# Steps\nDo it.\n---\nnot a header"
+		row = own_skills.clean_row({"name": "a", "description": "d", "body": text})
+		self.assertEqual(row["body"], "# Steps\nDo it.\n---\nnot a header")
+		self.assertEqual(own_skills.strip_front_matter("No header\n---\nx"), "No header\n---\nx")
+		self.assertEqual(own_skills.strip_front_matter("---\nunclosed"), "---\nunclosed")
+
+	def test_a_body_that_is_only_front_matter_is_refused(self):
+		with self.assertRaises(frappe.ValidationError):
+			own_skills.clean_row({"name": "a", "description": "d", "body": "---\nname: x\n---\n"})
+
+	def test_the_tools_accept_the_object_shape_and_the_guide_names_it(self):
+		import inspect
+
+		from jarvis.agents import builder
+		from jarvis.tools import propose_agent, save_agent
+
+		item = {"name": "late-fee", "description": "d", "body": "b", "copied_from": "x"}
+		for tool in (propose_agent.propose_agent, save_agent.save_agent):
+			inspect.signature(tool).bind(agent_name="A", skills=[item])
+			self.assertIn("copied_from", tool.__doc__)
+		self.assertIn("copied_from", builder.guide_text())
+		self.assertLess(len(builder.guide_text()), 8000)

@@ -13,6 +13,7 @@ import re
 import frappe
 from frappe.desk.query_report import get_script
 
+from jarvis.agents import routine_names
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
 _FIELDNAME_RE = re.compile(r"""fieldname\s*:\s*["']([^"']+)["']""")
@@ -34,7 +35,7 @@ def get_report_filters(report_name: str) -> dict:
 	if not report_name:
 		raise InvalidArgumentError("report_name is required")
 	if not frappe.db.exists("Report", report_name):
-		raise InvalidArgumentError(f"unknown Report: {report_name}")
+		raise routine_names.unknown_report(report_name)
 
 	report_type, ref_doctype = frappe.db.get_value("Report", report_name, ["report_type", "ref_doctype"])
 	try:

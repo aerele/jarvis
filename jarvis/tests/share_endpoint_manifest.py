@@ -117,6 +117,118 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.api",
+	"Plugin-signed web check of a user agent's own session key (may it search or read now, or the page reader could not read a page); it writes only that agent's audit row, never a conversation.",
+	"""
+    web_check
+    """,
+)
+
+
+_unrelated(
+	"jarvis.api",
+	"Plugin-signed channel identity calls: the signed session key must be the sender's own Telegram key (a group message: the runtime's group key; an ask: the turn's own group key); they write only that key's session row, link row, card, button, group or ask row, or (a file sent in) that person's own private File and its audit row, never a conversation.",
+	"""
+    channel_session
+    channel_link_claim
+    channel_decide
+    channel_press
+    channel_command
+    channel_group
+    channel_ask
+    channel_allow
+    channel_file_in
+    """,
+)
+
+
+_unrelated(
+	"jarvis.agents.api_channels",
+	"The caller's own Telegram link code and unlink for an agent they may use, and the owner's removal of a registered Telegram group (may_edit); shared chat identifiers grant no authority.",
+	"""
+    start_channel_link
+    unlink_channel
+    remove_channel_group
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_computer",
+	"The caller's own computer with an agent they may use, keyed by agent and session user (never an argument); no conversation lookup.",
+	"""
+    get_computer
+    take_control
+    hand_back
+    close_computer
+    watch
+    get_preview
+    list_computer_activity
+    list_site_logins
+    save_site_login
+    delete_site_login
+    allow_site_login
+    ask_before_sign_in
+    confirm_site_login
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_agents",
+	"The caller's own user agents (Jarvis User Agent cards, access rows, pick lists): owner or may_use checks on agent names, never a conversation lookup; shared chat identifiers grant no authority.",
+	"""
+    list_agents
+    get_agent
+    create_agent
+    update_agent
+    delete_agent
+    set_access
+    list_models
+    list_connector_actions_for_pick
+    list_skills_for_pick
+    get_agent_limits
+    search_share_targets
+    list_my_apps
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_web",
+	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
+	"""
+    list_web_activity
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_memory",
+	"The session user's own memory row of one agent, keyed by agent and user (never an argument); no conversation lookup.",
+	"""
+    get_my_memory
+    set_my_memory
+    clear_my_memory
+    """,
+)
+
+_unrelated(
+	"jarvis.agents.api_routines",
+	"The caller's own routines and their runs (routine owner or run person only), keyed by routine and run names; no conversation lookup.",
+	"""
+    list_routines
+    get_routine
+    copy_routine
+    set_routine_enabled
+    delete_routine
+    run_routine_now
+    list_runs
+    list_agent_runs
+    get_run
+    retry_run
+    stop_run
+    list_steps
+    """,
+)
+
+_unrelated(
 	"jarvis.chat.site_pin",
 	"System Manager action re-checking this site's registration with admin; no conversation data.",
 	"""
@@ -351,6 +463,25 @@ _unrelated(
 	"""
     pulse_context
     submit_pulse_feedback
+    """,
+)
+
+_unrelated(
+	"jarvis.chat.user_agents_api",
+	"The caller's own user agents (owner-only rows); a conversation opened here is a new chat owned by the caller, never a lookup of a supplied conversation.",
+	"""
+    create_user_agent
+    delete_user_agent
+    get_user_agent
+    list_pickable_tools
+    list_user_agents
+    reset_user_agent_chat
+    retry_user_agent_sync
+    run_user_agent_now
+    set_user_agent_enabled
+    set_user_agent_schedule
+    start_user_agent_chat
+    update_user_agent
     """,
 )
 

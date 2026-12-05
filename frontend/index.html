@@ -25,17 +25,42 @@
 		     @font-face wins anyway), so the external stylesheet was a
 		     render-blocking duplicate. -->
 		<!-- Paint the saved theme BEFORE the app mounts so a refresh doesn't flash
-		     white (FOUC) on the way to dark, and fade the app in smoothly. -->
+		     white (FOUC) on the way to dark. The boot splash (#jv-splash, below) holds
+		     the screen in the right theme until the app has mounted. -->
 		<style>
 			html, body { margin: 0; background: #ffffff; }
 			html.jv-preload-dark, html.jv-preload-dark body { background: #16161a; }
-			#app { animation: jv-appin 0.24s ease both; }
-			@keyframes jv-appin { from { opacity: 0; } to { opacity: 1; } }
+			#jv-splash {
+				position: fixed; inset: 0; z-index: 2147483000;
+				display: flex; align-items: center; justify-content: center;
+				background: #ffffff; transition: opacity 0.12s ease;
+			}
+			html.jv-preload-dark #jv-splash { background: #16161a; }
+			#jv-splash.jv-splash-out { opacity: 0; pointer-events: none; }
+			/* Neutral arc, the same look as the chat's own loading spinner. It shows only
+			   after 150 ms, so a fast load never flashes it. */
+			#jv-splash i {
+				width: 22px; height: 22px; border-radius: 50%;
+				border: 2.4px solid rgba(109, 109, 118, 0.22); border-top-color: #6d6d76;
+				animation: jv-splash-in 0.15s ease 0.15s both, jv-splash-spin 0.8s linear infinite;
+			}
+			html.jv-preload-dark #jv-splash i { border-color: rgba(126, 126, 138, 0.25); border-top-color: #7e7e8a; }
+			@keyframes jv-splash-in { from { opacity: 0; } to { opacity: 1; } }
+			@keyframes jv-splash-spin { to { transform: rotate(360deg); } }
+			@media (prefers-reduced-motion: reduce) {
+				#jv-splash { transition: none; }
+				#jv-splash i { animation: jv-splash-in 0.001s linear 0.15s both; }
+			}
 		</style>
 		<script>
 			(function () {
 				try {
-					var t = localStorage.getItem("jarvis-theme") || "system"
+					// The server's per-user desk theme wins (it is what the app reads once
+					// it boots); the local copy is the fallback, then the OS. Jinja fills
+					// the first value in the served page; on `vite serve` it stays a
+					// literal and falls through.
+					var server = { Dark: "dark", Light: "light", Automatic: "system" }['{{ boot.get("jarvis_desk_theme") or "" }}']
+					var t = server || localStorage.getItem("jarvis-theme") || "system"
 					var dark =
 						t === "dark" ||
 						(t === "system" &&
@@ -50,6 +75,9 @@
 		</script>
 	</head>
 	<body>
+		<!-- Boot splash: pure HTML + CSS, visible before any JS runs. lib/bootSplash.js removes
+		     it once the app has mounted and the first route is ready. -->
+		<div id="jv-splash" role="status" aria-label="Loading"><i></i></div>
 		<div id="app"></div>
 		<!-- frappe-ui's jinjaBootData plugin injects window.<bootkey> = … here at
 		     build time; Frappe fills the values at /jarvis via www/jarvis.py. -->

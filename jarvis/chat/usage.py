@@ -31,6 +31,7 @@ import frappe
 from frappe.query_builder.functions import Coalesce
 
 from jarvis.chat import txn
+from jarvis.chat.gateway_ids import provider_from_gateway
 
 # The pool-mode "Auto" sentinel model id. turn_handler._session_model_for
 # patches an unpinned BIFROST-fronted pool conversation's agent SESSION to
@@ -190,8 +191,8 @@ def get_or_create_user_settings(user: str):
 
 
 def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: float = 1.5) -> dict | None:
-	"""Poll the gateway's ``sessions.list`` (via the already-checked-out ``sess``)
-	for a FRESH row for ``session_key``, retrying up to ``attempts`` times.
+	"""Poll the gateway (``sessions.describe``, see ``_read_session_row``; via the
+	already-checked-out ``sess``) for a FRESH row for ``session_key``, retrying up to ``attempts`` times.
 
 	Live-reproduced gap: a session's FIRST completed run can still read back
 	``totalTokensFresh=False`` (or null token fields) at the exact moment the
@@ -227,8 +228,7 @@ def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: 
 	row: dict | None = None
 	last_fresh_row: dict | None = None
 	for attempt in range(attempts):
-		rows = sess.list_sessions()
-		row = next((r for r in rows if r.get("key") == session_key), None)
+		row = _read_session_row(sess, session_key)
 		fresh = bool(
 			row
 			and row.get("totalTokensFresh")
@@ -251,6 +251,27 @@ def fetch_fresh_session_row(sess, session_key: str, attempts: int = 3, delay_s: 
 		message=f"session_key={session_key!r} last row={row!r}",
 	)
 	return row
+
+
+def _read_session_row(sess, session_key: str) -> dict | None:
+	"""This session's gateway row. ``sessions.describe`` returns the same row as
+	``sessions.list`` (token counters, freshness, capacity, model) for ONE key, about
+	2.5 KB, where the list sends every session of the tenant (200 KB and more on a busy
+	one) on each poll. Falls back to the list when describe fails or gives no row (an
+	older gateway, a session it does not know, a stand-in without it); a write conflict
+	still propagates."""
+	describe = getattr(sess, "describe_session", None)
+	if callable(describe):
+		try:
+			row = describe(session_key)
+		except Exception as e:
+			if txn.is_write_conflict(e):
+				raise
+			row = None
+		if isinstance(row, dict):
+			return row
+	rows = sess.list_sessions()
+	return next((r for r in rows if r.get("key") == session_key), None)
 
 
 # CDX-6: record_turn_usage's explicit outcome, so the finalize usage effect can
@@ -291,7 +312,29 @@ def resolved_model_identity(row: dict | None) -> tuple[str, str]:
 	reading it costs nothing extra: finalize already polls it for usage."""
 	if not isinstance(row, dict):
 		return "", ""
-	return (row.get("model") or "").strip(), (row.get("modelProvider") or "").strip()
+	# Runtime 2026.11: ``model`` / ``modelProvider`` are the SELECTED model (a pinned conversation's
+	# override), also when that candidate failed and the gateway fell back to another member. While a
+	# fallback is active the row carries who really answers in ``activeModel`` (the model id) and
+	# ``activeModelProvider`` (verified in the 2026.11.7 session-row builder; absent on older runtimes,
+	# on a run the selected model answered, and once a recovered model's notice is cleared). The
+	# transcript and the usage bucket must name the model that answered, never the one that was asked.
+	# Best source: the transcript entry of the run's own final answer (``answeredModel`` /
+	# ``answeredModelProvider``, laid over the row by ``with_run_identity``). Live 2026-11-25: the
+	# session row names the SELECTED model after the run (``activeModel`` is gone by then), while each
+	# assistant transcript entry carries the ``model`` / ``provider`` that really produced it.
+	answered = row.get("answeredModel")
+	answered_provider = row.get("answeredModelProvider")
+	if isinstance(answered, str) and answered.strip() and isinstance(answered_provider, str):
+		if answered_provider.strip():
+			return answered.strip(), provider_from_gateway(answered_provider.strip())
+	active_model = row.get("activeModel")
+	active_provider = row.get("activeModelProvider")
+	if isinstance(active_model, str) and active_model.strip() and isinstance(active_provider, str):
+		if active_provider.strip():
+			return active_model.strip(), provider_from_gateway(active_provider.strip())
+	# The gateway names a few providers differently on agent runtime 2026.11 (moonshot_api);
+	# the rest of the app, and admin, know the plain id.
+	return (row.get("model") or "").strip(), provider_from_gateway((row.get("modelProvider") or "").strip())
 
 
 def _context_capacity_and_pct(row: dict | None, used_tokens: int) -> tuple[int, float]:
@@ -514,6 +557,67 @@ def sum_run_cache(messages: list, min_seq: int, max_seq: int | None = None) -> d
 				totals[key] += count
 				reported = True
 	return totals if reported else None
+
+
+def _is_delivery_mirror(message: dict) -> bool:
+	"""The runtime's own transcript copy of a delivered reply (provider ``openclaw``, model
+	``delivery-mirror``): not a model answer."""
+	return bool(
+		message.get("openclawDeliveryMirror")
+		or (message.get("model") or "") == "delivery-mirror"
+		or (message.get("provider") or "") == "openclaw"
+	)
+
+
+def run_answering_identity(messages: list, min_seq: int, max_seq: int | None = None) -> dict | None:
+	"""``{"answeredModel", "answeredModelProvider"}`` of the LAST real assistant message with
+	transcript seq in (min_seq, max_seq]: the model that produced this run's final answer, also
+	when a fallback member answered a turn that asked for another (tool-calling turns are several
+	model calls; the last one is the reply). None when no such message names both."""
+	from jarvis.chat.runtime_profile import get_profile
+
+	meta_key = get_profile().message_metadata_key
+	found = None
+	for m in messages or []:
+		if not isinstance(m, dict) or (m.get("role") or "").lower() != "assistant":
+			continue
+		seq = _msg_seq(m, meta_key)
+		if seq is None or seq <= min_seq or (max_seq is not None and seq > max_seq):
+			continue
+		if _is_delivery_mirror(m):
+			continue
+		model, provider = m.get("model"), m.get("provider")
+		if isinstance(model, str) and model.strip() and isinstance(provider, str) and provider.strip():
+			found = {"answeredModel": model.strip(), "answeredModelProvider": provider.strip()}
+	return found
+
+
+def with_run_identity(row: dict | None, identity: dict | None) -> dict | None:
+	"""``row`` with the run's answering model laid over it; the row itself when there is none."""
+	if not row or not identity:
+		return row
+	return {**row, **identity}
+
+
+def fetch_run_transcript(sess, session_key: str, run_id: str | None) -> tuple[dict | None, dict | None]:
+	"""``(cache, identity)`` for this run from ONE transcript-tail read: the summed cache usage
+	(``sum_run_cache``) and the answering model (``run_answering_identity``). Same bounds and
+	best-effort contract as ``fetch_run_cache``: ``(None, None)`` when the run cannot be bounded
+	or the tail is cut."""
+	try:
+		window = _run_seq_window(run_id)
+		if not window:
+			return None, None
+		min_seq, max_seq = window
+		messages = sess.get_session_messages(session_key, limit=_RUN_CACHE_TAIL_LIMIT)
+		if len(messages) >= _RUN_CACHE_TAIL_LIMIT and _tail_starts_after(messages, min_seq):
+			return None, None
+		return sum_run_cache(messages, min_seq, max_seq), run_answering_identity(messages, min_seq, max_seq)
+	except Exception as e:
+		if txn.is_write_conflict(e):
+			raise
+		frappe.logger("jarvis.usage").warning("run transcript read failed for %s", session_key, exc_info=True)
+		return None, None
 
 
 def fetch_run_cache(sess, session_key: str, run_id: str | None) -> dict | None:

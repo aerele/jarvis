@@ -1,0 +1,59 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-05 10:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "skill_name",
+  "description",
+  "body",
+  "copied_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "skill_name",
+   "fieldtype": "Data",
+   "label": "Skill name",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "The skill's name without the own- prefix: lowercase letters, digits and hyphens."
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "One line, up to 300 characters: what the skill is for and when to use it."
+  },
+  {
+   "fieldname": "body",
+   "fieldtype": "Long Text",
+   "label": "Instructions",
+   "reqd": 1,
+   "description": "The skill's instructions in Markdown, up to 20,000 characters."
+  },
+  {
+   "fieldname": "copied_from",
+   "fieldtype": "Link",
+   "label": "Copied from",
+   "options": "Jarvis Custom Skill",
+   "read_only": 1,
+   "description": "The Jarvis skill this was copied from. Information only: later edits there do not change this copy."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-05 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis User Agent Skill",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

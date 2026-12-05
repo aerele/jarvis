@@ -43,6 +43,11 @@ def _references(value):
 def source_receipt(tool, args, result):
 	"""Return detached storage values; the live API result remains unchanged."""
 	source_tool = tool.removeprefix("jarvis__")
+	if source_tool.startswith("computer_"):
+		from jarvis.agents.computer import receipt
+
+		# The agent's computer: no page text, typed text, file content or screen picture.
+		return receipt(source_tool, args, result)
 	if source_tool not in SOURCE_TOOLS:
 		return args, result
 	data = result.get("data") if isinstance(result, dict) else None

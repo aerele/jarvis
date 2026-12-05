@@ -1,0 +1,33 @@
+"""Create or update the caller's own agent. Always asks the person first.
+
+Runs as the session user through the same code as the Agents page (same checks, caps
+and owner-only edits). Main chat only: a user agent's session is refused."""
+
+from jarvis.agents import builder
+
+
+def save_agent(
+	agent_name: str | None = None,
+	agent: str | None = None,
+	instructions: str | None = None,
+	tools: list | None = None,
+	ability: str | None = None,
+	connector_actions: list | None = None,
+	skills: list | None = None,
+	model_ref: str | None = None,
+	enabled: bool | None = None,
+) -> dict:
+	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
+	To copy a Jarvis skill pass ``{name, copied_from}`` (the Jarvis skill's name) and no body:
+	the text is copied once. A bare name string also copies that Jarvis skill."""
+	return builder.save_agent(
+		agent_name=agent_name,
+		agent=agent,
+		instructions=instructions,
+		tools=tools,
+		ability=ability,
+		connector_actions=connector_actions,
+		skills=skills,
+		model_ref=model_ref,
+		enabled=enabled,
+	)

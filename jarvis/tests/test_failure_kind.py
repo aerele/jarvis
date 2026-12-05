@@ -23,6 +23,7 @@ from jarvis.exceptions import (
 	InvalidFieldValueError,
 	ResultTooLargeError,
 	RetryLaterError,
+	RoutineNotReportError,
 )
 from jarvis.tests import _erpnext_masters as masters
 
@@ -41,6 +42,7 @@ EXPECTED_FIXABLE = (
 	frappe.exceptions.DataTooLongException,
 	frappe.exceptions.DoesNotExistError,
 	InvalidFieldValueError,
+	RoutineNotReportError,
 )
 MARIADB_BAD_DATE = (
 	"Incorrect date value: '3 Oct 2026' for column `_db`.`tabToDo`.`date` at row 1"  # MariaDB quoting

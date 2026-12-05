@@ -1,0 +1,143 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-01 18:00:00.000000",
+ "description": "A next-step button (Run again, Show more, Run now) on a message sent to a person's linked Telegram chat. Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "token_hash",
+  "verb",
+  "status",
+  "user",
+  "agent",
+  "account",
+  "sender_id",
+  "chat_id",
+  "message_id",
+  "routine",
+  "run",
+  "rest",
+  "expires_at",
+  "used_at",
+  "refused_presses",
+  "last_refusal"
+ ],
+ "fields": [
+  {
+   "fieldname": "token_hash",
+   "fieldtype": "Data",
+   "label": "Token hash",
+   "reqd": 1,
+   "unique": 1,
+   "description": "sha256 of the opaque id on the button."
+  },
+  {
+   "fieldname": "verb",
+   "fieldtype": "Select",
+   "label": "Verb",
+   "options": "run_again\nshow_more\nrun_now",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Sending\nLive\nUsed\nNot sent",
+   "default": "Sending",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Data",
+   "label": "User",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "label": "Agent"
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Data",
+   "label": "Agent id (bot account)"
+  },
+  {
+   "fieldname": "sender_id",
+   "fieldtype": "Data",
+   "label": "Telegram sender"
+  },
+  {
+   "fieldname": "chat_id",
+   "fieldtype": "Data",
+   "label": "Telegram chat"
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "label": "Telegram message",
+   "search_index": 1
+  },
+  {
+   "fieldname": "routine",
+   "fieldtype": "Data",
+   "label": "Routine"
+  },
+  {
+   "fieldname": "run",
+   "fieldtype": "Data",
+   "label": "Run"
+  },
+  {
+   "fieldname": "rest",
+   "fieldtype": "Long Text",
+   "label": "Rest of the report",
+   "description": "Show more: the text not sent yet."
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires at",
+   "search_index": 1
+  },
+  {
+   "fieldname": "used_at",
+   "fieldtype": "Datetime",
+   "label": "Used at"
+  },
+  {
+   "fieldname": "refused_presses",
+   "fieldtype": "Int",
+   "label": "Refused presses",
+   "default": "0"
+  },
+  {
+   "fieldname": "last_refusal",
+   "fieldtype": "Data",
+   "label": "Last refusal"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-01 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Channel Button",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

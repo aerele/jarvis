@@ -1,0 +1,137 @@
+import { describe, it, expect, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import stripSource from "./AgentStrip.vue?raw";
+
+vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
+
+import AgentStrip from "./AgentStrip.vue";
+
+const agent = (name) => ({
+	name,
+	agent_name: `Agent ${name}`,
+	avatar: { shape: "circle", color: "#2563eb" },
+});
+
+describe("AgentStrip", () => {
+	it("shows every agent as a face; only the selected one shows its name", () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b"), agent("c")], selected: "b" },
+		});
+		expect(w.findAll("[data-agent]")).toHaveLength(3);
+		expect(w.findAll(".agent-avatar")).toHaveLength(3);
+		expect(w.find("[data-agent='b'] [data-agent-label]").text()).toBe("Agent b");
+		expect(w.find("[data-agent='a'] [data-agent-label]").exists()).toBe(false);
+		// a face carries its name for screen readers and in a Tooltip
+		expect(w.find("[data-agent='a']").attributes("aria-label")).toBe("Agent a");
+		expect(w.find(".tooltip[data-text='Agent a'] [data-agent='a']").exists()).toBe(true);
+	});
+
+	it("tints the selected agent in its own colour", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")], selected: "a" } });
+		const style = w.find("[data-agent='a']").attributes("style") || "";
+		expect(style).toContain("#2563eb");
+	});
+
+	it("a turned-off agent sleeps and says so in its Tooltip", () => {
+		const offAgent = { ...agent("o"), enabled: 0 };
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), offAgent], selected: "a" } });
+		expect(w.find("[data-agent='o'] .agent-avatar").classes()).toContain(
+			"agent-avatar-sleeping"
+		);
+		expect(w.find(".tooltip[data-text='Agent o (off)'] [data-agent='o']").exists()).toBe(true);
+		expect(w.find("[data-agent='a'] .agent-avatar").classes()).not.toContain(
+			"agent-avatar-sleeping"
+		);
+	});
+
+	it("marks the selected agent and selects on click", async () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], selected: "a" },
+		});
+		expect(w.find("[data-agent='a']").attributes("aria-pressed")).toBe("true");
+		expect(w.find("[data-agent='b']").attributes("aria-pressed")).toBe("false");
+		await w.find("[data-agent='b']").trigger("click");
+		expect(w.emitted("select")[0]).toEqual(["b"]);
+	});
+
+	it("ends with a New agent button that asks to create", async () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		const buttons = w.findAll("button");
+		expect(buttons.at(-1).attributes("data-label")).toBe("New agent");
+		await buttons.at(-1).trigger("click");
+		expect(w.emitted("create")).toHaveLength(1);
+	});
+
+	it("a disabled New agent is explained by a Tooltip and does not create", async () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [], disabled: true, disabledReason: "You have 5 of 5 agents." },
+		});
+		const btn = w.find("[data-label='New agent']");
+		expect(btn.attributes("disabled")).toBeDefined();
+		expect(w.find(".tooltip[data-text='You have 5 of 5 agents.']").exists()).toBe(true);
+		await btn.trigger("click");
+		expect(w.emitted("create")).toBeFalsy();
+	});
+
+	it("pins New agent outside the scrolling pills", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.find("[data-agent-scroll] [data-label='New agent']").exists()).toBe(false);
+		expect(w.find("[data-label='New agent']").exists()).toBe(true);
+	});
+
+	it("is one horizontal strip that scrolls sideways, not a second column", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.find("[data-agent-scroll]").classes()).toContain("overflow-x-auto");
+		expect(w.classes()).not.toContain("flex-col");
+		expect(stripSource).not.toMatch(/AppSidebar|w-16|border-r/);
+	});
+});
+
+describe("AgentStrip unread mark", () => {
+	it("puts a small dot on the pills named in unread, and only those", () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], unread: ["b"] },
+		});
+		expect(w.find("[data-agent='b'] [data-unread]").exists()).toBe(true);
+		expect(w.find("[data-agent='a'] [data-unread]").exists()).toBe(false);
+		expect(w.find("[data-agent='b'] [data-unread]").attributes("aria-label")).toBe(
+			"New reply"
+		);
+	});
+
+	it("the dot is dark with a ring, so it reads on every agent colour", () => {
+		const green = { ...agent("g"), avatar: { shape: "circle", color: "#16a34a" } };
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), green], selected: "a", unread: ["a", "g"] },
+		});
+		for (const n of ["a", "g"]) {
+			const dot = w.find(`[data-agent='${n}'] [data-unread]`);
+			expect(dot.classes()).toContain("bg-ink-gray-9");
+			expect(dot.attributes("aria-label")).toBe("New reply");
+		}
+	});
+
+	it("shows no dot by default", () => {
+		const w = mount(AgentStrip, { props: { agents: [agent("a")] } });
+		expect(w.find("[data-unread]").exists()).toBe(false);
+	});
+});
+
+describe("AgentStrip long names", () => {
+	it("ends a long name in an ellipsis and gives the full name in a Tooltip", () => {
+		const long = {
+			...agent("a"),
+			agent_name: "Overdue invoices follow up for the northern region",
+		};
+		const other = agent("b");
+		const w = mount(AgentStrip, { props: { agents: [long, other], selected: "a" } });
+		const label = w.find("[data-agent='a'] [data-agent-label]");
+		expect(label.classes()).toContain("truncate");
+		expect(label.text()).toBe(long.agent_name);
+		// an unselected face has its full name in the Tooltip
+		const w2 = mount(AgentStrip, { props: { agents: [long, other], selected: "b" } });
+		expect(w2.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
+			true
+		);
+	});
+});

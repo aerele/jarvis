@@ -4,6 +4,9 @@
 // an optional model-written headline. It imposes no opinion on which fields matter
 // or what to total - that is the model's job, since it knows the doctype.
 // Relative, not "@/": actionSummary.test.js runs under plain `node --test`.
+import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
+import { MEMORY_STEP_LABELS } from "./toolLabels.js";
+
 import { checkToYesNo, isFieldMissing, removedSavedRows } from "./draftApply.js";
 
 export function proposedFields(action) {
@@ -132,6 +135,18 @@ const CARD_KINDS = new Set([
 	"wiki",
 	"import",
 	"schedule",
+	// The everyday writes of "Can make changes" (Amendments 15): a plain headline and
+	// the exact text, jarvis.chat.confirm_card._change_card.
+	"change",
+	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
+	"agent",
+	"routine",
+	// The agent reached a sign-in page and the person has no saved login for the site:
+	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
+	"login_request",
+	// A saved login the agent may use: "Sign in to <host> as <user>?", answered only by its own
+	// Sign in button (confirm_site_login), with "Do not ask again for this site and this agent".
+	"login_consent",
 ]);
 
 // The structured card for a parked action ({kind, ...}), or null when the server
@@ -140,6 +155,52 @@ export function pendingCardOf(pa) {
 	const card = pa && pa.preview && pa.preview.card;
 	if (!card || typeof card !== "object" || !CARD_KINDS.has(card.kind)) return null;
 	return card;
+}
+
+// The plain label of a tool for a card that has no structured kind: the fallback
+// headline reads "Add a comment", never "add_comment". A tool with no label here reads
+// as its id with spaces and a capital ("Run method").
+const TOOL_LABEL = {
+	...COMPUTER_STEP_LABELS,
+	...MEMORY_STEP_LABELS,
+	add_comment: "Add a comment",
+	update_comment: "Change a comment",
+	add_tag: "Add a tag",
+	remove_tag: "Remove a tag",
+	assign_to: "Assign to someone",
+	unassign_from: "Take someone off",
+	attach_to_doc: "Attach a file",
+	create_doc: "Create a record",
+	update_doc: "Update a record",
+	submit_doc: "Submit a record",
+	cancel_doc: "Cancel a record",
+	delete_doc: "Delete a record",
+	amend_doc: "Amend a record",
+	send_email: "Send an email",
+	share_doc: "Share a record",
+	apply_workflow_action: "Apply a workflow action",
+	run_import: "Import records",
+	schedule_run: "Schedule a run",
+};
+
+export function plainToolLabel(tool) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (TOOL_LABEL[id]) return TOOL_LABEL[id];
+	const words = id.replace(/_/g, " ").trim();
+	return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+// The one-line summary of a parked write with the tool id replaced by its plain label
+// and the identity keys dropped: "add_comment doctype=Sales Order name=SO-1" reads
+// "Add a comment: Sales Order SO-1". Anything that does not lead with the tool id is
+// returned as it is.
+const IDENTITY_KEYS = /\b(doctype|name|docname|target_doctype|target_name)=/g;
+export function plainSummary(summary, tool) {
+	const text = String(summary || "");
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (!id || !(text === id || text.startsWith(id + " "))) return text || plainToolLabel(tool);
+	const rest = text.slice(id.length).trim().replace(IDENTITY_KEYS, "");
+	return rest ? `${plainToolLabel(id)}: ${rest}` : plainToolLabel(id);
 }
 
 // One-line sentence for a verb card (submit/cancel/delete/amend/apply): "Will
@@ -374,6 +435,22 @@ const RECEIPT_VERB = {
 	run_import: { past: "Queued", present: "queue" },
 	// A one-time macro: "Scheduled “Review comments” to run once".
 	schedule_run: { past: "Scheduled", present: "schedule" },
+	// The root agent's builder: the saves ask first, the proposals only describe.
+	propose_agent: { past: "Drafted", present: "draft" },
+	save_agent: { past: "Saved", present: "save" },
+	propose_routine: { past: "Drafted", present: "draft" },
+	save_routine: { past: "Saved", present: "save" },
+};
+
+// A computer tool's own receipt words, so the chip never reads "Ran a record". Only the
+// outcomes named here; the others keep the generic wording.
+const COMPUTER_RECEIPT = {
+	computer_open: {
+		confirmed: "Opened the computer",
+		auto_applied: "Opened the computer",
+		failed: "Could not open the computer",
+		discarded: "Did not open the computer",
+	},
 };
 
 function pluralize(word, n) {
@@ -476,6 +553,45 @@ function receiptNames(tool, args, data, outcome) {
 	return [];
 }
 
+// The two doctypes the root chat's builder saves. Everything else keeps its Desk link.
+const AGENT_DOCTYPE = "Jarvis User Agent";
+const ROUTINE_DOCTYPE = "Jarvis Routine";
+
+// {target, subject} for a saved agent or routine, or null for any other write. The route is
+// the result's `spa_route`, else /agents?agent=<row> (a routine: the agents entry).
+function savedAgentLink(tool, args, data, doctype, names) {
+	const isAgent = tool === "save_agent" || doctype === AGENT_DOCTYPE;
+	const isRoutine = tool === "save_routine" || doctype === ROUTINE_DOCTYPE;
+	if (!isAgent && !isRoutine) return null;
+	if (isAgent) {
+		const who = String(data.agent_name || args.agent_name || "").trim();
+		const row = data.agent || data.name || names[0] || args.agent || "";
+		const label = `Open ${who || "the agent"}`;
+		return {
+			subject: who ? `the agent ${who}` : "the agent",
+			target: {
+				name: label,
+				url: "",
+				to:
+					data.spa_route ||
+					(row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+				label,
+			},
+		};
+	}
+	const title = String(data.title || args.title || "").trim();
+	const row = args.agent || data.agent_row || "";
+	return {
+		subject: title ? `the routine ${title}` : "a routine",
+		target: {
+			name: "Open the agent",
+			url: "",
+			to: data.spa_route || (row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+			label: "Open the agent",
+		},
+	};
+}
+
 // The render-ready receipt: { outcome, icon, tone, title, subject, doctype,
 // action, count, targets:[{name,url}], error, reference }.
 export function receiptView(tool, args, result, outcome) {
@@ -516,8 +632,15 @@ export function receiptView(tool, args, result, outcome) {
 		targets = names.map((n) => ({ name: n, url: docUrl(doctype, n) }));
 	}
 
+	// A saved agent or routine opens on the Agents page, never the raw Desk record, and its
+	// id is never the link text (the person has a name for it).
+	const agentLink = savedAgentLink(tool, args, data, doctype, names);
+	if (agentLink) targets = ran ? [agentLink.target] : []; // nothing to open when it did not run
+
 	let subject;
-	if (tool === "schedule_run") {
+	if (agentLink) {
+		subject = agentLink.subject;
+	} else if (tool === "schedule_run") {
 		// The macro it made or scheduled, linked to its page in the app, and when.
 		const label =
 			data.macro_name || args.title || args.macro || shortPrompt(args.prompt) || "the work";
@@ -599,6 +722,8 @@ export function receiptView(tool, args, result, outcome) {
 		tone = "warning";
 		title = "Outcome unknown: check before retrying";
 	}
+	const own = COMPUTER_RECEIPT[tool];
+	if (own && own[icon]) title = own[icon];
 	// Only a chip whose change did not (fully) go through points at its confirmation.
 	const reference = ["failed", "partial", "unknown"].includes(icon)
 		? failureReferenceOf(result)

@@ -2,7 +2,7 @@
 	<StepsBox
 		:view="{
 			mode: 'folded',
-			head: { label: message.tool_name || __('Tool activity'), expandable: true },
+			head: { label: message.tool_name ? stepLabel(message.tool_name) : __('Tool activity'), expandable: true },
 		}"
 		:open="open"
 		@toggle="toggle"
@@ -28,6 +28,7 @@ import { ref, watch, onBeforeUnmount } from "vue";
 import StepsBox from "./StepsBox.vue";
 import { getSharedToolDetail } from "@/api/chatSharing";
 import { __ } from "@/lib/i18n";
+import { stepLabel } from "@/lib/toolLabels";
 const props = defineProps({ message: { type: Object, required: true } });
 const open = ref(false),
 	loading = ref(false),

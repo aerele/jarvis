@@ -166,6 +166,10 @@ def skip_reason(conversation: str, message: str, owner: str | None) -> str | Non
 
 	if is_collaborative(conversation):
 		return "shared"
+	from jarvis.chat.settlement import is_agent_thread
+
+	if is_agent_thread(conversation):
+		return "agent_thread"
 	latest = _visible_rows(conversation, 1)
 	if not latest or latest[-1]["name"] != message:
 		return "not_latest"

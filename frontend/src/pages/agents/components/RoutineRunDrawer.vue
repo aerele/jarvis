@@ -1,0 +1,255 @@
+<template>
+	<!-- frappe-ui has no Drawer, so the run opens in a Dialog (ActivityDetailDialog precedent). -->
+	<Dialog
+		:modelValue="modelValue"
+		:options="{ title: 'Run details', size: 'xl' }"
+		@update:modelValue="(v) => emit('update:modelValue', v)"
+	>
+		<template #body-content>
+			<template v-if="run">
+				<div class="flex flex-wrap items-center gap-2">
+					<Badge
+						variant="subtle"
+						:theme="runStatusTheme(run.status)"
+						:label="runStatusLabel(run.status)"
+					/>
+					<span class="text-sm text-ink-gray-6">{{ run.trigger }}</span>
+					<span v-if="duration" class="text-sm text-ink-gray-5">{{ duration }}</span>
+				</div>
+
+				<p
+					v-if="run.error"
+					class="mt-3 whitespace-pre-wrap rounded bg-surface-red-1 p-3 text-sm text-ink-red-4"
+				>
+					{{ run.error }}
+				</p>
+
+				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
+					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
+					<ul
+						v-if="gate.will && gate.will.length"
+						data-gate-will
+						class="mt-2 text-sm text-ink-gray-7"
+					>
+						<li v-for="(line, i) in gate.will" :key="i">{{ line }}</li>
+					</ul>
+					<ul
+						data-gate-items
+						class="mt-2 max-h-80 divide-y overflow-y-auto text-sm text-ink-gray-7"
+					>
+						<li
+							v-for="(item, i) in gate.items"
+							:key="i"
+							class="flex flex-col gap-1 py-2"
+							data-gate-item
+						>
+							<div
+								v-for="(value, field) in item"
+								:key="field"
+								:data-gate-field="field"
+							>
+								<div class="text-xs text-ink-gray-5">{{ labelOf(field) }}</div>
+								<div
+									data-gate-value
+									class="whitespace-pre-wrap break-words text-ink-gray-8"
+								>
+									{{ shown(value) }}
+								</div>
+							</div>
+						</li>
+					</ul>
+				</div>
+
+				<div v-if="run.steps && run.steps.length" class="mt-4 divide-y rounded-lg border">
+					<div
+						v-for="s in run.steps"
+						:key="s.step_no"
+						class="flex flex-col gap-1 px-3 py-2.5"
+						:data-step="s.step_no"
+					>
+						<div class="flex items-center gap-2">
+							<span class="text-base font-medium text-ink-gray-8">
+								{{ s.step_no }}. {{ s.label || `Step ${s.step_no}` }}
+							</span>
+							<Badge
+								variant="subtle"
+								:theme="stepStatusTheme(s.status)"
+								:label="s.status"
+							/>
+							<span class="flex-1" />
+							<span class="text-sm text-ink-gray-5">{{ stepDuration(s) }}</span>
+						</div>
+						<div class="text-sm text-ink-gray-6">
+							Run as {{ s.run_as || "-" }}
+							<template v-if="s.model_used">, model {{ s.model_used }}</template>
+						</div>
+						<div v-if="s.input_summary" class="text-sm text-ink-gray-6">
+							{{ s.input_summary }}
+						</div>
+						<div v-if="s.error" class="text-sm text-ink-red-4">{{ s.error }}</div>
+						<div v-if="s.output_summary" class="text-sm text-ink-gray-8">
+							{{ s.output_summary }}
+						</div>
+					</div>
+				</div>
+			</template>
+		</template>
+		<template v-if="hasActions" #actions>
+			<div class="flex justify-end gap-2">
+				<template v-if="gate">
+					<Button label="Reject" :loading="busy === 'reject'" @click="decide(false)" />
+					<Button
+						variant="solid"
+						label="Approve"
+						:loading="busy === 'approve'"
+						@click="decide(true)"
+					/>
+				</template>
+				<Button v-if="canStop" label="Stop" :loading="busy === 'stop'" @click="stop" />
+				<Button
+					v-if="run.status === 'failed'"
+					variant="solid"
+					label="Retry"
+					:loading="retrying"
+					@click="retry"
+				/>
+			</div>
+		</template>
+	</Dialog>
+</template>
+
+<script setup>
+// One routine run: its status, error text and every step with run_as, model used and
+// output. A failed run shows Retry, which starts a new run. A run waiting at its gate
+// shows the items with Approve and Reject (the approvals decide endpoint), and a run
+// that has not finished shows Stop.
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { Badge, Button, Dialog, toast } from "frappe-ui";
+import * as api from "@/api/agentsFramework";
+import { decideApproval } from "@/api";
+import { errHtml } from "@/lib/errors";
+import {
+	runDuration,
+	runStatusLabel,
+	runStatusTheme,
+	stepDuration,
+	stepStatusTheme,
+} from "@/lib/agentRuns";
+
+const props = defineProps({
+	modelValue: { type: Boolean, default: false },
+	run: { type: Object, default: null },
+});
+const emit = defineEmits(["update:modelValue", "retried", "changed"]);
+
+const retrying = ref(false);
+const busy = ref("");
+const duration = computed(() => runDuration(props.run));
+const gate = computed(() => {
+	const a = props.run && props.run.approval;
+	return props.run && props.run.status === "waiting_approval" && a && a.can_act ? a : null;
+});
+const canStop = computed(
+	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
+);
+
+const hasActions = computed(
+	() => !!(props.run && (gate.value || canStop.value || props.run.status === "failed"))
+);
+
+// A text shows as it is; a number, yes/no, list or empty value shows as JSON text.
+function shown(value) {
+	return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// The DocType's field label from the server; without one, the key made readable.
+function labelOf(field) {
+	const label = gate.value && gate.value.labels && gate.value.labels[field];
+	if (label) return label;
+	const text = String(field).replace(/_/g, " ").trim();
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+async function reload() {
+	emit("changed", await api.getRun(props.run.name));
+}
+
+// While the dialog is open and the run has not finished, ask for it again every 3 seconds. The
+// timer stops on close, on unmount and as soon as the status is final.
+const POLL_MS = 3000;
+const LIVE = ["queued", "running", "waiting_approval"];
+let timer = null;
+function stopPolling() {
+	clearInterval(timer);
+	timer = null;
+}
+// Bumped when the person acts (Stop): an answer to a poll that began before it is stale and
+// must not undo what the action just showed.
+let acted = 0;
+async function poll() {
+	const name = props.run && props.run.name;
+	if (!name || !props.modelValue) return;
+	const seen = acted;
+	try {
+		const fresh = await api.getRun(name);
+		if (seen !== acted) return;
+		if (props.modelValue && props.run && props.run.name === name) emit("changed", fresh);
+	} catch {
+		// the next tick tries again
+	}
+}
+watch(
+	() => [props.modelValue, props.run && props.run.name, props.run && props.run.status],
+	() => {
+		const live = props.modelValue && props.run && LIVE.includes(props.run.status);
+		if (live && !timer) timer = setInterval(poll, POLL_MS);
+		else if (!live) stopPolling();
+	},
+	{ immediate: true }
+);
+onBeforeUnmount(stopPolling);
+
+async function decide(approve) {
+	busy.value = approve ? "approve" : "reject";
+	try {
+		await decideApproval(
+			props.run.approval.name,
+			approve ? "Approve" : "Reject",
+			approve ? 1 : 0
+		);
+		await reload();
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+async function stop() {
+	busy.value = "stop";
+	acted++;
+	try {
+		const stopped = await api.stopRun(props.run.name);
+		acted++;
+		emit("changed", stopped); // shown at once, not at the next poll
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+async function retry() {
+	retrying.value = true;
+	try {
+		const fresh = await api.retryRun(props.run.name);
+		emit("retried", fresh);
+		emit("update:modelValue", false);
+		toast.success("Run started again.");
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		retrying.value = false;
+	}
+}
+</script>

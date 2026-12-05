@@ -1,0 +1,673 @@
+"""The step library of routines: every step a routine may use, and the save checks.
+
+A routine is a list of typed steps. Each step names a registry entry, its params
+(a JSON object checked against ``params_schema``) and an optional ``out`` name that
+later steps read with ``input_from``, ``values_from`` and similar params. A param
+that reads an earlier output names it as ``out`` or ``out.key`` (``context`` is what
+the trigger passed: ``doctype``, ``docname``, ``event``, ``slot``).
+
+Routine steps do not pass through ``call_tool``, so its tool limiter does not see
+them. ``check_steps`` is that limiter for routines: each step maps to the tools it
+calls (``StepSpec.tools``), and every one of them must be among the agent's effective
+tools (its ability level, or the owner's picks for a Custom agent).
+``check_steps`` runs when a routine is saved with changed steps or agent, or switched
+on (``Jarvis Routine._validate_steps``), and again when a run starts or is retried.
+Every execute and resume re-checks only the tools (``refused_tool``) and the run
+person's access (``may_use``).
+
+Routines are deterministic (M-102, Amendments 35): every write step names its record type,
+its exact target and the exact fields it sets, and ``vague_steps`` lists, as questions for the
+person, every part that is missing or comes from the model. A vague step is never saved. Writes
+come last: no read or think step after the first write, so a run can prepare all its changes
+before it makes one (the per-routine "Ask me first" setting, M-104, then asks once). The old
+``gate.approval`` step is retired; the setting replaces it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+import frappe
+from frappe import _
+
+from jarvis.agents import checks
+
+MAX_STEPS = 30
+OUT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# ``out`` or ``out.key``: what a step reads from the outputs before it.
+REF_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}(\.[A-Za-z_][A-Za-z0-9_]{0,63})?$")
+CONTEXT = "context"
+# Params that name an earlier output (``out`` or ``out.key``).
+REF_PARAMS = ("input_from", "values_from")
+# Params that name a key of each item.
+ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
+# check.rule judges one item on its own; names_and_numbers needs the think input.
+ITEM_RULES = ("required_fields", "no_price_promises")
+# A think step whose output reaches a write step must carry this validator.
+NAMES_RULE = "names_and_numbers_from_input"
+
+_STR = {"type": "string"}
+_STRS = {"type": "array", "items": {"type": "string"}}
+_OBJ = {"type": "object"}
+_INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
+
+
+def _params(required: tuple, **props) -> dict:
+	return {"type": "object", "required": list(required), "properties": props, "additionalProperties": False}
+
+
+@dataclass(frozen=True)
+class StepSpec:
+	"""One step type. ``kind`` is one of fetch, think, check, gate, commit, notify.
+	``tools`` are the agent tools the step calls (checked against the agent's list),
+	``writes`` marks a step that changes ERP data, ``required_ptype`` the permission the
+	run person needs on ``doctype`` (the tool checks it as that person)."""
+
+	name: str
+	kind: str
+	label: str
+	params_schema: dict
+	out_type: str
+	writes: bool = False
+	required_ptype: str | None = None
+	tools: tuple[str, ...] = field(default_factory=tuple)
+
+
+STEPS: dict[str, StepSpec] = {
+	spec.name: spec
+	for spec in (
+		StepSpec(
+			"erp.list",
+			"fetch",
+			"Find records",
+			_params(
+				("doctype",),
+				doctype=_STR,
+				filters={"type": ["object", "array"]},
+				fields=_STRS,
+				order_by=_STR,
+				limit=_INT,
+			),
+			"list",
+			required_ptype="read",
+			tools=("get_list",),
+		),
+		StepSpec(
+			"erp.get",
+			"fetch",
+			"Open one record",
+			_params(("doctype",), doctype=_STR, name=_STR, name_from=_STR, fields=_STRS),
+			"object",
+			required_ptype="read",
+			tools=("get_doc",),
+		),
+		StepSpec(
+			"think.json",
+			"think",
+			"Think and write",
+			_params(
+				("prompt", "input_from", "output_schema"),
+				prompt=_STR,
+				input_from=_STR,
+				output_schema=_OBJ,
+				validators=_STRS,
+				for_each=_BOOL,
+			),
+			"list",
+		),
+		StepSpec(
+			"check.rule",
+			"check",
+			"Check each item",
+			_params(("rule", "input_from"), rule=_STR, input_from=_STR, fields=_STRS),
+			"list",
+		),
+		StepSpec(
+			"erp.create_draft",
+			"commit",
+			"Create drafts",
+			_params((), doctype=_STR, values_from=_STR, fields=_STRS, defaults=_OBJ),
+			"list",
+			writes=True,
+			required_ptype="create",
+			tools=("create_doc",),
+		),
+		StepSpec(
+			"erp.update",
+			"commit",
+			"Update records",
+			_params(
+				(),
+				doctype=_STR,
+				name=_STR,
+				name_from=_STR,
+				values_from=_STR,
+				fields=_STRS,
+				defaults=_OBJ,
+			),
+			"list",
+			writes=True,
+			required_ptype="write",
+			tools=("update_doc",),
+		),
+		StepSpec(
+			"erp.send_email",
+			"commit",
+			"Send emails",
+			_params(
+				(),
+				input_from=_STR,
+				to=_STR,
+				to_from=_STR,
+				subject_from=_STR,
+				body_from=_STR,
+				doctype=_STR,
+				name=_STR,
+				name_from=_STR,
+			),
+			"list",
+			writes=True,
+			tools=("send_email",),
+		),
+		StepSpec(
+			"notify.owner",
+			"notify",
+			"Tell the owner",
+			_params((), template=_STR, input_from=_STR, body_from=_STR),
+			"object",
+		),
+	)
+}
+
+
+def spec(name) -> StepSpec | None:
+	return STEPS.get(name) if isinstance(name, str) else None
+
+
+def describe() -> list[dict]:
+	"""The registry for the UI: ``[{step, label, kind, params_schema}]``."""
+	return [
+		{"step": s.name, "label": s.label, "kind": s.kind, "params_schema": s.params_schema}
+		for s in STEPS.values()
+	]
+
+
+def params_of(row) -> dict:
+	"""A step row's params as a dict (``params_json`` text or ``params``)."""
+	raw = row.get("params") if row.get("params") is not None else row.get("params_json")
+	if isinstance(raw, dict):
+		return raw
+	if not raw or not str(raw).strip():
+		return {}
+	try:
+		value = json.loads(raw)
+	except (TypeError, ValueError):
+		return None
+	return value if isinstance(value, dict) else None
+
+
+def ordered(rows) -> list:
+	"""Step rows in run order: ``step_no``, then their place in the table."""
+	return sorted(rows or [], key=lambda r: (int(r.get("step_no") or 0), int(r.get("idx") or 0)))
+
+
+def check_steps(rows, *, agent: str) -> None:
+	"""Refuse a step list a routine cannot run, with plain sentences: a vague write step
+	(``VagueSteps``, every question at once), an unknown or retired step type, bad params, an
+	input that no earlier step makes, a read or think step after a write, or a tool that is
+	not on ``agent``'s tool list."""
+	rows = ordered(rows)
+	check_shape(rows)
+	level, picked = _agent_level_and_tools(agent)
+	for n, row in enumerate(rows, start=1):
+		missing = [t for t in spec(row.get("step")).tools if t not in picked]
+		if missing:
+			frappe.throw(missing_tools_sentence(level, missing, n))
+
+
+def check_shape(rows) -> None:
+	"""Every check of ``check_steps`` that does not depend on the agent: what a routine says,
+	not who runs it. The migration patch uses it to find routines that need a clearer step."""
+	rows = ordered(rows)
+	if len(rows) > MAX_STEPS:
+		frappe.throw(_("A routine can have at most {0} steps.").format(MAX_STEPS))
+	_check_unique_numbers(rows)
+	for n, row in enumerate(rows, start=1):
+		if row.get("step") in RETIRED:
+			frappe.throw(_(RETIRED[row.get("step")]).format(n))
+	asks = vague_steps(rows)
+	if asks:
+		raise VagueSteps(asks)
+	outs = {CONTEXT}
+	# Outputs that come from a think step without the names check (directly or through
+	# a check step): a write step may not read them.
+	unchecked: set[str] = set()
+	wrote = False
+	for n, row in enumerate(rows, start=1):
+		step = spec(row.get("step"))
+		if step is None:
+			frappe.throw(_("Step {0} uses an unknown step type: {1}.").format(n, row.get("step")))
+		params = params_of(row)
+		if params is None:
+			frappe.throw(_("Step {0} has settings that are not a JSON object.").format(n))
+		problems = checks.schema_errors(params, step.params_schema, "settings")
+		if problems:
+			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
+		_check_refs(n, params, outs, step)
+		_check_step_specifics(n, step, params)
+		if wrote and step.kind in ("fetch", "think", "check"):
+			frappe.throw(_(WRITES_LAST).format(n))
+		if step.writes:
+			wrote = True
+			source = (params.get("values_from") or params.get("input_from") or "").split(".", 1)[0]
+			if source in unchecked:
+				frappe.throw(
+					_(
+						"Step {0} writes what a think step wrote, so that think step must use the {1} check."
+					).format(n, NAMES_RULE)
+				)
+		out = (row.get("out") or "").strip()
+		reads = (params.get("input_from") or "").split(".", 1)[0]
+		if out and (
+			(step.name == "think.json" and NAMES_RULE not in (params.get("validators") or []))
+			or (step.kind == "check" and reads in unchecked)
+		):
+			unchecked.add(out)
+		if out:
+			if not OUT_RE.match(out) or out == CONTEXT:
+				frappe.throw(
+					_("Step {0} has a bad output name. Use lower case letters, digits and _.").format(n)
+				)
+			if out in outs:
+				frappe.throw(_("Step {0} uses the output name {1} again.").format(n, out))
+			outs.add(out)
+
+
+class VagueSteps(frappe.ValidationError):
+	"""A routine with a step that is not explicit. ``asks`` is the machine-readable list:
+	``[{step, missing, ask}]``, one plain question for the person per missing part."""
+
+	def __init__(self, asks: list[dict]):
+		self.asks = asks
+		lines = [a["ask"] for a in asks]
+		super().__init__(_("This routine is not clear yet. {0}").format(" ".join(lines)))
+
+
+WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email")
+FETCH_STEPS = ("erp.list", "erp.get")
+RETIRED = {
+	"gate.approval": (
+		"Step {0} is an old approval step, which routines no longer have. Save the routine again "
+		'without it, and choose "Ask me first" to be asked before its changes.'
+	)
+}
+WRITES_LAST = (
+	"Step {0} reads or thinks after a step that changes data. Put every change at the end, after "
+	"all the reads and think steps."
+)
+_CONTEXT_KEYS = frozenset(("doctype", "docname", "event", "slot"))
+
+
+def vague_steps(rows) -> list[dict]:
+	"""Every part of a write step that is missing or not explicit, as a question for the person:
+	``[{step, missing, ask}]``. Explicit means: the record type; the items it works on (each item
+	of a named earlier step); the target (a named record, or the field of the records an earlier
+	step found that names it, never what the model writes); the exact fields it sets, each from a
+	fixed value, a field the records have, or a named think step's answer. ``missing`` is one of
+	``items``, ``doctype``, ``target``, ``fields``, ``to``, ``text`` or ``about``."""
+	rows = ordered(rows)
+	asks: list[dict] = []
+	for n, row in enumerate(rows, start=1):
+		if row.get("step") not in WRITE_STEPS:
+			continue
+		params = params_of(row)
+		if not isinstance(params, dict):
+			continue
+		before = rows[: n - 1]
+		_Vague(n, row["step"], params, before, asks).run()
+	return asks
+
+
+class _Vague:
+	"""The questions for one write step (``vague_steps``)."""
+
+	def __init__(self, n: int, step: str, params: dict, before: list, asks: list):
+		self.n, self.step, self.params, self.before, self.asks = n, step, params, before, asks
+		self.doctype = params.get("doctype") if isinstance(params.get("doctype"), str) else ""
+		self.source = params.get("input_from" if step == "erp.send_email" else "values_from")
+
+	def ask(self, missing: str, text: str) -> None:
+		self.asks.append({"step": self.n, "missing": missing, "ask": text})
+
+	def run(self) -> None:
+		if not self._doctype_ok():
+			return
+		if not isinstance(self.source, str) or not self.source.strip():
+			self.ask("items", _(ASK_ITEMS).format(self.n, self._verb()))
+			return
+		found = item_source(self.before, self.source)
+		if self.step == "erp.send_email":
+			self._email(found)
+		else:
+			self._fields(found)
+			if self.step == "erp.update":
+				self._target(found, "name_from", "target")
+
+	# parts
+
+	def _doctype_ok(self) -> bool:
+		if not self.doctype:
+			self.ask("doctype", _(ASK_DOCTYPE).format(self.n, self._verb()))
+			return False
+		if not frappe.db.exists("DocType", self.doctype):
+			self.ask("doctype", _(ASK_NO_DOCTYPE).format(self.n, self.doctype))
+			return False
+		return True
+
+	def _fields(self, found: dict) -> None:
+		fields = _strings(self.params.get("fields"))
+		defaults = self.params.get("defaults") if isinstance(self.params.get("defaults"), dict) else {}
+		target_key = self.params.get("name_from")
+		if not [f for f in fields if f != target_key] and not defaults:
+			self.ask("fields", _(ASK_FIELDS).format(self.n, self._where(found)))
+			return
+		meta = frappe.get_meta(self.doctype)
+		for f in [*fields, *defaults]:
+			if f != target_key and not meta.has_field(f):
+				self.ask("fields", _(ASK_NOT_A_FIELD).format(self.n, f, self.doctype))
+		keys = found.get("keys")
+		for f in fields:
+			if f != target_key and keys is not None and f not in keys:
+				self.ask("fields", _(ASK_NOT_GIVEN).format(self.n, f, found.get("label")))
+
+	def _target(self, found: dict, param: str, missing: str) -> None:
+		"""A fixed record ``name`` or the field ``param`` of the fetched record that names it."""
+		if isinstance(self.params.get("name"), str) and self.params["name"].strip():
+			return
+		key = self.params.get(param)
+		root = found.get("root")
+		if not isinstance(key, str) or not key.strip():
+			question = ASK_ABOUT if missing == "about" else ASK_TARGET
+			self.ask(missing, _(question).format(self.n, self.doctype, self._root_words(found)))
+			return
+		if root is None or "." in key:
+			self.ask(missing, _(ASK_TARGET_FROM_MODEL).format(self.n, self.doctype))
+			return
+		if key not in root["fields"]:
+			self.ask(missing, _(ASK_TARGET_FIELD).format(self.n, self.doctype, root["no"], key))
+			return
+		if not _names(root["doctype"], key, self.doctype):
+			self.ask(missing, _(ASK_TARGET_TYPE).format(self.n, key, root["doctype"], self.doctype))
+
+	def _email(self, found: dict) -> None:
+		from jarvis.agents.steps import plan
+
+		to, to_from, root = self.params.get("to"), self.params.get("to_from"), found.get("root")
+		if isinstance(to, str) and to.strip():
+			if not plan.plain_address(to.strip()):
+				self.ask("to", _(ASK_BAD_ADDRESS).format(self.n, to))
+		elif not isinstance(to_from, str) or not to_from.strip():
+			self.ask("to", _(ASK_TO).format(self.n, self._root_words(found)))
+		elif root is None or "." in to_from or to_from not in root["fields"]:
+			self.ask("to", _(ASK_TO_FROM_MODEL).format(self.n, self._root_words(found)))
+		keys = found.get("keys")
+		for param in ("subject_from", "body_from"):
+			value = self.params.get(param)
+			if not isinstance(value, str) or not value.strip():
+				self.ask("text", _(ASK_TEXT).format(self.n, self._where(found)))
+				break
+			if keys is not None and value not in keys:
+				self.ask("text", _(ASK_NOT_GIVEN).format(self.n, value, found.get("label")))
+		self._target(found, "name_from", "about")
+
+	# words
+
+	def _verb(self) -> str:
+		return {"erp.create_draft": _("create"), "erp.update": _("update"), "erp.send_email": _("send")}[
+			self.step
+		]
+
+	def _where(self, found: dict) -> str:
+		return found.get("label") or _("an earlier step")
+
+	def _root_words(self, found: dict) -> str:
+		root = found.get("root")
+		return _("step {0}").format(root["no"]) if root else _("an earlier step")
+
+
+ASK_ITEMS = "Step {0}: which records should it {1} for? Say which earlier step finds them."
+ASK_DOCTYPE = "Step {0}: which kind of record should it {1}, for example ToDo or Sales Invoice?"
+ASK_NO_DOCTYPE = "Step {0}: there is no record type called {1}. Which kind of record did you mean?"
+ASK_FIELDS = (
+	"Step {0}: which fields should it set, and to what? For each field say if the value is fixed, "
+	"comes from the records, or is written by the model in {1}."
+)
+ASK_NOT_A_FIELD = "Step {0}: {2} has no field {1}. Which field did you mean?"
+ASK_NOT_GIVEN = "Step {0}: {2} does not give {1}. Where should {1} come from?"
+ASK_TARGET = (
+	"Step {0}: which {1} should it update? Name one record, or the field of the records from {2} "
+	"that names it."
+)
+ASK_ABOUT = "Step {0}: which {1} is the email about? Name one record, or the field of the records from {2}."
+ASK_TARGET_FROM_MODEL = (
+	"Step {0}: which {1} each item is cannot be told from what the model writes. Which records "
+	"should a step find first, and which of their fields names the {1}?"
+)
+ASK_TARGET_FIELD = (
+	"Step {0}: step {2} does not read the field {3}. Which field of those records names the {1}?"
+)
+ASK_TARGET_TYPE = "Step {0}: the field {1} of {2} does not name a {3}. Which field does?"
+ASK_TO = (
+	"Step {0}: which email address should it send to? Give one address, or the field of the "
+	"records from {1} that holds it."
+)
+ASK_TO_FROM_MODEL = (
+	"Step {0}: the address must not come from what the model writes. Which field of the records "
+	"from {1} holds the address?"
+)
+ASK_BAD_ADDRESS = "Step {0}: {1} is not one plain email address. Which address should it use?"
+ASK_TEXT = "Step {0}: what should the email say? Name the subject and the text, for example from {1}."
+
+
+def item_source(rows_before: list, ref) -> dict:
+	"""What the items of ``ref`` are, from the steps before: ``{keys, root, label}``. ``keys``:
+	the keys each item has (None when unknown). ``root``: ``{no, doctype, fields}`` of the fetch
+	step each item comes from one to one (through check steps and think steps that run for each
+	item), else None. ``label``: "step N" of the producer."""
+	head, _sep, key = (ref or "").partition(".")
+	if head == CONTEXT:
+		# What the trigger passed: its own keys are known; a value under a key is not a record.
+		keys = None if key else set(_CONTEXT_KEYS)
+		return {"keys": keys, "root": None, "label": _("the start of the run")}
+	found = _producer_row(rows_before, head)
+	if found is None:
+		return {"keys": None, "root": None, "label": None}
+	no, row = found
+	params = params_of(row) or {}
+	label = _("step {0}").format(no)
+	step = row.get("step")
+	if step in FETCH_STEPS:
+		fields = set(_strings(params.get("fields"))) | {"name"}
+		if key:
+			return {"keys": None, "root": None, "label": label}
+		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
+		return {"keys": fields, "root": root, "label": label}
+	if step == "check.rule" and not key:
+		return {**item_source(rows_before[: no - 1], params.get("input_from")), "label": label}
+	if step == "think.json":
+		return _think_source(rows_before, no, params, key, label)
+	return {"keys": None, "root": None, "label": label}
+
+
+def _strings(value) -> list[str]:
+	return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _producer_row(rows: list, out: str):
+	for no, row in enumerate(rows, start=1):
+		if (row.get("out") or "").strip() == out:
+			return no, row
+	return None
+
+
+def _think_source(rows_before: list, no: int, params: dict, key: str, label: str) -> dict:
+	schema = params.get("output_schema") if isinstance(params.get("output_schema"), dict) else {}
+	props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+	if key:
+		inner = props.get(key) if isinstance(props.get(key), dict) else {}
+		items = inner.get("items") if isinstance(inner.get("items"), dict) else {}
+		keys = set((items.get("properties") or {}).keys()) or None
+		return {"keys": keys, "root": None, "label": label}
+	keys = set(props.keys()) or None
+	root = None
+	if params.get("for_each"):
+		root = item_source(rows_before[: no - 1], params.get("input_from")).get("root")
+	return {"keys": keys, "root": root, "label": label}
+
+
+def _names(source_doctype: str | None, key: str, doctype: str) -> bool:
+	"""True when ``key`` of a ``source_doctype`` record names a ``doctype`` record: its own
+	``name`` (same type), or a Link to that type (a Dynamic Link is taken at its word)."""
+	if not source_doctype:
+		return False
+	if key == "name":
+		return source_doctype == doctype
+	df = frappe.get_meta(source_doctype).get_field(key)
+	if not df:
+		return False
+	if df.fieldtype == "Link":
+		return df.options == doctype
+	return df.fieldtype == "Dynamic Link"
+
+
+def refused_tool(rows, agent: str) -> str | None:
+	"""The first tool a step needs that the agent does not have now, or None."""
+	picked = agent_tools(agent)
+	for row in ordered(rows):
+		step = spec(row.get("step"))
+		for tool in step.tools if step else ():
+			if tool not in picked:
+				return tool
+	return None
+
+
+def agent_tools(agent: str) -> set[str]:
+	"""The agent's effective tools (its ability level, or the owner's picks for a Custom
+	agent), read fresh."""
+	return _agent_level_and_tools(agent)[1]
+
+
+def agent_level(agent: str) -> str:
+	"""The agent's ability level, read fresh (Custom for a missing agent)."""
+	return _agent_level_and_tools(agent)[0]
+
+
+def missing_tools_sentence(level: str, missing: list[str], step_no: int | None = None) -> str:
+	"""Why a routine cannot use ``missing`` on an agent of ``level``. A level agent hears
+	about its level; a Custom agent hears which tool to add."""
+	from jarvis.chat import user_agents
+
+	if level != user_agents.LEVEL_CUSTOM:
+		return _(
+			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
+		)
+	if step_no is None:
+		return _("This routine needs the {0} tool, which the agent no longer has.").format(", ".join(missing))
+	return _("Step {0} needs the {1} tool. Add it to the agent first.").format(step_no, ", ".join(missing))
+
+
+def _agent_level_and_tools(agent: str) -> tuple[str, set[str]]:
+	from jarvis.chat import user_agents
+
+	row = (
+		frappe.db.get_value(
+			user_agents.DOCTYPE,
+			agent,
+			["tools_json", "ability_level", "memory_enabled", *user_agents.ADDON_DEFAULTS],
+			as_dict=True,
+		)
+		if agent
+		else None
+	)
+	if not row:
+		return user_agents.LEVEL_CUSTOM, set()
+	return user_agents.level_of(row), set(user_agents.effective_tools(row))
+
+
+def _check_written_fields(n: int, params: dict) -> None:
+	from jarvis.agents.steps import plan
+
+	system = [
+		f for f in [*(params.get("fields") or []), *(params.get("defaults") or {})] if plan.is_system_field(f)
+	]
+	if system:
+		frappe.throw(_("Step {0} cannot set the system field {1}.").format(n, system[0]))
+	for key, value in (params.get("defaults") or {}).items():
+		if not isinstance(value, str | int | float | bool | type(None)):
+			frappe.throw(
+				_("Step {0} has a fixed value for {1} that is not plain text or a number.").format(n, key)
+			)
+		if isinstance(value, str) and ("<" in value or ">" in value):
+			frappe.throw(_("Step {0} has a fixed value for {1} with < or >. Remove them.").format(n, key))
+		if isinstance(value, str) and len(value) > plan.FIELD_MAX:
+			frappe.throw(
+				_("Step {0} has a fixed value for {1} over {2} characters.").format(n, key, plan.FIELD_MAX)
+			)
+
+
+def _check_refs(n: int, params: dict, outs: set, step: StepSpec | None = None) -> None:
+	# ``notify.owner`` reads the text it sends from an earlier output (``out.key``).
+	refs = REF_PARAMS + (("body_from",) if step is not None and step.name == "notify.owner" else ())
+	for key in refs:
+		ref = params.get(key)
+		if ref is None:
+			continue
+		if not REF_RE.match(ref) or ref.split(".", 1)[0] not in outs:
+			frappe.throw(_("Step {0} reads {1}, but no step before it makes that output.").format(n, ref))
+	name_from = params.get("name_from")
+	if isinstance(name_from, str) and "." in name_from:
+		if not REF_RE.match(name_from) or name_from.split(".", 1)[0] not in outs:
+			frappe.throw(
+				_("Step {0} reads {1}, but no step before it makes that output.").format(n, name_from)
+			)
+
+
+def _check_unique_numbers(rows: list) -> None:
+	"""Two steps with one number would share their committed keys and resume point."""
+	seen = set()
+	for row in rows:
+		number = int(row.get("step_no") or 0) or int(row.get("idx") or 0)
+		if number in seen:
+			frappe.throw(_("Two steps have the number {0}. Give each step its own number.").format(number))
+		seen.add(number)
+
+
+def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
+	doctype = params.get("doctype")
+	if doctype is not None and not frappe.db.exists("DocType", doctype):
+		frappe.throw(_("Step {0} names a document type that does not exist: {1}.").format(n, doctype))
+	if step.kind == "fetch":
+		fields = params.get("fields") or []
+		if not fields or any("*" in f for f in fields):
+			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
+	if step.writes and step.name != "erp.send_email":
+		_check_written_fields(n, params)
+	if step.name == "notify.owner" and not (params.get("template") or params.get("body_from")):
+		frappe.throw(_("Step {0} needs the words to send, or the output that holds them.").format(n))
+	if step.name == "erp.get" and not (params.get("name") or params.get("name_from")):
+		frappe.throw(_("Step {0} needs the record name, or the output that holds it.").format(n))
+	if step.name == "think.json":
+		bad = [v for v in params.get("validators") or [] if not checks.rule_ok(v)]
+		if bad:
+			frappe.throw(_("Step {0} uses an unknown check: {1}.").format(n, bad[0]))
+	if step.name == "check.rule":
+		rule = params.get("rule")
+		if not (rule in ITEM_RULES or (checks.rule_ok(rule) and rule.startswith("max_length:"))):
+			frappe.throw(_("Step {0} uses a check that cannot judge one item: {1}.").format(n, rule))
+	for key in ITEM_KEY_PARAMS:
+		value = params.get(key)
+		if value is not None and not REF_RE.match(value):
+			frappe.throw(_("Step {0} has a bad field name in {1}.").format(n, key))

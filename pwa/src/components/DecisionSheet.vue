@@ -329,12 +329,13 @@ async function approve(mode = "step") {
 						:disabled="state === 'busy' || props.streaming"
 						@click="deny"
 					>
-						Deny
+						{{ card?.kind === "login_request" ? "Not now" : "Deny" }}
 					</button>
 					<!-- Step-by-step stays the plain, low-friction confirm - same call as
 					     a non-runnable card's Approve, just relabeled when a plan is on
 					     offer (D-TRIGGER). Default focus, never Approve & run. -->
 					<button
+						v-if="card?.kind !== 'login_request'"
 						class="jv-btn is-primary jv-dapprove"
 						:disabled="state === 'busy' || expired || props.streaming"
 						@click="approve('step')"

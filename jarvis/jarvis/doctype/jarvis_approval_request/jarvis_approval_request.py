@@ -9,7 +9,8 @@ from jarvis.permissions import NotRenamable
 WIKI_SOURCE = "File Box Wiki"
 TICKET_TRIAGE_SOURCE = "Ticket Triage"
 INTAKE_SOURCE = "Intake"
-_SERVER_SOURCES = (WIKI_SOURCE, "Agent Review", TICKET_TRIAGE_SOURCE, INTAKE_SOURCE)
+ROUTINE_SOURCE = "Routine"
+_SERVER_SOURCES = (WIKI_SOURCE, "Agent Review", TICKET_TRIAGE_SOURCE, INTAKE_SOURCE, ROUTINE_SOURCE)
 # Written only by server code that sets ``flags.jarvis_server_write`` (raw-SQL
 # transitions never reach validate). No Administrator / ignore_permissions exemption.
 _SERVER_FIELDS = (
@@ -27,6 +28,8 @@ _SERVER_FIELDS = (
 	# forged activity link or value must not come in through the ORM.
 	"intake_activity",
 	"intake_missing",
+	# A routine gate request: naming a run is what lets approving it resume that run.
+	"routine_run",
 )
 # A decided review-scoped Chat question's outcome. It is written only by raw-SQL
 # server transitions (decide/dismiss/restore/answer and the chat continuation), so

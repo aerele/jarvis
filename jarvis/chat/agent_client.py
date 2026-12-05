@@ -34,12 +34,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import frappe
 import websocket
 
 _logger = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ from jarvis.chat.device import (
 	update_device_token,
 )
 from jarvis.chat.events import parse_event
+from jarvis.chat.gateway_ids import alternate_ref, model_ref_for_gateway
 
 # #773: every socket call of a session goes through one gated, deadline-bounded IO
 # path; the names are re-exported here for callers of this module.
@@ -124,6 +127,11 @@ SESSION_PATCH_TIMEOUT_SECONDS = 60
 # Session setup RPCs that hit it wait and retry for up to this long instead of failing the turn.
 UNAVAILABLE_RETRY_BUDGET_SECONDS = 60
 _UNAVAILABLE_RETRY_DELAYS = (2, 3, 5, 8, 10)  # then 10 s until the budget runs out
+# Session RPCs other than create and patch (list_sessions, session repair) share this
+# budget: the gateway's own preflight and snapshot work took 7 s at the median and over 13 s at
+# p90 on a 1 CPU tenant, so the 10 s connect time-out failed one in five of them.
+SESSION_RPC_TIMEOUT_SECONDS = 30
+_DEFAULT_SESSION_LABEL = "jarvis-chat"
 
 # A dormant / just-recreated container's gateway is unreachable for ~10-30s
 # while `compose up -d` recreates it (see jarvis/api.py rotate_agent_token) or
@@ -623,6 +631,65 @@ def _chat_final_failed(payload: dict, text: str | None) -> bool:
 	return msg.get("stopReason") == "error"
 
 
+# The runtime's silent-reply token. A model may answer with exactly this when
+# nothing needs saying; the runtime then delivers no text, so the chat final
+# arrives with NO message at all, wire-identical to a failed turn. The token
+# can also reach us as text. Either way a turn that ended normally is not an
+# error: the person still gets one short neutral line.
+SILENT_REPLY_TOKEN = "NO_REPLY"
+
+
+def silent_final_text() -> str:
+	"""The neutral assistant line stored for a turn that ended normally without
+	saying anything. Call it on a thread that has a Frappe site (it translates)."""
+	return frappe._("Okay.")
+
+
+def strip_silent_token(text: str | None) -> str:
+	"""``text`` without the silent token: a whole-text token gives "", a leading
+	or trailing token line is cut, anything else is returned unchanged. Casing
+	and surrounding whitespace around the token line are ignored."""
+	if not text:
+		return ""
+	lines = text.strip().splitlines()
+	if lines and lines[0].strip().upper() == SILENT_REPLY_TOKEN:
+		lines = lines[1:]
+	elif lines and lines[-1].strip().upper() == SILENT_REPLY_TOKEN:
+		lines = lines[:-1]
+	else:
+		return text
+	return "\n".join(lines).strip()
+
+
+def _final_stop_reason(payload: dict) -> str | None:
+	msg = payload.get("message")
+	return payload.get("stopReason") or (msg.get("stopReason") if isinstance(msg, dict) else None)
+
+
+def _chat_final_silent(
+	payload: dict, text: str | None, *, ended_ok: bool, failure_detail: str | None
+) -> bool:
+	"""True when a ``state == "final"`` chat event is a turn that ENDED NORMALLY
+	and chose to say nothing, which is not a failure.
+
+	  * token-only text: the model deliberately answered with the silent token;
+	  * no text at all: silent only when the run's lifecycle ended with the
+	    ``end`` phase (``ended_ok``) and never reported an error
+	    (``failure_detail``). Without that proof a bare final stays a failure.
+
+	Never silent: an error or aborted ``stopReason``, a ``yielded`` terminal, the
+	stream-error sentinel, any real answer text, or attached media."""
+	if payload.get("yielded") or _final_stop_reason(payload) in ("error", "aborted"):
+		return False
+	if isinstance(text, str) and text.strip() == _STREAM_ERROR_SENTINEL:
+		return False
+	if strip_silent_token(text) or _chat_final_media_urls(payload):
+		return False
+	if text and text.strip():
+		return True
+	return bool(ended_ok) and not failure_detail
+
+
 def _is_yield_aborted_final(payload: dict, text: str | None) -> bool:
 	"""True when a ``state == "final"`` chat event is actually the agent
 	runtime's image/video/music tools' unconditional background-detach yield
@@ -667,6 +734,13 @@ def _is_outgoing_media_candidate(url) -> bool:
 		and "\\" not in url
 		and ".." not in url.split("/")
 	)
+
+
+# The path an ``artifacts.download`` answer may carry: the outgoing media route for one
+# session and attachment, optionally with the ``mediaTicket`` query.
+_TICKET_PATH_RE = re.compile(
+	r"^/api/chat/media/outgoing/([A-Za-z0-9%._~:@-]+)/([0-9a-f-]{36})/full(\?mediaTicket=[A-Za-z0-9%._~=&-]+)?$"
+)
 
 
 def _chat_final_media_urls(payload: dict) -> list[dict]:
@@ -1147,6 +1221,8 @@ class AgentSession:
 		try:
 			res = send("sessions.create", params, timeout_s=SESSION_CREATE_TIMEOUT_SECONDS)
 		except AgentUnreachableError as e:
+			if e.code == "ack-timeout":
+				return self._created_before_timeout(label, e)
 			# agent 2026.9+ makes a MULTI-AGENT roster (>=1 marketplace-agent
 			# delegate installed) reject an unscoped session and demand the caller
 			# name an agent. Retry naming the primary agent (the fleet-agent template
@@ -1176,6 +1252,26 @@ class AgentSession:
 
 		session_claims.claim(key)
 		return key
+
+	def _created_before_timeout(self, label: str, timeout: AgentUnreachableError) -> str:
+		"""A sessions.create that timed out may still have finished on the gateway (it
+		does, under CPU pressure). Look the session up by its label and reuse it, so a
+		retry does not make a second one. Only a label that names one session is used:
+		the shared default label, or two matches, is not safe to guess from, and then
+		the original time-out is raised."""
+		from jarvis.chat import session_claims
+
+		if label == _DEFAULT_SESSION_LABEL:
+			raise timeout
+		try:
+			rows = self.list_sessions(timeout_s=SESSION_RPC_TIMEOUT_SECONDS)
+		except AgentUnreachableError:
+			raise timeout from None
+		keys = [r.get("key") for r in rows if r.get("label") == label and r.get("key")]
+		if len(keys) != 1:
+			raise timeout
+		session_claims.claim(keys[0])
+		return keys[0]
 
 	# -- Gateway-native turn model (chat.send + chat.history + sessions.*) --
 	# Mirrors agent's own UI gateway client so the bench can drive a turn
@@ -1343,6 +1439,31 @@ class AgentSession:
 		)
 		return res.get("payload") or {}
 
+	def artifact_download_url(
+		self, session_key: str, artifact_id: str, *, timeout_s: float = 15
+	) -> str | None:
+		"""``artifacts.download`` for a managed outgoing media artifact: the gateway answers with a
+		short-lived path carrying a ``mediaTicket`` (and its expiry). The ticket is the authority
+		for the HTTP GET, which sends no other credential. The path is accepted only when it is a
+		plain outgoing-media path for the SAME session key and attachment that were asked for
+		(no traversal, scheme or host); otherwise None."""
+		from urllib.parse import unquote
+
+		res = self._request(
+			"artifacts.download",
+			{"sessionKey": session_key, "artifactId": artifact_id},
+			timeout_s=timeout_s,
+		)
+		payload = res.get("payload") or res
+		path = payload.get("url") if isinstance(payload, dict) else None
+		if not isinstance(path, str) or ".." in path or "\\" in path or "//" in path.split("?", 1)[0]:
+			return None
+		m = _TICKET_PATH_RE.match(path)
+		attachment = artifact_id.rsplit("_", 1)[-1]
+		if not m or unquote(m.group(1)) != session_key or m.group(2) != attachment:
+			return None
+		return path
+
 	def get_session_messages(
 		self,
 		session_key: str,
@@ -1415,7 +1536,7 @@ class AgentSession:
 		self,
 		session_key: str,
 		*,
-		timeout_s: float = CONNECT_TIMEOUT_SECONDS,
+		timeout_s: float = SESSION_PATCH_TIMEOUT_SECONDS,
 	) -> dict:
 		"""Drop the session's model override so the agent's configured default -
 		and, crucially, its ``model.fallbacks`` chain - applies again.
@@ -1434,6 +1555,10 @@ class AgentSession:
 		NEVER call this for a key the gateway did not just report. Patching an
 		ABSENT key does not fail - agent creates the entry, mints a fresh
 		sessionId and drops the label."""
+		from jarvis.chat import session_model_memo
+
+		# Another writer of the session's model: the next turn must patch it again.
+		session_model_memo.forget(session_key)
 		res = self._request_when_available(
 			"sessions.patch",
 			{"key": session_key, "model": None},
@@ -1501,11 +1626,28 @@ class AgentSession:
 		``modelOverrideSource: "auto"`` -- and that marker is not in the sessions.patch
 		schema (the gateway rejects it with INVALID_REQUEST), so not overriding is the
 		supported way to preserve failover. See ``turn_handler._session_model_for``."""
-		self._request_when_available(
-			"sessions.patch",
-			{"key": session_key, "model": model_ref},
-			timeout_s=timeout_s,
-		)
+		from jarvis.chat import session_model_memo
+
+		# Whoever patches, the memo no longer describes the session; prepare notes the
+		# model again once its own patch returned.
+		session_model_memo.forget(session_key)
+		try:
+			self._request_when_available(
+				"sessions.patch",
+				{"key": session_key, "model": model_ref},
+				timeout_s=timeout_s,
+			)
+		except AgentUnreachableError as err:
+			# The stored runtime version can lag a roll by one heartbeat, so the provider id
+			# may be in the wrong form. A pin is idempotent: on a definitive refusal, try the
+			# other form once and, if that fails too, raise the first error.
+			other = alternate_ref(model_ref)
+			if other is None or not is_definitive_refusal(err) or is_session_changed(err):
+				raise
+			try:
+				self._request_when_available("sessions.patch", {"key": session_key, "model": other}, timeout_s=timeout_s)
+			except AgentUnreachableError:
+				raise err from None
 
 	# -- Session repair calls (#753) -----------------------------------------
 	# Used only by jarvis.chat.session_repair, before a send. A refusal raises an
@@ -1573,6 +1715,8 @@ class AgentSession:
 		# MEDIA_GEN_TOOL_NAMES. Turns a would-be failed_final bare terminal into
 		# a yield instead (the two are wire-identical without this history).
 		saw_media_tool_start = False
+		# True once the run's lifecycle reported its normal ``end`` phase.
+		lifecycle_ended = False
 		while True:
 			remaining = deadline - time.monotonic()
 			if remaining <= 0:
@@ -1618,6 +1762,11 @@ class AgentSession:
 					# A "final" whose assistant turn actually FAILED (stopReason
 					# error / stream-error sentinel) is surfaced as a terminal
 					# error, not a silent empty bubble. See _chat_final_failed.
+					if _chat_final_silent(
+						payload, text, ended_ok=lifecycle_ended, failure_detail=failure_detail
+					):
+						yield {"kind": "relay:final", "text": silent_final_text()}
+						return
 					if failed:
 						yield {
 							"kind": "relay:error",
@@ -1627,6 +1776,7 @@ class AgentSession:
 						return
 					# Strip marker lines and redact the reply. The worker uses the marker
 					# flag to clear streamed text and seeds media from gateway blocks.
+					text = strip_silent_token(text) if text else text
 					_red, _rels, marker_count = egress_rules.redact_final_with_media(text, run_id=run_id)
 					_final = {"kind": "relay:final", "text": _red}
 					if _rels:  # Reserved payload field. Path detection returns an empty list.
@@ -1676,6 +1826,7 @@ class AgentSession:
 				# A final that beats the end frame asks for one transcript read (harvest_history).
 				if parsed is not None and parsed.get("phase") == "end":
 					terminal_end_seen = True
+					lifecycle_ended = True
 				continue
 			if (
 				parsed.get("kind") == "tool"
@@ -1737,12 +1888,15 @@ class AgentSession:
 			state = payload.get("state")
 			if state == "final":
 				text = _chat_final_text(payload)
+				if _chat_final_silent(payload, text, ended_ok=False, failure_detail=None):
+					return {"kind": "relay:final", "text": silent_final_text(), "yield_continuation": True}
 				if _chat_final_failed(payload, text):
 					return {
 						"kind": "relay:error",
 						"state": "failed_final",
 						"error": failed_final_error(None),
 					}
+				text = strip_silent_token(text) if text else text
 				_red, _rels, marker_count = egress_rules.redact_final_with_media(
 					text, run_id=payload.get("runId")
 				)
@@ -1793,8 +1947,8 @@ class AgentSession:
 		if model:
 			self.set_session_model(
 				session_key,
-				f"{provider}/{model}" if provider else model,
-				timeout_s=CONNECT_TIMEOUT_SECONDS,
+				model_ref_for_gateway(provider, model),
+				timeout_s=SESSION_PATCH_TIMEOUT_SECONDS,
 			)
 
 	def fire_agent(

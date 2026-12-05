@@ -71,10 +71,14 @@
 				>
 					<template v-if="!collapsed && badgeCount(link)" #right>
 						<span
-							v-if="link.badge === 'shared'"
+							v-if="link.badge === 'shared' || link.badge === 'agents'"
 							class="size-1.5 rounded-full bg-blue-500"
 							role="img"
-							:aria-label="__('Unseen shared chats')"
+							:aria-label="
+								link.badge === 'agents'
+									? __('New agent replies')
+									: __('Unseen shared chats')
+							"
 						/><Badge v-else :label="badgeLabel(link)" theme="red" variant="subtle" />
 					</template>
 				</SidebarLink>
@@ -83,8 +87,18 @@
 				<div
 					v-if="collapsed && badgeCount(link)"
 					class="absolute size-1.5 translate-x-6 translate-y-1 rounded-full"
-					:class="link.badge === 'shared' ? 'bg-blue-500' : 'bg-surface-red-5'"
-					:aria-label="link.badge === 'shared' ? __('Unseen shared chats') : undefined"
+					:class="
+						link.badge === 'shared' || link.badge === 'agents'
+							? 'bg-blue-500'
+							: 'bg-surface-red-5'
+					"
+					:aria-label="
+						link.badge === 'shared'
+							? __('Unseen shared chats')
+							: link.badge === 'agents'
+							? __('New agent replies')
+							: undefined
+					"
 				/>
 			</div>
 			<!-- trailing drop zone: the only way to drop an item into the LAST slot
@@ -369,6 +383,8 @@ import SidebarLink from "./SidebarLink.vue";
 import ConversationRow from "./ConversationRow.vue";
 import SharedConversationRow from "./SharedConversationRow.vue";
 import { __ } from "@/lib/i18n";
+import { isAgentThreadOn } from "@/lib/agentThread";
+import { anyAgentUnread, loadAgentSignals } from "@/lib/agentUnread";
 
 const store = useShellStore();
 const route = useRoute();
@@ -460,7 +476,9 @@ const TOP_DEFS = [
 		label: "Agents",
 		icon: "cpu",
 		to: { name: "AgentsList" },
-		isActive: () => route.path.startsWith("/agents"),
+		// An agent thread lives at /c/:id: Agents stays highlighted while it is open.
+		isActive: () => route.path.startsWith("/agents") || isAgentThreadOn(route.params?.id),
+		badge: "agents", // a dot while an agent has a reply the person has not looked at
 	},
 
 	{
@@ -490,6 +508,7 @@ const MORE_DEFS = [
 // "review" is only ever non-zero for skill reviewers (store gates the poll).
 const BADGE_COUNTS = {
 	shared: () => (store.hasUnseenShares ? 1 : 0),
+	agents: () => (anyAgentUnread.value ? 1 : 0),
 	approvals: () => store.approvalsCount,
 	review: () => store.reviewCount,
 };
@@ -517,6 +536,9 @@ function applySaved(saved) {
 	navLinks.value = top;
 	moreLinks.value = more;
 }
+
+// The Agents dot is right before the Agents screen is ever opened (best-effort, once).
+loadAgentSignals();
 
 // Load the saved order once (best-effort; defaults stand on any failure).
 getMySettings()

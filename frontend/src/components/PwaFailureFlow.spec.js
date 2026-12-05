@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
+// The card's Badge comes from frappe-ui, which does not load under vitest: a stand-in
+// that renders its label as text.
+vi.mock("frappe-ui", () => ({
+	Badge: { props: ["label", "theme", "variant", "size"], template: "<span>{{ label }}</span>" },
+}));
+
 // The phone's DecisionSheet and draft card (pwa/src/components), mounted here as
 // PwaPendingCard.spec.js does: the PWA has no component runner of its own.
 // PWA components import agentName from "@/branding". In this frontend runner "@" is

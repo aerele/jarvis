@@ -1,0 +1,147 @@
+// Agents framework API wrappers: one function per endpoint of
+// docs/agents-framework-contract.md (modules jarvis.agents.api_agents, api_memory,
+// api_routines, api_channels). Every endpoint answers {ok, data}; each wrapper
+// unwraps `.data` like api/triggers.js. All argument naming lives in this file.
+import { call } from "frappe-ui";
+
+const AG = "jarvis.agents.api_agents.";
+const ME = "jarvis.agents.api_memory.";
+const RT = "jarvis.agents.api_routines.";
+const CH = "jarvis.agents.api_channels.";
+
+function unwrap(res) {
+	return res && typeof res === "object" && res.data !== undefined ? res.data : res;
+}
+const post = (path, args) => call(path, args).then(unwrap);
+
+// ── agents ────────────────────────────────────────────────────────────────────
+export const listAgents = () => post(AG + "list_agents");
+export const getAgent = (name) => post(AG + "get_agent", { name });
+// One level (Amendments 21): the answer carries ability_label, can_change and abilities (plain
+// lines to show). ``ability`` is no longer sent.
+export const createAgent = ({
+	agent_name,
+	avatar_shape,
+	avatar_color,
+	job = "",
+	enabled = 1,
+	computer,
+}) =>
+	post(AG + "create_agent", {
+		agent_name,
+		avatar_shape,
+		avatar_color,
+		job,
+		enabled: enabled ? 1 : 0,
+		// only sent when the wizard offered the switch
+		...(computer === undefined ? {} : { computer: computer ? 1 : 0 }),
+	});
+// fields: the card fields to change. Pinned keys the screen sends: agent_name, instructions,
+// enabled, avatar_shape, avatar_color, model_ref. Only the keys
+// passed change.
+export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
+export const deleteAgent = (name) => post(AG + "delete_agent", { name });
+// -> {feature_enabled, can_create, owned, max_per_owner}
+export const getAgentLimits = () => post(AG + "get_agent_limits");
+// -> [{type: "User" | "Role", principal, label}]
+export const searchShareTargets = (txt, limit = 10) =>
+	post(AG + "search_share_targets", { txt: txt || "", limit });
+// access: [{type: "User" | "Role", principal}]
+export const setAccess = (name, visibility, access) =>
+	post(AG + "set_access", { name, visibility, access });
+// -> [{ref, label, is_default}]
+export const listModels = () => post(AG + "list_models");
+// The apps the person has connected, for the Apps section of the panel.
+// -> {apps: [{connector, label, connected}], catalogue_route}
+export const listMyApps = () => post(AG + "list_my_apps");
+
+// ── memory (the caller's own, per agent) ──────────────────────────────────────
+// -> {agent, content, version, bytes, max_bytes}
+export const getMyMemory = (agent) => post(ME + "get_my_memory", { agent });
+export const setMyMemory = (agent, content, base_version) =>
+	post(ME + "set_my_memory", { agent, content, base_version });
+export const clearMyMemory = (agent) => post(ME + "clear_my_memory", { agent });
+
+// ── routines and runs ─────────────────────────────────────────────────────────
+export const listRoutines = (agent) => post(RT + "list_routines", { agent });
+export const getRoutine = (name) => post(RT + "get_routine", { name });
+export const copyRoutine = (name) => post(RT + "copy_routine", { name });
+export const setRoutineEnabled = (name, enabled) =>
+	post(RT + "set_routine_enabled", { name, enabled: enabled ? 1 : 0 });
+export const deleteRoutine = (name) => post(RT + "delete_routine", { name });
+export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
+export const listRuns = (routine, limit = 20) => post(RT + "list_runs", { routine, limit });
+export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs", { agent, limit });
+export const getRun = (name) => post(RT + "get_run", { name });
+// -> the stopped run (queued, running or waiting runs only)
+export const stopRun = (name) => post(RT + "stop_run", { name });
+// -> the NEW run
+export const retryRun = (name) => post(RT + "retry_run", { name });
+export const listSteps = () => post(RT + "list_steps");
+
+// ── Telegram link ─────────────────────────────────────────────────────────────
+// -> {code, expires_at, bot_username}
+export const startChannelLink = (agent) => post(CH + "start_channel_link", { agent });
+export const unlinkChannel = (agent) => post(CH + "unlink_channel", { agent });
+export const removeChannelGroup = (agent, group) =>
+	post(CH + "remove_channel_group", { agent, group });
+
+// ── computer (the person's own, per agent; jarvis.agents.api_computer) ───────
+const CP = "jarvis.agents.api_computer.";
+// -> {available, enabled, state: "off" | "closed" | "ready", control: "agent" | "person", url, title,
+//     can_watch, logins_available}
+export const getComputer = (name) => post(CP + "get_computer", { name });
+// -> {view_url, expires_at, control: "person"} (an interactive link)
+export const takeControl = (name) => post(CP + "take_control", { name });
+// -> {view_url, expires_at, control} (a view-only link; does not change who is in control)
+export const watchComputer = (name) => post(CP + "watch", { name });
+// -> {image: "data:image/png;base64,...", at}; refused with a plain sentence when closed
+export const getPreview = (name) => post(CP + "get_preview", { name });
+// -> the getComputer shape
+export const handBack = (name) => post(CP + "hand_back", { name });
+export const closeComputer = (name) => post(CP + "close_computer", { name });
+// -> [{at, kind, target, ok}] the person's own recent computer actions, newest first
+export const listComputerActivity = (name, limit = 20) =>
+	post(CP + "list_computer_activity", { name, limit });
+// -> {files: [{name, path, size, saved_at, file_url}], count, bytes} the person's own kept work folder
+export const listSavedFiles = (name) => post(CP + "list_saved_files", { name });
+// -> the listSavedFiles shape after the delete
+export const deleteSavedFile = (name, file) => post(CP + "delete_saved_file", { name, file });
+
+// ── saved logins (the person's own; never read back with the password) ───────
+// -> [{name, host, username, label, last_used, created}]
+// With an agent name each row also has {allowed, no_ask} for that agent.
+export const listSiteLogins = (name) => post(CP + "list_site_logins", name ? { name } : {});
+// The password goes ONLY here. card = the id of the sign-in card it answers (optional).
+// card = the token of the waiting sign-in card (it has no id of its own); conversation = its chat.
+// -> {name, host, username, label, last_used, created, continued}; continued: the agent's turn goes on.
+export const saveSiteLogin = ({
+	host,
+	username,
+	password,
+	label = "",
+	card = "",
+	conversation = "",
+	agent = "",
+}) =>
+	post(CP + "save_site_login", {
+		host,
+		username,
+		password,
+		label,
+		card,
+		...(card && conversation ? { conversation } : {}),
+		...(agent ? { agent } : {}),
+	});
+// The agent `name` may use the caller's saved login `login` (it still asks before each sign-in).
+export const allowSiteLogin = (name, login) => post(CP + "allow_site_login", { name, login });
+// The agent `name` asks again before each sign-in with `login` (undoes "Do not ask again").
+export const askBeforeSignIn = (name, login) => post(CP + "ask_before_sign_in", { name, login });
+// The person's yes on a "Sign in to <host> as <user>?" card. remember = do not ask again.
+export const confirmSiteLogin = ({ card, conversation = "", remember = false }) =>
+	post(CP + "confirm_site_login", {
+		card,
+		...(conversation ? { conversation } : {}),
+		remember: remember ? 1 : 0,
+	});
+export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });

@@ -301,13 +301,30 @@ def fetch_media_url(
 	if not base or not (token or ticketed) or isinstance(_parse_outgoing_url(path), str):
 		content, reason = None, "invalid_request"
 	else:
-		content, reason = _read_media_url(base, "" if ticketed else token, url, mime_type)
+		# SVG can carry script. A native tenant (and a gateway known to be 2026.11+) refuses it,
+		# and so does the ticket fetch; a tenant on an older runtime keeps its old behaviour.
+		from jarvis import native_runtime
+
+		refuse_svg = ticketed or native_runtime.is_native_pool() or native_runtime.gateway_is_v11()
+		content, reason = _read_media_url(
+			base, "" if ticketed else token, url, mime_type, refuse_svg=refuse_svg
+		)
 	if reason and failure_counts is not None:
 		failure_counts[reason] = failure_counts.get(reason, 0) + 1
 	return content
 
 
-def _read_media_url(base: str, token: str, url: str, mime_type: str | None) -> tuple[bytes | None, str]:
+_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def _looks_like_image(head: bytes) -> bool:
+	"""PNG, JPEG, GIF, or WebP (RIFF....WEBP) by its first bytes."""
+	return head.startswith(_IMAGE_MAGIC) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+
+
+def _read_media_url(
+	base: str, token: str, url: str, mime_type: str | None, *, refuse_svg: bool = False
+) -> tuple[bytes | None, str]:
 	import requests
 
 	try:
@@ -321,7 +338,13 @@ def _read_media_url(base: str, token: str, url: str, mime_type: str | None) -> t
 			if r.status_code != 200:
 				return None, "http_status"
 			ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-			if not (ctype.startswith("image/") or (mime_type and ctype == mime_type.lower())):
+			if refuse_svg and ("svg" in ctype or "svg" in (mime_type or "").lower()):
+				return None, "content_type"
+			generic = ctype in ("application/octet-stream", "binary/octet-stream", "")
+			declared_image = (mime_type or "").lower().startswith("image/")
+			if not (ctype.startswith("image/") or (mime_type and ctype == mime_type.lower())) and not (
+				generic and declared_image
+			):
 				return None, "content_type"
 			buf = bytearray()
 			for chunk in r.iter_content(64 * 1024):
@@ -334,6 +357,9 @@ def _read_media_url(base: str, token: str, url: str, mime_type: str | None) -> t
 		return None, "request_error"
 	if not buf:
 		return None, "empty_body"
+	if generic and not _looks_like_image(bytes(buf[:16])):
+		# A generic content-type is taken only for a declared image whose bytes ARE an image.
+		return None, "content_type"
 	return bytes(buf), ""
 
 

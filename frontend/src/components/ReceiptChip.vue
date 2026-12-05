@@ -125,8 +125,17 @@
 					title="Ran automatically because you approved this request (confirm all)"
 					>· you approved this request</span
 				>
+				<!-- A saved agent or routine opens in the app (an SPA route), not on the Desk record. -->
 				<a
-					v-if="singleUrl"
+					v-if="singleRoute"
+					:href="routeHref(singleRoute.to)"
+					class="jv-receipt-open"
+					data-spa-link
+					@click.prevent="goTo(singleRoute.to)"
+					>{{ singleRoute.label }}</a
+				>
+				<a
+					v-else-if="singleUrl"
 					:href="singleUrl"
 					target="_blank"
 					rel="noopener"
@@ -193,8 +202,10 @@
 
 <script setup>
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import { Button } from "frappe-ui";
 import { __ } from "@/lib/i18n";
+import { formatDate } from "@/utils/datetime";
 import { receiptView } from "@/lib/actionSummary";
 import FailureReference from "./FailureReference.vue";
 
@@ -216,6 +227,7 @@ const props = defineProps({
 defineEmits(["next-action"]);
 
 const open = ref(false);
+const router = useRouter();
 
 function parseJson(v) {
 	if (v == null) return null;
@@ -275,6 +287,19 @@ const singleUrl = computed(() => {
 	const t = view.value.targets;
 	return view.value.count === 1 && t.length === 1 && t[0].url ? t[0].url : "";
 });
+// The SPA route of a single saved agent or routine (receiptView puts it on the target).
+const singleRoute = computed(() => {
+	const t = view.value.targets;
+	return view.value.count === 1 && t.length === 1 && t[0].to ? t[0] : null;
+});
+// The address with the app's base path, so open in a new tab works.
+function routeHref(to) {
+	return router ? router.resolve(to).href : to;
+}
+function goTo(to) {
+	if (router) router.push(to);
+	else window.location.assign(to);
+}
 // {kind: "workflow"|"submit", action, label} from the create receipt's result,
 // plus the record it applies to. Only a confirmed create carries one.
 const nextStep = computed(() => {
@@ -304,9 +329,14 @@ const teaser = computed(() => {
 const ts = computed(() => {
 	const c = props.message.creation;
 	if (!c) return "";
-	const d = new Date(String(c).replace(" ", "T"));
-	if (isNaN(d.getTime())) return "";
-	return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+	// `creation` is a naive SITE-zone string. It goes through the same helper and format as
+	// the message bubbles (ChatView msgTime) so one thread shows one clock; parsing it with
+	// new Date() read it as the browser's zone and put receipts hours off.
+	try {
+		return formatDate(c, "h:mm A");
+	} catch {
+		return "";
+	}
 });
 </script>
 

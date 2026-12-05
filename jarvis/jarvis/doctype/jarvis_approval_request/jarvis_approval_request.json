@@ -11,6 +11,7 @@
   "source",
   "agent",
   "run",
+  "routine_run",
   "preparation_mode",
   "result_class",
   "assessment_key",
@@ -88,12 +89,12 @@
   },
   {
    "default": "File Box",
-   "description": "Where this request came from: a File Box / agent flow, or a chat jarvis-ask question materialized onto the board. Rows created before this field exist with NULL, which code treats as File Box.",
+   "description": "Where this request came from: a File Box / agent flow, or a chat jarvis-ask question materialized onto the board. Rows created before this field exist with NULL, which code treats as File Box. Routine: a routine run waiting at a gate step.",
    "fieldname": "source",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Source",
-   "options": "File Box\nChat\nFile Box Wiki\nAgent Review\nTicket Triage\nIntake"
+   "options": "File Box\nChat\nFile Box Wiki\nAgent Review\nTicket Triage\nIntake\nRoutine"
   },
   {
    "description": "The business document type this decision concerns (e.g. Purchase Invoice). Blank = the document type itself is undetermined (Unclassified tab).",
@@ -340,11 +341,20 @@
    "read_only": 1,
    "hidden": 1,
    "description": "Document Intake: the missing values with field metadata, plus the values already read. Server-set."
+  },
+  {
+   "fieldname": "routine_run",
+   "fieldtype": "Link",
+   "label": "Routine Run",
+   "options": "Jarvis Routine Run",
+   "read_only": 1,
+   "search_index": 1,
+   "description": "The routine run waiting on this request. Server-set."
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-28 00:00:00.000000",
+ "modified": "2026-11-27 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Approval Request",

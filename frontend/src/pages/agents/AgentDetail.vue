@@ -15,7 +15,7 @@
 				     stops the skeleton - there is nothing left to wait for. -->
 				<Breadcrumbs
 					:items="[
-						{ label: 'Agents', route: { name: 'AgentsList' } },
+						{ label: 'Agents', route: { name: 'AgentsMarketplace' } },
 						{
 							label: agent ? agent.title || props.slug : error ? props.slug : '',
 							loading: !agent && !error,
@@ -80,7 +80,7 @@
 				<span class="text-lg font-medium text-ink-gray-8">Agent not found</span>
 				<span class="text-center text-p-base text-ink-gray-6">{{ error }}</span>
 			</div>
-			<Button label="Back to Agents" @click="router.push({ name: 'AgentsList' })" />
+			<Button label="Back to Agents" @click="router.push({ name: 'AgentsMarketplace' })" />
 		</div>
 		<!-- loading (AgentsList/AgentActivityTab pattern - never a blank page) -->
 		<div v-else-if="!agent" class="flex flex-1 flex-col items-center justify-center gap-2">
@@ -1350,7 +1350,7 @@ function confirmUninstall() {
 				await api.uninstallAgent(name);
 				hideDialog();
 				toast.success(`${agent.value.title} uninstalled`);
-				router.push({ name: "AgentsList" });
+				router.push({ name: "AgentsMarketplace" });
 			} catch (e) {
 				toast.error(errHtml(e));
 			}

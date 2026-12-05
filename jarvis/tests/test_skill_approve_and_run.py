@@ -1790,6 +1790,13 @@ class TestSkillAutorunPartition(FrappeTestCase):
 					"create_custom_skill",
 					"call_connector",
 					"schedule_run",
+					# The root agent's builder saves always ask.
+					"save_agent",
+					"save_routine",
+					# Amendments 24: an agent widening its own settings asks its owner.
+					"my_settings",
+					# RC16: opening an agent's computer is always the person's own confirm.
+					"computer_open",
 				}
 			),
 		)

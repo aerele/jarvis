@@ -21,7 +21,8 @@ from collections.abc import Callable
 
 import frappe
 
-from jarvis.exceptions import InvalidArgumentError, ToolNotFoundError
+from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, ToolNotFoundError
+from jarvis.tools import _own_records
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._write_risk import guard_scope
 
@@ -219,6 +220,30 @@ _TOOL_NAMES: tuple[str, ...] = (
 	# frappe.session.user (no user arg), so the model cannot reach another user's memory.
 	"recall",
 	"remember",
+	# The root agent's guided builder for user agents and their routines. propose_*
+	# only check and describe; save_* always ask (jarvis.api _BRAKE). See jarvis.agents.builder.
+	"propose_agent",
+	"save_agent",
+	"propose_routine",
+	"save_routine",
+	# A user agent's own settings, from its own web chat only (jarvis.agents.self_settings).
+	# Reads and narrowing changes run at once; widening ones always ask (jarvis.api _BRAKE).
+	"my_settings",
+	# The agent's private computer (a browser and a shell on the computer pool), one per
+	# agent and person. Only in a user agent's own web chat while the site and the agent
+	# have the computer on. See jarvis.agents.computer.
+	"computer_open",
+	"computer_browse",
+	"computer_look",
+	"computer_act",
+	"computer_screenshot",
+	"computer_shell",
+	"computer_file",
+	"computer_save",
+	"computer_close",
+	# A user agent's web search, through the host's search service (step 2 of the web). Only in
+	# a user agent's session while the site and the agent have the web on. See jarvis.agents.web.
+	"web_search",
 )
 
 
@@ -296,6 +321,10 @@ def dispatch(tool_name: str, args: dict):
 	if not _ACCEPTS_VAR_KW.get(tool_name, False):
 		accepted = _ACCEPTED_PARAMS[tool_name]
 		args = {k: v for k, v in args.items() if k in accepted}
+	# A user agent never reaches Jarvis's own records through a generic tool (one helper;
+	# the root chat and every other session answer None).
+	if message := _own_records.refusal(tool_name, args):
+		raise PermissionDeniedError(message)
 	# A doctype by its canonical name, so the hooks registered under it (a doctype's
 	# row scoping among them) apply to the tool's reads and writes.
 	for key in _DOCTYPE_ARGS.intersection(args):
@@ -316,6 +345,6 @@ def dispatch(tool_name: str, args: dict):
 	frappe.local.jarvis_dispatch_depth = getattr(frappe.local, "jarvis_dispatch_depth", 0) + 1
 	try:
 		with guard_scope():
-			return fn(**args)
+			return _own_records.scrub(tool_name, fn(**args))
 	finally:
 		frappe.local.jarvis_dispatch_depth -= 1

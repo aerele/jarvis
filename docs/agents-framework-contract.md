@@ -1,0 +1,2662 @@
+# Agents framework contract (frozen)
+
+These names are frozen. The build lanes code against this page at the same time, so
+a lane never renames a DocType, a field, an endpoint or a DTO key. A lane may ADD a
+DTO key; it may not remove or rename one. A change to this page needs the plan
+owner's approval. `jarvis/tests/test_agents_contract.py` fails when a DocType, a
+field or an endpoint named here is missing.
+
+Source: `plans/2026-11-27-agents-framework-build-plan.md`, Task 0, plus two endpoints
+the owner approved for the Runs tab (`list_agent_runs`, `retry_run`).
+
+## Identity rule
+
+Every ERP tool call, connector call, memory read and routine step runs as ONE Frappe
+user with that user's permissions. Never Administrator, never Guest, never
+`ignore_permissions` in a user path. An agent's allowlists only narrow the person's
+rights, never widen them.
+
+## DocTypes and fields
+
+Module Jarvis. All names are hash names (`autoname: hash`) unless marked as a child table.
+
+- `Jarvis User Agent` adds: `avatar_shape` (Select: circle, square, hexagon, star),
+  `avatar_color` (Data, hex `#rrggbb`), `model_ref` (Data, `provider/model`, blank =
+  tenant default), `visibility` (Select: Private, Shared; default Private), `access`
+  (Table: Jarvis User Agent Access), `connector_actions` (Table: Jarvis User Agent
+  Connector Action), `memory_enabled` (Check, default 1), `skills_json` (JSON list of
+  site skill names, max 20), `telegram_enabled` (Check), `telegram_bot_token`
+  (Password), `telegram_bot_username` (Data, read only).
+- `Jarvis User Agent Access` (child): `principal_type` (Select: User, Role),
+  `principal` (Dynamic Link on principal_type).
+- `Jarvis User Agent Connector Action` (child): `connector` (Link Jarvis Connector),
+  `action` (Data).
+- `Jarvis Agent Memory` (unique (agent, user)): `agent` (Link Jarvis User Agent),
+  `user` (Link User), `content` (Long Text, max 8192 bytes), `version` (Data).
+- `Jarvis Routine`: `agent` (Link Jarvis User Agent), `routine_owner` (Link User),
+  `title`, `enabled` (Check, default 0), `version` (Int), `trigger_type` (Select:
+  manual, schedule, document_event), `cron` (Data), `timezone` (Data),
+  `skip_holidays` (Check), `holiday_list` (Link Holiday List), `event_doctype` (Link
+  DocType), `event` (Select: after_insert, on_update, on_submit), `event_condition`
+  (Code, a field filter JSON, not Python), `max_items` (Int, default 50),
+  `max_model_calls` (Int, default 60), `golden_json` (JSON), `steps` (Table: Jarvis
+  Routine Step), `next_run_at` (Datetime).
+- `Jarvis Routine Step` (child): `step_no` (Int), `step` (Data, a registry name),
+  `params_json` (JSON), `out` (Data), `label` (Data, plain words).
+- `Jarvis Routine Run`: `routine` (Link Jarvis Routine), `routine_version` (Int),
+  `run_user` (Link User), `trigger` (Select: manual, schedule, document_event,
+  dry_run), `status` (Select: queued, running, waiting_approval, completed, failed,
+  stopped), `current_step` (Int), `dedupe_key` (Data, unique), `state_json` (JSON,
+  the named outputs so far), `approval_request` (Link Jarvis Approval Request),
+  `exceptions_json` (JSON), `model_calls` (Int), `error` (Small Text), `started_at`,
+  `finished_at` (Datetime).
+- `Jarvis Routine Run Step`: `run` (Link Jarvis Routine Run), `step_no`, `step`,
+  `status` (Select: ok, error, skipped, waiting), `input_json`, `output_json`,
+  `model_used` (Data, `provider/model` reported by the runtime), `run_as` (Link
+  User), `duration_ms` (Int).
+- `Jarvis Channel Link` (unique (channel, account, sender_id)): `channel` (Select:
+  telegram), `account` (Data, the agent_id the bot belongs to), `sender_id` (Data),
+  `user` (Link User), `status` (Select: active, revoked), `linked_at` (Datetime).
+- `Jarvis Channel Link Code`: `code_hash` (Data, unique, sha256 of the code), `user`
+  (Link User), `agent` (Link Jarvis User Agent), `expires_at`, `used_at` (Datetime).
+- `Jarvis Approval Request` adds: `routine_run` (Link Jarvis Routine Run) and the
+  `source` option `Routine`.
+
+The two composite unique indexes are created in each DocType's `on_doctype_update`
+(`agent_user`, `channel_account_sender`).
+
+## Row access
+
+- `Jarvis Agent Memory`, `Jarvis Routine Run`, `Jarvis Routine Run Step`, `Jarvis
+  Channel Link`, `Jarvis Channel Link Code`: role permission System Manager only. The
+  API reads and writes them with `frappe.db` / `frappe.qb` after `may_use` or an owner
+  check (system-context comment on each), never `get_doc(...).save(ignore_permissions=True)`.
+- `Jarvis Routine`: `Jarvis User` READ only with `if_owner`, plus a
+  `permission_query_conditions` hook and `has_permission` on `routine_owner = session user`;
+  System Manager gets no access to other people's routines. Every write goes through `jarvis.agents.routine_store`, which sets
+  `doc.flags.from_agents_api = True` before insert or save. Without that flag (and
+  without System Manager) the controller sets `routine_owner` to the caller. On every
+  path: a new routine is saved with `enabled = 0`; `routine_owner` never changes after
+  insert; `version` and `next_run_at` keep their stored values (the server writes them
+  with `frappe.db.set_value`); a write from inside a tool call is refused; the
+  routine's `agent` must pass `access.may_use(agent, routine_owner)` when the routine
+  is added, moved to another agent or switched on (a person who lost access can still
+  switch it off or delete it); `max_items` is held to 1..50 (empty = 50), `max_model_calls` to
+  1..60 (empty = 60); `event_condition` must be a JSON object; a schedule needs a valid
+  cron (and a holiday list when `skip_holidays`); a document event needs
+  `event_doctype` and `event`; every step needs a step name (Task 5 checks it against
+  the registry).
+- Every DocType above also has a `permission_query_conditions` hook on its person
+  field (`user`, `run_user`, `routine_owner`; a run step is visible through its run's
+  `run_user` or its own `run_as`), System Manager included, Administrator exempt. So
+  the agent's own `get_list` / `query` tools never reach another person's memory,
+  routines, runs, run steps or links.
+
+## Write paths
+
+- `Jarvis Routine` rows are written only through `jarvis.agents.routine_store`:
+  `save_routine(values: dict, *, owner: str, name: str | None = None) -> str`
+  (insert or update for `owner`, returns the name; a new routine is saved off),
+  `set_enabled(name: str, enabled: bool, *, owner: str) -> None` (the only way to
+  switch a routine on) and `delete_routine(name: str, *, owner: str) -> None`. Each
+  raises `frappe.PermissionError` when the stored `routine_owner` is not `owner`.
+  The callers check the session user and `may_use` first.
+- `Jarvis Routine Run`, `Jarvis Routine Run Step`, `Jarvis Agent Memory`, `Jarvis
+  Channel Link` and `Jarvis Channel Link Code` rows are written with `frappe.db`,
+  `frappe.qb` or `new_doc` + `insert(ignore_permissions=True)` in system context,
+  after an owner or `may_use` check, each with a system-context comment.
+- Row-level `has_permission` hooks on all six doctypes allow only Administrator or the
+  person on the row (`user`, `run_user`, `routine_owner`; a run step uses its run's
+  `run_user`). System Manager gets no pass.
+- `Jarvis Routine Run.dedupe_key` is NULL (`None`), never `""`, when a run has no key:
+  the unique index treats two empty strings as a clash.
+- The telegram bot token is never returned by any DTO and never logged.
+
+## Door and access
+
+`jarvis.agents.access` and `jarvis.agents.door` (Task 1). Every use path calls
+`may_use` (or `door.admit`, which calls it); every edit path calls `may_edit` (the
+prototype `user_agents.get_owned` is the same rule). Neither keeps a cache: each call
+reads the agent row, its `access` rows and `User.enabled` fresh, and roles come from
+Frappe's roles cache, which Frappe clears on a role change. So an unshare, a removed
+role, a disabled user or a disabled agent stops the next call at once.
+
+- `access.may_use(agent_name: str, user: str) -> bool`: True when the user is enabled,
+  has Jarvis access and is not Administrator or Guest; the agent is enabled; and the
+  user owns it, or `visibility` is Shared and the user (principal_type User) or one of
+  the user's roles (principal_type Role) is in `access`. Principals Administrator,
+  Guest and All never count.
+- `access.may_edit(agent_name: str, user: str) -> bool`: True for the owner only (an
+  enabled person with Jarvis access).
+- `access.row_allows(row, user) -> bool`: `may_use` on a row already read (`name`,
+  `owner`, `enabled`, `visibility`). `access.reaches(row, user) -> bool` is the same
+  without the enabled check, for a caller that then says why a switched off agent
+  cannot run (it must still refuse a disabled agent).
+- `door.admit(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> AdmitReceipt`.
+  `kind` is one of `chat`, `routine`, `channel`. Order: the site switch
+  (`enable_user_agents`, else `frappe.PermissionError`), the plan gate
+  `user_agent_scheduler.entitlement_code(user)` (else `frappe.ValidationError` with
+  its sentence), `may_use` (else `frappe.PermissionError` "You cannot use this agent.
+  Ask its owner to share it with you."), then the person's daily budget (else
+  `frappe.ValidationError` "You have used your runs of this agent for today. Try
+  again tomorrow."). Only an admitted call counts against the budget. `admit` does
+  not check the runtime sync; a caller that needs the agent on the runtime also calls
+  `user_agents.refuse_unusable`.
+- `door.check(agent_name: str, user: str, *, kind: str, budget: dict | None = None) -> None`:
+  the same gates as `admit` without counting, and a refusal when the person's budget
+  is already used. For a step that only prepares work (opening an empty chat).
+- `AdmitReceipt` (frozen dataclass): `agent` (row name), `agent_id`
+  (`agent-u-<10 hex>`), `user` (the person the run acts as), `kind`, `run_slot_token`
+  (an opaque random string for this one admission; the caller stores it on its run
+  log row to match a run with its admission).
+- Budget: `budget = {"max_runs": int}`, default 200 runs per agent PER PERSON per site
+  day, so a shared user never uses up the owner's or another person's runs. The
+  counter is the Redis key `jarvis:agent_runs:<agent name>:<user>:<yyyymmdd>` (site
+  scoped through `frappe.cache.make_key`, listed in `persistent_cache_keys` so the
+  5-minute full cache clear keeps it), created with its 2-day TTL and raised in one
+  MULTI/EXEC block (`SET key 0 EX ttl NX`, then `INCR`), compared after the
+  increment, so two admits at the limit cannot both pass. An admit over the limit
+  decrements before it raises, so only admitted calls count. When Redis is down
+  `admit` and `check` fail closed with `frappe.ValidationError` "Jarvis cannot check
+  your runs right now. Try again in a minute."
+  `door.runs_today(agent, user)` reads it. `door.refund(receipt)` gives one run back
+  (never below zero, never raises) for work rejected after `admit`.
+- What one run is: ONE CHAT TURN (each message sent or retried in a chat bound to the
+  agent). `send_message` and `retry_message` first gate with
+  `user_agents.refuse_send(conv_doc)` (`door.check`, nothing counted; `send_message`'s
+  own plan gate answers first). The run is counted by `refuse_send(conv_doc, count=True)`
+  (`admit`) where the turn is really accepted: in `send_message` right before the user
+  message commits (a later overload rejection refunds), in `retry_message` after every
+  check and just before `_retry_errored` (refunded when it refuses). So a send
+  rejected as busy, empty, over a model pin or by a client retry uses no run.
+  `run_user_agent_now` admits, then refunds when `start_run` fails. One routine run
+  (counted under the run's `run_user`) and one channel message call `admit`. Opening
+  an empty chat (`start_user_agent_chat`) calls `check`, not `admit`.
+  The prototype schedule sweep (`user_agent_scheduler`) is the owner's own and does not
+  pass the door.
+- Session keys: every session of a user agent starts `agent:<agent_id>:`
+  (`user_agents.SESSION_RE`): web chat `:dashboard:`, and channels such as
+  `agent:agent-u-0123456789:telegram:direct:<sender>`. `tool_refusal` applies to all
+  of them and allows a tool when the session user may use the agent and the owner
+  picked the tool. Keys without the `agent-u-` prefix (normal chat, role profiles,
+  marketplace agents `agent:agent-<slug>:`) are not touched.
+- Use paths that accept a shared user: `user_agents_api.start_user_agent_chat`,
+  `run_user_agent_now` (a shared user passes their own prompt; their run is not
+  stamped on the card), `user_agents.refuse_send`, `mint_for_conversation`,
+  `tool_refusal`, and `Jarvis Routine` ownership. A chat or run opened by a shared
+  user is that user's conversation and session, so every tool call runs as them.
+
+### Accepted risk: a shared agent runs the owner's instructions
+
+A shared agent runs its OWNER's instructions (brief) with the SHARED user's ERP
+permissions and memory (owner decision: each person uses their own permissions and
+memory). An owner can therefore write instructions that steer what the agent does
+with another person's rights. Accepted, with these mitigations, which must hold:
+
+- The shared user's session can call only the tools on the agent's allowlist
+  (`tool_refusal`, tested in `TestAgentDoor.test_tool_refusal_allows_shared_user` and
+  `test_tool_refusal_applies_to_telegram_key`), and every tool runs as the shared user,
+  never the owner (`TestAgentDoor.test_shared_user_chat_runs_as_that_user`).
+- Every ERP write still stops at the confirm card for THAT user: the write tools go
+  through the same `call_tool` confirmation gate as any chat, and nothing in the
+  agents framework skips it (the user's own per-chat auto mode or "confirm all"
+  applies, as in any of their chats). Routine writes always pass a gate step (Task 5).
+  Not covered by a Task 1 test: the gate is the existing chat path, unchanged here.
+- The shared user can read the agent's brief and tool list before and while using
+  it: `get_agent` (Task 2) MUST return them, read-only, to anyone who `may_use` the
+  agent. Until Task 2 ships, the prototype `get_user_agent` is owner-only.
+- No role-based refusal of shares is added: who to share with is the owner's call.
+
+## Value grammars
+
+Both planes check the same grammars: the bench in `jarvis.agents.contract` (used by
+`Jarvis User Agent.validate`), the admin in `push_user_agents`.
+
+- `avatar_shape`: one of circle, square, hexagon, star (empty = circle).
+- `avatar_color`: empty or `^#[0-9a-fA-F]{6}$`.
+- `model_ref` / sync `model`: empty (bench only) or
+  `^[a-z0-9][a-z0-9_-]{0,39}/[A-Za-z0-9][A-Za-z0-9._:@-]*(?:/[A-Za-z0-9][A-Za-z0-9._:@-]*)*$`,
+  the model part after the provider at most 128 characters. One provider segment, then
+  one or more model segments (`openrouter/vendor/name` is valid); no segment is empty or
+  `..`. Task 2 adds the check against the models the workspace offers.
+- `skills_json` / sync `skills`: at most 20 distinct names, each
+  `^[a-z0-9]+(?:-[a-z0-9]+)*$` and at most 64 characters (the skill slug grammar; no
+  `/`, `\` or `..`).
+- sync `telegram`: exactly `{token, account}`, `token` matches
+  `^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`, `account` is the entry's own agent id. The token
+  never appears in an error.
+- `access`: `principal_type` User or Role; never Guest, All or Administrator; a User must
+  exist and be enabled when added; a Role must exist; no duplicates. `visibility =
+  Shared` is refused while `allow_shell` or `allow_browser` is on.
+- `connector_actions`: the connector exists, the action is not empty, no duplicates
+  (Task 2 adds the may-give check).
+- `telegram_bot_username` is server-kept (a save never changes it); every write to the
+  card from inside a tool call is refused, the bot token included.
+
+## Sync payload keys (bench to admin to fleet)
+
+Added per entry of the `user_agents` list:
+
+- `model: str | None` (`provider/model`)
+- `skills: list[str]`
+- `telegram: {token, account} | None`
+
+A key is sent only when it has a value (like `browser`): a control plane without the
+matching change refuses unknown keys. Until Task 2 (model, skills) and Task 6
+(telegram) fill them, the bench sends none of them. Fleet capability keys:
+`user_agent_model`, `user_agent_telegram`. CONTRACT_VERSION numbers are assigned at
+merge time.
+
+## Envelope
+
+Every endpoint below is `@frappe.whitelist(methods=["POST"])` +
+`@require_jarvis_user` and returns `{ok: true, data}` or throws. Endpoints that are
+not built yet raise `NotImplementedError`.
+
+## DTOs
+
+- `AgentDTO` = prototype `_shape(row)` (`jarvis.chat.user_agents_api._shape`) plus
+  `{avatar: {shape, color}, model_ref, visibility, access: [{type, principal}],
+  connector_actions: [{connector, action}], skills: [str], memory_enabled, telegram:
+  {enabled, bot_username, linked}, is_owner, can_edit, routines_count}`.
+- `RoutineDTO` = `{name, agent, title, enabled, version, trigger: {type, cron,
+  timezone, skip_holidays, event_doctype, event, event_condition}, steps: [{step_no,
+  step, label, params}], last_run: {name, status, finished_at} | null, next_run_at}`.
+- `RunDTO` = `{name, routine, status, current_step, trigger, run_user, started_at,
+  finished_at, error, steps: [{step_no, step, status, model_used, run_as,
+  duration_ms, output_summary}], exceptions: [...], approval_request}`.
+
+Every RunDTO carries `steps`, in lists too (`list_runs`, `list_agent_runs`).
+
+## Endpoints
+
+One module per owning task, so lanes never edit the same file.
+
+`jarvis.agents.api_agents` (Task 2: agents, access, models, connector actions, skills):
+
+| Endpoint | `data` |
+|---|---|
+| `list_agents()` | `[AgentDTO]`: the agents the caller owns or may use |
+| `get_agent(name)` | `AgentDTO` |
+| `create_agent(agent_name, avatar_shape, avatar_color)` | `AgentDTO` |
+| `update_agent(name, **fields)` | `AgentDTO` (owner only) |
+| `delete_agent(name)` | `{name}` (owner only) |
+| `set_access(name, visibility, access)` | `AgentDTO`; `access` = `[{type: "User" \| "Role", principal}]` |
+| `list_models()` | `[{ref, label, is_default}]`, `ref` = `provider/model` |
+| `list_connector_actions_for_pick()` | `[{connector, connector_label, action, action_label}]` |
+| `list_skills_for_pick()` | `[{name, title, description}]` |
+
+`jarvis.agents.api_memory` (Task 4):
+
+| Endpoint | `data` |
+|---|---|
+| `get_my_memory(agent)` | `{agent, content, version, bytes, max_bytes}` |
+| `set_my_memory(agent, content, base_version)` | same shape; compare and set on `base_version` |
+| `clear_my_memory(agent)` | same shape, `content` empty |
+
+`jarvis.agents.api_routines` (Task 5: routines, runs, steps, copy):
+
+| Endpoint | `data` |
+|---|---|
+| `list_routines(agent)` | `[RoutineDTO]`: the caller's own routines plus the owner's routine templates when shared |
+| `get_routine(name)` | `RoutineDTO` |
+| `copy_routine(name)` | `RoutineDTO`: a shared user's own disabled copy |
+| `set_routine_enabled(name, enabled)` | `RoutineDTO` (routine owner only) |
+| `delete_routine(name)` | `{name}` (routine owner only) |
+| `run_routine_now(name)` | `RunDTO` of the queued run |
+| `list_runs(routine, limit=20)` | `[RunDTO]`, newest first |
+| `list_agent_runs(agent, limit=50)` | `[RunDTO]`: the caller's runs of every routine of one agent, newest first (Runs tab) |
+| `get_run(name)` | `RunDTO` |
+| `retry_run(name)` | `RunDTO` of the NEW run; only a failed or stopped run; a retry never commits twice (Task 5 owns the dedupe rule) (Retry button) |
+| `list_steps()` | the step registry `[{step, label, kind, params_schema}]`; returns `[]` until Task 5 |
+
+`jarvis.agents.api_channels` (Task 6):
+
+| Endpoint | `data` |
+|---|---|
+| `start_channel_link(agent)` | `{code, expires_at, bot_username}` |
+| `unlink_channel(agent)` | `{agent, linked: false}` |
+
+The prototype `jarvis.chat.user_agents_api` endpoints stay and keep working.
+
+Shapes the plan gave are copied as written (the DTOs, `start_channel_link`). The
+`data` shapes of `list_models`, `list_connector_actions_for_pick`,
+`list_skills_for_pick`, the memory endpoints, `list_steps`, the delete and unlink
+endpoints, and `list_agent_runs` / `retry_run` were picked in Task 0 so the UI lane can
+mock them; they are frozen the same way.
+
+## Amendments 1 (2026-11-27, after the UI lane; frozen)
+
+These close the gaps the UI lane found. Backend lanes build to them; the UI adapts.
+
+- `update_agent(name, **fields)` accepts exactly: `agent_name`, `instructions`,
+  `enabled`, `avatar_shape`, `avatar_color`, `model_ref`, `tools` (list of tool names),
+  `connector_actions` (`[{connector, action}]`), `skills` (list of skill names; the
+  DocType field is `skills_json`, the API key is `skills`), `memory_enabled`,
+  `telegram_enabled`, `telegram_bot_token` (write only, never returned). Any other key
+  is refused. Owner only.
+- `AgentDTO` also carries `instructions` and `tools` for anyone who may use the agent
+  (read only for non-owners: the accepted-risk rule), and `enabled`.
+- New endpoint `jarvis.agents.api_agents.get_agent_limits()` ->
+  `{feature_enabled, can_create, owned, max_per_owner}`. The UI disables "+" when
+  `can_create` is false.
+- New endpoint `jarvis.agents.api_agents.search_share_targets(txt, limit=10)` ->
+  `[{type: "User" | "Role", principal, label}]`: enabled users with Jarvis access and
+  roles, never Guest, All or Administrator. Any agent owner may call it. The UI uses
+  it for the share dialog instead of `search_users` / `search_link`.
+- `RoutineDTO` also carries `routine_owner`, `is_owner` (the caller owns this routine)
+  and `is_template` (the agent owner's routine shown to a shared user: no Switch, only
+  "Copy to my routines", which calls `copy_routine`).
+- `RunDTO` also carries `routine_title`; each step also carries `label`, `error`
+  (plain one-line copy or null) and `input_summary`.
+- `list_agent_runs` and `list_runs` return ONLY the caller's own runs, for every role.
+  A System Manager does not see another person's runs (privacy rule from "Row
+  access"); administrators troubleshoot through the Error Log entry linked from a
+  failed step.
+- Retry shows on `failed` runs only in the UI; the endpoint also accepts `stopped`.
+- The budget sentence is "You have used your runs of this agent for today. Try again
+  tomorrow." (per person per agent per day).
+
+## Amendments 3 (Task 6, Telegram identity link)
+
+Additive only; nothing above changes.
+
+- Plugin endpoints (signed exactly like `call_tool` through `_plugin_auth.validate_plugin_request`,
+  whitelisted `allow_guest` only so the signature is the authentication, like `vouch_session`):
+  - `jarvis.api.channel_session(channel, account, sender_id, session_key=None)` returns
+    `{linked: true}` after writing the `Jarvis Chat Session` row for the signed session key, or
+    `{linked: false, hint}` with no row. The session key is the signed `X-Jarvis-Session` header;
+    it must equal `agent:<account>:telegram:direct:<sender_id>`, and a body `session_key` that
+    differs is refused. Every linked message passes `door.admit(agent, user, kind="channel")`.
+  - `jarvis.api.channel_link_claim(code, channel, account, sender_id)` returns `{ok, message}`;
+    `message` is shown to the sender. The signed key must be the sender's own key.
+- Module `jarvis.agents.channels` holds the rules: `send(user: str, agent: str, text: str) -> bool`
+  (outbound Bot API `sendMessage` to the person's linked sender; never raises; no error text of
+  the call is logged), `linked_user`, `link_refusal`, `is_linked(agent_id, user)` (for
+  `AgentDTO.telegram.linked`), `validate_card`, `telegram_payload`.
+- `tool_refusal` also refuses a Telegram key whose sender is not linked to the session user now.
+- Link rules: one active link per (channel, account, sender_id) and one per (user, account); a
+  relink to another person rewrites the link and drops the key's session row.
+- Card: a new `telegram_bot_token` must match the sync token grammar and may serve one agent
+  only; Telegram on needs a token. `telegram_enabled` and `telegram_bot_token` are sync fields
+  (a change sets the card Pending). `telegram_bot_username` is filled from the Bot API `getMe`
+  on the first `start_channel_link` and cleared when the token changes.
+- Redis: `jarvis:chlink:<channel>:<account>:<sender>` (sender to user, 300 s, may be cleared) and
+  `jarvis:chlink_tries:<channel>:<account>:<sender>` (5 tries per hour, in
+  `persistent_cache_keys`).
+- doc_events: `User.on_update` (disabled user) and `Jarvis User Agent.on_update` / `on_trash`
+  drop session rows and cached lookups; access is still checked on every call without them.
+- Sync and admin: `telegram` is sent only for an enabled agent with Telegram on and a valid
+  token. The admin refuses a push with `telegram` unless the fleet reports the capability key
+  `user_agent_telegram` (code `user_agent_telegram_unsupported`, 409). Fleet code
+  `telegram_policy_unreadable` (502) is on the admin allowlist.
+- Fleet render (only while an agent has a bot): `channels.telegram.accounts.<agent_id>`
+  `{enabled, tokenFile, dmPolicy: "open", allowFrom: ["*"], groupPolicy: "disabled"}`, a binding
+  `{agentId, match: {channel: "telegram", accountId: <agent_id>}}`, `session.dmScope =
+  "per-channel-peer"`, `commands.ownerAllowFrom = ["telegram:0"]` (no command owner) and
+  `commands.allowFrom.telegram = []` (no Telegram commands). The first and the last bot restart
+  the runtime; other bot changes hot reload.
+
+## Amendments 4 (Tasks 2 and 4, 2026-11-27)
+
+Behaviour the Task 2 and Task 4 builds fixed. Nothing above is renamed or removed.
+
+Card and API (`jarvis.agents.api_agents`, DTO built in `jarvis.agents.card`):
+
+- `list_models` calls the workspace pool (`llm_task_client.pool_model_refs`), primary first
+  (`is_default`), `label` is `<model> (<provider>)`. Pool unreadable: `[]`. `update_agent`
+  refuses a non-blank `model_ref` that is not in that list (and refuses it while the pool is
+  unreadable). The pool is asked only when `model_ref` changed.
+- `list_skills_for_pick` returns `{name, title, description}` (`title` = the slug); it lists
+  the enabled site skills the caller may read, admin-held ones left out. The plan said
+  `use_when`: the contract field `description` is the one built.
+- `skills` must name site skills the owner may read (checked when `skills_json` changes).
+- A connector action the owner gives must be on a connector the owner can read, with the
+  action switched on. Checked for new rows only, so a later change on the connector does not
+  block an unrelated edit; the broker still refuses a switched-off action.
+- A `connector_actions` row names the connector by its document name (Link). The broker
+  compares the row `_resolve_row` chose, so a person's own connector of the same key does not
+  widen the list. An owner with a Personal connector of the same key as a Shared one picked
+  for the agent is refused at call time (the Personal row wins the resolve).
+- `update_agent` drops the transport key `cmd`; any other key outside the Amendments 1 list is
+  refused with a plain sentence. `allow_shell` and `allow_browser` stay on the prototype
+  endpoints; the card invariant (never both Shared and shell or browser) is enforced on save,
+  so it holds for both directions on every endpoint.
+- A person who only uses an agent gets `instructions` and `tools` read only, plus `access: []`,
+  `schedule.prompt: ""`, an empty `last_run` and no sync error text (keys kept, values emptied).
+  `routines_count` and `telegram.linked` are the caller's own.
+- `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `set_access`,
+  `list_models` and the pick lists refuse while `enable_user_agents` is off (`list_agents`
+  answers `[]`, `get_agent_limits` answers `feature_enabled: false`).
+- `search_share_targets` needs the caller to own at least one agent (PermissionError
+  otherwise); half the room goes to people, half to roles.
+- Enabling an agent that has no tool, no shell and no memory is refused: the runtime refuses
+  such an entry for the whole push.
+
+Tool allowlist and sync:
+
+- `memory_enabled` adds `recall` and `remember` to the runtime allowlist and to
+  `tool_refusal` (`user_agents.effective_tools`), never to `tools_json` (they stay unpickable).
+  The picks are cut to 62 when memory is on, so the 64 cap holds.
+- `model_ref`, `skills_json` and `memory_enabled` are sync fields. `model` and `skills` go in
+  the entry only when they have a value. Fleet capability key `user_agent_model` (gates both
+  `model` and `skills`); `CONTRACT_VERSION` numbers were not changed. Admin refuses a push
+  with `model` or `skills` to a host that does not report the key
+  (`user_agents_unsupported_fleet`).
+- Fleet keeps `model` and `skills` in the container-writable `agent.json` sidecar and checks
+  both again on every read (a bad value is dropped). Rendered entry: `model: {primary}` and
+  `skills: [...]`; absent keys render byte for byte as before.
+
+Connector calls for an agent (`connectors/broker._gate`, so `call` and `precheck`):
+
+- Every call made for a user agent is checked: a web or channel session (key parsed with
+  `user_agents.SESSION_RE`) or a routine run. An action not on the agent's list answers
+  `{ok: False, error: {code: "action_not_on_agent"}}`. A malformed key, a deleted agent and an
+  agent with no connector actions fail closed. Other sessions are unchanged.
+- Routine seam for lane B: the runner sets `frappe.flags.in_agent_routine = True` (already in
+  the plan) AND `frappe.flags.agent_routine_agent = <Jarvis User Agent name>` around every
+  step. With the first flag and no agent name the broker refuses (fail closed).
+  `user_agents.agent_context()` is the one reader of both seams.
+
+Memory (`jarvis.agents.memory`, `api_memory`, `tools/_agent_memory`):
+
+- `memory.read(agent, user) -> {content, version}`, `memory.write(agent, user, content,
+  base_version) -> {version}`, `memory.clear`, `memory.delete_for_agent`. `version` is the
+  16-hex hash of the text (the `remember` rule); the empty memory is `memory.EMPTY_VERSION`.
+  A stale base raises `MemoryConflict`; no base passes only while the stored text is empty;
+  with no row the text is inserted. Cap 8192 bytes (`MemoryTooLarge`).
+- `set_my_memory` throws (a plain sentence, ValidationError) on a stale base, no base while text
+  is stored, or text over the cap; it also throws while the agent has `memory_enabled` off.
+  `get_my_memory` and `clear_my_memory` work with memory off. A person who lost access can
+  still clear a row they already have; every other call needs `may_use`. No user argument
+  exists: the person is always the session user, so an owner cannot read a shared user's row.
+- In an agent session (web or channel) `recall` and `remember` use that row and never fall back
+  to `Jarvis User Memory`. Memory off, an unknown agent, a person who lost access, a routine
+  run, and a scheduled run of an agent (`agent_initiated` with `user_agent`) are refused.
+  `recall` is also refused in a routine run. `remember` keeps its conflict reply (`saved:
+  false, conflict: true, content, version`).
+- Deleting an agent deletes everyone's memory row of it.
+- The plugin needs no source change: session-start injection already calls `recall` with the
+  session key, which now answers with that person's memory of that agent.
+
+## Amendments 5 (Task 3, triggers)
+
+`jarvis.agents.triggers`. Routines fire only when `enabled = 1`, as `routine_owner`.
+Both triggers call `jarvis.agents.runner.start(routine, *, trigger, run_user, context)`
+with `context["dedupe_key"]` set; the runner uses it as the run's `dedupe_key`.
+
+- Schedule: `next_run(cron, tz, after, holiday_list=None, skip_holidays=False)`; naive
+  datetimes in the site time zone, cron on the wall clock of `tz` (empty = site time
+  zone). `run_due_routines` (every 5 minutes, at most 25 routines per tick) moves
+  `next_run_at` first, then starts. Dedupe key `<routine>:<yyyymmddHHMM of the slot>`;
+  context also has `slot`. A missed slot runs once, then the schedule continues from now.
+  `next_run_at` is set server side when a routine is saved enabled or its schedule changes
+  (cleared when off). An unknown `timezone` is refused on save.
+- Document event: hook `on_doc_event` on `after_insert`, `on_update`, `on_submit`; the
+  routine's `event` must equal the method. Skipped during install, patch, migrate and
+  import, and while `frappe.flags.in_agent_routine` is set. Dedupe key
+  `<routine>:<doctype>:<name>:<method>:<doc.modified>`; context also has `doctype`,
+  `docname`, `event`. The owner must pass `frappe.has_permission(doctype, "read", doc)`.
+- `event_condition` grammar: a JSON object, one entry per field name (a plain identifier,
+  no dots, no child tables). All entries must match (AND). An entry is either a bare
+  value (same as `=`) or an object of tests, all of which must hold:
+  `{"=": v}`, `{"!=": v}`, `{"in": [..]}`, `{"not in": [..]}`, `{">": v}`, `{">=": v}`,
+  `{"<": v}`, `{"<=": v}`, `{"changed": true|false}`. Values compare as numbers for
+  number fields, as dates for date fields, else as text; `>`, `<` on an empty field is
+  false; an empty field equals null or "". `changed` uses `doc.has_value_changed`
+  (true on insert). An empty condition always matches. Anything else (unknown operator,
+  `in` without a list, an empty test object, a dotted name, bad JSON) does not fire the
+  routine and goes to the Error Log (fail closed).
+- Readable fields only: a condition may name only a field the `routine_owner` can read on
+  `event_doctype`, or the routine firing would leak its value. The field must exist in the
+  DocType meta (or be one of `name`, `owner`, `modified_by`, `creation`, `modified`,
+  `docstatus`), must not be Password, hidden, a layout or table field, or start with `_`,
+  and its permlevel must be in `meta.get_permlevel_access("read", user=owner)`. Checked at
+  fire time (a bad field is a `ConditionError`: no fire, recorded) and on save of an enabled
+  routine by `triggers.validate_condition(doctype, condition, owner)`, which also requires
+  that the owner has read permission on `event_doctype` and raises `frappe.ValidationError`.
+
+## Amendments 2 (Task 5, routines; additive)
+
+Nothing above is renamed or removed. Task 5 adds:
+
+- `Jarvis Routine Run Step` adds `label` (Data, the routine step's label at run time),
+  `error_code` (Data), `error_message` (Small Text, one plain line, the RunDTO step
+  `error`) and `error_log` (Link Error Log, the traceback; System Manager reads it in
+  Desk). A step error never stores a traceback in the row.
+- `Jarvis Routine Run.state_json` reserves keys that start with `__`: `__steps__` (the
+  routine's steps copied at start, so an edit never changes a running or approved run),
+  `__committed__` (keys `<step_no>:<item>` of written items), `__approved_by__`,
+  `__origin__` (the first run of a retry chain), `__limits__`. `context` holds what the
+  trigger passed, without `dedupe_key`. Output names match `^[a-z][a-z0-9_]{0,39}$`.
+- Runner: `jarvis.agents.runner.start(routine, *, trigger, run_user, context=None) -> str`,
+  `execute(run)`, `resume(run, decided_by=None)`, `retry(run, by) -> str`,
+  `reap_stuck_runs()` (scheduler, every 10 minutes), `decide_gate(request, decision,
+  approve) -> dict`. `start` returns the existing run for a known
+  `context["dedupe_key"]` (checked before `door.admit`, so a duplicate uses no budget);
+  a race on the unique index rolls back and calls `door.refund(receipt)` when the door
+  has it. A retry's `dedupe_key` is `retry:<old run>`, so a second retry of the same run
+  returns the first retry. Manual runs have a NULL key.
+- `approvals_api.decide` hands a request with `routine_run` set to `runner.decide_gate`
+  before any chat path. Only the request named by `Run.approval_request` counts, only the
+  routine owner (who is the run person) decides, and only while the run is
+  `waiting_approval`. Approve sets the run `queued` and enqueues `resume`; reject stops
+  the run. The gate request is created with no conversation, owner = run person, and a
+  read share to that person (the generic permission hook needs it). A run whose request
+  is dismissed is stopped by the reaper.
+- Save rules (`step_registry.check_steps`, run again at start and retry; every execute
+  and resume re-checks the tools with `refused_tool` and the run person with `may_use`):
+  write and notify steps come after a `gate.approval`; a write step reads the output the
+  gate showed (`values_from` / `input_from` = the gate's `input_from`), lists the fields
+  it writes, and every written field (`fields`, `name_from`, `to_from`, `subject_from`,
+  `body_from`) is in the gate's `show`. `check.rule` takes `required_fields`,
+  `no_price_promises` and `max_length:<n>`; `names_and_numbers_from_input` is a
+  `think.json` validator only.
+- Step params beyond the plan: `erp.list` `order_by`; `erp.get` `name` or `name_from`
+  (`out.key`), `fields`; `erp.create_draft` `fields`, `defaults`; `erp.update`
+  `fields`; `erp.send_email` `input_from`, `doctype` and `name_from` (the tool needs the
+  record the mail is about); `notify.owner` `input_from` (`{count}` and
+  `{title}` in `template`); `check.rule` `fields`.
+- Statuses: a used-up `max_model_calls` ends the run `stopped`; a rejected gate ends it
+  `stopped`; a step error, lost access or a missing tool ends it `failed`.
+- While a step runs, the runner sets `frappe.flags.in_agent_routine = True` and
+  `frappe.flags.agent_routine_agent = <Jarvis User Agent row name>` and puts both back
+  in a `finally` (lane A's `user_agents.agent_context` reads them).
+- `delete_routine` on a routine that has runs: Frappe refused (`LinkExistsError`). Fixed
+  in Amendments 6.
+
+## Amendments 6 (runner loose ends)
+
+Nothing above is renamed or removed.
+
+- `routine_store.delete_routine` deletes the owner's runs of the routine, their run steps
+  and their gate approval requests (with the shares) in the same transaction, then the
+  routine. It refuses with "This routine has a run in progress. Wait for it to finish or
+  stop it first." while a run of it is queued, running or waiting_approval.
+  `routine_store.run_in_progress(routines)` is the yes/no.
+- `api_agents.delete_agent` deletes the caller's own routines of the agent through
+  `routine_store.delete_routine` first. It changes nothing and refuses with "Other people
+  still have routines on this agent. Unshare it first." when another person has a routine on
+  it, or with the in-progress sentence above when a run is in progress.
+- `Jarvis Approval Request`: `Routine` is a server-only source and `routine_run` a
+  server-only field, like Intake. Only server code that sets `flags.jarvis_server_write`
+  (the gate step) can create such a request or set the field; a client insert or save is
+  refused. `decide_gate` keeps its own checks.
+- A request with `source = Routine` is visible and actionable to exactly one person: the
+  `run_user` of its `routine_run`. No role passes, System Manager and Administrator
+  included. This holds on `get_approval` (`can_act` is 1 only for that person; a DocShare
+  never opens it), `list_approvals`, `list_approvals_page` and the pending counts (one
+  shared visibility predicate), and `_may_act_on(conversation, doc)`. Every other approval
+  path is unchanged.
+- `dismiss_approval` of a routine request: the run person only; it calls
+  `runner.stop`, so the run stops at once. `restore_approval` of a routine request is
+  refused ("This run was stopped, so the request cannot be restored.").
+- New `jarvis.agents.api_routines.stop_run(name)` -> RunDTO. The run person only
+  (PermissionError otherwise); a queued, running or waiting_approval run becomes `stopped`
+  ("You stopped this run."), a pending gate request is dismissed, waiting steps become
+  skipped, and no later step runs (`_drive` and `resume` check the status; a stopped run is
+  never finished as completed). A finished run raises "This run is already over." Backed by
+  `runner.stop(run, by)`.
+- `RunDTO` gains `approval`: null, or for a run in `waiting_approval`
+  `{name, status, can_act, items}`. `items` is read from the gate request's stored table of
+  shown fields, one `{field: shown text}` per row, at most 50. `can_act` is 1 (the run
+  person is the routine owner).
+
+## Amendments 7 (runner security fixes)
+
+Nothing above is renamed or removed. Model: every read step runs as `run_user`; a write
+happens only after the gate is approved by the routine owner and runs as that approver;
+what the approver saw is exactly what is written; a bad or injected model output is never
+written; nothing commits twice.
+
+The gate's write plan (`jarvis.agents.steps.plan`):
+
+- At the gate, for every item and every write step after it (up to the next gate), the exact
+  tool arguments are built once from the item's shown values plus the step's fixed params
+  (`doctype`, `defaults`). Write fields are always a subset of `show` (save rule, Amendments
+  2), so the arguments come only from what the card shows.
+- Caps, checked before the gate: an email subject (`subject_from`) at most `SUBJECT_MAX = 200`
+  characters; an email body (`body_from`) or a written field whose DocType field is long text
+  (Small Text, Text, Long Text, Text Editor, Markdown Editor, HTML Editor) at most
+  `BODY_MAX = 5000`; every other shown value at most `FIELD_MAX = 500` (a non-text shown value
+  is measured as JSON). A written value is text, a number, a yes/no or empty; a recipient may
+  also be a list. A field capped by two write steps gets the smaller cap.
+- Shown exactly: a shown value with `<`, `>` or a line starting with three backticks goes to
+  the exceptions ("... which the approval card cannot show exactly."). Frappe's HTML filter
+  rewrites `<` and `>` in `context_md` on insert, and the SPA Markdown reads a backtick line
+  as the end of a code block, so either would make the card differ from what is written.
+- Recipients: one address or a list of at most `MAX_RECIPIENTS = 10`; each is a plain address
+  (no comma, semicolon, line break, space, quote or display name) and must equal
+  `frappe.utils.validate_email_address(value)`.
+- Provenance: a recipient must be an address found in the fetched record(s) THAT item came
+  from; a write target (`erp.update` `name_from`, the record an email is about) and every
+  Link or Dynamic Link value an item writes (`erp.create_draft`, `erp.update`) must be the
+  `name` or a Link field value of those records. Fixed params (`doctype`, `defaults`) are the
+  owner's and pass. Trigger `context` values carry no provenance.
+- Lineage, in run state `__sources__` (`{ref: [[[fetched ref, index], ...] per item]}`): an
+  item of an `erp.list` / `erp.get` output is its own source; a `for_each` think answer keeps
+  its unit's sources; `check.rule` keeps the sources of the items it passes; a whole-input
+  think answer, and each record of a list of records in it, takes the sources of the input
+  item it shares the most values with (`checks.best_match_index`), none when it shares none.
+- An item that fails a cap, the address rule or the provenance rule goes to the run's
+  exceptions with one plain sentence and is not offered. With nothing left, no request is made
+  and the write steps write nothing.
+- The snapshot is stored in run state `__gate__` keyed by the gate's `step_no`:
+  `{run, request, items: [{shown: {field: value}, writes: {step_no: {tool, args}}}], will,
+  digest}`. `digest` is sha256 over the request name, the run, the items and the sha256 of the
+  request's `context_md`.
+- The card (`context_md`) states what approving does, one line per write step (`will`):
+  "Will send N emails about <DocType> records.", "Will create N <DocType> drafts with these
+  fixed values: k = v, ...." (or "Will create N <DocType> drafts."), "Will update N
+  <DocType> records: <fields>." Then every item's shown values in full, each in a
+  three-backtick `text` block (the SPA renders a block's content as escaped literal text), so
+  Markdown in a value is shown as text. Labels (the title, field names, the DocType) show `<`
+  and `>` as single angle quotes; labels are never written. A copier's own gate shows the
+  copied defaults the same way.
+- Write steps (`erp.create_draft`, `erp.update`, `erp.send_email`) never read items: they
+  replay the snapshot of the gate before them after checking that the request is Approved,
+  names this snapshot's run, was decided by the run's approver, and the digest still holds
+  (`plan.approved`). Otherwise the step fails ("This step needs an approval first." or "What
+  was approved does not match what this step would write, so nothing was written."). A run
+  approved before this change has no snapshot and fails closed. Committed keys are
+  `<step_no>:<snapshot index>`.
+- `RunDTO.approval` (supersedes the Amendments 6 table parse): `{name, status, can_act, items,
+  will}`; `items` = `[{<field>: <full value>, ...}]`, the snapshot's `shown` values (the same
+  data the write steps use), at most 50; `will` = the plain-words lines above.
+
+Save rules (`step_registry.check_steps`; it runs when a routine is saved with changed steps or
+agent or is switched on, and at start and retry; every execute and resume re-checks only the
+tools with `refused_tool` and the run person with `may_use`):
+
+- `erp.list` and `erp.get` need an explicit `fields` list; an entry containing `*` is refused.
+- A think step whose output reaches a write step, directly or through `check.rule`, must carry
+  the `names_and_numbers_from_input` validator.
+- `erp.create_draft` / `erp.update` `fields` and `defaults` keys may not be system fields
+  (`name`, `owner`, `docstatus`, `creation`, `modified`, `modified_by`, `idx`, `doctype`,
+  anything starting `parent` or `_`; `naming_series` is allowed; the write steps also drop
+  them at run time for a run started before this rule). A default is text, a number, a yes/no
+  or empty, text at most 500 characters and without `<` or `>`.
+- Step numbers are unique (`step_no`, or the row's place when empty).
+
+The validator `names_and_numbers_from_input` also refuses, under a key the input item lacks,
+any email-like value (an address anywhere in the record, or a key with `email`, `mail_to`,
+`to`, `cc`, `bcc`, `recipient(s)`) or name-like value (`name`, `*_name`, `*_id`) that is not
+a text of the matched input item.
+
+Runner:
+
+- Caps: a step output kept in state at most `MAX_OUTPUT_BYTES = 256 KB` serialized, else the
+  step fails "This step returned too much data. Narrow the filters or the fields."; the same
+  cap on a whole-input think step's input (refused before any model call).
+- `Jarvis Routine Run` adds `job_token` (Data, hidden) and `heartbeat_at` (Datetime). A job
+  sets a fresh `job_token` and `heartbeat_at` when it claims the run; `heartbeat_at` moves at
+  every model call, after every committed item and after every step. Before every write,
+  `StepContext.hold_run` locks the run row (`for_update`) and requires `running` and this
+  job's token, so a reaped, stopped or re-claimed run never commits (the step records
+  `run_ended` and leaves the run's status as the reaper or the person set it).
+- `reap_stuck_runs` fails a `running` run only when `heartbeat_at` (or `modified` on a row
+  without one) is older than 30 minutes, re-read under the row lock; `waiting_approval` is
+  never reaped as stuck. A run `queued` or `waiting_approval` untouched for `EXPIRE_DAYS = 7`
+  stops ("Nobody acted on this run for 7 days, so it stopped.") and its pending request is
+  dismissed.
+- `retry` carries `model_calls` over (a run stopped for its model budget cannot retry into a
+  fresh one), the gate snapshots of gates before the failed step, and the lineage of the kept
+  outputs.
+- `start` and `retry` allow at most `MAX_STARTS_PER_HOUR = 30` starts per routine per clock
+  hour (Redis `jarvis:agent_routine_starts:<routine>:<yyyymmddHH>`, `SET NX EX 3600` then
+  `INCR`, persistent across the cache clear, fails closed), counted before `door.admit`. A
+  `document_event` start while a run of the routine is `queued` or `running` raises
+  `frappe.ValidationError` (triggers swallow it). Any failure after `door.admit` (the insert,
+  the enqueue) refunds exactly once inside `runner._insert_run`, so `triggers._start` needs no
+  refund of its own.
+- `start` (missing or not your routine) and `retry` (missing or not your run) raise
+  `frappe.PermissionError` with one sentence each: "Routine not found." / "Run not found.".
+- After every committed write the record (and a sent email's Communication) gets the Redis key
+  `jarvis:agent_routine_touch:<doctype>:<name>` for `TOUCH_TTL_SEC = 120` (persistent);
+  `triggers.on_doc_event` starts nothing for a record that carries it.
+- Notification Log subject and content are `frappe.utils.escape_html`d (routine titles and
+  `notify.owner` templates are text).
+
+Triggers: `triggers.event_doctype_denied(doctype)` refuses every DocType of module Jarvis and
+Notification Log, Email Queue, Error Log, Version, Comment, Communication, Activity Log,
+Access Log, Scheduled Job Log, Route History and DocShare (File is allowed), in
+`validate_condition` (save of an enabled routine) and at fire time.
+
+Run row guard: `status`, `state_json`, `approval_request`, `model_calls`, `current_step` are
+read only in the DocType. `Jarvis Routine Run.validate` refuses any insert, and any save that
+changes `routine`, `run_user`, `status`, `state_json`, `approval_request`, `model_calls`,
+`current_step`, `dedupe_key`, `job_token` or `heartbeat_at`, unless server code set
+`doc.flags.from_runner` (the runner's insert; its updates use `frappe.db`). A System Manager
+editing their own run from Desk or a generic tool is refused (`frappe.PermissionError`).
+
+## Amendments 8 (set-aside rules)
+
+Nothing above is renamed or removed. An item that cannot be written is set aside early, with
+a plain reason, and the run goes on.
+
+- Before the first model call of a `think.json` step with `for_each` whose output reaches a
+  gate and a write step (directly or through `check.rule`), each fetched record is checked
+  for the fields the later write needs: `to_from` of `erp.send_email` and `name_from` of
+  `erp.update` (only a key the record has; null, empty text, an empty list or object is
+  empty). An item with an empty field goes to the run's exceptions and costs no model call:
+  `{step_no, item, input, errors: ["Sales Invoice ACC-SINV-2026-00005 has no contact email.
+  Add one to the sales invoice, then run again."]}` (DocType, record name and the field's label
+  from meta; "Item N" when the record has no name).
+- A null field is never sent to the model: the item's input leaves out keys whose value is
+  null (nested too).
+- A think step failure for one item (route error, timeout, refused or unreadable call) sets
+  that item aside ("The model did not answer for <DocType> <name>. Try the run again later.")
+  and the next item runs. When every item of the step failed this way, the run fails with "The
+  model did not answer for any of the N items. Try the run again later." (a specific message
+  such as "needs a newer agent server" is kept). An item with an invalid answer after the one
+  retry goes to the exceptions as before. A used-up `max_model_calls` still ends the run
+  `stopped`.
+- When the gate has nothing to offer (no item left, or nothing fetched) no request is made, the
+  run ends `completed`, `Run.error` holds the plain line "Nothing to approve. N items were set
+  aside." ("Nothing to approve." with none set aside, "1 item was" for one) and the owner gets
+  a notice "Routine <title> finished" with the same line. `RunDTO.exceptions` already carries
+  every set-aside item, so the run view shows them.
+
+## Amendments 10 (Telegram review fixes)
+
+Additive; fixes from the security review of the Telegram link.
+
+- Plugin `before_agent_run` treats a run as a Telegram run when the provider is `telegram`, OR
+  the session key has the Telegram shape, OR it is any user agent channel key (not `:dashboard:`).
+  A run with no provider (agent to agent send, heartbeat, cron, internal run) now needs a
+  matching `senderId` and `accountId` and a live link, or it is blocked (fail closed).
+- Plugin hook registration order: `before_tool_call`, `before_agent_run`, then `before_dispatch`
+  inside a try/catch (one warning line). A runtime that rejects `before_dispatch` keeps the two
+  security hooks; `before_agent_run` alone enforces the link, so `capabilities.json`
+  (`telegram_sender_guard`) stays a static file. Only the `/link` command and the plain reply
+  are lost on such a build.
+- `link_refusal` (the per tool call check) reads the `Jarvis Channel Link` row fresh (status
+  `active`, same user) and the agent's `telegram_enabled`; it never trusts the 300 s cache.
+- `Jarvis Channel Link` `on_update` and `on_trash` drop the session rows and the cached lookup
+  of the row's sender (and of its sender before an edit). A Desk status change to `revoked`
+  or a delete cuts the sender off at once.
+- Strict key shape in `tool_refusal`: an `agent:agent-u-` key is valid only as
+  `agent:<id>:dashboard:<non-space text>` or the full Telegram direct key
+  `agent:<id>:telegram:direct:<sender>`; anything else is refused as invalid. A key that is not
+  already lower case is refused before any session row lookup (the lookup is case-insensitive).
+  `agent_context` answers no agent for a non-canonical key. Every id and key regex uses
+  `fullmatch` (a trailing newline never passes).
+- Code tries: the per-sender counter (5 per hour) is set with its TTL in one MULTI/EXEC block
+  (`SET key 0 EX ttl NX`, `INCR`), as in `door.py`. New per-bot counter
+  `jarvis:chlink_tries:<channel>:<account>` (same persistent prefix) counts failed claims
+  ("not valid" answers): at 50 per hour every claim on that bot gets "Too many tries" for the
+  rest of the hour. Good claims are not counted.
+- The refusal text of `door.admit` shown to a Telegram sender has HTML stripped and is cut to
+  200 characters.
+- Scheduler: `jarvis.agents.channels.purge_link_codes` (daily) deletes `Jarvis Channel Link
+  Code` rows used or expired more than one day ago.
+
+## Amendments 9 (builder card and caps)
+
+Nothing above is renamed or removed. The person sees exactly what a builder save writes, and
+what is written is exactly what was shown.
+
+- One final form per call. `builder.precheck(tool, args)` runs every save check and returns
+  the call in its final form: text cleaned, `tools` / `skills` / `connector_actions` parsed
+  (a JSON string too) and de-duplicated as the controller stores them, a new agent with every
+  setting named (`instructions` = the default brief when none is given, `enabled` explicit),
+  an update with only the keys it changes, a routine with its concrete `steps`, `trigger` and
+  `title` (no `template` or `answers` left). The gate replaces the call with this form before
+  the card is built; the form is what is sealed (the pending-action seal binds the call and a
+  hash of the card) and what Confirm runs. The save re-runs every check on it; the form is a
+  fixed point, so the write equals the card. No card means no park: a save whose card cannot
+  be built is refused, never shown as the one-line summary.
+- A new agent is still switched on unless `enabled=false` (a routine needs an agent that is
+  on); the card always says On or Off.
+- `save_agent` card: `{kind: "agent", action: "create" | "update", agent, name,
+  current_name, shared_with, enabled, model, model_changed, memory, tools: {changed, count,
+  read, write}, connector_actions: {changed, count, items: [{connector, label, action}]},
+  skills: {changed, count, items}, instructions: {changed, text}}`. `name` is the name after
+  the save, `current_name` the stored name of the agent an update changes, `shared_with` the
+  number of people and roles a Shared target lists. `model` is `"Workspace default"` when
+  none is set. `write` lists every tool that is not a plain read (`collaboration_tools`
+  read and in neither `api._WRITE_TOOLS` nor `api._GATED_WRITES`); unknown tools count as
+  writes. On an update a list that does not change carries only its count; `instructions`
+  carries the full text (up to 12000 characters, never clipped) only when it changes.
+- `save_routine` card: `{kind: "routine", title, agent, agent_name, agent_owner, trigger:
+  {type, text, cron, timezone, next_run, doctype, event, condition}, steps, will, max_items,
+  max_model_calls, enabled: false}`. `agent_owner` is the agent owner's full name when it is
+  not the caller. `next_run` is the first run if the routine were switched on now, on its own
+  clock. `steps` is one plain line per step in order. `will` is one line per write step,
+  worded by `steps.plan.will_line` without a count ("Will send emails about Quotation
+  records.").
+- Labels the model writes (`agent_name`, `title`, step `label`): control and format
+  characters removed (line breaks, bidi and zero-width marks), spaces collapsed, capped at
+  140 characters; text with `<` or `>` is refused ("The title cannot contain < or >. Remove
+  them and try again."). A non-text `agent`, `agent_name`, `title`, step `out` or `label`, or
+  trigger `type`, `cron`, `timezone`, `holiday_list`, `event_doctype`, `event` is a plain
+  refusal.
+- Template answers: a number question takes a whole number within its `min` / `max`
+  (`low_stock_alert.threshold`: 0 to 1,000,000); a yes/no, a fraction, an endless or huge
+  number is refused with one sentence.
+- A routine on an agent that is missing or not shared with the caller reads the same: "This
+  agent was not found, or it is not shared with you."
+- At most `routine_store.MAX_PER_AGENT = 20` routines per owner per agent, checked on every
+  insert in `routine_store.save_routine` (the page's copy and the builder) and before a
+  builder card is parked: "This agent already has 20 of your routines. Delete one first."
+
+## Amendments 11 (card, memory and trigger review fixes)
+
+Nothing above is renamed or removed. These change behaviour only where they say so.
+
+Triggers (`jarvis.agents.triggers`, `runner.start`, the Routine controller):
+
+- A routine that is off does not start from a trigger. `runner.start` reads `enabled` fresh
+  and refuses (`PermissionError`, "This routine is switched off.") for the `schedule` and
+  `document_event` triggers; "Run now" and a dry run on an off routine stay open to its owner. The document-event path also
+  reads the row (enabled, type, doctype, event, condition, owner) with one `get_value` before
+  it starts anything, so a stale cache cannot start a routine.
+- The cached trigger map is `{doctype: [(routine name, owner, event)]}`: no condition text.
+  The condition is read from the routine's row only when doctype and event match.
+- Limits, checked on save (Routine controller, `triggers.parse_condition`) and again at fire
+  time: `event_condition` at most 4096 bytes, `in` / `not in` lists at most 100 values, at most
+  3 container levels (field, tests, list), plain JSON (a `RecursionError` on parse is a plain
+  refusal). At most 20 ENABLED document-event routines per owner; switching on the 21st is
+  refused. The count starts when a routine starts to count (new, switched on, or retyped), so a
+  routine already on stays saveable.
+- Operand types are checked per field type, on save and at fire time: number fields take a
+  number (or numeric text), Check fields take true / false / 0 / 1, date fields take parseable
+  date text, other fields take text or a number. A list, dict or bool in the wrong place is a
+  `ConditionError` (no fire). `null` is allowed only for `=` and `!=`. `changed` needs a bool.
+- The dedupe key of a document event is `<routine>:<sha256 hex>` of doctype, name, method and
+  `modified` joined by NUL, so a long record name cannot overflow the 140 character column. The
+  schedule key keeps its readable form.
+- A refused or skipped start never reaches the person saving the document. `on_doc_event` and
+  `run_due_routines` cut `frappe.message_log` back to its length on entry. The Error Log gets
+  at most one row per routine and title per hour (Redis TTL key). The routine OWNER gets one
+  Notification Log per routine per day: "Your routine <title> did not start: <reason>."
+- The deny list adds Prepared Report, Integration Request, Webhook Request Log, Energy Point
+  Log, View Log, Deleted Document, Submission Queue, Email Flag Queue, Unhandled Email, RQ Job,
+  Error Snapshot, Data Import Log, Notification Settings, Session Default, and every DocType
+  with `istable` or `issingle`.
+
+Card, sync and sharing:
+
+- Capabilities: the site cannot ask a host what it supports before a push, so the sync reads
+  the typed 409. `user_agents_unsupported_fleet` (keys `model`, `skills`) and
+  `user_agent_telegram_unsupported` (key `telegram`) do not fail the push any more: every
+  agent that carries the refused key is sent again without it, the rest go through in the same
+  push. Each such agent is marked Failed with the sentence for the code (it runs with the
+  workspace defaults, or with no bot), and its row is Synced again on the next push that the
+  host accepts. At most 6 attempts per run.
+- `model_ref` is checked against the pool at payload time. A model the pool no longer offers
+  is left out of the entry and the row is Synced with `sync_error = model_not_offered` and a
+  plain message. An unreadable pool drops nothing.
+- Deleting an agent also deletes the routines of people who can no longer use it (unshared,
+  disabled, deleted), through `routine_store.delete_routine` in system context. Routines of
+  people who still have access block with the existing sentence; a run in progress blocks.
+- Unsharing switches the enabled routines of the person who lost the agent off at once and
+  sends one notice per routine (`jarvis.agents.lifecycle.on_agent_update`, a `Jarvis User
+  Agent` `on_update` hook).
+- `list_agents` judges the person once and takes the shared candidates from one query.
+- `list_models` needs the caller to own an agent or be allowed to create one (under the owner
+  cap). `search_share_targets` answers `[]` for fewer than 2 characters and allows 30 searches
+  per person per minute (`TooManyRequestsError`).
+- `list_routines` answers "Agent not found." for a missing agent and for one not shared with
+  the caller. A person who lost the agent but still has routines on it sees their own.
+
+Row access:
+
+- `Jarvis User Agent` has `permission_query_conditions` and `has_permission` hooks: the owner
+  (every ptype), people the agent is shared with while it is on (read and select only), and
+  Administrator. System Manager gets no pass. Why: v1 is owner only
+  (`user_agents.get_owned`), and nothing legitimate reads these rows as System Manager. The sync
+  job, the card API, the scheduler and the channel code read in system context, and admin never
+  reads the rows over Frappe (it receives the pushed payload).
+- The Jarvis User role reads `if_owner`, which Frappe applies before the hook, so over REST a shared
+  person still cannot read the row: they read the card through the Agents API. The hook's shared
+  read only matters for a role without `if_owner`.
+- A confirmed `call_connector` card of a chat bound to a user agent is checked at confirm
+  time (`api.dispatch_confirmed(..., conversation=)`, `broker.confirm_denial`): the person must
+  still be allowed to use the agent (`agent_not_usable`) and the action must still be on its
+  list (`action_not_on_agent`). A confirm has no plugin session key, so the broker gate alone
+  never saw it.
+
+Memory and users:
+
+- The `Jarvis Agent Memory` controller refuses text over 8192 bytes, so a Desk write cannot
+  pass the API cap. `set_my_memory` retries a deadlock or lock timeout once, then says so in a
+  plain sentence. A duplicate first insert is retried inside `memory.write`.
+- Unsharing keeps the person's memory row (they may be shared again). `clear_my_memory` still
+  works for a person who lost access and has a row.
+- Deleting a User deletes their memory rows, their name in other agents' share lists, channel links, link codes, routines (through
+  `routine_store`, with their runs and gate requests) and any leftover runs and run steps
+  (`jarvis.agents.lifecycle.on_user_trash`, a `User` `on_trash` hook, which runs before
+  Frappe's link check). A routine with a run in progress stops the delete with a plain sentence.
+  These doctypes are NOT added to `ignore_links_on_delete`: that hook is keyed on the holding
+  doctype, so it would also let an agent be deleted from Desk with routines still pointing at it.
+
+## Amendments 12 (one thread per agent per person)
+
+An agent chat is one continuous conversation, not many.
+
+Definition. The THREAD of (agent, person) is the `Jarvis Conversation` that the person owns,
+with `user_agent` = the agent's `agent_id`, `agent_initiated` = 0 and status Active. If older
+extra chats of that kind exist (made before this rule), the thread is the most recently active
+one (`last_active_at`, then `creation`) and the others are left alone. Conversations made by
+the scheduler or by `run_user_agent_now` (`agent_initiated` = 1) are never the thread. Telegram
+sessions are separate and untouched. There is no new field: the thread is found by query
+(`user_agents.thread_of`).
+
+`start_user_agent_chat(name)` is get-or-create. Same gates as before (`require_enabled`,
+`get_usable`, `refuse_unusable`, `door.check`). Reply:
+
+    {"conversation": str, "agent_id": str, "agent_name": str, "agent": str, "created": bool}
+
+`agent` is the `Jarvis User Agent` row name. `created` is false when the thread already existed.
+A shared user gets their own thread, owned by them, with a session key that maps to them.
+Two calls at once (two tabs) end with one thread: the agent row is locked `FOR UPDATE` (held to
+the end of the request), the thread is read again with a locking read, and the unit runs again
+through `txn.replay_on_conflict` if snapshot isolation refuses the read. A Redis lock was not
+used: it is released before the request commits, so the second call would not see the thread.
+
+`reset_user_agent_chat(name)` (POST, same gates and same reply, `created` always true) archives
+the caller's current thread and creates a fresh one. LOGGED in `activity_actions`.
+
+`get_conversation`: `conversation` always carries `user_agent` (agent id or ""),
+`user_agent_row` (row name, or "" when the agent is gone or the caller no longer reaches it),
+`user_agent_name` (the agent's name for the owner and for a shared user while the share holds,
+"" otherwise; a switched off agent still shows both) and `agent_thread` (true only for the
+caller's thread). A normal chat gets empty strings and false and costs no extra query.
+
+`list_conversations(refresh=False, include_agent_threads=0)` leaves threads out (a conversation
+with `user_agent` set and `agent_initiated` = 0), so the root chat never lists or auto-opens one.
+`search_conversations` follows the same rule. Agent-initiated chats stay listed.
+`create_or_focus_empty` already skips agent-bound rows. Left as they were: `get_usage`
+(a usage sum), `clear_chat_history` (the account wide wipe the person asked for; a new thread
+is created on the next start), the dashboards list (other origin), `list_shared_with_me`
+(a thread cannot be shared).
+
+Protection. `archive_conversation` and `rename_conversation` of the thread are refused with:
+"This is your chat with <agent name>. It stays with the agent. Delete the agent to remove it."
+Star is allowed. Sharing was already refused for every agent chat (`sharing._set_shares`:
+"Chats with your own agents cannot be shared yet."), so nothing changed there. An older extra
+chat that is not the thread behaves like a normal chat. Deleting the agent
+(`Jarvis User Agent.on_trash`) archives every Active non-agent-initiated conversation bound
+to it, so none sits orphaned in the root list.
+
+## Amendments 13 (ability levels, apps, create in the UI)
+
+Nothing above is renamed or removed. A person picks what an agent can do, never single
+tools. An explicit tool list stays as the level "Custom".
+
+Field and migration:
+
+- `Jarvis User Agent.ability_level` (Select: Read only, Can make changes, Custom; no
+  default). Blank, missing or unknown reads as Custom (`user_agents.level_of`), so a row read
+  without the field never gains a tool. `ability_level` is a sync field.
+- Patch `v2_33_user_agent_ability_custom` sets every blank row to Custom. `tools_json` is
+  not touched: no existing agent gains a tool.
+- On insert with no level: Custom when `tools_json` is given (even an empty list, so a
+  Desk or REST insert with an explicit list keeps exactly it), else Read only
+  (`create_card` and the builder give no list). On a save
+  of an existing agent that changes the tool list but not the level: Custom. An explicit tool
+  list always means Custom, on every path (the Agents API, the builder, the prototype
+  `user_agents_api`, Desk, REST). The prototype `create_user_agent` always saves Custom.
+
+The derived tool set (`user_agents.effective_tools`, the one place; `ability_tools` is the same
+list without the memory pair):
+
+- Read only: every pickable pure read (catalogue kind `read`, in neither `api._WRITE_TOOLS` nor
+  `api._GATED_WRITES`) plus `call_connector`, which the broker limits to safe reads at this
+  level, plus `propose_routine` and `save_routine` (own web thread only, see below), plus
+  the five file tools `download_pdf`, `export_excel`, `export_query`, `report_pdf` and
+  `export_document` (`user_agents.EXPORT_TOOLS`). ASSUMED (decision, 2026-11-29): they only
+  turn data the caller can already read into a file and change nothing in the ERP, so both
+  levels get them. Gating is unchanged: audited file writes (`api._WRITE_TOOLS`), never
+  gated (no card), and a channel session still refuses them (not pure reads).
+- Can make changes: Read only plus the curated writes `add_comment`, `update_comment`,
+  `add_tag`, `remove_tag`, `assign_to`, `unassign_from`, `attach_to_doc`, `create_doc`,
+  `update_doc`, `submit_doc`, `send_email`. Every one is pickable and in `_GATED_WRITES`
+  (parks a confirm card).
+- Custom: `tools_json`, as before.
+- `recall` and `remember` are added while `memory_enabled` is on. The derived set must fit
+  `MAX_TOOLS` with memory on (`TestAbilityLevels` fails when a new tool breaks it). On the
+  test site: 38 pure reads, Read only 46 tools, Can make changes 57 (59 with memory).
+- The runtime allowlist (sync `tools_allow`), `tool_refusal`, the builder card and
+  `step_registry.check_steps` / `refused_tool` all read `effective_tools`.
+- ASSUMED (left out of Can make changes on purpose; Custom can still pick the pickable ones):
+  `delete_doc`, `share_doc`, `unshare_doc`, `cancel_doc`, `amend_doc`,
+  `apply_workflow_action`, `run_import`, `run_method`, `follow_document`,
+  `unfollow_document`, and the never-pickable `update_wiki`, `create_custom_skill`,
+  `create_dashboard`, `create_dashboard_chart`, `stage_*`, the four builder tools and every
+  `_BRAKE` tool except `call_connector`.
+- "Asks you first" holds on the web: every write of the level parks a card in an agent's
+  web session. It does not hold where the person chose an uncarded mode for that chat (per
+  chat auto mode, a typed "confirm all"), as in any of their chats (the accepted risk above).
+
+Channels (Telegram): a gated write in a session with no conversation parks a conversation-less
+token (15 minute Redis token bound to the person, pushed to their open browser), which the
+Telegram sender never sees, and whose confirm skips the agent re-check (`confirm_denial` needs
+a conversation). So in every channel session `tool_refusal` refuses any tool that is not a pure
+read or a memory tool with "Open Jarvis to make changes. On Telegram this agent can only
+read." This applies to Custom agents too; `call_connector` is refused there.
+
+Routines from the agent's own thread (the "New routine" button and greeting put "Help me add
+a routine to this agent." into the agent's own web chat):
+
+- `propose_routine` and `save_routine` are pickable (group "Routines"), in both levels, and in
+  a Custom agent only when listed. `propose_agent` and `save_agent` stay unpickable
+  (`user_agents.AGENT_BUILDER_TOOLS`) and are refused in every agent session and routine run:
+  an agent never creates or changes agents, itself included.
+- `tool_refusal` refuses the two routine tools on a channel key ("An agent adds routines only
+  in its own chat in Jarvis, not here."). `builder.refuse_agent_session(routine=True)` allows
+  them only in an agent's own web (`:dashboard:`) session with a known agent; channel sessions
+  and routine runs are refused.
+- `agent` is optional on both tools (the Python signatures; the plugin schema still marks it
+  required and must follow). The routine's `agent` is forced to the session's agent when none
+  is given or it names the agent by row name or `agent_id`; any other agent is
+  refused with "I can only add routines to myself. Open the other agent to change it."
+  (`builder._own_agent`, inside `_routine_draft`, so `propose_routine`, the park precheck and
+  the card all apply it). The routine is owned by the session user (a shared user's own thread
+  gives a routine owned by them), the full Amendments 9 card is parked, it is saved off, the
+  Amendments 7 save rules and `check_steps` run against THIS agent's effective tools (a write
+  routine on a Read only agent gets the level sentence), and the 20 per agent cap holds.
+- The `save_routine` body never runs in an agent session (`_begin()` without `routine`): it
+  runs only from the person's confirm (`dispatch_confirmed`, no session key). `save_routine` is
+  in `_BRAKE`, so auto mode, "confirm all", a macro or a skill run still park the card.
+- Security trade: a prompt injection inside an agent thread could make the agent propose a
+  routine on itself. A human must still confirm a card that shows every step, the trigger and
+  what each write will do, and the routine is saved switched off; it cannot touch another agent.
+
+Refusal copy in `tool_refusal`: Custom keeps "This agent is not allowed to use the X tool. Its
+owner can add the tool on the Agents page."; a Read only agent asking for a curated write gets
+"This agent can only read, so it cannot use the X tool. Its owner can set it to Can make
+changes on the Agents page."; any other tool outside a level: "This agent cannot use the X
+tool."
+
+Routines: `check_steps` on a level agent: a routine needing a write on a Read only agent is
+refused with "This routine changes or sends things. Set the agent to Can make changes first."
+(Custom keeps "Step N needs the X tool. Add it to the agent first."). The runner's per-execute
+check uses the same words (`step_registry.missing_tools_sentence`).
+
+Connected apps (`connectors/broker._agent_action_denial`, used by `call`, `precheck` and
+`confirm_denial`):
+
+- The connector row is the one `_resolve_row` resolves for the calling PERSON: their own
+  Personal row, else a Shared one. Another person's Personal row is never resolved, so a shared
+  user of an agent uses their own connections, never the owner's.
+- Custom (or blank): unchanged, the action must be on the agent's `connector_actions` for that
+  row.
+- Read only and Can make changes: no per-agent picking. A safe read (`broker.is_safe_read`:
+  the child row is allowed, `read_only` and not `destructive`; the same predicate
+  `api._connector_call_is_safe_read` uses) is allowed at both levels. Any other action is
+  allowed only at Can make changes in a web session, where `call_connector` parks a card
+  (`_BRAKE`); refused with `action_needs_change_level` at Read only, `action_not_in_routine` in
+  a routine run (no card there) and `action_needs_web` in a channel session.
+- The connector's own allow bit (`policy.action_decision`) is checked first, so an action
+  switched off on the connector stays refused at every level. A missing agent fails closed.
+- `confirm_denial` applies the level as it is at confirm time (a level lowered after the park
+  refuses the confirm).
+
+Endpoints (`jarvis.agents.api_agents`):
+
+- `create_agent(agent_name, avatar_shape, avatar_color, job="", ability="read", enabled=1)`
+  -> AgentDTO. `ability` is `read` or `change` (anything else refused). `job` is cleaned like a
+  label (control and format characters removed, spaces collapsed, no `<` or `>`), at most
+  2000 characters. The brief is `api_agents.JOB_BRIEF` around the job (rules: ask before you
+  change or send anything; answer only from data you read; say plainly when you cannot do
+  something), or `DEFAULT_BRIEF` when the job is empty. `enabled=1` switches it on at once
+  (the controller's runnable checks and caps apply). Supersedes the Task 0 signature.
+- `update_agent` also accepts `ability` (`read` or `change`). Passing `tools` sets Custom,
+  whatever `ability` says.
+- `list_my_apps()` -> `{apps: [{connector, label, connected: true}], catalogue_route}`: the
+  caller's connectors a call would resolve (`list_connector_actions._resolve_connectors`) that
+  are ready (`connectors.readiness`: passing test, an allowed action, the caller's own sign-in
+  for a sign-in app). `catalogue_route` is `/?settings=connectors` (router relative): the
+  connector catalogue is the Settings pane opened by its deep link, not a router path.
+  SKIPPED (read) in `activity_actions`; listed unrelated in the share endpoint manifest.
+
+AgentDTO adds: `ability` (`read`, `change`, `custom`), `ability_label` (Read only, Can make
+changes, Custom), `can_change` (the level is Can make changes; for Custom: its tools include a
+write), `abilities` (plain lines: "Read your ERP data", then "Add comments and tags", "Assign
+records and attach files", "Create, update and submit records", "Send email" each only when
+its tools are in the set, "Look things up in your connected apps" or "Use your connected apps",
+and "Asks you before it changes or sends anything" at Can make changes; Custom: "A custom set
+of N tools"). `tools` is the effective list without the memory pair (also in the prototype
+`_shape`).
+
+Builder (`save_agent`, `propose_agent`): both take `ability`. The final form of a new agent
+names `ability` and no `tools`, or for Custom `tools` and no `ability`; an update names
+`ability` only when it is given without `tools`. The `save_agent` card adds `ability`,
+`ability_label` and `ability_changed`; its `tools` section lists the effective tools grouped
+read and write as before (a level change counts as a tools change). The interview answer adds
+`ability_levels`. The save results add `spa_route`: `/agents?agent=<agent row name>` for
+`save_agent` (plus `ability`) and for `save_routine` (the routine's agent; plus `agent`). The
+tool result reaches the receipt as `result.data.spa_route`.
+
+## Amendments 14 (unread mark)
+
+Nothing above is renamed or removed. The strip marks an agent whose reply the person has not
+looked at yet, and the app sidebar marks Agents when any agent has one.
+
+The server keeps no "seen" marker for a person's own thread (`seen_marker` exists only on a
+conversation share, and a thread cannot be shared), and the unread mark needs none: the page
+keeps a seen-at per agent in the browser. So `list_agents` does not return an `unread` flag.
+AgentDTO adds two read-only keys, the CALLER's own, in no extra query per agent:
+
+- `thread`: the name of the caller's thread with the agent (`user_agents.thread_query`'s
+  pick), or `""` when they have none.
+- `last_reply_at`: when that thread's latest finished assistant message was last written
+  (`Jarvis Chat Message.modified`, `role` assistant, not hidden, not streaming), or `null`.
+
+`card._threads` reads both for all agents of the list with ONE query (conversation left
+joined to its assistant messages, grouped by conversation). No schema change.
+
+Client rule (`lib/agentUnread.js`): an agent is unread when its thread is not on screen and
+either the shell store marked that conversation unread (the global notifier does it when a run
+ends off-screen; opening the thread clears it) or `last_reply_at` is later than the seen-at kept
+for the agent in localStorage. An agent with no seen-at yet is treated as seen (a new browser
+shows no dots). The Agents screen refreshes `list_agents` when the page regains focus and every
+60 s while it is open.
+
+
+## Amendments 15 (plain confirm cards)
+
+Nothing above is renamed or removed. A real-browser test found cards and refusals that spoke in
+tool language. Three fixes, all in the product's words.
+
+Confirm cards of everyday writes (`confirm_card._change_card`, kind `change`, added to
+`CARD_KINDS` and rendered by both PendingCards):
+
+- Tools: `add_comment`, `update_comment`, `add_tag`, `remove_tag`, `unassign_from`,
+  `attach_to_doc`. `assign_to` keeps kind `assign` (assignee, note, records), `submit_doc` keeps
+  kind `verb` (with its consequence line), `create_doc` and `update_doc` keep `create` and
+  `update`, `send_email` keeps `email`. A tool with no card keeps the one-line fallback; its
+  headline is the tool's plain label (`actionSummary.plainSummary`), not the raw id.
+- Payload: `{kind: "change", headline, doctype, count, targets, extra, rows: [{label, value}],
+  text?: {label, body}, old_text?: {label, body}}`. `headline` is a plain sentence ("Add a
+  comment on Sales Order SAL-ORD-2026-00005", "Add the tag vip to 3 Customers"). `targets` lists
+  every record of a batch (`names`); `extra` is 0. `text.body` is the exact text of the sealed
+  call, whole (the card scrolls it), hidden characters shown as markers. `old_text` is an edited
+  comment's stored text, only when the caller may read that comment. Labels from the call have
+  control and format characters removed, spaces collapsed, and are capped at 140 characters.
+- The card is built from the very `args` the gate seals and Confirm runs. The seal's card hash
+  covers it: an edited card is `tampered`.
+
+The create-agent card (Amendments 9 and 13 `agent` card, additive keys):
+
+- A level save (`ability` of `read` or `change`) shows `ability_label` and `ability_lines`, the
+  same lines as `AgentDTO.abilities` (both come from `card.level_lines`), and NO tool names:
+  `tools.read`, `tools.write`, `tools.files` and `tools.routines` are empty and `tools.count` is
+  the level's tool count. The server derives the tools from the level, so the level fully
+  determines them, and the sealed call carries the level, never a tool list: what is shown is
+  what is saved.
+- A Custom save (explicit `tools`) has `ability_lines: []` and lists names in four groups:
+  `read` ("Can read"), `files` ("Makes files": the PDF and Excel tools), `routines` ("Adds
+  routines to itself": `propose_routine`, `save_routine`) and `write` ("Can change or send").
+
+What an agent says about its limits:
+
+- `user_agent_sync.ABOUT_YOU` (one block per level, under 500 characters, no dashes) is added to
+  the synced instructions when the body is built (`body_for`), before the owner's instructions,
+  so an agent saved earlier gets it on its next sync with no data patch. Read only says it can
+  only read and that the person can switch it to Can make changes in its settings. Can make
+  changes lists what it can do, that it acts right away without asking in words (Jarvis shows the
+  confirm card before anything is written), and that it cannot create or change agents. Custom gets a neutral line with no settings hint. All say: never mention tool names.
+- `tool_refusal` for a tool outside a level: Read only "This agent can only read. The person can
+  switch it to Can make changes in its settings."; Can make changes "This agent cannot do that.
+  The person can ask for it in the main Jarvis chat." Custom keeps "This agent is not allowed to
+  use the X tool. Its owner can add the tool on the Agents page."
+- On a channel key (Telegram), any tool that is not a pure read or a memory tool gets "Open
+  Jarvis to make changes. On Telegram this agent can only read." first, whatever the agent's
+  picks (it used to lose to the Custom per-tool sentence).
+
+## Amendments 16 (labels in the run view)
+
+- `RunDTO.approval` gains `labels`: `{fieldname: label}` for every key the approved `items`
+  show, so the run view reads like the form. The label is the field label of the DocType of the
+  fetch step that produced the items (found through `input_from` and any `check.rule` steps);
+  `name` is the DocType's own name; a key the DocType does not have (or no known DocType) gets
+  its name made readable (underscores to spaces, first letter upper case). `items` keeps its
+  keys and values exactly as the gate stored them: the approved snapshot does not change, the
+  labels only sit beside it. The SPA falls back to the same readable form when `labels` has no
+  entry.
+- A refusal of `start_user_agent_chat` (and the other uses of `refuse_unusable`) for an agent
+  that is on but still syncing (Pending) is raised as `UserAgentNotReadyError`, a subclass of
+  `UserAgentUnavailableError`. Its class name is the stable `exc_type` the SPA reads to keep
+  asking every 3 s for up to 2 minutes and open the thread by itself. Switched off, Failed and
+  deleted keep `UserAgentUnavailableError`: they do not mend by themselves.
+- Agent wording: the brief `create_agent` writes and the synced brief no longer tell the agent to
+  ask before it changes anything. A change is asked for by the person, done right away, and
+  confirmed on the card.
+
+## Amendments 17 (the computer)
+
+Nothing above is renamed or removed. An agent can open a private computer (a web browser and a
+shell) for the person using it, on a separate computer pool shared by every tenant (design
+`plans/2026-11-30-agents-remote-computer-design.md`, section 11). Off by default at both levels.
+
+Switches and fields:
+
+- Site config (operator values, never DocType fields, so a tenant's System Manager cannot point the
+  site at another server and Desk never shows the credential): `computer_enabled` (1 to offer the
+  computer), `computer_pool_url` (http or https with a host, anything else counts as not set),
+  `computer_pool_token` (this site's bearer for the pool), `computer_view_base` (for example
+  `/computer-view`, the start of the take-control link). The site offers the computer
+  (`computer.available()`) only while user agents are on, `computer_enabled` is 1 and both pool
+  values are set. A site config change is not seen by any hook: after one, run
+  `jarvis.chat.user_agent_sync.on_computer_switch_changed` once (it closes every open computer when
+  the computer is no longer offered and re-syncs the agents that have it). It runs by itself when
+  `enable_user_agents` changes.
+- `Jarvis User Agent.computer` (Check, default 0, a sync field). Switching it on is refused while
+  the site does not offer the computer, and on every save while the agent's other tools leave no
+  room for the nine computer tools under `MAX_TOOLS` (`user_agents.computer_fits`). Switching it
+  off, and deleting the agent, closes every person's open computer with it (the pool is told after
+  the commit; its reaper is the backstop). No patch: a default 0 Check needs none.
+- `Jarvis User Agent.computer_sites` (Small Text, owner-editable through `update_agent`, a list or
+  text): the websites the computer may open, one host per line, at most 50, stored normalised
+  (scheme, path and port dropped, lower case). `example.com` matches only that host; `*.example.com`
+  matches its subdomains, not `example.com` itself. No IP address, no local name, no `*` elsewhere.
+  An EMPTY list opens NO site. A change closes every open computer of the agent, so the next open
+  carries the new list. AgentDTO adds `computer_sites` (list) for every person who may use the agent.
+
+Identity and gates. The computer tools take no user or agent argument. The person is the session
+user that `call_tool` resolved from the session key, the agent is the session key's agent
+(`agent_context`). A computer action runs only when all hold, checked in the tool body
+(`computer._context`) before any pool call, and earlier in `tool_refusal` with the same words:
+
+1. the session is a user agent's WEB session (`:dashboard:`); a channel key (Telegram) gets "The
+   computer works only in your chat with this agent in Jarvis, not here." ahead of every level
+   sentence; a routine run, a plain API call and a scheduled run's chat (`agent_initiated`) are
+   refused the same way;
+2. the conversation of the session key is the person's own;
+3. the agent has `computer` on, else "This agent has no computer. Its owner can turn it on in the
+   agent's settings."; and the site offers the computer, else "The computer is not available on this
+   site.";
+4. the person may use the agent (`access.row_allows`, fresh read);
+5. the computer tools fit under the cap.
+
+`effective_tools` adds the nine as a reserved block after the level tools (or the Custom picks) and
+before the memory pair, only while `computer_on(row)` and they fit: the computer gives way, never a
+level tool. The tools are never pickable and never stored in `tools_json` (`REFUSED_TOOLS` in the
+shared chat policy, so never run in a shared chat). LIMIT: "Can make changes" has 57 tools (59 with
+memory) on the test site, so 9 more is over the 64 the bench, admin and fleet all enforce. Until
+the three caps are raised, only "Read only" agents (46 + 2 + 9 = 57) and small Custom agents can
+have the computer.
+
+Pool key: (tenant = site name, person = `sha256("jarvis-computer-person:" + user + ":" + User.creation)[:32]`,
+agent_id). The user id never reaches the pool. The User row's creation time makes the key stable
+for one account and different for a user deleted and created again with the same id, so a new
+account never reaches an old account's computer.
+
+Losing the person or the agent closes the computer at once (rows closed, then the pool is asked to
+destroy each one after the commit with `computer.release_lease`; a failed release is logged without
+the lease or credential and never blocks the caller; the pool's idle reaper is the backstop):
+a deleted User (`lifecycle.on_user_trash`, before the rows are deleted), a User disabled or without
+Jarvis access (`computer.on_user_update`, a `User` `on_update` hook), an unshare or removed role (the
+agent's `on_update`, person by person with `access.row_allows`), the agent switched off or its
+`computer` switched off, the agent deleted, and the site no longer offering the computer
+(`on_computer_switch_changed`, also run when `enable_user_agents` changes).
+
+Allow list at the pool (contract addition to the slice API): `POST /v1/computer/acquire` carries the
+optional field `allow: ["example.com", "*.wikipedia.org"]`, the agent's `computer_sites`. The pool
+enforces the INTERSECTION of it and its own operator list for the browser and the shell; the pool is
+the enforcing wall. No argument of any tool can change the list (identity and the list come from the
+session's agent row).
+
+Web addresses (`computer_browse`): the pool's egress guard (allow list, public addresses only,
+checked after DNS) is the enforcing check; the site's checks are an early refusal only and never
+resolve DNS. In this order, each refusal "That address cannot be opened on the computer." unless
+noted:
+
+1. the raw input is refused when it is longer than 2000 characters, or holds a backslash, `%5c` /
+   `%5C`, any control character or whitespace (below 0x21, and 0x7f), or more than one `@`;
+2. it must parse as http or https (else "That is not a web address I can open..."), with a host, no
+   user info, and a port that is absent, 80 or 443;
+3. the host is lower-cased, loses one trailing dot, and is refused when it is an IP literal in any
+   form (`ipaddress`, plus every `inet_aton` IPv4 form: short, decimal, hex, octal), `localhost`, a
+   name ending `.localhost`, `.local` or `.internal`, or the site's own host (site name, `get_url()`,
+   `host_name`); it is then IDNA-encoded and must match
+   `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$` (no single label, no
+   underscore);
+4. a host not on the agent's `computer_sites` gets "That site is not on this agent's list of allowed
+   sites.";
+5. the URL sent to the pool is REBUILT from the parsed parts (`scheme://host[:port]` + quoted path +
+   query, the fragment dropped), never the raw input.
+
+Tools (names never shown to users; step labels in `computer.STEP_LABELS`):
+
+| Tool | Args | Result `data` |
+|---|---|---|
+| `computer_open` | `files?: [File name]` (max 20, 50 MB, each readable by the person) | `{state: "ready", reused, files: [names in /work], work_folder: "/work", note}` |
+| `computer_browse` | `url` (http or https) | `{url, title}` |
+| `computer_look` | | `{url, title, text, note}` (text = page outline with `[ref]` marks, max 12000) |
+| `computer_act` | `action: click \| type \| press`, `ref?`, `text?`, `key?` | `{ok, url, title}` |
+| `computer_screenshot` | | `{kind: "file_pages", source: "computer_screen", pages: [{page: 1, mime: "image/png", data_b64}], note}` |
+| `computer_shell` | `command`, `timeout_s?` (1 to 120, default 60) | `{exit_code, stdout, stderr}` (each max 8000) |
+| `computer_file` | `op: list \| read \| write`, `path`, `content?` (text, max 1 MB) | list `{path, entries}`; read `{path, size, text, cut}` or `{path, size, binary: true}`; write `{path, written: true}` |
+| `computer_save` | `path`, `file_name?` | `{file, file_name, file_url, size, message}` |
+| `computer_close` | | `{closed: true}` |
+
+A refused call (a gate, a bad argument, "The computer is not open. Open it first.") is an error
+envelope. A pool answer that is not a success is a SUCCESS envelope `{done: false, message}` (plus
+`closed: true` for a computer that is gone), so its audit row and the close of a gone computer are
+kept: 429 "The computer is in use right now. Try again in a few minutes.", 423 "You are in control of
+the computer right now. Hand it back and I will continue.", 404 "The computer was closed because it
+was idle or its time ran out. Open it again to continue.", anything else or no answer "The computer
+is not available right now." While the person holds control the agent's actions get the 423 sentence
+without a pool call.
+
+Answers of the running pool (2026-11-30) and how the site maps them: request bodies are strict (an
+unknown field is a 400), so the site sends only the contract fields plus `allow`; a 400
+`ref_not_found` is "That part of the page is not there any more. Look at the page again.", any other
+400 is "The computer could not do that."; a browser answer `ok: false` (a page that did not open,
+`back` with no history) is "The page could not be opened." with the pool's `error` kept in `error`
+for the model; a page or title that starts "Blocked by the workspace browser policy" (the egress
+guard) is "That site is not on this agent's list of allowed sites."; `timeout_s` is held to 120 on
+the site side (the pool refuses more); file calls are held while the person has control, like the
+browser and the shell, so a save waits for the hand back. An acquire that answers `allow_ignored:
+true` (the pool still holds a computer opened with an older sites list) is followed by a release and
+one fresh acquire, so the computer always carries the agent's current list. `take_control` sets the
+holder to the person first, then mints the view token (the viewer works only while the person holds
+control; the token opens it once within 60 s, then a cookie keeps it).
+
+RC16 (ASSUMED by the build lead, 2026-11-30): opening the computer needs ONE confirm from the
+chatting person per computer session; the actions after that are not asked one by one.
+
+- `computer_open` is in `_WRITE_TOOLS`, `_GATED_WRITES` and `_BRAKE`: it always parks a card, also in
+  auto mode, after "confirm all", in an armed macro and in an approved skill run. At park the gate
+  turns the call into its sealed form (`computer.precheck`): `{files, agent, conversation, sites,
+  seal}`. `agent`, `conversation` and `sites` come from the session and the agent row, never from the
+  model; `files` are checked as the person (no content read); `seal` is an HMAC (site encryption key)
+  over (person, agent, conversation, sites, files). The plugin declares `files` only.
+- Confirm (`confirm_tool`, the person only: the existing owner and single-use checks) runs the sealed
+  call: the seal must match the confirming person and the exact lists, every gate runs again, the
+  conversation must be the person's own web chat with the agent, and the agent's sites list must
+  still equal the sealed one, else "The agent's list of sites changed since you were asked. Ask to
+  open the computer again." Files are read and copied only then.
+- A live session means the person already confirmed: `computer_open` with no files while a live
+  computer exists for (agent, person) runs without a card and reuses it. A new computer after a
+  close, a reap or a sites list change asks again; `computer_open` with files asks again for them.
+- The other eight tools refuse with "Open the computer first." when there is no live computer.
+  Routine and scheduled runs are refused (no person there to confirm).
+- Card (kind `change`, rendered by the existing PendingCards):
+  `{kind: "change", headline: "Open the computer?", doctype: "", count: 1, targets: [], extra: 0,
+  rows: [{label: "This agent can open these sites:", value: "<one site per line>" | "No sites"},
+  {label: "Files that will be copied to the computer:", value: "<one file name per line>" | "None"}],
+  text: {label: "Before you confirm", body: "What the agent reads in the ERP can be typed into these
+  sites."}, sites: [str], files: [file names], digest: "<first 16 hex of the seal>"}`. It is built
+  from the sealed call, so the gate's card hash covers exactly what is sent.
+
+`computer_save` is not a record write: it inserts a PRIVATE File owned by the person and attached to
+nothing (the export pattern, `_export.envelope._insert_own_file`), at most 10 MB. It is in
+`api._WRITE_TOOLS` (audited), not `_GATED_WRITES`: no confirm card, like the export tools. Attaching
+the file to a record is `attach_to_doc`, which still asks.
+
+Rows (both System Manager only at the role level, row hooks person-only with no System Manager
+pass, `permission_query_conditions` on `person`, like `Jarvis Agent Memory`):
+
+- `Jarvis Computer Session`: `agent` (Data, the agent row name, not a Link so the history survives
+  a delete), `agent_id`, `person` (Link User), `lease`, `state` (ready, closed), `control` (agent,
+  person), `live_key` (unique, set while open, NULL when closed: one open computer per (agent,
+  person); a second open at the same moment collides on insert and keeps the first row), `started_at`,
+  `last_used_at` (every action), `closed_at`, `close_reason`.
+- `Jarvis Computer Action` (the audit, one row per action): `session`, `agent`, `person`, `action`
+  (open, browse, look, act, screenshot, shell, file, save, close, take_control, hand_back), `target`
+  (the web host, the first 200 characters of a command or path, never page text or typed text),
+  `duration_ms`, `ok`.
+- Both are server state: the role permission is System Manager READ (and report) only, and the row
+  hook allows only `read`, only for the row's person (Administrator exempt), so no create, write,
+  delete, share or import through Desk, REST or `frappe.client`. The server writes them with
+  `ignore_permissions` after its access check. `lease` is read only and not copied. A row is used
+  only when its `live_key`, `agent` and `person` all match the agent and person of the call.
+- TRUST LIMIT of this slice: the pool trusts one bearer per site, so which lease belongs to which
+  person is enforced on the ERP side only. A per-tenant credential check on the pool (a lease bound
+  to the site that acquired it) is a release item.
+- Deleting a User deletes both (`lifecycle.on_user_trash`).
+
+Chat receipts of the computer tools keep no page text, typed text, command output, file content or
+screen picture (`computer.receipt`, called from `source_receipts.source_receipt`).
+
+Endpoints (`jarvis.agents.api_computer`, POST, `require_jarvis_user`, `{ok, data}`; the person is the
+session user; `may_use` as for a chat, except that a person may always close their own open computer):
+
+| Endpoint | `data` |
+|---|---|
+| `get_computer(name)` | `{available, enabled, state: "off" \| "closed" \| "ready", control: "agent" \| "person", url, title}` |
+| `take_control(name)` | `{view_url, expires_at, control: "person"}`; `view_url` = `computer_view_base` + `/view/<one-use token>/` |
+| `hand_back(name)` | the `get_computer` shape |
+| `close_computer(name)` | the `get_computer` shape (`state: "closed"`) |
+
+`name` is the `Jarvis User Agent` row name. `take_control`, `hand_back` and `close_computer` are LOGGED
+in `activity_actions`; `get_computer` is SKIPPED (read).
+
+Persona: while the computer tools reach the agent, the synced brief adds one line (it replaces the
+no-shell line): "You have a private computer for this person, with a web browser and a shell, that
+starts logged out; never type a password or a payment detail, and the person can take over the
+computer at any time. Keep the computer open while the conversation continues. Close it only when
+the person says they are done or asks you to close it; it also closes by itself after 10 idle
+minutes." The `computer_open` result `note` ends with the same keep-open sentences
+(`computer.KEEP_OPEN`). Agents get the new line on their next sync.
+
+AgentDTO adds `computer` (bool, the agent's switch) and `computer_available` (bool, the site offers
+the computer). `update_agent` accepts `computer`.
+
+Live-test fixes (2026-11-30). Result shapes that changed, for the plugin owner:
+
+- **A refused open fails the card.** When the pool answers busy or out of reach, `computer_open`
+  returns `{done: false, message, instruction}` as before (`instruction`: "The computer could not
+  be opened. Do not open it again now. Tell the person this in one plain sentence."). On the CONFIRM
+  path the card now settles as FAILED: `_execute` turns the `done: false` answer into the error
+  envelope `{ok: false, error: {code: "ComputerNotOpenedError", message: <the plain sentence>,
+  detail: <instruction>}}` (`computer.not_done_failure`). The person reads the sentence on the card's
+  chip ("The computer is in use right now. Try again in a few minutes."), and the model gets
+  "... FAILED. <sentence> <instruction>" in the failed-confirm continuation, which already says do
+  not retry. The audit row of the try is kept (nothing is rolled back).
+- **No second card right after.** After a busy or unreachable answer, `computer_open` for the same
+  agent and person answers at once, without parking a card, for `OPEN_PAUSE_S` (60) seconds:
+  an error envelope whose message is the same sentence plus "Do not open it again now. Tell the
+  person this in one plain sentence." A good open ends the pause (`clear_open_refusal`).
+- **`computer_save` keeps the person's name.** `file_name` is the name asked for (`date.txt`), or
+  `date (2).txt`, `date (3).txt` when the person already holds a private file of that name. Another
+  person's file of the same name does not count. The stored File's `file_name` is that name; Frappe's
+  random part stays in the path only.
+- **Step words.** Every tool name shown to a person comes from `frontend/src/lib/toolLabels.js`
+  (the finished-turn list, the live step line, the card headline, a shared chat); a tool without an
+  entry reads "Working". `recall` reads "Checking what I remember" and `remember` "Saving a note to
+  memory". The open-computer receipt chip reads "Opened the computer", "Could not open the computer"
+  or "Did not open the computer".
+- **Plugin text** (the plugin repo owns it): the `computer_open` description ends "Keep the
+  computer open while the conversation continues. If it says it could not open the computer, do not
+  try again now: tell the person in one plain sentence." The `computer_close` description reads
+  "Close the computer only when the person says they are done or asks you to close it. Do not close
+  it after a task: the next request in the conversation uses it. It also closes by itself after 10
+  idle minutes."
+
+### Round 2 (design section 14: RC19 to RC23)
+
+Nothing above is renamed or removed. Every new endpoint is POST, `@require_jarvis_user`, refused
+inside a tool call (`refuse_in_tool_dispatch`), and returns `{ok: true, data}` or throws. The person
+is always the session user; the agent is the only argument that names anything.
+
+**Watch and preview (RC20, RC22)** in `jarvis.agents.api_computer`:
+
+- `get_computer(name)`: adds `can_watch: bool` (the caller's own computer with the agent is open).
+- `watch(name)` -> `{view_url, expires_at, control: "agent" | "person"}`: a view only link (pool
+  `view-token` with `{mode: "watch"}`); who is in control does not change. Audited (`watch`).
+- `take_control(name)` -> `{view_url, expires_at, control: "person"}` as before; asks for
+  `{mode: "control"}`.
+- `get_preview(name)` -> `{image: "data:image/png;base64,...", at}` from the pool's
+  `GET /v1/computer/{lease}/preview`: one pool call per 2 s per (person, agent); over 600 KB or not
+  a PNG is refused. Not audited, never stored.
+- Closed: "The computer is not open. Ask the agent to open it first." A stranger, or a shared
+  person without their own open computer, makes no pool call.
+
+**Websites (RC19), fail closed.** Agent field `computer_sites_mode`: `list` (DocType default) or
+`any`. Only the exact value `any` widens. Every agent saved before this change is `list` and keeps its
+list (empty = no site): patch `v2_34_computer_sites_mode` sets blank rows to `list`, idempotent. `any`
+is set only by an explicit choice: `create_agent` when it turns the computer on for a NEW agent with
+no list (owner RC19), or the owner through `update_agent(computer_sites_mode="any")`. An update that
+sets a non-empty `computer_sites` without a mode sets `list`. Every other insert (the builder's
+`save_agent`, which cannot switch the computer on; imports; Desk) gets `list`. In `any` mode the
+early address checks all stay (IP literals, local names, this site's hosts, odd characters, ports
+other than 80 and 443, the rebuilt address); acquire sends `allow: ["*"]`; the sealed open carries
+`sites: ["*"]`, so a mode change between park and confirm asks again. A mode or list change closes the
+agent's open computers. Open card: row "This agent can open:" with "Any public website" or the list,
+key `sites_mode`. Persona: "its allowed sites" (list) or "public websites" (any). AgentDTO:
+`computer_sites_mode`.
+
+- `list_computer_activity(name, limit=50)` -> `[{at, kind, target, ok}]`, the caller's own rows,
+  newest first, at most 200. `kind`: open, close, browse, look, act, login, shell, file, save (a
+  screen picture reads as look; watch and control rows are left out). `target`: the website for
+  browse and login, else "" (never a command, path or typed text).
+
+**Computer by default.** `create_agent(..., computer=None)`: left out, a new agent gets the computer
+when the site offers it and the nine tools fit (Read only yes, Can make changes no); `0` off; `1`
+keeps the plain refusal. `get_agent_limits()` adds `computer_available`.
+
+**Saved logins (RC23).** DocType `Jarvis Site Login` (person, host, username, secret, label,
+last_used), unique (person, host, username). Role row System Manager read only; the row hook allows
+only `read` of a row to its person (System Manager gets no pass); every write is the server's. The
+password lives only in Frappe's encrypted store; the `secret` column holds `********`; the
+controller refuses `get_password` for everyone, so `frappe.client.get_password` cannot read it.
+
+- `list_site_logins()` -> `[{name, host, username, label, last_used, created}]` (`created`: when the
+  login was first saved; a Replace keeps it).
+- `save_site_login(host, username, password, label=None, card=None, conversation=None)` ->
+  `{name, host, username, label, last_used, created, continued}`. Without `card`: the host is checked like a
+  browser address, https only. With `card` (the token of the caller's own WAITING `login_request`
+  card): the host is the card's sealed one; a differing `host`, a card of another person, of another
+  chat, or an answered card is refused; then the card is answered and the agent's turn continues
+  ("The person saved a login for <host>. Sign in now." is the continuation's receipt line);
+  `continued` says so. Password at most 256.
+- `delete_site_login(name)` -> `{name}`; the stored password goes too; a deleted user loses all.
+- **Per agent and asked first (security review 2026-12-02, B4).** A login is used only by the
+  agents its person allowed (`Jarvis Site Login Agent`: login, person, host, agent, `no_ask`). One
+  saved from an agent's card or Logins tab (`save_site_login(..., agent)`, required without `card`)
+  is allowed for that agent only; `allow_site_login(name, login)` allows another (the person's
+  click in that agent's Logins tab). Logins saved before this rule have no agent. Every sign-in
+  parks a `login_consent` card "Sign in to <host> as <user name>?" (host read from the browser),
+  answered ONLY by `confirm_site_login(card, conversation, remember)` from the person's own app
+  (a Confirm click, a typed yes, a batch or a tool call runs nothing); `remember` = "Do not ask
+  again for this site and this agent" (`no_ask`), undone by `ask_before_sign_in(name, login)`. A
+  login this agent may not use parks the `login_request` card (save in the popup). An
+  impersonated session cannot save, allow or confirm.
+- **One-time cards.** The sealed call carries `kind`, `login_name`, `card_id` (random), `lease`
+  and `parked_at`, all under the seal. `act` refuses any of them without the request flag that
+  only `save_site_login` / `confirm_site_login` set. A consent card types at most once (its
+  `card_id` is used up under the counter row lock), only on the box it parked on (same lease),
+  only while the page is on the sealed host, and within 15 minutes.
+- **Limits (S1, S2).** Every attempt that sends the password counts, whatever the box answers, per
+  person and site across all agents: 3 an hour, 10 a day, then "tell the person to take control";
+  60 s pause after a failure (a box refusal, an error, or `still_on_login` after the submit).
+  Counted in `Jarvis Site Login Limit` (one row per person and site), read LOCKED inside
+  `txn.current_reads` and written in the same lock before the password is read, so the cache
+  clear cannot reset it and two parallel sign-ins cannot both pass. The look clean-up window
+  after a sign-in runs while the attempt is open and 10 s after it ENDS.
+- **Exact host only.** A login saved for `example.com` is used only on `example.com`: never on
+  `sub.example.com`, `examp1e.com` or `example.com.evil.net`. The lookup key is the host the pool
+  reports for the top page at the moment of the sign-in (https only; in `list` mode it must be on
+  the agent's sites), and the pool checks it again before typing (`host_mismatch`).
+- `computer_act` gains `action: "login"` with `username_ref`, `password_ref`, `submit` (default
+  true). The ERP picks the chatting person's most recently used login for that host and sends the
+  pool `{action: "login", host, username_ref, password_ref, username, password, submit}`. Model
+  answer: `{ok: true, signed_in_as, host, note?}`, never the page address; or `{done: false,
+  message}` with a fixed sentence: `host_mismatch` -> "The page changed before I could sign in. I did
+  not type the password."; `not_a_password_field`, `not_a_username_field`, `fields_not_in_one_form`,
+  `cross_origin_form` -> "I could not sign in on this page. I did not type the password."; `ok:
+  false` -> "The sign-in did not work. Look at the page to see why."; http page -> "This page does not
+  use https, so I will not sign in on it." Never the pool's own text, never a retry. After a failure
+  no second try with the password on that (person, agent, host) for 60 s ("The last sign-in on this
+  site did not work a moment ago..."); after 3 failures in a row the next sign-in parks a new request
+  card (the tool itself refuses a fourth try even if no card could be parked). For 10 s after a
+  sign-in, `computer_look`, `computer_browse` and `computer_act` drop input values from what they
+  return and mask the saved password in the text, title and address. Audit row: kind `login`, target `<host>` or `<host> <pool code>`, ok.
+- No saved login (or 3 failures): the gate parks a sign-in request (not in `_GATED_WRITES`, so no
+  armed, skill or auto mode runs it). At most one waiting request per (person, agent, host) and 3 per
+  chat per 10 minutes; else a plain refusal and no card. The model gets the parked result with
+  `preview.note`: "The person is being asked to sign in to <host> in a popup in Jarvis on the web.
+  Wait for them and end your turn: do not ask for the password in the chat and do not type it. You
+  will be told when the login is saved." Card DTO (`preview.card`, on the pending item with its
+  usual `token`):
+  `{kind: "login_request", headline: "Sign in to <host>", host, origin: "https://<host>",
+  page_title_untrusted, agent, agent_name, conversation, digest, rows: [{label: "Website", value:
+  origin}], text: {label: "Sign in", body}, doctype: "", count: 1, targets: [], extra: 0}`.
+  `host` and `origin` come only from the pool's page report; `page_title_untrusted` is page text
+  (control and format characters dropped, at most 120). No secret on it. Confirm, a typed "yes", a
+  batch approval or a direct execute refuse with "Use the Sign in button to add your login." and run
+  nothing; the card stays. Discard is the usual dismiss. Only `save_site_login(card=...)` answers it.
+
+**Operator switch: saved logins are OFF by default.** Site config key `computer_logins_enabled`
+(1 to switch on; missing or 0 is off; read by `computer.logins_enabled()`, and
+`computer.logins_available()` also needs `computer.available()`). While it is off:
+
+- `computer_act` with `action: "login"` answers `{done: false, message}` with "Signing in for the
+  person is not switched on here. Ask the person to take control of the computer and sign in
+  themselves." before any pool call; no card is parked, nothing is typed. `login_needs_request` is
+  false, so no request card can exist.
+- `save_site_login` is refused ("Saved logins are not switched on for this workspace.");
+  `list_site_logins` returns `[]`; `delete_site_login` still works.
+- `get_agent_limits()`, the AgentDTO and `get_computer` carry `logins_available: bool` (switch on and
+  the site offers the computer). The SPA never opens a sign-in dialog when it is false.
+- **Logins tab (2026-12-02).** Agent settings always have a "Logins" tab, for every person who may
+  use the agent, owner or shared. It lists
+  the viewer's OWN logins (site, user name, saved date) with Replace (same site and user name, a new
+  password) and Delete, and "Add login"; empty: "No saved logins yet.". While `logins_available` is
+  false the tab stays and shows only "Saved logins are not switched on for this site yet." (no list
+  call, no Add). A login saves in its own popup, never with the settings' Save. The Computer tab is
+  the owner's only and no longer holds the logins.
+- Persona: the sign-in sentences are replaced by "When a site needs a login, a code or a payment,
+  stop and ask the person to take control. Never ask for a password in the chat and never type one
+  yourself." The `computer_open` note drops the sign-in action too.
+- After flipping the key run `jarvis.chat.user_agent_sync.on_computer_switch_changed` once (like the
+  other computer keys): it marks every agent with the computer Pending and queues one push, which
+  re-renders the persona line.
+
+Plugin (the plugin repo owns it): `computer_act` schema adds `"login"` to `action` and the optional
+string args `username_ref`, `password_ref` and boolean `submit`; it never declares `username`,
+`password`, `host`, `agent`, `conversation`, `seal` or `page_title`. Description sentence: "To sign in
+on a page, use action login with the refs of the user name and password fields; the person's saved
+login is typed for you. Never ask for a password in the chat and never type one yourself. A one-time
+code or a payment needs the person to take control. If it says signing in is not switched on, ask
+the person to take control." It also declares `additionalProperties: false`.
+
+**Pool round 2 (ERP side).** Sign-in answer `{ok, submitted, url, title}`: `submitted: false` adds the
+note "I typed the login. Press the sign-in button on the page."; `username_ref` is optional (the user
+name is sent only with its ref); `not_a_post_form` reads as "I could not sign in on this page. I did
+not type the password." and `login_failed` as "The sign-in did not work. Look at the page to see why.",
+both with the 60 s pause and the three failure rule. A screenshot answer `{masked: true}` returns no
+image, only `{masked: true, note}`. `get_preview` returns `{image, at, masked}` (pool header
+`X-Masked`). `take_control` sets control and asks for the link again once on 423 `agent_in_control`,
+then answers "The agent is working on the computer right now. Try again in a moment."; `watch` on 429
+`too_many_viewers` answers "Too many windows are watching this computer. Close one and try again.";
+`watch` no longer extends the computer's idle time. Acquire 400 `any_public_disabled` answers "Opening
+any public website is not switched on here. Ask your admin, or choose 'Only these sites' for this
+agent." (and the usual could-not-open instruction for the model).
+
+## Amendments 18 (send refusal codes)
+
+Nothing above is renamed or removed. A refused `send_message` on an agent thread used to answer
+every cause with `reason: "agent_unavailable"`, which hid the Agents panel even for a used-up
+budget. It now answers one code per cause, with the plain sentence of the refusal in `message`:
+
+| `reason` | Cause | Thread |
+|---|---|---|
+| `agent_deleted` | The agent was deleted. | Locked: the panel goes, the thread stays readable. |
+| `agent_unshared` | The person can no longer use the agent (unshared, or not theirs). | Locked, as above. |
+| `agent_off` | The agent is switched off, or custom agents are off on the site. | Notice, panel stays. |
+| `agent_not_ready` | The agent is on but still syncing (`UserAgentNotReadyError`). | Notice, panel stays. |
+| `budget_used` | The person used all their runs of the agent today. | Notice, panel stays. |
+| `busy` | Any other refusal: the plan gate, the run counter unavailable, a failed sync. | Notice, panel stays. |
+
+The old `agent_unavailable` is no longer sent. The SPA still treats it as `agent_deleted`, so
+an older server keeps working. The mapping is `door.refusal_code`; the SPA side is
+`refusalLocksThread` in `lib/agentThread.js`.
+
+## Amendments 19 (reliability fixes: one run at a time, approval age, budget on scheduled runs, access re-check, link limits)
+
+- **One run of a routine at a time (R6).** `runner.start` refuses a new run while the routine
+  has a run in `queued`, `running` or `waiting_approval`, for every trigger, and `retry` does the
+  same. The routine row is locked (`for_update`) before the check and the run row is inserted in
+  the same transaction, so two starts in parallel cannot both pass. A refusal raises
+  `runner.RoutineBusy` (a `ValidationError`) with "This routine is already running. Wait for it
+  to finish, or stop it first." "Run now" shows it. A schedule or document-event start that hits
+  it is skipped (`triggers._start`): one log line, no notice, no Error Log row. The dedupe key
+  check still comes first, so a repeated slot returns its first run. The never-twice key stays
+  `<step_no>:<index>` inside one run lineage (retries copy it); making it hold across separate
+  runs needs a stored per-routine key and is not part of this change.
+- **An approval has an age (R7).** `steps.plan.APPROVAL_MAX_AGE` is 24 hours from the approval's
+  `decided_at`. A write step refuses an older approval ("This approval is more than 24 hours old.
+  Approve again."). `retry` of a `stopped` run never reuses a gate snapshot, and neither does a
+  retry whose approval is older than 24 hours: it starts again at the gate, which asks again
+  (outputs from the gate on are dropped, committed keys are kept, so nothing is written twice).
+  A retry of a `failed` run within 24 hours is unchanged.
+- **Scheduled agent runs use the daily budget (R9).** The schedule sweep calls
+  `door.admit(agent, owner, kind="routine")` before `start_run`, and `door.refund` when the run
+  does not start. At the limit the run is skipped: the card shows code `budget_used`, a log line is
+  written and the owner gets the usual notice ("Scheduled run skipped: this agent has used all its
+  runs for today. It will run again at its next scheduled time.").
+- **Access is checked before every routine step (R10).** `runner._drive` calls `access.may_use`
+  for the run person before each step, not only at the start. Unshared, disabled agent or disabled
+  person: the run fails with "The run person cannot use this agent now, so the run stopped." and
+  no later step runs.
+- **Telegram link limits (R11).** Each sender keeps its limit of 5 tries per hour. The bot-wide
+  counter of failed claims is now a flood guard only: `channels.MAX_ACCOUNT_TRIES` is 500 per hour
+  (was 50), so a few strangers cannot lock out a person holding a valid code. The refusal says
+  when to try again: "Too many tries. Try again in N minutes, then get a new code in Jarvis."
+  (`channels.TOO_MANY` is now a template; N is the time left on the counter that blocked).
+
+### Round 3 (fixes after the round 2 browser test)
+
+Nothing above is renamed or removed.
+
+- **Concurrency.** `hand_back`, `take_control` and `close_computer` read the session row with a row
+  lock inside the request and replay once or twice on a snapshot conflict (`jarvis.chat.txn`), so two
+  calls at once both answer normally. A repeat is a success with the same answer shape: a second hand
+  back writes and audits nothing, a second close finds nothing open. The pool's `control` call is
+  idempotent. The viewer window sends one hand back per close (one call in flight, shared by the X,
+  the unmount and the late take-over) and shows "Could not hand back. Click Hand back on the Computer
+  card." when it fails.
+- **Who holds control.** The pool decides. `get_computer` makes the row follow the pool's `control`
+  (under the row lock). The agent's computer tools no longer refuse on the row: they call the pool
+  and its 423 is the refusal ("You are in control of the computer right now..."); the row then follows.
+  A refusal because the person is in control writes no activity row (it never reached the page).
+  The pool gives control back by itself: the last control window closed for `control_grace_s` (30 s,
+  a reload reconnects inside it), or no control window opened within `control_claim_s` (120 s) of the
+  take-over; it revokes the take-over links and logs `control_returned reason=viewer_gone` (or
+  `never_connected`). An open viewer in control mode falls back to watch mode with "Control went back
+  to the agent."
+- **`get_preview` after the close** answers `{ok: true, data: {image: null, at: null, closed: true}}`
+  (no error status, no pool call) for a closed computer or one the pool lost. The Computer card stops
+  its picture timer before it sends the close, and stops it when a picture answer says `closed`.
+
+## Amendments 20 (core tools and extras)
+
+Owner decision of 2026-11-30 (`plans/2026-11-29-agents-architecture-proposal.md`, section 10).
+"The lesser tools the more accuracy": the two broad levels (46 and 57 tools) become a small core
+plus per-agent extras. Supersedes the tool lists of Amendments 13 (`CURATED_WRITES` is gone).
+
+**The core** (one source: `user_agents.CORE_READ`, `CORE_CHANGE`; `level_tools` returns them):
+
+| Level | Tools |
+|---|---|
+| Read only (6) | `get_schema`, `get_list`, `get_doc`, `query`, `run_report`, `get_report_filters` |
+| Can make changes (12) | the 6, and `create_doc`, `update_doc`, `delete_doc`, `submit_doc`, `cancel_doc`, `run_method` |
+| Custom | the owner's picks, unchanged. No extra applies to a Custom agent |
+
+Every change tool is in `api._GATED_WRITES`: each call stops at the confirm card. The six reads
+are pure reads, so Telegram keeps them and refuses the six changes with the existing sentence.
+
+**Extras** (`ability_tools(row)` = core + `addon_tools(row)`; `effective_tools` adds memory and
+the computer as before). Level agents only. Stored as Check fields on `Jarvis User Agent`,
+saved by `update_agent` (`UPDATE_KEYS`), shown in the AgentDTO and in `SYNC_FIELDS`:
+
+| Extra | Field | Tools | Default |
+|---|---|---|---|
+| Memory | `memory_enabled` | `recall`, `remember` | on (unchanged) |
+| Computer | `computer` | the nine `computer_*` tools | off (unchanged, its logic is not touched) |
+| Routines | `routines_enabled` | `propose_routine`, `save_routine` (own web thread only) | on |
+| Connected apps | `apps_enabled` | `list_connector_actions`, `call_connector` | on, and given only while the site has an enabled connector (`user_agents.connectors_available`) |
+| Files and exports | `files_enabled` | `read_file`, `export_excel`, `download_pdf` | always on (Amendments 32) |
+
+The allowlist is built from the agent row and the site, never from the person chatting (one list
+per agent is pushed). The broker still decides per call which apps the person has connected, and
+it still keeps writes to Can make changes. A connector added, removed or switched on or off sends
+the level agents with the apps switch back to Pending and queues one push
+(`user_agent_sync.on_connector_changed`, `doc_events`). A row read without a switch field gets the
+default (`addon_on`). `DOMAIN_TOOLS` is an empty hook for role-domain packs (`{domain: (tools)}`),
+used only when a row names a `domain`; no domain is built yet. No data patch: the new Check fields
+have their defaults on every existing row.
+
+**Existing agents.** The feature is unreleased. Agents at Read only and Can make changes get the
+new lists at their next sync, and no row is moved to Custom. Custom agents are untouched. A saved
+routine that uses a tool its agent no longer has (for example an e-mail step) stops at the next
+check with the plain sentence for the level.
+
+**Coverage with the core** (decision T2: no dedicated tools for comments, tags, assignments).
+Each row was run as a person without the System Manager role.
+
+| Job | How the core does it | Allowed? |
+|---|---|---|
+| Add a comment | `create_doc` on `Comment` with `reference_doctype`, `reference_name`, `content` (and `comment_type` "Comment") | Yes. A Comment is create-restricted to System Manager by its DocPerm, so `create_doc` takes a narrow path: only those four keys, type "Comment" only, and READ on the record (what `add_comment` checked). The author is the session user, never a value from the call |
+| Edit a comment | `run_method` `frappe.desk.form.utils.update_comment` (name, content) | Not usable: the agent cannot read comments (`get_list` on Comment needs System Manager), so it cannot find the name. Future add-on `get_comments` |
+| Read comments | none | No. Add-on later: `get_comments` |
+| Add or remove a tag | `run_method` `frappe.desk.doctype.tag.tag.add_tag` / `remove_tag` (tag, dt, dn) | Yes. Frappe checks WRITE on the record inside the tag helper |
+| Assign | `run_method` `frappe.desk.form.assign_to.add` (`args`: doctype, name, assign_to list, description) | Yes. Checks READ, shares with the assignee, notifies. `create_doc` on `ToDo` with a reference also works as a plain task: it now needs READ on the record it points at, and does not share or notify |
+| Unassign | `run_method` `frappe.desk.form.assign_to.remove` (doctype, name, assign_to) | Yes |
+| Attach a file to a record | none safe: a `File` create does not check write on the target | No. Add-on later: `attach_to_doc` (with the files extra) |
+| Send an e-mail | none | Not in the core. Future add-on `send_email`. `run_method` can technically reach `frappe.core.doctype.communication.email.make`; the persona says the agent is not set up for it, and the confirm card shows the call. See the open question in the report |
+| Apply a workflow action | `run_method` `frappe.model.workflow.apply_workflow` (doc, action) | Yes. `_workflow_edit` passes it on purpose; Frappe checks the transition, role and self-approval |
+| Amend | none: `create_doc` refuses `amended_from` | No. Future add-on `amend_doc` |
+
+**`run_method` for a level agent** (security review, `tools/_level_methods.py`). A confirm card is
+not a guard on its own, so an agent at Can make changes may call only `LEVEL_METHODS`, judged
+inside `run_method` (and again when the card is parked and when it is confirmed, from the agent the
+conversation is bound to) against the resolved function, never the model's text. The agent comes
+from the session key (or the routine run flag), never from an argument; an agent that cannot be
+found is refused. Read only has none. Anything else gets the T3 sentence.
+
+| `LEVEL_METHODS` entry | Why it is there |
+|---|---|
+| `frappe.desk.doctype.tag.tag.add_tag`, `remove_tag` | tags; Frappe checks write on the record |
+| `frappe.desk.form.assign_to.add`, `remove` | assign and unassign; checks read, shares, notifies |
+| `frappe.model.workflow.apply_workflow` | a workflow action; transition, role and self-approval are checked |
+| a document method (`doctype` + `name`) | only when Frappe marks it whitelisted (existing check) AND the person may write the record |
+
+The method string must BE the listed path, character for character: a spelling that only
+normalises to one (casing, spaces, leading, trailing or extra dots) is refused, never rewritten, so
+the path checked, parked, sealed, shown on the card and run is one string. A path whose site
+override differs, or whose function is not the listed one, is refused. A document method is judged
+the way the runner runs it: the document loaded by the same `frappe.get_doc`, the attribute of that
+object, whitelisted on its controller function, and write permission on that record. Amend has no whitelisted Frappe function, so it is not in the list (it stays "not in the
+core"). A Custom agent that picked `run_method` keeps today's behaviour: any whitelisted function,
+the blocklist, the brake and the confirm card, unchanged. For every agent `run_method` is still
+the same tool with the same guards; only the level agents' reach is narrowed.
+
+**Pointer records** (`create_doc.REFERENCES`): a ToDo (`reference_type`/`reference_name`) and a
+Comment (`reference_doctype`/`reference_name`) need READ on the record they point at, a Tag Link
+(`document_type`/`document_name`) needs WRITE, as `assign_to`, `add_comment` and `add_tag` check.
+Checked on create (single, batch, held) and on update (single and bulk, `update_doc`) against the
+values as they will be stored after the merge, only when a pointer field is in the changes.
+
+**Confirm cards stay plain.** `confirm_card._core_shape_card` recognises exact shapes only (any
+extra key keeps the generic card): `create_doc` Comment: "Add a comment to Sales Order SO-1" with
+the text; `create_doc` ToDo with a reference, or `assign_to.add`: "Assign Customer Acme to
+ann@example.com"; `assign_to.remove`: "Take ann@example.com off Customer Acme"; `add_tag` and
+`remove_tag`: "Add the tag vip to Customer Acme"; `apply_workflow`: "Approve Leave Application
+HR-LAP-1". The method is matched on what the site resolves (`_call_paths`), not on the typed text.
+
+**Persona** (`user_agent_sync.ABOUT_YOU`): Read only "You can read records and run reports."
+Can make changes: "You can also create, update, delete, submit and cancel records, and run record
+actions. Jarvis shows the person a card before anything is written. Do it right away; do not ask
+them to confirm in words." plus `HOW_TO`, one block of at most 500 characters for Can make changes
+only (comments, tags, assignments, workflow steps, by record type and method, no tool names). The
+tool descriptions live in the plugin repository, so the block carries the shapes itself. Both
+levels keep "Never mention tool names" and "You cannot create or change agents".
+
+**Decisions.** T1 core 12 as listed (OWNER). T2 comments, tags and assignments through
+create/update/run_method (OWNER). T3 (ASSUMED): a tool the agent does not have, or an extra that
+is off, answers "This agent is not set up for that. The person can ask the main Jarvis chat, or
+change what this agent can do in its settings." (`user_agents.NOT_SET_UP`); Read only keeps "can
+only read, switch to Can make changes" for the six change tools. The persona gives the same rule:
+say it is not set up, point to the main chat or the settings, never claim it was done. T4
+(ASSUMED): defaults as in the table. T5: the nine computer tools stay separate; with the core the
+64 cap is not reached by a level agent, so it stays as a guard for Custom.
+
+**UI.** Settings dialog: the ability control reads "Reads records and runs reports." and "Also
+creates, updates, deletes, submits and cancels records."; an "Extras" section with three switches
+(Routines, Connected apps, Files and exports) and one line of help each, saved with the other
+fields in one `update_agent` call, hidden for Custom. The wizard keeps its steps; defaults apply.
+`card.level_lines` (the AgentDTO `abilities` and the create-agent card) uses plain action words and
+adds one line per extra that is on.
+
+## Amendments 21 (the agent knows itself; one level)
+
+Owner decisions of 2026-11-30 after a live chat in which an agent said it could not set up a
+routine or message the person on Telegram, spoke in internal words and showed a raw error.
+Supersedes the level parts of Amendments 13, 15 and 20 (the tool lists of Amendments 20 stay).
+Nothing is renamed or removed from the DTOs; `ability` is accepted and ignored.
+
+**One level (A).** Every agent has the core 12 tools (`CORE_READ` + `CORE_CHANGE`) plus its extras.
+`user_agents.level_of` reads a stored "Read only" as "Can make changes", so existing level rows get
+the core 12 at their next sync with no patch. `ability_level` stays a stored field; new rows are
+stored "Can make changes". A row with a tool list stays Custom (a legacy agent: its picks, and the
+routines switch). ASSUMED: the owner moves the three Custom test agents by hand; the Custom code
+path keeps working until then. `create_agent` and `update_agent` accept `ability` and ignore it;
+`propose_agent` and `save_agent` too. The settings dialog and the create wizard have no level control
+(the wizard lists what every agent does); the AgentDTO keeps `ability` ("change" or "custom"),
+`ability_label` ("Standard" or "Custom"), `can_change` and `abilities`. The level-change save card
+is gone (`ability_changed` only when a Custom agent becomes standard).
+
+**Every change asks, in every mode (B).** `api._AGENT_ALWAYS_CARD` (`create_doc`, `update_doc`,
+`delete_doc`, `submit_doc`, `cancel_doc`, `run_method`) joins `_must_card` in `_run_tool` whenever
+the call is in a user agent's session (`user_agents.agent_context`, not a routine run): auto mode,
+"confirm all", an armed macro and an approved skill run all fall through to the card, single and
+batch. A routine run is not a session: its writes still wait on the routine's `gate.approval`.
+Telegram keeps the six reading tools only (`TELEGRAM_READ_ONLY`). Proof:
+`test_agents_self_knowledge.TestEveryChangeAsksInAnAgentChat`.
+
+**One composer, one budget (D).** `chat/agent_persona.py` builds the body: `frame`, `style`,
+`trust`, `self`, `jobs`, `computer` (or the shell and browser lines), `rules`, then
+"Your owner's instructions:" and the owner's text. `FRAMEWORK_BUDGET` is the character target
+for the framework part of a default agent and `FRAMEWORK_CEILING` the ceiling for the fullest
+one (2,400 and 3,000 until Amendments 26, then 3,000 and 3,800); the tests check every combination of the switches. Real numbers on 2026-11-30: a plain new
+agent 2,171 characters; with memory, the computer (any site, logins on), Telegram and every switch
+2,969; the legacy Custom test agent "F0 Sales Helper" 2,587. The owner's own text follows. "Your owner's own permissions"
+is now "the permissions of the person you are talking to"; "say you cannot do that here" is gone
+(the `self` section says what the agent cannot do and where the owner switches it on).
+
+- `style` (C) is the only style block: lead with the answer, one to three short sentences, no
+  notes, caveats or offers unless they change what the person does next, never repeat the request
+  or list the steps, one line after an action, a table or list only when asked, no headings or bold
+  in short answers.
+- `self` is built from the effective tools and the row, never per agent by hand: what it can do now
+  (read and report; create, update, delete, submit, cancel with a card; comments; tags, assignments
+  and workflow steps; email only for a legacy Custom agent that has it; memory; the computer;
+  routines; connected apps; files and exports); what it cannot, and for the extras the owner can
+  switch on where ("settings (the gear)": Extras for routines, connected apps, files and exports;
+  Computer for the computer; a legacy Custom agent: the main Jarvis chat); its Telegram bot (read
+  only there); how routines tell the person; "You cannot create or change agents".
+- `jobs`: the card rule ("Jarvis shows the person a card before any change is saved: do it right
+  away, never ask them to confirm in words") for any agent with a gated write tool, and the
+  recipe of the everyday jobs by the tools it has (comment: `create_doc`; tag, assignment and
+  workflow step: `run_method`), so a Custom agent with `create_doc` also learns the Comment shape.
+- `rules` is the one sentence that names the words an agent must not say (tool, API, Control UI,
+  scheduler, cron, doctype, an error name, a login id), asks for "record type", forbids sending the
+  owner to an admin for what the settings do and suggesting ERP permission changes unless asked, and
+  explains the bracket line. The word scan of the tests skips exactly this sentence and the recipe of
+  `jobs`; it never skips tool names.
+- No section is person-specific: the persona is shared by everyone who uses a shared agent.
+
+**Who is chatting.** `agent_notes.read(conv)` adds one live note for a conversation bound to a user
+agent (`agent_persona.agent_self_notes`), folded by the turn builder into the trusted `[Context:
+...; notes: ...]` bracket, fresh every turn, never stored (`agent_notes.clear` ignores its id
+`agent-self`). The owner: "you are talking to your owner, who can change your settings with the gear
+in your panel". A shared person: their display name, "who cannot change your settings; your owner
+<display name> can". Display names only: a name that is empty or looks like an e-mail address, and
+any bracket, quote or colon in a name, never reach the line. With a Telegram bot it adds "their
+Telegram is linked" or "not linked" (per person). A Telegram session has no bracket; there the agent
+only reads.
+
+**Routines for every agent.** `routines_enabled` (default on) applies to a Custom agent too:
+`addon_tools` gives it the two routine tools, put after its picks (the switch decides them, a pick
+of them is ignored), and the settings dialog shows the Routines switch for it. A Custom agent whose
+picks leave no room under the 64 cap (`user_agents.routines_fit`) starts with the switch off and
+cannot switch it on ("too many other things"); `tool_refusal` says `ROUTINES_NO_ROOM`. The routine
+tools stay refused on Telegram and in a routine run. Custom agents get the tools at their next sync.
+`propose_routine` called with neither a template nor steps returns `how_to` (`builder.routine_guide`:
+trigger shapes, the step library, the rules, the templates with their answers), because an agent in
+its own chat cannot reach the builder guide.
+
+**Tell me every day (4).** `notify.owner` is no longer gated: it needs no `gate.approval`, because it
+only tells the run's own person, with escaped, capped text. Params: `template` (`{title}`,
+`{count}`) and/or `body_from` (`out.key` of an earlier text, e.g. a `think.json` output). The text is
+plain (markup stripped, line breaks kept, control characters dropped) and at most 1,500 characters
+(`flow.notice_text`). The person is always `run_user`, never a value from a model or a param
+(`to` is refused by the schema). Delivery (`runner._notify`): a Notification Log (the bell) and, when
+the agent has a Telegram bot on and the person linked it, `channels.send` to that person's own chat
+only (`subject\ntext`, 4,096 characters). A step with `body_from` that resolved to no text fails with
+"The summary step did not give any text to send." when there is no template. Starter template
+`daily_summary` ("Daily summary to me"): `erp.list` of a record type (questions: `doctype`,
+`fields`, `filters`), `think.json` into `{text}`, `notify.owner` with `body_from: summary.text`; the
+trigger is `0 9 * * *` and the caller replaces it. The summary is not checked against the records by
+`names_and_numbers_from_input` (it has no name fields to match): it goes to the person who owns the
+routine only.
+
+**Plain errors (5).** For a user agent's session `api.call_tool` runs a failed answer through
+`agent_errors.plain` last, after the real code was recorded for the admin feed. The model gets a
+stable code (`not_allowed`, `invalid_request`, `try_again`, `too_slow`, `too_large`,
+`email_not_set_up`, `switched_off`, else `failed`) and one plain sentence: "You do not have permission
+to <action> <record type> records in the ERP." for a permission error; for any other text the class
+name, the person's login id and the word doctype are removed; `hint` and `detail` are dropped. Other
+sessions are untouched. A Custom agent's refusal says "This agent is not set up for that. Its owner
+can ask the main Jarvis chat to change what it can do." (`CUSTOM_NOT_SET_UP`): no tool name. The
+routines switch has its own sentence (`ROUTINES_OFF`).
+
+**The continuation prompt (6).** After a confirmed card the continuation quotes only the user
+messages of the CURRENT request, at most 3 (`_REQUESTS_LIMIT`): the messages typed after the settled
+card, the message that started the card's turn (the newest before it) and, when that one is only an
+acknowledgement, the substantive one before it. The lead-in says anything not listed was already
+answered and must not be listed or redone. A conversation with no settled card keeps its newest 3.
+Applies to every chat, root chat included.
+
+**The computer opens without a card for its owner (F).** `computer_open` still sits in
+`_GATED_WRITES` and `_BRAKE`, but the gate runs it at once (like the reuse of a live computer) when
+`computer.opens_directly()`: the chatting person owns the agent and its new switch
+`computer_ask_first` (Check, default 0, in `update_agent`, the AgentDTO and the Computer section of
+the settings, "Ask before opening the computer") is off. The files are still read as the person,
+the sites mode applies, the audit row is written, the busy or unreachable sentence and the 60 second
+pause hold, and the call is web chat only (not Telegram, not a routine). The result carries `say`:
+"Tell the person in one short line that you are opening your computer." (not when a live computer is
+reused). ASSUMED safety exception: when the chatting person is NOT the owner (a shared agent), the
+card still shows once per computer session, because the owner chose the site list and the person
+brings their own ERP access. Switching `computer_ask_first` on brings the card back for the owner
+(sealed digest and lists as before).
+
+ASSUMED (RC26b, the coordinator's security review): only an open with NO files is direct. A call
+that copies the person's files into the box always asks, also for the owner and also into a computer
+that is already open (`computer.opens_directly` is false when `files` is not empty). The card is
+sealed to the exact file list as before; its headline is "Copy these files to the computer?" and its
+rows are the file names (`CARD_FILES`) and "This agent can open:" with the sites mode or list
+(`CARD_SITES`); the usual "Open the computer?" card (sites row first) stays for a shared person or an
+agent that asks first, when no files are named. Once confirmed the computer opens, if it is not open,
+and the files are copied. The model reads that the person is being asked to confirm the files and
+must wait (`computer.FILES_WAIT`).
+
+**The computer for all agents (G).** With one level the tool cap is not reached by a standard agent
+(12 + routines 2 + memory 2 + computer 9). A new agent gets the computer when the site offers it
+(unchanged). `jarvis.agents.computer.enable_for_all()` (an operator's one-off, not a patch:
+`bench --site <site> execute jarvis.agents.computer.enable_for_all`) switches it on for every
+enabled agent that has it off and whose tools fit, setting "any public website" where the list was
+empty, and returns `{"changed": [names], "skipped": {name: reason}}`.
+
+**A new agent's model (E).** `create_agent` sets `anthropic/claude-sonnet-5` as the model when
+`card.models_offered()` lists it, unless the caller passes `model_ref`; nothing changes when it is
+not offered or the pool cannot be read.
+
+**Live-test fixes, 2026-11-30 (second round).** From `tools/e2e-agents-selfknowledge-2026-11-30/RESULTS.md`:
+
+- **Where a routine's message arrives.** The persona holds the agent-wide sentence
+  (`agent_persona.ARRIVES_NO_BOT`: "A routine's message arrives in Jarvis (the bell). I have no
+  Telegram bot, so it does not arrive on Telegram."). With a bot, the persona points to the per-turn
+  who-is-chatting note, which now carries the full ready sentence for that person: linked ("It arrives
+  in Jarvis and on your Telegram."), not linked ("It arrives in Jarvis. Link your Telegram in the
+  Telegram part of my panel to get it there too."), and for a shared person who is not linked a
+  sentence with no panel step (the Telegram part of the panel is the owner's). FINDING: the app has no
+  switch for an agent's Telegram bot (the settings dialog has none; `telegram_enabled` and the bot token
+  are set through `update_agent`), so the persona never says "switch on Telegram in my settings".
+- **Schedule words.** `jarvis/agents/schedule_text.words(cron, tz, own_tz, hour12)` gives
+  `(text, custom)`: "Every day at 9:00 AM", "Every weekday at ...", "Every Monday at ...", "Every hour",
+  "Every 15 minutes", "On the 1st of every month at ...", else "On a custom schedule" (custom). The zone
+  is added only when it differs from the person's own. The clock is 12-hour unless the site time format
+  is "HH:mm" (Frappe's default "HH:mm:ss" is not a choice, so it stays 12-hour). The routine card's
+  `trigger` has `text` (plain), `schedule_text` and `schedule_custom` beside the raw `cron` (the card
+  shows the raw text only as a small second line when custom); `RoutineDTO.trigger.schedule_text`
+  is the same words; `propose_routine`'s `when` is plain too. The frontend twin is
+  `frontend/src/lib/agentRoutineWhen.js` (same table).
+- **What can you do.** `agent_persona.summary_line` builds one line ("In short: I read and change your
+  ERP records (each asks you on a card), run scheduled routines, remember things, use my own
+  computer (browse the web, run code), and use your apps.") from the effective tools; a capability that
+  is off is never named, "make files and exports" only with the files extra. The `self` section tells
+  the agent to answer with that line only. The "You can:" list keeps the record, comment, tag, assign
+  and workflow items; the rest moved into the line. The style block says "at most 40 words unless a
+  list was asked for" (the old "one to three short sentences" is gone).
+- **The computer search.** The persona says to write "Opening my computer." before the first step;
+  the open answer's `say` repeats the same words (`computer.OPENING_LINE`, `SAY_OPENING`). A web search
+  opens the Google search page, reads the results with the look step, reports what the results page
+  shows and opens no other site unless asked; on a robot check it says so in one sentence and uses Bing.
+  Measured on this host: Google answers a headless browser with its "unusual traffic" page
+  (`/sorry/index`); Bing returns results; DuckDuckGo answers 418.
+- **The comment call.** The first `create_doc` of the live test used `doc` (JSON text) and was refused
+  ("values must be a non-empty dict"), so its row read "error" before the second call parked the card.
+  A parked card is a "pending" row, never an error. `create_doc.fold_common_shapes` (run by
+  `_parse_args`) now folds `doc` (dict or text, with its own `doctype`), `values` as text, `comment`
+  for `content` and a Comment's fields given flat into `values`, so the first call parks.
+- Budget numbers after this round: default agent 2,091 characters; fullest 3,000 (ceiling 3,000).
+
+## Amendments 22 (box round three, search site, Telegram switch; 2026-11-30)
+
+Additive. Supersedes the "FINDING" sentence of the second live-test round: the settings dialog now has
+the Telegram switch.
+
+- **The person can close the browser.** `get_computer` (and `view`) carry `browser`: `open`, `closed` or
+  "" (computer not ready). `closed` is normal, never an error: the agent's next page action opens the
+  window again. A browser answer with `browser_reopened: true` adds the note "The browser was closed and
+  I opened it again." to the result of `computer_browse`, `computer_look` (after the page-is-data note)
+  and `computer_act`.
+- **Pool codes.** 409 `browser_restarted` (click, type, press, login, upload are not replayed) reads "The
+  browser was closed. I opened it again; look at the page and try once more." It leaves no audit row
+  at all (what was asked never ran, as with a refusal because the person holds control), no sign-in
+  failure count and no sign-in pause. A sign-in while the status says `browser: "closed"` (no page) reads
+  "The browser was closed. Open the page again, then sign in." with the same no-row, no-pause rule. 503 `browser_busy` reads
+  "The browser is starting. Try again in a moment." (an ordinary failed row; also no sign-in pause).
+- **Upload.** `computer_act` with `action: "upload"`, `ref` (the file field) and `path` (one file directly
+  in `/work/uploads`, checked as text by the ERP before the pool is called; the box enforces it too). No
+  new tool; audit kind `act`, target `upload <ref>` (never the path). The answer is `{ok, url, title,
+  file}`. Status 507 and code `too_large` of an upload (only) read "That file is too big to attach."; every other failure
+  reads "The computer could not do that." A 404 `not_found` is ambiguous in the pool (a missing file, or
+  a computer that is gone), so the ERP asks the computer's status: still there means the file is
+  missing (plain refusal, the computer stays open); gone means closed as before. The persona says:
+  "To attach a file, put it in /work/uploads and use the attach action; page file pickers do not open."
+  (The action's name in the tool schema is `upload`; its description says "attach one file".)
+- **The first search site per server.** Site config `computer_search`: `google` (default), `bing` or
+  `duckduckgo` (case and spaces ignored; anything else reads as `google`). The computer text names that
+  site's results page (`https://www.google.com/search?q=...`, `https://www.bing.com/search?q=...`,
+  `https://duckduckgo.com/?q=...`); only `google` adds the robot check way out to Bing. Operator value
+  like the other computer keys: after changing it run `jarvis.chat.user_agent_sync.on_computer_switch_changed`
+  (it marks every enabled agent with the computer Pending and queues one push, so the new wording reaches
+  them). Budgets hold for all three values (`FRAMEWORK_CEILING` 3,000; fullest agent 2,997 with `google`).
+- **Telegram switch.** The owner's settings dialog has a Telegram section: a switch "Let people reach this
+  agent on Telegram" and, while it is on, the bot token (password field; "A token is saved" with Replace
+  when one exists; never rendered). It saves through `update_agent` (`telegram_enabled`,
+  `telegram_bot_token`). `AgentDTO.telegram` gains `token_set` (bool; true only for the owner, only when a
+  token is stored; the token itself is never in a DTO). The backend's plain refusals show as they are
+  (token shape, another agent's bot, "Add the Telegram bot token from BotFather first."); a server that
+  cannot run the bot answers through the sync (`user_agent_telegram_unsupported`, `telegram_guard_missing`,
+  `telegram_policy_unreadable`), whose sentence the dialog shows in the Telegram section and as a toast
+  after the save.
+- **Where a routine's message arrives (no bot).** The persona holds the same-for-everyone part
+  (`ARRIVES_NO_BOT`: "A routine's message arrives in Jarvis (the bell). For Telegram, use the note about
+  who you are talking to."). The per-turn who-is-chatting note carries the rest while the agent has
+  routines and no bot: for the owner `ARRIVES_OFF_OWNER` ("... To get it on Telegram too, switch on
+  Telegram in my settings (the gear) and link your Telegram."), for a shared person `ARRIVES_OFF_SHARED`
+  ("... To get it on Telegram too, my owner can switch on Telegram for me.").
+
+## Amendments 23 (the agent does its own things from the chat; 2026-12-01)
+
+Live test 2026-12-01: asked "can you run the routine for testing?", the agent answered that it had no
+run-now action and sent the person to the Agents page. Cause: its two routine tools could only check and
+save a routine; the persona said a routine "starts switched off until the person switches it on in the
+Routines part of your panel"; the tool notes and the plugin description said "the user switches it on
+from the Agents page".
+
+- **Routine actions, no new tool.** `propose_routine` gains `action`: `check` (default, as before),
+  `list` (the person's routines on this agent plus, for a shared person, the owner's as templates: id,
+  title, on, when, next run, last run in words, yours) and `runs` (the last 5 runs of this agent's
+  routines, of one `routine` when named, each in words: state, steps, error). `save_routine` gains
+  `action`: `save` (default, as before), `run`, `off`, `stop`, `on`, `schedule` (with `trigger` of type
+  `schedule` or `manual`), `delete`, and `routine` (id or exact title). The tool count is unchanged.
+- **Safety rules (ASSUMED, lead's decisions).** (a) `run` needs no card; the run still parks every change
+  at its approval gate. (b) `on`, `schedule` and `delete` park a confirm card (kind `change`: headline,
+  routine, when, first run or new schedule) in every mode (`save_routine` stays in `_BRAKE`); `off` and
+  `stop` need none. (c) A run from the chat is `runner.start(trigger="manual")`, the panel's Run now: same
+  run log, budget (`door.admit`), starts per hour and one run at a time. (d) Only an interactive web chat
+  of the agent with a person who may use it (`self_routines.chat_scope`): a Telegram key, a routine run, a
+  scheduled agent turn (`agent_initiated` chat, same key shape) and the main chat are refused. (e) Only the
+  agent's own routines, and only the person's own (`routine_owner`); a shared person cannot change the
+  owner's (templates), the owner cannot change a shared person's copy, another agent's routine is "not
+  found".
+- **The gate.** `api._run_tool` lets `save_routine` with `action` in `run`/`off`/`stop` skip the park only
+  when `self_routines.no_card` is true (positive check, any error is false); everything else parks.
+  `builder.precheck` seals a carded action as `{action, routine, agent, seen}` (+ `trigger`), where `seen`
+  is the routine's `modified`: Confirm refuses a routine changed since the card. The body of a carded
+  action refuses an agent session (`_begin`), so it runs only from Confirm.
+- **Run results.** `run` answers the run id and "Started. The result will appear in this chat." The run
+  keeps the conversation (`steps.CHAT_KEY` in `state_json`; a panel run, a schedule, a trigger and a retry
+  keep none). `run_reply.tell` (called by `runner._finish` and the gate park) posts ONE assistant message there
+  when the run waits for approval (once per request), completes, fails or stops (once): written by the app, no
+  model turn, at most 600 characters, skipped for a deleted or archived chat, another person's chat or a
+  person who lost the agent. The agent's session never sees it, so `agent_notes` carries one short line into the
+  next turn. The bell and the linked Telegram notices are unchanged.
+- **Persona: environment and do it yourself.** The frame says what the agent is and whose rights it uses
+  ("a Jarvis agent working in this company's ERP with the rights of the person chatting with you"), where
+  it runs (Jarvis chat; Telegram once linked, read only), what it can do (routines: "make routines and run,
+  switch, reschedule, stop or delete them") and "Never send the person to a screen for what you can do.
+  Only they can: ..." with the list built from the switches (`person_only`): approve routine changes
+  (routines), link their Telegram (Telegram on), connect their own apps (connector tools), your settings
+  and sharing (owner, the gear). A code or a payment on the computer stays in the computer section. Date
+  and time are already in every turn's context line, so the persona does not repeat them. Sizes: default
+  2,030 to 2,035 characters (about 509 tokens); fullest (google) 2,999 to 2,998 (about 750 tokens).
+
+## Amendments 24 (the agent's whole own surface from the chat; 2026-12-01)
+
+Owner, 2026-12-01: "make sure agents has its own tools, like running routine, creating routine,
+configuring, connecting apps: anything can be done via chat also."
+
+- **One new tool, `my_settings`**, on every agent (a reserved block like the memory pair: never picked,
+  never stored, `user_agents.SETTINGS_TOOLS`; counted in the caps). The builder tools stay refused in an
+  agent session (Amendments 13): an agent still cannot build or change agents through them, and it
+  cannot create other agents. Actions: `show`, `apps`, `connect` (the link where the person signs in;
+  the sign-in itself is theirs, never through the model), `disconnect` (`app`: ends the chatting
+  person's own sign-in), `off` / `on` (`what`: routines, apps, files, memory, computer), `sites`
+  (`mode` list or any, `sites`), `change` (`agent_name`, `instructions`, `model_ref`). Every change goes
+  through `api_agents.update_card`, the settings dialog's path.
+- **Rules (ASSUMED, lead's decisions).** Reads need no card. Narrowing needs no card: `off`, `sites`
+  that only removes sites or goes from any public website to a list, `disconnect`. Widening or changing
+  what later chats do parks a confirm card (kind `change`) for the owner: `on`, `sites` that adds a site
+  or opens any public website, `change`. `my_settings` is in `_BRAKE`, so a card parks in every mode;
+  `api._run_tool` skips the park only when `self_settings.no_card` is true (positive check, any error is
+  false). A setting is changed by the owner only (`access.may_edit`); a shared person reads, and may
+  disconnect their own sign-in. Telegram, a routine run, a scheduled agent turn and the main chat are
+  refused (`self_routines.chat_scope`). The sealed call carries the agent and its `modified`; Confirm
+  refuses an agent changed since the card, and the confirm body refuses an agent session. A change marks
+  the agent Pending and re-syncs it, like a save in the dialog.
+- **Person only (the screen):** connecting an app (its sign-in), picking a custom agent's app actions,
+  linking or unlinking Telegram, the Telegram switch and bot token, taking control of the computer and a
+  code or payment there, saved logins, sharing, deleting or switching the agent off, starting the chat
+  over, the avatar, the agent's own daily prompt schedule, approving a routine's changes.
+- **One table.** `jarvis.agents.parity.TABLE` lists every row below. The persona's "only they can" list is
+  read from its `person` rows (`say`, by switch), and the tests hold each chat row to a real tool action.
+
+| Row | Who | Tool and actions |
+|---|---|---|
+| List routines, read runs and results | agent | propose_routine list, runs |
+| Run a routine now | agent | save_routine run |
+| Switch a routine off, stop its run | agent | save_routine off, stop |
+| Switch a routine on, reschedule, delete | agent, owner's card | save_routine on, schedule, delete |
+| Create a routine | agent, card | save_routine save |
+| Approve a routine's changes | person | |
+| Read its own settings | agent | my_settings show |
+| Switch off an extra | agent (owner) | my_settings off |
+| Switch on an extra | agent, owner's card | my_settings on |
+| Websites the computer may open | agent: narrowing at once, widening with a card | my_settings sites |
+| Name, instructions, model | agent, owner's card | my_settings change |
+| Connected apps and the link to connect one | agent | my_settings apps, connect |
+| Sign out of a connected app | agent | my_settings disconnect |
+| Connect an app (its sign-in) | person | |
+| Pick a custom agent's app actions | person | |
+| Memory: read, change, clear | agent | recall, remember |
+| Link or unlink Telegram | person | |
+| Telegram switch and bot token | person | |
+| Take control of the computer, a code or a payment | person | |
+| Saved logins | person | |
+| Share, unshare, delete, switch off, start over | person | |
+| Avatar | person | |
+| The agent's daily prompt schedule | person | |
+
+- **Persona.** "You can" gains "change your own settings"; the switch line reads "With your owner's card
+  you can switch on: ..."; "You cannot create other agents."; the trust line is "Never claim what you
+  did not do. If refused, say so in one plain sentence." Sizes after both amendments: default 2,002
+  characters (about 500 tokens), fullest (google) 2,965 (about 741 tokens), under `FRAMEWORK_CEILING`.
+- **Refusal copy.** `ROUTINES_OFF` and `COMPUTER_OFF` now say the owner can switch them on "from this chat or
+  in its settings". Routine and settings calls that ran without a card have their own receipt line
+  (`describe_save`, `self_settings.describe`). The SPA step labels read "Checking the routines", "Working on a
+  routine" and "Working on my settings" (`frontend/src/lib/toolLabels.js`, three lines).
+- **Tool count.** A default agent: 12 core + 2 routine + 1 settings = 15, + 2 memory, + 2 connected apps,
+  + 3 files, + 9 computer. The demo agent of the live test goes from 25 to 26.
+
+## Amendments 25 (an agent never reads Jarvis's own records; 2026-12-01)
+
+ASSUMED by the build session, 2026-12-01 (the owner has not signed this off): **an agent never reads or
+changes Jarvis's own records through the generic record tools.**
+
+- **The defect.** Asked "list my routines?", an agent called `get_list` on `Jarvis Routine` and listed a
+  routine of another agent of the same person (the generic read returns every row the person may read).
+  Jarvis's own records are not ERP data.
+- **The rule.** In a user agent's session, and in a routine run, a call that names a record type whose
+  module belongs to the jarvis app (child tables included) is refused with a plain result. The set is read by
+  module, not by name, and cached (`tools/_own_records.py`). A type is named by a `doctype`-like argument at
+  any depth (`from` and `joins` of a `query` spec, sub-selects, filters, `run_method` arguments, JSON text
+  included), or by a report whose module or reference type is Jarvis's. The root Jarvis chat and every
+  non-agent session are unchanged.
+- **One helper, three callers.** `_own_records.refusal` runs in `tools.registry.dispatch` (the one site every
+  tool body runs from: model path, confirmed card, routine step), at the top of `api._run_tool` (so no card is
+  parked for a call that would be refused) and in `api.dispatch_confirmed` for a chat bound to an agent (a
+  confirm click has no session key).
+- **Words.** For routine types: "Use your routine list for this. It shows only your own routines." For any
+  other Jarvis record: "That is part of Jarvis itself, not ERP data. Use your own settings instead." No row
+  name is ever quoted.
+- **No allowlist.** Nothing real needed a Jarvis type through a generic tool: the routine tools, settings,
+  memory, connected apps and the agent's files use their own code paths. Routine run steps read ERP data.
+- **Reports and answers.** A report name under `report_name`, `report` or `prepared_report` at any depth (any
+  tool, `run_method` arguments included) is refused when the report is Jarvis's own (its module, its reference
+  type, or the report a Prepared Report holds). `run_method` to `frappe.desk.query_report.*` is not in
+  `LEVEL_METHODS`, so a level agent cannot call it anyway; a Custom agent is covered by the argument check.
+  For the tools that can return records the call did not name (`get_linked_docs`, `get_submitted_linked_docs`,
+  `resolve_links`, `query_report`, `run_method`) rows and groups of Jarvis's own types are dropped from the
+  answer (`_own_records.scrub`). `get_my_access` and `describe_customizations` return type names only, no rows.
+- **Persona.** `ROUTINES_CAN` now begins "list your routines (never as records)". Fullest agent 2,995
+  characters, under `FRAMEWORK_CEILING`.
+
+## Amendments 26 (the agent knows where things are, and how to research; 2026-12-01)
+
+Owner's live test, agent "F0 Sales Helper": asked to find suppliers near Coimbatore, it read the ERP's
+Supplier records first, was refused, told the person to ask an admin, then (computer limited to a list of
+sites) told the person to allow web search in settings, and after the owner opened all sites it tried Bing
+about 13 times and never opened a result page, because the persona said to open no other site. The owner:
+"agent doesn't know about its environment itself".
+
+- **A new `where` section** (`agent_persona.where_block`, after `trust`, for every agent). Company data
+  (the suppliers it already has included) is in the ERP. The outside world (new suppliers or customers,
+  prices, news, public sites) is on the web, through the computer. "Find, look for, near a place, cheaper or
+  best" about what the company does not have yet means the web: do not check the ERP first unless asked
+  what they already have, do not ask which, say where you looked. Computer off: with the settings tool and a
+  site that offers the computer, it offers to switch the computer on (a card for the owner); otherwise it
+  says it cannot reach the outside world. With the settings tool it also changes its own settings itself
+  when they block it (a card) and never sends the person to settings.
+- **Access in the way** (`rules`): a refused record type is said in one line, then it goes on. Never tell
+  the person to ask an admin or to change permissions unless they ask how.
+- **Research** (computer section, replaces "open no other site to find an answer unless asked"): open the
+  configured first search site (`computer.search_site()`), open and read the best 3 to 5 results, report
+  names with the site of each, never invent a name, price or number. A search site that shows a robot check
+  or finds nothing twice: use the other one (Google falls back to Bing, Bing to Google, DuckDuckGo to Bing),
+  then go straight to a directory or marketplace site. Stop after about 10 page opens and report what it has
+  and what to try next. Sites mode "list": it says only allowed sites open and, with the settings tool, asks
+  at once for the card that opens any public site. The sentence "Using it on {sites} is part of your job
+  even if your instructions name only ERP data" is now "Use it to run code, work on data and browse sites
+  with no connected app."
+- **Budget decision (lead, on the owner's instruction).** `FRAMEWORK_BUDGET` 2,400 to 3,000 and
+  `FRAMEWORK_CEILING` 3,000 to 3,800 characters (estimate: characters / 4). Measured, framework only:
+  default agent with the site not offering the computer 2,059 to 2,457 characters (about 515 to 615
+  tokens); the computer-on agent with description (memory, routines, apps) 2,941 to 3,663 (about 735 to 915);
+  the worst combination of every switch, both site modes and the three search sites 2,994 to 3,789 (about
+  750 to 950). A turn pays about 200 tokens more. Every sentence changes behaviour; the tests hold every
+  combination to the ceiling.
+- **Proof:** `test_agents_self_knowledge.TestWhereThingsAreAndResearch` (one test per rule sentence and per
+  owner case), plus the updated pins in `TestComputerOpensDirectly`, `test_agents_computer.TestSearchSite`
+  and `TestComputerPersona`. No model call.
+
+## Amendments 27 (approve a change from Telegram; 2026-12-01, SPIKE)
+
+Status: **OWNER** (2026-12-01): a change may be approved from Telegram with Approve / Reject buttons (Option A,
+`plans/2026-12-01-agents-telegram-writes-and-buttons.md`). Every other rule below is **ASSUMED** (the lead's
+picks for the spike) until the owner signs it off. Off by default; nothing changes while it is off.
+
+- **Switches.** Site config `jarvis_telegram_changes` (default off) AND the agent's `telegram_changes` (Check,
+  default off). The site switch is read first, so the agent column is never read while it is off. No setting
+  UI yet: set by an operator.
+- **What may park (ASSUMED, T-3 open).** `create_doc` and `update_doc`, single records only. A bulk call, a
+  sensitive record or a structure write answers "Open Jarvis to make this change. ...". Every other change
+  keeps `TELEGRAM_READ_ONLY`. Reads are unchanged.
+- **Park.** In a Telegram session (`telegram_cards.session_parts()`), `api._run_tool` forks after the card is
+  validated and built and before `pending_confirm.mint`: a Telegram session never mints a chat card or a
+  legacy token (those reach the browser without the agent re-check). It parks a `Jarvis Pending Action` of
+  the new kind `telegram` (no conversation; the browser lists and confirms `chat` only), one live card per
+  person and bot (the link row lock serialises), and a `Jarvis Channel Card` row. The model reads only
+  `{status: pending_confirmation, tool, note: "A card is waiting on Telegram. ..."}`.
+- **Card.** Sent by the site through the Bot API (same token path as `channels.send`) to the linked private
+  chat: HTML, built only from the call ("New <doctype>" / "Change <doctype> <name>", then the whole call,
+  every piece escaped; see the next rule), never model text, never a tool name. The text rides in the sealed card, so the seal covers what the person saw. Buttons `jv:a:<id>` and
+  `jv:r:<id>`; `<id>` is 22 random url-safe characters (27 bytes of `callback_data`, limit 64), stored only
+  as its sha256. A failed send cancels the action (`not_sent`).
+- **The card shows the whole call, or it has no Approve (lead's rule after the security review, refined
+  on the owner's question, 2026-12-01).** The card renders the WHOLE sealed call (`telegram_card_text`):
+  every argument (any key beyond doctype, name and values / changes, such as `mapped_from` or `fields`, is
+  shown as `key: <ASCII JSON>`), every field as "Label: value", a child table as a numbered list with one
+  row per line and its fields joined by " · ", every value as sealed. Nothing is cut or collapsed.
+  **Fields (review rule 1):** every key of values / changes, and of each child row, must be a real field of
+  the form (of the child form for rows); any other key makes the call not full. A label shared by two fields
+  of the same form is followed by the field name ("Status (workflow_state): ..."); a label is never made up
+  from an unknown key. **Values (review rule 2):** None and "" are "(empty)"; a boolean, or 0 / 1 in a Check
+  field, is "Yes" / "No"; a number is plain; a string is shown as it is, except that a string equal to
+  "(empty)", "Yes" or "No", or a string that reads as a number, is shown in quotes. **Layout marks (review
+  rule 3):** a value, old or new, holding a line break or tab, an arrow ("->"), the row separator ("·"), a
+  label look-alike (": ") or a double quote is shown quoted on one line, JSON style (a line break shows as
+  `\n`), so it can never read as another line, field, cell or change; a multi-line text therefore stays full
+  (the lead left the choice; picked quoting over refusing). A string with outer spaces, any other control
+  character, a format character (bidi override, zero-width) or a leading combining mark makes the call not
+  full. Old values follow the same quoting; an old value that cannot be shown plainly is shown as ASCII JSON
+  (it never refuses: it does not run). A nested object where a plain value belongs is not full.
+  The card's own `approve` flag is sealed with it (card hash) and must be true at the press. `is_full` is the only gate: the text
+  (markup included) must be at most 3,800 characters, so it fits one Telegram message (4,096 after
+  formatting). It is judged from the call itself: at park from the call that is sealed, and at the press
+  again from the unsealed call under the action's row lock. A call over the budget still parks, but its
+  message is one line ("New Sales Order: too long to show here. Open Jarvis to see it all.") with only Reject
+  and, on a public https site, an "Open in Jarvis" URL button; the model reads that the person must ask in
+  Jarvis, and a hand-made `jv:a:` press is refused ("This change is too long to approve here. ..."). No
+  card is split over several messages in this slice (a split card can be forwarded or read in part; a later
+  option). The web cannot confirm a `telegram` card (no agent re-check without a conversation), so "Open in
+  Jarvis" opens the agents page where the person asks again.
+- **What the card shows (the owner's question "will it show a preview of the record?", 2026-12-01).**
+  Create: the card IS the preview of the record to be made, every field and every row. Update: the record
+  (type, name, and its title field when it has one) and each changed field as "Label: old -> new"; a table
+  as "Label (new rows):" and the rows it will hold. This mirrors the web update card, which also shows old
+  -> new: the old values are read at park as the linked person (`record_view`: nothing when they may not
+  read the record, only fields at the permission levels they hold), display only; what runs is the sealed
+  call. If the record changes between park and Approve, the existing stale check of the pending action
+  (`_stale_code`, against the park-time `modified` and docstatus) fails the card unrun ("This card is out of
+  date. Nothing was changed. ..."). Delete / submit / cancel: "Delete <type> <name> (<title>)" in plain
+  words (rendered and tested; not parkable on Telegram until T-3 is decided). After Approve the site itself
+  edits the message: "Approved. Done: Created <type> <name>." and one URL button "Open record" to the
+  record in Desk (`get_url_to_form`); a site whose URL is not public https (localhost) gets the Desk path in
+  the text instead ("Open it in the ERP: /desk/todo/<name>" on Frappe 16), because Telegram refuses such a button. The
+  answer is then `action: "done"`; if the site's edit fails, `action: "edit"` and the plugin edits the
+  text. No PDF or print preview in this slice (later: send the record's print format as a PDF on request).
+- **Expiry (ASSUMED, lead's pick).** 10 minutes. A press after it, or the `*/5` cron `expire_cards`, closes
+  the card (`Cancelled` / `expired`) and edits the message to "This card expired." with no buttons.
+- **Press.** Plugin interactive handler, namespace `jv`, channel `telegram`, no model turn; it calls
+  `jarvis.api.channel_decide`, signed like `call_tool` with the presser's own direct key (the site refuses a
+  key that is not `agent:<account>:telegram:direct:<sender_id>`). Checks, all fresh reads: the presser has an
+  ACTIVE link on this bot to the card's person; the chat is that person's private chat (`chat_id ==
+  sender_id`, not a group) and the message id is the one sent; the card is `Pending` and unexpired; the agent
+  passes `tool_refusal` on the card's key (agent exists and is on, the person may use it, the tool is picked,
+  Telegram and both switches on). The card moves to `Deciding` under its row lock before anything runs;
+  Approve runs `pending_actions._execute._execute_locked` for that person, whose row check repeats the
+  owner and agent checks under the action's row lock, with `_own_records.mark_agent_confirm()`. Reject moves
+  the action to `Discarded` and writes the `discarded` audit row.
+- **Answers.** `{ok, action: "done" | "edit" | "reply", text}`, plain text. Edit (buttons removed): "Approved. Done:
+  Created <doctype> <name>." / "Rejected." / "This card expired." / "This card is out of date. Nothing was
+  changed. ..." (stale, tampered) / "This card was already answered." / "Approved, but the change could not
+  be saved. ...". Reply (card unchanged): "This button cannot be used here." for a wrong presser, a group,
+  another chat or message, another bot, a revoked link, a malformed press or the site switch off (no detail
+  that helps a wrong presser; the card counts `refused_presses`); "This agent cannot make this change now.
+  Nothing was changed." for an agent check; "This card is busy. Try again in a moment."
+- **Audit.** `Jarvis Channel Card` (status, presser ids, message, refused presses, receipt) plus the
+  existing `Jarvis Agent Write` rows of the confirm (provenance `chat`, name = the action) and the action
+  row itself.
+- **Capability.** Plugin `capabilities.json` key `telegram_card_buttons: 1`. Fleet capability key
+  `user_agent_telegram_buttons`: a bot account is rendered with `capabilities.inlineButtons: "dm"` only while
+  the mounted plugin carries `telegram_card_buttons`. No wire change: admin is untouched. An old plugin has no
+  handler, so a press reaches the model as text and decides nothing; the operator switches the site key on
+  only where the fleet reports the capability.
+
+## Amendments 28 (search the web and read pages without the browser; 2026-12-01)
+
+- **Switches.** Site config `agents_web_enabled` (off by default: nothing changes until an operator turns
+  it on). Per agent `web_enabled` (Check, on by default; "Web search" in the Abilities tab; `my_settings`
+  `web`: off at once, on with a card).
+- **Reader.** The runtime's own `web_fetch` on the agent's allow list (never prefixed, never picked).
+- **Search.** The Jarvis tool `web_search` (`jarvis__web_search` in the agents plugin). The site calls the
+  host's self-hosted search service (SearXNG behind a bearer, fleet repo `search/`); site config
+  `agents_web_search_url` and `agents_web_search_token`. Without them the agent has the reader only and its
+  persona says it cannot search. The runtime's own search is not used (managed Claude turns drop it under
+  `tools.fs.workspaceOnly`).
+- **Guard, limits, audit.** The main plugin's web guard refuses ERP-looking data in a search or an address
+  and non-public or own-site addresses; `jarvis.api.web_check` (signed) and the search tool check both
+  switches and the per-agent daily limits (`agents_web_searches_per_day` 60, `agents_web_reads_per_day`
+  200) and write one `Jarvis Web Action` row per search or read (`list_web_activity` lists a person's own).
+- **Persona.** With search: "search the web", and the computer's search-engine sentences are left out. With
+  the reader only: "You can read a page when you have its address; you cannot search." Within
+  `FRAMEWORK_CEILING` for every combination.
+- **Fleet.** Capability `user_agent_web_tools`: the web ids are rendered only while the mounted plugin carries
+  `web_guard`, and `jarvis__web_search` only through the agents plugin's full gate plus `web_search_tool`.
+
+## Amendments 29 (Telegram groups, slice 1; 2026-12-02)
+
+Status: **OWNER** (2026-12-02): "go groups. bot can answer for others if they mention it, if anything they ask
+related to erp tools then it will ask my approval on same." Every number, word and mechanism below that the
+owner did not say is **ASSUMED** (the lead's pick) until he signs it off. Off by default; nothing changes in a
+private chat.
+
+- **Runtime fact that drives the design.** The agent server keys a group conversation as ONE session per group
+  (`agent:<agent>:telegram:group:<chat id>`, a forum topic adds `:topic:<n>`); its only group scopes are
+  per-group and main, never per sender. A turn in that session would see every earlier turn of the group,
+  tool results included. So **no model turn ever runs in the group session.** The plugin answers every group
+  message in `before_dispatch` (handled, no model turn) and, when the site admits it, starts the turn itself
+  through the gateway `agent` method on a key of its own, with delivery to the group:
+  - a person's key `agent:<agent>:tgroup:<chat id>:<sender id>` (one per person per group: a linked person's
+    group history and a guest's never meet, and neither meets the person's private chat);
+  - a grant key `agent:<agent>:tgroup:<chat id>:g-<ask id>` (one per allowed request, used once).
+  Topics (forum groups) are ignored in this slice (no reply).
+- **Switches (ASSUMED).** Site config `jarvis_telegram_groups` (default off) AND the agent's `telegram_groups`
+  (Check, default off; owner only: `update_agent` (`UPDATE_KEYS`), no dialog control yet). From the chat
+  (`my_settings` `groups`: off at once, on with a card) is slice 2: the tool's schema lists its switch words. Telegram itself (`telegram_enabled`) must be on.
+- **Registration (R1).** Groups are opt-in twice: the switches, and each group by its owner. The agent's
+  OWNER, linked to this bot, sends `/group on` (or `/group@<bot> on`) in the group: the site stores a
+  `Jarvis Channel Group` (account, agent, chat id, title from the Bot API `getChat`, bot name from `getMe`,
+  registered by, status `active`). `/group off` by the owner sets it `removed`. Anyone else's `/group`, and
+  every other message in a group that is not registered (or while a switch is off), gets NO reply at all.
+  Answers: "Groups are on here. Mention me to ask something." / "Groups are off here. I will stay quiet."
+- **Mention only (R2).** The runtime's `requireMention` (fleet) admits only a message that mentions the bot or
+  replies to it. Nobody may switch that off from the chat: the runtime's `/activation` is a command, and
+  `commands.allowFrom.telegram` is empty for these bots (fleet), so no Telegram sender is authorized for it.
+  The site does not check the mention again (the text it gets may have the command's `@bot` stripped). The model gets only the current message (the clean text of this message); no
+  group history (fleet `historyLimit: 0`) and no quoted reply text in this slice.
+- **Who is speaking (R3), decided by the site on every message (`channel_group`).**
+  - A LINKED sender (an active link on this bot, may use the agent, passes the door) gets a session row for
+    their person key mapped to their own ERP user: the same powers as their private chat. Reads are free; a
+    change parks an Approve card (Amendments 27) posted IN THE GROUP that only they can press.
+  - A guest (anyone else) gets NO session row: every tool is closed by absence (`call_tool` refuses an
+    unknown key) and the plugin's `before_tool_call` closes every tool of a guest turn (an empty allow list,
+    runtime tools included). The key is only claimed, so the session gate admits the run. On the first tool
+    try the plugin calls `channel_ask`: the site parks ONE ask card in the group, addressed to the agent's
+    owner, built by the site only, in three parts so nothing from the guest shares a line with the site's
+    words (security review): a header line "<b><guest name></b> asks:", the guest's question alone in a
+    `<blockquote>` (line breaks kept), then "Allow <agent name> to use your ERP data for this request?", with
+    Allow once / Reject (`jv:o:<id>` / `jv:x:<id>`). The model reads "Waiting for <owner first name> to allow
+    this. Tell them that in one short line and end your turn." The guest name comes from the Bot API
+    `getChatMember`; a failed lookup says "Someone".
+  - **What runs is exactly what the owner saw (security review).** The question is cleaned ONCE (NFKC, then
+    per line: control, format, bidi, private-use and unassigned characters dropped, spaces folded, "<" and ">"
+    replaced by the look-alikes U+2039 / U+203A, empty lines dropped). The card shows it whole or there is
+    no card: over 600 characters or 8 lines, the group gets "That is too long to ask here. Ask in fewer
+    words." The same stored bytes are shown (HTML-escaped), kept on the ask row and sent as the allowed run's
+    prompt. Frappe's XSS sanitizer stays on for every Telegram-filled field (it acts only on "<" or ">", so it
+    never changes the cleaned text). Names and titles: the same cleaning, at most 40 characters.
+  - **Allow once** (owner presses): the presser's Telegram id maps fresh to an ACTIVE link whose ERP user is
+    the agent's OWNER; the press is in the registered group, on the very message sent; the card is waiting
+    and under 10 minutes; single use under the row lock. The site writes the grant: a session row for the
+    grant key mapped to the OWNER, bound to the ask row (group, guest id, message id). The plugin then starts
+    the turn with the guest's ORIGINAL message as the site stored it at the ask (never model text). In that
+    turn: ERP reads run with the owner's rights, at most 12 tool calls; a change parks its own Approve card
+    in the group, addressed to the owner; memory, connected apps, files and exports, web search and the page
+    reader, routines, the computer and settings stay closed. The grant
+    lives 15 minutes and ends early when the owner's link (the Telegram id that pressed Allow) is no longer
+    active, the owner is disabled, a switch goes off or the group is removed: unlink, revoke, a disabled user,
+    agent or group switches off and `/group off` close waiting asks and drop live grants. The answer goes to
+    the group.
+  - **Reject or expiry:** the card says "Not allowed." / "This request expired." and the group gets one plain
+    line: "I cannot help with that here."
+  - A guest, or a linked person who is not the owner, pressing Allow, Approve, Reject or any button gets
+    "This button cannot be used here." and nothing changes (the refusal is counted on the row).
+- **Limits (R4, site config).** Per guest per agent per day `agents_group_guest_turns_per_day` 20; per group
+  per day `agents_group_turns_per_day` 100 (guest turns); per guest per day
+  `agents_group_asks_per_day` 5 ask cards, at most 1 waiting at a time. A guest over a limit gets no reply.
+  Linked people keep their own limits (the door).
+- **Sessions and memory (R5).** (a) Above: separate keys by construction; the group session is never used for
+  a turn. (b) The memory tools are keyed by the ERP user; a guest key maps to no user, and a grant turn
+  refuses them.
+- **Not in groups (R6).** The computer, the browser, saved logins, the agent's own settings, routine tools and
+  linking. `/link <code>` in a group answers "Link me in a private chat." (only in a registered group; else
+  silence). The site's shortcuts (`/routines`, `/start`, `/help`) answer "Use this in a private chat with me."
+  A press on a next-step button in a group is refused as today.
+- **Copy (R7).** Everything the site posts in a group is built by the site and HTML-escaped. A name from
+  Telegram is untrusted: cleaned as above, cut to 40 characters.
+- **Audit.** `Jarvis Channel Ask` (who asked, the question, the card, who allowed or rejected and when, the
+  grant key, the tool calls and tool names of the granted turn, refused presses). Approve cards and their
+  `Jarvis Agent Write` rows as in Amendments 27, with the group's chat id on the card.
+- **Expiry.** The `*/5` cron `telegram_groups.expire_asks` closes waiting asks past 10 minutes.
+- **Endpoints (signed like `call_tool`).** `channel_group` (signed with the group key the runtime gives:
+  `agent:<agent>:telegram:group:<chat id>`): `{action: "ignore" | "reply" | "run", text?, session_key?,
+  prompt?, kind?}`. `channel_ask` (signed with the person key of the turn): `{ok, kind, text?}`.
+  `channel_allow` (signed with the presser's own direct key, like `channel_decide`): `{ok, action: "edit" |
+  "reply" | "rerun", text, run?: {session_key, prompt, chat_id}}`. `channel_decide` takes a press in a
+  registered group for a card whose chat is that group.
+- **Capability.** Plugin `capabilities.json` `telegram_groups: 1`. The fleet renders groups (no wire
+  capability and no contract bump: a render gate only) while the mounted plugin carries it and the image is
+  2026.11.10 or newer:
+  every bot account is rendered with `groupPolicy: "open"`, `groups: {"*": {requireMention: true,
+  systemPrompt}}` (the Telegram style rule plus "You are in a group. Other people may ask you things. Use only
+  what your tools allow."), `historyLimit: 0`, `joinIntro: false` and `capabilities.inlineButtons: "all"`.
+  There is no per-agent flag on the wire in this slice (that would change the admin payload): the agent and
+  site switches and the registration are enforced by the site and the plugin.
+- **Slice 2, built (2026-12-02).** (1) Routine messages to a group, as below: field `deliver_to_group` on
+  `Jarvis Routine` (read only; validated on every save: the routine's owner owns the agent, the switches are on,
+  the group is registered for this agent); `save_routine` action `send_to` with `deliver_to` "me" or
+  "group:<title>" parks a change card (headline "Send <routine> to the group <title> too?", row "Who sees it:
+  Everyone in that group will see each run's message."; back to "me" is a card too) and checks again at
+  Confirm. The `notify.owner` step and the finished-run notice also go to the group (bold subject, the lines,
+  no buttons); a refused group sends nothing there, the owner still gets it, the step output says "The
+  Telegram group is not available now, so the message went to the owner only." and an Error Log row
+  "Routine group message fell back" names the routine. From the Telegram private chat or the group: not in
+  this slice (routine tools stay web-chat only). (2) `my_settings` `groups` on (card) / off (at once), owner
+  only, offered only while the site switch is on; the settings dialog control is not built yet. (4) Daily
+  `purge_asks` deletes settled ask rows older than 30 days. Forum topics stay ignored (no reply).
+  (3) Guests may search the web and read pages, for general questions, and nothing else: the plugin
+  lets exactly `jarvis__web_search` and `web_fetch` through for a guest turn (the web guard still checks
+  every query and address); the site's `web.check` and `call_tool` (`web_search` only) answer a guest's
+  group key through `telegram_groups.guest_context` (a person key with no session row and a guest turn of
+  that sender admitted in the last 30 minutes). The agent's owner is the `person` (accounting); both web
+  switches and the agent's daily limits apply, plus the guest's own budget per agent per day (site config
+  `agents_group_guest_searches_per_day` 10, `agents_group_guest_reads_per_day` 20; "You have done all the
+  web searches you may do here today. Try again tomorrow."). Every `Jarvis Web Action` row of a guest
+  carries `guest`, `guest_sender_id`, the cleaned `guest_name` and the `group`. A page the reader cannot
+  read gives a guest the plain end, never the owner's computer.
+- **Live rounds (2026-12-02), owner's requests.** In a group the bot speaks as "me", never its agent name. A person
+  shown in a group is named by their Telegram name (first name, last name when short; read with `getChatMember`
+  for their linked id, kept 10 minutes), the ERP full name only as the fallback, never a login id. Where the bot
+  needs the owner (the ask card, the one refusal line to a wrong presser, a change card in a group) it MENTIONS
+  him by id (`<a href="tg://user?id=...">`, the id only from his link record, the name escaped), so Telegram
+  notifies him. Privacy: the mention shows his Telegram name to the group he registered (accepted). Flood rules
+  (security review): one public line per card, for its first refused press while it waits and is not expired;
+  later wrong presses post nothing; at most `agents_group_mentions_per_hour` (6) owner mentions per group per
+  hour, then the plain name. A guest turn is started without runtime delivery: the plugin posts its final text
+  (gateway `send`) only when the turn parked no ask card, and "I have nothing to add." when it ended silent; the
+  ask note tells the model to reply NO_REPLY. A follow-up guest message carries the guest's one earlier message
+  (last 10 minutes) on the card ("Earlier:" / "Now:" blocks) and in the allowed run, when both fit whole. The web
+  check refuses reading a general search engine's page while the agent has the search tool (`use_search`). The
+  bot's Telegram display name follows the agent's name (`setMyName`, best effort; the @username stays BotFather's).
+  `/reset` (or `/new`) with the mention starts a linked sender's own group conversation over.
+- **Slice 2, first item (ASSUMED rules, owner question 2026-12-02 "can my bot able to send the same summary to
+  groups").** A routine's message (the `notify.owner` step and the run result) may also go to a REGISTERED
+  group of that agent. Only the agent's owner chooses it, only a group registered for that agent; choosing
+  or changing it is a widening change with a card (web chat, Telegram private chat, or the group by the
+  owner). It is stored on the routine (`deliver_to`: `me` or `group:<group row>`), validated at save and again
+  at send. At send the site re-checks the group is still registered and the agent's group switch is on, else
+  it sends to the owner's private chat and says so in the run log. Same layout as the routine result (title
+  in bold, body, Run again / Show more working only for the owner); the bell still gets it; nothing beyond the
+  routine's own message. The agent says: "I will also send the daily stock report to the Sales group. Please
+  approve the card." Card: "Send <routine> to the group <group title> too? Everyone in that group will see
+  each run's message." Buttons Approve / Reject.
+
+## Amendments 30 (the computer's work folder is kept between uses; 2026-12-02)
+
+| # | Decision | Status |
+|---|---|---|
+| K1 | Files and data of computer use are stored on the CUSTOMER side (this ERP site), never left in the box or on the pool host; boxes are per (tenant, person, agent) and destroyed after use | OWNER (2026-12-02) |
+| K2 | Auto save without interrupting the agent's requests and without adding latency | OWNER (2026-12-02) |
+| K3 | Where: private Files owned by the person, folder `Home/Agent computer/<agent name>`, plus the index DocType `Jarvis Computer File` (person, agent, path, path_key unique, size, sha256, mtime, file, saved_at, used_at, last_session). The folder is a shared name only; every File in it is private to its owner and nothing relies on the folder | ASSUMED (lead's pick) |
+| K4 | What: regular files under `/work`. Left out silently: any part starting with a dot (HOME is `/work`, so tool caches and settings live there), `__pycache__`, `node_modules`, `/work/uploads` (staging copies for a page's file field), unchanged copies of the person's ERP files hydrated at open (`/work/in`, the pool marks them `erp_copies`). Left out and told: links, unfinished downloads (`.crdownload`), names that cannot be kept, files over the limits. `/work/downloads` IS kept and is restored as the browser uid into its own mount. Sockets, FIFOs and devices are never work. The browser profile, cookies and history live in `/home/browser/profile` (a 0700 tmpfs of uid 21000), outside `/work`, and the agent uid that scans cannot read it | ASSUMED (from the box code) |
+| K5 | Limits (site config): `computer_keep_total_mb` 50, `computer_keep_file_mb` 20, `computer_keep_max_files` 200, `computer_keep_days` 30. Over a limit: newest-modified first, the rest left out, and the agent is told in plain words in the close and the next open (`not_kept`), never as an error. `computer_keep` 0 switches it all off (on by default where the computer is offered) | ASSUMED |
+| K6 | The site PULLS; the pool holds no site credential and never calls the site (design section 4 unchanged). Save: a one-minute cron (`computer_keep.tick`) only enqueues a check per open computer; the check saves when the last save is 5 minutes old (manifest; nothing is read when the generation did not change). Close by the agent or the person: the request asks the pool to hold the box (`closing`, 30 s hard limit, a few ms) and returns; a background job does the final save, then destroys the box. Idle and time limit: the pool holds the box itself for `final_save_s` (30 s); a tick that sees `closing` saves. Idle needs nothing more (no call for 10 minutes, so the last 5-minute save has it); in the last 5.5 minutes before the pool's time limit (`computer_pool_ttl_s`, 3600) the tick saves every minute. Crash or pool restart: nothing can be saved; the last periodic save (at most 5 minutes old) is what stays | ASSUMED (lead's D4, changed only where the code needs it: the pool cannot deliver) |
+| K7 | Restore: a NEW computer answers the open at once with the kept list (`saved`, `restoring`); a background job copies the files in (sha256 checked here and again at the pool, never over a file the box already has, files 0660 and folders 2770 like everything the agent makes (umask 007, so the person's Files and Terminal windows can edit them), never an exec bit; downloads 0640). An agent file call on a path still being copied waits for that file only, at most 10 s, then "That file is still being copied back to the computer. Try again in a moment." Shell calls never wait. Restore always runs in the background (no inline path for small folders: the added open time is 2 to 5 ms either way) | ASSUMED (0660/2770 instead of the lead's 0644/0755: the box's own sharing model) |
+| K8 | Deletes: a kept file is dropped only when THIS computer held it (restored into it or saved from it) and it is gone now; a cut-short scan drops nothing; an empty work folder that would drop more than half the kept files is a lost computer, not deletes | ASSUMED |
+| K9 | Purges (the index rows at once, the Files in a background job, no final save): agent deleted (everyone), share taken away (that person, also with a final save still owed and no file yet), person deleted (all their agents), the daily retention for a folder unused 30 days with no open computer. Kept with a final save: the computer switched off, the sites list changed, close, idle, time limit, and Start over (OWNER 2026-12-02: Start over is a fresh chat and a fresh browser; the open computer closes with its final save and the kept folder stays). Kept WITHOUT a final save: the agent switched off, a person disabled. Security review 2026-12-02: a save and a restore re-check that the person may still use the agent (`access.row_allows`) right before storing or sending anything; people who lost the agent in the same save as a sites change close first, without a save | ASSUMED, except Start over: OWNER (2026-12-02, keeps the folder) |
+| K10 | The person sees and deletes their own kept files in the agent's panel (Computer section, "Kept files": name, size, when, Download, Delete with a confirm). Nobody else's: a shared agent's owner never sees another person's kept files | ASSUMED |
+| K11 | The agent: `computer_file` op `saved` answers from the index with no computer; persona line "Your work folder stays between uses; check the saved list before saying a file is gone." (shortened from the lead's wording; to keep the fullest agent under the 3,800 ceiling (about 3,795 by count) the opening sentence lost "It opens when you use it:" and the attach sentence became "Attach files from /work/uploads.") | ASSUMED |
+| K12 | Audit: one `Jarvis Computer Action` per save (`save_work`) and restore (`restore_work`) with counts and bytes only; the activity list reads "Kept the work folder" and "Brought back the work folder" | ASSUMED |
+
+Pool contract additions (fleet `computer_pool`, all with the bearer, all "not counted as use"):
+
+| Call | Answer |
+|---|---|
+| `POST /v1/computer/{lease}/closing {deadline_s<=120}` | `{state: "closing", closing_reason, deadline_at}`. No more agent actions (404) and no viewer; its processes are NOT stopped (the fleet repo allows no process kill beyond two throwaway reaps, rule AC-SP3-52; open decision); it leaves its key (an open for the same key gets a NEW box at once, with `saving_previous: true`, whose file reads and writes wait for the site's restore plan, at most 10 s, then 409 `restoring`); destroyed at the deadline or on DELETE. At most `closing_cap` (2) closing boxes (the oldest goes first) and at most `cap + closing_cap` boxes in all (else 429 busy) |
+| `GET /v1/computer/{lease}` while closing | `{state: "closing", closing_reason: idle | ttl | closed, deadline_at}` |
+| `GET /v1/computer/{lease}/work/manifest?max_file=` | `{state, generation, files:[{path, size, mtime, sha256}], skipped:[{path, reason}], erp_copies, truncated, restoring}`; hashes only files whose size or mtime changed since the last scan of that box |
+| `GET /v1/computer/{lease}/work/file?path=` | the bytes (`application/octet-stream`, `X-Sha256`); 404, 413 (`save_max_file_bytes`, 20 MB) |
+| `POST /v1/computer/{lease}/work/restore-plan {paths}` | `{restoring}`; the plan stops counting after `restore_wait_s` (120 s) |
+| `PUT /v1/computer/{lease}/work/file?path=&sha256=` (raw body) | `{ok, written}`; 400 `sha_mismatch`, `bad_path`; `written: false` when the box already has that path |
+| file op `read`/`write` on a path still being restored | waits at most `restore_wait_one_s` (10 s), then 409 `restoring`; `list` and `shell` answers carry `restoring: N` |
+| reaper | idle or TTL: `closing` for `final_save_s` (30 s; 0 = destroy at once, as before) |
+
+The helper that scans, reads and writes in the box (`computer_pool/workfolder.py`) is sent with
+`python3 -I -c` on each call, as the agent uid (the browser uid only to write into its own downloads
+mount), so the box image does not change (r3 stays).
+
+Live check fix (2026-12-02, after the first deploy): a reopen whose restore job ran late (a busy worker)
+read a kept file before it was copied; the pool answered 404 `not_found` (also its answer for a gone
+computer) and the site closed the new computer. Now: (1) the pool answers a missing file in a live box
+404 `file_not_found`; the site also asks the computer when an older pool says `not_found`; a missing
+file never closes a computer ("There is no such file in the work folder."). (2) The open hands the pool
+the restore PLAN inline (one call), so from the first read the pool waits for a planned file instead of
+answering "no such file"; while restoring, a file call copies THAT file in its own request first, so it
+never waits on a worker; a planned file that still is not there reads "Your files are still being copied
+back. Try again in a moment." (3) The background copy runs on the `long` queue; the tick queues it again
+after 2 minutes and a closed computer never stays `restoring`. (4) A computer gone within its idle time
+of opening says "The computer stopped. Open it again to continue.", not "idle or its time ran out".
+A save after a restore that never ran drops nothing (only files this computer held can be deleted).
+
+## Amendments 31 (files in and out on Telegram; 2026-12-02)
+
+Owner's words (2026-12-02): "before going to connected apps can you deploy one subagent for file in
+and out via channels, that is in telegram first; that is needed for erp system most of the time."
+Built channel-neutral: `jarvis.agents.channel_files` holds the rules; the Telegram parts are the
+key shapes (`_place`), the sender (`telegram_files`) and the group card (`_park_card`).
+
+| # | Decision | Status |
+|---|---|---|
+| F1 | WHO: a LINKED person in the private chat, and a linked person's own turn in a registered group. A guest in a group never sends a file to the agent (one plain line, "Only people linked to Jarvis can send me files here.", no turn, no ask) and never gets one; an allowed request ("Allow once") carries and returns no file | OWNER (lead's pick, 2026-12-02) |
+| F2 | IN, how the bytes arrive: the runtime (2026.11.10) downloads every sent file itself before any hook runs, and no hook carries Telegram's file id (hook media facts are path, content type, kind), so the site cannot fetch it. The plugin reads the downloaded file and posts it base64, signed with the turn's own key, to `jarvis.api.channel_file_in`. Changed from the lead's "the app fetches it by the Bot API" for that reason. Security review 2026-12-02: a path is NEVER taken from message text; only the structured media the runtime attaches to a message in `message_received`, recorded per session key, message id and sender and used once (a direct key takes only its own sender's record), and only a fresh regular file whose real path (symlinks resolved) is inside the real `$OPENCLAW_STATE_DIR/media/inbound` root. The site never reads a path: it gets bytes and a name, bound to the signed key (who), and trusts the plugin for which message they came from | ASSUMED (runtime fact) |
+| F2a | IN, the checks (site side, `channel_files.take_in`): the key and the body's ids agree; the person is linked now and may use the agent; the "Files and exports" extra is on; size at most `agents_channel_file_in_mb` (20) AND at most the site's own `max_file_size` (10 MB by default, the web upload's limit) AND at most 0.72 of the request limit (base64); at most `agents_channel_files_in_per_day` (30) per person and agent (counted under the link row lock); the kind sniffed from the bytes: JPG, PNG, WEBP, PDF, XLSX, CSV, DOCX, TXT are taken. XLS and HEIC (sent as a file) are recognised but refused with what to do (the readers cannot read them: "Save it as .xlsx", "Send it as a photo instead"); changed from the lead's list for that reason. Audio and anything else are refused with a plain line. The stored name: last path part only, no control, invisible or direction characters, safe characters only, at most 80, the sniffed kind's extension | ASSUMED (lead's caps; the site cap is the lower of the two) |
+| F2b | IN, where: a PRIVATE, unattached File of the person in `Home/Telegram`, saved as the person (`save_file`, so the File rules of a web upload apply: the extension allow list, the JPEG metadata strip when the site setting is on, intake hooks). The model reads the same note a web chat attachment gets (`turn_handler._prepare_attachments`, read as the person) with the caption first ("The person sent this file." when there is none) and without the private URL. Private chat: before_dispatch (sender linked) uploads that message's own media; every file refused is a plain reply and no turn; else the note joins the runtime's own turn (before_prompt_build); before_agent_run blocks a run whose media the dispatch never took (fail closed). A private-chat PDF gets the web note with vision off (its text, or "no extractable text" for a scan), because the runtime's own turn cannot take pages from a hook; a group turn gets the page images. Group: the note and the pictures (managed attachment parts) go with the turn the plugin starts. One turn per message; an album the runtime groups into one message arrives together. Not queued into the File Box pane (that starts its own drafting turn) | ASSUMED |
+| F3 | WHAT: read it, answer about it, create or update records with the normal card (a change card made within 30 minutes of a file sent in ends with "Source file: <name>"), attach it to a record (`attach_to_doc` is now a Telegram card: "Attach <file> to <type> <name>?"; the file's name is shown only when the card's person may read it, else "a file", the same for a missing file). A level agent has no `attach_to_doc` today (not in the core twelve nor the files extra): attaching works for an agent that has it (Custom); adding it to the files extra is an open decision, keep it (it is already the person's File). With the extra off, the file tools on a channel say "Files are switched off for this agent. Its owner can switch them on, from this chat or in its settings." (the owner can switch it on with the settings card) | ASSUMED |
+| F4 | OUT: the export tools (`export_excel`, `download_pdf`, `export_query`, `export_document`, `report_pdf`, when the agent has them) now run on a linked Telegram key; afterwards `channel_files.after_tool` delivers the file to the chat the turn came from (`sendPhoto` for JPG/PNG/WEBP up to 10 MB, else `sendDocument`; caption: the tool's title, escaped; plain retry when Telegram refuses the HTML). `download_pdf` with doctype "File" hands back an existing File the person may read (one attached to a record, or one they keep), never a folder, a prepared report's output or a file of Jarvis's own records. Over `agents_channel_file_out_mb` (20): a plain line "That file is too big to send here (limit 20 MB). Open it in Jarvis." The web chat keeps its download link, byte for byte | ASSUMED |
+| F4e | A routine's file to the chat: not built in v1 | ASSUMED |
+| F5 | PRIVACY: private chat, no card (their own access; audited). Group: every file out parks a card for the person who asked ("<them>, send <file> to the group <title>? Everyone there will see it."); only they may press it, only in that message; the file goes only to the card's chat. Never to a guest or an allowed request; never to another chat; the model never names a chat. The model never sees the private file URL of an export on Telegram, and the plugin replaces any `/private/files/...` in an outgoing Telegram message with "(file)". Out: `agents_channel_files_out_per_day` (30; a group file counts once, at its card). Every file in and out writes one `Jarvis Channel File` row (person, sender id, agent, chat kind, direction, status allowed / carded / refused / failed, reason, cleaned name, size, kind, File, tool); never the content. A refused file out records no name | ASSUMED (lead's picks) |
+| F6 | TEXTS: "That file is too big (limit N MB).", "I cannot read that kind of file. I can read photos (JPG, PNG, WEBP), PDF, Excel (XLSX), CSV, Word (DOCX) and text files.", "I cannot read old Excel files (.xls). Save it as .xlsx and send it again.", "I cannot read HEIC photos sent as a file. Send it as a photo instead.", "I cannot listen to voice messages or audio files yet. Please type your message.", "Files are switched off for me. Ask me to switch them on, then send the file again." (owner) / "... The agent's owner can switch them on." (others), "You have sent me N files today, which is the daily limit. Try again tomorrow.", "I could not take that file right now. Try again in a minute." | ASSUMED |
+| F7 | The files line "The person can send you files here, and you can send files back." is per turn, from the plugin (private: before_prompt_build `appendSystemContext` while the site's `channel_session` answer says `files: true`; group: on a linked turn's system line while `channel_group` says `files: true`). The static persona is unchanged (no cost against the 3,800 ceiling) | ASSUMED |
+| F8 | Voice notes in: not built here; built in Amendments 33 (this row is history). No speech-to-text works on the test stack without a new paid key or a new service (`stt_state` is "unconfigured"; the runtime image has no whisper CLI; the Claude CLI takes no audio) | ASSUMED (owner's "if no complexity") |
+
+Plugin calls added: `jarvis.api.channel_file_in` (signed with the turn's own key: the direct key, or
+the person's own group key). `channel_session` answers `files`; `channel_group` takes `files` (how
+many files the message carries) and answers `files` on a linked run. The `Jarvis Channel Card`
+gains `file` (a send-a-file card; empty for a change card).
+
+## Amendments 32 (files always on; OWNER 2026-12-02)
+
+The "Files and exports" extra is no longer a switch. Every agent has the file tools
+(`read_file`, `export_excel`, `download_pdf`), at every level and on Telegram.
+
+- `user_agents.addon_on(row, ADDON_FILES)` is always true, whatever `files_enabled` holds. The
+  column stays (hidden, default 1); patch `v2_35_agents_files_always_on` sets it to 1 on old rows.
+- A Custom agent keeps its own semantics: its owner's picks are its list, so it has the file
+  tools only if the owner picked them (unchanged). Only the "files are off" refusals are gone.
+- Gone: the "Files are switched off for this agent" tool refusal (Amendments 31) and the
+  Telegram "Files are switched off for me" reply. F2a no longer checks the extra.
+- `my_settings`: "files" is not a switch. Asking to switch it on or off answers "Files are always on
+  for every agent, so there is nothing to switch." The persona no longer says files can be switched on.
+- `update_agent` and create still accept `files_enabled` and ignore it. The sync still sends it.
+- The agent settings dialog has no "Files and exports" switch.
+
+## Amendments 33 (voice notes in on Telegram; OWNER 2026-12-02)
+
+Owner's pick: option A, reuse the app's existing speech-to-text (`jarvis.chat.voice`, the web chat's
+dictation: OpenRouter Gemini 2.5 Flash, the same key and `stt_state`). Built in `channel_files`
+beside files; the same endpoint (`jarvis.api.channel_file_in`) and the same signed key.
+
+| # | Decision | Status |
+|---|---|---|
+| V1 | WHO: a linked person in the private chat, and a linked person's own turn in a registered group. A guest and an allowed request get the files line "Only people linked to Jarvis can send me files here." and no turn. The runtime gives a group message to the plugin only when it mentions the bot or replies to it, and a voice note has no text mention, so the plugin treats a group voice note as addressed only when the runtime marked it a reply (`replyToSender` set) or already read it as a mention (media fact `transcribed`); otherwise it ignores it silently, with no call to the site | OWNER (who), ASSUMED (the marker fields, unproven until a live run) |
+| V2 | HOW: the plugin posts the bytes like any file (structured media only, never a path from text). The site sniffs the bytes (Ogg Opus or Vorbis, MP3, M4A, WAV, FLAC), transcribes from memory and drops the audio: no File row, no stored audio, no transcript stored. The runtime keeps its own downloaded copy in its inbound media store (its cleanup, not ours) | ASSUMED |
+| V3 | CAPS: two minutes. The length is read from the container when cheap (Ogg last page, WAV header, M4A movie header); MP3 and FLAC have no cheap length, so they are capped by size. A known length is also checked against the bytes it can hold (the web chat's 160 kbps ceiling + 256 KB), and an unknown length is charged as two minutes, so a forged header buys nothing. Over: "That voice message is too long (limit 2 minutes). Please send a shorter one or type it." The file size cap (F2a) applies first ("That file is too big (limit N MB)."). Daily: `agents_channel_voice_per_day` (30) per person and agent, counted under the link row lock before the call; every provider call counts (a transcript, an empty one, a failed one), a note refused before the call does not. Voice rows are outside the file day count and the "Source file" line | ASSUMED (lead's caps) |
+| V4 | AUDIT: one `Jarvis Channel File` row per voice note: direction in, kind `voice`, size, `duration_s` (new field, 0 when unknown), status, reason (`stt_off`, `too_long`, `day_cap`, `stt_failed`, `empty_transcript`, `guest`, `request`, `not_linked`). No name, no content, no transcript | ASSUMED |
+| V5 | SHOWN: the site sends one plain line before the answer: `I heard: "<transcript>"` (one line, control and direction characters dropped, cut at 200 characters with "...", escaped by the sender). Empty or under two letters or digits: "I could not make out that voice message. Please try again or type it." and no turn | OWNER (line), ASSUMED (the minimum) |
+| V6 | TURN: private chat, the words join the runtime's own turn as the note "The person sent a voice message. What they said: <words>" (the runtime's own message body stays its media placeholder: a hook cannot rewrite it). Group: the turn the plugin starts has the words as its prompt (a spoken "/new" is prefixed "The person said: ", so it is never a command). The transcript is never parsed as a link code or a command | ASSUMED |
+| V7 | OFF: speech-to-text not ready (`stt_state` not `ok`: voice off, no key, or admin lookup failed) or the provider fails: "I cannot listen to voice messages right now. Please type your message." and no turn; one log line `jarvis.channel_voice` with a reason code (`stt_off`, `stt_failed`, error class only), never content or the provider's words. The old "I cannot listen to voice messages or audio files yet" line is gone | OWNER |
+| V8 | TRUST: the transcript is the person's own words, the same trust as typed text, nothing more. It is the person's input to the same tools, gates and cards | OWNER |
+| V9 | THE LINE: `channel_session` and `channel_group` answer `voice: true/false` (`stt_state` is `ok`). The plugin adds "You can also understand voice messages: what the person says arrives to you as text." to the files line only when true. The static persona is unchanged | ASSUMED |
+| V10 | TIME: the plugin waits up to 40 s for a voice note's answer (12 s for a file); the site's provider call ends at 25 s read plus 10 s connect, one attempt, so the site never finishes after the plugin gave up. `voice._openrouter_transcribe` gains an optional `read_timeout`; the web chat keeps its 90 s | ASSUMED |
+| V11 | Tenant runtime: `tools.media.audio.enabled` is false in the tenant config, so the runtime does not transcribe by itself and its own mention preflight cannot run. A group voice note therefore reaches the plugin only as a reply to the bot | ASSUMED (read from the live config, 2026-12-02) |
+
+## Amendments 34 (each agent has its own app list; OWNER 2026-12-02, M-098)
+
+Design: `2026-12-02-agents-connected-apps-design.md` (D-A1, D-A12, D-A13, D-A14), slice S1 only.
+Telegram (S2), routine app steps (S3), caps and log fields (S4) are not in this amendment.
+
+| # | Decision | Status |
+|---|---|---|
+| A1 | Each agent has its own list of apps, one tick per app, no per-app read or act switch. A new agent has none; a newly connected app is put on no agent by itself | OWNER (M-098) |
+| A2 | Data: child table `Jarvis User Agent App` on the agent (field `apps`): `app_key` (the connector `key`, never a row name, so a shared person's own row of the same key matches) and `added_by` (plain text, not a link, so it never blocks deleting a user). At most 20 apps per agent. A key new on a save must be a switched-on connector the person saving can see; a saved one is not asked again | OWNER (one tick), ASSUMED (20, the key rule) |
+| A3 | The list replaces the "Connected apps" switch. `apps_enabled` stays as a hidden, read-only column the controller sets from the list (on while the list has an app), so the tool list, the sync and the routine check read it unchanged. `update_agent` and create accept `apps_enabled` and ignore it. The design's section 5 kept the switch as a master switch: not built, because a hidden switch next to the ticks could only confuse | ASSUMED (lead's pick, reverses design section 5) |
+| A4 | The two app tools (`call_connector`, `list_connector_actions`) are given only while the list has an app and the site has a connector. A change between an empty and a non-empty list pushes the runtime again | OWNER (A1), ASSUMED (how) |
+| A5 | Broker (`_agent_action_denial`, so `call`, `precheck` and `confirm_denial` alike): an agent that is not Custom may use a connector only when its key is on the list, reads too; else code `app_not_on_agent` and the sentence "<App> is not set up for this agent. Its owner can add it, from this chat or in its settings." (<App> is the connector label). The design's section 4 wording ("I am not set up to use <app>...") was not used: the lead's prompt fixed this sentence, in the style of the computer's "off" line | OWNER (rule), ASSUMED (sentence) |
+| A6 | A shared person: the app must be on the list AND the person must have their own connection of it, or the company's shared one (unchanged resolution, `broker._resolve_row`). Never the owner's private one | OWNER (D-A5) |
+| A7 | A legacy Custom agent keeps its owner's per-action picks and has no list (saving a list on it is refused). Its picks still name the owner's connector row, so they do not match for a shared person (known, unchanged) | ASSUMED |
+| A8 | `list_connector_actions` (both views) and the per-turn connected-apps line name only the agent's listed apps that the chatting person has ready. An ordinary chat and a Custom agent are unchanged | OWNER (D-A1) |
+| A9 | `my_settings` with no new action word (the runtime's action list is unchanged): `apps` answers the agent's list (each with "connected for you"), the person's connected apps not on it, and the connect link. `on` `apps` with `app` adds one of the person's connected apps on a card "Let <agent> use <App>?" (owner only); a bare `on apps` answers which apps can be added. `off` `apps` with `app` takes it off at once (owner only); without `app` it empties the list. `connect` stays the person's own sign-in. `show` lists the apps and no longer has an "apps" switch | OWNER (add = card, remove = at once, M-052), ASSUMED (the words) |
+| A10 | API: `update_agent` accepts `apps` (a list of keys, or `{key}`), owner only. AgentDTO gains `apps: [{key, label}]` in list order (label as the viewer sees the app, else the key); `apps_enabled` is now "has an app". `list_my_apps` rows gain `key` | ASSUMED |
+| A11 | Migration `v2_36_agents_app_list`: every agent that is not Custom and had the switch on gets the apps its owner has ready at patch time (passing test, an allowed action, the owner's own sign-in), so it keeps working. Every agent left without an app has the switch off; an enabled one that lost its tools that way is marked Pending and one push is queued. Idempotent; no `doc.save()`, no commit | ASSUMED (D-A14, a CALL in the design) |
+| A12 | UI: the Abilities tab lists the owner's connected apps, one tick each (frappe-ui Checkbox), plus any listed app the owner no longer has ("Not connected"); "It uses only the apps you tick."; empty: "You have no connected apps." and "Connect apps" (the Connectors pane). A shared person sees the agent's list, locked. The panel's Apps section shows the agent's apps, each "Connected" or "Not connected" for the viewer | ASSUMED |
+
+## Amendments 35 (routines are deterministic; "Ask me first" is a per-routine setting; 2026-12-02)
+
+Owner decisions M-102 (every step explicit, a vague step cannot be saved) and M-104 (ERP changes:
+a per-routine setting, default "Run by itself", option "Ask me first"). M-104 is newer than the
+connected-apps design: the approval step is not simply retired, it becomes the setting.
+Supersedes the gate part of Amendments 2, 7 and 19 ("writes always wait", "an approval has an age").
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | STEPS: `gate.approval` is retired. Saving a routine with it is refused with "Leave it out. To have the person approve every change first, save the routine with ask_first." | OWNER (M-104) |
+| D2 | EXPLICIT WRITE: every write step names its record type (`doctype`), the items it works on (`values_from` / `input_from`: each item of a named earlier step), its target and its exact fields. Target of `erp.update`: a fixed `name`, or `name_from`, a field the root `erp.list` / `erp.get` read that names a record of that type (`name` of the same type, or a Link to it). `erp.send_email`: `to` (one plain address) or `to_from` (a field the root fetch read), and `name` or `name_from` for the record it is about. Fields: `fields` (from each item: a fetched field or a named think answer key, checked against what that step declares) and `defaults` (typed values; now also on `erp.update`). Every field must exist on the record type. A target or address can never come from a think answer | OWNER (M-102), ASSUMED (param names kept from v1) |
+| D3 | ASK, NOT GUESS: `step_registry.vague_steps` lists every missing or model-sourced part as `[{step, missing, ask}]` (`missing`: items, doctype, target, fields, to, text, about). `check_steps` raises `VagueSteps` (a ValidationError) with all of them; `propose_routine` answers `{valid: false, problems, ask, note}` so the model puts each question to the person in plain words. Saving raises the same sentences | OWNER (M-102), ASSUMED (the list shape) |
+| D4 | WRITES LAST: no `erp.list`, `erp.get`, `think.json` or `check.rule` after the first write step (`notify.owner` may follow). So a run can prepare every change before it makes one | ASSUMED (needed for one card per run) |
+| D5 | PREPARE: before the first write step the runner adds one run step `prepare` ("Prepare the changes", same step number) that builds every call of every write step from the saved params (`plan.build`): target and recipient from the FETCHED record of the item (lineage), values from the item, fixed defaults. The old gate's checks run here, per item: caps (subject 200, long text 5000, other 500), plain values, one plain address (at most 10), Link values only to records the run read, nothing the card cannot show (`<`, `>`, a fence line). A think answer that carries the target's key with another value is refused (`differs`). Failures go to the run exceptions. The plan is kept in the run state under `__gate__` at the prepare step's number (the key name stays so stored runs and the run view read the same) | ASSUMED |
+| D6 | MATCH AT THE WRITE: `StepContext.commit` checks every call against its saved step once more (`plan.match_saved`: same tool, same record type, the fixed or prepared target, only listed fields). A call that differs is not written, gets a `refused` Jarvis Agent Write row, an exception (`differs`) and a line in the run result | OWNER (M-102) |
+| D7 | WHO WRITES: the routine owner (who is always the run person), with their own permissions. A permission refusal skips that item with one plain line ("You may not change ToDo X, so it was not changed.") and the run goes on. Agent Write provenance: `auto_apply` for "Run by itself", `approval` after an answer | OWNER (M-104), ASSUMED (provenance values) |
+| D8 | SETTING: `Jarvis Routine.ask_first` (Check, default 0 = "Run by itself"). Read fresh when a run reaches its first write, so switching to "Ask me first" acts on the next change at once. Reads never ask: a run with no write step never parks. Templates that send email (`overdue_invoice_reminder`, `sales_quotation_followup`) save with `ask_first`; a copy of a routine keeps its setting | OWNER (M-104), ASSUMED (templates, copy) |
+| D9 | ONE CARD PER RUN ("Ask me first"): the run parks (`waiting_approval`) with one `Jarvis Approval Request` (source Routine) that lists every change in full; one message in the agent's web chat (the run's chat, else the owner's thread with the agent, `run_reply`); one bell notice linking to `/jarvis/approvals/<request>`; one Telegram card with Approve and Reject in the owner's private chat when the owner is linked and Telegram changes are on (site `jarvis_telegram_changes` and the agent's `telegram_changes`). The Telegram text shows every change in full or offers Reject and "Open in Jarvis" only. The card row is a `Jarvis Channel Card` with `routine_run` set; it never counts as a live chat card (`_reserve`) and the chat card sweep skips it | OWNER (M-104) |
+| D10 | ONE ANSWER SETTLES BOTH: `routine_ask.decide(run, user, approve, via)` serves the approvals page and the Telegram press. Only the routine owner, only while the run waits and the request is pending; anyone else (another user, a System Manager, Guest) gets "Only the person who saved this routine can answer it." Approve: the request is Approved, the run is queued; resume rechecks every target (`plan.recheck`: same `modified` as when the card was made, read as the owner in one query per record type) and skips a changed one with "ToDo X changed after the card was sent, so its change was skipped."; then it writes exactly the remaining changes. Reject: nothing written, the run ends `stopped` with "Rejected. Nothing was written." and no extra notice. The other place's card is closed (the Telegram message is edited after the commit) | OWNER (M-104) |
+| D11 | NO ANSWER: one reminder after `jarvis_routine_ask_remind_hours` (default 4, bell and Telegram), then after `jarvis_routine_ask_expire_hours` (default 24) the run ends `stopped` with "Expired. Nobody answered within N hours, so nothing was written." and one notice to the owner. Ages come from the request's creation; the reminder never moves them. Swept by `reap_stuck_runs` (every 10 minutes) | OWNER (M-104), ASSUMED (4 h) |
+| D12 | NO STACKING: a new start of a routine whose run waits for an answer ends the waiting run first ("A newer run of this routine replaced this one, so nothing was written.", no notice, its card closed) and goes ahead. A queued or running run still refuses a new start | OWNER (M-104) |
+| D13 | FROM CHAT: `save_routine` action `ask_first` (narrowing: at once, no card) and `by_itself` (widening: a card for the owner). The routine listing and the save card show each step in plain words from its params (`step_words`) and, for a routine that changes data, "Changes: runs by itself" or "Changes: asks you first" | OWNER (M-104), ASSUMED (action names) |
+| D14 | RETRY: a retry no longer reuses an approval. It starts at the failed step, prepares again (items already written are left out by their committed keys) and, with "Ask me first", asks again | ASSUMED |
+| D15 | RUN STATUS: no new statuses. Rejected, expired and replaced runs are `stopped` with those words in `error` | ASSUMED (open: separate statuses) |
+| D16 | MIGRATION (`v2_36_routines_deterministic`, idempotent, no commit): a routine with a `gate.approval` row loses that row and gets `ask_first` = 1; every other step stays. A routine whose steps fail the new checks (the agent's tools are not checked) is switched off with `needs_fix` = the first question, shown in the routine listing ("Needs a clearer step: ...") and the API's RoutineDTO (`needs_fix`, `ask_first`); a save with clear steps clears it. A run still queued, running or waiting with an old approval step ends `stopped` ("Jarvis was updated and this run's approval step no longer exists..."), its pending request Dismissed | OWNER (M-104 "nothing starts writing unasked"), ASSUMED (the rest) |
+| D17 | PLUGIN: `save_routine` takes `ask_first` (boolean) and the actions `ask_first` and `by_itself`; `propose_routine` documents `ask` and `changes` | ASSUMED |

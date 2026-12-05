@@ -1,0 +1,120 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-02 10:00:00.000000",
+ "description": "One file of a person's kept work folder with an agent (the computer's /work between uses). Written only by the server.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "person",
+  "agent",
+  "path",
+  "path_key",
+  "size",
+  "sha256",
+  "mtime",
+  "file",
+  "saved_at",
+  "used_at",
+  "last_session"
+ ],
+ "fields": [
+  {
+   "fieldname": "person",
+   "fieldtype": "Link",
+   "label": "Person",
+   "options": "User",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "Whose file this is. Only they can read this row, the agent's owner included."
+  },
+  {
+   "fieldname": "agent",
+   "fieldtype": "Data",
+   "label": "Agent",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "The Jarvis User Agent row name. Not a link: the agent's delete purges these rows itself."
+  },
+  {
+   "fieldname": "path",
+   "fieldtype": "Small Text",
+   "label": "Path",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "The path under /work, checked and normalised by the server."
+  },
+  {
+   "fieldname": "path_key",
+   "fieldtype": "Data",
+   "label": "Path key",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "sha256 of agent, person and path: one row per file."
+  },
+  {
+   "fieldname": "size",
+   "fieldtype": "Int",
+   "label": "Size (bytes)"
+  },
+  {
+   "fieldname": "sha256",
+   "fieldtype": "Data",
+   "label": "SHA-256",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mtime",
+   "fieldtype": "Float",
+   "label": "Changed in the computer",
+   "description": "Seconds since 1970, from the computer."
+  },
+  {
+   "fieldname": "file",
+   "fieldtype": "Link",
+   "label": "File",
+   "options": "File",
+   "description": "The private File that holds the bytes."
+  },
+  {
+   "fieldname": "saved_at",
+   "fieldtype": "Datetime",
+   "label": "Saved"
+  },
+  {
+   "fieldname": "used_at",
+   "fieldtype": "Datetime",
+   "label": "Last used",
+   "description": "Saved or restored last; a folder unused for the retention days is purged."
+  },
+  {
+   "fieldname": "last_session",
+   "fieldtype": "Data",
+   "label": "Last computer",
+   "description": "The Jarvis Computer Session that last held this file (restored or saved). Only that computer can delete it."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Computer File",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

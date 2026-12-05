@@ -1,6 +1,7 @@
 {
   "after": {
     "conversation": {
+      "agent_thread": false,
       "auto_mode": 1,
       "file_box": 0,
       "last_active_at": "2021-01-01 12:00:00",
@@ -10,7 +11,10 @@
       "session_key": "characterization-session",
       "status": "Active",
       "thinking_override": "high",
-      "title": "Owner contract"
+      "title": "Owner contract",
+      "user_agent": "",
+      "user_agent_name": "",
+      "user_agent_row": ""
     },
     "messages": [
       {
@@ -263,6 +267,7 @@
   },
   "before": {
     "conversation": {
+      "agent_thread": false,
       "auto_mode": 1,
       "file_box": 0,
       "last_active_at": "2021-01-01 12:00:00",
@@ -272,7 +277,10 @@
       "session_key": "characterization-session",
       "status": "Active",
       "thinking_override": "high",
-      "title": "Owner contract"
+      "title": "Owner contract",
+      "user_agent": "",
+      "user_agent_name": "",
+      "user_agent_row": ""
     },
     "messages": [
       {
@@ -381,6 +389,7 @@
   },
   "newest": {
     "conversation": {
+      "agent_thread": false,
       "auto_mode": 1,
       "file_box": 0,
       "last_active_at": "2021-01-01 12:00:00",
@@ -390,7 +399,10 @@
       "session_key": "characterization-session",
       "status": "Active",
       "thinking_override": "high",
-      "title": "Owner contract"
+      "title": "Owner contract",
+      "user_agent": "",
+      "user_agent_name": "",
+      "user_agent_row": ""
     },
     "messages": [
       {
@@ -561,6 +573,7 @@
   },
   "refresh": {
     "conversation": {
+      "agent_thread": false,
       "auto_mode": 1,
       "file_box": 0,
       "last_active_at": "2021-01-01 12:00:00",
@@ -570,7 +583,10 @@
       "session_key": "characterization-session",
       "status": "Active",
       "thinking_override": "high",
-      "title": "Owner contract"
+      "title": "Owner contract",
+      "user_agent": "",
+      "user_agent_name": "",
+      "user_agent_row": ""
     },
     "messages": [
       {
@@ -810,6 +826,7 @@
   },
   "unpaged": {
     "conversation": {
+      "agent_thread": false,
       "auto_mode": 1,
       "file_box": 0,
       "last_active_at": "2021-01-01 12:00:00",
@@ -819,7 +836,10 @@
       "session_key": "characterization-session",
       "status": "Active",
       "thinking_override": "high",
-      "title": "Owner contract"
+      "title": "Owner contract",
+      "user_agent": "",
+      "user_agent_name": "",
+      "user_agent_row": ""
     },
     "messages": [
       {

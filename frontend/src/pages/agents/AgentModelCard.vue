@@ -274,7 +274,7 @@ const pendingApplyText = computed(() =>
 		: ""
 );
 function goToAgents() {
-	router.push({ name: "AgentsList" });
+	router.push({ name: "AgentsMarketplace" });
 }
 // Double-submit guard: `saving` blocks a second onPick call synchronously
 // AND is passed to the picker to disable every option, so a rapid second

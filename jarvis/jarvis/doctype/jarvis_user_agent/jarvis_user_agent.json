@@ -1,0 +1,536 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-22 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "agent_name",
+  "agent_id",
+  "enabled",
+  "allow_shell",
+  "description",
+  "instructions",
+  "ability_level",
+  "tools_json",
+  "look_section",
+  "avatar_shape",
+  "avatar_color",
+  "look_col",
+  "model_ref",
+  "sharing_section",
+  "visibility",
+  "access",
+  "abilities_section",
+  "connector_actions",
+  "skills_json",
+  "own_skills",
+  "memory_enabled",
+  "routines_enabled",
+  "apps_enabled",
+  "apps",
+  "files_enabled",
+  "web_enabled",
+  "telegram_section",
+  "telegram_enabled",
+  "telegram_bot_token",
+  "telegram_bot_username",
+  "telegram_bot_name",
+  "telegram_changes",
+  "telegram_groups",
+  "browser_section",
+  "allow_browser",
+  "browser_mode",
+  "browser_sites",
+  "computer",
+  "computer_ask_first",
+  "computer_sites_mode",
+  "computer_sites",
+  "sync_section",
+  "sync_status",
+  "sync_error",
+  "sync_error_message",
+  "sync_col",
+  "synced_at",
+  "schedule_section",
+  "schedule_enabled",
+  "schedule_frequency",
+  "schedule_weekday",
+  "schedule_day_of_month",
+  "schedule_time",
+  "schedule_prompt",
+  "schedule_col",
+  "next_run_at",
+  "last_run_at",
+  "last_run_status",
+  "last_run_error",
+  "last_run_message",
+  "last_run_conversation"
+ ],
+ "fields": [
+  {
+   "fieldname": "agent_name",
+   "fieldtype": "Data",
+   "label": "Agent name",
+   "reqd": 1,
+   "length": 140,
+   "in_list_view": 1,
+   "description": "What the owner calls this agent. Shown on the Agents page and as the chat title."
+  },
+  {
+   "fieldname": "agent_id",
+   "fieldtype": "Data",
+   "label": "Agent ID",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "description": "Runtime id, agent-u- followed by 10 lowercase hex characters. Set once on insert and never changed."
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "description": "Off: the agent is removed from the runtime, its chats and schedule stop."
+  },
+  {
+   "fieldname": "allow_shell",
+   "fieldtype": "Check",
+   "label": "Allow shell and files",
+   "default": "0",
+   "description": "On: the agent also gets a shell and file tools inside this workspace's sandbox. Off: no shell and no file writes."
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description",
+   "description": "Optional one-line summary, at most 1,000 characters."
+  },
+  {
+   "fieldname": "instructions",
+   "fieldtype": "Long Text",
+   "label": "Instructions",
+   "reqd": 1,
+   "description": "What the agent does, in the owner's words. At most 12,000 characters."
+  },
+  {
+   "fieldname": "ability_level",
+   "fieldtype": "Select",
+   "label": "Ability level",
+   "options": "\nRead only\nCan make changes\nCustom",
+   "description": "Read only: every read tool. Can make changes: the reads plus everyday writes, each of which asks first. Custom: exactly the tools listed below. Blank counts as Custom."
+  },
+  {
+   "fieldname": "tools_json",
+   "fieldtype": "JSON",
+   "label": "Tools",
+   "description": "JSON list of the tool ids the owner picked (bare names such as get_list). Only these tools can run in this agent's chats."
+  },
+  {
+   "fieldname": "look_section",
+   "fieldtype": "Section Break",
+   "label": "Look and model"
+  },
+  {
+   "fieldname": "avatar_shape",
+   "fieldtype": "Select",
+   "label": "Avatar shape",
+   "options": "circle\nsquare\nhexagon\nstar",
+   "default": "circle"
+  },
+  {
+   "fieldname": "avatar_color",
+   "fieldtype": "Data",
+   "label": "Avatar color",
+   "length": 7,
+   "description": "A hex color, #rrggbb."
+  },
+  {
+   "fieldname": "look_col",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "model_ref",
+   "fieldtype": "Data",
+   "label": "Model",
+   "description": "provider/model. Empty: the workspace default model."
+  },
+  {
+   "fieldname": "sharing_section",
+   "fieldtype": "Section Break",
+   "label": "Sharing"
+  },
+  {
+   "fieldname": "visibility",
+   "fieldtype": "Select",
+   "label": "Who can use it",
+   "options": "Private\nShared",
+   "default": "Private",
+   "description": "Private: only the owner. Shared: the owner and the users and roles below. Each person uses it with their own permissions and memory."
+  },
+  {
+   "fieldname": "access",
+   "fieldtype": "Table",
+   "label": "Shared with",
+   "options": "Jarvis User Agent Access",
+   "depends_on": "eval:doc.visibility=='Shared'"
+  },
+  {
+   "fieldname": "abilities_section",
+   "fieldtype": "Section Break",
+   "label": "Connectors, skills and memory"
+  },
+  {
+   "fieldname": "connector_actions",
+   "fieldtype": "Table",
+   "label": "Connector actions",
+   "options": "Jarvis User Agent Connector Action",
+   "description": "Only these connector actions can run in this agent's chats and routines."
+  },
+  {
+   "fieldname": "skills_json",
+   "fieldtype": "JSON",
+   "label": "Skills (old list)",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old list of site skill names. No longer used: the agent's own skills are in the table below (a patch copied the old names into it)."
+  },
+  {
+   "fieldname": "own_skills",
+   "fieldtype": "Table",
+   "label": "Skills",
+   "options": "Jarvis User Agent Skill",
+   "description": "The agent's own skills, at most 20. Each is a copy: later edits to a Jarvis skill do not change it."
+  },
+  {
+   "fieldname": "memory_enabled",
+   "fieldtype": "Check",
+   "label": "Remember each person",
+   "default": "1",
+   "description": "On: the agent keeps a separate memory for each person who uses it."
+  },
+  {
+   "fieldname": "routines_enabled",
+   "fieldtype": "Check",
+   "label": "Can add routines to itself",
+   "default": "1",
+   "description": "On: in its own chat the agent can draft and save routines for itself. Read only and Can make changes agents only."
+  },
+  {
+   "fieldname": "apps_enabled",
+   "fieldtype": "Check",
+   "label": "Can use connected apps",
+   "default": "0",
+   "description": "Set by the server: on while the app list below has an app. The list decides which apps the agent may use.",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "apps",
+   "fieldtype": "Table",
+   "label": "Apps",
+   "options": "Jarvis User Agent App",
+   "description": "The apps this agent may use. A new agent has none; a newly connected app is not added by itself."
+  },
+  {
+   "fieldname": "files_enabled",
+   "fieldtype": "Check",
+   "label": "Can read and make files",
+   "default": "1",
+   "hidden": 1,
+   "description": "Always on (owner decision 2026-12-02): every agent can read uploaded files and make Excel and PDF files. Kept for old callers; the value is ignored."
+  },
+  {
+   "fieldname": "web_enabled",
+   "fieldtype": "Check",
+   "label": "Can search the web and read public pages",
+   "default": "1",
+   "description": "On: the agent can search the web and read public pages, while the site's operator switch (agents_web_enabled) is on."
+  },
+  {
+   "fieldname": "telegram_section",
+   "fieldtype": "Section Break",
+   "label": "Telegram"
+  },
+  {
+   "fieldname": "telegram_enabled",
+   "fieldtype": "Check",
+   "label": "Reachable on Telegram",
+   "default": "0"
+  },
+  {
+   "fieldname": "telegram_bot_token",
+   "fieldtype": "Password",
+   "label": "Bot token",
+   "no_copy": 1,
+   "depends_on": "eval:doc.telegram_enabled",
+   "description": "The token BotFather gives for this agent's own bot."
+  },
+  {
+   "fieldname": "telegram_bot_username",
+   "fieldtype": "Data",
+   "label": "Bot username",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.telegram_enabled"
+  },
+  {
+   "fieldname": "telegram_bot_name",
+   "fieldtype": "Data",
+   "label": "Bot name on Telegram",
+   "read_only": 1,
+   "description": "The bot's display name, set by Jarvis to the agent's name (Bot API setMyName). The @username is fixed in BotFather."
+  },
+  {
+   "fieldname": "telegram_changes",
+   "fieldtype": "Check",
+   "label": "Approve changes on Telegram",
+   "default": "0",
+   "depends_on": "eval:doc.telegram_enabled",
+   "description": "On: a change asked on Telegram shows Approve and Reject buttons there. Needs the site switch jarvis_telegram_changes."
+  },
+  {
+   "fieldname": "telegram_groups",
+   "fieldtype": "Check",
+   "label": "Answer in Telegram groups",
+   "default": "0",
+   "depends_on": "eval:doc.telegram_enabled",
+   "description": "On: the owner can switch the bot on in a group with /group on. It answers only when mentioned. Needs the site switch jarvis_telegram_groups."
+  },
+  {
+   "fieldname": "browser_section",
+   "fieldtype": "Section Break",
+   "label": "Web browser"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_browser",
+   "fieldtype": "Check",
+   "label": "Can use a web browser",
+   "description": "On: the agent gets its own web browser. Needs Jarvis Settings > Enable a web browser for user agents. At most 3 agents per workspace."
+  },
+  {
+   "default": "Listed sites only",
+   "depends_on": "eval:doc.allow_browser",
+   "fieldname": "browser_mode",
+   "fieldtype": "Select",
+   "label": "Browser can open",
+   "options": "Listed sites only\nAny public site",
+   "description": "Any public site: a web page can trick the agent into sending data it read to that site. Listed sites only reduces this."
+  },
+  {
+   "depends_on": "eval:doc.allow_browser && doc.browser_mode=='Listed sites only'",
+   "fieldname": "browser_sites",
+   "fieldtype": "Small Text",
+   "label": "Sites",
+   "description": "One site per line, for example portal.gst.gov.in. Its subdomains are included. 1 to 30 sites."
+  },
+  {
+   "default": "0",
+   "fieldname": "computer",
+   "fieldtype": "Check",
+   "label": "Has a computer",
+   "description": "On: the agent can open a private computer with a web browser and a shell for the person using it. Needs the computer to be set up for this site by Jarvis support."
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.computer",
+   "description": "On: opening the computer asks the person on a card first. Off (default): the owner's chat opens it right away. A person the agent is shared with is always asked.",
+   "fieldname": "computer_ask_first",
+   "fieldtype": "Check",
+   "label": "Ask before opening the computer"
+  },
+  {
+   "default": "list",
+   "depends_on": "eval:doc.computer",
+   "description": "list: only the websites listed below (empty: none). any: any public website.",
+   "fieldname": "computer_sites_mode",
+   "fieldtype": "Select",
+   "label": "Websites the computer may open",
+   "options": "list\nany"
+  },
+  {
+   "depends_on": "eval:doc.computer && doc.computer_sites_mode == 'list'",
+   "description": "The websites the computer may open, one per line, at most 50. example.com opens only example.com; *.example.com opens its subdomains. Empty: no website can be opened.",
+   "fieldname": "computer_sites",
+   "fieldtype": "Small Text",
+   "label": "Listed websites"
+  },
+  {
+   "fieldname": "sync_section",
+   "fieldtype": "Section Break",
+   "label": "Runtime sync"
+  },
+  {
+   "fieldname": "sync_status",
+   "fieldtype": "Select",
+   "label": "Sync status",
+   "options": "Pending\nSynced\nFailed",
+   "default": "Pending",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "description": "Synced: the runtime has this agent as saved. Pending: a change is on its way. Failed: the last change did not reach the runtime."
+  },
+  {
+   "fieldname": "sync_error",
+   "fieldtype": "Data",
+   "label": "Sync error code",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Machine code of the last failed sync, empty when the last sync worked."
+  },
+  {
+   "fieldname": "sync_error_message",
+   "fieldtype": "Small Text",
+   "label": "Sync error",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "What went wrong with the last sync and what to do next."
+  },
+  {
+   "fieldname": "sync_col",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "synced_at",
+   "fieldtype": "Datetime",
+   "label": "Synced at",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "When the runtime last confirmed this agent. Empty until the first successful sync; chats need it."
+  },
+  {
+   "fieldname": "schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Schedule"
+  },
+  {
+   "fieldname": "schedule_enabled",
+   "fieldtype": "Check",
+   "label": "Run on a schedule",
+   "default": "0"
+  },
+  {
+   "fieldname": "schedule_frequency",
+   "fieldtype": "Select",
+   "label": "Frequency",
+   "options": "daily\nweekly\nmonthly",
+   "default": "daily",
+   "depends_on": "eval:doc.schedule_enabled"
+  },
+  {
+   "fieldname": "schedule_weekday",
+   "fieldtype": "Select",
+   "label": "Day of week",
+   "options": "\nMonday\nTuesday\nWednesday\nThursday\nFriday\nSaturday\nSunday",
+   "depends_on": "eval:doc.schedule_enabled && doc.schedule_frequency=='weekly'"
+  },
+  {
+   "fieldname": "schedule_day_of_month",
+   "fieldtype": "Int",
+   "label": "Day of month",
+   "depends_on": "eval:doc.schedule_enabled && doc.schedule_frequency=='monthly'",
+   "description": "1 to 31, clamped to the last day of short months."
+  },
+  {
+   "fieldname": "schedule_time",
+   "fieldtype": "Time",
+   "label": "Time of day",
+   "depends_on": "eval:doc.schedule_enabled",
+   "description": "Local time the scheduled run starts (09:00 when empty)."
+  },
+  {
+   "fieldname": "schedule_prompt",
+   "fieldtype": "Small Text",
+   "label": "Scheduled prompt",
+   "depends_on": "eval:doc.schedule_enabled",
+   "description": "The message the agent receives on each scheduled run. At most 4,000 characters."
+  },
+  {
+   "fieldname": "schedule_col",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "next_run_at",
+   "fieldtype": "Datetime",
+   "label": "Next run at",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_run_at",
+   "fieldtype": "Datetime",
+   "label": "Last run at",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_run_status",
+   "fieldtype": "Select",
+   "label": "Last run status",
+   "options": "\nStarted\nFailed",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_run_error",
+   "fieldtype": "Data",
+   "label": "Last run error code",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_run_message",
+   "fieldtype": "Small Text",
+   "label": "Last run error",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "last_run_conversation",
+   "fieldtype": "Link",
+   "label": "Last run chat",
+   "options": "Jarvis Conversation",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis User Agent",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "if_owner": 1,
+   "read": 1,
+   "role": "Jarvis User",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "agent_name",
+ "track_changes": 1
+}

@@ -1,0 +1,56 @@
+{
+	"key": "low_stock_alert",
+	"title": "Low stock alert",
+	"summary": "Every morning, find items below a stock level and tell you how many are low.",
+	"roles": [
+		"Stock User",
+		"Stock Manager"
+	],
+	"tools": [
+		"get_list"
+	],
+	"questions": [
+		{
+			"key": "threshold",
+			"text": "Alert when an item has fewer than how many units in a warehouse?",
+			"default": 5,
+			"min": 0,
+			"max": 1000000
+		}
+	],
+	"trigger": {
+		"type": "schedule",
+		"cron": "0 8 * * *"
+	},
+	"steps": [
+		{
+			"step": "erp.list",
+			"label": "Find items that are low",
+			"out": "low",
+			"params": {
+				"doctype": "Bin",
+				"filters": {
+					"actual_qty": [
+						"<",
+						"@threshold"
+					]
+				},
+				"fields": [
+					"item_code",
+					"warehouse",
+					"actual_qty"
+				],
+				"order_by": "actual_qty asc",
+				"limit": 50
+			}
+		},
+		{
+			"step": "notify.owner",
+			"label": "Tell you how many are low",
+			"params": {
+				"input_from": "low",
+				"template": "{count} items are low on stock."
+			}
+		}
+	]
+}

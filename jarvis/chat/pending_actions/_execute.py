@@ -44,7 +44,8 @@ from jarvis.chat.pending_actions._store import (
 from jarvis.connectors.outcome import connector_reason
 from jarvis.permissions import is_valid_unattended_owner, refuse_in_tool_dispatch
 
-_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval"}
+# A Telegram card is a person's own confirm click, like a chat card (Amendments 26).
+_PROVENANCE = {"chat": "chat", "file_box_held": "approval", SHEET: "approval", "telegram": "chat"}
 # Kinds a System Manager may act on for another user (the File Box dropper's).
 _SM_KINDS = frozenset({"file_box_held", SHEET})
 _SYSTEM_MANAGER = "System Manager"
@@ -382,6 +383,7 @@ def _dispatch(
 				provenance=_PROVENANCE[row.kind],
 				provenance_name=row.name if row.kind != "chat" else "",
 				allow_risky=allow_risky,
+				conversation=row.conversation,
 			)
 			api._apply_run_method_read_filter(row.tool, result)
 	except Exception as e:
@@ -593,6 +595,14 @@ def _execute_locked(
 		if row.status in TERMINAL and not row.settled:
 			settle(name)
 		return handled(row)
+	if row.tool == "computer_act":
+		# RC23: a sign-in request runs only from save_site_login for this card; every other
+		# approval path leaves it waiting and runs nothing.
+		from jarvis.agents import computer
+
+		if not computer.login_card_allowed(row.tool, name):
+			frappe.db.rollback()
+			return _refusal("login_request", computer.LOGIN_USE_BUTTON)
 	from jarvis.chat.agent_closure import confirmation_is_current
 
 	# Generic chat cards cannot be attributed to a closed agent after the fact.
@@ -700,6 +710,12 @@ def _claim_and_run(
 		result = _held_to_the_card(name, args, structure, result)
 	if crash_tb or not (isinstance(result, dict) and result.get("ok")):
 		_discard_failed_dispatch(row, args, crash_tb, result=result, record=structure is None)
+	if not crash_tb and row.tool in ("computer_open", "computer_act"):
+		# The pool said no (busy, out of reach): a confirmed card that did not open anything is
+		# a failed card, not a success. Nothing is rolled back: the audit row of the try stays.
+		from jarvis.agents import computer
+
+		result = computer.not_done_failure(row.tool, result) or result
 	ok = not crash_tb and api.envelope_ok(row.tool, result)
 	if not ok and row.kind == "chat" and not row.get("collaboration_binding"):
 		# ...and a card that fails ends the run, as a failed write does.

@@ -74,6 +74,8 @@
 						<path d="M3 6h18M3 12h18M3 18h18" />
 					</svg>
 				</button>
+				<!-- Agents frame: the agent's small avatar before its name in the title (agent thread only). -->
+				<slot name="agent-title" />
 				<div
 					style="display: flex; flex-direction: column; line-height: 1.15; min-width: 0"
 				>
@@ -86,7 +88,7 @@
 							overflow: hidden;
 							text-overflow: ellipsis;
 						"
-						>{{ currentTitle }}</span
+						>{{ headerTitle }}</span
 					>
 					<span style="font-size: 11.5px; color: var(--text-3)">{{ headerSub }}</span>
 				</div>
@@ -256,8 +258,10 @@
 										>
 									</span>
 								</button>
+								<!-- an agent thread is the caller's own, never shared as a chat -->
 								<button
 									v-if="
+										!agentMode &&
 										store.conversations.some(
 											(c) =>
 												c.name === currentId &&
@@ -501,6 +505,8 @@
 					</button>
 				</div>
 			</header>
+			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the agent strip, only for an agent thread. -->
+			<slot name="agent-strip" />
 
 			<!-- recurring every-third-new-chat business-note banner. Lives at the top of
 			     the chat area (booting/welcome/thread all render below it) so it never
@@ -508,7 +514,7 @@
 			     client-side for this chat - the cadence itself is the snooze, so it comes
 			     back on the next multiple-of-three chat with no follow-up question. "Don't
 			     ask again" is the durable, permanent, server-side dismiss. -->
-			<div v-if="bizGreeting.show" class="jv-greeting-banner">
+			<div v-if="bizGreeting.show && !agentMode" class="jv-greeting-banner">
 				<div class="jv-nudge" style="margin: 0">
 					<div class="jv-nudge-head">
 						<div class="jv-nudge-q">
@@ -594,7 +600,9 @@
 				v-if="booting"
 				style="flex: 1; display: flex; align-items: center; justify-content: center"
 			>
+				<ThreadSkeleton v-if="expectsThread && bootSkeleton.visible.value" />
 				<svg
+					v-else-if="!expectsThread"
 					class="jv-spin"
 					width="22"
 					height="22"
@@ -611,6 +619,19 @@
 			<!-- Scene-day layout (lib/holidayStage.js says when): a big centred mark and the
 			     greeting over the same starter cards, link and catalog, with the holiday scene's
 			     art on a layer above. Every other day takes the normal layout below. -->
+			<!-- Agent thread with no messages: the agent's own greeting, never the generic welcome
+			     (Agents UX). Static; its suggestions fill the composer. -->
+			<div v-else-if="showWelcome && agentMode" class="jv-welcome-scroll">
+				<div class="jv-welcome-col">
+					<AgentGreeting
+						:avatar="agentThread.avatar"
+						:name="agentThread.agentName"
+						:job="agentThread.job"
+						:locked="agentLocked"
+						@pick="fillInput"
+					/>
+				</div>
+			</div>
 			<HolidayStage
 				v-else-if="showWelcome && stageOn"
 				:greeting="greeting"
@@ -685,6 +706,7 @@
 				<div
 					ref="threadInnerEl"
 					class="jv-thread-inner"
+					:class="{ 'jv-thread-agent': agentMode }"
 					style="
 						max-width: 1280px;
 						margin: 0 auto;
@@ -711,8 +733,16 @@
 					     "Open chat") whose first message hasn't landed yet - render a
 					     quiet placeholder instead of an empty scroll area, since
 					     showWelcome no longer treats this case as a fresh chat. -->
+					<AgentGreeting
+						v-if="agentMode && hasCurrentMessageSnapshot && !visibleMessages.length"
+						:avatar="agentThread.avatar"
+						:name="agentThread.agentName"
+						:job="agentThread.job"
+						:locked="agentLocked"
+						@pick="fillInput"
+					/>
 					<p
-						v-if="!visibleMessages.length"
+						v-else-if="!visibleMessages.length"
 						style="
 							margin: 0;
 							padding: 8px 0;
@@ -873,8 +903,19 @@
 							@open-attachment="openArtifact(m, $event)"
 						>
 							<template #avatar>
+								<!-- An agent's chat shows the agent's own avatar where the Jarvis mark
+								     stands (owner 2026-12-01). -->
+								<AgentAvatar
+									v-if="agentMode"
+									size="chat"
+									:avatar="agentThread.avatar || {}"
+									:thinking="!!m.streaming"
+									:done="justCompletedId === m.name"
+									style="margin-top: 2px"
+								/>
 								<HolidayMark
 									:size="28"
+									v-else
 									:radius="7"
 									:mood="
 										m.streaming
@@ -2270,7 +2311,15 @@
 					     StepsBox's own Cancel button (queued mode) calls the same
 					     cancelQueued the old chip's button did. -->
 					<div v-if="inFlightRowVisible" style="display: flex; gap: 12px">
+						<AgentAvatar
+							v-if="agentMode"
+							size="chat"
+							:avatar="agentThread.avatar || {}"
+							:thinking="!queuedTurn"
+							style="margin-top: 2px"
+						/>
 						<HolidayMark
+							v-else
 							:size="28"
 							:radius="7"
 							:mood="queuedTurn ? 'star' : 'thinking'"
@@ -2341,7 +2390,13 @@
 									/>
 									<path d="M12 9v4M12 17h.01" />
 								</svg>
-								<span class="jv-action-title">Confirm before this runs</span>
+								<span class="jv-action-title">{{
+									["login_request", "login_consent"].includes(
+										pendingCardOf(pa)?.kind
+									)
+										? "Sign in needed"
+										: "Confirm before this runs"
+								}}</span>
 								<!-- Parked before the user's latest message: a bare "yes"/"no"
 							     no longer binds it, only its number or its buttons. -->
 								<span v-if="!isRecentCard(pa)" class="jv-pending-earlier"
@@ -2374,6 +2429,8 @@
 										v-if="pendingCardOf(pa)"
 										:card="pendingCardOf(pa)"
 										:details="pendingDetailsOf(pa)"
+										:item-id="pa.token"
+										@dismiss="discardPending(pa)"
 									/>
 									<template v-else>
 										<div v-if="pendingNoteOf(pa)" class="jv-pending-note">
@@ -2423,7 +2480,14 @@
 								Approve &amp; run runs the rest of this request without asking.
 								Delete, cancel and amend still ask.
 							</p>
-							<div class="jv-action-foot">
+							<div
+								v-if="
+									!['login_request', 'login_consent'].includes(
+										pendingCardOf(pa)?.kind
+									)
+								"
+								class="jv-action-foot"
+							>
 								<template v-if="pendingCardOf(pa)?.approve_run">
 									<!-- Step-by-step stays THIS card's plain confirm - the
 								     low-friction default, first in tab order, so a plain
@@ -2793,6 +2857,8 @@
 					</template>
 				</Banner>
 
+				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
+				<slot name="agent-sync-note" />
 				<div style="max-width: 1280px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
@@ -2806,7 +2872,13 @@
 						v-model="input"
 						:attachments="composerAttachments"
 						:busy="busy"
-						:disabled="holdActive || booting || !!chosenSuggestion"
+						:disabled="
+							holdActive ||
+							booting ||
+							!!chosenSuggestion ||
+							agentLocked ||
+							agentThread.sync === 'syncing'
+						"
 						:canSend="canSend"
 						:sendTitle="voiceSendBlockReason"
 						:placeholder="composerPlaceholder"
@@ -3597,7 +3669,9 @@
 								@compact="openCompactDialog('')"
 							/>
 							<UsagePill :usage="myUsage" />
+							<!-- an agent with its own model decides the model: no per-chat pick -->
 							<ModelEffortPicker
+								v-if="!(agentMode && agentThread.modelRef)"
 								:model-override="modelOverride"
 								:default-model="ui.llm_model || ''"
 								:thinking-override="thinkingOverride"
@@ -3616,6 +3690,9 @@
 				</div>
 			</div>
 		</main>
+		<!-- Agents frame: the agent panel column, only for an agent thread. -->
+		<slot name="agent-panel" />
+		<slot name="agent-pending" />
 
 		<!-- ============ PROACTIVE MESSAGE TOAST (Jarvis started a chat) ============ -->
 		<transition name="jv-fade">
@@ -4325,7 +4402,10 @@ import {
 	LIVE_FRAGMENT_GRACE_MS,
 } from "@/utils/voiceAudioMirror";
 import { setMacroPrefill } from "@/composables/macroPrefill";
-import { takeChatPrefill } from "@/composables/chatPrefill";
+import { pendingChatPrefill, takeChatPrefill } from "@/composables/chatPrefill";
+import { agentComposerFill } from "@/composables/agentComposer";
+import AgentGreeting from "@/components/chat/AgentGreeting.vue";
+import AgentAvatar from "@/pages/agents/components/AgentAvatar.vue";
 import { setDashboardPrefill } from "@/composables/dashboardPrefill";
 import { useConfirm } from "@/composables/useConfirm";
 import { promptSupportCopy } from "@/composables/useSupportCopyPrompt";
@@ -4358,6 +4438,9 @@ import WelcomeStarters from "@/components/chat/WelcomeStarters.vue";
 import DraftPreview from "@/components/doc/DraftPreview.vue";
 import ActionError from "@/components/ActionError.vue";
 import Banner from "@/components/Banner.vue";
+import ThreadSkeleton from "@/components/chat/ThreadSkeleton.vue";
+import { takeFirstLoad } from "@/lib/bootSplash";
+import { useSkeletonGate } from "@/lib/skeletonGate";
 import PendingCard from "@/components/PendingCard.vue";
 import DraftCard from "@/components/chat/DraftCard.vue";
 import ReceiptChip from "@/components/ReceiptChip.vue";
@@ -4577,11 +4660,22 @@ import { useShellStore } from "@/stores/shell";
 import { useJarvisTheme } from "@/theme";
 import { displayName } from "@/lib/user";
 import {
+	agentThread,
+	clearAgentThread,
+	isAgentThreadOn,
+	isRootAgentThread,
+	markAgentUnavailable,
+	refusalLocksThread,
+	syncAgentThread,
+} from "@/lib/agentThread";
+import { STEP_LABELS, stepLabel, stepLabelFor } from "@/lib/toolLabels";
+import {
 	summarize,
 	batchFromPreview,
 	pendingCardOf,
 	verbSentence,
 	pendingExpiry,
+	plainSummary,
 	toolFailureCopy,
 } from "@/lib/actionSummary";
 
@@ -6184,6 +6278,7 @@ const RUN_ENDED_STATES = new Set([
 // nothing is invented client-side.
 const statusPhase = ref(null); // 'model' | 'analyzing' | null
 const TOOL_PHRASES = {
+	...STEP_LABELS,
 	get_list: "Fetching {d} records",
 	get_doc: "Opening {d}",
 	get_schema: "Checking the {d} structure",
@@ -6243,7 +6338,7 @@ function toolPhrase(tool) {
 	}
 	if (detail.length > 60) detail = detail.slice(0, 57) + "…";
 	const tpl = TOOL_PHRASES[base];
-	if (!tpl) return detail ? `Using ${base} (${detail})…` : `Using ${base}…`;
+	if (!tpl) return `${stepLabel(base)}…`;
 	if (tpl.includes("{d}")) {
 		return (
 			(detail
@@ -6565,11 +6660,34 @@ const modelsByProvider = computed(() => {
 // run's "Open chat" is NOT in that list - its title is only knowable from the
 // fetch. Cleared on the new-chat (no id) path so the welcome still shows there.
 const loadedConvTitle = ref("");
+// The user agent this chat is bound to, by name, from the same fetch ("" for an ordinary
+// chat). Read from the list row first, as the title is, and from the fetch for a chat
+// the list omits because it has no message yet.
+const loadedUserAgentName = ref("");
+const currentUserAgentName = computed(
+	() =>
+		store.conversations.find((c) => c.name === currentId.value)?.user_agent_name ||
+		loadedUserAgentName.value ||
+		""
+);
+// An agent thread (the caller's one chat with an agent): the Agents frame adds the strip and
+// the panel, and the controls that would leave the thread are hidden. Normal chats: false.
+// currentId is set late in a reload's boot: the URL's chat decides until then, so the header and
+// composer already read as the agent's, not as "New chat".
+const agentMode = computed(() => isAgentThreadOn(currentId.value || route.params.id));
+// An agent thread whose agent the caller can no longer use (unshared): readable, not writable.
+const agentLocked = computed(() => agentMode.value && !agentThread.agentRow);
 const currentTitle = computed(
 	() =>
 		store.conversations.find((c) => c.name === currentId.value)?.title ||
 		loadedConvTitle.value ||
 		"New chat"
+);
+// The page title: "Agents / <name>" for an agent thread, the chat's title otherwise.
+const headerTitle = computed(() =>
+	agentMode.value && agentThread.agentName
+		? "Agents / " + agentThread.agentName
+		: currentTitle.value
 );
 // An EXISTING conversation (e.g. routed to from an agent run's "Open chat")
 // that has a real persisted title - as opposed to a brand-new chat, which is
@@ -6903,7 +7021,7 @@ function toolCallLabel(t) {
 		const args = _connectorRowArgs(t);
 		const key = args && args.connector;
 		const action = args && args.action;
-		if (!key && !action) return bare;
+		if (!key && !action) return stepLabel(bare);
 		const known = connectorOptionFor(key);
 		const label = (args && args.label) || (known && known.label) || key || "connector";
 		return action ? `${label} - ${action}` : label;
@@ -6913,9 +7031,9 @@ function toolCallLabel(t) {
 		// stays in the row's args. Falls back to the plain name like any other tool.
 		const args = _connectorRowArgs(t);
 		const text = args && typeof args.description === "string" ? args.description.trim() : "";
-		return text ? text.slice(0, 160) : bare;
+		return text ? text.slice(0, 160) : stepLabelFor(bare, args);
 	}
-	return bare;
+	return stepLabelFor(bare, _connectorRowArgs(t));
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
 // for every other tool, or one whose connector this device can't resolve.
@@ -6946,6 +7064,19 @@ function prettyJson(s) {
 // True only until the initial conversation load finishes — keeps the welcome
 // screen from flashing on refresh before the open chat appears.
 const booting = ref(true);
+// A chat that has an id to open (the URL, or the last one) shows a quiet skeleton while it loads,
+// never the welcome hero or a blank column; the first page load shows it at once.
+const expectsThread = (() => {
+	if (route.params.id) return true;
+	try {
+		return !!localStorage.getItem("jarvis-last-conv");
+	} catch (_e) {
+		return false;
+	}
+})();
+const bootSkeleton = useSkeletonGate(() => booting.value, {
+	delay: takeFirstLoad() ? 0 : undefined,
+});
 // Every boot await races a deadline (utils/bootDeadline.js): the composer and send() are gated
 // on `booting`, so one never-settling boot request would otherwise lock the composer for good.
 // window.__JARVIS_BOOT_TIMEOUT_MS is the e2e override (tests/e2e/chat-bootstrap.spec.js).
@@ -7017,7 +7148,12 @@ const starredCount = computed(() => store.conversations.filter((c) => c.starred)
 // jarvis.chat.api.get_tool_activity / get_usage.chat_tool_calls.
 const headerSub = computed(() => {
 	const n = msgCount.value;
-	return n ? `${Math.ceil(n / 2)} message${n > 2 ? "s" : ""}` : "Your AI Teammate";
+	const count = n ? `${Math.ceil(n / 2)} message${n > 2 ? "s" : ""}` : "";
+	// A chat with one of the user's own agents names it where the line otherwise reads
+	// "Your AI Teammate".
+	const agent = currentUserAgentName.value;
+	if (agent) return count ? `${agent} · ${count}` : agent;
+	return count || "Your AI Teammate";
 });
 const canSend = computed(
 	() =>
@@ -7288,7 +7424,9 @@ const triggerMode = ref(false);
 // "Ask Jarvis" style) instead of a chip list, and a small marker sits above it.
 const TRIGGER_PLACEHOLDER = "e.g. Warn me when a Sales Invoice over 1 lakh is submitted";
 const composerPlaceholder = computed(() =>
-	chosenSuggestion.value
+	agentLocked.value
+		? "You can no longer use this agent."
+		: chosenSuggestion.value
 		? "Send the chosen follow-up, or untick it to type"
 		: booting.value
 		? "Loading conversation…"
@@ -7296,6 +7434,8 @@ const composerPlaceholder = computed(() =>
 		? "Compacting this chat, try again in a moment"
 		: triggerMode.value
 		? TRIGGER_PLACEHOLDER
+		: agentMode.value && agentThread.agentName
+		? `Message ${agentThread.agentName}` // agent thread: the agent's name, not the brand
 		: `Ask ${brand.agentName}…   @ to mention a user, / for a doctype or tool`
 );
 function onCreateMacro() {
@@ -8548,7 +8688,8 @@ const LEGACY_GATE_NOTE =
 // The card's headline: the event's own summary, or the described-intent's.
 function pendingSummaryOf(pa) {
 	if (!pa) return "";
-	return pa.summary || (pa.preview && pa.preview.summary) || pa.tool || "";
+	// A card with no structured form still reads in plain words, never as a raw tool id.
+	return plainSummary(pa.summary || (pa.preview && pa.preview.summary) || "", pa.tool) || "";
 }
 // The "will send/execute on confirm" caption carried on either preview shape.
 function pendingNoteOf(pa) {
@@ -10855,6 +10996,8 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 		histIdx.value = null;
 		histDraft.value = "";
 		loadedConvTitle.value = "";
+		loadedUserAgentName.value = "";
+		clearAgentThread(); // leaving any agent thread
 		contextInfo.value = null;
 		return;
 	}
@@ -10969,6 +11112,9 @@ async function loadConversation(id, { staleRetry = true } = {}) {
 	// Remember the fetched title so a titled-but-empty conversation (which the
 	// recent list omits) is recognised as existing, not rendered as a new chat.
 	loadedConvTitle.value = d?.conversation?.title || "";
+	loadedUserAgentName.value = d?.conversation?.user_agent_name || "";
+	// Agent thread flag + agent row for the Agents frame (also forgets it as the root "last chat").
+	syncAgentThread(id, d?.conversation);
 	// The origin and the conversation it was read for, written as a pair — the
 	// gate compares the second against currentId, so neither is ever trusted
 	// alone. Nothing above blanks them: a refresh of the conversation already on
@@ -11392,6 +11538,7 @@ function swapDraft(toId) {
 }
 async function selectConversation(id) {
 	if (id === currentId.value) return;
+	noteLeftBusy(); // an agent thread left mid-turn (see reattachLeftRun)
 	swapDraft(id);
 	resetRunState();
 	// Don't let the macro banner leak across conversations — clear it unless we're
@@ -11404,8 +11551,46 @@ async function selectConversation(id) {
 	// No-op when the route watcher initiated this call (params already match).
 	if (route.params.id !== id) router.replace("/c/" + id);
 	const loaded = await loadConversation(view.conversation);
+	if (loaded) reattachLeftRun(id);
 	await nextTick();
 	if (loaded && _recoveryViewActive && chatViewIsCurrent(view)) composerRef.value?.focusInput();
+}
+// Agent threads: a thread left while its turn was running is re-read every 3 s on return until
+// the live reply attaches (the load resumes a streaming row) or the turn has ended. One read
+// can land in a gap between two tool calls, where no streaming row exists: it then showed a
+// frozen partial reply without Stop until a reload.
+const _leftBusy = new Map();
+function noteLeftBusy() {
+	if (agentMode.value && busy.value) _leftBusy.set(currentId.value, Date.now());
+}
+const REATTACH_EVERY_MS = 3000;
+const REATTACH_MAX_MS = 2 * 60 * 1000;
+async function reattachLeftRun(id) {
+	const leftAt = _leftBusy.get(id);
+	_leftBusy.delete(id);
+	if (!leftAt || _lastLoadResumed) return;
+	const view = captureChatView();
+	const sig = () =>
+		messages.value
+			.map((m) => m.name + (m.streaming ? "*" : "") + (m.content || "").length)
+			.join("|");
+	let last = sig();
+	let same = 0;
+	while (chatViewIsCurrent(view) && Date.now() - leftAt < REATTACH_MAX_MS) {
+		await new Promise((r) => setTimeout(r, REATTACH_EVERY_MS));
+		if (!chatViewIsCurrent(view)) return;
+		try {
+			await loadConversation(id);
+		} catch (_e) {
+			return;
+		}
+		if (!chatViewIsCurrent(view) || _lastLoadResumed) return; // the normal resume owns it now
+		const now = sig();
+		same = now === last ? same + 1 : 0;
+		last = now;
+		const tail = [...messages.value].reverse().find((m) => m.role !== "tool");
+		if (same >= 5 && tail?.role === "assistant" && !tail.streaming) return;
+	}
 }
 // Surface a failed action (new chat, send, …) as an error toast. String()-coerces
 // the extracted reason so a non-string Frappe error payload can't throw inside the
@@ -11484,6 +11669,8 @@ async function newChat() {
 	// otherwise isExistingTitledConv keeps the previous conversation's title and
 	// suppresses the welcome screen on the fresh chat.
 	loadedConvTitle.value = "";
+	loadedUserAgentName.value = "";
+	clearAgentThread(); // a new chat is never an agent thread
 	// loadConversation is the only other writer and the route watcher no-ops here
 	// (currentId already equals this id), so without this the previous chat's
 	// origin survives onto a brand-new one — and the first html the agent draws
@@ -11518,6 +11705,11 @@ function fillInput(text) {
 		composerRef.value?.focusInput();
 	});
 }
+// The Agents panel hands a sentence to THIS agent thread's composer (New routine). It fills and
+// focuses the composer; it never sends.
+watch(agentComposerFill, (v) => {
+	if (v && agentMode.value) fillInput(v.text);
+});
 function openErpDesk() {
 	window.open("/app", "_blank");
 }
@@ -12285,7 +12477,11 @@ async function send(textArg, resendAck) {
 				bubbleVoiceAck: _optBubble.voiceAck,
 				preserveRequest: !!retryBubble || attachments.length > 0,
 			});
-			if (_plan.keepBubble) {
+			// An agent that is no longer shared: its sentence stays in the thread on the kept
+			// message (the inline error row), and the draft is also back in the composer.
+			const _agentGone = refusalLocksThread(r.reason);
+			if (_agentGone) markAgentUnavailable(); // the Agents panel goes; the thread stays readable
+			if (_plan.keepBubble || _agentGone) {
 				// Keep the complete request (including files and any voice token) retryable.
 				// A text-only composer fallback cannot represent it. Store it in its
 				// originating scope, even if another conversation is now on screen.
@@ -12293,6 +12489,11 @@ async function send(textArg, resendAck) {
 				_pendingSends.add(_sentScope, _optBubble);
 				if (_originOnScreen && !messages.value.some((x) => x.name === tmpName))
 					messages.value = [...messages.value, _optBubble];
+				if (_agentGone) {
+					if (_originOnScreen && !input.value) input.value = text;
+					else if (!_originOnScreen && !drafts.value[_sentScope])
+						drafts.value[_sentScope] = text;
+				}
 			} else {
 				_pendingSends.remove(_sentScope, _optBubble.name);
 				// Drop the bubble (a main-composer send / a programmatic send). Restore its text to
@@ -14536,6 +14737,22 @@ watch(
 		if (id && id !== currentId.value) selectConversation(id);
 	}
 );
+// An agent thread's New agent hands off to the root chat ("/") with a prefilled setup message.
+// "/" and "/c/:id" share this component, so no mount runs: start the fresh chat here, which also
+// clears the agent state, and send the message the way the mount path does.
+watch(
+	() => [route.name, route.params.id, pendingChatPrefill.value],
+	async ([name, id, prefill]) => {
+		if (name !== "Chat" || id || !prefill?.text || booting.value) return;
+		takeChatPrefill();
+		await newChat();
+		input.value = prefill.text;
+		_prefillSendRevision++;
+		_prefillSendContext = prefill.context || null;
+		await nextTick();
+		if (prefill.autoSend) await send();
+	}
+);
 // External archive (deleted from the sidebar): fall back to the empty
 // new-chat state when the open conversation disappears from the list. Only one
 // the list HAD: a chat it never lists (a macro run's, opened from the Runs page)
@@ -14767,6 +14984,20 @@ onMounted(async () => {
 				currentId.value = first;
 				try {
 					await bootStep(loadConversation(first));
+					// The root chat never lands in an agent thread (a stored id from an
+					// earlier visit): drop it and fall back to a normal chat or a new one.
+					if (isRootAgentThread(route.name, first)) {
+						try {
+							localStorage.removeItem("jarvis-last-conv");
+						} catch (_e) {}
+						const alt = store.conversations.find((c) => c.name !== first)?.name;
+						if (alt) {
+							currentId.value = alt;
+							await bootStep(loadConversation(alt));
+						} else {
+							await bootStep(newChat());
+						}
+					}
 				} catch (e) {
 					// The URL/stored conversation is gone (a reaped empty, a cleared or
 					// externally-deleted chat) — don't let the unhandled rejection abort
