@@ -737,5 +737,5 @@ class TestPermission(StableCase):
 	def test_the_function_is_whitelisted_for_post(self):
 		self.assertIn(cache_status.cache_status, frappe.whitelisted)
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status], ["POST"]
+			list(frappe.allowed_http_methods_for_whitelisted_func[cache_status.cache_status]), ["POST"]
 		)

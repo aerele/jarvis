@@ -413,7 +413,7 @@ class TestPulseContext(_PulseTestCase):
 		be rolled back silently and the cap would never advance."""
 		for fn in (pulse_context, submit_pulse_feedback):
 			with self.subTest(fn=fn.__name__):
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_a_user_with_no_settings_row_yet_is_offered_and_the_row_is_created(self):
 		"""The settings row is created lazily by whichever surface needs it
