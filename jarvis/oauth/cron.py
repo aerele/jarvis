@@ -185,9 +185,5 @@ def check_agent_token_age() -> None:
 		)
 	notify_system_managers(
 		frappe._("Rotate the Jarvis agent token"),
-		status
-		+ " "
-		+ frappe._(
-			"Open Jarvis Settings and click Rotate Agent Token (the agent restarts for a few seconds)."
-		),
+		status + " " + frappe._("Ask Jarvis support to rotate it (the agent restarts for a few seconds)."),
 	)
