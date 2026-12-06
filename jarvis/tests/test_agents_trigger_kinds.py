@@ -26,6 +26,7 @@ from jarvis.agents import (
 	door,
 	routine_store,
 	runner,
+	self_routines,
 	trigger_apps,
 	trigger_state,
 	trigger_webhook,
@@ -311,3 +312,49 @@ class TestTryEachKind(KindsCase):
 				self.assertEqual(dto["trigger"], runner.DRY_RUN)
 				self.assertEqual(dto["test"]["start"], kind)
 				self.assertEqual(dto["test"]["start_words"], api_routines.TRY_STARTS[kind])
+
+
+class TestStoredRoutineWords(KindsCase):
+	"""ITEM 3: lists and cards describe a stored routine of the three kinds truthfully: its own
+	words, no "next run" for a check time, and no schedule from chat over a screen-set start."""
+
+	def test_the_routine_view_says_how_each_kind_starts_and_shows_no_check_time_as_a_run(self):
+		state = self.state_routine()
+		self.assertTrue(frappe.db.get_value(ROUTINE, state, "next_run_at"))  # its next check
+		with _as(OWNER):
+			dto = api_routines.get_routine(state)["data"]
+		self.assertEqual(dto["trigger"]["when"], self_routines.OTHER_STARTS["state_reached"])
+		self.assertIsNone(dto["next_run_at"])
+		scheduled = self.routine(trigger_type="schedule", cron="0 9 * * *", timezone="Asia/Kolkata")
+		with _as(OWNER):
+			dto = api_routines.get_routine(scheduled)["data"]
+		self.assertTrue(dto["next_run_at"])
+		self.assertEqual(dto["trigger"]["when"], dto["trigger"]["schedule_text"])
+
+	def test_the_chat_list_has_no_next_run_for_a_state_routine(self):
+		state = self.state_routine()
+		with _as(OWNER):
+			items = self_routines.list_routines(self.agent.name, OWNER)
+		item = next(i for i in items if i["routine"] == state)
+		self.assertEqual((item["when"], item["next_run"]), (self_routines.OTHER_STARTS["state_reached"], ""))
+
+	def test_switching_on_a_state_routine_from_chat_names_no_next_run(self):
+		name = self.state_routine()
+		routine_store.set_enabled(name, False, owner=OWNER)
+		seen = str(frappe.db.get_value(ROUTINE, name, "modified"))
+		with _as(OWNER):
+			out = self_routines.apply(
+				{"action": "on", "routine": name, "agent": self.agent.name, "seen": seen}
+			)
+		self.assertEqual(out["note"], "Switched on.")
+
+	def test_a_schedule_from_chat_is_refused_for_a_screen_set_start(self):
+		name, _secret = self.webhook_routine()
+		with (
+			patch("jarvis.agents.self_routines.chat_scope", return_value=(self.agent.name, OWNER)),
+			_as(OWNER),
+			self.assertRaises(frappe.ValidationError) as raised,
+		):
+			self_routines.precheck("schedule", {"routine": name, "trigger": {"type": "manual"}})
+		self.assertIn("on its screen in Jarvis", str(raised.exception))
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "trigger_type"), "webhook")

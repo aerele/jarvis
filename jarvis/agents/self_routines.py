@@ -62,7 +62,15 @@ CHANGED = routine_store.CHANGED
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
-SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
+SCHEDULE_ONLY = (
+	"A new schedule needs a trigger of type schedule (with cron and timezone) or manual. A start "
+	"from a record's state, a web call or an app event is set on the routine's screen in Jarvis."
+)
+# A routine that starts from a record's state, a web call or an app event keeps its start
+# settings on its own screen: a schedule from chat would leave them behind (and a web call's
+# secret), so the chat changes them no more than the builder does.
+SCREEN_ONLY = "{0} starts this way: {1}. Change how it starts on its screen in Jarvis."
+SCREEN_KINDS = ("state_reached", "webhook", "app_event")
 NOTHING_RUNNING = "This routine has no run in progress."
 ASKS_NOW = "Done. From the next change on, this routine asks you once per run before it changes anything."
 # What "runs by itself" means, on the own-chat card and the builder's update card.
@@ -290,6 +298,8 @@ def precheck(action: str, args: dict) -> dict:
 			raise PermissionDeniedError(NOT_HERE)
 		_draft(row.name, {"enabled": 1})
 	elif action == "schedule":
+		if row.trigger_type in SCREEN_KINDS:
+			frappe.throw(_(SCREEN_ONLY).format(row.title, _when_row(row).lower()))
 		call["trigger"] = _schedule_of(args.get("trigger"))
 		_draft(row.name, _trigger_fields(call["trigger"]))
 	elif action == "send_to":
@@ -314,7 +324,13 @@ def apply(call: dict) -> dict:
 	with write_scope():
 		if action == "on":
 			routine_store.set_enabled(row.name, True, owner=user)
-			when = frappe.db.get_value(ROUTINE, row.name, "next_run_at")
+			# Only a schedule has a next run: a state or app event routine's next_run_at is its
+			# next check, which starts nothing unless something new is there.
+			when = (
+				frappe.db.get_value(ROUTINE, row.name, "next_run_at")
+				if row.trigger_type == "schedule"
+				else None
+			)
 			return {"name": row.name, "enabled": 1, "note": "Switched on." + _next(when)}
 		if action == "send_to":
 			group = call.get("group") or ""

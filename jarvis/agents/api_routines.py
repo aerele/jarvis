@@ -380,7 +380,7 @@ def _start_dto(row) -> dict:
 	webhook}``. Each section holds the stored values when the routine starts that way, else
 	empty values. ``webhook.url`` is the full address once a secret was made; the secret itself
 	is never here."""
-	from jarvis.agents import self_routines, trigger_webhook
+	from jarvis.agents import trigger_webhook
 
 	kind = row.trigger_type or "manual"
 	config = _config(row.trigger_config)
@@ -391,7 +391,7 @@ def _start_dto(row) -> dict:
 		"name": row.name,
 		"kind": kind,
 		"enabled": cint(row.enabled),
-		"when": self_routines._when({"type": kind, "cron": row.cron, "timezone": row.timezone}),
+		"when": _when_words(row),
 		"busy": int(routine_store.run_in_progress([row.name])),
 		"schedule": {
 			"cron": row.cron if schedule else None,
@@ -550,6 +550,14 @@ def _schedule_words(row) -> str:
 	return schedule_text.plain(row.cron, row.timezone)[0]
 
 
+def _when_words(row) -> str:
+	from jarvis.agents import self_routines
+
+	return self_routines._when(
+		{"type": row.trigger_type or "manual", "cron": row.cron, "timezone": row.timezone}
+	)
+
+
 def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 	is_owner = row.routine_owner == user
 	return {
@@ -567,6 +575,9 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 			"event_doctype": row.event_doctype,
 			"event": row.event,
 			"event_condition": row.event_condition,
+			# How it starts, in plain words, for every kind (the SPA's own table knows only
+			# manual, schedule and record events).
+			"when": _when_words(row),
 		},
 		"steps": [
 			{
@@ -579,7 +590,9 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 			for s in steps
 		],
 		"last_run": last_run,
-		"next_run_at": row.next_run_at,
+		# Only a schedule has a next run: for a state or app event routine the stored time is
+		# its next check, which starts nothing unless something new is there.
+		"next_run_at": row.next_run_at if (row.trigger_type or "manual") == "schedule" else None,
 		"routine_owner": row.routine_owner,
 		"is_owner": is_owner,
 		"is_template": not is_owner,
