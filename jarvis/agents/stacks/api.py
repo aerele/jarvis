@@ -1,0 +1,278 @@
+"""Stacks API: list, read, save, check, share, publish and copy site stacks.
+
+Every endpoint returns ``{"ok": True, "data": ...}`` or throws, as the agents API does. Writes
+need the OWNER (``sharing.may_edit``). A person a stack is shared with reads only its newest
+published version (the frozen snapshot), never the owner's working copy. Nothing here runs
+from inside a tool call.
+"""
+
+from __future__ import annotations
+
+import json
+
+import frappe
+from frappe import _
+
+from jarvis.agents import access as agent_access
+from jarvis.agents.stacks import model, semver, sharing, store
+from jarvis.chat import user_agents
+from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
+
+STACK = sharing.STACK
+VERSION = sharing.VERSION
+_LIST_FIELDS = [
+	"name",
+	"owner",
+	"stack_id",
+	"stack_name",
+	"description",
+	"status",
+	"version",
+	"latest_version",
+	"has_changes",
+	"forked_from",
+	"visibility",
+	"cost_json",
+	"creation",
+]
+
+
+def _ok(data) -> dict:
+	return {"ok": True, "data": data}
+
+
+def _json(raw, default):
+	if not raw:
+		return default
+	try:
+		return json.loads(raw) if isinstance(raw, str) else raw
+	except ValueError:
+		return default
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_stacks() -> dict:
+	"""``data``: [StackCard], the caller's own stacks and the published stacks shared with them
+	(oldest first). An empty list while custom agents are off."""
+	if not user_agents.is_enabled():
+		return _ok([])
+	user = frappe.session.user
+	own = frappe.get_list(STACK, filters={"owner": user}, fields=_LIST_FIELDS, order_by="creation asc")
+	cards = [_own_card(row) for row in own]
+	if agent_access.person_ok(user):
+		cards += [_shared_card(row) for row in sharing.shared_rows(user)]
+	return _ok(cards)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_stack(name: str) -> dict:
+	"""``data``: the owner's full working copy (with the check findings), or, for a person it
+	is shared with, the newest published version."""
+	user_agents.require_enabled()
+	user = frappe.session.user
+	if sharing.may_edit(name, user):
+		return _ok(_working_copy(frappe.get_cached_doc(STACK, name)))
+	row = sharing.stack_row(name)
+	if not sharing.row_allows(row, user):
+		_not_found()
+	return _ok({**_shared_card(row), **_snapshot_view(store.read_snapshot(row.latest_version))})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def save_stack(name: str | None = None, values: dict | str | None = None) -> dict:
+	"""Make a stack (no ``name``) or change the caller's stack. ``values``: see
+	``store.save``. ``data``: the working copy, with the findings of the checks."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = store.save(frappe.session.user, _object(values), name or None)
+	return _ok(_working_copy(doc))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def check_stack(name: str) -> dict:
+	"""``data``: ``{findings, errors, warnings, cost}``, the checks L1 to L9 run now (owner)."""
+	user_agents.require_enabled()
+	if not sharing.may_edit(name, frappe.session.user):
+		frappe.throw(_("This stack was not found, or it belongs to someone else."), frappe.PermissionError)
+	result, cost = store.check(frappe.get_cached_doc(STACK, name))
+	return _ok(
+		{
+			"findings": result.as_list(),
+			"errors": len(result.errors),
+			"warnings": len(result.warnings),
+			"cost": cost,
+		}
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def set_stack_access(name: str, visibility: str, access: list | str | None = None) -> dict:
+	"""Private, or Shared with ``access`` = ``[{principal_type: User|Role, principal}]``."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	rows = _json(access, []) if isinstance(access, str) else access or []
+	doc = store.set_access(frappe.session.user, name, visibility, rows)
+	return _ok(_working_copy(doc))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def publish_stack(name: str, level: str = store.DEFAULT_LEVEL) -> dict:
+	"""Publish a new frozen version (owner, zero errors). ``level``: major, minor or patch
+	(the first Publish is 1.0.0). ``data``: ``{version, changes, warnings, stack}``."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc, version, result = store.publish(frappe.session.user, name, level)
+	return _ok(
+		{
+			"version": version.version,
+			"changes": _json(version.changes_json, []),
+			"warnings": [f.as_dict() for f in result.warnings],
+			"stack": _working_copy(doc),
+		}
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_stack_versions(name: str) -> dict:
+	"""``data``: ``[{version, published_on, changes}]``, newest first: the owner, or a person
+	the stack is shared with."""
+	user_agents.require_enabled()
+	_readable(name)
+	# system context: the stack rule above decided; a shared person reads the owner's rows.
+	rows = frappe.get_all(
+		VERSION,
+		filters={"stack": name},
+		fields=["version", "creation", "changes_json"],
+		order_by="creation desc",
+	)
+	rows.sort(key=lambda r: semver.parse(r.version) or (0, 0, 0), reverse=True)
+	return _ok(
+		[
+			{"version": r.version, "published_on": r.creation, "changes": _json(r.changes_json, [])}
+			for r in rows
+		]
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_stack_version(name: str, version: str) -> dict:
+	"""``data``: one frozen version: card, skills, rules, routines and changes."""
+	user_agents.require_enabled()
+	_readable(name)
+	# system context: the stack rule above decided.
+	row = frappe.db.get_value(
+		VERSION, {"stack": name, "version": version}, ["snapshot_json", "changes_json"], as_dict=True
+	)
+	if not row:
+		frappe.throw(_("This stack has no version {0}.").format(frappe.bold(str(version)[:20])))
+	view = _snapshot_view(_json(row.snapshot_json, {}))
+	return _ok({**view, "version": version, "changes": _json(row.changes_json, [])})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def delete_stack(name: str) -> dict:
+	"""Delete the caller's stack and its versions."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	store.owned_doc(name, frappe.session.user).delete()
+	return _ok({"name": name})
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _not_found():
+	frappe.throw(_("This stack was not found, or it is not shared with you."), frappe.PermissionError)
+
+
+def _readable(name: str):
+	"""The stack row for a read of its versions: the owner, or a person it is shared with."""
+	user = frappe.session.user
+	row = sharing.stack_row(name)
+	if not row or not (sharing.may_edit(name, user) or sharing.row_allows(row, user)):
+		_not_found()
+	return row
+
+
+def _object(values) -> dict:
+	if values is None:
+		return {}
+	if isinstance(values, str):
+		values = _json(values, None)
+	if not isinstance(values, dict):
+		frappe.throw(_("Send the stack's fields as an object."))
+	return values
+
+
+def _own_card(row) -> dict:
+	return {
+		"name": row.name,
+		"stack_id": row.stack_id,
+		"stack_name": row.stack_name,
+		"description": row.description or "",
+		"status": row.status,
+		"version": row.version or None,
+		"has_changes": bool(row.has_changes),
+		"visibility": row.visibility,
+		"forked_from": row.forked_from or None,
+		"cost": _json(row.cost_json, {}),
+		"mine": True,
+		"owner": row.owner,
+	}
+
+
+def _shared_card(row) -> dict:
+	"""What a person a stack is shared with sees: the published card only."""
+	card = model.card_of(store.read_snapshot(row.latest_version) or {})
+	return {
+		"name": row.name,
+		"stack_id": card.get("id"),
+		"stack_name": card.get("name"),
+		"description": card.get("description") or "",
+		"status": sharing.PUBLISHED,
+		"version": card.get("version"),
+		"cost": card.get("cost") or {},
+		"mine": False,
+		"owner": row.owner,
+	}
+
+
+def _snapshot_view(snapshot: dict | None) -> dict:
+	stack = snapshot or {}
+	card = model.card_of(stack)
+	return {
+		"skills": [{k: s[k] for k in ("name", "description", "body")} for s in model.skills_of(stack)],
+		"principles": model.principles_of(stack),
+		"playbooks": [book for _path, book in model.playbooks_of(stack) if book],
+		"tools": card.get("tools") or [],
+		"needs": card.get("needs") or {},
+		"settings": card.get("settings") or [],
+	}
+
+
+def _working_copy(doc) -> dict:
+	return {
+		**_own_card(doc),
+		"principles": doc.principles or "",
+		"tools": _json(doc.tools_json, []),
+		"needs": _json(doc.needs_json, {}),
+		"settings": _json(doc.settings_json, []),
+		"skills": [
+			{"name": r.skill_name, "description": r.description, "body": r.body}
+			for r in doc.get("skills") or []
+		],
+		"playbooks": [_json(r.playbook_json, {}) for r in doc.get("playbooks") or []],
+		"access": [
+			{"principal_type": r.principal_type, "principal": r.principal} for r in doc.get("access") or []
+		],
+		"findings": _json(doc.lint_json, []),
+	}

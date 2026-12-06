@@ -1,0 +1,81 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-06 10:00:00.000000",
+ "description": "One published version of a site stack. Frozen: an agent pins it, so it never changes.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "stack",
+  "version",
+  "snapshot_json",
+  "changes_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "stack",
+   "fieldtype": "Link",
+   "label": "Stack",
+   "options": "Jarvis Agent Stack",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Data",
+   "label": "Version",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "snapshot_json",
+   "fieldtype": "JSON",
+   "label": "Snapshot",
+   "reqd": 1,
+   "read_only": 1,
+   "description": "The frozen card and files an agent gets: never changes."
+  },
+  {
+   "fieldname": "changes_json",
+   "fieldtype": "JSON",
+   "label": "Changes",
+   "read_only": 1,
+   "description": "Plain lines on what changed since the version before."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-06 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Agent Stack Version",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 0
+  },
+  {
+   "if_owner": 1,
+   "read": 1,
+   "role": "Jarvis User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "version"
+}
