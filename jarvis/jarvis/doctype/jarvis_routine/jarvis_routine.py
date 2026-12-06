@@ -22,12 +22,22 @@ DOCTYPE = "Jarvis Routine"
 AGENT = "Jarvis User Agent"
 MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
-TRIGGERS = ("manual", "schedule", "document_event")
-EVENTS = ("after_insert", "on_update", "on_submit")
+TRIGGERS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
+EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
 # clears itself when the steps pass the checks again. ``failed_runs``: failed runs in a row
 # (``runner``, M-114); switching the routine on starts the count again.
-_SERVER_FIELDS = ("version", "next_run_at", "needs_fix", "failed_runs")
+# ``trigger_state``: what a state start saw last (SLC-T2); ``webhook_id`` and
+# ``webhook_secret_hash``: the web address and secret (SLC-T3). Kept by the trigger code only.
+_SERVER_FIELDS = (
+	"version",
+	"next_run_at",
+	"needs_fix",
+	"failed_runs",
+	"trigger_state",
+	"webhook_id",
+	"webhook_secret_hash",
+)
 
 
 class JarvisRoutine(NotRenamable, Document):
@@ -61,9 +71,10 @@ class JarvisRoutine(NotRenamable, Document):
 
 	def on_trash(self):
 		self._refuse_tool_write()
-		from jarvis.agents import triggers
+		from jarvis.agents import trigger_pending, triggers
 
 		triggers.clear_cache()
+		trigger_pending.forget(self.name)
 
 	def _trusted(self) -> bool:
 		"""The routines API or a System Manager may set the run-as person."""
@@ -136,11 +147,27 @@ class JarvisRoutine(NotRenamable, Document):
 	def _validate_trigger(self):
 		self.trigger_type = self.trigger_type or "manual"
 		if self.trigger_type not in TRIGGERS:
-			frappe.throw(_("Pick how the routine starts: manual, schedule or document event."))
+			frappe.throw(
+				_(
+					"Pick how the routine starts: manual, schedule, document event, state reached, web call or app event."
+				)
+			)
 		if self.trigger_type == "schedule":
 			self._validate_schedule()
 		if self.trigger_type == "document_event":
 			self._validate_event()
+		if self.trigger_type == "state_reached":
+			from jarvis.agents import trigger_state
+
+			trigger_state.validate(self)
+		if self.trigger_type == "webhook":
+			from jarvis.agents import trigger_webhook
+
+			trigger_webhook.validate(self)
+		if self.trigger_type == "app_event":
+			from jarvis.agents import trigger_apps
+
+			trigger_apps.validate(self)
 		if self.event_condition and str(self.event_condition).strip():
 			self._validate_condition_shape()
 
@@ -174,11 +201,16 @@ class JarvisRoutine(NotRenamable, Document):
 		if not self.event_doctype:
 			frappe.throw(_("Pick the document type that starts the routine."))
 		if self.event not in EVENTS:
-			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
+			frappe.throw(
+				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
+			)
 		if cint(self.enabled):
 			from jarvis.agents import triggers
 
 			triggers.validate_condition(self.event_doctype, self.event_condition, self.routine_owner)
+			steps = [row.as_dict() for row in self.steps or []]
+			if loop := triggers.own_write_loop(self.event_doctype, self.event, self.event_condition, steps):
+				frappe.throw(_(loop))
 			self._check_event_routine_cap()
 
 	def _check_event_routine_cap(self):

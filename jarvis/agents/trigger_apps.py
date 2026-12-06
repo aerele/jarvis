@@ -1,0 +1,353 @@
+"""App event starts by polling (SLC-T4; apps design 7.2 R-2, step library 1i-1, M-124
+SQ15b A).
+
+No connected app pushes events to us today (``connectors/mcp_client.py`` only asks and
+answers), so a routine with ``trigger_type = "app_event"`` names, in ``trigger_config``,
+one READ action of one app on its agent's list:
+
+    {"app": "<connector key>", "action": "<read action>", "args": {...},
+     "since_arg": "<arg that takes the cursor>", "items": "<path to the list>",
+     "id": "<item id field>", "time": "<item time field>", "fields": ["<kept fields>"]}
+
+Every ``EVERY_MINUTES`` the routine's source is polled (``EventSource.poll(cursor)``,
+shaped like MCP Events: it returns ``[{"id", "data", "time"}]`` and the next cursor, so a
+push source can replace it later). Rules:
+
+* As the owner, through the broker, as a routine of the agent: the broker's agent gate
+  then allows only a SAFE READ of an app on the agent's list (``_agent_action_denial``
+  with ``routine=True``), with the owner's own connection.
+* New activity only: the first poll records what is there and starts nothing.
+* Once per event: ids seen are kept (the last ``MAX_SEEN``) and each run has the event id
+  in its unique dedupe key.
+* Bounded: at most ``MAX_ENABLED_PER_SITE`` such routines on a site (SQ15),
+  ``MAX_EVENTS_PER_POLL`` events a poll, ``MAX_PER_TICK`` routines a tick. A failing
+  poll tells the owner once a day, in plain words, with no app text.
+* Every start goes through ``triggers._start`` (door, hourly cap, kept starts) with
+  ``context = {"event": "app_event", "app": key, "data": {kept fields}}``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import contextmanager
+from datetime import timedelta
+
+import frappe
+from frappe import _
+from frappe.utils import cint, now_datetime
+
+from jarvis.agents import triggers
+
+DOCTYPE = "Jarvis Routine"
+KIND = "app_event"
+EVERY_MINUTES = 5
+MAX_ENABLED_PER_SITE = 10
+MAX_PER_TICK = 10
+MAX_EVENTS_PER_POLL = 50
+MAX_SEEN = 500
+MAX_ARGS_BYTES = 2048
+MAX_FIELDS = 20
+MAX_VALUE_CHARS = 1000
+CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
+POLL_FAILED = "it could not read {0} for new events ({1})"
+NOT_READY = "it cannot use that app now"
+
+
+class SourceError(Exception):
+	"""A poll that did not work; ``code`` is the broker's code, never app text."""
+
+	def __init__(self, code: str):
+		super().__init__(code)
+		self.code = code
+
+
+class EventSource:
+	"""Where an app-event routine reads its events. ``poll(cursor)`` returns
+	``(events, next_cursor)``; each event is ``{"id": str, "data": dict, "time": str|None}``,
+	oldest first."""
+
+	def poll(self, cursor: str | None) -> tuple[list[dict], str | None]:
+		raise NotImplementedError
+
+
+class ConnectorSource(EventSource):
+	"""One read action of one connected app, called as the routine owner and as a routine
+	of the agent, so the broker's agent gate allows only safe reads of a listed app."""
+
+	def __init__(self, owner: str, agent: str, config: dict):
+		self.owner, self.agent, self.config = owner, agent, config
+
+	def poll(self, cursor):
+		from jarvis.connectors import broker
+
+		args = dict(self.config.get("args") or {})
+		if cursor and self.config.get("since_arg"):
+			args[self.config["since_arg"]] = cursor
+		with as_routine_of(self.agent, self.owner):
+			# Checked again at every poll, not only at switch-on: for a Custom agent the
+			# broker's gate allows any picked action, read or not.
+			try:
+				row = broker._resolve_row(self.config["app"])
+			except Exception:
+				raise SourceError("not_connected") from None
+			if not broker.is_safe_read(row, self.config["action"]):
+				raise SourceError("not_a_read_action")
+			answer = broker.call(self.config["app"], self.config["action"], args)
+		if not answer.get("ok"):
+			raise SourceError(str((answer.get("error") or {}).get("code") or "failed")[:40])
+		items = _at(_payload(answer.get("result")), self.config.get("items"))
+		return events_of(items, self.config), _next_cursor(items, self.config, cursor)
+
+
+@contextmanager
+def as_routine_of(agent: str, owner: str):
+	"""Act as ``owner`` and as a routine step of ``agent`` (the flags ``agent_context`` reads)."""
+	from jarvis._session import impersonate
+
+	flags = frappe.flags
+	previous = (flags.get("in_agent_routine"), flags.get("agent_routine_agent"))
+	flags.in_agent_routine, flags.agent_routine_agent = True, agent
+	try:
+		with impersonate(owner):
+			yield
+	finally:
+		flags.in_agent_routine, flags.agent_routine_agent = previous
+
+
+def events_of(items, config: dict) -> list[dict]:
+	"""Items as events: the id field (required), the kept fields (plain values only), the
+	time field. Items without an id are skipped."""
+	out = []
+	for item in items if isinstance(items, list) else []:
+		if not isinstance(item, dict):
+			continue
+		ident = item.get(config.get("id"))
+		if ident in (None, "") or isinstance(ident, (dict, list)):
+			continue
+		data = {}
+		for field in config.get("fields") or []:
+			value = item.get(field)
+			if isinstance(value, str):
+				data[field] = value[:MAX_VALUE_CHARS]
+			elif isinstance(value, (bool, int, float)):
+				data[field] = value
+		time = item.get(config.get("time")) if config.get("time") else None
+		out.append({"id": str(ident)[:200], "data": data, "time": str(time) if time is not None else None})
+	return out
+
+
+def _next_cursor(items, config: dict, cursor):
+	"""The largest item time when the routine names a time field, else the cursor as it was."""
+	times = [e["time"] for e in events_of(items, config) if e["time"]]
+	return max(times) if times else cursor
+
+
+def _payload(result):
+	"""The MCP ``tools/call`` result as data: ``structuredContent``, else the first text
+	block read as JSON."""
+	if not isinstance(result, dict):
+		return None
+	if isinstance(result.get("structuredContent"), (dict, list)):
+		return result["structuredContent"]
+	for block in result.get("content") or []:
+		if isinstance(block, dict) and block.get("type") == "text":
+			try:
+				return json.loads(block.get("text") or "")
+			except ValueError:
+				return None
+	return None
+
+
+def _at(value, path):
+	"""``value`` at a dot path (at most 3 keys); the value itself with no path."""
+	for key in [p for p in str(path or "").split(".") if p][:3]:
+		value = value.get(key) if isinstance(value, dict) else None
+	return value
+
+
+# Save rules
+
+
+def config_of(raw) -> dict:
+	from jarvis.agents import trigger_webhook
+
+	return trigger_webhook.config_of(raw)
+
+
+def validate(doc) -> None:
+	"""Save rules for ``trigger_config``; when on: the app is on the agent's list, the action
+	is a safe read for the owner, and the site has room (``MAX_ENABLED_PER_SITE``)."""
+	config = config_of(doc.get("trigger_config"))
+	unknown = sorted(set(config) - set(CONFIG_KEYS))
+	if unknown:
+		frappe.throw(_("These start settings are not known: {0}.").format(", ".join(unknown)))
+	for key in ("app", "action", "items", "id"):
+		if not isinstance(config.get(key), str) or not config[key].strip():
+			frappe.throw(_("The app event needs {0}.").format(key))
+	for key in ("since_arg", "time"):
+		if config.get(key) is not None and not isinstance(config[key], str):
+			frappe.throw(_("The start setting {0} must be text.").format(key))
+	args = config.get("args") or {}
+	if not isinstance(args, dict) or len(json.dumps(args)) > MAX_ARGS_BYTES:
+		frappe.throw(_("The app event's arguments must be a JSON object of at most 2 KB."))
+	fields = config.get("fields") or []
+	if (
+		not isinstance(fields, list)
+		or len(fields) > MAX_FIELDS
+		or not all(isinstance(f, str) for f in fields)
+	):
+		frappe.throw(_("Name at most {0} fields of each event, as a list.").format(MAX_FIELDS))
+	if not cint(doc.enabled):
+		return
+	_check_app(doc.agent, doc.routine_owner, config)
+	before = doc.get_doc_before_save()
+	if before and cint(before.enabled) and before.trigger_type == KIND:
+		return
+	others = frappe.db.count(DOCTYPE, {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]})
+	if others >= MAX_ENABLED_PER_SITE:
+		frappe.throw(
+			_(
+				"This site already has {0} routines that check apps for new events. Switch one off first."
+			).format(MAX_ENABLED_PER_SITE)
+		)
+
+
+def _check_app(agent: str, owner: str, config: dict) -> None:
+	from jarvis._session import impersonate
+	from jarvis.agents import agent_apps
+	from jarvis.connectors import broker
+
+	if config["app"] not in agent_apps.keys(agent):
+		frappe.throw(_("Add {0} to this agent's apps first.").format(config["app"]))
+	try:
+		with impersonate(owner):
+			row = broker._resolve_row(config["app"])
+	except Exception:
+		frappe.throw(_("You have not connected {0} yet.").format(config["app"]))
+	if not broker.is_safe_read(row, config["action"]):
+		frappe.throw(
+			_("A routine can only check an app with a read action. {0} is not one.").format(config["action"])
+		)
+
+
+def refresh(doc) -> None:
+	"""After a save: switched on, or its settings changed: forget what it saw and poll soon
+	(to record what is there now); off or another kind: off the poll."""
+	on = cint(doc.enabled) and doc.trigger_type == KIND
+	before = doc.get_doc_before_save()
+	fields = ("enabled", "trigger_type", "trigger_config", "agent")
+	changed = not before or any(before.get(f) != doc.get(f) for f in fields)
+	if not on:
+		values = {"next_run_at": None, "trigger_state": None}
+	elif changed:
+		values = {"next_run_at": now_datetime(), "trigger_state": None}
+	else:
+		return
+	frappe.db.set_value(DOCTYPE, doc.name, values, update_modified=False)
+	doc.update(values)
+
+
+# The poll
+
+
+def poll_app_events() -> None:
+	"""Scheduler job, every 5 minutes: poll the app-event routines that are due. The next
+	poll time moves first."""
+	if triggers.triggers_off():
+		return
+	# system context (scheduler): every person's enabled app-event routines; each polls as its owner
+	rows = frappe.get_all(
+		DOCTYPE,
+		filters={"enabled": 1, "trigger_type": KIND, "next_run_at": ["<=", now_datetime()]},
+		fields=["name", "agent", "routine_owner", "trigger_config", "trigger_state"],
+		order_by="next_run_at asc",
+		limit_page_length=MAX_PER_TICK,
+	)
+	with triggers._keep_messages():
+		for row in rows:
+			frappe.db.set_value(
+				DOCTYPE,
+				row.name,
+				"next_run_at",
+				now_datetime() + timedelta(minutes=EVERY_MINUTES),
+				update_modified=False,
+			)
+			try:
+				poll(row)
+			except Exception:
+				triggers._log_quietly(f"Routine app poll failed: {row.name}", frappe.get_traceback())
+
+
+def source_for(row) -> EventSource:
+	return ConnectorSource(row.routine_owner, row.agent, config_of(row.trigger_config))
+
+
+def poll(row, source: EventSource | None = None) -> int:
+	"""One routine: start a run per new event; returns how many starts were asked for."""
+	from jarvis.agents import door
+
+	owner = row.routine_owner
+	try:
+		door.check(row.agent, owner, kind="routine")  # paused, draft, access, budget
+	except Exception as e:
+		triggers.note_skipped(row.name, owner, triggers._plain(e))
+		return 0
+	config = config_of(row.trigger_config)
+	state = _state(row.trigger_state)
+	try:
+		events, cursor = (source or source_for(row)).poll(state.get("cursor") if state else None)
+	except SourceError as e:
+		triggers.note_skipped(row.name, owner, POLL_FAILED.format(config.get("app") or "the app", e.code))
+		return 0
+	whole = len(events) <= MAX_EVENTS_PER_POLL
+	events = events[:MAX_EVENTS_PER_POLL]
+	if state is None:
+		_save(row.name, cursor, [e["id"] for e in events])
+		return 0  # first poll: what is there now is old news
+	seen = list(state.get("seen") or [])
+	known = set(seen)
+	done: list[dict] = []  # events dealt with, in order: seen before, or started or kept now
+	asked = 0
+	for event in events:
+		if event["id"] not in known:
+			digest = hashlib.sha256(event["id"].encode()).hexdigest()[:64]
+			context = {
+				"dedupe_key": f"{row.name}:ae:{digest}",
+				"event": KIND,
+				"app": config.get("app"),
+				"data": event["data"],
+			}
+			outcome = triggers._start(row.name, KIND, owner, context, pending_id=f"ae:{event['id']}")
+			if outcome not in (triggers.STARTED, triggers.HELD):
+				break  # refused: this event and the rest wait for the next poll
+			seen.append(event["id"])
+			known.add(event["id"])
+			asked += 1
+		done.append(event)
+	# The cursor moves only past what was dealt with, so nothing is skipped.
+	finished = whole and len(done) == len(events)
+	_save(row.name, cursor if finished else _last_time(done, state), seen[-MAX_SEEN:])
+	return asked
+
+
+def _last_time(events: list, state: dict | None):
+	"""The newest time among ``events``, else the cursor the routine had."""
+	times = [e["time"] for e in events if e.get("time")]
+	return max(times) if times else (state or {}).get("cursor")
+
+
+def _state(raw) -> dict | None:
+	if not raw:
+		return None
+	try:
+		value = json.loads(raw)
+	except ValueError:
+		return None
+	return value if isinstance(value, dict) else None
+
+
+def _save(routine: str, cursor, seen: list) -> None:
+	frappe.db.set_value(
+		DOCTYPE, routine, "trigger_state", json.dumps({"cursor": cursor, "seen": seen}), update_modified=False
+	)

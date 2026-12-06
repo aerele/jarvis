@@ -160,6 +160,8 @@ CLASSIFICATION = {
 	"jarvis.agents.stacks.api.save_stack": ("LOGGED", "name", "action", "Jarvis Agent Stack", 0),
 	"jarvis.agents.stacks.api.set_stack_access": ("LOGGED", "name", "action", "Jarvis Agent Stack", 0),
 	"jarvis.agents.suggestions.not_now": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
+	"jarvis.agents.trigger_webhook.make_webhook_secret": ("LOGGED", "routine", "action", "Jarvis Routine", 0),
+	"jarvis.agents.trigger_webhook.receive": ("SKIPPED", "auth"),
 	"jarvis.api.call_tool": ("SKIPPED", "auth"),
 	"jarvis.api.channel_allow": ("SKIPPED", "auth"),
 	"jarvis.api.channel_ask": ("SKIPPED", "auth"),

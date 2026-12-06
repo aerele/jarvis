@@ -1,0 +1,76 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-06 12:00:00.000000",
+ "description": "A start of a routine that came while the routine was still running. Written and removed only by the trigger code.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "routine",
+  "pending_key",
+  "kind",
+  "event_at",
+  "context_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "routine",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Routine",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "pending_key",
+   "fieldtype": "Data",
+   "label": "Pending key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1,
+   "description": "One row per routine, record and event."
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Started by",
+   "read_only": 1
+  },
+  {
+   "fieldname": "event_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Came at",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "context_json",
+   "fieldtype": "Long Text",
+   "label": "Context",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-06 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Routine Pending",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

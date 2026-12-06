@@ -299,6 +299,9 @@ scheduler_events = {
 			# (a save every 5 minutes when it changed, the final save of one that is going).
 			# Only enqueues; one config read when the site keeps nothing.
 			"jarvis.agents.computer_keep.tick",
+			# SLC-T1: start routine events kept while their routine was busy (one indexed
+			# query when nothing is kept).
+			"jarvis.agents.trigger_pending.drain",
 		],
 		"*/5 * * * *": [
 			# Telegram change cards past their 10 minutes: closed, message edited (Amendments 26).
@@ -440,6 +443,12 @@ scheduler_events = {
 			# small table) when nothing is due.
 			"jarvis.chat.feedback_outbox.retry_due",
 			"jarvis.tools._export.jobs.reap",
+			# SLC-T2: sweep the "state reached" routines that are due (every 15 min each,
+			# bounded per tick; one indexed query when none are due).
+			"jarvis.agents.trigger_state.run_state_sweeps",
+			# SLC-T4: poll the app-event routines that are due (every 5 min each, at most
+			# 10 per site; one indexed query when none are due).
+			"jarvis.agents.trigger_apps.poll_app_events",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",
@@ -881,7 +890,8 @@ for _trigger_event in (
 
 # Agent routines: start document-event routines. One cached map read per save when the
 # doctype has no routine; never raises into the save (jarvis.agents.triggers.on_doc_event).
-for _routine_event in ("after_insert", "on_update", "on_submit"):
+# SLC-T1 adds on_cancel.
+for _routine_event in ("after_insert", "on_update", "on_submit", "on_cancel"):
 	_merge_doc_event(_star_doc_events, _routine_event, "jarvis.agents.triggers.on_doc_event")
 
 # Document Intake: watch File uploads (folder rules on insert, record rules when a
@@ -1309,6 +1319,15 @@ has_permission.update(
 			("Jarvis Site Login Limit", "jarvis_site_login_limit"),
 		)
 	}
+)
+
+# SLC-T1: starts kept while a routine was busy hold a record name or event values, so only
+# Administrator reads them (the role row is System Manager, for Desk).
+permission_query_conditions["Jarvis Routine Pending"] = (
+	"jarvis.jarvis.doctype.jarvis_routine_pending.jarvis_routine_pending.get_permission_query_conditions"
+)
+has_permission["Jarvis Routine Pending"] = (
+	"jarvis.jarvis.doctype.jarvis_routine_pending.jarvis_routine_pending.has_permission"
 )
 
 # ---------------------------------------------------------------------------
