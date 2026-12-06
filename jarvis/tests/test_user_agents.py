@@ -597,6 +597,32 @@ class TestSyncMarks(UserAgentCase):
 		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
 		again.assert_called_once()
 
+	def test_the_record_replays_once_after_a_snapshot_conflict(self):
+		# A save that lands after the record's snapshot makes the guarded update fail (1020,
+		# folded into QueryDeadlockError); the record runs again from a fresh snapshot.
+		from jarvis.chat import txn
+
+		row = self.make_agent(synced=False)
+		real = user_agent_sync._record_success
+		calls = []
+
+		def once_lost(*args):
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError("1020 Record has changed since last read")
+			return real(*args)
+
+		with (
+			self.push(),
+			patch.object(frappe.db, "commit"),
+			patch.object(txn, "replay_is_safe", return_value=True),
+			patch.object(frappe.db, "rollback"),
+			patch.object(user_agent_sync, "_record_success", side_effect=once_lost),
+		):
+			user_agent_sync.run_sync()
+		self.assertEqual(len(calls), 2)
+		self.assertEqual(self.state(row), ("Synced", ""))
+
 	def test_a_mark_during_the_send_is_taken_by_the_settle_build(self):
 		# The build after the send reads the change, so the row is Synced as what it holds now.
 		row = self.make_agent(synced=False)

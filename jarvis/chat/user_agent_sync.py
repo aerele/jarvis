@@ -469,13 +469,17 @@ def run_sync(again: bool = False) -> None:
 			_record_failure("apply_in_progress")
 			return
 		try:
-			_record_success(*_send_until_settled())
+			sent = _send_until_settled()
+			# The guarded updates (``_set``) touch rows a save may have changed after this
+			# transaction's snapshot; with snapshot isolation that is a 1020, so the record
+			# starts on a fresh snapshot and is replayed once from a new one if it loses.
+			_replayed(lambda: _record_success(*sent), "user agents sync: record the push")
 		except Exception as exc:
 			frappe.db.rollback()
 			code = classify(exc)
 			if code == "unexpected":
 				frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
-			_record_failure(code)
+			_replayed(lambda: _record_failure(code), "user agents sync: record the failure")
 		# The outcome is committed before the check, so the check sees every mark committed since.
 		_commit()
 		marked = bool(frappe.db.exists(DOCTYPE, {"sync_status": "Pending", "sync_error": PUSH_AGAIN}))
@@ -549,6 +553,12 @@ def _push_again() -> None:
 		deduplicate=True,
 		again=True,
 	)
+
+
+def _replayed(fn, label: str) -> None:
+	from jarvis.chat import txn
+
+	txn.replay_on_conflict(fn, label=label, fresh=True)
 
 
 def _commit() -> None:
@@ -915,7 +925,9 @@ def _record_failure(code: str) -> None:
 def _set(names: list, status: str, code: str, *, keep_marked: bool = False, **extra) -> None:
 	"""One grouped update. ``keep_marked``: leave a row that carries ``PUSH_AGAIN`` as it is
 	(a compare and set: the update reads the row as committed, so a mark that lands after the
-	job's last build is never overwritten)."""
+	job's last build is never overwritten). Where snapshot isolation is on, a row changed
+	after this transaction's snapshot makes the update fail with 1020 instead: the callers
+	run inside ``_replayed``, which starts again from a fresh snapshot."""
 	if not names:
 		return
 	table = frappe.qb.DocType(DOCTYPE)
