@@ -192,14 +192,12 @@ class TestEventsAndSwitch(TriggerCase):
 			self.assertEqual(triggers._start(schedule, "schedule", OWNER, {}), triggers.REFUSED)
 		self.start.assert_not_called()
 
-	def test_new_kinds_start_as_a_record_event_and_say_their_kind(self):
+	def test_new_kinds_start_under_their_own_kind(self):
+		# A web call run is stored as a web call, never as a record event.
 		name = self.routine()
-		self.assertEqual(triggers.runner_trigger("schedule"), "schedule")
-		self.assertEqual(triggers.runner_trigger("webhook"), "document_event")
 		triggers._start(name, "webhook", OWNER, {"dedupe_key": "w1", "event": "webhook"})
 		kwargs = self.start.call_args[1]
-		self.assertEqual(kwargs["trigger"], "document_event")
-		self.assertEqual(kwargs["context"]["start"], "webhook")
+		self.assertEqual(kwargs["trigger"], "webhook")
 
 
 class TestOwnWriteLoop(TriggerCase):
