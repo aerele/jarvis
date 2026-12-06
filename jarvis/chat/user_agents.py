@@ -94,6 +94,13 @@ BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 # Amendments 24: every agent reads and changes its own settings from its own web chat. Never
 # picked, never stored in ``tools_json``; a reserved block like the memory pair.
 SETTINGS_TOOLS = ("my_settings",)
+# BASE-11 (M-120, base design 6b "Task goals"): the runtime's own goal tools, in the self group of
+# every agent. They are NOT Jarvis tools: never prefixed, never in ``effective_tools`` (so never in
+# ``tool_refusal`` or a routine), they ride beside the list like the web names (``goal_tools``).
+# House rule HR-13 (``agent_persona.GOALS``) says how to use them. The site config switch
+# ``jarvis_agent_goals`` turns them off without a deploy (default on).
+GOAL_TOOLS = ("get_goal", "create_goal", "update_goal")
+GOALS_CONF = "jarvis_agent_goals"
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -544,6 +551,25 @@ def computer_on(row) -> bool:
 	from jarvis.agents import computer
 
 	return computer.available()
+
+
+def goals_on() -> bool:
+	"""The site switch ``jarvis_agent_goals`` (site config): missing means on; ``0``, ``false``,
+	``no`` or ``off`` means off."""
+	value = frappe.conf.get(GOALS_CONF)
+	return value is None or str(value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def goal_tools(row, others: list[str]) -> list[str]:
+	"""The runtime goal tool names this agent gets (``GOAL_TOOLS``), unprefixed, for the runtime
+	allowlist beside ``others`` (everything else the agent gets on the wire: its prefixed tools
+	and the web names). None while the site switch is off, for a switched off agent, or when
+	they would push the list past ``MAX_TOOLS`` (admin and fleet refuse more)."""
+	if row is None or not cint(row.get("enabled", 1)) or not goals_on():
+		return []
+	if len(others or ()) + len(GOAL_TOOLS) > MAX_TOOLS:
+		return []
+	return list(GOAL_TOOLS)
 
 
 def agent_context() -> frappe._dict | None:
