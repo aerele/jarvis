@@ -955,10 +955,13 @@ def _record_success(
 	changed, removed, missing, synced = [], [], [], []
 	noted: dict[str, list] = {}
 	table = frappe.qb.DocType(DOCTYPE)
-	# System context: the outcome lands on every owner's rows.
+	# System context: the outcome lands on every owner's rows. Locked in primary key order, as
+	# the grouped updates (``_set``) take them, so two writers never wait on each other in a
+	# circle (F-A4).
 	rows = (
 		frappe.qb.from_(table)
 		.select(table.name, table.agent_id, table.modified)
+		.orderby(table.name)
 		.for_update()
 		.run(as_dict=True)
 	)
