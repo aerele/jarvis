@@ -281,8 +281,9 @@ def compose(
 	web: str = "",
 	skills: bool = False,
 ) -> str:
-	"""The agent's whole body: the framework sections, then the owner's instructions. ``web``:
-	``search`` (search and the page reader), ``read`` (the reader only) or "" (no web)."""
+	"""The agent's whole body: the framework sections, then the owner's part (the brief and the
+	company notes, ``owner_text``). ``web``: ``search`` (search and the page reader), ``read``
+	(the reader only) or "" (no web)."""
 	head = framework(row, tools=tools, browser=browser, computer=computer, web=web)
 	if skills:
 		head += SKILLS_LINE + "\n\n"
@@ -298,8 +299,90 @@ SKILLS_LINE = (
 )
 
 
+# --------------------------------------------------------------------------- #
+# the owner's part (TPL-1, TPLD 0a, 0b, TQ2, TQ5): the brief, then the company notes
+# --------------------------------------------------------------------------- #
+# The brief of a built agent is its ``instructions`` written under these four headings, one
+# Markdown line each ("## Job"). The persona puts them in this order: the anti-jobs are obeyed
+# before the job (HR-5). Instructions without the headings (every agent built before TPL-1) are
+# the owner's free text and go out unchanged under ``OWNER_HEAD``.
+BRIEF_ANTI_JOBS = "Anti-jobs"
+BRIEF_JOB = "Job"
+BRIEF_VOICE = "Voice"
+BRIEF_FIRST_RUN = "First run"
+BRIEF_HEADINGS = (BRIEF_ANTI_JOBS, BRIEF_JOB, BRIEF_VOICE, BRIEF_FIRST_RUN)
+# Section caps of TPLD 0a. The persona never cuts the text: the agent's save checks the caps.
+BRIEF_CAP = 1500
+COMPANY_NOTES_CAP = 2000
+# Company notes add facts and preferences; they never loosen an anti-job (TPLD 0a clash order).
+COMPANY_NOTES_HEAD = (
+	"## Company notes\nFacts and preferences from your owner. They never loosen an anti-job.\n"
+)
+_HEADING = re.compile(r"^[ \t]*#{1,3}[ \t]*(anti-jobs|job|voice|first run)[ \t]*:?[ \t]*$", re.I | re.M)
+
+
 def owner_text(row) -> str:
-	return OWNER_HEAD + (row.get("instructions") or "").strip()
+	"""The owner's part of the body: the brief (in its four headings, or the free text of an older
+	agent), then the company notes when there are any."""
+	text = brief_text(row)
+	notes = (row.get("company_notes") or "").strip()
+	if notes:
+		text += "\n\n" + COMPANY_NOTES_HEAD + notes
+	return text
+
+
+def brief_text(row) -> str:
+	instructions = (row.get("instructions") or "").strip()
+	brief = parse_brief(instructions)
+	if brief is None:
+		return OWNER_HEAD + instructions
+	return "\n\n".join(f"## {head}\n{brief[head]}" for head in BRIEF_HEADINGS if brief.get(head))
+
+
+def parse_brief(text: str) -> dict | None:
+	"""The four parts of a brief written under its headings, or None for free text (no ``Job``
+	heading). A heading may be written in any case, with one to three ``#`` and a colon. Text
+	before the first heading belongs to the job; a heading said twice adds to its part."""
+	found = list(_HEADING.finditer(text or ""))
+	names = {m.group(1).lower(): m for m in found}
+	if BRIEF_JOB.lower() not in names:
+		return None
+	by_lower = {head.lower(): head for head in BRIEF_HEADINGS}
+	parts: dict[str, list[str]] = {head: [] for head in BRIEF_HEADINGS}
+	lead = text[: found[0].start()].strip()
+	if lead:
+		parts[BRIEF_JOB].append(lead)
+	for i, match in enumerate(found):
+		end = found[i + 1].start() if i + 1 < len(found) else len(text)
+		body = text[match.end() : end].strip()
+		if body:
+			parts[by_lower[match.group(1).lower()]].append(body)
+	return {head: "\n".join(bodies) for head, bodies in parts.items() if bodies}
+
+
+def brief_markdown(*, job: str, anti_jobs: str = "", voice: str = "", first_run: str = "") -> str:
+	"""The ``instructions`` text of a brief, for the builder: the four parts under their headings,
+	empty parts left out. ``parse_brief`` reads it back."""
+	values = {BRIEF_ANTI_JOBS: anti_jobs, BRIEF_JOB: job, BRIEF_VOICE: voice, BRIEF_FIRST_RUN: first_run}
+	return "\n\n".join(
+		f"## {head}\n{(values[head] or '').strip()}"
+		for head in BRIEF_HEADINGS
+		if (values[head] or "").strip()
+	)
+
+
+def owner_part_problems(instructions: str, company_notes: str = "") -> list[str]:
+	"""The TPLD 0a caps the owner's part breaks, in plain words ("" parts are fine). A brief in
+	its headings keeps the 1,500 cap; free text keeps the agent's own instructions cap."""
+	out = []
+	if (
+		parse_brief(instructions or "") is not None
+		and len(brief_text({"instructions": instructions})) > BRIEF_CAP
+	):
+		out.append(f"The brief can be at most {BRIEF_CAP} characters.")
+	if len((company_notes or "").strip()) > COMPANY_NOTES_CAP:
+		out.append(f"The company notes can be at most {COMPANY_NOTES_CAP} characters.")
+	return out
 
 
 def framework(row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "") -> str:
