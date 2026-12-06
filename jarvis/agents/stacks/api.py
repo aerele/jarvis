@@ -1,4 +1,5 @@
-"""Stacks API: list, read, save, check, share, publish and copy site stacks.
+"""Stacks API: list, read, save, check, share, publish and copy site stacks, and the stacks
+an agent uses (``*_agent_stack``: pins, M-126).
 
 Every endpoint returns ``{"ok": True, "data": ...}`` or throws, as the agents API does. Writes
 need the OWNER (``sharing.may_edit``). A person a stack is shared with reads only its newest
@@ -14,7 +15,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.stacks import fork, model, semver, sharing, store
+from jarvis.agents.stacks import fork, model, pins, semver, sharing, store
 from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -195,6 +196,57 @@ def copy_aerele_stack(stack_id: str) -> dict:
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	return _ok(_working_copy(fork.fork(frappe.session.user, stack_id)))
+
+
+# --------------------------------------------------------------------------- #
+# an agent's stacks (M-126 pins, M-139 Abilities tab)
+# --------------------------------------------------------------------------- #
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_agent_stacks(agent: str) -> dict:
+	"""``data``: [StackPin] of the caller's agent ``agent`` (``pins.views_by_agent``)."""
+	user_agents.require_enabled()
+	user = frappe.session.user
+	if not agent_access.may_edit(agent, user):
+		frappe.throw(_("This agent was not found, or it belongs to someone else."), frappe.PermissionError)
+	return _ok(pins.view(agent, user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def add_agent_stack(agent: str, stack: str, version: str | None = None) -> dict:
+	"""Add the stack ``stack`` (its ``name`` from ``list_stacks``) to the caller's agent at
+	``version`` (default: the newest published). ``data``: the agent's [StackPin]."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	user = frappe.session.user
+	pins.add(user, agent, stack, version or None)
+	return _ok(pins.view(agent, user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def change_agent_stack(
+	agent: str, stack: str, version: str | None = None, enabled: str | int | bool | None = None
+) -> dict:
+	"""Accept an update (``version``: ``"latest"`` or ``"1.2.0"``) and/or switch the stack on
+	or off for the agent (``enabled``). ``data``: the agent's [StackPin]."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	user = frappe.session.user
+	pins.change(user, agent, stack, version or None, None if enabled in (None, "") else enabled)
+	return _ok(pins.view(agent, user))
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def remove_agent_stack(agent: str, stack: str) -> dict:
+	"""Take the stack off the caller's agent. ``data``: the agent's [StackPin]."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	user = frappe.session.user
+	pins.remove(user, agent, stack)
+	return _ok(pins.view(agent, user))
 
 
 # --------------------------------------------------------------------------- #
