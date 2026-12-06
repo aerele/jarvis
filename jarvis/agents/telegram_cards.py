@@ -161,6 +161,8 @@ def self_card_text(card) -> str:
 
 	if not isinstance(card, dict):
 		return ""
+	if card.get("kind") == "template":
+		return _template_text(card)
 	update = card.get("kind") == "routine" and card.get("action") == "update"
 	head = card.get("headline") or (
 		f"Change routine {card.get('current_title')}"
@@ -216,6 +218,55 @@ def self_card_text(card) -> str:
 		lines.append(html.escape(str(card["text"])))
 	text = "\n".join(line for line in lines if line)
 	return text if text and len(text) <= MAX_TEXT else ""
+
+
+def _template_text(card: dict) -> str:
+	"""The Telegram text of a "Save as template" card (kind ``template``, TPL-2 S2), from the web
+	card of the sealed call: the same parts and words as the web card. No live path parks it
+	today (``save_agent`` is not a Telegram tool), so this only keeps the three surfaces in step."""
+	import html
+
+	from jarvis.agents.telegram_card_text import MAX_TEXT
+
+	def esc(value) -> str:
+		return html.escape(str(value or ""))
+
+	if card.get("action") == "update":
+		head = f"Save a new version of the template {esc(card.get('current_name'))}"
+	else:
+		head = f"Save as template {esc(card.get('name'))}"
+	lines = [f"<b>{head}</b>"]
+	if card.get("action") == "update" and card.get("name") != card.get("current_name"):
+		lines.append(f"New name: {esc(card.get('name'))}")
+	if card.get("action") == "update":
+		lines.append(f"Version: {esc(card.get('version'))}")
+	lines.append(f"From agent: {esc(card.get('agent_name'))}")
+	if card.get("summary"):
+		lines.append(f"Summary: {esc(card['summary'])}")
+	lines.append("Brief: kept" if card.get("brief") else "Brief: none")
+	skills = [s for s in card.get("skills") or [] if s]
+	if skills:
+		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	for routine in card.get("routines") or []:
+		if isinstance(routine, dict):
+			when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
+			lines.append(f"Routine: {esc(routine.get('title'))}{when}")
+	questions = [q for q in card.get("questions") or [] if isinstance(q, dict)]
+	if questions:
+		lines.append("Questions:")
+		for q in questions:
+			now = f" (now {esc(q.get('now'))})" if q.get("now") not in (None, "") else ""
+			lines.append(f"- {esc(q.get('text'))}{now}")
+	stripped = [line for line in card.get("stripped") or [] if line]
+	if stripped:
+		lines.append("Left out:")
+		lines += [f"- {esc(line)}" for line in stripped]
+	if card.get("residual"):
+		lines.append(esc(card["residual"]))
+	if card.get("sharing"):
+		lines.append(esc(card["sharing"]))
+	text = "\n".join(lines)
+	return text if len(text) <= MAX_TEXT else ""
 
 
 def send_card(agent: str, chat_id: str, text: str, token: str, *, approve: bool = True) -> int | None:

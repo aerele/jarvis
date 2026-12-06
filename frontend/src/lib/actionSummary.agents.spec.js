@@ -38,6 +38,33 @@ describe("receipt of a saved agent or routine", () => {
 		expect(v.targets[0].to).toBe("/agents?agent=UA-0007");
 	});
 
+	it("names the template of a save-as-template and opens its agent", () => {
+		const res = {
+			ok: true,
+			data: {
+				doctype: "Jarvis Agent Template",
+				name: "tpl-1",
+				template: "tpl-1",
+				template_name: "Collections watch",
+				version: 1,
+				agent: "UA-0007",
+				agent_name: "Sales bot",
+				spa_route: "/agents?agent=UA-0007",
+			},
+		};
+		const v = receiptView("save_agent", { agent: "UA-0007" }, res, "confirmed");
+		expect(v.title).toBe("Saved the template Collections watch");
+		expect(v.title).not.toContain("tpl-1");
+		expect(v.targets).toEqual([
+			{
+				name: "Open the agent",
+				url: "",
+				to: "/agents?agent=UA-0007",
+				label: "Open the agent",
+			},
+		]);
+	});
+
 	it("says 'the agent' when the name is not known", () => {
 		const r = agentResult({ agent_name: "" });
 		const v = receiptView("save_agent", {}, r, "confirmed");

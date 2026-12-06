@@ -274,6 +274,7 @@ test("pendingCardOf: every kind build_card emits is whitelisted", () => {
 		"schedule",
 		"agent",
 		"routine",
+		"template",
 	]) {
 		assert.ok(pendingCardOf({ preview: { card: { kind } } }), `${kind} is not in CARD_KINDS`);
 	}

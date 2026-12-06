@@ -25,6 +25,7 @@ def propose_agent(
 	avatar_shape: str | None = None,
 	avatar_color: str | None = None,
 	role_hint: str | None = None,
+	template: dict | None = None,
 ) -> dict:
 	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
 	To copy a Jarvis skill pass ``{name, copied_from}`` (the skill's name as ``find_skills`` shows it) and no body:
@@ -33,7 +34,10 @@ def propose_agent(
 	in the draft agent's chat and marks right or wrong.
 	``apps``: connector keys of the person's connected apps the agent may use (replaces the
 	list). ``memory_enabled``, ``web_enabled``: on or off. ``avatar_shape`` (circle, square,
-	hexagon, star) and ``avatar_color`` (#rrggbb): the look."""
+	hexagon, star) and ``avatar_color`` (#rrggbb): the look.
+	``template`` (TPL-2 S2): ``{"save": true, "name", "summary", "routines", "again", "questions":
+	[{key, text, value, type}]}`` with ``agent`` saves that live agent as a site template, on a
+	card (``jarvis.agents.builder_templates``). On the routine tools ``template`` is a starter key."""
 	return builder.propose_agent(
 		agent=agent,
 		agent_name=agent_name,
@@ -52,4 +56,5 @@ def propose_agent(
 		avatar_shape=avatar_shape,
 		avatar_color=avatar_color,
 		role_hint=role_hint,
+		template=template,
 	)

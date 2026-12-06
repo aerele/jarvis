@@ -3,7 +3,7 @@
 // approval sheet - replacing the raw-JSON dump. The structured card comes from
 // jarvis/chat/confirm_card.py (kind = create | update | bulk_update | verb | email |
 // bulk_email | share | assign | skill | wiki | method | batch_create | import |
-// change | agent | routine),
+// change | agent | routine | template),
 // already perm-filtered + size-capped + secret-masked server-side. Logic
 // (verbSentence) is the SAME helper the desktop uses (@shared). All values render
 // as escaped text; the raw dry-run JSON stays behind a Details expander.
@@ -776,6 +776,80 @@ function tableNote(t) {
 			<div v-if="card.ask_first_off" class="jv-pc-warn">
 				It asks you first now. After this change it runs by itself. Each run writes exactly
 				what its steps say, with no question.
+			</div>
+		</template>
+
+		<!-- save_agent with template (TPL-2 S2): the agent saved as a site template. What is
+		     kept, each question with its value now, what is left out, and the check's limit. -->
+		<template v-else-if="card.kind === 'template'">
+			<div class="jv-pc-head">
+				{{ card.action === "update" ? "Save new version" : "Save as template" }} ·
+				{{ card.action === "update" ? card.current_name : card.name }}
+			</div>
+			<div
+				v-if="card.action === 'update' && card.name !== card.current_name"
+				class="jv-pc-kv"
+			>
+				<span>New name</span><b>{{ card.name }}</b>
+			</div>
+			<div v-if="card.action === 'update'" class="jv-pc-kv">
+				<span>Version</span><b>{{ card.version }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>From agent</span><b>{{ card.agent_name }}</b>
+			</div>
+			<div v-if="card.summary" class="jv-pc-kv">
+				<span>Summary</span><b>{{ card.summary }}</b>
+			</div>
+			<div class="jv-pc-kv">
+				<span>Brief</span><b>{{ card.brief ? "Kept" : "None" }}</b>
+			</div>
+			<template v-if="card.skills?.length">
+				<div class="jv-pc-kv">
+					<span>Skills</span><b>{{ card.skills.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="s in card.skills" :key="'ts' + s">{{ s }}</li>
+				</ul>
+			</template>
+			<template v-if="card.routines?.length">
+				<div class="jv-pc-kv">
+					<span>Routines</span><b>{{ card.routines.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(r, i) in card.routines" :key="'tr' + i">
+						{{ r.title }}
+						<div v-if="r.when" class="jv-pc-sub">{{ r.when }}</div>
+					</li>
+				</ul>
+			</template>
+			<template v-if="card.questions?.length">
+				<div class="jv-pc-kv">
+					<span>Questions</span><b>{{ card.questions.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="q in card.questions" :key="'tq' + q.key">
+						{{ q.text }}
+						<div v-if="q.now" class="jv-pc-sub">Now: {{ q.now }}</div>
+					</li>
+				</ul>
+			</template>
+			<details v-if="card.stripped?.length" class="jv-pc-expand">
+				<summary>Left out ({{ card.stripped.length }})</summary>
+				<ul class="jv-pc-list">
+					<li v-for="(l, i) in card.stripped" :key="'tl' + i">{{ l }}</li>
+				</ul>
+			</details>
+			<div v-if="card.residual" class="jv-pc-warn">{{ card.residual }}</div>
+			<div class="jv-pc-kv">
+				<span>{{ card.sharing }}</span>
+				<b
+					><Badge
+						:label="card.shared_with ? 'Shared' : 'Only you'"
+						:theme="card.shared_with ? 'orange' : 'blue'"
+						variant="subtle"
+						size="sm"
+				/></b>
 			</div>
 		</template>
 
