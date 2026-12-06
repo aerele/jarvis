@@ -83,6 +83,13 @@ export const getRun = (name) => post(RT + "get_run", { name });
 export const stopRun = (name) => post(RT + "stop_run", { name });
 // -> the NEW run
 export const retryRun = (name) => post(RT + "retry_run", { name });
+// How a routine starts (owner only). -> StartDTO {name, kind, enabled, when, busy, schedule,
+// record_event, state, app_event, webhook}; the secret is never in it.
+export const getRoutineStart = (name) => post(RT + "get_routine_start", { name });
+export const setRoutineStart = (name, kind, settings = {}) =>
+	post(RT + "set_routine_start", { name, kind, settings });
+// -> {url, header, secret}: the secret is in this answer only
+export const makeRoutineSecret = (name) => post(RT + "make_routine_secret", { name });
 export const listSteps = () => post(RT + "list_steps");
 
 // ── Telegram link ─────────────────────────────────────────────────────────────
