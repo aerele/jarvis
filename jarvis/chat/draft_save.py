@@ -159,6 +159,10 @@ class DraftSave:
 			return self._no_longer_open(locked)
 		if not confirmation_is_current(locked, lock=True):
 			return self._refuse(_closed(CLOSED, _(_CLOSED), card_open=True))
+		agent = self._agent(locked)
+		if self._paused(agent):
+			# BASE-7: nothing is claimed; the form keeps the edits and the card stays.
+			return self._refuse(_paused())
 		refused = _preflight(locked, self.approver, None)
 		if refused:
 			return self._refuse(_closed(CLOSED, refused["error"]["message"], card_open=True))
@@ -176,7 +180,24 @@ class DraftSave:
 		edited, refused = self._edited(locked.tool, args)
 		if refused:
 			return self._refuse(refused)
-		return self._write(locked, edited)
+		from jarvis import agent_audit
+
+		# BASE-8: every audit row of this save names the user agent of the card.
+		with agent_audit.agent_scope(agent):
+			return self._write(locked, edited)
+
+	@staticmethod
+	def _agent(locked) -> str | None:
+		"""The user agent whose chat made this draft card, or None (the main Jarvis chat)."""
+		from jarvis.chat.pending_actions import _execute
+
+		return _execute._write_agent(locked)
+
+	@staticmethod
+	def _paused(agent: str | None) -> bool:
+		from jarvis.chat.pending_actions import _execute
+
+		return _execute.agent_paused_refusal(agent) is not None
 
 	def _end_unrun(self, locked, reason: str, message: str, binding: str = "", *, code: str = CLOSED) -> dict:
 		"""The card can never run (its seal fails, or the record changed or is gone): end it
@@ -468,6 +489,14 @@ def _form_safe(message: str) -> str:
 def _plain_fixable(message: str) -> dict:
 	"""The form stays open; no field to mark."""
 	return {"ok": False, "error": {"code": "InvalidArgumentError", "message": _(message), "fields": []}}
+
+
+def _paused() -> dict:
+	"""All agents are paused (BASE-7): the form stays open with the person's edits, nothing was
+	claimed, and the same save works once the agents are back on."""
+	from jarvis.chat.pending_actions._execute import _PAUSED
+
+	return {"ok": False, "error": {"code": BUSY, "message": _(_PAUSED[1]), "fields": []}}
 
 
 def _busy() -> dict:

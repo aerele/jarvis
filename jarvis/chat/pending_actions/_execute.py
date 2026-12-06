@@ -676,26 +676,43 @@ def _write_agent(row) -> str | None:
 	"""BASE-8: the user agent (row name) a card was made by, or None: the agent its
 	conversation is bound to, or the agent of its Telegram card. One read per confirm;
 	a failed read only leaves the audit row without an agent."""
-	from jarvis.chat import user_agents
-
 	try:
 		if row.get("conversation"):
-			conv = frappe.qb.DocType("Jarvis Conversation")
-			agent = frappe.qb.DocType(user_agents.DOCTYPE)
-			hit = (
-				frappe.qb.from_(conv)
-				.join(agent)
-				.on(agent.agent_id == conv.user_agent)
-				.select(agent.name)
-				.where(conv.name == row.conversation)
-				.limit(1)
-				.run()
-			)
-			return hit[0][0] if hit else None
+			return conversation_agent(row.conversation)
 		if row.get("kind") == "telegram":
 			return frappe.db.get_value("Jarvis Channel Card", {"pending_action": row.name}, "agent") or None
 	except Exception:
 		frappe.logger("jarvis.agent_audit").warning(f"no agent for card {row.name}", exc_info=True)
+	return None
+
+
+def conversation_agent(conversation: str | None) -> str | None:
+	"""The user agent (row name) a conversation is bound to, or None (the main Jarvis chat, a
+	File Box run). Raises on a failed read: callers decide what that means."""
+	from jarvis.chat import user_agents
+
+	if not conversation:
+		return None
+	conv = frappe.qb.DocType("Jarvis Conversation")
+	agent = frappe.qb.DocType(user_agents.DOCTYPE)
+	hit = (
+		frappe.qb.from_(conv)
+		.join(agent)
+		.on(agent.agent_id == conv.user_agent)
+		.select(agent.name)
+		.where(conv.name == conversation)
+		.limit(1)
+		.run()
+	)
+	return hit[0][0] if hit else None
+
+
+def agent_paused_refusal(agent: str | None) -> dict | None:
+	"""BASE-7 for every confirm path: the refusal for a card of user agent ``agent`` while the
+	site has paused every agent (``busy``: the card stays, it can be confirmed once the agents
+	are back on), else None. A card of no user agent is never refused here."""
+	if agent and _agents_paused():
+		return _refusal(*_PAUSED)
 	return None
 
 
