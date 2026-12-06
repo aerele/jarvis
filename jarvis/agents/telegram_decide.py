@@ -125,6 +125,8 @@ def _approve(card, user: str) -> dict:
 	from jarvis.chat.pending_actions import _execute, _seal
 	from jarvis.tools import _own_records
 
+	sealed_args: dict = {}
+
 	def recheck(row):
 		# Under the pending action's row lock: the same person, still allowed now.
 		if row.kind != telegram_cards.KIND or row.owner_user != user or row.exec_user != user:
@@ -137,6 +139,8 @@ def _approve(card, user: str) -> dict:
 			sealed = _seal.unseal_call(row).get("args")
 		except _seal.SealError:
 			return  # the executor fails it as tampered or unverifiable, nothing run
+		if isinstance(sealed, dict):
+			sealed_args.update(sealed)  # what ran: the card's text reads its action (``_noted``)
 		shown = frappe.parse_json(row.card) if isinstance(row.card, str) else row.card
 		if not (isinstance(shown, dict) and shown.get("approve") is True):
 			raise _Refused(TOO_LONG)
@@ -167,13 +171,13 @@ def _approve(card, user: str) -> dict:
 		return _edit(FAILED)
 	finally:
 		frappe.flags[_own_records.CONFIRM_FLAG] = before
-	return _approved(card, out)
+	return _approved(card, out, sealed_args)
 
 
-def _approved(card, out: dict) -> dict:
+def _approved(card, out: dict, args: dict | None = None) -> dict:
 	code = out.get("reason_code") if isinstance(out, dict) else None
 	if isinstance(out, dict) and out.get("ok") and not code:
-		return _done(card, out.get("data"))
+		return _done(card, out.get("data"), args)
 	if code == "busy":
 		telegram_cards._set(card.name, status="Pending")
 		return _reply(TRY_AGAIN)
@@ -291,17 +295,18 @@ def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:
 	return user_agents.tool_refusal(key, user, tool or card.tool)
 
 
-def _done(card, data=None) -> dict:
+def _done(card, data=None, args: dict | None = None) -> dict:
 	"""The approved card: the receipt and one "Open record" URL button to the record in
 	Desk, edited by the site itself (the plugin's edit takes callback buttons only). A site
 	without a public https URL gets the Desk path in the text instead (Telegram refuses
 	other URLs). When the site's edit fails, the plugin edits the text. ``data``: the tool's
-	result; a change of the agent's own with a ``note`` shows that note (``_noted``)."""
+	result and ``args`` the sealed call that ran; a change of the agent's own with a ``note``
+	shows that note (``_noted``)."""
 	from urllib.parse import urlparse
 
 	from frappe.utils import get_url_to_form
 
-	text = _noted(card, data)
+	text = _noted(card, data, args or {})
 	receipt = text
 	if not text:
 		receipt = _receipt(card)
@@ -322,17 +327,25 @@ def _done(card, data=None) -> dict:
 	return _edit(text)
 
 
-def _noted(card, data) -> str:
+def _noted(card, data, args: dict) -> str:
 	"""The card text for a change of the agent's own whose result carries a ``note``, else "".
-	A routine switch-on that ran but left the routine off (``enabled`` falsy) says so first,
-	never "Done". The edit is plain text (``telegram_cards.edit_message`` sends no parse mode),
-	so the note goes as it is, on one line and capped; no markup escaping applies."""
-	if card.get("tool") not in telegram_cards.SELF_TOOLS or not isinstance(data, dict):
+	For ``save_routine`` only a carded routine action (``self_routines.CARD``, read from the
+	sealed ``args``): a plain save also answers a ``note``, written for the model. A switch-on
+	(action "on") that ran but left the routine off (``enabled`` falsy) says so first, never
+	"Done". The edit is plain text (``telegram_cards.edit_message`` sends no parse mode), so the
+	note goes as it is, on one line and capped; no markup escaping applies."""
+	from jarvis.agents import self_routines
+
+	tool = card.get("tool")
+	if tool not in telegram_cards.SELF_TOOLS or not isinstance(data, dict):
+		return ""
+	action = args.get("action")
+	if tool == "save_routine" and action not in self_routines.CARD:
 		return ""
 	note = " ".join(str(data.get("note") or "").split())[:MAX_NOTE]
 	if not note:
 		return ""
-	if card.get("tool") == "save_routine" and "enabled" in data and not cint(data.get("enabled")):
+	if action == "on" and "enabled" in data and not cint(data.get("enabled")):
 		return APPROVED_STAYED_OFF.format(note)
 	return APPROVED_NOTE.format(note)
 

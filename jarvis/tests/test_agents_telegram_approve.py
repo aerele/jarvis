@@ -706,8 +706,9 @@ class TestApprovedCardText(FrappeTestCase):
 			message_id=str(MESSAGE_ID),
 		)
 
-	def approved(self, data, tool="save_routine") -> str:
-		out = telegram_decide._approved(self.card(tool), {"ok": True, "data": data})
+	def approved(self, data, tool="save_routine", action="on") -> str:
+		args = {"action": action, "routine": "RT-1"} if action else {}
+		out = telegram_decide._approved(self.card(tool), {"ok": True, "data": data}, args)
 		self.assertEqual(out["action"], "done")
 		self.assertEqual(self.edited[-1], out["text"])
 		return out["text"]
@@ -732,5 +733,21 @@ class TestApprovedCardText(FrappeTestCase):
 	def test_without_a_note_or_for_an_erp_tool_the_receipt_stays(self):
 		self.assertEqual(self.approved({"name": "RT-1"}), "Approved. Done: Updated.")
 		self.assertEqual(
-			self.approved({"note": "not ours", "enabled": 0}, tool="update_doc"), "Approved. Done: Updated."
+			self.approved({"note": "not ours", "enabled": 0}, tool="update_doc", action=None),
+			"Approved. Done: Updated.",
 		)
+
+	def test_only_a_switch_on_can_read_as_stayed_off(self):
+		# A plain save (no action) answers enabled 0 and a note written for the model: never shown.
+		saved = {"name": "RT-1", "enabled": 0, "updated": True, "note": "Offer to switch it on."}
+		self.assertEqual(self.approved(saved, action=None), "Approved. Done: Updated.")
+		# Another carded action with enabled 0 in its result is not a failed switch-on.
+		moved = {"name": "RT-1", "enabled": 0, "note": "New schedule: every day at 9 AM."}
+		self.assertEqual(
+			self.approved(moved, action="schedule"), "Approved. New schedule: every day at 9 AM."
+		)
+
+	def test_a_settings_change_shows_its_note(self):
+		note = "Done. My settings are updated; I may take a few seconds to be ready again."
+		text = self.approved({"name": "UA-x", "note": note}, tool="my_settings", action="on")
+		self.assertEqual(text, f"Approved. {note}")
