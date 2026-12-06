@@ -19,7 +19,8 @@ push source can replace it later). Rules:
 * New activity only: the first poll records what is there and starts nothing.
 * Once per event: ids seen are kept (the last ``MAX_SEEN``) and each run has the event id
   in its unique dedupe key.
-* Bounded: at most ``MAX_ENABLED_PER_SITE`` such routines on a site (SQ15),
+* Bounded: at most ``MAX_ENABLED_PER_SITE`` such routines on a site (SQ15) and
+  ``MAX_ENABLED_PER_OWNER`` per person,
   ``MAX_EVENTS_PER_POLL`` events a poll, ``MAX_PER_TICK`` routines a tick. A failing
   poll tells the owner once a day, in plain words, with no app text.
 * Every start goes through ``triggers._start`` (door, hourly cap, kept starts) with
@@ -43,6 +44,7 @@ DOCTYPE = "Jarvis Routine"
 KIND = "app_event"
 EVERY_MINUTES = 5
 MAX_ENABLED_PER_SITE = 10
+MAX_ENABLED_PER_OWNER = 3  # security review finding 5: one person cannot take every slot
 MAX_PER_TICK = 10
 MAX_EVENTS_PER_POLL = 50
 MAX_SEEN = 500
@@ -204,12 +206,18 @@ def validate(doc) -> None:
 	before = doc.get_doc_before_save()
 	if before and cint(before.enabled) and before.trigger_type == KIND:
 		return
-	others = frappe.db.count(DOCTYPE, {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]})
-	if others >= MAX_ENABLED_PER_SITE:
+	others = {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]}
+	if frappe.db.count(DOCTYPE, others) >= MAX_ENABLED_PER_SITE:
 		frappe.throw(
 			_(
 				"This site already has {0} routines that check apps for new events. Switch one off first."
 			).format(MAX_ENABLED_PER_SITE)
+		)
+	if frappe.db.count(DOCTYPE, {**others, "routine_owner": doc.routine_owner}) >= MAX_ENABLED_PER_OWNER:
+		frappe.throw(
+			_("You can have {0} routines on that check apps for new events. Switch one off first.").format(
+				MAX_ENABLED_PER_OWNER
+			)
 		)
 
 

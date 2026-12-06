@@ -24,7 +24,7 @@ from jarvis.agents import (
 	trigger_webhook,
 	triggers,
 )
-from jarvis.tests._user_agent_helpers import OWNER, _as
+from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_trigger_kinds import PEER, KindsCase
 
 ROUTINE = "Jarvis Routine"
@@ -301,3 +301,20 @@ class TestStateOwnWriteLoop(KindsCase):
 			routine_store.set_enabled(name, True, owner=OWNER)
 		self.assertEqual(str(raised.exception), trigger_state.SELF_STATE.format(1, "ToDo"))
 		self.assertFalse(frappe.db.get_value(ROUTINE, name, "enabled"))
+
+
+class TestAppEventOwnerCap(KindsCase):
+	"""Finding 5: one person may keep at most ``MAX_ENABLED_PER_OWNER`` app event routines on,
+	beside the site's ``MAX_ENABLED_PER_SITE``."""
+
+	def test_a_fourth_of_one_person_is_refused_and_others_do_not_count(self):
+		mine = [self.app_routine() for _ in range(trigger_apps.MAX_ENABLED_PER_OWNER)]
+		with self.assertRaises(frappe.ValidationError) as raised:
+			self.app_routine()
+		self.assertEqual(
+			str(raised.exception),
+			"You can have 3 routines on that check apps for new events. Switch one off first.",
+		)
+		for name in mine:  # now another person's: they no longer count for OWNER
+			frappe.db.set_value(ROUTINE, name, "routine_owner", OTHER, update_modified=False)
+		self.assertTrue(frappe.db.get_value(ROUTINE, self.app_routine(), "enabled"))
