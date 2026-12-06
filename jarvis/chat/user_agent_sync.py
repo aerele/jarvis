@@ -236,10 +236,10 @@ def _mark_all() -> list[str]:
 
 def goals_verdict() -> bool:
 	"""The goal verdict a push is built with (``user_agents.goal_tools``' ``runtime_ok``): the
-	pool, read fresh, is all Claude plan (``goals_runtime_ok``) AND the last pool apply stamped
-	ok pushed an all Claude plan pool (``user_agents.pool_applied_ok``, recorded from the
-	settings that apply pushed, so an "ok" left by an older apply never counts for a newer
-	pool). Not known is no. So the tools never go out before an all Claude pool reaches the
+	pool, read fresh, is all Claude plan (``goals_runtime_ok``) AND the runtime is known to hold
+	this very pool (``user_agents.pool_applied_ok``: the applied pool's fingerprint, stored on
+	Jarvis Settings by the pool stamps, equals the current pool's, so a record left by an older
+	apply never counts for a newer pool). Not known is no. So the tools never go out before an all Claude pool reaches the
 	runtime (a pool save is applied by a job of its own); an unrelated save that keeps the
 	pool all Claude plan does not take them back."""
 	return bool(user_agents.goals_runtime_ok(fresh=True) and user_agents.pool_applied_ok())
@@ -261,10 +261,10 @@ def repush_all() -> int:
 
 
 def refresh_goal_gate() -> str:
-	"""Bench helper: the goal tools need a record that the runtime's pool is all Claude plan
-	(``user_agents.pool_applied_ok``), written only by a pool apply. After a deploy or a lost
-	redis there is none, so every agent is pushed without the goal tools until the next apply.
-	This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
+	"""Bench helper, rarely needed: the goal tools need a record that the runtime holds the
+	current, all Claude plan pool (``user_agents.pool_applied_ok``), written by the pool stamps
+	and, on the release, by patch ``v2_39_goal_pool_record``. A push whose POST did not reach
+	admin leaves none until the next apply. This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
 	an unchanged pool is a no-op apply) when the pool is all Claude plan and goals are on; its
 	stamp writes the record, and the sweep then pushes the agents with the tools. Run it with
 	``bench --site <site> execute jarvis.chat.user_agent_sync.refresh_goal_gate``; returns the

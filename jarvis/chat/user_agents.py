@@ -594,37 +594,105 @@ def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
 		return False
 
 
-# Whether the pool the runtime holds is all Claude plan (1 or 0), set by the pool apply's own
-# success stamps from the Jarvis Settings they pushed (``record_pool_applied``). Absent: not known.
-POOL_APPLIED_KEY = "jarvis:user_agents_sweep:pool_all_claude"
+# The goal gate's record of the pool on the runtime, on the Jarvis Settings Single (hidden,
+# read only, no copy; written with ``frappe.db.set_single_value`` beside the pool stamps, never
+# by a save: ``JarvisSettings._keep_goal_pool_fields``). In the database, so a redis restart, a
+# ``bench build`` (flushdb) or an eviction cannot strip the goal tools.
+PUSHED_FP = "goal_pool_pushed_fp"  # the pool admin last accepted from a push; "" in flight
+APPLIED_FP = "goal_pool_applied_fp"  # the pool the runtime holds, only when all Claude plan
+GOAL_POOL_FIELDS = (PUSHED_FP, APPLIED_FP)
 
 
-def record_pool_applied(settings, *, may_raise: bool = True) -> None:
-	"""Called where a pool apply is stamped ok (``jarvis_settings._stamp_pool_applied_ok`` and
-	``_stamp_converged_ok``): remembers whether the runtime's pool is now all Claude plan.
-	``may_raise`` only where ``settings`` is the very doc the push was built from (the pool
-	worker); a stamp that reads settings later (a reconcile, a poller) may only lower the
-	record, never raise it, since a save after the push is not on the runtime yet. Never
-	raises into the stamp."""
+def pool_fp(settings) -> str:
+	"""A fingerprint of what the goal gate needs to know about the pool: per enabled model
+	its provider, model, credential type, Claude plan upstream and base URL, in order. No
+	secret goes in; a change of account inside the same plan does not move it."""
+	import hashlib
+	import json
+
+	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _field, _subscription_upstream
+
+	rows = []
+	for m in _enabled_models(settings):
+		kind = _credential_type(m)
+		rows.append(
+			[
+				str(_field(m, "provider") or ""),
+				str(_field(m, "model") or ""),
+				kind,
+				_subscription_upstream(m) if kind == "subscription" else "",
+				str(_field(m, "base_url") or ""),
+			]
+		)
+	return "v1:" + hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:32]
+
+
+def _stored(field: str) -> str:
+	return frappe.db.get_single_value(SETTINGS, field, cache=False) or ""
+
+
+def goal_push_starting(settings) -> dict:
+	"""The fields a pool push writes BEFORE it posts: nothing is known to be accepted
+	(``PUSHED_FP`` empty), and a runtime about to take another pool no longer holds the
+	recorded one (``APPLIED_FP`` empty unless the push is the same pool)."""
+	fields = {PUSHED_FP: ""}
+	if _stored(APPLIED_FP) != pool_fp(settings):
+		fields[APPLIED_FP] = ""
+	return fields
+
+
+def goal_push_answered(settings) -> dict:
+	"""The field a pool push writes once admin answered it (it holds this pool as desired)."""
+	return {PUSHED_FP: pool_fp(settings)}
+
+
+def goal_pool_fields(settings, *, pushed: bool) -> dict:
+	"""The goal gate fields a stamp of a converged or applied pool writes in its own write.
+
+	``pushed``: ``settings`` is the very doc the push was built from (the pool worker, the
+	inline apply): the runtime holds it. Otherwise (a reconcile, a poller, the account and
+	onboarding checks, a switch) ``settings`` is read later and may be newer than the apply:
+	it says "applied" only when it is the pool admin last accepted (``PUSHED_FP``), and may
+	always say "not all Claude plan". Unreadable: lower (fail closed)."""
 	try:
-		ok = goals_runtime_ok(settings)
-		if ok and not may_raise:
-			return
-		frappe.cache.set_value(POOL_APPLIED_KEY, int(ok))
+		if not goals_runtime_ok(settings):
+			return {APPLIED_FP: ""}
+		fp = pool_fp(settings)
+		if pushed:
+			return {PUSHED_FP: fp, APPLIED_FP: fp}
+		return {APPLIED_FP: fp} if _stored(PUSHED_FP) == fp else {}
 	except Exception:
-		frappe.logger("jarvis.agents").warning("goal gate: applied pool not recorded", exc_info=True)
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not worked out", exc_info=True)
+		return {APPLIED_FP: ""}
 
 
 def forget_pool_applied() -> None:
-	"""A save that takes the pool off all Claude plan: until an apply says otherwise, the
-	runtime's pool is not known to be all Claude plan."""
-	frappe.cache.set_value(POOL_APPLIED_KEY, 0)
+	"""Inside a Jarvis Settings save that takes the pool off all Claude plan: the runtime is
+	not known to hold an all Claude plan pool until an apply says so. Same transaction as the
+	save, so a save that rolls back rolls this back. Never fails the save: the fingerprint
+	check in ``pool_applied_ok`` already refuses a record of another pool, so a failed write
+	here is logged, not unsafe."""
+	try:
+		frappe.db.set_single_value(SETTINGS, APPLIED_FP, "", update_modified=False)
+	except Exception:
+		frappe.log_error(title="Jarvis: goal gate record not lowered", message=frappe.get_traceback())
 
 
-def pool_applied_ok() -> bool:
-	"""The last pool apply stamped ok pushed an all Claude plan pool. Not known is False."""
-	got = frappe.cache.get_value(POOL_APPLIED_KEY, expires=True)
-	return got is not None and bool(cint(got))
+def pool_applied_ok(settings=None) -> bool:
+	"""The runtime is known to hold an all Claude plan pool and it is the current pool: the
+	stored ``APPLIED_FP`` (read from the database now) equals the current pool's fingerprint.
+	Not known or not readable is False."""
+	try:
+		applied = _stored(APPLIED_FP)
+		if not applied:
+			return False
+		if settings is None:
+			frappe.clear_document_cache(SETTINGS, SETTINGS)
+			settings = frappe.get_cached_doc(SETTINGS)
+		return applied == pool_fp(settings)
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not readable", exc_info=True)
+		return False
 
 
 def goal_tools(row, others: list[str], *, runtime_ok: bool | None = None) -> list[str]:

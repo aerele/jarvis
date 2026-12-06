@@ -141,6 +141,8 @@
   "chat_was_ready_at",
   "last_sync_col",
   "llm_pool_synced_at",
+  "goal_pool_pushed_fp",
+  "goal_pool_applied_fp",
   "chat_ready_authority",
   "installed_apps_synced",
   "max_concurrent_chats",
@@ -1115,6 +1117,24 @@
    "read_only": 1
   },
   {
+   "description": "Goal gate (server written): fingerprint of the model pool admin last accepted from a push. Empty while a push is on its way or its delivery is unknown. See user_agents.pool_applied_ok.",
+   "fieldname": "goal_pool_pushed_fp",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Goal Pool Pushed Fingerprint",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Goal gate (server written): fingerprint of the model pool the agent runtime is known to hold, set only when that pool is all Claude plan. Goal tools go out only while it matches the current pool. See user_agents.pool_applied_ok.",
+   "fieldname": "goal_pool_applied_fp",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Goal Pool Applied Fingerprint",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "description": "Authority the established chat-Ready claim is bound to: a digest of (admin principal, container URL, tenant authority generation) captured the last time admin confirmed this workspace Ready. The claim only survives a control-plane outage while this still matches the current authority - a workspace reset, a reconnect to a different principal/container, or an authority-generation change moves it and ends the claim mechanically, without depending on every writer remembering to clear the marker. See account._authority_anchor.",
    "fieldname": "chat_ready_authority",
    "fieldtype": "Small Text",
@@ -1709,5 +1729,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-06 12:00:00.000000"
+ "modified": "2026-12-06 20:00:00.000000"
 }
