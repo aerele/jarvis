@@ -440,6 +440,8 @@ def _own(agent: str, user: str, ref):
 		"trigger_type",
 		"cron",
 		"timezone",
+		"event_doctype",
+		"event",
 		"modified",
 	]
 	for filters in ({"name": ref}, {"title": ref}):
@@ -505,6 +507,8 @@ def _sealed_row(call: dict, user: str):
 		"trigger_type",
 		"cron",
 		"timezone",
+		"event_doctype",
+		"event",
 		"modified",
 		"holiday_list",
 		"skip_holidays",
@@ -576,7 +580,7 @@ def _when(trigger: dict) -> str:
 
 
 def _record_event_words(trigger: dict) -> str:
-	""""When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
+	""" "When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
 	A row without its record type or a known event keeps the generic line."""
 	from jarvis.agents.builder import EVENT_WORDS
 
@@ -588,7 +592,16 @@ def _record_event_words(trigger: dict) -> str:
 
 
 def _when_row(row) -> str:
-	return _when({"type": row.trigger_type, "cron": row.cron, "timezone": row.timezone})
+	"""The card's "When" and "Now" rows: the same sentence as the list ("When a ToDo is created")."""
+	return _when(
+		{
+			"type": row.trigger_type,
+			"cron": row.cron,
+			"timezone": row.timezone,
+			"event_doctype": row.get("event_doctype"),
+			"event": row.get("event"),
+		}
+	)
 
 
 def _first_run(row) -> str:
