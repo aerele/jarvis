@@ -682,7 +682,11 @@ UNTESTABLE_TYPES = frozenset(
 
 def _check_field(meta, field: str, owner: str) -> None:
 	"""The field must be one ``owner`` can read, or a condition would leak its value
-	through whether the routine fired."""
+	through whether the routine fired. A masked field (Frappe v16 ``mask``) counts as
+	unreadable unless ``owner`` has the mask right at its permlevel: Frappe shows such a
+	person only a masked value, so a test of the real one would leak it the same way.
+	Checked for ``owner`` here, never through ``meta.get_masked_fields`` (that one reads the
+	session user). On a Frappe without masking ``df.mask`` is never set and this is a no-op."""
 	if field in READABLE_SYSTEM_FIELDS:
 		return
 	df = meta.get_field(field)
@@ -691,7 +695,10 @@ def _check_field(meta, field: str, owner: str) -> None:
 	hidden = df and df.hidden and field != workflow_state_field(meta.name)
 	if not df or df.fieldtype in UNTESTABLE_TYPES or hidden or field.startswith("_"):
 		raise ConditionError(f"Field not allowed: {field}")
-	if (df.permlevel or 0) not in meta.get_permlevel_access("read", user=owner):
+	level = df.permlevel or 0
+	if level not in meta.get_permlevel_access("read", user=owner):
+		raise ConditionError(f"Field not readable by the routine owner: {field}")
+	if df.get("mask") and level not in meta.get_permlevel_access("mask", user=owner):
 		raise ConditionError(f"Field not readable by the routine owner: {field}")
 
 
