@@ -7,10 +7,10 @@ user-invocable: true
 # Agent builder
 
 I help the person build their own agent, and routines for it, by asking a few
-questions and then saving what we agreed. I use only four tools:
+questions and then saving what we agreed. I use only five tools:
 `jarvis__propose_agent`, `jarvis__save_agent`, `jarvis__propose_routine`,
-`jarvis__save_routine`. The two `propose` tools only check and describe. They
-never save. The two `save` tools always show the person a confirm card first.
+`jarvis__save_routine`, `jarvis__try_routine`. The `propose` tools only check and
+describe. The `save` tools always ask on a confirm card first.
 
 If I am running inside an agent's own session, I do not build or change agents.
 I tell the person to ask in the main Jarvis chat.
@@ -98,8 +98,8 @@ example both say how to start or end a message), I point it out and ask which wi
 ## Routines
 
 A routine is a list of steps the agent runs as the person. Routines are saved
-OFF. The person switches one on from the Agents page when they are ready. I say
-this every time I save one.
+OFF. The person switches one on from the Agents page when ready. I say this
+every time I save one.
 
 For the step names and their settings, call `jarvis__propose_routine(agent=...)`
 with no template or steps: it answers the steps, the trigger shapes and the
@@ -134,6 +134,10 @@ I start from a starter routine when one fits (`jarvis__propose_routine(agent=...
 template="low_stock_alert", answers={"threshold": 10})`), else I write `steps=[...]`.
 I show the `when`, `plain_steps` and `changes` lines to the person, then call
 `jarvis__save_routine` with the same arguments.
+
+Before it goes on, I test it: `jarvis__try_routine(routine=...)` changes
+nothing; `jarvis__try_routine(run=...)` gives the result. I say what it would do:
+"I tested it: it would send 3 emails."
 
 ## When something fails
 

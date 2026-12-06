@@ -176,6 +176,18 @@ def run_routine_now(name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def try_routine(name: str) -> dict:
+	"""SLC-RC2 "Try it": a test run of the routine. It reads and thinks for real, stops before
+	its first change, sends no notice and changes nothing; it counts as one run of the day's
+	budget. Routine owner only, like ``run_routine_now``; a draft agent's routine is open to its
+	owner only (the door's ``try`` kind). ``data``: RunDTO of the queued test run; follow it with
+	``get_run``: its ``test`` key carries the result once the run ends."""
+	run = runner.start(name, trigger=runner.DRY_RUN, run_user=frappe.session.user)
+	return get_run(run)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def list_runs(routine: str, limit: int = 20) -> dict:
 	"""``data``: [RunDTO] of one routine, newest first: the caller's own runs only."""
 	run = frappe.qb.DocType(RUN)
@@ -194,10 +206,7 @@ def list_agent_runs(agent: str, limit: int = 50) -> dict:
 @require_jarvis_user
 def get_run(name: str) -> dict:
 	"""``data``: RunDTO. The run person only."""
-	rows = _own_runs(frappe.qb.DocType(RUN).name == name, 1)
-	if not rows:
-		frappe.throw(_("You can only open your own runs."), frappe.PermissionError)
-	return {"ok": True, "data": _run_dtos(rows)[0]}
+	return {"ok": True, "data": run_dto(name)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -325,18 +334,31 @@ def _last_runs(names: list, user: str) -> dict:
 	# system context: the caller's own runs only (run_user = session user)
 	rows = (
 		frappe.qb.from_(run)
-		.select(run.name, run.routine, run.status, run.finished_at)
+		.select(run.name, run.routine, run.status, run.finished_at, run.trigger)
 		.where(run.routine.isin(names) & (run.run_user == user))
 		.orderby(run.creation, order=frappe.qb.desc)
 		.run(as_dict=True)
 	)
 	last: dict = {}
 	for r in rows:
-		last.setdefault(r.routine, {"name": r.name, "status": r.status, "finished_at": r.finished_at})
+		# ``trigger`` tells a test run ("dry_run") from a real one.
+		last.setdefault(
+			r.routine,
+			{"name": r.name, "status": r.status, "finished_at": r.finished_at, "trigger": r.trigger},
+		)
 	return last
 
 
 # Runs
+
+
+def run_dto(name: str) -> dict:
+	"""The RunDTO of one of the session user's own runs (``get_run`` and the builder's
+	``try_routine``). Raises ``frappe.PermissionError`` for any other run."""
+	rows = _own_runs(frappe.qb.DocType(RUN).name == name, 1)
+	if not rows:
+		frappe.throw(_("You can only open your own runs."), frappe.PermissionError)
+	return _run_dtos(rows)[0]
 
 
 def _own_runs(condition, limit) -> list:
@@ -361,6 +383,7 @@ def _own_runs(condition, limit) -> list:
 def _run_dtos(rows: list) -> list[dict]:
 	names = [r.name for r in rows]
 	steps: dict[str, list] = {}
+	notices: dict[str, list] = {}
 	if names:
 		step = frappe.qb.DocType(RUN_STEP)
 		# system context: steps of the caller's own runs (names filtered above)
@@ -373,7 +396,10 @@ def _run_dtos(rows: list) -> list[dict]:
 			.run(as_dict=True)
 		):
 			steps.setdefault(s.run, []).append(_step_dto(s))
+			if text := _unsent_notice(s):
+				notices.setdefault(s.run, []).append(text)
 	gates = _gates(rows)
+	tries = _try_results(rows, notices)
 	return [
 		{
 			"name": r.name,
@@ -390,9 +416,71 @@ def _run_dtos(rows: list) -> list[dict]:
 			"exceptions": _loads(r.exceptions_json) or [],
 			"approval_request": r.approval_request,
 			"approval": gates.get(r.name),
+			# SLC-RC2: the result of a test run ("Try it"), None for every other run.
+			"test": tries.get(r.name),
 		}
 		for r in rows
 	]
+
+
+def _try_results(rows: list, notices: dict) -> dict:
+	"""``{run name: TestDTO}`` for the test runs among ``rows`` (``trigger`` "dry_run")."""
+	names = [r.name for r in rows if r.trigger == runner.DRY_RUN]
+	if not names:
+		return {}
+	run = frappe.qb.DocType(RUN)
+	# system context: the state of the caller's own runs (rows filtered above); read only for
+	# test runs, so a list of real runs never loads their state
+	states = {
+		r.name: r.state_json
+		for r in frappe.qb.from_(run)
+		.select(run.name, run.state_json)
+		.where(run.name.isin(names))
+		.run(as_dict=True)
+	}
+	return {
+		r.name: try_result(r.status, _loads(states.get(r.name)) or {}, notices.get(r.name, []))
+		for r in rows
+		if r.name in states
+	}
+
+
+def try_result(status: str, state: dict, notices: list) -> dict:
+	"""TestDTO, what a "Try it" screen shows (U5): ``finished`` (the run ended), ``sentence``
+	("This was a test. Nothing was changed.", once it completed), ``will`` (one plain line per
+	change step), ``changes`` (each change as the approval card shows it, at most
+	``MAX_GATE_ITEMS``) with ``changes_total`` and ``labels``, ``notes`` (changes it refused or
+	skipped) and ``notices`` (the text a notice step would have sent). The plan exists only once
+	the run reached its first change step; a routine with no change step has none."""
+	from jarvis.agents import steps as S
+	from jarvis.agents.steps import plan
+
+	state = state if isinstance(state, dict) else {}
+	_no, snap = plan.snapshot(state)
+	snap = snap or {}
+	entries = [e for e in snap.get("items") or [] if isinstance(e, dict)]
+	shown = entries[:MAX_GATE_ITEMS]
+	return {
+		"finished": int(status not in runner.ACTIVE),
+		"sentence": _(runner.TEST_DONE) if status == "completed" else "",
+		"will": [w for w in snap.get("will") or [] if isinstance(w, str)],
+		"changes": [e.get("shown") or {} for e in shown],
+		"changes_total": len(entries),
+		"labels": plan.entry_labels(shown),
+		"notes": [n for n in state.get(S.NOTES_KEY) or [] if isinstance(n, str)],
+		"notices": list(notices),
+	}
+
+
+def _unsent_notice(step) -> str:
+	"""The text a notice step of a test run kept instead of sending it, or ""."""
+	if step.step != "notify.owner":
+		return ""
+	out = _loads(step.output_json)
+	if not isinstance(out, dict) or not out.get("test"):
+		return ""
+	text = out.get("text")
+	return text if isinstance(text, str) else ""
 
 
 def _gates(rows: list) -> dict:

@@ -137,6 +137,7 @@ ENDPOINTS = {
 		"set_routine_enabled",
 		"delete_routine",
 		"run_routine_now",
+		"try_routine",
 		"list_runs",
 		"get_run",
 		"list_steps",

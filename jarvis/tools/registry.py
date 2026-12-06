@@ -221,11 +221,14 @@ _TOOL_NAMES: tuple[str, ...] = (
 	"recall",
 	"remember",
 	# The root agent's guided builder for user agents and their routines. propose_*
-	# only check and describe; save_* always ask (jarvis.api _BRAKE). See jarvis.agents.builder.
+	# only check and describe; save_* always ask (jarvis.api _BRAKE); try_routine starts a
+	# test run that changes nothing. See jarvis.agents.builder.
 	"propose_agent",
 	"save_agent",
 	"propose_routine",
 	"save_routine",
+	# "Try it" (SLC-RC2): only ever a test run of the person's own routine; never writes ERP data.
+	"try_routine",
 	# A user agent's own settings, from its own web chat only (jarvis.agents.self_settings).
 	# Reads and narrowing changes run at once; widening ones always ask (jarvis.api _BRAKE).
 	"my_settings",
