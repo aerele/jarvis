@@ -47,6 +47,7 @@ TOKEN_CONF = "computer_pool_token"
 VIEW_BASE_CONF = "computer_view_base"
 SEARCH_CONF = "computer_search"
 SEARCH_SITES = ("google", "bing", "duckduckgo")
+DEFAULT_SEARCH = "bing"  # M-057: Google robot-checks this server
 
 ACQUIRE_TIMEOUT_S = 30
 IDLE_S = 600  # the pool's idle time (its idle_s)
@@ -279,16 +280,16 @@ def logins_enabled() -> bool:
 
 
 def search_site() -> str:
-	"""The first search site of this server (site config ``computer_search``: ``google`` by
-	default, ``bing`` or ``duckduckgo``; case and spaces do not matter, anything else reads
-	as ``google``). Run ``jarvis.chat.user_agent_sync.on_computer_switch_changed`` after
+	"""The first search site of this server (site config ``computer_search``: ``bing`` by
+	default, ``google`` or ``duckduckgo``; case and spaces do not matter, anything else reads
+	as ``bing``). Run ``jarvis.chat.user_agent_sync.on_computer_switch_changed`` after
 	changing it: the agents with the computer then get the new wording."""
 	try:
 		value = frappe.conf.get(SEARCH_CONF)
 	except Exception:
-		return SEARCH_SITES[0]
+		return DEFAULT_SEARCH
 	value = value.strip().lower() if isinstance(value, str) else ""
-	return value if value in SEARCH_SITES else SEARCH_SITES[0]
+	return value if value in SEARCH_SITES else DEFAULT_SEARCH
 
 
 def logins_available() -> bool:

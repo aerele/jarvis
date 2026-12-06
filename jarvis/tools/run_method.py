@@ -145,6 +145,8 @@ def run_method(
 	if in_agent:
 		if message := _level_methods.refusal({"method": method, "doctype": doctype, "name": name}, level):
 			raise PermissionDeniedError(message)
+		if _sends_email(method, doctype) or (not doctype and _sends_email(resolve_method(method), None)):
+			raise PermissionDeniedError(EMAIL_REFUSED)
 
 	# Doc-bound path: `method` is a bare controller method on `doctype`, run
 	# against the (doctype, name) document. The blocklist target is the composed
@@ -179,6 +181,40 @@ def run_method(
 	if server_script:
 		return _run_server_script(server_script, args)
 	return _run_whitelisted(resolved, args)
+
+
+# SEC-4 (M-041): no user agent sends e-mail through run_method. Matched (fnmatch) on the
+# dotted path and on the site's replacement of it.
+_EMAIL_SEND_PATHS = (
+	"frappe.core.doctype.communication.email.make",
+	"frappe.email.doctype.email_queue.email_queue.send_now",
+	"frappe.email.doctype.email_queue.email_queue.retry_sending",
+	"frappe.email.doctype.auto_email_report.auto_email_report.send_now",
+	"frappe.email.queue.*",
+	"frappe.sendmail",
+	"frappe.email.sendmail",
+)
+# Document methods that send mail, with the doctype they belong to (any doctype when "*").
+_EMAIL_SEND_DOC_METHODS = frozenset(
+	{
+		("*", "send_email"),
+		("*", "send_emails"),
+		("*", "send_test_email"),
+		("*", "send_now"),
+		("Communication", "*"),
+		("Email Queue", "*"),
+		("Notification", "send"),
+	}
+)
+EMAIL_REFUSED = "This agent cannot send e-mail."
+
+
+def _sends_email(method: str, doctype: str | None) -> bool:
+	if doctype:
+		return any(
+			dt in ("*", doctype) and fnmatch.fnmatch(method, m) for dt, m in _EMAIL_SEND_DOC_METHODS
+		)
+	return any(fnmatch.fnmatch(method, pattern) for pattern in _EMAIL_SEND_PATHS)
 
 
 def resolve_method(method: str) -> str:

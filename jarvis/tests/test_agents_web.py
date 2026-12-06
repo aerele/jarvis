@@ -269,7 +269,7 @@ class TestWebPersona(WebCase):
 				with self.subTest(web=mode):
 					text = framework(stand_in(computer=1), mode)
 					self.assertIn("is on the web: use your computer.", text)
-					self.assertIn("To research, open https://www.google.com/search?q=...", text)
+					self.assertIn("To research, open https://www.bing.com/search?q=...", text)
 					self.assertIn(agent_persona.ERP_DATA, text)
 
 	def test_neither_says_it_cannot_reach_the_outside_world(self):

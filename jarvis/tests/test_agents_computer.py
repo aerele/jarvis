@@ -821,13 +821,12 @@ class TestComputerPersona(ComputerCase):
 		self.assertIn("Use it to run code", listed)
 		self.assertIn("Only allowed sites open", listed)
 
-	def test_the_computer_line_names_google_as_the_default_search(self):
-		"""Owner 2026-11-30: "set google as default search". The agent picked another search site
-		by itself; the line now names Google, with a way out when Google blocks an automated browser."""
+	def test_the_computer_line_names_bing_as_the_default_search(self):
+		"""M-057: Google robot-checks this server, so the first search site is Bing, with Google as
+		the way out when Bing fails."""
 		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
-		self.assertIn("open https://www.google.com/search?q=", line)
-		self.assertIn("robot check", line)
-		self.assertIn("https://www.bing.com/search?q=", line)
+		self.assertIn("open https://www.bing.com/search?q=", line)
+		self.assertNotIn("open https://www.google.com", line)
 
 	def test_the_computer_line_says_when_to_use_the_command_line_and_the_browser(self):
 		"""Owner reference 2026-11-30: the agent uses the command line for code, data and files, the
@@ -3020,16 +3019,21 @@ class TestSearchSite(ComputerCase):
 				frappe.conf.pop("computer_search", None)
 			return agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 
-	def test_google_is_the_default_and_keeps_the_robot_check_way_out(self):
-		for value in (None, "google", "GOOGLE ", "", "yahoo", 7):
+	def test_bing_is_the_default(self):
+		for value in (None, "bing", "BING ", "", "yahoo", 7):
 			with self.subTest(value=value):
 				line = self.line(value)
-				self.assertIn("open https://www.google.com/search?q=", line)
-				self.assertIn("robot check", line)
-				self.assertIn("https://www.bing.com/search?q=", line)
-		self.assertEqual(computer.search_site(), "google")
+				self.assertIn("To research, open https://www.bing.com/search?q=...", line)
+				self.assertNotIn("open https://www.google.com", line)
+		self.assertEqual(computer.search_site(), "bing")
 
-	def test_bing_names_bing_only(self):
+	def test_google_stays_selectable(self):
+		line = self.line("google")
+		self.assertIn("open https://www.google.com/search?q=", line)
+		self.assertIn("robot check", line)
+		self.assertIn("https://www.bing.com/search?q=", line)
+
+	def test_bing_names_bing_first(self):
 		line = self.line("bing")
 		self.assertIn("To research, open https://www.bing.com/search?q=..., then open and read", line)
 		self.assertIn("use https://www.google.com/search?q=...,", line)
@@ -3042,16 +3046,16 @@ class TestSearchSite(ComputerCase):
 		self.assertNotIn("google", line.lower())
 		self.assertNotIn("open no other site", line)
 
-	def test_the_value_is_read_from_site_config_and_falls_back_to_google(self):
+	def test_the_value_is_read_from_site_config_and_falls_back_to_bing(self):
 		for value, want in (
 			("bing", "bing"),
 			(" Bing ", "bing"),
 			("duckduckgo", "duckduckgo"),
 			("DuckDuckGo", "duckduckgo"),
 			("google", "google"),
-			("ecosia", "google"),
-			(None, "google"),
-			(["bing"], "google"),
+			("ecosia", "bing"),
+			(None, "bing"),
+			(["bing"], "bing"),
 		):
 			with self.subTest(value=value), patch.dict(frappe.conf, {"computer_search": value}):
 				self.assertEqual(computer.search_site(), want)
@@ -3060,11 +3064,11 @@ class TestSearchSite(ComputerCase):
 		agent = self.agent()
 		frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
 		self.sync.reset_mock()
-		frappe.conf["computer_search"] = "bing"
+		frappe.conf["computer_search"] = "google"
 		user_agent_sync.on_computer_switch_changed()
 		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "sync_status"), "Pending")
 		self.sync.assert_called()
 		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
 			entry = next(e for e in user_agent_sync.build_payload() if e["id"] == agent.agent_id)
-		self.assertIn("https://www.bing.com/search?q=", entry["body"])
-		self.assertNotIn("open https://www.google.com", entry["body"])
+		self.assertIn("open https://www.google.com/search?q=", entry["body"])
+		self.assertNotIn("open https://www.bing.com", entry["body"])
