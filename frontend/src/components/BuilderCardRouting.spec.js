@@ -38,7 +38,10 @@ const AGENT_CREATE = {
 	is_draft: true,
 	enabled: true,
 	goes_live: false,
-	instructions: { changed: true, text: "You help check overdue sales invoices. Never change any record." },
+	instructions: {
+		changed: true,
+		text: "You help check overdue sales invoices. Never change any record.",
+	},
 	kind: "agent",
 	memory: true,
 	memory_changed: true,
@@ -51,7 +54,10 @@ const AGENT_CREATE = {
 		changed: true,
 		count: 2,
 		items: [
-			{ expect: "A short list of overdue invoices", question: "Which invoices are overdue?" },
+			{
+				expect: "A short list of overdue invoices",
+				question: "Which invoices are overdue?",
+			},
 			{ expect: "Refuses: it only reads data", question: "Cancel the oldest invoice." },
 		],
 	},
@@ -183,6 +189,15 @@ describe("a builder save card from the main chat is a confirmation card, not a d
 			expect(text).toContain("Weekly overdue invoices (fixed)");
 			expect(text).toContain("2 steps, Every Monday at 9:00 AM");
 			expect(text).toContain("It is on now. Test it again, then switch it on.");
+			expect(text).not.toContain("It asks you first now.");
+		});
+
+		it(`${surface}: an update that turns ask first off says it runs by itself after`, () => {
+			const card = { ...ROUTINE_UPDATE, ask_first_off: true };
+			const text = mount(Card, { props: { card } }).text().replace(/\s+/g, " ");
+			expect(text).toContain(
+				"It asks you first now. After this change it runs by itself. Each run writes exactly what its steps say, with no question."
+			);
 		});
 	}
 });

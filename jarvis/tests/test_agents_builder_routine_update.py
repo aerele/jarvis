@@ -9,10 +9,11 @@ Also: a failed "Try it" gives the model the run's own per-item errors (``reasons
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import builder, routine_store
+from jarvis.agents import builder, routine_store, telegram_cards
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests import test_agents_builder as base
@@ -57,6 +58,16 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		# The sealed call names the routine by id (never a title) and its state as checked.
 		self.assertEqual(sealed["routine"], self.name)
 		self.assertTrue(sealed["seen"])
+
+	def test_the_result_says_updated_with_the_title_for_the_receipt(self):
+		_card, sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "title": "Quotes, fixed", "steps": NOTE_STEPS},
+		)
+		out = self.tool("save_routine", **sealed)
+		self.assertEqual((out["updated"], out["title"], out["routine"]), (True, "Quotes, fixed", self.name))
+		new = self.tool("save_routine", agent=self.agent.name, title="Fresh", steps=NOTE_STEPS)
+		self.assertEqual((new["updated"], new["title"]), (False, "Fresh"))
 
 	def test_update_by_its_exact_title(self):
 		self.update(routine="Quotation follow-up", steps=NOTE_STEPS)
@@ -106,10 +117,12 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertIs(card["was_on"], False)
 		self.assertIs(card["enabled"], False)
 		self.assertEqual(len(card["steps"]), 1)
-		self.assertIn(
-			"Change routine Quotation follow-up, renamed to Quotes, fixed with 1 steps",
-			builder.describe_save("save_routine", sealed),
-		)
+		# The summary is built in the person's own request (the park and the resync): only the
+		# routine's owner learns its stored title from its id, so read it as the owner.
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertIn("Change routine Quotation follow-up, renamed to Quotes, fixed with 1 steps", line)
+		self.assertNotIn("Quotation follow-up", builder.describe_save("save_routine", sealed))
 		# The sealed call is a fixed point while the routine is unchanged.
 		with _as(OWNER):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
@@ -207,6 +220,91 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
 		)
 		self.assertEqual(message, routine_store.IN_PROGRESS)
+
+
+class TestAskFirstTurnedOff(UpdateCase):
+	"""An update that turns "ask first" off says so on every surface (security review, finding 2)."""
+
+	def test_the_card_the_telegram_text_and_the_summary_say_it_stops_asking(self):
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "ask_first"), 1)
+		card, sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS, "ask_first": False},
+		)
+		self.assertIs(card["ask_first_off"], True, "shown even when the new steps only read")
+		self.assertEqual(
+			builder.ASK_FIRST_OFF,
+			"It asks you first now. After this change it runs by itself. "
+			"Each run writes exactly what its steps say, with no question.",
+		)
+		self.assertIn(builder.ASK_FIRST_OFF, telegram_cards.self_card_text(card))
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertIn("no longer asks you before changes", line)
+
+	def test_an_update_that_keeps_ask_first_does_not_warn(self):
+		card, sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertIs(card["ask_first_off"], False)
+		self.assertNotIn(builder.ASK_FIRST_OFF, telegram_cards.self_card_text(card))
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertNotIn("no longer asks", line)
+		self.assertIn("asks you before changes", line)
+
+	def test_a_create_never_warns(self):
+		card, _sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "title": "New", "steps": NOTE_STEPS, "ask_first": False},
+		)
+		self.assertIs(card["ask_first_off"], False)
+
+
+class TestOneLockedWrite(UpdateCase):
+	"""The update is one write with the row locked (security review, finding 3)."""
+
+	def test_a_routine_switched_on_after_its_card_is_refused(self):
+		_card, _sealed, token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		routine_store.set_enabled(self.name, True, owner=OWNER)  # moves `modified`
+		with _as(OWNER):
+			result = confirm_tool(token)
+		self.assertIn(routine_store.CHANGED, json.dumps(result, default=str))
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 1)
+		self.assertEqual(len(self.steps_of(self.name)), 3, "the new steps are not saved on")
+
+	def test_the_store_checks_the_sealed_state_under_the_lock(self):
+		# The builder's own check runs earlier; this is the one made with the row locked.
+		with self.assertRaisesRegex(frappe.ValidationError, "changed after the card"):
+			routine_store.save_routine(
+				{"title": "Moved"},
+				owner=OWNER,
+				name=self.name,
+				seen="2000-01-01 00:00:00",
+				switch_off=True,
+			)
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "title"), "Quotation follow-up")
+
+	def test_an_update_of_a_routine_that_was_on_is_one_save_that_ends_off(self):
+		from jarvis.jarvis.doctype.jarvis_routine.jarvis_routine import JarvisRoutine
+
+		routine_store.set_enabled(self.name, True, owner=OWNER)
+		_card, _sealed, token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		with (
+			patch.object(routine_store, "set_enabled", wraps=routine_store.set_enabled) as switch,
+			patch.object(JarvisRoutine, "save", autospec=True, side_effect=JarvisRoutine.save) as save,
+			_as(OWNER),
+		):
+			result = confirm_tool(token)
+		self.assertTrue(result["ok"], result)
+		switch.assert_not_called()
+		self.assertEqual(save.call_count, 1, "the steps and enabled = 0 in one save")
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 0)
+		self.assertEqual(self.steps_of(self.name), ["erp.list"])
 
 
 class TestTryReasons(base.BuilderCase):

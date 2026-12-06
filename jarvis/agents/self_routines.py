@@ -58,13 +58,15 @@ MAIN_CHAT = (
 )
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
-CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
+CHANGED = routine_store.CHANGED
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
 SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
 NOTHING_RUNNING = "This routine has no run in progress."
 ASKS_NOW = "Done. From the next change on, this routine asks you once per run before it changes anything."
+# What "runs by itself" means, on the own-chat card and the builder's update card.
+BY_ITSELF_MEANS = "Each run writes exactly what its steps say, with no question."
 BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
 STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
@@ -359,7 +361,7 @@ def card(call: dict) -> dict:
 		rows.append(
 			{
 				"label": "What it means",
-				"value": "Each run writes exactly what its steps say, with no question.",
+				"value": BY_ITSELF_MEANS,
 			}
 		)
 	elif action == "send_to":
@@ -536,13 +538,25 @@ def _draft(name: str, values: dict) -> None:
 		doc.validate()
 
 
+# How a stored routine starts, for the kinds set on its own screen. Never "by hand" for a start
+# that is not by hand: a kind not named here gets an honest generic line.
+OTHER_STARTS = {
+	"state_reached": "When a record reaches the state set on its screen",
+	"webhook": "When its web address is called",
+	"app_event": "When a connected app sends the event set on its screen",
+}
+UNKNOWN_START = "Started another way. Open the routine to see how."
+
+
 def _when(trigger: dict) -> str:
 	kind = trigger.get("type") or "manual"
+	if kind == "manual":
+		return "Only when run by hand"
 	if kind == "schedule":
 		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
 	if kind == "document_event":
 		return "When a record changes"
-	return "Only when run by hand"
+	return OTHER_STARTS.get(kind, UNKNOWN_START)
 
 
 def _when_row(row) -> str:

@@ -568,7 +568,10 @@ function tableNote(t) {
 			<div class="jv-pc-kv">
 				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
 			</div>
-			<div v-if="card.web !== undefined && (card.web_changed || card.action === 'create')" class="jv-pc-kv">
+			<div
+				v-if="card.web !== undefined && (card.web_changed || card.action === 'create')"
+				class="jv-pc-kv"
+			>
 				<span>Web search</span><b>{{ card.web ? "On" : "Off" }}</b>
 			</div>
 			<div v-if="card.avatar?.changed" class="jv-pc-kv">
@@ -579,7 +582,9 @@ function tableNote(t) {
 					<span>Apps</span><b>{{ card.apps.count }}</b>
 				</div>
 				<ul class="jv-pc-list">
-					<li v-for="(a, i) in card.apps.items" :key="'p' + i">{{ a.label || a.key }}</li>
+					<li v-for="(a, i) in card.apps.items" :key="'p' + i">
+						{{ a.label || a.key }}
+					</li>
 				</ul>
 			</template>
 			<template v-if="card.tools.changed">
@@ -740,6 +745,9 @@ function tableNote(t) {
 			<div v-if="card.trigger.condition" class="jv-pc-kv">
 				<span>Only if</span><b>{{ card.trigger.condition }}</b>
 			</div>
+			<div v-if="card.trigger.holidays" class="jv-pc-kv">
+				<span>Holidays</span><b>{{ card.trigger.holidays }}</b>
+			</div>
 			<div class="jv-pc-kv"><span>Steps</span></div>
 			<ol class="jv-pc-list">
 				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
@@ -757,6 +765,10 @@ function tableNote(t) {
 			</div>
 			<div v-if="card.was_on" class="jv-pc-warn">
 				It is on now. Test it again, then switch it on.
+			</div>
+			<div v-if="card.ask_first_off" class="jv-pc-warn">
+				It asks you first now. After this change it runs by itself. Each run writes exactly
+				what its steps say, with no question.
 			</div>
 		</template>
 
