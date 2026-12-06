@@ -100,6 +100,9 @@ STACK_SKILLS_LEFT_OUT = "stack_skills_left_out"
 # skills ``_framework_keys`` had no room for.
 STACK_DELIVERY = "_stack_delivery"
 STACK_LEFT_OUT = "_stack_skills_left_out"
+# The row key ``build_payload`` sets: the goal runtime verdict (``user_agents.goals_runtime_ok``),
+# read once per push. A row without it (a single entry built elsewhere) reads it itself.
+GOALS_RUNTIME_OK = "_goals_runtime_ok"
 # Notes after which the agent still runs as sent: Synced with the sentence, never Failed.
 SYNCED_NOTES = frozenset(
 	{"model_not_offered", SKILL_SOURCES_DROPPED, SKILLS_LEFT_OUT, STACK_UNAVAILABLE, STACK_SKILLS_LEFT_OUT}
@@ -167,6 +170,23 @@ def on_computer_switch_changed() -> None:
 		return
 	# System context: a settings change concerns every owner's agents.
 	names = frappe.get_all(DOCTYPE, filters={"enabled": 1, "computer": 1}, pluck="name")
+	if not names:
+		return
+	_set(names, "Pending", "")
+	request_sync()
+
+
+def on_goal_runtime_changed(before, after) -> None:
+	"""BASE-11: the goal tools (and HR-13) go only to the agents of an all Claude plan pool
+	(``user_agents.goals_runtime_ok``). When a Jarvis Settings save flips that verdict, every
+	enabled agent waits for a push again and one push is queued, so an agent never keeps the
+	goal tools on a pool whose failover leg would continue a goal by itself."""
+	if user_agents.goals_runtime_ok(before) == user_agents.goals_runtime_ok(after):
+		return
+	if not user_agents.is_enabled() or not user_agents.goals_on():
+		return
+	# System context: a settings change concerns every owner's agents.
+	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
 	if not names:
 		return
 	_set(names, "Pending", "")
@@ -271,6 +291,10 @@ def build_payload(
 		row[STACK_DELIVERY] = stacks.get(row.name) or pins.empty_delivery()
 		if SKILL_SOURCES in (strip or {}).get(row.agent_id, ()):
 			row[SKILL_SOURCES_OFF] = True
+	# BASE-11: one read of the pool for the whole push, not one per agent.
+	goals_ok = user_agents.goals_runtime_ok()
+	for row in rows:
+		row[GOALS_RUNTIME_OK] = goals_ok
 	gone = _unoffered_models(rows)
 	if dropped_models is not None:
 		dropped_models.update(gone)
@@ -343,9 +367,12 @@ def _unoffered_models(rows: list) -> set:
 	return {row.agent_id for row in picked if row.model_ref.strip() not in offered}
 
 
-def body_for(row, *, browser: bool = False, computer: bool = False, web: str = "") -> str:
+def body_for(
+	row, *, browser: bool = False, computer: bool = False, web: str = "", goals: bool = False
+) -> str:
 	"""The agent's AGENTS.md: the framework sections (``agent_persona``) plus the owner's
-	instructions. ``web``: ``search``, ``read`` or "" (``web.mode_of``)."""
+	instructions. ``web``: ``search``, ``read`` or "" (``web.mode_of``). ``goals``: the goal
+	tools reach this agent (``user_agents.goal_tools``), so the house rules carry HR-13."""
 	from jarvis.chat import agent_persona
 
 	return agent_persona.compose(
@@ -354,6 +381,7 @@ def body_for(row, *, browser: bool = False, computer: bool = False, web: str = "
 		browser=browser,
 		computer=computer,
 		web=web,
+		goals=goals,
 		skills=bool(row.get("own_skills")) or any(files for _prefix, files in _extra_skill_sources(row)),
 	)
 
@@ -428,10 +456,16 @@ def _entry(row, browser_on: bool = False, drop_model: bool = False) -> dict:
 	computer = set(user_agents.COMPUTER_TOOLS) <= set(tools)
 	# The runtime's own web names, never prefixed: they are not Jarvis tools (step 1 of the web).
 	web_tools = web.tools_for(row, tools)
+	others = [user_agents.TOOL_PREFIX + t for t in tools] + web_tools
+	# BASE-11 (wave 15): the runtime's goal names, only on an all Claude plan pool (claude-cli);
+	# the persona's goals rule (HR-13) goes out exactly when they do.
+	goals = user_agents.goal_tools(row, others, runtime_ok=row.get(GOALS_RUNTIME_OK))
 	entry = {
 		"id": row.agent_id,
-		"body": body_for(row, browser=browser is not None, computer=computer, web=web.mode_of(web_tools)),
-		"tools_allow": [user_agents.TOOL_PREFIX + t for t in tools] + web_tools,
+		"body": body_for(
+			row, browser=browser is not None, computer=computer, web=web.mode_of(web_tools), goals=bool(goals)
+		),
+		"tools_allow": others + goals,
 		"sandbox": bool(cint(row.allow_shell)),
 		"timeout_s": TIMEOUT_S,
 	}

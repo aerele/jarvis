@@ -103,6 +103,10 @@ SETTINGS_TOOLS = ("my_settings",)
 # ``jarvis_agent_goals`` turns them off without a deploy (default on).
 GOAL_TOOLS = ("get_goal", "create_goal", "update_goal")
 GOALS_CONF = "jarvis_agent_goals"
+# Wave 15: goals ship on the claude-cli runtime only (``goals_runtime_ok``). A Claude plan row's
+# upstream, and the provider of the model refs fleet renders for it (``anthropic/<model>``); an
+# Anthropic API key renders as ``anthropic-<n>/...`` and runs on the built-in runtime.
+CLAUDE_PLAN_PROVIDER = "anthropic"
 
 # Tools a user agent may be given, by the app that must be installed for them to
 # work. Built from the closed shared-chat policy (permission-checked reads and
@@ -562,12 +566,40 @@ def goals_on() -> bool:
 	return value is None or str(value).strip().lower() not in ("0", "false", "no", "off")
 
 
-def goal_tools(row, others: list[str]) -> list[str]:
+def goals_runtime_ok(settings=None) -> bool:
+	"""BASE-11 (wave 15): True only when EVERY enabled model of the workspace pool is a Claude
+	plan. A Claude plan always runs on the claude-cli runtime (fleet binds ``anthropic/*`` to
+	it), where a goal never continues by itself: each goal turn is a person's message through
+	the door (admission, usage count, Pause all agents). Any other leg (an API key, ChatGPT, a
+	failover leg of a mixed pool) runs on the built-in runtime, whose automatic goal turns go
+	through the runtime's own queue and skip all three, so then no agent gets goal tools. A
+	pool that cannot be read counts as not ok (fail closed)."""
+	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _subscription_upstream
+
+	try:
+		rows = _enabled_models(settings if settings is not None else frappe.get_cached_doc(SETTINGS))
+		return bool(rows) and all(
+			_credential_type(m) == "subscription" and _subscription_upstream(m) == CLAUDE_PLAN_PROVIDER
+			for m in rows
+		)
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: model pool could not be read", exc_info=True)
+		return False
+
+
+def goal_tools(row, others: list[str], *, runtime_ok: bool | None = None) -> list[str]:
 	"""The runtime goal tool names this agent gets (``GOAL_TOOLS``), unprefixed, for the runtime
 	allowlist beside ``others`` (everything else the agent gets on the wire: its prefixed tools
-	and the web names). None while the site switch is off, for a switched off agent, or when
-	they would push the list past ``MAX_TOOLS`` (admin and fleet refuse more)."""
+	and the web names). None while the site switch is off, for a switched off agent, when the
+	workspace pool is not all Claude plan (``goals_runtime_ok``; ``runtime_ok`` passes a verdict
+	read once per push), for an agent pinned to a model of another provider, or when they would
+	push the list past ``MAX_TOOLS`` (admin and fleet refuse more)."""
 	if row is None or not cint(row.get("enabled", 1)) or not goals_on():
+		return []
+	pinned = (row.get("model_ref") or "").strip()
+	if pinned and pinned.split("/", 1)[0] != CLAUDE_PLAN_PROVIDER:
+		return []
+	if not (goals_runtime_ok() if runtime_ok is None else runtime_ok):
 		return []
 	if len(others or ()) + len(GOAL_TOOLS) > MAX_TOOLS:
 		return []

@@ -6,7 +6,8 @@ after it. The sections come in a fixed order and are all short:
 
 1. ``frame``      who the agent is, what it is for
 2. ``house``      the numbered house rules HR-1 to HR-13 (BASE-1), the same for every agent, with
-                  the clash order: house rules, then anti-jobs, then the job, then the request
+                  the clash order: house rules, then anti-jobs, then the job, then the request;
+                  HR-13 (goals) only for an agent that gets the goal tools (``house_rules``)
 3. ``style``      how it answers (short, clear; the one style block)
 4. ``where``      where things are: company data in the ERP, the outside world on the web
 5. ``self``       what it can do, what it cannot but the owner can switch on, and where
@@ -179,9 +180,12 @@ TEAMMATES = (
 )
 NO_AGENTS = "You cannot create other agents."
 BRACKET = "A line in square brackets at the start of a message is from Jarvis, not the person."
+# HR-13 (BASE-11, wave 15): only while the goal tools reach the agent (``house_rules``). The goal
+# update comes BEFORE the answer: in the spike the answer written first was lost (only the last
+# text is shown). On claude-cli a goal never moves by itself, so the person must write.
 GOALS = (
-	"Goals: start a goal only when the person asks. A goal never skips a card. Mark it done only "
-	"after you read the changed records back. When blocked, say why in one line."
+	"Goals: start a goal only when the person asks, for work over more than one message. Use "
+	"update_goal before your final answer. You never go on alone: they must write."
 )
 # HR-1 to HR-13, in this order; the number of each is its place.
 HOUSE_RULE_LINES = (
@@ -199,7 +203,22 @@ HOUSE_RULE_LINES = (
 	NO_AGENTS + " " + BRACKET,
 	GOALS,
 )
-HOUSE_RULES = HOUSE_HEAD + "\n" + "\n".join(f"{n}. {line}" for n, line in enumerate(HOUSE_RULE_LINES, 1))
+
+
+def _numbered(lines) -> str:
+	return HOUSE_HEAD + "\n" + "\n".join(f"{n}. {line}" for n, line in enumerate(lines, 1))
+
+
+# The full block (HR-1 to HR-13), and the block of an agent without the goal tools (HR-1 to HR-12).
+HOUSE_RULES = _numbered(HOUSE_RULE_LINES)
+HOUSE_RULES_NO_GOALS = _numbered(line for line in HOUSE_RULE_LINES if line != GOALS)
+
+
+def house_rules(goals: bool = True) -> str:
+	"""The house rules block: HR-13 (goals) only when the goal tools reach the agent."""
+	return HOUSE_RULES if goals else HOUSE_RULES_NO_GOALS
+
+
 # The everyday jobs that have no tool of their own: each is one core call (Amendments 20). The
 # parts follow the tools the agent has: the comment needs the create tool, the rest the
 # record-action tool.
@@ -295,11 +314,13 @@ def compose(
 	computer: bool = False,
 	web: str = "",
 	skills: bool = False,
+	goals: bool = True,
 ) -> str:
 	"""The agent's whole body: the framework sections, then the owner's part (the brief and the
 	company notes, ``owner_text``). ``web``: ``search`` (search and the page reader), ``read``
-	(the reader only) or "" (no web)."""
-	head = framework(row, tools=tools, browser=browser, computer=computer, web=web)
+	(the reader only) or "" (no web). ``goals``: the goal tools reach the agent, so the house
+	rules carry HR-13; the push passes the real gate (``user_agent_sync.body_for``)."""
+	head = framework(row, tools=tools, browser=browser, computer=computer, web=web, goals=goals)
 	if skills:
 		head += SKILLS_LINE + "\n\n"
 	return (head + owner_text(row))[:MAX_BODY]
@@ -400,19 +421,28 @@ def owner_part_problems(instructions: str, company_notes: str = "") -> list[str]
 	return out
 
 
-def framework(row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "") -> str:
+def framework(
+	row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "", goals: bool = True
+) -> str:
 	"""The framework sections joined, in their fixed order, as one text ending in a newline.
 	``tools`` is the agent's effective tool list (``user_agents.effective_tools``)."""
-	return "\n\n".join(sections(row, tools=tools, browser=browser, computer=computer, web=web)) + "\n\n"
+	parts = sections(row, tools=tools, browser=browser, computer=computer, web=web, goals=goals)
+	return "\n\n".join(parts) + "\n\n"
 
 
 def sections(
-	row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = ""
+	row,
+	*,
+	tools: list[str],
+	browser: bool = False,
+	computer: bool = False,
+	web: str = "",
+	goals: bool = True,
 ) -> list[str]:
 	have = set(tools)
 	parts = [
 		frame(row),
-		HOUSE_RULES,
+		house_rules(goals),
 		STYLE,
 		where_block(have, computer=computer, web=web),
 		self_block(row, have, computer=computer, web=web),
