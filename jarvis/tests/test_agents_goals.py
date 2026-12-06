@@ -1116,16 +1116,16 @@ class TestChatGoalEndpoints(UserAgentCase):
 
 	def test_ending_runs_the_read_and_the_clear_under_one_deadline(self):
 		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
-		started = time.monotonic()
 		with _as(OWNER):
 			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		after = time.monotonic()
 		# Two checkouts (the read, the clear), each with a bounded wait and a connect deadline.
 		self.assertEqual(len(fake.deadlines), 2)
 		read_by, clear_by = fake.deadlines
 		self.assertTrue(all(w is not None for w in fake.waits))
-		self.assertLessEqual(read_by - started, user_agents_api.GOAL_END_READ_S + 0.1)
-		self.assertLessEqual(clear_by - started, user_agents_api.GOAL_END_BUDGET_S + 0.1)
-		self.assertGreaterEqual(clear_by, read_by)
+		self.assertLessEqual(read_by - after, user_agents_api.GOAL_END_READ_S)
+		self.assertLessEqual(clear_by - after, user_agents_api.GOAL_END_BUDGET_S)
+		self.assertLess(read_by, clear_by)
 
 	def test_ending_out_of_time_says_the_agent_could_not_be_reached(self):
 		unreachable = {"ok": False, "reason": user_agents_api._goal_unreachable()}

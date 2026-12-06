@@ -280,8 +280,9 @@ def repush_all() -> int:
 def refresh_goal_gate() -> str:
 	"""Bench helper, rarely needed: the goal tools need a record that the runtime holds the
 	current, all Claude plan pool (``user_agents.pool_applied_ok``), written by the pool stamps
-	and, on the release, by patch ``v2_39_goal_pool_record``. A push whose POST did not reach
-	admin leaves none until the next apply. This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
+	and, on the release, by patch ``v2_39_goal_pool_record``. A push whose answer never came
+	back leaves none; the sweep then calls this behind its own back-off (``_recover_goal_gate``).
+	This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
 	an unchanged pool is a no-op apply) when the pool is all Claude plan and goals are on; its
 	stamp writes the record, and the sweep then pushes the agents with the tools. Run it with
 	``bench --site <site> execute jarvis.chat.user_agent_sync.refresh_goal_gate``; returns the
@@ -533,7 +534,9 @@ def retry_pending() -> None:
 	(``PUSH_AGAIN``) or no code, and is enabled or was on the runtime (to remove). That covers
 	a busy or unreachable control plane after a pool change, a mark left after the follow-up
 	job, and a push lost with its job. Nothing while a sync job is queued or running, and the
-	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits."""
+	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits. It also
+	settles the goal tools (``_goals_drift``) and asks for a pool apply when the goal gate has
+	no record of an applied all Claude pool (``_recover_goal_gate``, its own back-off)."""
 	if not user_agents.is_enabled():
 		return
 	from frappe.utils.background_jobs import is_job_enqueued
@@ -620,9 +623,8 @@ def _pool_push_in_flight() -> bool:
 	from frappe.utils import get_datetime, time_diff_in_seconds
 
 	try:
-		status, asked = frappe.db.get_value(
-			user_agents.SETTINGS, user_agents.SETTINGS, ["last_sync_status", "last_sync_requested_at"]
-		)
+		status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False)
+		asked = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_requested_at", cache=False)
 		if not str(status or "").startswith("pending") or not asked:
 			return False
 		return time_diff_in_seconds(now_datetime(), get_datetime(asked)) < POOL_PUSH_WAIT_S
