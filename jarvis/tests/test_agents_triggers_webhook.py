@@ -22,7 +22,9 @@ ROUTINE = "Jarvis Routine"
 CONFIG = json.dumps({"fields": ["email", "amount", "note"]})
 # Addresses the proxy saw (the last X-Forwarded-For element) in the limit tests.
 SENDER, STRANGER = "198.51.100.7", "203.0.113.9"
-ADDRESSES = (SENDER, STRANGER)
+PROXY = "127.0.0.1"  # the nginx on the same host: a trusted proxy
+DIRECT = "192.0.2.4"  # a caller that reached the bench without the proxy
+ADDRESSES = (SENDER, STRANGER, PROXY, DIRECT)
 
 
 def via_proxy(seen: str, sent: str | None = None) -> dict:
@@ -49,7 +51,7 @@ class TestWebhook(TriggerCase):
 			digest = hashlib.sha256(address.encode()).hexdigest()[:32]
 			frappe.cache.delete(frappe.cache.make_key(trigger_webhook.IP_KEY.format(digest=digest)))
 
-	def call(self, body=None, *, hook=None, secret=None, headers=None, raw=None):
+	def call(self, body=None, *, hook=None, secret=None, headers=None, raw=None, peer=PROXY):
 		data = raw if raw is not None else json.dumps(body if body is not None else {}).encode()
 		sent = {trigger_webhook.HEADER: self.made["secret"] if secret is None else secret, **(headers or {})}
 		env = EnvironBuilder(
@@ -59,6 +61,7 @@ class TestWebhook(TriggerCase):
 			data=data,
 			headers=sent,
 			content_type="application/json",
+			environ_base={"REMOTE_ADDR": peer},
 		)
 		frappe.local.request = Request(env.get_environ())
 		frappe.local.response = frappe._dict()
@@ -160,6 +163,15 @@ class TestWebhook(TriggerCase):
 
 	# security review finding 2: the limit before the secret
 
+	def address_of(self, peer, forwarded=None):
+		headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+		env = EnvironBuilder(path="/x", method="POST", headers=headers, environ_base={"REMOTE_ADDR": peer})
+		frappe.local.request = Request(env.get_environ())
+		try:
+			return trigger_webhook.client_address()
+		finally:
+			del frappe.local.request
+
 	def test_the_address_is_the_one_the_proxy_added(self):
 		cases = {
 			"1.1.1.1, 198.51.100.7": "198.51.100.7",
@@ -167,49 +179,46 @@ class TestWebhook(TriggerCase):
 			" 9.9.9.9 ,10.0.0.1 , 203.0.113.9 ": "203.0.113.9",
 		}
 		for header, want in cases.items():
-			env = EnvironBuilder(path="/x", method="POST", headers={"X-Forwarded-For": header})
-			frappe.local.request = Request(env.get_environ())
-			try:
-				self.assertEqual(trigger_webhook.client_address(), want, header)
-			finally:
-				del frappe.local.request
-		env = EnvironBuilder(path="/x", method="POST", environ_base={"REMOTE_ADDR": "192.0.2.4"})
-		frappe.local.request = Request(env.get_environ())
-		try:
-			self.assertEqual(trigger_webhook.client_address(), "192.0.2.4")
-		finally:
-			del frappe.local.request
+			self.assertEqual(self.address_of(PROXY, header), want, header)
+		self.assertEqual(self.address_of(PROXY), PROXY)
+		with patch.dict(frappe.conf, {"jarvis_trusted_proxies": ["10.1.1.1"]}):
+			self.assertEqual(self.address_of("10.1.1.1", "1.1.1.1, 198.51.100.7"), SENDER)
 
-	def test_only_wrong_calls_count_and_the_right_secret_never_fills_the_limit(self):
+	def test_a_forwarded_header_from_a_peer_that_is_not_a_proxy_is_ignored(self):
+		for forwarded in (None, SENDER, f"1.1.1.1, {SENDER}", "10.0.0.1"):
+			self.assertEqual(self.address_of(DIRECT, forwarded), DIRECT, forwarded)
 		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 2):
-			for n in range(5):
-				self.assertEqual(self.call({"email": f"{n}"}, headers=via_proxy(SENDER))[1], 202)
-			for _ in range(3):
-				self.assertEqual(
-					self.call({"email": "a"}, secret="wrong", headers=via_proxy(STRANGER))[1], 403
-				)
-			# The stranger's address is over the limit now: refused before any lookup.
-			with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as lookup:
-				out = self.call({"email": "a"}, secret="wrong", headers=via_proxy(STRANGER))
-			self.assertEqual(out, ({"ok": False}, 429))
-			lookup.assert_not_called()
-			# The real sender is not touched by it.
-			self.assertEqual(self.call({"email": "6"}, headers=via_proxy(SENDER))[1], 202)
+			# A direct caller rotates the header: still one key, so the limit holds.
+			answers = [
+				self.call({"email": "a"}, secret="wrong", peer=DIRECT, headers=via_proxy(f"10.0.0.{n}"))[1]
+				for n in range(4)
+			]
+			self.assertEqual(answers, [403, 403, 429, 429])
+			# It wrote the sender's address: the sender's key is untouched.
+			self.assertEqual(self.call({"email": "x"}, secret="wrong", headers=via_proxy(SENDER))[1], 403)
 
-	def test_a_spoofed_address_neither_dodges_the_limit_nor_locks_out_the_sender(self):
+	def test_a_bad_secret_flood_gets_429_and_never_blocks_the_right_secret(self):
 		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 2):
-			# The stranger writes the real sender's address, and a new one each call, first.
-			for sent in (SENDER, "10.0.0.1", "10.0.0.2"):
-				self.call({"email": "a"}, secret="wrong", headers=via_proxy(STRANGER, sent=sent))
-			out = self.call({"email": "a"}, secret="wrong", headers=via_proxy(STRANGER, sent="10.0.0.3"))
-			self.assertEqual(out[1], 429)  # rotating the first element does not help
-			self.assertEqual(self.call({"email": "b"}, headers=via_proxy(SENDER))[1], 202)
+			answers = [
+				self.call({"email": "a"}, secret="wrong", headers=via_proxy(SENDER))[1] for _ in range(4)
+			]
+			self.assertEqual(answers, [403, 403, 429, 429])
+			# An unknown hook from the same address gets the same 429: it says nothing about hooks.
+			self.assertEqual(
+				self.call({"email": "a"}, hook="0" * 32, headers=via_proxy(SENDER)), ({"ok": False}, 429)
+			)
+			# The same address with the right hook and secret is never refused by the limit.
+			for n in range(3):
+				self.assertEqual(self.call({"email": f"ok{n}"}, headers=via_proxy(SENDER))[1], 202)
+		self.assertEqual(self.start.call_count, 3)
 
-	def test_the_right_secret_for_a_switched_off_routine_is_not_counted(self):
-		routine_store.set_enabled(self.name, False, owner=OWNER)
+	def test_the_right_secret_is_never_counted(self):
 		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 1):
-			for _ in range(3):
-				# Counted, the third call would be over the limit of 1 and get 429.
+			for n in range(4):
+				self.assertEqual(self.call({"email": f"{n}"}, headers=via_proxy(SENDER))[1], 202)
+			self.assertEqual(self.call({"email": "a"}, secret="wrong", headers=via_proxy(SENDER))[1], 403)
+			routine_store.set_enabled(self.name, False, owner=OWNER)
+			for _ in range(3):  # right secret, routine off: 403, not counted
 				self.assertEqual(self.call({"email": "a"}, headers=via_proxy(SENDER))[1], 403)
 
 	def test_too_large_or_not_an_object(self):

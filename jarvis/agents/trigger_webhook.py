@@ -8,9 +8,10 @@ kept). A caller POSTs a JSON object to
 
 with the header ``X-Jarvis-Secret: <secret>``. ``receive``:
 
-* reads the body first (at most ``MAX_BODY_BYTES``), then refuses (429) an address that
-  sent too many calls with a wrong hook or secret this minute, before it reads any secret
-  (only wrong calls count, keyed on the address the proxy saw: ``client_address``), and answers every refusal before the secret check
+* reads the body first (at most ``MAX_BODY_BYTES``), checks the hook and secret, and
+  limits only calls that fail that check, per caller address (``client_address``; 429 past
+  ``IP_LIMIT_PER_MINUTE`` a minute), so a call with the right secret is never limited by
+  its address; it answers every refusal before the secret check
   (unknown address, routine off, wrong secret, switch off) with the same 403 and the
   same words, so the endpoint tells a stranger nothing;
 * keeps only the top-level fields the routine named at save (``trigger_config.fields``),
@@ -52,7 +53,7 @@ MAX_BODY_BYTES = 64 * 1024
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
 MAX_CALLS_PER_HOUR = 60  # per routine (ASSUMED in apps design 7.3)
-IP_LIMIT_PER_MINUTE = 120  # calls with a wrong hook or secret, per address
+IP_LIMIT_PER_MINUTE = 120  # calls with a wrong hook or secret, per caller address
 HOOK_RE = re.compile(r"^[a-z0-9]{16,40}$")
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 ID_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
@@ -168,8 +169,6 @@ def receive(hook: str | None = None):
 	raw = _body()
 	if raw is None:
 		return _refuse(413)
-	if _ip_blocked():
-		return _refuse(429)
 	if triggers.triggers_off():
 		return _refuse()
 	if not isinstance(hook, str) or not HOOK_RE.match(hook):
@@ -301,22 +300,35 @@ def _header(name: str) -> str:
 	return value.strip() if isinstance(value, str) else ""
 
 
-def client_address() -> str:
-	"""The address of the machine that called, as the site's own proxy saw it.
+LOOPBACK = ("127.0.0.1", "::1")
 
-	ASSUMED proxy chain: one nginx in front of the bench sets ``X-Forwarded-For`` with
-	``$proxy_add_x_forwarded_for``, which APPENDS the address it saw to whatever the caller
-	sent. So the LAST element is the only one the caller cannot choose; the first one
-	(Frappe's ``frappe.local.request_ip``) is whatever the caller wrote. With no header the
-	request came straight to the bench: its socket address. A second proxy in front (a CDN)
-	would make the last element that proxy's address; then every caller shares one key,
-	which is safe here because only refused calls are counted (``_wrong_credentials``)."""
+
+def client_address() -> str:
+	"""The address of the machine that called.
+
+	``X-Forwarded-For`` is used only when the socket peer is a proxy this site trusts: a
+	loopback address (the nginx in front of the bench on the same host) or one listed in the
+	site config ``jarvis_trusted_proxies``. Frappe itself has no trusted-proxy setting (its
+	``frappe.local.request_ip`` is the FIRST element, which the caller writes), so this follows
+	the proxy chain ASSUMED here: that nginx sets the header with ``$proxy_add_x_forwarded_for``,
+	which APPENDS the address it saw, so the LAST element is the one the caller cannot choose.
+	A peer that is not a trusted proxy is keyed on its own socket address, whatever it sends."""
 	request = getattr(frappe.local, "request", None)
 	if request is None:
 		return "unknown"
+	peer = str(getattr(request, "remote_addr", None) or "").strip()
+	if not _trusted_proxy(peer):
+		return peer or "unknown"
 	forwarded = request.headers.get("X-Forwarded-For") or ""
 	last = forwarded.rsplit(",", 1)[-1].strip()
-	return last or str(getattr(request, "remote_addr", None) or "").strip() or "unknown"
+	return last or peer or "unknown"
+
+
+def _trusted_proxy(peer: str) -> bool:
+	extra = frappe.conf.get("jarvis_trusted_proxies") or []
+	if isinstance(extra, str):
+		extra = [extra]
+	return peer in LOOPBACK or peer in {str(x).strip() for x in extra}
 
 
 def _ip_key() -> str:
@@ -324,32 +336,24 @@ def _ip_key() -> str:
 	return frappe.cache.make_key(IP_KEY.format(digest=digest))
 
 
-def _ip_blocked() -> bool:
-	"""True once this address made more than ``IP_LIMIT_PER_MINUTE`` calls with a wrong hook
-	or secret in the current minute. Read before the hook is looked up, so a flood of guesses
-	costs one cache read each. Only wrong calls are counted, so a sender that holds the right
-	secret never adds to it, and nobody can fill it for another address (the key is the
-	address the proxy saw, ``client_address``). Fails open on cache trouble: the secret
-	check still stands."""
-	try:
-		calls = frappe.cache.get(_ip_key())
-		return int(calls or 0) > IP_LIMIT_PER_MINUTE
-	except Exception:
-		return False
-
-
 def _wrong_credentials() -> dict:
-	"""A call with an unknown hook or a wrong or missing secret: counted for its address
-	(``incr`` and ``ttl`` in one pipeline, a counter without a TTL re-armed), then the same
-	403 as every other refusal."""
+	"""A call with an unknown hook or a wrong or missing secret. Counted for its address
+	(``incr`` and ``ttl`` in one pipeline, a counter without a TTL re-armed); past
+	``IP_LIMIT_PER_MINUTE`` in the minute the answer is 429, else the same 403 as every other
+	refusal. Only these calls are counted and only these are limited: the hook and secret are
+	checked first, so a call that holds them is never refused by the address limit, however
+	many wrong calls share its address. The 429 does not depend on the hook existing. Fails
+	open on cache trouble (403): the secret check still stands."""
 	try:
 		key = _ip_key()
 		pipe = frappe.cache.pipeline()
 		pipe.incr(key)
 		pipe.ttl(key)
-		_calls, ttl = pipe.execute()
+		calls, ttl = pipe.execute()
 		if ttl < 0:
 			frappe.cache.expire(key, 60)
+		if int(calls) > IP_LIMIT_PER_MINUTE:
+			return _refuse(429)
 	except Exception:
 		pass
 	return _refuse()
