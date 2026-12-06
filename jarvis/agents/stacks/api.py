@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.stacks import model, semver, sharing, store
+from jarvis.agents.stacks import fork, model, semver, sharing, store
 from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -187,6 +187,16 @@ def delete_stack(name: str) -> dict:
 	return _ok({"name": name})
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def copy_aerele_stack(stack_id: str) -> dict:
+	"""Copy and change an Aerele stack (STK-9): a new site stack the caller owns, with
+	``forked_from`` set. ``data``: its working copy."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	return _ok(_working_copy(fork.fork(frappe.session.user, stack_id)))
+
+
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
@@ -224,6 +234,7 @@ def _own_card(row) -> dict:
 		"has_changes": bool(row.has_changes),
 		"visibility": row.visibility,
 		"forked_from": row.forked_from or None,
+		"upstream_version": fork.upstream_version(row.forked_from),
 		"cost": _json(row.cost_json, {}),
 		"mine": True,
 		"owner": row.owner,
