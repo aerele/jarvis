@@ -660,3 +660,80 @@ class TestSyncMarks(UserAgentCase):
 			user_agent_sync.run_sync()
 		push.assert_called_once()
 		self.assertEqual(self.state(row), ("Synced", ""))
+
+
+class TestSyncSweep(UserAgentCase):
+	"""M2: the 5-minute sweep (``retry_pending``) asks for a push while an agent waits for one
+	that nobody will send, never while a sync job is queued or running, and backs off."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		self.running = self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+
+	def pending(self, code=""):
+		row = self.make_agent()
+		frappe.db.set_value(DOCTYPE, row.name, {"sync_status": "Pending", "sync_error": code})
+		self.sync.reset_mock()
+		return row
+
+	def test_an_agent_left_pending_after_a_busy_push_gets_one_push(self):
+		for code in ("apply_in_progress", "RateLimitExceeded", user_agent_sync.PUSH_AGAIN, ""):
+			with self.subTest(code=code):
+				frappe.db.delete(DOCTYPE)
+				frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+				self.pending(code)
+				user_agent_sync.retry_pending()
+				self.sync.assert_called_once()
+
+	def test_synced_failed_and_off_agents_get_none(self):
+		self.make_agent()
+		failed = self.make_agent(agent_name="Failed")
+		frappe.db.set_value(
+			DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "InvalidUserAgents"}
+		)
+		never = self.make_agent(synced=False, agent_name="Off, never synced", enabled=0)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, never.name, "sync_status"), "Pending")
+		self.sync.reset_mock()
+		user_agent_sync.retry_pending()
+		self.sync.assert_not_called()
+
+	def test_nothing_while_a_sync_job_is_queued_or_running(self):
+		self.pending("apply_in_progress")
+		self.running.return_value = True
+		user_agent_sync.retry_pending()
+		self.sync.assert_not_called()
+
+	def test_nothing_while_user_agents_are_off(self):
+		self.pending("apply_in_progress")
+		self.flag(False)
+		user_agent_sync.retry_pending()
+		self.sync.assert_not_called()
+
+	def test_it_backs_off_and_starts_over_once_nothing_waits(self):
+		row = self.pending("RateLimitExceeded")
+		user_agent_sync.retry_pending()
+		user_agent_sync.retry_pending()
+		self.assertEqual(self.sync.call_count, 1)
+		state = frappe.cache.get_value(user_agent_sync.SWEEP_KEY, expires=True)
+		self.assertEqual(state["step"], 1)
+		# The wait is over: one more push, and the next wait is longer.
+		frappe.cache.set_value(user_agent_sync.SWEEP_KEY, {"step": 1, "at": 0}, expires_in_sec=600)
+		user_agent_sync.retry_pending()
+		self.assertEqual(self.sync.call_count, 2)
+		state = frappe.cache.get_value(user_agent_sync.SWEEP_KEY, expires=True)
+		self.assertEqual(state["step"], 2)
+		self.assertGreater(state["at"], 0)
+		frappe.db.set_value(DOCTYPE, row.name, {"sync_status": "Synced", "sync_error": ""})
+		user_agent_sync.retry_pending()
+		self.assertIsNone(frappe.cache.get_value(user_agent_sync.SWEEP_KEY, expires=True))
+
+	def test_the_sweep_runs_every_five_minutes(self):
+		from jarvis import hooks
+
+		self.assertIn(
+			"jarvis.chat.user_agent_sync.retry_pending", hooks.scheduler_events["cron"]["*/5 * * * *"]
+		)
+		self.assertIn("jarvis:user_agents_sweep:", hooks.persistent_cache_keys)
+		self.assertTrue(user_agent_sync.SWEEP_KEY.startswith("jarvis:user_agents_sweep:"))

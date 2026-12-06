@@ -20,6 +20,7 @@ has them as they were.
 from __future__ import annotations
 
 import re
+import time
 
 import frappe
 from frappe.utils import cint, now_datetime
@@ -33,6 +34,12 @@ JOB_ID = "jarvis_user_agents_sync"
 # The one follow-up push a job queues for rows marked while it ran (``run_sync``). Its own id:
 # a ``request_sync`` from inside the job is dropped, as the job is still running.
 JOB_ID_AGAIN = "jarvis_user_agents_sync_again"
+# The sweep's back-off (``retry_pending``); listed in ``persistent_cache_keys``. After a sweep
+# asks for a push, the next sweep may ask again only after these minutes (the last one repeats),
+# so a refusal that keeps coming (admin's 30 pushes an hour among them) costs at most one push
+# an hour. It starts over once nothing waits.
+SWEEP_KEY = "jarvis:user_agents_sweep:backoff"
+SWEEP_STEPS_MIN = (10, 20, 40, 60)
 _LOCK = "jarvis:user_agents_sync"
 TIMEOUT_S = 900
 _MAX_SENDS = 3
@@ -438,6 +445,48 @@ def run_sync(again: bool = False) -> None:
 		marked = bool(frappe.db.exists(DOCTYPE, {"sync_status": "Pending", "sync_error": PUSH_AGAIN}))
 	if marked and not again:
 		_push_again()
+
+
+def retry_pending() -> None:
+	"""Scheduler, every 5 minutes: ask for one push while an agent waits for one that nobody
+	will send. A row is waiting when it is Pending with a retryable code, a site change mark
+	(``PUSH_AGAIN``) or no code, and is enabled or was on the runtime (to remove). That covers
+	a busy or unreachable control plane after a pool change, a mark left after the follow-up
+	job, and a push lost with its job. Nothing while a sync job is queued or running, and the
+	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits."""
+	if not user_agents.is_enabled():
+		return
+	from frappe.utils.background_jobs import is_job_enqueued
+
+	if is_job_enqueued(JOB_ID) or is_job_enqueued(JOB_ID_AGAIN):
+		return
+	# System context: the sweep concerns every owner's agents.
+	rows = frappe.get_all(
+		DOCTYPE, filters={"sync_status": "Pending"}, fields=["enabled", "synced_at", "sync_error"]
+	)
+	waiting = [
+		r
+		for r in rows
+		if (cint(r.enabled) or r.synced_at) and (not r.sync_error or is_retryable(r.sync_error))
+	]
+	if not waiting:
+		frappe.cache.delete_value(SWEEP_KEY)
+		return
+	if _sweep_due():
+		request_sync()
+
+
+def _sweep_due() -> bool:
+	"""True when the back-off lets this sweep ask for a push, and then moves it one step on."""
+	now = time.time()
+	got = frappe.cache.get_value(SWEEP_KEY, expires=True) or {}
+	if now < float(got.get("at") or 0):
+		return False
+	step = cint(got.get("step"))
+	wait_s = SWEEP_STEPS_MIN[min(step, len(SWEEP_STEPS_MIN) - 1)] * 60
+	# Kept a while past the longest wait, so a quiet site starts over.
+	frappe.cache.set_value(SWEEP_KEY, {"step": step + 1, "at": now + wait_s}, expires_in_sec=6 * 3600)
+	return True
 
 
 def _push_again() -> None:
