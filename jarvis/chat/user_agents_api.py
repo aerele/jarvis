@@ -7,6 +7,11 @@ the CALLER's own agents (System Managers included). ``start_user_agent_chat`` an
 ``list_user_agents`` refuses while ``Jarvis Settings.enable_user_agents`` is off;
 ``list_user_agents`` answers ``enabled: False`` instead, so the SPA can hide the page.
 
+BASE-11 (wave 15): ``get_chat_goal`` and ``end_chat_goal`` take a CONVERSATION, not an agent:
+the goal of an agent chat, read from (and cleared on) the gateway. They check the chat's own
+read rights (owner, or a person it is shared with for the read) and answer ``{"goal": None}``
+or ``{"ok": True}`` for a normal chat, even while user agents are off.
+
 The ``Agent`` shape every write returns (and ``list_user_agents`` lists)::
 
     {
@@ -386,6 +391,171 @@ def retry_user_agent_sync(name: str) -> dict:
 	)
 	user_agent_sync.request_sync()
 	return _fresh(row.name)
+
+
+# --------------------------------------------------------------------------- #
+# BASE-11 (wave 15): the goal of an agent chat, read from the gateway (one source of truth: it
+# sees a Stop that paused the goal and the agent's own update). No storage in the app.
+# --------------------------------------------------------------------------- #
+# The gateway's goal words, as the chat shows them. A limited goal is no longer pursued until an
+# operator resumes it, which this app does not offer: it reads as paused, so End goal shows.
+GOAL_STATUS = {
+	"active": "active",
+	"paused": "paused",
+	"blocked": "blocked",
+	"budget_limited": "paused",
+	"usage_limited": "paused",
+	"complete": "complete",
+}
+GOAL_TEXT_MAX = 300
+GOAL_READ_TIMEOUT_S = 3.0
+GOAL_CLEAR_TIMEOUT_S = 5.0
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_chat_goal(conversation: str) -> dict:
+	"""The goal of an agent chat, for the pill above the composer. Read on chat open and when a
+	turn ends (a goal only moves during a turn or on Stop). Works while agents are paused.
+
+	The owner of the chat and a person it is shared with may read it; anyone else gets the
+	not-found error of a missing chat. A normal Jarvis chat, an unreachable agent and any
+	gateway error or timeout answer ``{"goal": None}``: the chat load never breaks.
+
+	Returns ``{"goal": None}`` or ``{"goal": {"text": str (at most 300 characters),
+	"status": "active" | "paused" | "blocked" | "complete"}}``."""
+	refuse_in_tool_dispatch()
+	conv, _role = _readable_chat(conversation)
+	key = _agent_session_key(conv)
+	if not key:
+		return {"goal": None}
+	goal, _session_id = _read_goal(key)
+	return {"goal": _goal_view(goal)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def end_chat_goal(conversation: str) -> dict:
+	"""End the goal of an agent chat: the gateway clears it (``sessions.goal.clear``); the chat
+	history keeps what was done. Only the owner of the chat, not a person it is shared with.
+	Works while agents are paused (no turn starts). No goal to end is fine.
+
+	There is no resume: the gateway refuses Resume on the Claude runtime, and its Resume would
+	start a turn outside Jarvis's own checks. The person ends the goal and asks again.
+
+	Returns ``{"ok": True}``, or ``{"ok": False, "reason": str}`` when the agent cannot be
+	reached."""
+	refuse_in_tool_dispatch()
+	conv, role = _readable_chat(conversation)
+	if role != "owner":
+		frappe.throw(_("Only the person who owns this chat can end its goal."), frappe.PermissionError)
+	key = _agent_session_key(conv)
+	if not key:
+		return {"ok": True}
+	goal, session_id = _read_goal(key, quiet=False)
+	if goal is False:
+		return {"ok": False, "reason": _goal_unreachable()}
+	goal_id = goal.get("id") if isinstance(goal, dict) else None
+	if not isinstance(goal_id, str) or not goal_id:
+		return {"ok": True}
+	from jarvis.chat import agent_session_pool
+
+	try:
+		with agent_session_pool.checkout(_gateway_url()) as sess:
+			sess.clear_session_goal(key, goal_id, session_id=session_id, timeout_s=GOAL_CLEAR_TIMEOUT_S)
+	except Exception:
+		frappe.log_error(title="Jarvis: agent chat goal could not be ended", message=frappe.get_traceback())
+		return {"ok": False, "reason": _goal_unreachable()}
+	return {"ok": True}
+
+
+def _readable_chat(conversation: str):
+	"""``(conversation, role)`` when the caller may read the chat: role ``owner``, or ``shared``
+	for a person it is shared with (``sharing._visible_share``, the shared chat read's own
+	check). Anyone else, and a missing chat, get the same not-found error."""
+	from jarvis.chat import sharing
+
+	if not isinstance(conversation, str) or not conversation:
+		_chat_not_found()
+	doc, _share, reason = sharing._visible_share(conversation)
+	if doc is None or reason not in ("owner", None):
+		_chat_not_found()
+	return doc, "owner" if reason == "owner" else "shared"
+
+
+def _chat_not_found():
+	# One sentence for a chat that does not exist and for one the caller may not read.
+	frappe.throw(_("This chat was not found."), frappe.DoesNotExistError)
+
+
+def _goal_unreachable() -> str:
+	return _("We couldn't reach the agent to end the goal. Try again in a moment.")
+
+
+def _agent_session_key(conv) -> str | None:
+	"""The gateway session key of an agent chat whose owner still reaches the agent, or None
+	(a normal Jarvis chat, agents switched off, a deleted or unshared agent, a key that is not
+	this agent's)."""
+	agent_id = user_agents.bound_agent(conv)
+	key = conv.get("session_key")
+	if not agent_id or not isinstance(key, str) or not user_agents.is_enabled():
+		return None
+	match = user_agents.SESSION_RE.match(key)
+	if not match or match.group(1) != agent_id:
+		return None
+	if agent_id not in user_agents.usable_agents([agent_id], conv.owner):
+		return None
+	return key
+
+
+def _gateway_url() -> str:
+	settings = frappe.get_cached_doc("Jarvis Settings")
+	return (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
+
+
+def _read_goal(key: str, *, quiet: bool = True):
+	"""``(goal, session_id)`` from the gateway's ``sessions.describe`` row of ``key``. ``goal`` is
+	the raw goal dict or None (no goal, no session). A read that fails gives None when ``quiet``
+	(the pill just hides), else False, so ending a goal can say the agent was not reached."""
+	from jarvis.chat import agent_session_pool
+
+	failed = None if quiet else False
+	gateway_url = _gateway_url()
+	if not gateway_url:
+		return failed, None
+	try:
+		with agent_session_pool.checkout(gateway_url) as sess:
+			row = sess.describe_session(key, timeout_s=GOAL_READ_TIMEOUT_S)
+	except Exception:
+		frappe.logger("jarvis.agents").warning("agent chat goal: gateway read failed", exc_info=True)
+		return failed, None
+	if not isinstance(row, dict):
+		return None, None
+	goal = row.get("goal")
+	if isinstance(goal, str):
+		try:
+			goal = frappe.parse_json(goal)
+		except Exception:
+			goal = None
+	session_id = row.get("sessionId")
+	return (goal if isinstance(goal, dict) else None), (
+		session_id if isinstance(session_id, str) and session_id else None
+	)
+
+
+def _goal_view(goal) -> dict | None:
+	"""``{text, status}`` for the chat, or None for no goal, an unknown status or no text. Only
+	these two fields leave the app, the text cut to ``GOAL_TEXT_MAX``."""
+	if not isinstance(goal, dict):
+		return None
+	status = GOAL_STATUS.get(goal.get("status")) if isinstance(goal.get("status"), str) else None
+	text = goal.get("objective")
+	text = text.strip() if isinstance(text, str) else ""
+	if not status or not text:
+		return None
+	if len(text) > GOAL_TEXT_MAX:
+		text = text[: GOAL_TEXT_MAX - 3].rstrip() + "..."
+	return {"text": text, "status": status}
 
 
 def _owned_doc(name: str):

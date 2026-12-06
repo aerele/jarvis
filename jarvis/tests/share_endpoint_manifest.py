@@ -1414,6 +1414,16 @@ ENDPOINTS.update(
 			"arguments": {"conversation": "$conversation"},
 			"scope": "chat_scoped",
 		},
+		# BASE-11: an agent chat's goal; the read takes the chat's own read rights (owner or
+		# a share), the end is the owner's only. A normal chat answers no goal.
+		"jarvis.chat.user_agents_api.end_chat_goal": {
+			"arguments": {"conversation": "$conversation"},
+			"scope": "chat_scoped",
+		},
+		"jarvis.chat.user_agents_api.get_chat_goal": {
+			"arguments": {"conversation": "$conversation"},
+			"scope": "chat_scoped",
+		},
 	}
 )
 

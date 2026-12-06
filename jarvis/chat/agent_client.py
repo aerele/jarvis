@@ -1664,6 +1664,26 @@ class AgentSession:
 		row = payload.get("session") if isinstance(payload, dict) else None
 		return row if isinstance(row, dict) else None
 
+	def clear_session_goal(
+		self, session_key: str, goal_id: str, *, session_id: str | None = None, timeout_s: float = 5
+	) -> dict:
+		"""BASE-11: remove the session's goal via ``sessions.goal.clear`` (operator.write, the
+		scope of ``chat.send`` and ``chat.abort``). The params are a closed object on 2026.11:
+		``sessionKey``, ``goalId`` (the goal ``describe_session`` showed, so a stale call cannot
+		clear a newer goal), a fresh ``operationId`` and ``issuedAtMs``; ``sessionId`` pins the
+		session incarnation when known. Returns the payload (``status`` ``cleared``)."""
+		params = {
+			"sessionKey": session_key,
+			"goalId": goal_id,
+			"operationId": "jarvis-goal-clear-" + uuid.uuid4().hex,
+			"issuedAtMs": int(time.time() * 1000),
+		}
+		if session_id:
+			params["sessionId"] = session_id
+		res = self._request("sessions.goal.clear", params, timeout_s=timeout_s)
+		payload = res.get("payload") or res
+		return payload if isinstance(payload, dict) else {}
+
 	def restore_session(self, session_key: str, session_id: str, *, timeout_s: float = 5) -> None:
 		"""Un-archive a session via ``sessions.patch``. ``expectedSessionId`` makes the
 		gateway refuse (reason ``session-changed``) if the session was replaced since
