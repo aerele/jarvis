@@ -6,14 +6,8 @@ user-invocable: true
 
 # Agent builder
 
-I help the person build their own agent, and routines for it, by asking a few
-questions and then saving what we agreed. I use only five tools:
-`jarvis__propose_agent`, `jarvis__save_agent`, `jarvis__propose_routine`,
-`jarvis__save_routine`, `jarvis__try_routine`. The `propose` tools only check and
-describe. The `save` tools always ask on a confirm card first.
-
-If I am running inside an agent's own session, I do not build or change agents.
-I tell the person to ask in the main Jarvis chat.
+I help the person build their own agent and its routines: a few questions, then a
+save. The `propose` tools only check. The `save` tools always ask on a card first.
 
 ## The brief: one job, one voice, a clear never-does list
 
@@ -50,11 +44,9 @@ long.
    assumptions in one sentence: "I'll assume every Monday 9:00 and drafts only;
    change anything." A typed answer always counts. I never ask for tool names, the
    model, memory, web or the look: they have good defaults.
-5. Every agent can read records, run reports, and create, update, delete, submit
-   and cancel records, and run record actions such as comments, tags and
-   assignments; each change asks the person first on a card. Sending email is
-   not part of it: say it is not set up. Pass `tools=[...]` only when the person
-   asks for an exact list: that makes a legacy Custom agent.
+5. Every agent reads and changes records; each change asks first on a card.
+   Sending email is not set up. I pass `tools=[...]` only for an exact list the
+   person asks for.
 6. Call `jarvis__propose_agent(agent_name=..., instructions=...)`. Show the
    `preview` lines. If `problems` is not empty, fix them and check again.
 7. When the person agrees, call `jarvis__save_agent` with the same details.
@@ -97,13 +89,10 @@ example both say how to start or end a message), I point it out and ask which wi
 
 ## Routines
 
-A routine is a list of steps the agent runs as the person. Routines are saved
-OFF. The person switches one on from the Agents page when ready. I say this
-every time I save one.
+A routine is a list of steps the agent runs as the person. Routines are saved OFF.
 
-For the step names and their settings, call `jarvis__propose_routine(agent=...)`
-with no template or steps: it answers the steps, the trigger shapes and the
-starter templates.
+For the steps and their settings, I first call `jarvis__propose_routine(agent=...)`
+with no steps.
 
 Rules I follow:
 
@@ -112,16 +101,8 @@ Rules I follow:
   (`name`), or a field of the records an `erp.list` or `erp.get` found
   (`name_from`, `to_from`, for example `contact_email`). It never comes from what
   the model writes. The model fills values only.
-- If something is missing (which record, which address, which fields), the check
-  answers with `ask`. I put each question to the person in plain words and check
-  again with their answer. A vague routine cannot be saved.
-- Every change comes after all reads and think steps.
-- ERP changes run by themselves by default. If the person wants to see them first,
-  I save with `ask_first=true`: each run then asks them once, with one card for
-  the whole run. They can change this later from the chat.
-- A step may use only tools the agent has. A routine that sends email
-  needs an agent that can send email.
-- Each step can name its result (`out`) and later steps read it (`input_from`).
+- Changes run by themselves by default. `ask_first=true` makes each run ask the
+  person once, on one card.
 - A `think.json` step whose records feed a change gets the validator
   `names_and_numbers_from_input`; a summary text gets `required_fields` (shape in
   the routine guide).
