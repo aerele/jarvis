@@ -43,6 +43,14 @@ SWEEP_STEPS_MIN = (10, 20, 40, 60)
 # L1: whether the last push admin took carried the goal tools (1 or 0; absent: not known), for
 # ``goals_verdict`` and the sweep. Under the sweep's persistent prefix.
 GOALS_SENT_KEY = "jarvis:user_agents_sweep:goals_sent"
+# F-A1: the sweep's own back-off for asking a pool apply that writes the goal gate record
+# (``_recover_goal_gate``): at most one ask per this many seconds per site. Under the sweep's
+# persistent prefix; a lost key costs one extra ask, nothing more.
+GATE_RECOVERY_KEY = "jarvis:user_agents_sweep:goal_gate_recovery"
+GATE_RECOVERY_S = 30 * 60
+# F-A3: an add of the goal tools waits while a pool push is in flight, at most this long after
+# it was asked (``last_sync_requested_at``); after that the add goes anyway.
+POOL_PUSH_WAIT_S = 30 * 60
 _LOCK = "jarvis:user_agents_sync"
 TIMEOUT_S = 900
 _MAX_SENDS = 3
@@ -272,8 +280,9 @@ def repush_all() -> int:
 def refresh_goal_gate() -> str:
 	"""Bench helper, rarely needed: the goal tools need a record that the runtime holds the
 	current, all Claude plan pool (``user_agents.pool_applied_ok``), written by the pool stamps
-	and, on the release, by patch ``v2_39_goal_pool_record``. A push whose POST did not reach
-	admin leaves none until the next apply. This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
+	and, on the release, by patch ``v2_39_goal_pool_record``. A push whose answer never came
+	back leaves none; the sweep then calls this behind its own back-off (``_recover_goal_gate``).
+	This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
 	an unchanged pool is a no-op apply) when the pool is all Claude plan and goals are on; its
 	stamp writes the record, and the sweep then pushes the agents with the tools. Run it with
 	``bench --site <site> execute jarvis.chat.user_agent_sync.refresh_goal_gate``; returns the
@@ -525,7 +534,9 @@ def retry_pending() -> None:
 	(``PUSH_AGAIN``) or no code, and is enabled or was on the runtime (to remove). That covers
 	a busy or unreachable control plane after a pool change, a mark left after the follow-up
 	job, and a push lost with its job. Nothing while a sync job is queued or running, and the
-	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits."""
+	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits. It also
+	settles the goal tools (``_goals_drift``) and asks for a pool apply when the goal gate has
+	no record of an applied all Claude pool (``_recover_goal_gate``, its own back-off)."""
 	if not user_agents.is_enabled():
 		return
 	from frappe.utils.background_jobs import is_job_enqueued
@@ -543,15 +554,22 @@ def retry_pending() -> None:
 	]
 	drift = "" if waiting else _goals_drift()
 	if drift == MARK:
-		# L1 and L2: the tools on the runtime are not what the site gives now (an all Claude
-		# pool finished applying, or the goals switch went off): every agent waits for a push.
-		# Which rows change status (not Failed ones) is not whether a push is needed: any
-		# enabled agent, Failed included, is carried by it.
+		# L1 and L2: the runtime may hold goal tools the site no longer gives (the pool left
+		# all Claude plan, or the goals switch went off): every agent waits for a push. Which
+		# rows change status (not Failed ones) is not whether a push is needed: any enabled
+		# agent, Failed included, is carried by it.
 		_mark_all()
 		waiting = [MARK] if _any_enabled() else []
 	elif drift == ASK:
 		# F8: not known what went out: one push settles it, no row changes status.
 		waiting = [ASK]
+	elif drift == ADD:
+		# F-A3: the tools are to be added (an all Claude pool finished applying). Missing tools
+		# is the safe side, so no row is marked: every agent stays usable and one push brings
+		# them. The drift is read again on every sweep, so a push that fails is asked again.
+		waiting = [ADD] if _any_enabled() else []
+	# F-A1: never raises; its own back-off.
+	_recover_goal_gate()
 	if not waiting:
 		frappe.cache.delete_value(SWEEP_KEY)
 		return
@@ -561,20 +579,88 @@ def retry_pending() -> None:
 
 MARK = "mark"
 ASK = "ask"
+ADD = "add"
 
 
 def _goals_drift() -> str:
-	"""``MARK`` when the last push admin took carried the goal tools and the site gives none
-	now, or the other way round: every agent waits for a push. ``ASK`` when it is not known
-	(redis lost, the first deploy): the runtime may hold goal tools whatever the site gives
-	now, so one push re-sends the current set and records what it sent; it marks no row (F8:
-	a Synced row stays Synced and usable, a Failed row keeps its sentence). Once per loss.
-	"" otherwise. A lost record always means "tools may be live": never skipped on a belief."""
+	"""What the sweep does about the goal tools: the last push admin took (``sent``) against
+	what the site gives now (``given``: the goals switch AND ``goals_verdict``). The truth
+	table (F-A3); a lost record always means "tools may be live", a removal never waits:
+
+	=========  =======  ===================  =========================================
+	sent       given    pool push in flight  result
+	=========  =======  ===================  =========================================
+	not known  any      any                  ``ASK``: one push, no row marked (F8)
+	1          0        any                  ``MARK``: every agent Pending, push now
+	0          1        no                   ``ADD``: one push, no row marked
+	0          1        yes (``_pool_push_   "": wait; a later sweep adds them once
+	                    in_flight``)
+	1          1        any                  "": nothing to do
+	0          0        any                  "": nothing to do
+	=========  =======  ===================  =========================================
+
+	An add waits for the pool apply: its stamp moves ``given`` or settles the pool, so the
+	agents are pushed once, after it. A removal never waits: after a pool push starts, the
+	stored record cannot tell "the runtime is moving between two all Claude pools" from "it
+	may hold a mixed pool after a removal push failed". So a change from one all Claude pool
+	to another (a new fingerprint) still pushes twice: without the tools at once, with them
+	after the stamp. Only the first marks the agents."""
 	sent = goals_sent()
 	if sent is None:
 		return ASK
 	given = bool(user_agents.goals_on() and goals_verdict())
-	return MARK if sent != given else ""
+	if sent == given:
+		return ""
+	if sent:
+		return MARK
+	return "" if _pool_push_in_flight() else ADD
+
+
+def _pool_push_in_flight() -> bool:
+	"""A pool push was asked and has not finished: ``last_sync_status`` is "pending..." and it
+	was asked less than ``POOL_PUSH_WAIT_S`` ago (a pending state left behind does not hold
+	an add for ever). Not readable: False (the add goes now, as before)."""
+	from frappe.utils import get_datetime, time_diff_in_seconds
+
+	try:
+		status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False)
+		asked = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_requested_at", cache=False)
+		if not str(status or "").startswith("pending") or not asked:
+			return False
+		return time_diff_in_seconds(now_datetime(), get_datetime(asked)) < POOL_PUSH_WAIT_S
+	except Exception:
+		return False
+
+
+def _recover_goal_gate() -> None:
+	"""F-A1: a pool POST that admin applied but whose answer timed out converges to "ok"
+	without the goal gate record (the converge stamp may not record a pool admin never
+	answered for, security review F3), so the goal tools would stay off until the next pool
+	change. When goals are on, the pool is all Claude plan, its apply finished ("ok") and the
+	record does not name it, this asks for one pool apply (``refresh_goal_gate``), at most once
+	per ``GATE_RECOVERY_S``. It also covers a site whose user agents were off at the release
+	patch (item 6): its first sweep after the switch-on asks.
+
+	Why this cannot record a pool the runtime does not hold: the asked apply is an ordinary
+	pool push. Its worker re-reads the current settings, blanks ``PUSHED_FP`` before the POST
+	(``goal_push_starting``), and writes ``APPLIED_FP`` only for the doc it pushed and only
+	once admin answered (``_stamp_pool_applied_ok`` / a converge with ``pushed=True``). A POST
+	that times out again leaves the record empty, and the next ask waits for the back-off.
+	It never takes tools away, so it never delays a removal. Never raises."""
+	try:
+		if not user_agents.goals_on():
+			return
+		if frappe.cache.get_value(GATE_RECOVERY_KEY, expires=True):
+			return
+		status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False)
+		if not str(status or "").startswith("ok"):
+			return
+		if user_agents.pool_applied_ok() or not user_agents.goals_runtime_ok(fresh=True):
+			return
+		frappe.cache.set_value(GATE_RECOVERY_KEY, 1, expires_in_sec=GATE_RECOVERY_S)
+		refresh_goal_gate()
+	except Exception:
+		frappe.log_error(title="Jarvis: goal gate recovery failed")
 
 
 def _sweep_due() -> bool:
@@ -955,10 +1041,13 @@ def _record_success(
 	changed, removed, missing, synced = [], [], [], []
 	noted: dict[str, list] = {}
 	table = frappe.qb.DocType(DOCTYPE)
-	# System context: the outcome lands on every owner's rows.
+	# System context: the outcome lands on every owner's rows. Locked in primary key order, as
+	# the grouped updates (``_set``) take them, so two writers never wait on each other in a
+	# circle (F-A4).
 	rows = (
 		frappe.qb.from_(table)
 		.select(table.name, table.agent_id, table.modified)
+		.orderby(table.name)
 		.for_update()
 		.run(as_dict=True)
 	)
