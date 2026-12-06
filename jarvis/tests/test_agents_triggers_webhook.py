@@ -43,11 +43,19 @@ class TestWebhook(TriggerCase):
 	def call(self, body=None, *, hook=None, secret=None, headers=None, raw=None):
 		data = raw if raw is not None else json.dumps(body if body is not None else {}).encode()
 		sent = {trigger_webhook.HEADER: self.made["secret"] if secret is None else secret, **(headers or {})}
-		env = EnvironBuilder(method="POST", data=data, headers=sent, content_type="application/json")
+		env = EnvironBuilder(
+			path="/api/method/jarvis.agents.trigger_webhook.receive",
+			query_string={"hook": self.hook if hook is None else hook},
+			method="POST",
+			data=data,
+			headers=sent,
+			content_type="application/json",
+		)
 		frappe.local.request = Request(env.get_environ())
 		frappe.local.response = frappe._dict()
 		try:
-			out = trigger_webhook.receive(self.hook if hook is None else hook)
+			# Frappe passes the JSON body as the arguments: a body "hook" must not count.
+			out = trigger_webhook.receive(hook="0" * 32)
 		finally:
 			del frappe.local.request
 		return out, frappe.local.response.get("http_status_code")
@@ -180,3 +188,26 @@ class TestWebhook(TriggerCase):
 				routine_store.save_routine({"title": "again"}, owner=OWNER, name=self.name)
 			self.assertEqual(self.call({"email": "a"}), ({"ok": False}, 409))
 		self.start.assert_not_called()
+
+	def test_a_draft_step_can_take_the_web_calls_fields(self):
+		"""The payload is usable: ``erp.create_draft`` with ``values_from: context.data`` passes
+		the real step checks (``step_registry.check_steps``) on a webhook routine."""
+		agent = self.make_agent(tools_json='["get_list", "get_doc", "create_doc"]')
+		step = {
+			"step_no": 1,
+			"step": "erp.create_draft",
+			"params_json": json.dumps(
+				{"doctype": "ToDo", "values_from": "context.data", "fields": ["description"]}
+			),
+		}
+		name = routine_store.save_routine(
+			{
+				"agent": agent.name,
+				"title": "w",
+				"trigger_type": "webhook",
+				"trigger_config": CONFIG,
+				"steps": [step],
+			},
+			owner=OWNER,
+		)
+		self.assertTrue(name)

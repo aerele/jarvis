@@ -103,3 +103,16 @@ class TestQuietWindow(TriggerCase):
 		self.assertFalse(triggers.touched("ToDo", doc.name, "on_update", "2031-01-01 00:00:00"))
 		self.assertTrue(triggers.touched("ToDo", doc.name, "on_update", version))
 		self.assertFalse(triggers.touched("ToDo", "not-written", "on_update", version))
+
+
+class TestPersonRequest(TriggerCase):
+	def test_an_agent_tool_call_over_the_web_is_not_a_person(self):
+		frappe.local.request = object()
+		self.addCleanup(lambda: delattr(frappe.local, "request"))
+		with patch("jarvis.tools.registry.in_tool_dispatch", return_value=False):
+			self.assertTrue(triggers._person_request())
+		with patch("jarvis.tools.registry.in_tool_dispatch", return_value=True):
+			self.assertFalse(triggers._person_request())
+
+	def test_a_background_job_is_not_a_person(self):
+		self.assertFalse(triggers._person_request())

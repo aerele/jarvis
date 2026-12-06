@@ -162,11 +162,15 @@ def sweep(row) -> int:
 		return 0
 	state = _state(row.trigger_state)
 	names = [r.name for r in found]
-	_save(row.name, names)
 	if state is None:
+		_save(row.name, names)
 		return 0  # first sweep: what is in the state now is old news
 	seen = set(state)
+	# Still in the state, and seen before: stays seen. A record that left is forgotten, so
+	# coming back starts it again.
+	kept = [n for n in names if n in seen]
 	fresh = [r for r in found if r.name not in seen]
+	asked = 0
 	for record in fresh:
 		context = {
 			"dedupe_key": triggers.event_key(row.name, row.event_doctype, record.name, KIND, record.modified),
@@ -174,10 +178,15 @@ def sweep(row) -> int:
 			"docname": record.name,
 			"event": KIND,
 		}
-		triggers._start(
+		outcome = triggers._start(
 			row.name, KIND, owner, context, pending_id=f"{row.event_doctype}\x00{record.name}\x00{KIND}"
 		)
-	return len(fresh)
+		if outcome not in (triggers.STARTED, triggers.HELD):
+			break  # refused (paused, budget, kept list full): the rest wait for the next sweep
+		kept.append(record.name)
+		asked += 1
+	_save(row.name, kept)
+	return asked
 
 
 def _state(raw) -> list | None:

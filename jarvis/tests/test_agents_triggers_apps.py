@@ -107,6 +107,17 @@ class TestAppEvents(TriggerCase):
 		self.assertEqual(self.poll(source), 0)
 		self.assertEqual(source.cursors, [])  # the app was not called
 
+	def test_a_refused_event_is_not_seen_and_the_cursor_waits(self):
+		self.poll(FakeSource([event("t0", time="2031-01-01")]))
+		self.start.side_effect = [frappe.PermissionError("paused")]
+		source = FakeSource([event("t1", time="2031-01-02"), event("t2", time="2031-01-03")])
+		self.assertEqual(self.poll(source), 0)
+		state = json.loads(frappe.db.get_value(ROUTINE, self.name, "trigger_state"))
+		self.assertEqual(state["seen"], ["t0"])
+		self.assertEqual(state["cursor"], "2031-01-01")  # not past t1, which still waits
+		self.start.side_effect = None
+		self.assertEqual(self.poll(FakeSource([event("t1", time="2031-01-02")])), 1)
+
 	def test_events_per_poll_are_capped(self):
 		self.poll(FakeSource([]))
 		many = [event(f"e{i}") for i in range(trigger_apps.MAX_EVENTS_PER_POLL + 5)]
@@ -143,6 +154,12 @@ class TestAppEvents(TriggerCase):
 
 
 class TestConnectorSource(TriggerCase):
+	def readable(self):
+		row = {
+			"allowed_actions": [{"action": CONFIG["action"], "allowed": 1, "read_only": 1, "destructive": 0}]
+		}
+		return patch("jarvis.connectors.broker._resolve_row", return_value=row)
+
 	def test_polls_through_the_broker_as_the_owner_and_as_a_routine_of_the_agent(self):
 		seen = {}
 
@@ -154,7 +171,7 @@ class TestConnectorSource(TriggerCase):
 			return {"ok": True, "result": {"structuredContent": {"threads": threads}}}
 
 		source = trigger_apps.ConnectorSource(OWNER, self.agent.name, CONFIG)
-		with patch("jarvis.connectors.broker.call", side_effect=call):
+		with self.readable(), patch("jarvis.connectors.broker.call", side_effect=call):
 			events, cursor = source.poll("2031-01-31")
 		self.assertEqual(seen["user"], OWNER)
 		self.assertTrue(seen["ctx"].routine)
@@ -165,10 +182,21 @@ class TestConnectorSource(TriggerCase):
 		self.assertFalse(frappe.flags.get("in_agent_routine"))  # flags restored
 		self.assertEqual(frappe.session.user, "Administrator")
 
+	def test_every_poll_checks_the_action_is_a_read(self):
+		source = trigger_apps.ConnectorSource(OWNER, self.agent.name, CONFIG)
+		with (
+			patch("jarvis.connectors.broker._resolve_row", return_value={"allowed_actions": []}),
+			patch("jarvis.connectors.broker.call") as call,
+			self.assertRaises(trigger_apps.SourceError) as caught,
+		):
+			source.poll(None)
+		call.assert_not_called()
+		self.assertEqual(caught.exception.code, "not_a_read_action")
+
 	def test_a_broker_refusal_is_a_source_error(self):
 		source = trigger_apps.ConnectorSource(OWNER, self.agent.name, CONFIG)
 		refusal = {"ok": False, "error": {"code": "action_not_in_routine", "message": "x"}}
-		with patch("jarvis.connectors.broker.call", return_value=refusal):
+		with self.readable(), patch("jarvis.connectors.broker.call", return_value=refusal):
 			with self.assertRaises(trigger_apps.SourceError) as caught:
 				source.poll(None)
 		self.assertEqual(caught.exception.code, "action_not_in_routine")

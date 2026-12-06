@@ -239,3 +239,31 @@ class TestOwnWriteLoop(TriggerCase):
 				routine_store.set_enabled(name, True, owner=OWNER)
 		self.assertIn("start itself", str(caught.exception))
 		self.assertFalse(frappe.db.get_value(ROUTINE, name, "enabled"))
+
+
+class TestRateCapAndKinds(TriggerCase):
+	def test_the_hourly_cap_keeps_the_event_instead_of_losing_it(self):
+		name = self.doc_routine()
+		self.start.side_effect = frappe.ValidationError(frappe._(runner.TOO_OFTEN))
+		self.todo()
+		self.assertEqual(len(self.kept(name)), 1)
+		self.note.assert_not_called()
+		trigger_pending.drain()  # still over the cap: kept, not dropped
+		self.assertEqual(len(self.kept(name)), 1)
+		self.start.side_effect = None
+		trigger_pending.drain()
+		self.assertEqual(self.kept(name), [])
+
+	def test_other_refusals_are_dropped_with_the_daily_note(self):
+		name = self.doc_routine()
+		self.start.side_effect = frappe.PermissionError("Agents are paused.")
+		self.todo()
+		self.assertEqual(self.kept(name), [])
+		self.note.assert_called_once()
+
+	def test_a_kept_start_of_another_kind_is_never_replayed(self):
+		name = self.doc_routine()
+		trigger_pending.hold(name, "webhook", OWNER, {"event": "webhook", "data": {"a": 1}}, "id:1")
+		trigger_pending.drain()
+		self.start.assert_not_called()
+		self.assertEqual(self.kept(name), [])

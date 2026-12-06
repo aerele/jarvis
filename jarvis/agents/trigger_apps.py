@@ -85,6 +85,14 @@ class ConnectorSource(EventSource):
 		if cursor and self.config.get("since_arg"):
 			args[self.config["since_arg"]] = cursor
 		with as_routine_of(self.agent, self.owner):
+			# Checked again at every poll, not only at switch-on: for a Custom agent the
+			# broker's gate allows any picked action, read or not.
+			try:
+				row = broker._resolve_row(self.config["app"])
+			except Exception:
+				raise SourceError("not_connected") from None
+			if not broker.is_safe_read(row, self.config["action"]):
+				raise SourceError("not_a_read_action")
 			answer = broker.call(self.config["app"], self.config["action"], args)
 		if not answer.get("ok"):
 			raise SourceError(str((answer.get("error") or {}).get("code") or "failed")[:40])
@@ -292,24 +300,41 @@ def poll(row, source: EventSource | None = None) -> int:
 	except SourceError as e:
 		triggers.note_skipped(row.name, owner, POLL_FAILED.format(config.get("app") or "the app", e.code))
 		return 0
+	whole = len(events) <= MAX_EVENTS_PER_POLL
 	events = events[:MAX_EVENTS_PER_POLL]
 	if state is None:
 		_save(row.name, cursor, [e["id"] for e in events])
 		return 0  # first poll: what is there now is old news
 	seen = list(state.get("seen") or [])
 	known = set(seen)
-	fresh = [e for e in events if e["id"] not in known]
-	for event in fresh:
-		digest = hashlib.sha256(event["id"].encode()).hexdigest()[:64]
-		context = {
-			"dedupe_key": f"{row.name}:ae:{digest}",
-			"event": KIND,
-			"app": config.get("app"),
-			"data": event["data"],
-		}
-		triggers._start(row.name, KIND, owner, context, pending_id=f"ae:{event['id']}")
-	_save(row.name, cursor, (seen + [e["id"] for e in fresh])[-MAX_SEEN:])
-	return len(fresh)
+	done: list[dict] = []  # events dealt with, in order: seen before, or started or kept now
+	asked = 0
+	for event in events:
+		if event["id"] not in known:
+			digest = hashlib.sha256(event["id"].encode()).hexdigest()[:64]
+			context = {
+				"dedupe_key": f"{row.name}:ae:{digest}",
+				"event": KIND,
+				"app": config.get("app"),
+				"data": event["data"],
+			}
+			outcome = triggers._start(row.name, KIND, owner, context, pending_id=f"ae:{event['id']}")
+			if outcome not in (triggers.STARTED, triggers.HELD):
+				break  # refused: this event and the rest wait for the next poll
+			seen.append(event["id"])
+			known.add(event["id"])
+			asked += 1
+		done.append(event)
+	# The cursor moves only past what was dealt with, so nothing is skipped.
+	finished = whole and len(done) == len(events)
+	_save(row.name, cursor if finished else _last_time(done, state), seen[-MAX_SEEN:])
+	return asked
+
+
+def _last_time(events: list, state: dict | None):
+	"""The newest time among ``events``, else the cursor the routine had."""
+	times = [e["time"] for e in events if e.get("time")]
+	return max(times) if times else (state or {}).get("cursor")
 
 
 def _state(raw) -> dict | None:

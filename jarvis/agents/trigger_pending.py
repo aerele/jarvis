@@ -148,9 +148,14 @@ def _drain_one(routine: str) -> None:
 	)
 	if not head:
 		return
-	row = frappe.db.get_value(ROUTINE, routine, ["routine_owner", "enabled"], as_dict=True)
+	row = frappe.db.get_value(ROUTINE, routine, ["routine_owner", "enabled", "trigger_type"], as_dict=True)
 	if not row or not cint(row.enabled):
 		forget(routine)  # deleted or switched off: what it kept is not replayed
+		return
+	if head.kind != row.trigger_type:
+		# The routine starts another way now: a kept web call must never run steps that
+		# were only allowed after it came (for example an update after a webhook).
+		forget(routine)
 		return
 	if frappe.db.exists(RUN, {"routine": routine, "status": ["in", list(ACTIVE)]}):
 		return  # still running: wait for the next pass

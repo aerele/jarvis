@@ -141,6 +141,19 @@ class TestStateReached(TriggerCase):
 		self.sweep(name)
 		self.assertEqual(len(self.kept(name)), 1)
 
+	def test_a_refused_start_is_not_seen_and_tried_again(self):
+		name = self.open_routine()
+		self.sweep(name)
+		doc = self.mine()
+		self.start.reset_mock()
+		self.start.side_effect = frappe.PermissionError("Agents are paused.")
+		self.assertEqual(self.sweep(name), 0)
+		self.assertNotIn(doc.name, frappe.db.get_value(ROUTINE, name, "trigger_state"))
+		self.start.side_effect = None
+		self.start.reset_mock()
+		self.sweep(name)
+		self.assertEqual(self.started(), [doc.name])
+
 	def test_scheduler_sweeps_due_routines_and_moves_their_time_first(self):
 		name = self.open_routine()
 		frappe.db.set_value(ROUTINE, name, "next_run_at", now_datetime() - timedelta(minutes=1))

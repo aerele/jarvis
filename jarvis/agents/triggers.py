@@ -30,8 +30,17 @@ MAX_PER_TICK = 25
 EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # Site config switch (apps design 7.3 "Off switch"): every trigger start stops.
 OFF_SWITCH = "agents_triggers_off"
-# What ``_start`` did.
-STARTED, HELD, BUSY, REFUSED = "started", "held", "busy", "refused"
+
+
+class Outcome(str):
+	"""What ``_start`` did. True only for ``STARTED``, so ``if _start(...)`` still reads as
+	"a run started" (a kept start has not started yet)."""
+
+	def __bool__(self) -> bool:
+		return str.__eq__(self, "started")
+
+
+STARTED, HELD, BUSY, REFUSED = (Outcome(x) for x in ("started", "held", "busy", "refused"))
 MAP_KEY = "jarvis:agent_routine_events"
 MAP_TTL_SEC = 300
 MAX_HOLIDAY_SKIPS = 366
@@ -240,11 +249,30 @@ def _start(
 		return BUSY
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		frappe.db.rollback(save_point="agent_trigger_start")
+		if _rate_refusal(e):
+			# The routine's hourly start cap (or its counter is down): the event waits
+			# instead of being lost; a kept start is tried again by the drain.
+			if not hold:
+				return BUSY
+			if pending_id and trigger != "schedule":
+				kept = trigger_pending.hold(routine, trigger, run_user, context, pending_id)
+				return HELD if kept else REFUSED
 		note_skipped(routine, run_user, _plain(e))
 	except Exception:
 		frappe.db.rollback(save_point="agent_trigger_start")
 		_log_quietly(f"Routine start failed: {routine}", frappe.get_traceback())
 	return REFUSED
+
+
+def _rate_refusal(exc: BaseException) -> bool:
+	"""The runner's hourly cap refusal (``TOO_OFTEN``) or its counter being down
+	(``NO_COUNT``). Matched by sentence until the runner raises a typed error (OPEN)."""
+	from frappe import _
+
+	from jarvis.agents import runner
+
+	text = _plain(exc)
+	return any(text == _plain(_(sentence)) for sentence in (runner.TOO_OFTEN, runner.NO_COUNT))
 
 
 def _plain(exc: BaseException) -> str:
@@ -409,9 +437,15 @@ def _version(modified) -> str:
 
 
 def _person_request() -> bool:
-	"""True inside a web request (a person in Desk, the SPA, or an API client), False in a
-	background job, where a routine's writes and their follow-up saves run."""
-	return getattr(frappe.local, "request", None) is not None
+	"""True inside a web request (a person in Desk, the SPA, or an API client) that is not
+	an agent's tool call (``jarvis.api.call_tool`` is a web request too), False in a
+	background job, where a routine's writes and their follow-up saves run. ASSUMED beyond
+	the owner's SQ19 decision, which only lets submit and cancel through."""
+	if getattr(frappe.local, "request", None) is None:
+		return False
+	from jarvis.tools.registry import in_tool_dispatch
+
+	return not in_tool_dispatch()
 
 
 def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:

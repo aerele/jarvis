@@ -159,8 +159,11 @@ def _digest(secret: str) -> str:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def receive(hook: str | None = None):
-	"""The web call. Answers ``{"ok": true}`` (202) when a run starts or is kept,
+	"""The web call (``hook`` is taken from the URL, see below). Answers ``{"ok": true}`` (202) when a run starts or is kept,
 	``{"ok": true, "duplicate": true}`` for a replay, and ``{"ok": false}`` otherwise."""
+	# Frappe builds the arguments from a JSON body and drops the query string, so the
+	# address's ``hook`` is read from the URL itself (a ``hook`` key in the body is ignored).
+	hook = _query("hook")
 	raw = _body()
 	if raw is None or _ip_limited():
 		return _refuse(413 if raw is None else 429)
@@ -279,6 +282,12 @@ def _body() -> bytes | None:
 		return None
 	raw = request.get_data(cache=True) or b""
 	return None if len(raw) > MAX_BODY_BYTES else raw
+
+
+def _query(name: str) -> str:
+	request = getattr(frappe.local, "request", None)
+	value = request.args.get(name) if request is not None else None
+	return value.strip() if isinstance(value, str) else ""
 
 
 def _header(name: str) -> str:
