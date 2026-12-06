@@ -161,12 +161,16 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 	text = (params.get("template") or "").replace("{title}", ctx.title or "").replace("{count}", str(count))
 	if params.get("body_from"):
 		body = notice_text(ctx.resolve(params["body_from"]))
-		if not body and not text:
+		if not body and not text and not params.get("review_drafts"):
 			raise StepError("invalid_input", _("The summary step did not give any text to send."))
 		text = f"{text}\n{body}".strip() if text and body else (body or text)
+	drafts = review_drafts(ctx) if params.get("review_drafts") else None
+	if drafts is not None:
+		text = "\n".join(part for part in (text, drafts_text(drafts)) if part)
 	if ctx.test:
 		# "Try it" sends nothing: the text shows in the run (and the chat that tried it) instead.
-		return {"sent_to": None, "text": text[:MAX_NOTICE], "test": True}
+		out = {"sent_to": None, "text": text[:MAX_NOTICE], "test": True}
+		return {**out, "drafts": drafts} if drafts is not None else out
 	group = runner._notify(
 		ctx.run_user,
 		ctx.agent,
@@ -178,6 +182,9 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 	)
 	# the text is kept so a run started from the chat can show it in the chat (``run_reply``)
 	out = {"sent_to": ctx.run_user, "text": text[:MAX_NOTICE]}
+	if drafts is not None:
+		# STEP-3: what the run view and the channels show as Open / Submit / Submit all.
+		out["drafts"] = drafts
 	if group:
 		# The run log: the step's output says where the message went (Amendments 29, slice 2).
 		from jarvis.agents import telegram_groups
@@ -186,6 +193,50 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 			"Also sent to the Telegram group." if group == "sent" else telegram_groups.GROUP_FELL_BACK
 		)
 	return out
+
+
+# STEP-3 (M-122): a routine never submits; it hands its drafts to the owner.
+MAX_DRAFTS_SHOWN = 20
+NO_DRAFTS = "This run made no drafts to review."
+DRAFTS_HEAD = "Drafts to review and submit ({0}):"
+
+
+def review_drafts(ctx: StepContext) -> list[dict]:
+	"""The drafts this run lineage made that are still drafts and that the run person may read:
+	``[{doctype, name, url}]``. A draft someone already submitted, cancelled or deleted is left
+	out. Read as the run person."""
+	from jarvis.agents.steps import DRAFTS_KEY
+
+	kept = [d for d in ctx.state.get(DRAFTS_KEY) or [] if isinstance(d, dict)]
+	by_type: dict[str, list[str]] = {}
+	for draft in kept:
+		by_type.setdefault(draft.get("doctype"), []).append(draft.get("name"))
+	still = set()
+	for doctype, names in by_type.items():
+		try:
+			rows = frappe.get_list(
+				doctype, filters={"name": ["in", names], "docstatus": 0}, pluck="name", limit=len(names)
+			)
+		except frappe.PermissionError:
+			frappe.clear_last_message()
+			continue
+		still |= {(doctype, n) for n in rows}
+	return [
+		{**d, "url": f"/app/{frappe.scrub(d['doctype']).replace('_', '-')}/{d['name']}"}
+		for d in kept
+		if (d.get("doctype"), d.get("name")) in still
+	]
+
+
+def drafts_text(drafts: list[dict]) -> str:
+	"""The notice lines: one per draft (at most ``MAX_DRAFTS_SHOWN``), or one line for none."""
+	if not drafts:
+		return _(NO_DRAFTS)
+	lines = [_(DRAFTS_HEAD).format(len(drafts))]
+	lines += [f"{d['doctype']} {d['name']}" for d in drafts[:MAX_DRAFTS_SHOWN]]
+	if len(drafts) > MAX_DRAFTS_SHOWN:
+		lines.append(_("and {0} more.").format(len(drafts) - MAX_DRAFTS_SHOWN))
+	return "\n".join(lines)
 
 
 def notice_text(value) -> str:

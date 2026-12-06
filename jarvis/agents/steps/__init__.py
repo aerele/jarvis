@@ -41,6 +41,10 @@ READ_KEY = "__read__"
 # What each chainable write step made per item (1i-2): ``{out: {item index: {doctype, name,
 # made}}}``. Written with the committed key, kept by a retry, read by ``plan.fill_chain``.
 CHAIN_KEY = "__chain__"
+# STEP-3 (M-122): the drafts of submittable record types this run lineage made, ``[{doctype,
+# name}]``, for the owner to review and submit (``notify.owner`` with ``review_drafts``). A
+# routine never submits. Written with the committed key, kept by a retry.
+DRAFTS_KEY = "__drafts__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
@@ -54,6 +58,7 @@ META_KEYS = (
 	CHAT_KEY,
 	TELEGRAM_KEY,
 	NOTES_KEY,
+	DRAFTS_KEY,
 )
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.
@@ -236,6 +241,8 @@ class StepContext:
 					made,
 					"new" if tool == "create_doc" else "updated",
 				)
+				if tool == "create_doc":
+					keep_draft(self.state, args.get("doctype"), made)
 				runner._persist_committed(self)
 				# SLC-RC2 (R13): after the key is on disk, so a failed check never repeats the write.
 				self.read_back(index, tool, args, data)
@@ -321,6 +328,18 @@ class StepContext:
 		)
 		if not row or row.status != "running" or row.job_token != self.job_token:
 			raise RunLost()
+
+
+def keep_draft(state: dict, doctype, name) -> None:
+	"""Keep a record this run created when it is a draft of a type that can be submitted: the
+	owner reviews and submits it (STEP-3, M-122). Stored with the committed key, in one commit."""
+	if not isinstance(doctype, str) or not isinstance(name, str) or not name:
+		return
+	if not frappe.get_meta(doctype).is_submittable:
+		return  # a Customer or an Item is live at once: nothing to submit
+	drafts = state.setdefault(DRAFTS_KEY, [])
+	if not any(d.get("doctype") == doctype and d.get("name") == name for d in drafts):
+		drafts.append({"doctype": doctype, "name": name})
 
 
 def _differs(step_no: int, problem: str) -> str:

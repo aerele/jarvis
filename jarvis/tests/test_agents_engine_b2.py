@@ -15,7 +15,7 @@ import frappe
 
 from jarvis.agents import door, runner
 from jarvis.agents import steps as S
-from jarvis.agents.steps import plan, readback
+from jarvis.agents.steps import flow, plan, readback
 from jarvis.chat import user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER
 from jarvis.tests.test_agents_runner import ROUTINE, RUN, RUN_STEP
@@ -524,6 +524,81 @@ class TestReadBack(EngineCase):
 		self.assertEqual(codes, ["readback", "readback"])
 		# the committed keys were on disk before the check ran
 		self.assertEqual(sorted(json.loads(row.state_json)[S.COMMITTED_KEY]), ["2:0", "2:1"])
+
+
+# STEP-3: the drafts go to the owner (a routine never submits)
+
+
+class TestReviewDrafts(EngineCase):
+	def ctx(self, state):
+		return S.StepContext(
+			run="x",
+			routine="x",
+			title="AF routine",
+			agent=self.agent.name,
+			run_user=OWNER,
+			step_no=3,
+			label="",
+			state=state,
+			max_items=50,
+			max_model_calls=60,
+			model_calls=0,
+		)
+
+	def test_only_a_draft_of_a_submittable_type_is_kept(self):
+		state = {}
+		S.keep_draft(state, "ToDo", "TD-1")  # live at once: nothing to submit
+		self.assertEqual(state.get(S.DRAFTS_KEY), None)
+		with patch.object(frappe, "get_meta", return_value=frappe._dict(is_submittable=1)):
+			S.keep_draft(state, "Sales Invoice", "SINV-1")
+			S.keep_draft(state, "Sales Invoice", "SINV-1")  # once
+			S.keep_draft(state, "Sales Invoice", None)
+		self.assertEqual(state[S.DRAFTS_KEY], [{"doctype": "Sales Invoice", "name": "SINV-1"}])
+
+	def test_a_draft_that_is_gone_or_submitted_is_left_out(self):
+		name = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} d"}).insert().name
+		state = {S.DRAFTS_KEY: [{"doctype": "ToDo", "name": name}, {"doctype": "ToDo", "name": "gone"}]}
+		drafts = flow.review_drafts(self.ctx(state))
+		self.assertEqual([d["name"] for d in drafts], [name])
+		self.assertEqual(drafts[0]["url"], f"/app/todo/{name}")
+		self.assertIn("Drafts to review and submit (1):", flow.drafts_text(drafts))
+		self.assertEqual(flow.drafts_text([]), flow.NO_DRAFTS)
+
+	def test_a_step_may_send_only_the_drafts(self):
+		routine = self.routine(
+			self.list_step(),
+			self.write_step(),
+			("notify.owner", {"review_drafts": True}),
+		)
+		self.assertTrue(routine)
+
+	def test_the_notice_lists_the_runs_drafts(self):
+		def keep(state, doctype, name):  # ToDo stands in for a submittable type
+			state.setdefault(S.DRAFTS_KEY, []).append({"doctype": doctype, "name": name})
+
+		routine = self.routine(
+			self.list_step(),
+			self.write_step(),
+			("notify.owner", {"template": "Done.", "review_drafts": True}),
+		)
+		with patch.object(S, "keep_draft", side_effect=keep):
+			run = self.run_now(routine)
+		self.assertEqual(self.run_row(run).status, "completed")
+		out = json.loads(self.steps_of(run)[-1].output_json)
+		self.assertEqual(len(out["drafts"]), 2)
+		self.assertTrue(out["text"].startswith("Done.\nDrafts to review and submit (2):"), out["text"])
+		state = json.loads(self.run_row(run).state_json)
+		self.assertEqual(len(state[S.DRAFTS_KEY]), 2)
+
+	def test_a_retry_keeps_the_drafts_of_the_first_run(self):
+		routine = self.routine(self.list_step())
+		run = runner.start(routine, trigger="manual", run_user=OWNER)
+		state = json.loads(self.run_row(run).state_json)
+		state[S.DRAFTS_KEY] = [{"doctype": "Sales Invoice", "name": "SINV-1"}]
+		frappe.db.set_value(RUN, run, {"status": "failed", "state_json": json.dumps(state)})
+		again = runner.retry(run, OWNER)
+		kept = json.loads(self.run_row(again).state_json)[S.DRAFTS_KEY]
+		self.assertEqual(kept, [{"doctype": "Sales Invoice", "name": "SINV-1"}])
 
 
 # The inherited runner tests run in their own module, not again here.

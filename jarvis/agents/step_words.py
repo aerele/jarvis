@@ -114,6 +114,8 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 			text = (text + " " if text else "") + _("the text of {0}").format(
 				_out(params.get("body_from"), before)
 			)
+		if params.get("review_drafts"):
+			text = (text + " " if text else "") + _("and the drafts to review and submit")
 		return _("Tell you: {0}.").format(_short(text) or _("a summary"))
 	if step in step_registry.RETIRED:
 		return _("An approval step (no longer used).")

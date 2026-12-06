@@ -799,6 +799,8 @@ def retry(run: str, by: str) -> str:
 			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
 			# what the committed writes made: a retry goes on with each item's chain (1i-2)
 			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
+			# the drafts the committed writes made, for the owner's review (STEP-3)
+			S.DRAFTS_KEY: old.get(S.DRAFTS_KEY) or [],
 		}
 	)
 	values = {

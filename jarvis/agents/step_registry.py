@@ -235,7 +235,7 @@ STEPS: dict[str, StepSpec] = {
 			"notify.owner",
 			"notify",
 			"Tell the owner",
-			_params((), template=_STR, input_from=_STR, body_from=_STR),
+			_params((), template=_STR, input_from=_STR, body_from=_STR, review_drafts=_BOOL),
 			"object",
 		),
 	)
@@ -754,7 +754,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
 	if step.writes and step.name != "erp.send_email":
 		_check_written_fields(n, params)
-	if step.name == "notify.owner" and not (params.get("template") or params.get("body_from")):
+	words = params.get("template") or params.get("body_from") or params.get("review_drafts")
+	if step.name == "notify.owner" and not words:
 		frappe.throw(_("Step {0} needs the words to send, or the output that holds them.").format(n))
 	if step.name == "erp.get" and not (params.get("name") or params.get("name_from")):
 		frappe.throw(_("Step {0} needs the record name, or the output that holds it.").format(n))
