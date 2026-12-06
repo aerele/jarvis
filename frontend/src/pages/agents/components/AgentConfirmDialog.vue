@@ -13,7 +13,7 @@
 				<Button label="Cancel" @click="emit('update:modelValue', false)" />
 				<Button
 					variant="solid"
-					theme="red"
+					:theme="theme"
 					:label="confirmLabel"
 					:loading="loading"
 					data-confirm
@@ -33,6 +33,7 @@ defineProps({
 	title: { type: String, default: "" },
 	message: { type: String, default: "" },
 	confirmLabel: { type: String, default: "Delete" },
+	theme: { type: String, default: "red" },
 	loading: { type: Boolean, default: false },
 });
 const emit = defineEmits(["update:modelValue", "confirm"]);
