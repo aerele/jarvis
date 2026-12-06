@@ -13,7 +13,8 @@ import json
 import os
 import time
 import traceback
-from datetime import date
+from contextlib import contextmanager
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -41,6 +42,8 @@ from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_STATE,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.payment_calendar.v2 import constants, schedule, switches
+from jarvis.payment_calendar.v2 import keys as v2_keys
 from jarvis.tests import payment_calendar_acceptance_support as acceptance
 
 PREFIX = "_JPC2_"
@@ -471,6 +474,180 @@ class PurgeCase(LifecycleBase):
 		self.assertTrue(lifecycle._is_site_wide(frappe._dict(doctype=TDR, company="")))
 
 
+class RetentionCase(LifecycleBase):
+	def test_daily_retention_drops_46_keeps_44_days(self):
+		now = now_datetime().replace(microsecond=0)
+		old, recent, boundary, building = (self.company() for _ in range(4))
+		self.seed_state(old, last_opened=None, creation=now - timedelta(days=46))
+		self.seed_state(recent, last_opened=now - timedelta(days=44), creation=now - timedelta(days=50))
+		self.seed_state(boundary, last_opened=now - timedelta(days=45))
+		self.seed_state(building, last_opened=now - timedelta(days=46), building_version=BUILDING)
+		with self.only_fixture_candidates() as attempts:
+			self.assertEqual(purge.retention_drop(now - timedelta(days=45)), 1)
+		self.assertEqual(attempts, [old])
+		self.assertEqual(_state_count(old), 0)
+		for company in (recent, boundary, building):
+			self.assertEqual(_state_count(company), 1)
+		self.assertEqual([job.kwargs["company"] for job in self.row_jobs()], [old])
+
+	def test_retention_recheck_under_lock_keeps_reopened(self):
+		now = now_datetime().replace(microsecond=0)
+		cutoff = now - timedelta(days=45)
+		sql = frappe.db.sql
+		for opened_at in (now, cutoff):
+			with self.subTest(opened_at=opened_at):
+				company = self.company()
+				self.seed_state(company, last_opened=now - timedelta(days=46))
+				locked = []
+
+				def reopen_before_lock(query, values=(), **kwargs):
+					if "FOR UPDATE" in query and values == (company,):
+						locked.append(True)
+						sql(
+							f"UPDATE `{STATE_TABLE}` SET last_opened = %s WHERE name = %s",
+							(opened_at, company),
+						)
+					return sql(query, values, **kwargs)
+
+				with patch.object(frappe.db, "sql", side_effect=reopen_before_lock):
+					with self.only_fixture_candidates():
+						self.assertEqual(purge.retention_drop(cutoff), 0)
+				self.assertEqual(locked, [True])
+				self.assertEqual(_state_count(company), 1)
+		self.enqueue.assert_not_called()
+
+	def test_retention_recheck_under_lock_keeps_live_reopen_claim(self):
+		now = now_datetime().replace(microsecond=0)
+		company = self.company()
+		self.seed_state(company, last_opened=now - timedelta(days=46))
+		claim = v2_keys.last_opened_key(company)
+		self.addCleanup(frappe.cache.delete, claim)
+		sql = frappe.db.sql
+
+		def open_before_lock(query, values=(), **kwargs):
+			if "FOR UPDATE" in query and values == (company,):
+				frappe.cache.set(claim, now.isoformat(), ex=constants.LAST_OPENED_EVERY_S)
+			return sql(query, values, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=open_before_lock), self.only_fixture_candidates():
+			self.assertEqual(purge.retention_drop(now - constants.RETENTION), 0)
+		self.assertEqual(_state_count(company), 1)
+		self.enqueue.assert_not_called()
+
+	def test_retention_pages_past_failed_purges_and_logs_one_error_row(self):
+		now = now_datetime().replace(microsecond=0)
+		oldest, older, old = (self.company() for _ in range(3))
+		for company, days in ((oldest, 48), (older, 47), (old, 46)):
+			self.seed_state(company, last_opened=now - timedelta(days=days))
+		remove = purge.purge_in_transaction
+
+		def fail_oldest(company, **kwargs):
+			if company != old:
+				raise RuntimeError(company)
+			return remove(company, **kwargs)
+
+		seen = set()
+
+		def claim(key, _token, _ttl):
+			if key in seen:
+				return False
+			seen.add(key)
+			return True
+
+		with (
+			patch.object(purge, "purge_in_transaction", side_effect=fail_oldest),
+			patch.object(constants, "RETENTION_DROPS_PER_RUN", 2),
+			patch.object(jobs.redis_slots, "claim", side_effect=claim),
+			patch.object(frappe, "log_error") as log,
+			patch.object(frappe, "logger") as logger,
+			self.only_fixture_candidates() as attempts,
+		):
+			self.assertEqual(purge.retention_drop(now - constants.RETENTION), 1)
+		self.assertEqual(attempts, [oldest, older, old])
+		self.assertEqual(_state_count(oldest), 1)
+		self.assertEqual(_state_count(older), 1)
+		self.assertEqual(_state_count(old), 0)
+		log.assert_called_once()
+		self.assertEqual(log.call_args.kwargs["title"], "jarvis.payment_calendar.schedule_retention")
+		self.assertIn("RuntimeError", log.call_args.kwargs["message"])
+		self.assertEqual(logger.return_value.warning.call_count, 2)
+		for entry in logger.return_value.warning.call_args_list:
+			self.assertIsNotNone(entry.kwargs["exc_info"][2])
+
+	def test_retention_cap_per_run(self):
+		now = now_datetime().replace(microsecond=0)
+		for _ in range(21):
+			self.seed_state(self.company(), last_opened=now - timedelta(days=46))
+		with self.only_fixture_candidates():
+			self.assertEqual(purge.retention_drop(now - timedelta(days=45)), 20)
+			self.assertEqual(purge.retention_drop(now - timedelta(days=45)), 1)
+		self.assertEqual(len(self.row_jobs()), 21)
+
+	@contextmanager
+	def only_fixture_candidates(self):
+		sql = frappe.db.sql
+
+		def scoped(query, values=(), **kwargs):
+			if f"FROM `{STATE_TABLE}`" in query and "LIMIT" in query:
+				names = tuple(sorted(self.companies))
+				binds = ", ".join(["%s"] * len(names))
+				query = query.replace("WHERE ", f"WHERE name IN ({binds}) AND ", 1)
+				values = (*names, *values)
+			return sql(query, values, **kwargs)
+
+		purge_one = purge.purge_in_transaction
+		attempts = []
+
+		def fixture_purge(company, **kwargs):
+			self.assertIn(company, self.companies)
+			attempts.append(company)
+			return purge_one(company, **kwargs)
+
+		with (
+			patch.object(frappe.db, "sql", side_effect=scoped),
+			patch.object(purge, "purge_in_transaction", side_effect=fixture_purge),
+		):
+			yield attempts
+
+
+class TickOrderCase(LifecycleBase):
+	def test_tick_visits_delta_and_building_rows_before_oldest_reconcile(self):
+		now = now_datetime().replace(microsecond=0)
+		old_open, old_reconcile, recent, building = (self.company() for _ in range(4))
+		for company, opened, reconciled, version in (
+			(old_open, now - timedelta(days=6), now - timedelta(hours=6), 0),
+			(old_reconcile, now - timedelta(days=2), now - timedelta(days=1), 0),
+			(recent, now - constants.DELTA_ACTIVE, now, 0),
+			(building, now - timedelta(days=9), now, BUILDING),
+		):
+			self.seed_state(
+				company, last_opened=opened, last_reconcile_at=reconciled, building_version=version
+			)
+
+		sql = frappe.db.sql
+
+		def fixture_rows(query, values=(), **kwargs):
+			if f"FROM `{STATE_TABLE}`" in query:
+				query = query.replace("WHERE ", "WHERE name IN %s AND (", 1)
+				query = query.replace("ORDER BY", ") ORDER BY", 1)
+				values = ((old_open, old_reconcile, recent, building), *values)
+			return sql(query, values, **kwargs)
+
+		with (
+			patch.object(switches, "jobs_allowed", return_value=True),
+			patch.object(schedule, "now_datetime", return_value=now),
+			patch.object(schedule, "monotonic", return_value=0),
+			patch.object(schedule, "_bench_park_count"),
+			patch.object(schedule._Tick, "_visit") as visit,
+			patch.object(frappe.db, "sql", side_effect=fixture_rows),
+		):
+			schedule.pcal_tick()
+
+		visited = [entry.args[0] for entry in visit.call_args_list]
+		self.assertEqual(set(visited[:2]), {recent, building})
+		self.assertEqual(visited[2:], [old_reconcile, old_open])
+
+
 class PurgeConcurrencyCase(LifecycleBase):
 	def test_purge_concurrent_with_bump(self):
 		"""The delta holds the Index State row after its Book Month bump: the purge waits, then both finish."""
@@ -655,6 +832,7 @@ class JanitorWiringCase(LifecycleBase):
 		order.sweep.return_value = 2
 		building = SimpleNamespace(building_version=9)
 		with (
+			patch.object(switches, "jobs_allowed", return_value=True),
 			patch.object(purge.state, "get", return_value=building),
 			patch.object(rebuild, "resume_if_dead", order.resume),
 			patch.object(rebuild, "janitor_company", order.company),
@@ -664,6 +842,19 @@ class JanitorWiringCase(LifecycleBase):
 			purge.janitor_job("Co")
 		self.assertEqual([call[0] for call in order.mock_calls], ["resume", "company", "sweep", "flush"])
 		order.resume.assert_called_once_with("Co", building)
+
+	def test_janitor_keeps_deleting_with_the_job_gate_closed(self):
+		with (
+			patch.object(switches, "jobs_allowed", return_value=False),
+			patch.object(purge.state, "get", return_value=SimpleNamespace(building_version=9)),
+			patch.object(rebuild, "resume_if_dead") as resume,
+			patch.object(rebuild, "janitor_company", return_value=4) as company,
+			patch.object(rebuild, "sweep_orphans", return_value=3) as sweep,
+		):
+			self.assertEqual(purge.janitor_job("Co"), 7)
+		resume.assert_not_called()
+		company.assert_called_once()
+		sweep.assert_called_once()
 
 	def test_janitor_job_does_not_resume_without_a_building_build(self):
 		for row in (None, SimpleNamespace(building_version=0)):

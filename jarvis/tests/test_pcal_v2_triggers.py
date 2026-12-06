@@ -10,21 +10,175 @@ from datetime import datetime, timedelta
 from multiprocessing import get_context
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 from uuid import uuid4
 
 import frappe
 from frappe.utils import CallbackManager, background_jobs
 from freezegun import freeze_time
 
+from jarvis.payment_calendar.duck import build as duck_build
 from jarvis.payment_calendar.open_index import delta, metrics, rebuild, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.v2 import book_cache, calendar, constants, jobs, keys, leases, triggers, warm
+from jarvis.payment_calendar.v2 import (
+	book_cache,
+	calendar,
+	constants,
+	jobs,
+	keys,
+	leases,
+	schedule,
+	switches,
+	triggers,
+	warm,
+)
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 
 _NOW = datetime(2026, 12, 6, 12)
 _PREFIX = f"_JPC2_B15_{uuid4().hex}_"
 _INHERITED_CONNECTIONS = []
+
+
+class TestPageRecovery(TestCase):
+	def setUp(self):
+		self.company = f"{_PREFIX}Recovery"
+		self.gate = SimpleNamespace(company=self.company)
+		self.config = {}
+		self.enterContext(patch.object(frappe, "get_site_config", return_value=self.config))
+		self.enterContext(patch.dict(frappe.flags, in_test=True))
+		self.enterContext(switches.triggers_on_in_test())
+		self.enterContext(freeze_time(_NOW))
+		self.enterContext(patch("frappe.utils.data.get_system_timezone", return_value="UTC"))
+		self.db = self.enterContext(
+			patch.object(frappe.local, "db", Mock(), create=not hasattr(frappe.local, "db"))
+		)
+		self.enqueue = self.enterContext(patch.object(frappe, "enqueue", return_value=object()))
+		self.enterContext(patch.object(index_jobs, "enqueue_delta"))
+		self.cache = self.enterContext(patch.object(frappe, "cache"))
+		self.cache.make_key.side_effect = lambda key: f"test-db|{key}".encode()
+		self.memo = {}
+		self.cache.execute_command.side_effect = self.redis_command
+
+	def redis_command(self, command, key, *args):
+		if command == "GET":
+			return self.memo.get(key)
+		if command == "EXISTS":
+			return key in self.memo
+		value, mode, expiry, _ = args
+		self.assertEqual((command, mode, expiry), ("SET", "NX", "EX"))
+		if key in self.memo:
+			return False
+		self.memo[key] = value
+		return True
+
+	def row(self, **fields):
+		return state.IndexState(
+			company=self.company,
+			last_opened=_NOW,
+			last_full_reconcile_at=_NOW,
+			last_reconcile_at=_NOW,
+			**fields,
+		)
+
+	def open_page(self, row):
+		triggers.page_open(self.gate, SimpleNamespace(state=row))
+
+	def recovery_jobs(self):
+		return [
+			entry.kwargs
+			for entry in self.enqueue.call_args_list
+			if entry.args == ("jarvis.payment_calendar.v2.schedule.recover",)
+		]
+
+	def test_page_open_dead_rebuild_enqueues_recover_once(self):
+		for checkpoint in ({"slice_seq": 2}, {"parked_at": _NOW.isoformat()}):
+			with (
+				self.subTest(checkpoint=checkpoint),
+				patch.object(index_jobs, "chain_job_status", return_value=None),
+			):
+				self.memo.clear()
+				self.enqueue.reset_mock()
+				row = self.row(
+					building_version=3,
+					building_heartbeat=_NOW - timedelta(hours=1),
+					rebuild_checkpoint=checkpoint,
+				)
+				with patch.dict(frappe.flags, pcal_v2_triggers_in_test=False):
+					self.open_page(row)
+				self.enqueue.assert_not_called()
+				self.open_page(row)
+				self.open_page(row)
+				self.assertEqual(len(self.recovery_jobs()), 1)
+				[queued] = self.recovery_jobs()
+				self.assertEqual(queued["queue"], "default")
+				self.assertTrue(queued["deduplicate"])
+				self.assertFalse(queued["enqueue_after_commit"])
+				self.assertEqual(queued["company"], self.company)
+				self.assertNotIn(self.company, queued["job_id"])
+				memo_key = keys.company_prefix(self.company) + ":recover"
+				self.cache.execute_command.assert_any_call("SET", memo_key, ANY, "NX", "EX", 300)
+				del self.memo[memo_key]
+				self.open_page(row)
+				self.assertEqual(self.recovery_jobs(), [queued, queued])
+		self.assertEqual(self.db.mock_calls, [])
+
+	def test_page_open_queued_chain_no_recover(self):
+		row = self.row(
+			building_version=3,
+			building_heartbeat=_NOW - timedelta(minutes=10),
+			rebuild_checkpoint={"slice_seq": 2},
+		)
+		with patch.object(index_jobs, "chain_job_status", return_value="queued") as status:
+			self.open_page(row)
+		status.assert_called_once_with(index_jobs.rebuild_job_id(self.company, 3, 2))
+		self.assertEqual(self.recovery_jobs(), [])
+
+	def test_page_open_dead_duck_build_enqueues_recover(self):
+		row = self.row(
+			duck_build_status="verifying",
+			duck_build_heartbeat=_NOW - timedelta(hours=1),
+			duck_build_id="candidate",
+		)
+		with patch.object(duck_build.jobs, "pending_build_job_id", return_value="duck-continuation"):
+			with patch.object(index_jobs, "chain_job_status", return_value="queued"):
+				self.open_page(row)
+			self.assertEqual(self.recovery_jobs(), [])
+			with patch.object(index_jobs, "chain_job_status", return_value=None):
+				self.open_page(row)
+		self.assertEqual(len(self.recovery_jobs()), 1)
+
+	def test_recover_job_resumes_and_recovers(self):
+		row = self.row(
+			building_version=3,
+			duck_build_status="building",
+			duck_build_heartbeat=_NOW - timedelta(hours=1),
+		)
+		recovery = Mock()
+		with (
+			patch.object(state, "get", return_value=row) as get,
+			patch.object(rebuild, "resume_if_dead", recovery.resume_if_dead),
+			patch.object(rebuild, "resume_parked", recovery.resume_parked),
+			patch.object(duck_build, "recover_if_stale", recovery.recover_if_stale),
+			patch.object(metrics, "flush_alerts") as flush,
+		):
+			with patch.dict(self.config, {constants.STOP_KEY: 1}):
+				schedule.recover(self.company)
+			get.assert_not_called()
+			schedule.recover(self.company)
+			get.assert_called_once_with(self.company)
+			self.assertEqual(
+				recovery.mock_calls,
+				[
+					call.resume_if_dead(self.company, row),
+					call.resume_parked(self.company, row),
+					call.recover_if_stale(self.company, row),
+				],
+			)
+			flush.assert_called_once_with()
+			row.duck_build_heartbeat = _NOW
+			recovery.reset_mock()
+			schedule.recover(self.company)
+			recovery.recover_if_stale.assert_not_called()
 
 
 class TestTriggers(TestCase):
@@ -34,7 +188,7 @@ class TestTriggers(TestCase):
 		self.gate = SimpleNamespace(company=self.company)
 		self.start_patch(freeze_time(_NOW))
 		self.start_patch(patch("frappe.utils.data.get_system_timezone", return_value="UTC"))
-		self.start_patch(patch.object(constants, "TRIGGERS_ENABLED", True))
+		self.enterContext(switches.triggers_on_in_test())
 		self.start_patch(patch.object(state, "company_exists", return_value=True))
 		self.enqueue = self.start_patch(patch.object(frappe, "enqueue", return_value=object()))
 		metrics._reset_queue()
@@ -58,7 +212,7 @@ class TestTriggers(TestCase):
 		triggers.page_open(self.gate, SimpleNamespace(state=current))
 
 	def current(self, **fields):
-		return SimpleNamespace(
+		return state.IndexState(
 			**{
 				"last_opened": _NOW,
 				"last_full_reconcile_at": _NOW,
@@ -69,7 +223,7 @@ class TestTriggers(TestCase):
 
 	def test_triggers_off_no_enqueue_no_write(self):
 		with (
-			patch.object(constants, "TRIGGERS_ENABLED", False),
+			switches.triggers_on_in_test(False),
 			patch.object(state, "create") as create,
 			patch.object(frappe.db, "sql") as sql,
 			patch.object(frappe.cache, "execute_command") as redis,
@@ -298,7 +452,7 @@ class TestTriggers(TestCase):
 				slice_.pos = Mock()
 				callbacks = CallbackManager()
 				with (
-					patch.object(constants, "TRIGGERS_ENABLED", enabled),
+					switches.triggers_on_in_test(enabled),
 					patch.object(slice_, "_marks", return_value={}),
 					patch.object(slice_, "_seen", return_value=None),
 					patch.object(delta.book_month, "bump"),
@@ -328,7 +482,7 @@ def _fork_open(site, sites_path, company, barrier, writer):
 		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = %s", (1,))
 		current = state.get(company)
 		barrier.wait(timeout=10)
-		with patch.object(jobs, "enqueue_first_fill", enqueue):
+		with switches.triggers_on_in_test(), patch.object(jobs, "enqueue_first_fill", enqueue):
 			triggers.page_open(SimpleNamespace(company=company), SimpleNamespace(state=current))
 			frappe.db.commit()
 		writer.send(enqueue.call_count)

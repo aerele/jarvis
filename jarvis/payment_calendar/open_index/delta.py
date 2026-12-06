@@ -55,8 +55,8 @@ from jarvis.payment_calendar.open_index.constants import (
 	SEEN_SET_MAX_BYTES,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
-from jarvis.payment_calendar.v2 import constants as v2_constants
 from jarvis.payment_calendar.v2 import jobs as v2_jobs
+from jarvis.payment_calendar.v2 import switches
 
 PAGE_LIMIT = change_sources.PAGE_LIMIT
 DONE, CONTINUE, BUSY, NO_INDEX, REBUILD_STARTED = "done", "continue", "busy", "no_index", "rebuild_started"
@@ -173,7 +173,7 @@ def _enqueue_duck_turn(company: str) -> None:
 	from jarvis.payment_calendar.duck import gate
 	from jarvis.payment_calendar.duck.jobs import enqueue_turn
 
-	if not gate.stopped():
+	if switches.triggers_allowed() and not gate.stopped():
 		enqueue_turn(company)
 
 
@@ -472,7 +472,7 @@ class _Slice:
 		self._cursors(more, over)
 		self.pos.save(self.lock, self.row, self.ple, self.invoice, marks, self._seen(marks), more)
 		self.lock.assert_held()  # a lost lock stops here, before the commit
-		if v2_constants.TRIGGERS_ENABLED:
+		if switches.triggers_allowed():
 			if self.months:
 				frappe.db.after_commit.add(v2_jobs.enqueue_warm)
 			if self.target is None:

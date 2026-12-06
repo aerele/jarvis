@@ -20,7 +20,8 @@ from redis.exceptions import ConnectionError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import api_v2, pcal_gate
-from jarvis.payment_calendar.open_index import metrics
+from jarvis.payment_calendar.open_index import jobs as index_jobs
+from jarvis.payment_calendar.open_index import metrics, rebuild, state
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
 	DOCTYPE_OPEN_DAY,
@@ -42,10 +43,13 @@ from jarvis.payment_calendar.v2 import (
 	keys,
 	month_book,
 	open_reads,
+	overview,
 	restricted,
 	snapshot,
 	sql_hints,
 	states,
+	switches,
+	triggers,
 )
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
@@ -269,7 +273,7 @@ class TestReadRouting(V2ApiCase, TestCase):
 		self.allowed.return_value = False, ["user_permission"]
 		self.stamp.return_value = None
 		with (
-			patch.object(constants, "TRIGGERS_ENABLED", True),
+			switches.triggers_on_in_test(),
 			patch.object(triggers, "now_datetime", return_value=CLOCK),
 			patch.object(triggers.state, "get", return_value=None),
 			patch.object(triggers.state, "create", return_value=True) as create,
@@ -280,6 +284,39 @@ class TestReadRouting(V2ApiCase, TestCase):
 		create.assert_called_once_with(self.company)
 		enqueue.assert_called_once_with(self.company)
 		self.read.assert_not_called()
+
+	def test_dead_first_fill_refresh_enqueues_recovery_before_unavailable(self):
+		row = IndexState(
+			company=self.company,
+			build_version=0,
+			building_version=BUILD,
+			building_heartbeat=CLOCK - timedelta(hours=1),
+		)
+		self.stamp.return_value = (1, 0, CLOCK)
+		self.snap.build_version = 0
+		self.snap.state = row
+		self.snap.updating = self.snap.job = None
+		with (
+			switches.triggers_on_in_test(),
+			patch.object(overview, "now_datetime", return_value=CLOCK),
+			patch.object(triggers, "now_datetime", return_value=CLOCK),
+			patch.object(rebuild, "now_datetime", return_value=CLOCK),
+			patch.object(rebuild, "pending_job_id", return_value="missing-job"),
+			patch.object(states, "get_job_status", return_value=None),
+			patch.object(index_jobs, "chain_job_status", return_value=None),
+			patch.object(state, "get", return_value=row) as get,
+			patch.object(triggers.redis_slots, "claim", return_value=True),
+			patch.object(jobs, "company_key", return_value="test|recover"),
+			patch.object(frappe, "enqueue") as enqueue,
+		):
+			self.assertEqual(api_v2.get_overview(self.company)["code"], "temporarily_unavailable")
+			enqueue.assert_not_called()
+			result = api_v2.get_overview(self.company, refresh=1)
+		self.assertEqual(result["code"], "temporarily_unavailable")
+		get.assert_called_once_with(self.company)
+		[recover] = [entry for entry in enqueue.call_args_list if entry.args[0] == jobs.RECOVER_METHOD]
+		self.assertEqual(recover.kwargs["company"], self.company)
+		self.assertFalse(recover.kwargs["enqueue_after_commit"])
 
 	def test_restricted_never_reads_shared_cache_or_enqueues_compute(self):
 		warm = book_cache.Hit(book_cache.BookValue({RECEIVABLE: {}}, CLOCK))
@@ -565,7 +602,7 @@ class TestLedgerReads(V2ApiCase, TestCase):
 		self.assertTrue(data["is_empty"])
 
 	def test_refresh_flag_no_enqueue_when_triggers_off(self):
-		with patch.object(constants, "TRIGGERS_ENABLED", False):
+		with switches.triggers_on_in_test(False):
 			result = api_v2.get_overview(self.company, refresh=1)
 		self.assertTrue(result["ok"], result)
 		self.assertEqual(result["data"]["state"], "ready")

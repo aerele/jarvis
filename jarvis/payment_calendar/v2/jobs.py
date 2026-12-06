@@ -6,11 +6,13 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from jarvis.payment_calendar import redis_slots
 from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.keys import key as company_key
-from jarvis.payment_calendar.v2 import constants
+from jarvis.payment_calendar.v2 import constants, switches
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 
 UPDATING_METHOD = "jarvis.payment_calendar.v2.updating.resolve"
@@ -18,6 +20,7 @@ COMPUTE_METHOD = "jarvis.payment_calendar.v2.calendar.compute_month"
 WARM_METHOD = "jarvis.payment_calendar.v2.warm.dispatch"
 FIRST_FILL_METHOD = "jarvis.payment_calendar.v2.triggers.first_fill"
 NOTE_OPENED_METHOD = "jarvis.payment_calendar.v2.triggers.note_opened"
+RECOVER_METHOD = "jarvis.payment_calendar.v2.schedule.recover"
 
 _BACKOFF = """
 local count = redis.call('INCR', KEYS[1])
@@ -130,8 +133,25 @@ def enqueue_note_opened(company, now):
 	)
 
 
+def enqueue_recover(company):
+	try:
+		if not redis_slots.claim(company_key(company, "recover"), "1", constants.RECOVER_MEMO_S):
+			return
+	except RedisError:
+		return
+	index_jobs._dispatch(
+		"recover",
+		RECOVER_METHOD,
+		company,
+		constants.JOB_QUEUE,
+		constants.JOB_TIMEOUT_S,
+		job_id=f"pcal2:recover:{company_hash(company)}",
+		kwargs={"company": company},
+	)
+
+
 def enqueue_warm(*, lease_token=None, work=None):
-	if not constants.TRIGGERS_ENABLED:
+	if not switches.triggers_allowed():
 		return False
 	identity = (
 		{"job_id": "pcal2:warm", "deduplicate": True}

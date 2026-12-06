@@ -14,6 +14,7 @@ from jarvis.payment_calendar.duck import gate
 from jarvis.payment_calendar.duck.constants import (
 	ACTIVE_FOR,
 	BUILD_FAIL_BACKOFF,
+	BUILD_PENDING_TTL_S,
 	BUILD_STALE,
 	ENQUEUE_MEMO_S,
 	HOST_SPLIT_TTL_S,
@@ -22,14 +23,15 @@ from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index import keys, metrics, state
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
+from jarvis.payment_calendar.v2 import bench_slots
 
 METHODS = {
-	"build_slice": "jarvis.payment_calendar.duck.build.run_build_slice",
-	"parity": "jarvis.payment_calendar.duck.jobs.run_parity",
-	"publish": "jarvis.payment_calendar.duck.build.publish",
-	"turn": "jarvis.payment_calendar.duck.refresh.run_turn",
-	"restore": "jarvis.payment_calendar.duck.jobs.restore",
-	"identity_rebuild": "jarvis.payment_calendar.duck.jobs.identity_rebuild",
+	"build_slice": "jarvis.payment_calendar.duck.job_entries.job_build_slice",
+	"parity": "jarvis.payment_calendar.duck.job_entries.job_parity",
+	"publish": "jarvis.payment_calendar.duck.job_entries.job_publish",
+	"turn": "jarvis.payment_calendar.duck.job_entries.job_turn",
+	"restore": "jarvis.payment_calendar.duck.job_entries.job_restore",
+	"identity_rebuild": "jarvis.payment_calendar.duck.job_entries.job_identity_rebuild",
 }
 _LONG_TIMEOUT_S = 1500
 _DEFAULT_TIMEOUT_S = 300
@@ -98,6 +100,11 @@ def keep_build_retry_alive(company, build_id, delay_s=0):
 
 def build_retry_pending(company, build_id):
 	return frappe.cache.execute_command("EXISTS", keys.key(company, _BUILD_RETRY_KEY, build_id))
+
+
+def pending_build_job_id(company, build_id):
+	value = frappe.cache.execute_command("GET", keys.key(company, "duck_pending", build_id))
+	return value.decode() if isinstance(value, bytes) else value
 
 
 def enqueue_turn(company, *, turn_id=None):
@@ -204,12 +211,17 @@ def run_parity(company, target, *, name, nonce, build_id=None, attempt=0, delay_
 def _enqueue(kind, company, variant, *, continuation=False, queue="long", timeout=_LONG_TIMEOUT_S, **kwargs):
 	op = f"duck_{kind}"
 	job_id = None
-	if not continuation:
+	build_id = kwargs.get("build_id")
+	track_build = bool(build_id)
+	if not continuation or track_build:
 		digest = index_jobs.company_hash(company)
-		suffix = sha256(repr(variant).encode()).hexdigest()[:16]
+		suffix = uuid4().hex if continuation else sha256(repr(variant).encode()).hexdigest()[:16]
 		job_id = f"pcal2:{op}:{digest}:{suffix}"
-		index_jobs._check_backlog(job_id, company)
-	return index_jobs._dispatch(
+		index_jobs.check_backlog(job_id, company)
+	if track_build:
+		# Publish the id before dispatch so a fast worker cannot overwrite its successor's id.
+		redis_slots.remember(keys.key(company, "duck_pending", build_id), BUILD_PENDING_TTL_S, job_id)
+	queued = index_jobs._dispatch(
 		op,
 		METHODS[kind],
 		company,
@@ -218,6 +230,9 @@ def _enqueue(kind, company, variant, *, continuation=False, queue="long", timeou
 		job_id=job_id,
 		kwargs={"company": company, **kwargs},
 	)
+	if queued and track_build:
+		bench_slots.renew(company, "duck")
+	return queued
 
 
 def _enqueue_read_recovery(kind, company, variant, **kwargs):
@@ -307,6 +322,13 @@ def _schedule_company(company, build):
 	if row is None:
 		return
 	now = now_datetime()
+	if row.duck_build_status in ("building", "verifying") and row.duck_build_id:
+		try:
+			pending_id = pending_build_job_id(company, row.duck_build_id)
+		except RedisError:
+			pending_id = None
+		if pending_id:
+			index_jobs.check_backlog(pending_id, company)
 	live = build.alive(company, row, now)
 	if row.duck_build_status in ("building", "verifying") and not live:
 		recovered = build.recover_if_stale(company, row)

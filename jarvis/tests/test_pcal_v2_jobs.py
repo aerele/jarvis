@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from jarvis.payment_calendar import read_log
-from jarvis.payment_calendar.open_index import constants, jobs, metrics
+from jarvis.payment_calendar.open_index import constants, jobs, metrics, rebuild, state
 
 KEY = "k" * 44
 PKG = "jarvis.payment_calendar.open_index"
@@ -59,9 +59,14 @@ class JobsCase(TestCase):
 
 	def test_queues_and_timeouts(self):
 		cases = (
-			(lambda: jobs.enqueue_delta(self.company), "delta.", "default", 150),
-			(lambda: jobs.enqueue_reconcile(self.company, True), "reconcile.", "default", 150),
-			(lambda: jobs.enqueue_rebuild_slice(self.company, 77), "rebuild.", "long", 300),
+			(lambda: jobs.enqueue_delta(self.company), "job_entries.job_delta", "default", 150),
+			(lambda: jobs.enqueue_reconcile(self.company, True), "job_entries.job_reconcile", "default", 150),
+			(
+				lambda: jobs.enqueue_rebuild_slice(self.company, 77),
+				"job_entries.job_rebuild_slice",
+				"long",
+				300,
+			),
 			(lambda: jobs.enqueue_purge_rows(self.company, [5, 6]), "purge.", "long", 300),
 			(lambda: jobs.enqueue_janitor(self.company), "purge.", "long", 300),
 		)
@@ -108,9 +113,9 @@ class JobsCase(TestCase):
 		self.assertEqual(
 			jobs.METHODS,
 			{
-				"delta": f"{PKG}.delta.run_delta",
-				"rebuild": f"{PKG}.rebuild.run_rebuild_slice",
-				"reconcile": f"{PKG}.reconcile.run_reconcile",
+				"delta": f"{PKG}.job_entries.job_delta",
+				"rebuild": f"{PKG}.job_entries.job_rebuild_slice",
+				"reconcile": f"{PKG}.job_entries.job_reconcile",
 				"purge_rows": f"{PKG}.purge.purge_rows_job",
 				"purge_sitewide": f"{PKG}.purge.purge_sitewide_job",
 				"janitor": f"{PKG}.purge.janitor_job",
@@ -261,18 +266,35 @@ class JobsCase(TestCase):
 
 	def test_continuation_from_own_running_job_skips_dedupe(self):
 		# The running job holds the id in state "started": frappe's dedupe would drop its own next step.
-		for module, call in (
-			("delta", lambda: jobs.enqueue_delta(self.company)),
-			("rebuild", lambda: jobs.enqueue_rebuild_slice(self.company, 1)),
-		):
-			with self.subTest(module=module):
-				self.enqueue.reset_mock()
-				running = frappe._dict(method=jobs.METHODS[module], kwargs={"company": self.company})
-				with patch.object(frappe.local, "job", running, create=True):
-					call()
-				kwargs = self._call().kwargs
-				self.assertNotIn("job_id", kwargs)
-				self.assertIsNot(kwargs.get("deduplicate"), True)
+		running = frappe._dict(method=jobs.METHODS["delta"], kwargs={"company": self.company})
+		with patch.object(frappe.local, "job", running, create=True):
+			jobs.enqueue_delta(self.company)
+		self.assertNotIn("job_id", self._call().kwargs)
+		self.assertIsNot(self._call().kwargs.get("deduplicate"), True)
+
+	def test_continuation_id_differs_from_running_id(self):
+		jobs.enqueue_rebuild_slice(self.company, 77)
+		first_id = self._call().kwargs["job_id"]
+		self.enqueue.reset_mock()
+		running = frappe._dict(
+			method=jobs.METHODS["rebuild"], kwargs={"company": self.company, "build_version": 77}
+		)
+		with patch.object(frappe.local, "job", running, create=True):
+			jobs.enqueue_rebuild_slice(self.company, 77, slice_seq=1)
+		kwargs = self._call().kwargs
+		self.assertEqual(kwargs["job_id"], f"{first_id}:1")
+		self.assertTrue(kwargs["deduplicate"])
+
+	def test_queued_past_backlog_after_alerts_once(self):
+		row = state.IndexState(company=self.company, building_version=77, rebuild_checkpoint={"slice_seq": 2})
+		self.get_job.return_value = _job("queued", timedelta(minutes=59))
+		rebuild.check_waiting(row)
+		self.assertEqual(self._alerts(), {})
+		self.get_job.return_value = _job("queued", timedelta(minutes=61))
+		rebuild.check_waiting(row)
+		rebuild.check_waiting(row)
+		self.assertEqual(list(self._alerts()), [("queue_backlog", self.digest)])
+		self.get_job.assert_called_with(f"pcal2:rebuild:{self.hash}:77:2")
 
 	def test_other_job_or_company_still_dedupes(self):
 		for job in (
@@ -308,17 +330,17 @@ class JobsCase(TestCase):
 		return dict(getattr(frappe.local, metrics.LOCAL_QUEUE, {}))
 
 	def test_queue_backlog_alert(self):
-		stale = constants.STALE_AFTER[jobs.major()] + timedelta(minutes=1)
+		stale = timedelta(minutes=61)
 		self.get_job.return_value = _job("queued", stale)
 		jobs.enqueue_delta(self.company)
 		self.assertEqual(list(self._alerts()), [("queue_backlog", self.digest)])
 		self.assertEqual(self.enqueue.call_count, 1)
 
 	def test_no_backlog_alert_when_job_is_young_or_not_queued(self):
-		stale = constants.STALE_AFTER[jobs.major()] + timedelta(minutes=1)
+		stale = timedelta(minutes=61)
 		for job in (
 			None,
-			_job("queued", constants.STALE_AFTER[jobs.major()] - timedelta(seconds=30)),
+			_job("queued", timedelta(minutes=59)),
 			_job("started", stale),
 			_job("finished", stale),
 		):
@@ -328,7 +350,7 @@ class JobsCase(TestCase):
 
 	def test_backlog_with_naive_utc_timestamp(self):
 		job = _job("queued")
-		job.enqueued_at = datetime.utcnow() - constants.STALE_AFTER[jobs.major()] - timedelta(minutes=1)
+		job.enqueued_at = datetime.utcnow() - timedelta(minutes=61)
 		self.get_job.return_value = job
 		jobs.enqueue_delta(self.company)
 		self.assertEqual(len(self._alerts()), 1)

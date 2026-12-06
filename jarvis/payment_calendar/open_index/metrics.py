@@ -56,6 +56,7 @@ ALERT_KINDS = (
 	"duck_lease_full",
 	"duck_lock_error",
 	"duck_read_error",
+	"slot_wait",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.

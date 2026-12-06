@@ -12,7 +12,7 @@ from jarvis.payment_calendar import redis_slots
 from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import SIDES
-from jarvis.payment_calendar.v2 import book_cache, calendar, constants, jobs, keys, leases, states
+from jarvis.payment_calendar.v2 import book_cache, calendar, constants, jobs, keys, leases, states, switches
 from jarvis.payment_calendar.v2.book_sources import CALENDAR_VIEW
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.triggers import ACTIVE_FOR
@@ -23,7 +23,7 @@ _CONTINUATION_HEADROOM_S = 5
 
 def dispatch(*, lease_token=None, work=None) -> None:
 	"""Process one slice. Pass the same lease and the remaining work to the next slice."""
-	if not constants.TRIGGERS_ENABLED:
+	if not switches.jobs_allowed():
 		return
 	deadline = monotonic() + constants.WARM_SLICE_S - _CONTINUATION_HEADROOM_S
 	key = keys.warm_lease_key()
@@ -59,7 +59,7 @@ def dispatch(*, lease_token=None, work=None) -> None:
 
 def note_month(company, view, ym) -> None:
 	"""Record a month view. Both bases are warmed when the dispatcher takes that month."""
-	if not constants.TRIGGERS_ENABLED:
+	if not switches.triggers_allowed():
 		return
 	key = _viewed_months_key(company)
 	stamp = time_ns() // 1_000

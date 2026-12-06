@@ -38,7 +38,7 @@ from jarvis.payment_calendar.open_index import book_month, keys, metrics, state
 from jarvis.payment_calendar.open_index.change_sources import RAL
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, OVERLAP, SIDES
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
-from jarvis.payment_calendar.v2 import book_sources, due_book, month_book
+from jarvis.payment_calendar.v2 import bench_slots, book_sources, due_book, month_book
 from jarvis.payment_calendar.v2.constants import STATEMENT_MAX_S
 from jarvis.payment_calendar.v2.money import nadd, nsub
 from jarvis.payment_calendar.v2.month_book import BookSums
@@ -69,19 +69,25 @@ def check(company, target, *, name, nonce, build_id=None, attempt=0, identity_ch
 			if target == "candidate" and selected.build_id != build_id:
 				outcome = "stale_target"
 				return outcome
-			with _liveness(company, build_id if target == "candidate" else None):
+			with _liveness(company, build_id if target == "candidate" else None) as check_slot:
 				if identity_changed or not selected.current_identity(company, row):
 					outcome = "identity_changed" if target == "candidate" else "stale_target"
 				else:
 					if target == "candidate":
+
+						def heartbeat(current):
+							check_slot(current)
+							return {"duck_build_heartbeat": now_datetime()}
+
 						with suppress(WriterBusy):
-							if not build._save(
-								company, selected.matches, {"duck_build_heartbeat": now_datetime()}
-							):
+							if not build._save(company, selected.matches, heartbeat):
 								outcome = "stale_target"
 								return outcome
 					outcome = _compare(company, selected, stats)
-				outcome = _apply(company, selected, outcome, attempt)
+				outcome = _apply(company, selected, outcome, attempt, check_slot)
+			return outcome
+		except bench_slots.SlotLost:
+			outcome = "busy"
 			return outcome
 		finally:
 			metrics.metrics_line(
@@ -219,36 +225,43 @@ class _Target:
 @contextmanager
 def _liveness(company, build_id):
 	if not build_id:
-		yield
+		yield None
 		return
+	slot = bench_slots.claim(company, build._BENCH_KIND)
+	if slot is None:
+		raise bench_slots.SlotLost
 	key = keys.key(company, "duck_parity_alive")
 	ttl = 2 * HEARTBEAT_EVERY_S
 	try:
 		claimed = redis_slots.claim(key, build_id, ttl)
 	except RedisError:
 		claimed = False
-	if not claimed:
-		yield
-		return
-
 	done = Event()
+	lost = False
 
 	def renew():
-		# The key is already scoped. This thread uses Redis only.
+		nonlocal lost
+		# Both keys are resolved on the job thread.
 		while not done.wait(HEARTBEAT_EVERY_S):
-			if not redis_slots.renew(key, build_id, ttl):
+			if not slot.renew() or (claimed and not redis_slots.renew(key, build_id, ttl)):
+				lost = True
 				return
+
+	def check_slot(row=None):
+		if lost or (row is not None and not build.alive(company, row, now_datetime())) or not slot.renew():
+			raise bench_slots.SlotLost
 
 	worker = Thread(target=renew, daemon=True)
 	try:
 		worker.start()
-		yield
+		yield check_slot
 	finally:
 		done.set()
 		# Redis may be unreachable. Keep the join bounded and let the lease expire if needed.
 		if worker.ident is not None:
 			worker.join(timeout=1)
-		redis_slots.release(key, build_id)
+		if claimed:
+			redis_slots.release(key, build_id)
 
 
 @contextmanager
@@ -436,7 +449,7 @@ def _repost_keys(company, now):
 	)
 
 
-def _apply(company, target, outcome, attempt):
+def _apply(company, target, outcome, attempt, check_slot):
 	if outcome == "stale_target":
 		return outcome
 	if gate.stopped():
@@ -444,12 +457,16 @@ def _apply(company, target, outcome, attempt):
 	if target.kind == "active" and outcome == "incomplete":
 		return outcome
 	try:
-		outcome, row, changed = build._retry_writer(lambda: _save_result(company, target, outcome, attempt))
+		outcome, row, changed = build._retry_writer(
+			lambda: _save_result(company, target, outcome, attempt, check_slot)
+		)
 	except LockLost:
 		return "stale_target"
 	except WriterBusy:
 		if gate.stopped():
 			return "incomplete"
+		if check_slot is not None:
+			check_slot()
 		jobs.enqueue_parity(
 			company,
 			target.kind,
@@ -492,7 +509,7 @@ def _apply(company, target, outcome, attempt):
 	return outcome
 
 
-def _save_result(company, target, outcome, attempt):
+def _save_result(company, target, outcome, attempt, check_slot):
 	try:
 		with writer_lock(company) as lock:
 			frappe.db.rollback()
@@ -502,14 +519,20 @@ def _save_result(company, target, outcome, attempt):
 			if gate.stopped():
 				return "incomplete", None, None
 			identity = gate.identity(company, row)
+			if check_slot is not None:
+				check_slot(row)
 			if outcome == "identity_changed" or target.file.identity != identity:
 				if target.kind == "active":
 					return "stale_target", None, None
 				state.save(lock, row, build._failure("identity_changed"))
 				frappe.db.commit()
+				bench_slots.release(company, build._BENCH_KIND)
 				return "stale_target", None, identity
-			state.save(lock, row, _result_fields(target.kind, outcome, attempt))
+			fields = _result_fields(target.kind, outcome, attempt)
+			state.save(lock, row, fields)
 			frappe.db.commit()
+			if fields.get("duck_build_status") == "failed":
+				bench_slots.release(company, build._BENCH_KIND)
 			return outcome, row, None
 	finally:
 		frappe.db.rollback()

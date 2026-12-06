@@ -25,6 +25,7 @@ from jarvis.payment_calendar.open_index.constants import OVERLAP, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash, major
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 NOW = datetime(2026, 12, 6, 12)
 W0 = NOW - timedelta(minutes=10)
@@ -115,7 +116,7 @@ def _writer(site, sites_path, root, company, names, written, resume):
 		frappe.destroy()
 
 
-class TestDuckRefresh(TestCase):
+class TestDuckRefresh(JobsInTest, TestCase):
 	@classmethod
 	def setUpClass(cls):
 		if not is_calendar_test_site():
@@ -155,6 +156,7 @@ class TestDuckRefresh(TestCase):
 		frappe.db.commit()
 
 	def setUp(self):
+		super().setUp()
 		frappe.db.rollback()
 		gate.clear()
 		self.assertFalse(gate.stopped(), "The DuckDB stop key must be clear on the test site.")
@@ -284,7 +286,7 @@ class TestDuckRefresh(TestCase):
 
 	def turn(self, *changed, **kwargs):
 		self.scan.return_value = frozenset(changed)
-		return refresh.run_turn(self.company, **kwargs)
+		return frappe.get_attr(jobs.METHODS["turn"])(self.company, **kwargs)
 
 	def continuation(self):
 		with patch.multiple(refresh, BATCH_VOUCHERS=1, TURN_SLICE_S=0):
@@ -759,7 +761,7 @@ class TestDuckRefresh(TestCase):
 		self.start.assert_not_called()
 		self.assertEqual(self.enqueue.call_count, 1)
 		call = self.enqueue.call_args
-		self.assertEqual(call.args[0], "jarvis.payment_calendar.duck.refresh.run_turn")
+		self.assertEqual(call.args[0], "jarvis.payment_calendar.duck.job_entries.job_turn")
 		self.assertEqual(call.kwargs["queue"], "long")
 		self.assertFalse(call.kwargs["enqueue_after_commit"])
 		self.assertTrue(call.kwargs["job_id"].startswith(f"pcal2:duck_turn:{company_hash(self.company)}:"))
@@ -788,7 +790,7 @@ class TestDuckRefresh(TestCase):
 			jobs.scheduled_turns()
 		recover.assert_called_once()
 		self.assertEqual(recover.call_args.args[0], self.company)
-		self.assertEqual(self.enqueue.call_args.args[0], "jarvis.payment_calendar.duck.refresh.run_turn")
+		self.assertEqual(self.enqueue.call_args.args[0], "jarvis.payment_calendar.duck.job_entries.job_turn")
 
 	def test_scheduled_turns_no_active_company_no_site_ok_no_import(self):
 		jobs.scheduled_turns()

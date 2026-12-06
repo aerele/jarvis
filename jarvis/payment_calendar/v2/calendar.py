@@ -25,6 +25,7 @@ from jarvis.payment_calendar.v2 import (
 	payload,
 	snapshot,
 	states,
+	switches,
 )
 from jarvis.payment_calendar.v2.args import Args
 from jarvis.payment_calendar.v2.money import dec
@@ -52,7 +53,7 @@ def build_calendar(gate, view, ym):
 	data, answers = result
 	_store_live(gate.company, view, ym, snap, answers)
 	note_metrics(snap, rows=constants.SYNC_ROWS_MAX - budget, **book_sources.call_sources(answers))
-	if constants.TRIGGERS_ENABLED:
+	if switches.triggers_allowed():
 		from jarvis.payment_calendar.v2 import warm
 
 		warm.note_month(gate.company, view, ym)

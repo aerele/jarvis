@@ -36,6 +36,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	INDEX_FORMAT,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.test_pcal_v2_rebuild import (
 	ITEM_TABLE,
@@ -185,9 +186,15 @@ class FlipCase(FlipBase):
 		self.assertEqual(voucher_build.window_of(row, building=True), {})
 
 	def test_site_slot_is_freed_at_flip(self):
-		self.to_replay()
-		_sql_set(self.company, building_large=1)
-		self.assertEqual(self.flip().building_large, 0)
+		with (
+			patch.object(rebuild, "LARGE_REBUILD_ROWS", 0),
+			patch.object(bench_slots, "_SLOT_PREFIX", f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"),
+		):
+			self.addCleanup(frappe.cache.execute_command, "DEL", *bench_slots._keys())
+			self.to_replay()
+			self.assertEqual(_state_row(self.company).building_large, 1)
+			self.assertEqual(self.flip().building_large, 0)
+			self.assertFalse(bench_slots.renew(self.company, "index"))
 
 	def test_change_during_rebuild_present_after_flip(self):
 		version = self.to_replay().building_version
@@ -270,7 +277,7 @@ class FlipCase(FlipBase):
 		self.assertEqual(outcome, rebuild.CONTINUE)
 		row = _state_row(self.company)
 		self.assertEqual((row.build_version, row.building_version), (0, version))
-		self.assertEqual(len(self.enqueued("run_rebuild_slice")), 1)  # the REBUILD slice is queued again
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)  # the REBUILD slice is queued again
 
 	def test_final_catchup_reuses_held_lock(self):
 		version = self.to_replay().building_version
@@ -371,7 +378,7 @@ class FlipCase(FlipBase):
 			outcome = delta.run_delta(self.company)
 		self.assertEqual(outcome.status, "done")
 		self.assertEqual(_state_row(self.company).building_version, 0)
-		self.assertEqual(self.enqueued("run_rebuild_slice"), [])
+		self.assertEqual(self.enqueued("job_rebuild_slice"), [])
 		self.assertGreater(row.ple_wm, then + timedelta(hours=4))
 
 
@@ -483,20 +490,27 @@ class ReplayDeferredCase(FlipBase):
 
 	def test_deferred_party_queues_a_partial_reconcile_after_the_flip(self):
 		self.flip_with_deferred(2)
-		calls = self.enqueued("run_reconcile")
+		calls = self.enqueued("job_reconcile")
 		self.assertEqual(len(calls), 1)
 		self.assertIs(calls[0].kwargs["full"], False)
 		self.assertEqual(_state_row(self.company).building_version, 0)
 
 	def test_nothing_deferred_queues_no_reconcile(self):
 		self.flip_with_deferred(0)
-		self.assertEqual(self.enqueued("run_reconcile"), [])
+		self.assertEqual(self.enqueued("job_reconcile"), [])
 
 
 class ReplayHeartbeatCase(FlipBase):
 	"""RES-m5: a replay slice touches the heartbeat, so the site slot and `resume_if_dead` see it alive."""
 
 	prefix_tag = "beat"
+
+	def setUp(self):
+		super().setUp()
+		prefix = f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		self.enterContext(patch.object(bench_slots.constants, "BENCH_BUILD_SLOTS", 1))
+		self.addCleanup(frappe.cache.execute_command, "DEL", frappe.cache.make_key(prefix + "0", shared=True))
 
 	@classmethod
 	def build_data(cls) -> None:
@@ -509,6 +523,55 @@ class ReplayHeartbeatCase(FlipBase):
 		with patch.object(delta, "run_delta", return_value=delta.DeltaOutcome("continue")):
 			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.CONTINUE)
 		self.assertGreater(_state_row(self.company).building_heartbeat, old + timedelta(minutes=30))
+
+	def test_replay_heartbeat_checks_chain_alive_and_renews_slot(self):
+		with patch.object(rebuild, "LARGE_REBUILD_ROWS", 0):
+			row = self.to_replay()
+		self.assertEqual(row.building_large, 1)
+		slot = bench_slots.claim(self.company, "index")
+		self.assertIsNotNone(slot)
+		frappe.cache.execute_command("EXPIRE", slot.key, 10)
+		_sql_set(self.company, building_heartbeat=now_datetime() - timedelta(hours=1))
+
+		def replay(*args, **kwargs):
+			self.assertGreater(frappe.cache.execute_command("TTL", slot.key), 10)
+			return delta.DeltaOutcome("continue")
+
+		with (
+			patch.object(rebuild, "chain_alive", wraps=rebuild.chain_alive) as alive,
+			patch.object(rebuild.jobs, "chain_job_status", return_value="queued"),
+			patch.object(
+				bench_slots.Slot, "keep_alive", autospec=True, side_effect=bench_slots.Slot.keep_alive
+			) as keep_alive,
+			patch.object(delta, "run_delta", side_effect=replay),
+		):
+			self.assertEqual(rebuild_flip.replay_slice(self.company, row.building_version), rebuild.CONTINUE)
+		alive.assert_called()
+		keep_alive.assert_called_once_with(slot)
+
+	def test_failed_renewal_during_final_replay_parks_index_build(self):
+		with patch.object(rebuild, "LARGE_REBUILD_ROWS", 0):
+			row = self.to_replay()
+		self.assertEqual(row.building_large, 1)
+		self.enqueue.reset_mock()
+		peer = f"{PREFIX}slot_holder"
+
+		def replay(*args, lock, **kwargs):
+			if lock is not None:
+				bench_slots.release(self.company, "index")
+				self.assertIsNotNone(bench_slots.claim(peer, "duck"))
+			return delta.DeltaOutcome("done")
+
+		with patch.object(delta, "run_delta", side_effect=replay):
+			self.assertEqual(rebuild.run_rebuild_slice(self.company, row.building_version), rebuild.WAITING)
+		parked = _state_row(self.company)
+		self.assertEqual(parked.building_version, row.building_version)
+		self.assertEqual(parked.build_version, row.build_version)
+		self.assertEqual(parked.building_large, 0)
+		self.assertTrue(rebuild.is_parked(parked))
+		self.assertEqual(parked.rebuild_checkpoint["slice_seq"], row.rebuild_checkpoint["slice_seq"] + 1)
+		self.assertTrue(bench_slots.renew(peer, "duck"))
+		self.enqueue.assert_not_called()
 
 
 class ReplayOutcomeCase(FlipBase):
@@ -524,9 +587,9 @@ class ReplayOutcomeCase(FlipBase):
 		with patch.object(delta, "run_delta", return_value=delta.DeltaOutcome("continue")) as run:
 			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.CONTINUE)
 		self.assertEqual(run.call_args.kwargs["target"], version)
-		self.assertEqual(len(self.enqueued("run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
 		self.assertEqual(self.enqueue.call_args.kwargs["build_version"], version)
-		self.assertEqual(self.enqueued("run_delta"), [])  # a replay never queues a delta
+		self.assertEqual(self.enqueued("job_delta"), [])  # a replay never queues a delta
 		self.assertEqual(_state_row(self.company).building_version, version)
 
 	def test_replay_busy_requeues_rebuild_slice(self):
@@ -534,8 +597,8 @@ class ReplayOutcomeCase(FlipBase):
 		self.enqueue.reset_mock()
 		with writer_lock(self.company):
 			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.BUSY)
-		self.assertEqual(len(self.enqueued("run_rebuild_slice")), 1)
-		self.assertEqual(self.enqueued("run_delta"), [])
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
+		self.assertEqual(self.enqueued("job_delta"), [])
 		self.assertEqual(_state_row(self.company).building_version, version)
 
 	def test_busy_during_the_final_step_requeues(self):
@@ -547,7 +610,7 @@ class ReplayOutcomeCase(FlipBase):
 
 		with patch.object(rebuild_flip, "writer_lock", busy):
 			self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.BUSY)
-		self.assertEqual(len(self.enqueued("run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
 
 	def test_deadlock_runs_the_slice_again(self):
 		version = self.to_replay().building_version
@@ -589,13 +652,13 @@ class ReplayOutcomeCase(FlipBase):
 			(row.build_version, row.building_version), (old.build_version, version)
 		)  # kept for resume
 		self.assertEqual(_signature(self.company, old.build_version), old_rows)  # the old build still serves
-		self.assertEqual(self.enqueued("run_rebuild_slice"), [])  # a failure must not loop
+		self.assertEqual(self.enqueued("job_rebuild_slice"), [])  # a failure must not loop
 
 	def test_slice_that_reaches_the_replay_queues_the_next_one(self):
 		version = self.started().building_version
 		self.enqueue.reset_mock()
 		self.assertEqual(rebuild.run_rebuild_slice(self.company, version), rebuild.REPLAY)
-		self.assertEqual(len(self.enqueued("run_rebuild_slice")), 1)
+		self.assertEqual(len(self.enqueued("job_rebuild_slice")), 1)
 		self.assertEqual(_state_row(self.company).build_version, 0)  # the flip is the next slice's
 
 

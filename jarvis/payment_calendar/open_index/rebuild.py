@@ -24,6 +24,7 @@ makes NOT NULL, so NULL cannot say "no window". `choose_window` is never called 
 """
 
 import time
+from datetime import datetime, timedelta
 
 import frappe
 from frappe.utils import add_months, get_datetime, getdate, now_datetime
@@ -61,16 +62,20 @@ from jarvis.payment_calendar.open_index.rebuild_reads import (
 	EMPTY_SIDE,
 )
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+from jarvis.payment_calendar.v2 import bench_slots, switches
+from jarvis.payment_calendar.v2.constants import BACKLOG_AFTER, RESUME_RETRY_AFTER
 
-REASONS = ("first_fill", "format", "timezone", "precision", "threshold", "side_first_invoice")
-# Outcomes of a slice. CONTINUE, BUSY and WAITING queue the next slice; the others end the chain.
+REASONS = ("first_fill", "format", "timezone", "precision", "threshold", "side_first_invoice", "periodic")
 CONTINUE, BUSY, WAITING = "continue", "busy", "waiting_slot"
 STALE, LOST, REPLAY, FAILED = "stale", "lost", "replay", "failed"
 
 RESUME_CAP = 3  # automatic resumes of one build before the chain is left to the operator
 SLOT_LOCK = "large_rebuild"
-SLOT_STALE_S = 2 * REBUILD_SLICE_S  # a holder whose heartbeat is older than two slices is dead
-SLOT_RETRY_S = 5  # a waiting slice sleeps this long before it queues itself again
+SLOT_STALE_S = 2 * REBUILD_SLICE_S
+SLOT_RETRY_S = 5  # Legacy oracle fixtures still patch this value.
+_BENCH_KIND = "index"
+_PENDING_UNCHECKED = object()
+_PARKED_SQL = "COALESCE(JSON_VALUE(rebuild_checkpoint, '$.parked_at'), '') <> ''"
 
 
 # -- public API -------------------------------------------------------------------------------
@@ -112,15 +117,15 @@ def start_if_needed(company: str) -> int | None:
 	return start_rebuild(company, reason) if reason else None
 
 
-def run_rebuild_slice(company: str, build_version: int) -> str:
+def run_rebuild_slice(company: str, build_version: int, *, slice_seq: int | None = None) -> str:
 	"""Run units of the rebuild of `build_version` for `REBUILD_SLICE_S`; queue the next slice. Return the outcome.
 
 	`STALE`: the job is for a build that is no longer the building one. `REPLAY`: phases 1 and 2 were done in
 	this slice; the next slice (queued) starts in the replay. A slice that starts in the replay runs it
 	(`rebuild_flip.replay_slice`) and returns `FLIPPED`, `CONTINUE` or `BUSY`. A failure is alerted and ends the
-	chain with the building build kept; the chain restarts by queuing a slice by hand.
+	chain with the building build kept for recovery.
 	"""
-	return _Slice(company, build_version).run()
+	return _Slice(company, build_version, slice_seq).run()
 
 
 def start_watermark(row: state.IndexState, source: str):
@@ -152,57 +157,228 @@ def progress(row: state.IndexState) -> dict:
 	}
 
 
-def resume_if_dead(company: str, row: state.IndexState | None = None) -> bool:
-	"""Queue the next slice of a rebuild whose chain is dead; True when a job was queued (RES-M1).
+def pending_job_id(row: state.IndexState) -> str | None:
+	return jobs.pending_rebuild_job_id(row.company, row.building_version, _slice_seq(row))
 
-	Dead: `building_version` is set and `building_heartbeat` is older than two slices (every unit, a waiting
-	slice and a replay slice touch it). A first or resumed slice has an ID for deduplication. A running
-	slice queues its next slice without an ID because Frappe rejects reuse of its running job's ID.
-	A resume can duplicate an id-less slice that is still queued. The writer lock serializes the work,
-	and each slice checks the build and its committed checkpoint. After `RESUME_CAP` resumes for one build
-	(counted in `rebuild_checkpoint["resumes"]`), the state keeps `last_rebuild_outcome = "failed"` and the
-	job queues one `rebuild_failed ... reason=resume_cap` alert.
-	`row` is the state when the caller has it.
+
+def is_parked(row: state.IndexState) -> bool:
+	return bool(row.building_version and (row.rebuild_checkpoint or {}).get("parked_at"))
+
+
+def active_or_building_rows(active_since: datetime, delta_since: datetime) -> list:
+	"""Visit delta-eligible and building companies first, then the least recently reconciled."""
+	return frappe.db.sql(
+		f"""SELECT name, building_version <> 0 AND ({_PARKED_SQL})
+		FROM `{STATE_TABLE}` WHERE last_opened >= %s OR building_version <> 0
+		ORDER BY (building_version <> 0 OR COALESCE(last_opened >= %s, 0)) DESC,
+			last_reconcile_at, last_opened, name""",
+		(active_since, delta_since),
+	)  # nosemgrep: frappe-sql-format-injection -- fixed column expression and table
+
+
+def index_health(active_since: datetime) -> tuple[dict, datetime | None]:
+	"""Return counts by index status and the oldest delta timestamp among active companies."""
+	[(ready, building, parked, failed, oldest)] = frappe.db.sql(
+		f"""SELECT
+			COUNT(CASE WHEN status = 'ready' THEN 1 END),
+			COUNT(CASE WHEN status = 'building' THEN 1 END),
+			COUNT(CASE WHEN status = 'parked' THEN 1 END),
+			COUNT(CASE WHEN status = 'failed' THEN 1 END),
+			MIN(CASE WHEN last_opened >= %s THEN last_delta_at END)
+		FROM (
+			SELECT CASE
+				WHEN last_rebuild_outcome = 'failed' AND COALESCE(error_code, '') <> '' THEN 'failed'
+				WHEN building_version <> 0 AND ({_PARKED_SQL}) THEN 'parked'
+				WHEN building_version <> 0 THEN 'building'
+				WHEN build_version <> 0 THEN 'ready'
+			END AS status, last_opened, last_delta_at
+			FROM `{STATE_TABLE}`
+		) AS classified""",
+		(active_since,),
+	)  # nosemgrep: frappe-sql-format-injection -- fixed column expression and table
+	return {"ready": ready, "building": building, "parked": parked, "failed": failed}, oldest
+
+
+def chain_alive(row: state.IndexState, *, now=None, pending_status=_PENDING_UNCHECKED) -> bool:
+	if not row.building_version:
+		return False
+	if is_parked(row):
+		return True
+	beat = row.building_heartbeat or row.building_started
+	cutoff = (now if now is not None else now_datetime()) - timedelta(seconds=SLOT_STALE_S)
+	if beat and get_datetime(beat) >= cutoff:
+		return True
+	if pending_status is _PENDING_UNCHECKED:
+		pending_status = jobs.chain_job_status(pending_job_id(row))
+	return jobs.chain_job_active(pending_status)
+
+
+def is_dead(row: state.IndexState) -> bool:
+	return bool(row.building_version and not chain_alive(row))
+
+
+def check_waiting(row: state.IndexState, *, now=None, bench_park_count: int | None = None) -> None:
+	"""Queue the waiting alert for the scheduler to flush."""
+	if not row.building_version:
+		return
+	job_id = pending_job_id(row)
+	if job_id is not None:
+		jobs.check_backlog(job_id, row.company)
+	if is_parked(row):
+		now = now if now is not None else now_datetime()
+		if now - get_datetime(row.rebuild_checkpoint["parked_at"]) > BACKLOG_AFTER:
+			message = "rebuild waits for a slot"
+			if bench_park_count is not None:
+				message += f" bench_park_count={bench_park_count}"
+			metrics.queue_alert("slot_wait", row.company, message)
+
+
+def resume_if_dead(company: str, row: state.IndexState | None = None) -> bool:
+	"""Resume a dead chain or renew a live large build's slot.
+
+	Continuation slices use job IDs of the form `pcal2:rebuild:<hash>:<ver>:<seq>`.
+	A queued continuation counts as alive, so resume makes no duplicate enqueue.
+	A stopped job grants one free recovery.
 	"""
 	row = row or state.get(company)
-	if row is None or not row.building_version or not _is_dead(row):
+	if row is None or not row.building_version:
 		return False
-	if (row.rebuild_checkpoint or {}).get("resumes", 0) >= RESUME_CAP and row.last_rebuild_outcome == FAILED:
-		return _capped(company, row.building_version)  # already marked: no write, only the daily alert
+	if chain_alive(row):
+		if row.building_large and not is_parked(row):
+			bench_slots.renew(company, _BENCH_KIND)
+		return False
+	if _resume_capped(row) and not switches.chain_stopped(company, _BENCH_KIND):
+		return _capped(company, row.building_version)
+	stopped = committed = False
 	try:
 		with writer_lock(company) as lock:
 			fresh = state.begin_write(lock)
-			checkpoint = dict(fresh.rebuild_checkpoint or {})
-			if fresh.building_version != row.building_version or not _is_dead(fresh):
+			if fresh.building_version != row.building_version or not is_dead(fresh):
 				frappe.db.rollback()
 				return False
-			if checkpoint.get("resumes", 0) >= RESUME_CAP:
-				state.save(
-					lock,
-					fresh,
-					{"last_rebuild_outcome": FAILED, "error_code": fresh.error_code or "ResumeCap"},
-				)
-				lock.assert_held()
-				frappe.db.commit()
-				return _capped(company, fresh.building_version)
-			checkpoint["resumes"] = checkpoint.get("resumes", 0) + 1
-			# The heartbeat moves too: the next resume is two slices away, not the next call.
-			state.save(lock, fresh, {"rebuild_checkpoint": checkpoint, "building_heartbeat": now_datetime()})
-			lock.assert_held()
-			frappe.db.commit()
+			checkpoint = dict(fresh.rebuild_checkpoint or {})
+			resumes = checkpoint.get("resumes", 0)
+			stopped = switches.consume_chain_stopped(company, _BENCH_KIND)
+			capped = resumes >= RESUME_CAP and not stopped
+			now = now_datetime()
+			if capped:
+				_mark_resume_capped(lock, fresh, checkpoint, now)
+			else:
+				checkpoint["resumes"] = resumes + int(not stopped)
+				_save_checkpoint(lock, fresh, checkpoint, **_recovery_heartbeat(fresh, checkpoint, now))
+			committed = True
 	except (WriterBusy, LockLost):
-		frappe.db.rollback()  # a delta or a unit runs: the chain is alive
+		frappe.db.rollback()
 		return False
-	queued = jobs.enqueue_rebuild_slice(company, row.building_version)
+	finally:
+		if stopped and not committed:
+			switches.mark_chain_stopped(company, _BENCH_KIND)
+	if capped:
+		return _capped(company, fresh.building_version)
+	queued = jobs.enqueue_rebuild_slice(company, fresh.building_version, slice_seq=_slice_seq(fresh))
 	frappe.logger("payment_calendar").info(
 		"pcal2_rebuild resumed build_version=%s queued=%s", row.building_version, bool(queued)
 	)
-	return bool(queued)
+	return queued
 
 
-def _is_dead(row: state.IndexState) -> bool:
-	beat = row.building_heartbeat or row.building_started
-	return not beat or get_datetime(beat) < frappe.utils.add_to_date(now_datetime(), seconds=-SLOT_STALE_S)
+def resume_parked(company: str, row: state.IndexState) -> bool:
+	"""Queue a parked build when slots look free. The slice takes the slots."""
+	if not is_parked(row):
+		return False
+	try:
+		with writer_lock(company) as lock:
+			try:
+				fresh = state.begin_write(lock)
+				if fresh.building_version != row.building_version or not is_parked(fresh):
+					return False
+				if jobs.chain_job_status(pending_job_id(fresh)) in jobs.ACTIVE_CHAIN_STATUSES:
+					return False
+				if _slot_holders(company) or not _bench_slot_available():
+					return False
+			finally:
+				frappe.db.rollback()
+			# Serialize the status check and dispatch while the row stays parked.
+			return jobs.enqueue_rebuild_slice(company, fresh.building_version, slice_seq=_slice_seq(fresh))
+	except (WriterBusy, LockLost):
+		return False
+
+
+def retry_failed(company: str, row: state.IndexState) -> bool:
+	"""Retry a ResumeCap failure after its backoff, at most once in 24 hours."""
+	now = now_datetime()
+	if not _retry_due(row, now):
+		return False
+	try:
+		with writer_lock(company) as lock:
+			fresh = state.begin_write(lock)
+			if row.building_version != fresh.building_version or not _retry_due(fresh, now):
+				frappe.db.rollback()
+				return False
+			checkpoint = dict(fresh.rebuild_checkpoint or {})
+			if not checkpoint.get("resume_failed_at"):
+				# Older builds have no failure timestamp. Start their backoff on first observation.
+				_mark_resume_capped(lock, fresh, checkpoint, now)
+				return False
+			checkpoint.pop("resume_failed_at")
+			checkpoint.update(resumes=0, auto_retry_at=now.isoformat())
+			_save_checkpoint(
+				lock, fresh, checkpoint, error_code=None, **_recovery_heartbeat(fresh, checkpoint, now)
+			)
+	except (WriterBusy, LockLost):
+		frappe.db.rollback()
+		return False
+	queued = jobs.enqueue_rebuild_slice(company, fresh.building_version, slice_seq=_slice_seq(fresh))
+	metrics.queue_alert(
+		"rebuild_failed", company, f"rebuild_failed reason=auto_retry build_version={fresh.building_version}"
+	)
+	return queued
+
+
+def _retry_due(row: state.IndexState, now: datetime) -> bool:
+	if not row.building_version or not _resume_capped(row):
+		return False
+	checkpoint = row.rebuild_checkpoint or {}
+	failed_at, last_retry = checkpoint.get("resume_failed_at"), checkpoint.get("auto_retry_at")
+	if failed_at and now - get_datetime(failed_at) < RESUME_RETRY_AFTER:
+		return False
+	if last_retry and now - get_datetime(last_retry) < timedelta(days=1):
+		return False
+	return is_dead(row)
+
+
+def _resume_capped(row: state.IndexState) -> bool:
+	return row.last_rebuild_outcome == FAILED and row.error_code == "ResumeCap"
+
+
+def _mark_resume_capped(lock, row, checkpoint, now) -> None:
+	if not checkpoint.get("resume_failed_at"):
+		checkpoint["resume_failed_at"] = now.isoformat()
+	_save_checkpoint(lock, row, checkpoint, last_rebuild_outcome=FAILED, error_code="ResumeCap")
+	if row.building_large:
+		bench_slots.release(row.company, _BENCH_KIND)
+
+
+def _recovery_heartbeat(row, checkpoint, now) -> dict:
+	fields = {"building_heartbeat": now}
+	if row.building_large and not bench_slots.renew(row.company, _BENCH_KIND):
+		checkpoint.setdefault("parked_at", now.isoformat())
+		fields["building_large"] = 0
+	return fields
+
+
+def _save_checkpoint(lock, row, checkpoint: dict, **fields) -> None:
+	try:
+		state.save(lock, row, {**fields, "rebuild_checkpoint": checkpoint})
+		lock.assert_held()
+		frappe.db.commit()
+	except BaseException:
+		frappe.db.rollback()
+		raise
+
+
+def _slice_seq(row: state.IndexState) -> int:
+	return (row.rebuild_checkpoint or {}).get("slice_seq", 0)
 
 
 def _capped(company: str, build_version: int) -> bool:
@@ -292,14 +468,16 @@ def _first_checkpoint(current: state.IndexState) -> dict:
 class _Slice:
 	"""Units of work under the writer lock, one transaction each, until the budget is spent."""
 
-	def __init__(self, company: str, build_version: int):
+	def __init__(self, company: str, build_version: int, slice_seq: int | None):
 		self.company = company
 		self.build_version = build_version
+		self.slice_seq = slice_seq
+		self.next_seq = None
 		self.started = time.monotonic()
 		self.deadline = self.started + REBUILD_SLICE_S
 		self.phase = None
 		self.units = 0
-		self.stop = None  # set by a phase that wants the slice to end after its commit
+		self.large = False
 		self.handlers = {
 			"hist": self._hist,
 			"outliers": self._outliers,
@@ -310,6 +488,10 @@ class _Slice:
 	def run(self) -> str:
 		try:
 			outcome = self._loop()
+			if outcome == FLIPPED and self.large:
+				_release_after_flip(self.company)
+			elif outcome in (CONTINUE, REPLAY) and self.next_seq is None:
+				outcome = self._finish_replay() or outcome
 		except TIMEOUTS:
 			self._alert_before_raise("timeout")
 			raise
@@ -324,12 +506,21 @@ class _Slice:
 			outcome = self._failed(exc)
 		finally:
 			metrics.flush_alerts()
-		if outcome == WAITING:
-			time.sleep(SLOT_RETRY_S)
-		if outcome in (CONTINUE, BUSY, WAITING, REPLAY) and not jobs.enqueue_rebuild_slice(
-			self.company, self.build_version
-		):
-			_enqueue_refused(self.company, self.build_version, "slice")
+		busy_retry = False
+		if outcome == BUSY and self.next_seq is None:
+			frappe.db.rollback()
+			row = state.get(self.company)
+			if self._matches(row) and not is_parked(row):
+				self.next_seq = _slice_seq(row)
+				self.large = bool(row.building_large)
+				busy_retry = jobs.get_current_job() is not None
+		if self.next_seq is not None:
+			if not jobs.enqueue_rebuild_slice(
+				self.company, self.build_version, slice_seq=self.next_seq, busy_retry=busy_retry
+			):
+				_enqueue_refused(self.company, self.build_version, "slice")
+			elif self.large:
+				bench_slots.renew(self.company, _BENCH_KIND)
 		metrics.metrics_line(
 			"rebuild",
 			self.company,
@@ -347,8 +538,6 @@ class _Slice:
 				return replay_slice(self.company, self.build_version)  # the lock of the unit is released
 			if outcome:
 				return outcome
-			if time.monotonic() >= self.deadline:
-				return CONTINUE
 
 	def _unit(self) -> str | None:
 		with writer_lock(self.company) as lock:
@@ -362,26 +551,70 @@ class _Slice:
 
 	def _locked_unit(self, lock) -> str | None:
 		row = state.begin_write(lock)
-		if row.building_version != self.build_version:
+		if not self._matches(row):
 			frappe.db.rollback()
 			return STALE
+		self.slice_seq = _slice_seq(row)
 		checkpoint = row.rebuild_checkpoint or _first_checkpoint(row)
 		self.phase = checkpoint["phase"]
+		self.large = bool(row.building_large)
+		if is_parked(row) or self.phase == "slot" or checkpoint.get("needs_slot"):
+			return self._slot(lock, row, checkpoint)
+		if self.large and not self.units and not bench_slots.renew(self.company, _BENCH_KIND):
+			return self._wait(lock, row, checkpoint)
 		if self.phase == "replay":
 			frappe.db.rollback()
 			return REPLAY
-		if self.phase == "slot":
-			return self._slot(lock, row, checkpoint)
 		fields = self.handlers[self.phase](lock, row, checkpoint) or {}
-		self._commit(lock, row, checkpoint, fields)
-		self.units += 1
-		return self.stop
+		return self._commit_unit(lock, row, checkpoint, fields)
 
-	def _commit(self, lock, row, checkpoint: dict, fields: dict) -> None:
-		fields = {**fields, "rebuild_checkpoint": checkpoint, "building_heartbeat": now_datetime()}
-		state.save(lock, row, fields)
-		lock.assert_held()  # a lost lock stops here, before the commit
-		frappe.db.commit()
+	def _matches(self, row) -> bool:
+		return bool(
+			row
+			and row.building_version == self.build_version
+			and (self.slice_seq is None or self.slice_seq == _slice_seq(row))
+		)
+
+	def _commit_unit(self, lock, row, checkpoint: dict, fields: dict, *, waiting=False) -> str | None:
+		had_slot = row.building_large
+		waiting = waiting or (had_slot and not bench_slots.renew(self.company, _BENCH_KIND))
+		if waiting:
+			checkpoint.setdefault("parked_at", now_datetime().isoformat())
+			fields = {**fields, "building_large": 0}
+		outcome = WAITING if waiting else None
+		if not outcome:
+			if time.monotonic() >= self.deadline:
+				outcome = CONTINUE
+			elif checkpoint["phase"] == "replay":
+				outcome = REPLAY
+		if outcome:
+			checkpoint["slice_seq"] = self.slice_seq + 1
+		_save_checkpoint(lock, row, checkpoint, building_heartbeat=now_datetime(), **fields)
+		if waiting and had_slot:
+			bench_slots.release(self.company, _BENCH_KIND)
+		self.units += 1
+		if outcome in (CONTINUE, REPLAY):
+			self.next_seq = checkpoint["slice_seq"]
+			self.large = bool(fields.get("building_large", row.building_large))
+		return outcome
+
+	def _finish_replay(self) -> str | None:
+		# The replay commits its own units. Advance its sequence under the fence before dispatch.
+		with writer_lock(self.company) as lock:
+			try:
+				row = state.begin_write(lock)
+				if not self._matches(row):
+					frappe.db.rollback()
+					return
+				checkpoint = dict(row.rebuild_checkpoint or {})
+				if row.building_large and not bench_slots.renew(self.company, _BENCH_KIND):
+					return self._wait(lock, row, checkpoint)
+				checkpoint["slice_seq"] = _slice_seq(row) + 1
+				_save_checkpoint(lock, row, checkpoint, building_heartbeat=now_datetime())
+				self.next_seq = checkpoint["slice_seq"]
+			except BaseException:
+				frappe.db.rollback()
+				raise
 
 	def _failed(self, exc: Exception) -> str:
 		frappe.db.rollback()
@@ -414,12 +647,19 @@ class _Slice:
 		try:
 			with writer_lock(self.company) as lock:
 				row = state.begin_write(lock)
-				if row.building_version != self.build_version:
+				if not self._matches(row):
 					frappe.db.rollback()
 					return
-				state.save(lock, row, {"error_code": code, "last_rebuild_outcome": FAILED})
+				fields = {"error_code": code, "last_rebuild_outcome": FAILED}
+				had_slot = row.building_large
+				if had_slot:
+					checkpoint = dict(row.rebuild_checkpoint or {}, needs_slot=True)
+					fields.update(building_large=0, rebuild_checkpoint=checkpoint)
+				state.save(lock, row, fields)
 				lock.assert_held()
 				frappe.db.commit()
+				if had_slot:
+					bench_slots.release(self.company, _BENCH_KIND)
 		except (WriterBusy, LockLost):
 			frappe.db.rollback()
 		except Exception as exc:
@@ -438,15 +678,22 @@ class _Slice:
 			with site_lock(SLOT_LOCK):
 				if _slot_holders(self.company):
 					return self._wait(lock, row, checkpoint)
-				checkpoint["phase"] = "hist"
-				self._commit(lock, row, checkpoint, {"building_large": 1})
-				return None
+				if not bench_slots.claim(self.company, _BENCH_KIND):
+					return self._wait(lock, row, checkpoint)
+				if checkpoint["phase"] == "slot":
+					checkpoint["phase"] = "hist"
+				checkpoint.pop("parked_at", None)
+				checkpoint.pop("needs_slot", None)
+				try:
+					return self._commit_unit(lock, row, checkpoint, {"building_large": 1})
+				except BaseException:
+					bench_slots.release(self.company, _BENCH_KIND)
+					raise
 		except WriterBusy:  # another process is claiming right now
 			return self._wait(lock, row, checkpoint)
 
 	def _wait(self, lock, row, checkpoint: dict) -> str:
-		self._commit(lock, row, checkpoint, {})  # the heartbeat says: alive, waiting
-		return WAITING
+		return self._commit_unit(lock, row, checkpoint, {}, waiting=True)
 
 	# -- phase 1a: lag histogram ------------------------------------------------------------------
 
@@ -564,13 +811,33 @@ class _Slice:
 
 
 def _slot_holders(company: str) -> list:
-	"""Other companies with a large rebuild that is alive: a heartbeat less than two slices old."""
-	cutoff = frappe.utils.add_to_date(now_datetime(), seconds=-SLOT_STALE_S)
-	return frappe.db.sql(
-		f"SELECT name FROM `{STATE_TABLE}` WHERE building_large = 1 AND name != %s "  # nosemgrep: frappe-sql-format-injection -- constant table name
-		"AND building_heartbeat >= %s LIMIT 1",
-		(company, cutoff),
+	"""Other companies with a live large rebuild."""
+	rows = frappe.db.sql(
+		f"SELECT company, building_version, building_started, building_heartbeat, rebuild_checkpoint "  # nosemgrep: frappe-sql-format-injection -- constant table name
+		f"FROM `{STATE_TABLE}` WHERE building_large = 1 AND name != %s",
+		(company,),
+		as_dict=True,
 	)
+	return [row.company for row in map(state.IndexState.from_row, rows) if chain_alive(row)]
+
+
+def _bench_slot_available() -> bool:
+	return bench_slots.available()
+
+
+def _release_after_flip(company: str) -> None:
+	# A newer rebuild can claim the same token after replay lets go of its writer lock.
+	try:
+		with site_lock(SLOT_LOCK):
+			frappe.db.rollback()
+			try:
+				row = state.get(company)
+				if row is None or not row.building_large:
+					bench_slots.release(company, _BENCH_KIND)
+			finally:
+				frappe.db.rollback()
+	except WriterBusy:
+		pass  # The lease expires if another rebuild holds the site lock.
 
 
 # -- small helpers ----------------------------------------------------------------------------

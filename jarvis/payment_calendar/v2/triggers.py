@@ -6,16 +6,18 @@ import frappe
 from frappe.utils import now_datetime
 
 from jarvis.payment_calendar import redis_slots
+from jarvis.payment_calendar.duck import build as duck_build
+from jarvis.payment_calendar.duck import gate as duck_gate
 from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index import metrics, rebuild, state
 from jarvis.payment_calendar.open_index.constants import LOCK_TIMEOUT_S
-from jarvis.payment_calendar.v2 import constants, jobs, keys
+from jarvis.payment_calendar.v2 import constants, jobs, keys, switches
 
 ACTIVE_FOR = timedelta(days=7)
 
 
 def page_open(gate, snap) -> None:
-	if not constants.TRIGGERS_ENABLED:
+	if not switches.triggers_allowed():
 		return
 
 	company = gate.company
@@ -26,6 +28,8 @@ def page_open(gate, snap) -> None:
 			return
 		jobs.enqueue_first_fill(company)
 	else:
+		if rebuild.is_parked(current) or rebuild.is_dead(current) or duck_recovery_due(company, current, now):
+			jobs.enqueue_recover(company)
 		due = state.reconcile_due(current, now)
 		idle = current.last_opened is None or now - current.last_opened >= ACTIVE_FOR
 		if due != "none" or idle:
@@ -37,8 +41,18 @@ def page_open(gate, snap) -> None:
 		jobs.enqueue_note_opened(company, now)
 
 
-def first_fill(company) -> None:
+def duck_recovery_due(company, row, now) -> bool:
+	return (
+		row.duck_build_status in ("building", "verifying")
+		and not duck_gate.stopped()
+		and not duck_build.alive(company, row, now)
+	)
+
+
+def first_fill(company) -> str | None:
 	"""Start a first fill after the state insert has committed."""
+	if not switches.jobs_allowed():
+		return "stopped"
 	try:
 		current = state.get(company)
 		if current and not (current.build_version or current.building_version):
