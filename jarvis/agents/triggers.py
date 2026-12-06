@@ -36,9 +36,11 @@ MAP_KEY = "jarvis:agent_routine_events"
 MAP_TTL_SEC = 300
 MAX_HOLIDAY_SKIPS = 366
 OPERATORS = ("=", "!=", "in", "not in", ">", ">=", "<", "<=", "changed")
-# A record a routine just wrote: its document events start no routine for this long.
+# A record a routine just wrote: its created and saved events start no routine for this long
+# (SQ19: a submit or cancel, and a person's own later save, always pass; see ``touched``).
 TOUCH_KEY = "jarvis:agent_routine_touch:{doctype}:{name}"
 TOUCH_TTL_SEC = 120
+QUIET_EVENTS = ("after_insert", "on_update")
 # Document types whose events never start a routine (plus every Jarvis module type):
 # logs and system rows a routine run itself makes, so a routine cannot loop on them.
 DENIED_EVENT_DOCTYPES = frozenset(
@@ -315,7 +317,9 @@ def on_doc_event(doc, method=None) -> None:
 		if flags.in_install or flags.in_patch or flags.in_migrate or flags.in_import:
 			return
 		routines = _routine_map().get(doc.doctype)
-		if not routines or event_doctype_denied(doc.doctype) or touched(doc.doctype, doc.name):
+		if not routines or event_doctype_denied(doc.doctype):
+			return
+		if touched(doc.doctype, doc.name, method, doc.get("modified")):
 			return
 		flags.in_agent_trigger = True
 		try:
@@ -343,20 +347,61 @@ def event_doctype_denied(doctype: str) -> bool:
 
 
 def mark_touched(doctype: str, name: str) -> None:
-	"""A routine committed a write to this record: its events start nothing for
-	``TOUCH_TTL_SEC``, even when they come back through a later job."""
+	"""A routine wrote this record: remember the version it wrote (the record's
+	``modified`` now, in the write's own transaction) for ``TOUCH_TTL_SEC``, so the echo of
+	that write does not start routines again (``touched``)."""
 	try:
-		frappe.cache.set_value(TOUCH_KEY.format(doctype=doctype, name=name), 1, expires_in_sec=TOUCH_TTL_SEC)
+		version = _version(frappe.db.get_value(doctype, name, "modified")) or 1
+		frappe.cache.set_value(
+			TOUCH_KEY.format(doctype=doctype, name=name), version, expires_in_sec=TOUCH_TTL_SEC
+		)
 	except Exception:
 		_log_quietly("Routine touch mark failed")
 
 
-def touched(doctype: str, name) -> bool:
+def touched(doctype: str, name, method: str | None = None, modified=None) -> bool:
+	"""True when an event on a record a routine just wrote must start nothing (SQ19).
+
+	Quiet, for ``TOUCH_TTL_SEC`` after the routine's write: its created and saved events
+	(``QUIET_EVENTS``), whether they come back in the same job or through a later job.
+	Never quiet:
+
+	* a submit or a cancel. A routine never submits or cancels (M-122), so that is always a
+	  person: the owner submitting a draft the routine made starts the next routine.
+	* a person's own later save: an event from a web request (``_person_request``) on a
+	  newer version than the one the routine wrote.
+
+	The routine owner is also the person who submits, so who saved cannot tell the two
+	apart; the event kind, the version and where the save came from do. ``method=None``
+	asks only whether the mark is there."""
+	if method is not None and method not in QUIET_EVENTS:
+		return False
 	try:
 		# expires=True: read Redis every time, never this request's local copy
-		return bool(frappe.cache.get_value(TOUCH_KEY.format(doctype=doctype, name=name), expires=True))
+		mark = frappe.cache.get_value(TOUCH_KEY.format(doctype=doctype, name=name), expires=True)
 	except Exception:
 		return False
+	if not mark:
+		return False
+	if method is None or not isinstance(mark, str) or modified is None:
+		return True
+	return not (_person_request() and _version(modified) != mark)
+
+
+def _version(modified) -> str:
+	"""A record's ``modified`` as one comparable text, from a datetime or a string."""
+	if not modified:
+		return ""
+	try:
+		return str(get_datetime(modified))
+	except Exception:
+		return str(modified)
+
+
+def _person_request() -> bool:
+	"""True inside a web request (a person in Desk, the SPA, or an API client), False in a
+	background job, where a routine's writes and their follow-up saves run."""
+	return getattr(frappe.local, "request", None) is not None
 
 
 def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:
