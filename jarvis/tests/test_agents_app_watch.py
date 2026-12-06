@@ -210,14 +210,15 @@ class TestAppWatch(KindsCase):
 		):
 			return trigger_apps.poll(self.row())
 
-	def test_a_poll_that_loses_the_list_tells_the_owner_once_and_stays_on(self):
+	def test_a_poll_that_loses_the_list_tells_the_owner_from_the_third_and_stays_on(self):
 		self.save()
 		self.switch_on()
 		self.call.return_value = BAD["a nested list"]
 		for n in range(1, trigger_apps.BAD_POLLS_BEFORE_NOTE + 2):
 			self.assertEqual(self.poll(), 0)
 			self.assertEqual(self.state(), {"cursor": None, "seen": ["t1", "t2"], "bad": n})  # nothing lost
-		self.note.assert_called_once()
+			# from the 3rd on every bad poll asks; note_skipped sends one a day per routine
+			self.assertEqual(self.note.call_count, max(0, n - trigger_apps.BAD_POLLS_BEFORE_NOTE + 1))
 		reason = self.note.call_args.args[2]
 		self.assertEqual(reason, trigger_apps.CHANGED_ANSWER.format("gmail"))
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 1)
@@ -244,6 +245,13 @@ class TestAppWatch(KindsCase):
 		self.call.return_value = GOOD
 		self.assertEqual(self.poll(), 0)  # what is there now is old news, as on any first poll
 		self.assertEqual(self.state(), {"cursor": None, "seen": ["t1", "t2"]})
+
+	def test_an_unexpected_error_in_the_check_never_blocks_the_save(self):
+		with patch.object(trigger_apps, "_payload", side_effect=RecursionError):
+			data = self.save()
+			self.assertEqual(data["watch"]["code"], "unreachable")
+			self.assertEqual((data["kind"], data["enabled"]), ("app_event", 0))
+			self.assertEqual(self.refused_on(), trigger_apps.UNREACHABLE.format("gmail"))
 
 	def test_switch_on_with_routine_store_runs_the_same_check(self):
 		self.save()

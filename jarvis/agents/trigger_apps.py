@@ -345,7 +345,12 @@ def check_watch(agent: str, owner: str, config: dict) -> dict:
 	try:
 		with triggers._keep_messages():
 			payload = ConnectorSource(owner, agent, config).read(None)
-	except SourceError:
+			items, how = _locate(payload, config.get("items"))
+	except Exception as e:
+		# A failed call, or anything else: the save must not fail on the check, and a
+		# switch on is refused with a sentence, never an error page.
+		if not isinstance(e, SourceError):
+			triggers._log_quietly("Routine app watch check failed", frappe.get_traceback())
 		return {
 			"ok": False,
 			"code": "unreachable",
@@ -353,7 +358,6 @@ def check_watch(agent: str, owner: str, config: dict) -> dict:
 			"text": _(UNREACHABLE).format(label),
 			"state": None,
 		}
-	items, how = _locate(payload, config.get("items"))
 	verdict = _verdict(items, how, config, strict=True)
 	if verdict == "bad":
 		return {"ok": False, "code": "no_list", "count": None, "text": _(NO_LIST), "state": None}
@@ -539,12 +543,13 @@ def poll(row, source: EventSource | None = None) -> int:
 
 def _bad_answer(row, state: dict | None, config: dict) -> None:
 	"""A poll with no usable list: count it in the state (the cursor and seen ids stay as they
-	were, so no event is lost) and tell the owner once, at the ``BAD_POLLS_BEFORE_NOTE``-th in
-	a row. A good poll clears the count (``_save``). The routine stays on."""
+	were, so no event is lost) and, from the ``BAD_POLLS_BEFORE_NOTE``-th in a row, tell the
+	owner (``note_skipped``: once a day at most, so a note taken by another skip that day is
+	sent on a later day). A good poll clears the count (``_save``). The routine stays on."""
 	kept = dict(state) if state else {"cursor": None, "seen": [], "unprimed": True}
 	kept["bad"] = cint(kept.get("bad")) + 1
 	frappe.db.set_value(DOCTYPE, row.name, "trigger_state", json.dumps(kept), update_modified=False)
-	if kept["bad"] == BAD_POLLS_BEFORE_NOTE:
+	if kept["bad"] >= BAD_POLLS_BEFORE_NOTE:
 		label = _app_label(config.get("app"))
 		triggers.note_skipped(row.name, row.routine_owner, CHANGED_ANSWER.format(label))
 
