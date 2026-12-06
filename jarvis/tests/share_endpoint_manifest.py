@@ -169,6 +169,8 @@ _unrelated(
     allow_site_login
     ask_before_sign_in
     confirm_site_login
+    list_saved_files
+    delete_saved_file
     """,
 )
 
@@ -188,6 +190,8 @@ _unrelated(
     get_agent_limits
     search_share_targets
     list_my_apps
+    go_live
+    mark_test
     """,
 )
 
@@ -203,12 +207,22 @@ _unrelated(
 
 _unrelated(
 	"jarvis.agents.stacks.api",
-	"The stacks one agent uses (M-126 pins): its owner only, keyed by agent name, stack name and session user; the stack must be one the owner may use; no conversation lookup, so shared chat identifiers grant no authority.",
+	"Stacks the caller owns or that are shared with them, and the stacks one agent uses (M-126 pins): keyed by agent name, stack name and session user, owner-only for changes; no conversation lookup, so shared chat identifiers grant no authority.",
 	"""
     list_agent_stacks
     add_agent_stack
     change_agent_stack
     remove_agent_stack
+    list_stacks
+    get_stack
+    save_stack
+    check_stack
+    set_stack_access
+    publish_stack
+    list_stack_versions
+    get_stack_version
+    delete_stack
+    copy_aerele_stack
     """,
 )
 
