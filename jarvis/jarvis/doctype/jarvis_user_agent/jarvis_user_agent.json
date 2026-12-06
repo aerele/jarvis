@@ -35,6 +35,7 @@
   "apps",
   "files_enabled",
   "web_enabled",
+  "money_cap",
   "telegram_section",
   "telegram_enabled",
   "telegram_bot_token",
@@ -272,6 +273,14 @@
    "label": "Can search the web and read public pages",
    "default": "1",
    "description": "On: the agent can search the web and read public pages, while the site's operator switch (agents_web_enabled) is on."
+  },
+  {
+   "fieldname": "money_cap",
+   "fieldtype": "Currency",
+   "label": "Money cap",
+   "default": "0",
+   "non_negative": 1,
+   "description": "BASE-6: a change whose amount (grand total, else paid amount) is above this always waits for the owner's answer, even in a routine that runs by itself. 0 = off."
   },
   {
    "fieldname": "telegram_section",
@@ -524,7 +533,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 12:00:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

@@ -15,8 +15,9 @@ import frappe
 
 from jarvis.agents import door, runner
 from jarvis.agents import steps as S
+from jarvis.agents.steps import plan
 from jarvis.chat import user_agents
-from jarvis.tests._user_agent_helpers import OWNER
+from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER
 from jarvis.tests.test_agents_runner import ROUTINE, RUN, RUN_STEP
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Runner
 
@@ -273,6 +274,190 @@ class TestDraftAgentTry(EngineCase):
 		self.assertEqual(self.run_row(again).trigger, runner.DRY_RUN)
 		runner.execute(again)
 		self.assertEqual(self.todos(), 2)
+
+
+# Item 5: the money cap (BASE-6)
+
+
+class _Meta:
+	def __init__(self, fields):
+		self.fields = set(fields)
+
+	def has_field(self, name):
+		return name in self.fields
+
+
+class _PricedDoc:
+	"""A stand-in record: its totals are qty x rate of its rows; base total = total x rate."""
+
+	def __init__(self, doctype, fields=("grand_total", "base_grand_total", "company", "currency")):
+		self.doctype, self.meta, self.data, self.calls = doctype, _Meta(fields), {}, []
+
+	def update(self, values):
+		self.data.update(values)
+		for row in values.get("items") or []:
+			row["doctype"] = "Child"  # what Frappe does to the rows it is given
+
+	def get(self, key, default=None):
+		return self.data.get(key, default)
+
+	def set_missing_values(self):
+		self.calls.append("set_missing_values")
+
+	def calculate_taxes_and_totals(self):
+		self.calls.append("calculate_taxes_and_totals")
+		total = sum(r["qty"] * r["rate"] for r in self.data.get("items") or [])
+		self.data["grand_total"] = total
+		self.data["base_grand_total"] = total * self.data.get("conversion_rate", 1)
+
+
+class TestOverCap(EngineCase):
+	def setUp(self):
+		super().setUp()
+		# Whether ERPNext is on the test site or not: ToDo has no amount, anything else here has.
+		self._start(patch.object(plan, "_has_money", side_effect=lambda doctype: doctype != "ToDo"))
+
+	def entry(self, tool="create_doc", doctype="Sales Invoice", **args):
+		key = "values" if tool == "create_doc" else "changes"
+		return {"tool": tool, "args": {"doctype": doctype, key: args}}
+
+	def test_off_when_the_cap_is_zero_or_not_set(self):
+		with patch.object(plan, "amount_of", return_value=(10**9, "INR")):
+			self.assertEqual(plan.over_cap([self.entry()], 0), [])
+			self.assertEqual(plan.over_cap([self.entry()], -5), [])
+		self.assertEqual(plan.money_cap(None), 0.0)
+		self.assertEqual(plan.money_cap(self.agent.name), 0.0, "default 0 = off")
+
+	def test_the_agents_cap_is_read_fresh(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, plan.CAP_FIELD, 1000)
+		self.assertEqual(plan.money_cap(self.agent.name), 1000.0)
+		frappe.db.set_value(DOCTYPE, self.agent.name, plan.CAP_FIELD, -1)
+		self.assertEqual(plan.money_cap(self.agent.name), 0.0)
+
+	def test_only_a_change_above_the_cap_gets_a_line(self):
+		entries = [self.entry(), self.entry(), self.entry()]
+		amounts = iter([(5000.0, "INR"), (999.0, "INR"), (-2500.0, "INR")])
+		with patch.object(plan, "amount_of", side_effect=lambda e: next(amounts)):
+			lines = plan.over_cap(entries, 1000)
+		self.assertEqual(len(lines), 2)
+		self.assertTrue(lines[0].startswith("Change 1: Above the money cap of"), lines)
+		self.assertIn("for this agent:", lines[0])
+		self.assertIn("5,000", lines[0])
+		self.assertTrue(lines[1].startswith("Change 3:"), "a return counts by its size")
+
+	def test_an_amount_that_cannot_be_worked_out_asks(self):
+		with patch.object(plan, "amount_of", return_value=(None, None)):
+			(line,) = plan.over_cap([self.entry()], 1000)
+		self.assertIn("could not be worked out", line)
+
+	def test_a_change_with_no_amount_is_never_capped(self):
+		entries = [
+			self.entry(doctype="ToDo", description="x"),
+			{"tool": None, "args": {"doctype": "Sales Invoice", "name": "SINV-1"}},  # an upsert "use"
+			{"tool": "send_email", "args": {"doctype": "Sales Invoice", "name": "SINV-1"}},
+		]
+		with patch.object(plan, "amount_of", side_effect=AssertionError("never priced")):
+			self.assertEqual(plan.over_cap(entries, 1), [])
+
+	def test_the_amount_is_worked_out_without_saving_and_the_plan_stays_as_prepared(self):
+		values = {
+			"company": "_Test Company",
+			"customer": {plan.SLOT: "cust.name"},  # a chained value, not filled yet
+			"items": [{"item_code": "A", "qty": 2, "rate": 2500}],
+		}
+		entry = self.entry(**values)
+		before = json.dumps(entry, sort_keys=True)
+		made = []
+
+		def new_doc(doctype):
+			made.append(_PricedDoc(doctype))
+			return made[-1]
+
+		with (
+			patch.object(frappe, "new_doc", side_effect=new_doc),
+			patch.object(frappe, "get_cached_value", return_value="INR"),
+		):
+			amount, currency = plan.amount_of(entry)
+		self.assertEqual((amount, currency), (5000.0, "INR"))
+		self.assertEqual(json.dumps(entry, sort_keys=True), before, "the plan is never changed")
+		self.assertNotIn("customer", made[0].data, "a chained value is left out")
+		self.assertEqual(made[0].calls, ["set_missing_values", "calculate_taxes_and_totals"])
+
+	def test_the_company_currency_total_is_compared_when_there_is_one(self):
+		doc = _PricedDoc("Sales Invoice")
+		doc.data.update({"grand_total": 100.0, "base_grand_total": 8300.0, "currency": "USD"})
+		with patch.object(frappe, "get_cached_value", return_value="INR"):
+			self.assertEqual(plan._read_amount(doc), (8300.0, "INR"))
+		doc.data["base_grand_total"] = 0
+		self.assertEqual(plan._read_amount(doc), (100.0, "USD"))
+		paid = _PricedDoc("Payment Entry", fields=("paid_amount",))
+		paid.data["paid_amount"] = 700
+		self.assertEqual(plan._read_amount(paid), (700.0, None))
+
+	def test_a_calculation_that_fails_gives_no_amount(self):
+		def broken(doctype):
+			doc = _PricedDoc(doctype)
+			doc.calculate_taxes_and_totals = lambda: frappe.throw("Conversion rate is mandatory")
+			return doc
+
+		with patch.object(frappe, "new_doc", side_effect=broken):
+			self.assertEqual(plan.amount_of(self.entry(items=[])), (None, None))
+
+	def test_an_update_of_a_record_that_is_gone_gives_no_amount(self):
+		entry = {"tool": "update_doc", "args": {"doctype": "ToDo", "name": "nope", "changes": {}}}
+		self.assertEqual(plan.amount_of(entry), (None, None))
+
+
+class TestHasMoney(EngineCase):
+	def test_a_record_type_carries_an_amount_only_with_a_total_field(self):
+		self.assertFalse(plan._has_money("ToDo"))
+		self.assertFalse(plan._has_money("No Such Type"))
+		self.assertFalse(plan._has_money(None))
+		for doctype in ("Sales Invoice", "Payment Entry"):
+			if frappe.db.exists("DocType", doctype):  # ERPNext on this site
+				self.assertTrue(plan._has_money(doctype), doctype)
+
+
+class TestMoneyCapInARun(EngineCase):
+	"""A "Run by itself" routine whose change is above the cap parks one card; under it, it
+	writes at once. The amount itself is a stand-in (ToDo has no total)."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch.object(plan, "money_cap", return_value=1000.0))
+		self._start(patch.object(plan, "_has_money", return_value=True))
+
+	def test_above_the_cap_a_run_by_itself_waits_for_an_answer(self):
+		routine = self.routine(self.list_step(), self.write_step())  # Run by itself
+		with patch.object(plan, "amount_of", return_value=(5000.0, "INR")):
+			run = self.run_now(routine)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "waiting_approval")
+		self.assertEqual(self.todos(), 2, "nothing written before the answer")
+		card = frappe.db.get_value("Jarvis Approval Request", row.approval_request, "context_md")
+		self.assertIn("Above the money cap of", card)
+		self.approve(row.approval_request)
+		runner.resume(run, OWNER)
+		self.assertEqual(self.run_row(run).status, "completed")
+		self.assertEqual(self.todos(), 4)
+
+	def test_under_the_cap_it_writes_at_once(self):
+		routine = self.routine(self.list_step(), self.write_step())
+		with patch.object(plan, "amount_of", return_value=(999.0, "INR")):
+			run = self.run_now(routine)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertFalse(row.approval_request)
+		self.assertEqual(self.todos(), 4)
+
+	def test_a_try_shows_the_cap_line_and_never_asks(self):
+		routine = self.routine(self.list_step(), self.write_step())
+		with patch.object(plan, "amount_of", return_value=(5000.0, "INR")):
+			run = self.run_now(routine, trigger=runner.DRY_RUN)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertFalse(row.approval_request)
+		self.assertIn("Above the money cap of", row.error)
 
 
 # The inherited runner tests run in their own module, not again here.

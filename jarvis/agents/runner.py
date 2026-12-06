@@ -551,13 +551,18 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	ask = not ctx.test and bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
 	before = len(ctx.exceptions)
 	entries = plan.build(ctx)
+	# BASE-6: a change above the agent's money cap always asks, even in "Run by itself" (never a
+	# silent block). Its line goes on the card, which the approval's digest covers.
+	over = plan.over_cap(entries, plan.money_cap(ctx.agent))
+	if over and not ctx.test:
+		ask = True
 	snapshot = {
 		"run": ctx.run,
 		"ask": bool(ask and entries),
 		"request": None,
 		"items": entries,
 		"digest": None,
-		"will": plan.will(ctx.state, entries, ctx.step_no),
+		"will": [*plan.will(ctx.state, entries, ctx.step_no), *over],
 		"skipped": [],
 	}
 	ctx.state.setdefault(S.GATE_KEY, {})[str(ctx.step_no)] = snapshot
