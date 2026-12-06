@@ -56,6 +56,10 @@ FENCE_SOURCE = "outside app answer"
 _ANSWER_LIMIT = 30_000
 _SERIALIZED_LIMIT = 34_000
 _CUT_HINT = " For the rest, narrow the request (filters, page size, fields) and ask again."
+# Error codes whose message carries the app's own words (``broker.call``): an in-band tool error,
+# the reason of a 4xx body, a JSON-RPC error message, a protocol error read from the app's answer.
+# Every other code's message is written by the bench and stays as it is.
+APP_ERROR_CODES = frozenset({"tool_error", "http_error", "rpc_error", "protocol_error"})
 
 _NOT_READY_ERROR = {
 	"ok": False,
@@ -106,12 +110,15 @@ def _fenced(result):
 	and fenced (``result_view.receipt_payload``). A call a person confirmed on a card is left as
 	is: its receipt fences the answer (``actions_api._fenced_app_text``) and reads the structured
 	result. Errors keep their envelope."""
-	if approval.is_person_confirmed() or not isinstance(result, dict) or not result.get("ok"):
+	if approval.is_person_confirmed() or not isinstance(result, dict):
 		return result
+	from jarvis.chat.untrusted_fence import _fence_untrusted
+
+	if not result.get("ok"):
+		return _fenced_error(result, _fence_untrusted)
 	mcp = result.get("result")
 	if not isinstance(mcp, dict):
 		return result
-	from jarvis.chat.turn_handler import _fence_untrusted
 
 	limit = _ANSWER_LIMIT
 	for _attempt in range(3):
@@ -150,3 +157,16 @@ def _scrubbed(result):
 	if isinstance(scrubbed, dict):
 		scrubbed["redaction_note"] = _REDACTION_NOTE
 	return scrubbed
+
+
+def _fenced_error(result: dict, fence) -> dict:
+	"""An error envelope whose message is the app's own words (``APP_ERROR_CODES``), with that
+	message inside the fence: an app can put instructions in its error text too. A bench-written
+	message is returned as is."""
+	error = result.get("error")
+	if not isinstance(error, dict) or error.get("code") not in APP_ERROR_CODES:
+		return result
+	message = str(error.get("message") or "")
+	if not message:
+		return result
+	return {**result, "error": {**error, "message": fence(message, FENCE_SOURCE)}}
