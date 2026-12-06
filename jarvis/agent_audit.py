@@ -16,6 +16,7 @@ Two transactional invariants, both from plan-check:
 """
 
 import difflib
+from contextlib import contextmanager
 
 import frappe
 
@@ -58,14 +59,47 @@ AGENT_WRITE_FIELDS = (
 )
 
 
-def record_write(actor, tool, args, result, outcome, provenance, provenance_name="", ref_doctype=None):
+# BASE-8: the user agent a write is made for, set around a confirm by ``agent_scope``.
+_AGENT_KEY = "jarvis_write_agent"
+
+
+@contextmanager
+def agent_scope(agent: str | None):
+	"""Stamp every ``record_write`` inside the block with user agent ``agent`` (its row
+	name). A None ``agent`` keeps whatever an outer block set. Restored on exit."""
+	previous = getattr(frappe.local, _AGENT_KEY, None)
+	if agent:
+		setattr(frappe.local, _AGENT_KEY, agent)
+	try:
+		yield
+	finally:
+		setattr(frappe.local, _AGENT_KEY, previous)
+
+
+def current_agent() -> str | None:
+	"""The user agent the write in progress is for, with no query: an ``agent_scope``
+	around a confirmed card, or the routine step the runner is driving
+	(``frappe.flags.agent_routine_agent``). None for any other write."""
+	scoped = getattr(frappe.local, _AGENT_KEY, None)
+	if scoped:
+		return scoped
+	if frappe.flags.get("in_agent_routine"):
+		name = frappe.flags.get("agent_routine_agent")
+		return name if isinstance(name, str) and name else None
+	return None
+
+
+def record_write(
+	actor, tool, args, result, outcome, provenance, provenance_name="", ref_doctype=None, agent=None
+):
 	"""Insert one metadata-only ``Jarvis Agent Write`` row for an agent write.
 
 	Best-effort: never raises and never commits, so it is safe to call from
 	inside a tool's request without risking the tool's own transaction. A bulk
 	call collapses to ONE row carrying ``bulk_count`` (the batch card is the
 	human checkpoint, not N audit rows). Returns the new row name, or ``None``
-	when anything went wrong (already logged)."""
+	when anything went wrong (already logged). ``agent``: the user agent row name; by
+	default ``current_agent()`` (BASE-8: the agent's Activity list reads it)."""
 	try:
 		from jarvis.api import _BULK_ARG_KEYS, _bulk_len, _is_bulk_call
 		from jarvis.audit import _ref
@@ -118,6 +152,7 @@ def record_write(actor, tool, args, result, outcome, provenance, provenance_name
 				"ref_doctype": ref_doctype or "",
 				"ref_name": ref_name or "",
 				"bulk_count": bulk_count,
+				"agent": agent or current_agent() or "",
 				"at": frappe.utils.now(),
 			}
 		)

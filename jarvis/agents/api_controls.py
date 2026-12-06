@@ -1,4 +1,5 @@
-"""Owner controls for user agents: the site's "Pause all agents" switch (BASE-7).
+"""Owner controls for user agents: the site's "Pause all agents" switch (BASE-7) and
+each agent's Activity list (BASE-8).
 
 Every endpoint returns ``{"ok": True, "data": ...}`` or throws, like the other agents
 APIs. Reading the switch is open to every Jarvis user (the Agents page shows a banner);
@@ -10,16 +11,23 @@ The switch lives in ``Jarvis Settings`` (``agents_paused``, ``agents_paused_by``
 next chat turn, routine start, channel message and tool call. A pause also stops every
 routine run still queued, running or waiting for an answer. Each change leaves an
 ``Info`` comment on Jarvis Settings: who, when, on or off, and the reason if given.
+
+The Activity list reads ``Jarvis Agent Write``: one metadata row per ERP write, stamped
+with the user agent (``agent``) by ``agent_audit`` for a confirmed chat or Telegram card
+and for every routine step. It shows what was changed, on which record, and who approved
+it, or "Run by itself" for a routine set to run on its own.
 """
 
 from __future__ import annotations
 
 import frappe
 from frappe import _
+from frappe.query_builder import Order
 from frappe.utils import cint, now_datetime
 
+from jarvis.agents import access
 from jarvis.chat import user_agents
-from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
+from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
 SETTINGS = user_agents.SETTINGS
 PAUSE_FIELDS = (user_agents.PAUSE_FLAG, "agents_paused_by", "agents_paused_at")
@@ -28,6 +36,40 @@ MAX_REASON = 140
 RUN = "Jarvis Routine Run"
 PAUSED_RUN = "Stopped: all agents were paused on this site."
 REALTIME_EVENT = "jarvis_agents_paused"
+
+AGENT_WRITE = "Jarvis Agent Write"
+ROUTINE = "Jarvis Routine"
+# What the Activity list shows: writes that changed something or tried to. A discarded
+# card and a write the risk guard refused changed nothing.
+ACTIVITY_OUTCOMES = ("applied", "partial", "failed")
+# Provenances where nobody looked at the change first (``agent_audit.PROVENANCES``).
+RUN_BY_ITSELF = frozenset({"auto_apply", "auto_mode", "macro", "skill"})
+ROUTINE_PROVENANCES = ("auto_apply", "approval")
+CHANGE_WORDS = {
+	"create_doc": "Created",
+	"update_doc": "Updated",
+	"submit_doc": "Submitted",
+	"cancel_doc": "Cancelled",
+	"amend_doc": "Amended",
+	"delete_doc": "Deleted",
+	"run_method": "Ran an action",
+	"run_import": "Imported",
+	"apply_workflow_action": "Moved in its workflow",
+	"send_email": "Sent an email",
+	"add_comment": "Commented",
+	"update_comment": "Edited a comment",
+	"share_doc": "Shared",
+	"unshare_doc": "Stopped sharing",
+	"assign_to": "Assigned",
+	"unassign_from": "Removed an assignment",
+	"add_tag": "Tagged",
+	"remove_tag": "Removed a tag",
+	"attach_to_doc": "Attached a file",
+	"call_connector": "Used a connected app",
+}
+DEFAULT_PAGE = 20
+MAX_PAGE = 50
+NO_ACTIVITY_ACCESS = "You cannot see this agent's activity."
 
 
 def _ok(data) -> dict:
@@ -140,3 +182,117 @@ def _audit(user: str, paused: bool, reason: str, stopped: int) -> None:
 	frappe.logger("jarvis.agents").info(
 		f"agents pause set to {int(paused)} by {user}; runs stopped: {stopped}"
 	)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str = DEFAULT_PAGE) -> dict:
+	"""``data``: ``{rows: [ActivityRow], has_more, scope}``, newest first, for agent
+	``agent`` (its row name). ``scope`` is ``"all"`` for the agent's owner and for Jarvis
+	admins, and ``"mine"`` for a person the agent is shared with: they see only the
+	changes they made through it. Anyone else gets ``frappe.PermissionError``.
+
+	ActivityRow: ``{name, at, change, tool, outcome, count, record: {doctype, name} | None,
+	approved_by, approved_by_name, run_by_itself, by, by_name, run, routine_title}``.
+	``record.name`` is empty when the owner may not read a record another person changed."""
+	user = frappe.session.user
+	scope = _activity_scope(agent, user)
+	start = max(cint(start), 0)
+	size = min(max(cint(page_length) or DEFAULT_PAGE, 1), MAX_PAGE)
+	rows = _activity_rows(agent, user if scope == "mine" else None, start, size + 1)
+	admin = has_jarvis_admin_access(user)
+	return _ok(
+		{
+			"rows": [_activity_row(r, user, admin) for r in rows[:size]],
+			"has_more": len(rows) > size,
+			"scope": scope,
+		}
+	)
+
+
+def _activity_scope(agent: str, user: str) -> str:
+	if not agent or not isinstance(agent, str) or not frappe.db.exists(user_agents.DOCTYPE, agent):
+		frappe.throw(_(NO_ACTIVITY_ACCESS), frappe.PermissionError)
+	if access.may_edit(agent, user) or has_jarvis_admin_access(user):
+		return "all"
+	if access.reaches(
+		frappe.db.get_value(
+			user_agents.DOCTYPE, agent, ["name", "owner", "visibility", "is_draft"], as_dict=True
+		),
+		user,
+	):
+		return "mine"
+	frappe.throw(_(NO_ACTIVITY_ACCESS), frappe.PermissionError)
+
+
+def _activity_rows(agent: str, only_actor: str | None, start: int, limit: int) -> list:
+	"""One read with explicit joins: the agent's write rows (indexed ``agent``), each with
+	its routine run and routine title when a routine made it. The caller checked access,
+	so this reads the audit table directly (no role but the admins reads it in Desk)."""
+	aw = frappe.qb.DocType(AGENT_WRITE)
+	run = frappe.qb.DocType(RUN)
+	routine = frappe.qb.DocType(ROUTINE)
+	query = (
+		frappe.qb.from_(aw)
+		.left_join(run)
+		.on((run.name == aw.provenance_name) & aw.provenance.isin(ROUTINE_PROVENANCES))
+		.left_join(routine)
+		.on(routine.name == run.routine)
+		.select(
+			aw.name,
+			aw.at,
+			aw.actor,
+			aw.actor_name,
+			aw.tool,
+			aw.outcome,
+			aw.provenance,
+			aw.ref_doctype,
+			aw.ref_name,
+			aw.bulk_count,
+			run.name.as_("run"),
+			routine.title.as_("routine_title"),
+		)
+		.where(aw.agent == agent)
+		.where(aw.outcome.isin(ACTIVITY_OUTCOMES))
+		.orderby(aw.at, order=Order.desc)
+		.orderby(aw.name, order=Order.desc)
+		.limit(limit)
+		.offset(start)
+	)
+	if only_actor:
+		query = query.where(aw.actor == only_actor)
+	return query.run(as_dict=True)
+
+
+def _activity_row(row, viewer: str, admin: bool) -> dict:
+	by_itself = row.provenance in RUN_BY_ITSELF
+	record = None
+	if row.ref_doctype:
+		name = row.ref_name or ""
+		if name and row.actor != viewer and not admin and not _may_read(row.ref_doctype, name, viewer):
+			name = ""  # HR-6: another person's record the viewer may not read
+		record = {"doctype": row.ref_doctype, "name": name}
+	return {
+		"name": row.name,
+		"at": str(row.at) if row.at else None,
+		"change": _(CHANGE_WORDS.get(row.tool, "Changed")),
+		"tool": row.tool,
+		"outcome": row.outcome,
+		"count": cint(row.bulk_count) or None,
+		"record": record,
+		"approved_by": None if by_itself else row.actor,
+		"approved_by_name": None if by_itself else (row.actor_name or row.actor),
+		"run_by_itself": by_itself,
+		"by": row.actor,
+		"by_name": row.actor_name or row.actor,
+		"run": row.run or None,
+		"routine_title": row.routine_title or None,
+	}
+
+
+def _may_read(doctype: str, name: str, user: str) -> bool:
+	try:
+		return bool(frappe.has_permission(doctype, "read", doc=name, user=user))
+	except Exception:
+		# A deleted record or a doctype that is gone: say nothing about it.
+		return False
