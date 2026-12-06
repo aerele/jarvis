@@ -495,17 +495,33 @@ def _count_account_failure(channel, account) -> None:
 
 
 def _admit(agent_name: str, user: str) -> str | None:
-	"""``door.admit`` as one channel message; the refusal sentence, or None."""
+	"""``door.admit`` as one channel message; the refusal sentence, or None.
+
+	Then the web chat's sync check (``user_agents.refuse_unusable``, as ``refuse_send``): an
+	agent whose current settings are not on the runtime (Pending or Failed) takes no message,
+	so a Telegram turn never runs on a tool list the site has taken back (a pool change that
+	removed the goal tools, say). The run it counted is given back. The plugin answers every
+	refused message, so the sentence goes out on each one, like the door's own refusals."""
 	from jarvis.agents import door
 
 	try:
-		door.admit(agent_name, user, kind="channel")
+		receipt = door.admit(agent_name, user, kind="channel")
 	except (frappe.PermissionError, frappe.ValidationError) as exc:
-		frappe.clear_messages()
-		# The text may hold HTML (frappe.throw): send plain, short words only.
-		text = " ".join(strip_html(str(exc)).split())[:MAX_HINT]
-		return text or _("This agent cannot run right now. Try again later.")
+		return _refusal(exc)
+	try:
+		row = frappe.db.get_value(AGENT, agent_name, ["enabled", "sync_status"], as_dict=True)
+		user_agents.refuse_unusable(row or frappe._dict())
+	except user_agents.UserAgentUnavailableError as exc:
+		door.refund(receipt)
+		return _refusal(exc)
 	return None
+
+
+def _refusal(exc: Exception) -> str:
+	frappe.clear_messages()
+	# The text may hold HTML (frappe.throw): send plain, short words only.
+	text = " ".join(strip_html(str(exc)).split())[:MAX_HINT]
+	return text or _("This agent cannot run right now. Try again later.")
 
 
 def _write_row(session_key: str, user: str) -> None:
