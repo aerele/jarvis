@@ -714,15 +714,22 @@ function tableNote(t) {
 				{{ card.action === "update" ? "Change routine" : "Save routine" }} ·
 				{{ card.action === "update" ? card.current_title : card.title }}
 			</div>
-			<div
-				v-if="card.action === 'update' && card.title !== card.current_title"
-				class="jv-pc-kv"
-			>
-				<span>New title</span><b>{{ card.title }}</b>
-			</div>
-			<div v-if="card.action === 'update'" class="jv-pc-kv">
-				<span>Now</span><b>{{ card.before }}</b>
-			</div>
+			<!-- An update: what changes, before and after (the server's diff); an older card has
+			     no diff and shows the new title and what it was. -->
+			<template v-if="card.action === 'update' && card.diff?.length">
+				<div v-for="(d, i) in card.diff" :key="'rd' + i" class="jv-pc-kv">
+					<span>{{ d.label }}</span
+					><b>{{ d.from }} → {{ d.to }}</b>
+				</div>
+			</template>
+			<template v-else-if="card.action === 'update'">
+				<div v-if="card.title !== card.current_title" class="jv-pc-kv">
+					<span>New title</span><b>{{ card.title }}</b>
+				</div>
+				<div class="jv-pc-kv">
+					<span>Now</span><b>{{ card.before }}</b>
+				</div>
+			</template>
 			<div class="jv-pc-kv">
 				<span>Agent</span><b>{{ card.agent_name }}</b>
 			</div>

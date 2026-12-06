@@ -149,7 +149,8 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			{"agent": self.agent.name, "routine": other, "title": "Quotation follow-up", "steps": NOTE_STEPS},
 		)
 		self.assertIn("already have a routine with this title", message)
-		self.update(routine=other, title="Second", steps=NOTE_STEPS)
+		# Something must change (a call that changes nothing parks no card); its own title is kept.
+		self.update(routine=other, title="Second", steps=NOTE_STEPS, ask_first=True)
 		self.assertEqual(frappe.db.get_value(ROUTINE, other, "title"), "Second")
 
 	def test_a_routine_of_another_agent_is_refused(self):
@@ -346,3 +347,300 @@ class TestRoutineUpdateGuide(base.BuilderCase):
 		guide = builder.guide_text()
 		self.assertLess(len(guide), 8000)
 		self.assertIn("save again with `routine=", guide)
+
+
+class TestPartialChangeFromTheMainChat(UpdateCase):
+	"""Live 2026-12-07: "Change the Overdue digest routine to run at 10am" in the main chat. The
+	model sent ``save_routine`` with an own-chat ``action`` and was sent away; it could not read
+	the steps to re-send them. Now ``routine`` plus only what changes parks the update card: the
+	server keeps the stored steps, title, trigger settings and ``ask_first`` the call leaves out."""
+
+	def stored(self):
+		return frappe.db.get_value(
+			ROUTINE,
+			self.name,
+			["title", "trigger_type", "cron", "timezone", "ask_first", "enabled", "version"],
+			as_dict=True,
+		)
+
+	def when(self, cron, timezone):
+		return builder._when_words({"trigger_type": "schedule", "cron": cron, "timezone": timezone})
+
+	def test_a_schedule_only_change_keeps_the_steps_and_the_days(self):
+		before = self.stored()
+		steps = self.steps_of(self.name)
+		card, sealed, _r = self.update(
+			routine=self.name, trigger={"type": "schedule", "cron": "0 10 * * 1-5"}
+		)
+		after = self.stored()
+		self.assertEqual(self.steps_of(self.name), steps, "the steps are kept")
+		self.assertEqual(len(sealed["steps"]), len(steps), "the sealed call carries the stored steps")
+		self.assertEqual((after.trigger_type, after.cron), ("schedule", "0 10 * * 1-5"))
+		self.assertEqual(after.timezone, before.timezone, "a setting the call left out stays")
+		self.assertEqual((after.title, after.ask_first), (before.title, before.ask_first))
+		self.assertEqual(after.enabled, 0)
+		self.assertEqual(after.version, before.version + 1, "how it starts changed")
+		self.assertEqual(
+			card["diff"],
+			[
+				{
+					"label": "When",
+					"from": self.when("0 9 * * 1-5", before.timezone),
+					"to": self.when("0 10 * * 1-5", before.timezone),
+				}
+			],
+		)
+
+	def test_a_setting_the_call_clears_is_cleared_at_confirm(self):
+		# The merge is for the model's call only: the sealed call is final, so a cleared timezone
+		# does not come back from the stored row at the card or at Confirm.
+		frappe.db.set_value(ROUTINE, self.name, "timezone", "Asia/Kolkata", update_modified=False)
+		card, sealed, _r = self.update(routine=self.name, trigger={"timezone": ""})
+		self.assertNotIn("timezone", sealed["trigger"])
+		self.assertTrue(card["diff"], "the card shows the change it makes")
+		self.assertFalse(self.stored().timezone)
+		self.assertEqual(self.stored().cron, "0 9 * * 1-5")
+
+	def test_a_trigger_without_its_type_keeps_the_stored_kind(self):
+		self.update(routine=self.name, trigger={"cron": "0 10 * * 1"})
+		self.assertEqual((self.stored().trigger_type, self.stored().cron), ("schedule", "0 10 * * 1"))
+
+	def test_a_wrong_day_shows_before_and_after_on_the_card(self):
+		tz = self.stored().timezone
+		card, _sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "trigger": {"cron": "0 10 * * *"}},
+		)
+		self.assertEqual(card["diff"][0]["from"], self.when("0 9 * * 1-5", tz))
+		self.assertEqual(card["diff"][0]["to"], self.when("0 10 * * *", tz))
+		line = f"When: {card['diff'][0]['from']} → {card['diff'][0]['to']}"
+		self.assertIn(line, telegram_cards.self_card_text(card))
+
+	def test_an_ask_first_only_change(self):
+		before = self.stored()
+		self.assertEqual(before.ask_first, 1)
+		steps = self.steps_of(self.name)
+		card, _sealed, _r = self.update(routine=self.name, ask_first=False)
+		self.assertEqual(
+			card["diff"], [{"label": "Changes", "from": "Asks you first", "to": "Runs by itself"}]
+		)
+		self.assertIs(card["ask_first_off"], True)
+		after = self.stored()
+		self.assertEqual(self.steps_of(self.name), steps)
+		self.assertEqual((after.ask_first, after.cron), (0, before.cron))
+		self.assertEqual(after.version, before.version + 1)
+
+	def test_a_title_only_change_keeps_the_version(self):
+		before = self.stored()
+		card, _sealed, _r = self.update(routine=self.name, title="Quotes")
+		self.assertEqual(card["diff"], [{"label": "Title", "from": "Quotation follow-up", "to": "Quotes"}])
+		self.assertEqual(self.stored().title, "Quotes")
+		self.assertEqual(self.stored().version, before.version, "a title is not what it does")
+
+	def test_by_its_exact_title_and_by_its_id(self):
+		self.update(routine="Quotation follow-up", ask_first=False)
+		self.assertEqual(self.stored().ask_first, 0)
+		self.update(routine=self.name, ask_first=True)
+		self.assertEqual(self.stored().ask_first, 1)
+		self.assertEqual(frappe.db.count(ROUTINE), 1)
+
+	def test_the_card_shows_changed_steps_and_title(self):
+		card, _sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "title": "Quotes, fixed", "steps": NOTE_STEPS},
+		)
+		self.assertEqual(
+			card["diff"],
+			[
+				{"label": "Title", "from": "Quotation follow-up", "to": "Quotes, fixed"},
+				{"label": "Steps", "from": "3 steps", "to": "1 step"},
+			],
+		)
+
+	def test_a_routine_that_was_on_is_saved_off(self):
+		routine_store.set_enabled(self.name, True, owner=OWNER)
+		card, _sealed, _r = self.update(routine=self.name, trigger={"cron": "0 10 * * 1-5"})
+		self.assertIs(card["was_on"], True)
+		self.assertEqual(self.stored().enabled, 0)
+
+	def test_a_call_that_changes_nothing_parks_no_card(self):
+		for extra in ({}, {"title": "Quotation follow-up"}, {"trigger": {"cron": "0 9 * * 1-5"}}):
+			with self.subTest(extra=extra):
+				message = self.refused(
+					"save_routine", {"agent": self.agent.name, "routine": self.name, **extra}
+				)
+				self.assertEqual(message, builder.NOTHING_CHANGES)
+
+	def test_two_routines_with_the_title_ask_which_one(self):
+		twin = frappe.get_doc(
+			{
+				"doctype": ROUTINE,
+				"agent": self.agent.name,
+				"title": "Quotation follow-up",
+				"routine_owner": OWNER,
+				"owner": OWNER,
+				"trigger_type": "manual",
+			}
+		)
+		twin.db_insert()
+		message = self.refused(
+			"save_routine", {"agent": self.agent.name, "routine": "Quotation follow-up", "ask_first": False}
+		)
+		self.assertTrue(message.startswith("More than one of your routines on this agent"), message)
+		self.assertIn(self.name, message)
+		self.assertIn(twin.name, message)
+		self.assertEqual(self.stored().ask_first, 1, "never a guess")
+
+	def test_another_persons_routine_reads_as_not_found(self):
+		theirs = frappe.get_doc(
+			{
+				"doctype": ROUTINE,
+				"agent": self.agent.name,
+				"title": "Theirs",
+				"routine_owner": OTHER,
+				"owner": OTHER,
+				"trigger_type": "manual",
+			}
+		)
+		theirs.db_insert()
+		for ref in (theirs.name, "Theirs", "no-such-routine"):
+			with self.subTest(ref=ref):
+				message = self.refused(
+					"save_routine", {"agent": self.agent.name, "routine": ref, "ask_first": True}
+				)
+				self.assertEqual(message, builder.ROUTINE_NOT_FOUND)
+		self.assertIn("propose_agent", builder.ROUTINE_NOT_FOUND)
+
+	def test_propose_with_only_the_routine_returns_it_in_the_form_save_takes(self):
+		out = self.tool("propose_routine", agent=self.agent.name, routine="Quotation follow-up")
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["routine"], self.name)
+		self.assertEqual(len(out["steps"]), 3)
+		self.assertTrue(all({"step", "params", "out", "label"} <= set(s) for s in out["steps"]))
+		self.assertEqual((out["trigger"]["type"], out["trigger"]["cron"]), ("schedule", "0 9 * * 1-5"))
+		self.assertIs(out["ask_first"], True)
+		self.assertIn(builder.SWITCH_ON_MAIN, out["note"])
+		# Its answer, sent back with only the cron changed, is a valid update.
+		again = self.tool(
+			"propose_routine",
+			agent=self.agent.name,
+			routine=self.name,
+			steps=out["steps"],
+			trigger={**out["trigger"], "cron": "0 10 * * 1-5"},
+		)
+		self.assertTrue(again["valid"], again)
+		self.assertEqual(len(self.steps_of(self.name)), 3, "propose never writes")
+
+
+class TestMainChatRefusalsTeachTheRoute(UpdateCase):
+	"""Every routine refusal the main chat can hit names the call that works there."""
+
+	def test_each_own_chat_action_teaches_its_main_chat_route(self):
+		from jarvis.agents import self_routines
+
+		expected = {
+			"schedule": self_routines.MAIN_CHANGE,
+			"ask_first": self_routines.MAIN_CHANGE,
+			"by_itself": self_routines.MAIN_CHANGE,
+			"on": self_routines.MAIN_ON,
+			"run": self_routines.MAIN_RUN,
+			"off": self_routines.MAIN_OTHER,
+			"stop": self_routines.MAIN_OTHER,
+			"delete": self_routines.MAIN_OTHER,
+			"send_to": self_routines.MAIN_OTHER,
+		}
+		for action, words in expected.items():
+			with self.subTest(action=action):
+				message = self.refused(
+					"save_routine",
+					{
+						"action": action,
+						"agent": self.agent.name,
+						"routine": "Quotation follow-up",
+						"trigger": {"type": "schedule", "cron": "0 10 * * 1-5"},
+					},
+				)
+				self.assertEqual(message, words)
+		self.assertIn("propose_routine with agent, routine", self_routines.MAIN_CHANGE)
+		self.assertIn("save_routine with the same arguments and no action", self_routines.MAIN_CHANGE)
+		self.assertIn("try_routine", self_routines.MAIN_RUN)
+		self.assertEqual(len(self.steps_of(self.name)), 3)
+
+	def test_switching_on_from_the_main_chat_says_where_to_switch_it_on(self):
+		from jarvis.agents import self_routines
+
+		message = self.refused("save_routine", {"action": "on", "routine": self.name})
+		self.assertIn("Open the agent, then its Routines, and switch it on.", message)
+		self.assertIn("cannot be switched on from the main chat", message)
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 0)
+		self.assertEqual(
+			self_routines.SWITCH_ON_WHERE, "Open the agent, then its Routines, and switch it on."
+		)
+
+	def test_the_reads_teach_their_route(self):
+		from jarvis.agents import self_routines
+		from jarvis.exceptions import MainChatRoutineRefused
+
+		for action, words in (("list", self_routines.MAIN_LIST), ("runs", self_routines.MAIN_RUNS)):
+			with self.subTest(action=action), _as(OWNER), self.assertRaises(MainChatRoutineRefused) as caught:
+				builder.propose_routine(action=action)
+			self.assertEqual(str(caught.exception), words)
+		self.assertIn("propose_agent with no details", self_routines.MAIN_LIST)
+		# A change action on the read tool teaches the change route, without raising.
+		with _as(OWNER):
+			out = builder.propose_routine(action="schedule", agent=self.agent.name, routine=self.name)
+		self.assertEqual(out["problems"], [self_routines.MAIN_CHANGE])
+		# A read action on the save tool names the read call.
+		message = self.refused("save_routine", {"action": "list"})
+		self.assertEqual(message, self_routines.MAIN_LIST)
+
+	def test_a_missing_agent_names_where_to_find_it(self):
+		message = self.refused("save_routine", {"routine": self.name, "ask_first": False})
+		self.assertIn("propose_agent with no details", message)
+
+	def test_a_routine_started_another_way_says_where_to_change_it(self):
+		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "webhook")
+		message = self.refused(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "ask_first": False}
+		)
+		self.assertEqual(message, builder.UPDATE_OTHER_TRIGGER)
+		self.assertIn("open the agent, then its Routines", message)
+
+
+class TestWhereToSwitchOn(UpdateCase):
+	"""After a save the model offered "say the word and I'll switch it on" and then called the
+	own-chat ``on`` action from the main chat. The note now says where it is switched on."""
+
+	def setUp(self):
+		super().setUp()
+		from jarvis.tools import _own_records
+
+		# A mark left by an earlier test would read as an agent's chat.
+		frappe.flags.pop(_own_records.CONFIRM_FLAG, None)
+
+	def test_a_main_chat_save_says_the_person_switches_it_on_in_routines(self):
+		out = self.tool("save_routine", agent=self.agent.name, title="Fresh", steps=NOTE_STEPS)
+		self.assertEqual(out["note"], f"{builder.SAVED} {builder.SWITCH_ON_MAIN}")
+		self.assertIn("Open the agent, then its Routines, and switch it on.", out["note"])
+		self.assertNotIn("Offer to switch it on", out["note"])
+
+	def test_a_main_chat_update_says_the_same(self):
+		_card, sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "ask_first": False}
+		)
+		out = self.tool("save_routine", **sealed)
+		self.assertEqual(out["note"], f"{builder.UPDATED} {builder.SWITCH_ON_MAIN}")
+		self.assertEqual(out["enabled"], 0)
+
+	def test_a_confirm_from_an_agent_chat_names_the_on_action(self):
+		from jarvis.tools import _own_records
+
+		before = frappe.flags.get(_own_records.CONFIRM_FLAG)
+		frappe.flags[_own_records.CONFIRM_FLAG] = True
+		try:
+			# The body itself (the flag also marks the request for the registry's agent checks).
+			with _as(OWNER):
+				out = builder.save_routine(agent=self.agent.name, title="Fresh", steps=NOTE_STEPS)
+		finally:
+			frappe.flags[_own_records.CONFIRM_FLAG] = before
+		self.assertEqual(out["note"], f"{builder.SAVED} {builder.SWITCH_ON_HERE}")

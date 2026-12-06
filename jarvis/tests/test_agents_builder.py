@@ -1345,8 +1345,9 @@ class TestRoutineSaveCard(CardCase):
 		private = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Private one")
 		missing = self.tool("propose_routine", user=OTHER, agent="no-such-agent", **SALES_ARGS)
 		hidden = self.tool("propose_routine", user=OTHER, agent=private.name, **SALES_ARGS)
-		self.assertEqual(missing["problems"], [NOT_FOUND])
-		self.assertEqual(hidden["problems"], [NOT_FOUND])
+		self.assertEqual(missing["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
+		self.assertEqual(hidden["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
+		self.assertTrue(builder.ROUTINE_AGENT_NOT_FOUND.startswith(NOT_FOUND))
 
 	def test_an_agent_is_found_by_id_or_by_its_unique_name(self):
 		agent = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Names Unique")
@@ -1366,12 +1367,12 @@ class TestRoutineSaveCard(CardCase):
 		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin")
 		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin")
 		out = self.tool("propose_routine", agent="Twin", **SALES_ARGS)
-		self.assertEqual(out["problems"], [NOT_FOUND])
+		self.assertEqual(out["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
 
 	def test_another_persons_agent_name_is_not_found(self):
 		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Hers Alone")
 		out = self.tool("propose_routine", user=OTHER, agent="Hers Alone", **SALES_ARGS)
-		self.assertEqual(out["problems"], [NOT_FOUND])
+		self.assertEqual(out["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
 
 	def test_routine_cap_per_owner_per_agent(self):
 		row = {

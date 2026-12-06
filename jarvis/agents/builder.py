@@ -55,6 +55,8 @@ MAX_NAME = 140  # Jarvis User Agent.agent_name
 MAX_TITLE = 140  # Jarvis Routine.title
 MAX_LABEL = 140  # a routine step's label
 NOT_FOUND = "This agent was not found, or it is not shared with you."
+# The routine tools' agent miss: the same words for every miss, plus where the ids are.
+ROUTINE_AGENT_NOT_FOUND = NOT_FOUND + " propose_agent with no details lists the person's agents."
 OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
 NEW_IS_DRAFT = "A new agent starts as a draft. Save it first, test it, then take it live."
 DRAFT_LINE = "Draft: only you can chat with it; its routines do not run"
@@ -355,7 +357,11 @@ def precheck(tool: str, args: dict) -> dict:
 	if tool == "save_agent":
 		return _agent_call(user, spec)[0]
 	# The gate seals the routine's state as it is now; a ``seen`` from the model never counts.
-	return _routine_call(user, {**spec, "seen": None})[0]
+	call, draft = _routine_call(user, {**spec, "seen": None})
+	if (target := draft["target"]) and not _update_diff(target, draft["values"], draft["steps"]):
+		# A card would only switch the routine off: say what an update takes instead.
+		frappe.throw(_(NOTHING_CHANGES))
+	return call
 
 
 def _check_agent(user: str, spec: dict, fields: dict):
@@ -759,10 +765,14 @@ def propose_routine(**spec) -> dict:
 	neither a template nor steps it answers how to build one (``routine_guide``)."""
 	if action := self_routines.action_of(spec):
 		if action not in self_routines.READ_ACTIONS:
-			return {"valid": False, "problems": [_("Use the save action for {0}.").format(action)]}
+			main = user_agents.agent_context() is None
+			words = (
+				self_routines.main_chat_words(action) if main else _(self_routines.CHANGE_WITH).format(action)
+			)
+			return {"valid": False, "problems": [words]}
 		return self_routines.read(action, spec.get("routine"))
 	user = _begin(routine=True)
-	if spec.get("template") is None and not spec.get("steps"):
+	if spec.get("template") is None and not spec.get("steps") and not spec.get("routine"):
 		return {
 			"valid": False,
 			"problems": ["Give a template, or the steps of the routine."],
@@ -771,7 +781,7 @@ def propose_routine(**spec) -> dict:
 			"note": _NOT_SAVED,
 		}
 	try:
-		draft = _routine_draft(user, {**spec, "seen": None})
+		call, draft = _routine_call(user, {**spec, "seen": None})
 	except step_registry.VagueSteps as e:
 		return {
 			"valid": False,
@@ -784,11 +794,7 @@ def propose_routine(**spec) -> dict:
 		return {"valid": False, "problems": [_plain(e)], "plain_steps": [], "note": _NOT_SAVED}
 	target = draft["target"]
 	update = {"routine": target.name, "current_title": target.title} if target else {}
-	note = (
-		_(UPDATE_PROPOSED).format(target.title)
-		if target
-		else "Nothing is saved. A saved routine is switched off; switch it on for the person when asked."
-	)
+	note = _(UPDATE_PROPOSED).format(target.title) if target else _(PROPOSED)
 	return {
 		"valid": True,
 		"problems": [],
@@ -796,13 +802,14 @@ def propose_routine(**spec) -> dict:
 		"title": draft["values"]["title"],
 		"agent": draft["values"]["agent"],
 		"when": _when_words(draft["values"]),
+		# The trigger and ask_first as save_routine takes them: a change of only the time edits
+		# this trigger and keeps its days (live 2026-12-07: "every Monday" came back daily).
+		"trigger": call["trigger"],
+		"ask_first": call["ask_first"],
 		"changes": step_words.changes_words(draft["values"]["ask_first"]),
 		"plain_steps": _plain_steps(draft["steps"]),
-		"steps": [
-			{"step": s["step"], "label": s["label"], "params": json.loads(s["params_json"]), "out": s["out"]}
-			for s in draft["steps"]
-		],
-		"note": note,
+		"steps": call["steps"],
+		"note": note + " " + _(switch_on_words()),
 	}
 
 
@@ -815,7 +822,7 @@ def save_routine(**spec) -> dict:
 		if action in self_routines.NO_CARD:
 			return self_routines.change_now(action, spec.get("routine"))
 		if action in self_routines.READ_ACTIONS:
-			frappe.throw(_("Use propose_routine to read routines."))
+			frappe.throw(_(self_routines.READ_WITH).format(action))
 		_begin()
 		return self_routines.apply(spec)
 	user = _begin()
@@ -843,24 +850,62 @@ def save_routine(**spec) -> dict:
 		"enabled": 0,
 		"updated": bool(target),
 		"spa_route": spa_route(draft["values"]["agent"]),
-		"note": _(UPDATED) if target else "Saved and switched off. Offer to switch it on or run it now.",
+		"note": (_(UPDATED) if target else _(SAVED)) + " " + _(switch_on_words(confirmed=True)),
 	}
+
+
+def switch_on_words(confirmed: bool = False) -> str:
+	"""Where a saved routine is switched on, for the chat that asked: the agent's own chat has the
+	``on`` action (a card); the main chat has none (Amendments 23 (d)), so the person does it on the
+	agent's Routines. ``confirmed``: in a Confirm, which has no session key, the request is marked
+	for an agent's chat (``dispatch_confirmed``)."""
+	from jarvis.tools import _own_records
+
+	in_agent = (
+		bool(frappe.flags.get(_own_records.CONFIRM_FLAG))
+		if confirmed
+		else user_agents.agent_context() is not None
+	)
+	return SWITCH_ON_HERE if in_agent else SWITCH_ON_MAIN
 
 
 # A main-chat update of a routine (``routine`` with new steps or a template): the person's own
 # routine on their own agent. Every miss reads the same, so it never tells whose a routine is.
-ROUTINE_NOT_FOUND = "This routine was not found on this agent, or it is not yours."
+ROUTINE_NOT_FOUND = (
+	"This routine was not found on this agent, or it is not yours. propose_agent with no details "
+	"lists each agent's routines (my_routines)."
+)
+# Two of the person's own routines on the agent share the title: ask, never guess. Only their ids.
+SAME_TITLE = (
+	"More than one of your routines on this agent is called {0}. Ask the person which one "
+	"(propose_routine with each id shows it), then use its id: {1}."
+)
 UPDATE_PROPOSED = (
 	"Nothing is saved. Saving changes the routine {0} (same id and run history) and switches it off."
+)
+PROPOSED = "Nothing is saved. A saved routine is switched off."
+SAVED = "Saved and switched off."
+# Where a routine is switched on (``switch_on_words``). The main chat cannot: it says so, so the
+# model stops offering "say the word and I'll switch it on" (live 2026-12-07).
+SWITCH_ON_HERE = "When the person asks, switch it on with save_routine action on, or run it now."
+SWITCH_ON_MAIN = (
+	"From the main chat it cannot be switched on: test it with try_routine, then tell the person: "
+	+ self_routines.SWITCH_ON_WHERE
+)
+# An update that names the routine and changes nothing: no card (a card would switch it off).
+NOTHING_CHANGES = (
+	"This changes nothing. With routine, give only what changes: trigger, ask_first, title or steps. "
+	"propose_routine with agent and routine shows them as they are."
 )
 # Triggers the builder makes and can describe; a routine started another way is not changed here.
 UPDATE_TRIGGERS = BUILDER_TRIGGERS
 UPDATE_OTHER_TRIGGER = (
-	"The builder can change only a routine that runs by hand, on a schedule or when a record changes."
+	"The builder can change only a routine that runs by hand, on a schedule or when a record changes. "
+	"The person changes this one on its screen: open the agent, then its Routines."
 )
 # An update that turns "ask first" off: the card says so plainly (as the own-chat by_itself card).
 ASK_FIRST_OFF = "It asks you first now. After this change it runs by itself. " + self_routines.BY_ITSELF_MEANS
-UPDATED = "Changed and switched off. Try it again with try_routine before it is switched on."
+UPDATED = "Changed and switched off."
 # What an update keeps unless the call names it again.
 _UPDATE_FIELDS = [
 	"name",
@@ -895,8 +940,11 @@ def _update_target(user: str, agent: str, ref):
 	# system context: the filter on agent and routine_owner is the row rule
 	row = frappe.db.get_value(ROUTINE, {**mine, "name": ref}, _UPDATE_FIELDS, as_dict=True)
 	if not row:
-		found = frappe.get_list(ROUTINE, filters={**mine, "title": ref}, fields=_UPDATE_FIELDS, limit=2)
-		row = found[0] if len(found) == 1 else None
+		found = frappe.get_list(ROUTINE, filters={**mine, "title": ref}, fields=_UPDATE_FIELDS, limit=5)
+		if len(found) > 1:
+			# Only the person's own routines are listed here, so their ids tell nobody else's.
+			frappe.throw(_(SAME_TITLE).format(ref, ", ".join(r.name for r in found)))
+		row = found[0] if found else None
 	if not row:
 		frappe.throw(_(ROUTINE_NOT_FOUND), frappe.PermissionError)
 	if (row.trigger_type or "manual") not in UPDATE_TRIGGERS:
@@ -907,31 +955,117 @@ def _update_target(user: str, agent: str, ref):
 
 
 def _with_stored(spec: dict, target) -> dict:
-	"""An update's spec with the title, trigger and ``ask_first`` it does not name taken from
-	the stored routine (never from a template), so a change of steps keeps its schedule."""
+	"""An update's spec with the title, trigger, ``ask_first`` and steps it does not name taken
+	from the stored routine (never from a template), so a change of steps keeps its schedule and
+	a change of only the schedule, ``ask_first`` or title keeps its steps (a partial update: the
+	model never re-writes steps it does not change). The result is the full call, so the card,
+	the seal and the save are those of any update."""
 	spec = dict(spec)
+	if spec.get("steps") is None and not spec.get("template"):
+		from jarvis.agents import api_routines  # local, as in ``_try_result``
+
+		stored = api_routines._steps_of([target.name]).get(target.name, [])
+		spec["steps"] = [
+			{
+				"step": r["step"],
+				"params": json.loads(r["params_json"] or "{}"),
+				"out": r["out"],
+				"label": r["label"],
+			}
+			for r in stored
+		]
 	if spec.get("title") in (None, ""):
 		spec["title"] = target.title
-	if spec.get("trigger") is None:
-		trigger = {
-			"type": target.trigger_type or "manual",
-			"cron": target.cron,
-			"timezone": target.timezone,
-			"skip_holidays": cint(target.skip_holidays),
-			"holiday_list": target.holiday_list,
-			"event_doctype": target.event_doctype,
-			"event": target.event,
-			"event_condition": target.event_condition,
-		}
-		# Only the settings of the stored kind: a left-over setting of another kind does nothing
-		# and is not carried into the update.
-		kept = KIND_KEYS.get(trigger["type"], ())
-		spec["trigger"] = {
-			k: v for k, v in trigger.items() if (k == "type" or k in kept) and v not in (None, "", 0)
-		}
+	stored_trigger, given = _stored_trigger(target), spec.get("trigger")
+	if given is None:
+		spec["trigger"] = stored_trigger
+	elif (
+		spec.get("seen") is None
+		and isinstance(given, dict)
+		and given.get("type") in (None, "", stored_trigger["type"])
+	):
+		# Only the model's call is merged: a sealed call (``seen``) is already final, and a
+		# setting it cleared must not come back from the stored row at the card or at Confirm.
+		# The same kind of start: what the call leaves out (the timezone, the holidays) stays.
+		spec["trigger"] = {**stored_trigger, **given}
 	if spec.get("ask_first") is None:
 		spec["ask_first"] = cint(target.ask_first)
 	return spec
+
+
+def _stored_trigger(target) -> dict:
+	"""The stored routine's trigger as a call gives it. Only the settings of the stored kind: a
+	left-over setting of another kind does nothing and is not carried into the update."""
+	trigger = {
+		"type": target.trigger_type or "manual",
+		"cron": target.cron,
+		"timezone": target.timezone,
+		"skip_holidays": cint(target.skip_holidays),
+		"holiday_list": target.holiday_list,
+		"event_doctype": target.event_doctype,
+		"event": target.event,
+		"event_condition": target.event_condition,
+	}
+	kept = KIND_KEYS.get(trigger["type"], ())
+	return {k: v for k, v in trigger.items() if (k == "type" or k in kept) and v not in (None, "", 0)}
+
+
+# The card's "Changes" line of an update: how the routine makes its ERP changes, before and after.
+ASK_WORDS = {0: "Runs by itself", 1: "Asks you first"}
+
+
+def _update_diff(target, values: dict, rows: list[dict]) -> list[dict]:
+	"""What an update changes, each ``{label, from, to}`` in plain words (the card's before and
+	after lines, as an ERP update card): the title, when it runs, how it makes its changes and
+	the steps. Empty when the call changes nothing. A schedule shown before and after makes a
+	wrong day visible ("Every Monday at 9:00 AM" to "Every day at 10:00 AM")."""
+	from jarvis.agents import api_routines
+
+	diff = []
+	if values["title"] != target.title:
+		diff.append({"label": "Title", "from": target.title, "to": values["title"]})
+	before = _trigger_values(_stored_trigger(target))
+	if _same_start(before) != _same_start(values):
+		diff.append({"label": "When", "from": _when_words(before), "to": _when_words(values)})
+	if cint(target.ask_first) != cint(values["ask_first"]):
+		diff.append(
+			{
+				"label": "Changes",
+				"from": ASK_WORDS[cint(target.ask_first)],
+				"to": ASK_WORDS[cint(values["ask_first"])],
+			}
+		)
+	stored = api_routines._steps_of([target.name]).get(target.name, [])
+	if [_same_step(r) for r in stored] != [_same_step(r) for r in rows]:
+		new = _count_words(len(rows))
+		diff.append(
+			{
+				"label": "Steps",
+				"from": _count_words(len(stored)),
+				"to": new + (", changed" if len(rows) == len(stored) else ""),
+			}
+		)
+	return diff
+
+
+def _same_start(values: dict) -> tuple:
+	"""A trigger's stored fields, compared as values (an empty one and a 0 are the same)."""
+	keys = ("trigger_type", "cron", "timezone", "skip_holidays", "holiday_list", "event_doctype", "event")
+	condition = values.get("event_condition")
+	if isinstance(condition, str) and condition.strip():
+		try:
+			condition = json.loads(condition)
+		except ValueError:
+			pass
+	return (*(values.get(k) or None for k in keys), condition or None)
+
+
+def _same_step(row: dict) -> tuple:
+	return (row["step"], json.loads(row["params_json"] or "{}"), row["out"] or "", row["label"] or "")
+
+
+def _count_words(count: int) -> str:
+	return f"{count} step{'' if count == 1 else 's'}"
 
 
 # --------------------------------------------------------------------------- #
@@ -1117,7 +1251,8 @@ GUIDE_PLACEHOLDERS = (
 	"think step."
 )
 GUIDE_RULES = (
-	"A routine is saved switched off; switch it on with the on action when the person asks. Every "
+	"A routine is saved switched off; in the agent's own chat, switch it on with the on action when "
+	"the person asks (the main chat cannot: the person does it on the agent's Routines). Every "
 	"change comes after all reads and think steps. If a change is not clear (which record, which "
 	"address, which fields), the check answers with ask: put those questions to the person. "
 	"ask_first: true makes each run ask the person once before it changes anything; the default "
@@ -1248,7 +1383,12 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	if target:
 		clash["name"] = ["!=", target.name]  # an update may keep its own title
 	if frappe.db.exists(ROUTINE, clash):
-		frappe.throw(_("You already have a routine with this title on this agent. Pick another title."))
+		frappe.throw(
+			_(
+				"You already have a routine with this title on this agent. Pick another title, or give "
+				"routine with this title to change that one."
+			)
+		)
 	if target:
 		# A copy of the stored routine with the new values, never saved: the save's own rules,
 		# the ones that compare with the stored row included. Saved off (``save_routine``).
@@ -1270,7 +1410,9 @@ def _require_agent(agent: str, user: str) -> str:
 	name. A missing agent, one not shared with the caller, a name of none of the caller's agents
 	and a name of several read the same, so the answer never tells whether an agent exists."""
 	if not agent:
-		raise InvalidArgumentError("agent is required")
+		raise InvalidArgumentError(
+			"agent is required: the id of the person's agent (propose_agent with no details lists them)"
+		)
 	if access.may_use(agent, user):
 		return agent
 	if frappe.db.get_value(api_agents.DOCTYPE, agent, "owner") == user:
@@ -1280,7 +1422,7 @@ def _require_agent(agent: str, user: str) -> str:
 		if access.may_use(named, user):
 			return named
 		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
-	frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	frappe.throw(_(ROUTINE_AGENT_NOT_FOUND), frappe.PermissionError)
 
 
 def _own_agent_by_name(name: str, user: str) -> str:
@@ -1308,7 +1450,10 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 	)
 	steps = spec.get("steps")
 	if steps is None and template is None:
-		raise InvalidArgumentError("give a template, or the steps of the routine")
+		raise InvalidArgumentError(
+			"give a template, or the steps of the routine. To change a saved routine, give routine "
+			"(its id or exact title)."
+		)
 	if steps is not None and not isinstance(steps, list):
 		frappe.throw(_("The steps must be a list."))
 	steps = [_step(i, s) for i, s in enumerate(template["steps"] if steps is None else steps, start=1)]
@@ -1698,6 +1843,9 @@ def _routine_card(user: str, call: dict) -> dict:
 		"routine": target.name if target else "",
 		"current_title": target.title if target else "",
 		"before": _before_line(target) if target else "",
+		# Before and after of what the update changes (title, when, changes, steps), so a wrong
+		# day or a dropped "ask first" is visible before Confirm.
+		"diff": _update_diff(target, values, draft["steps"]) if target else [],
 		"was_on": bool(target and cint(target.enabled)),
 		# Shown whatever the steps are: the next card has nothing else to compare against.
 		"ask_first_off": bool(target and cint(target.ask_first) and not values["ask_first"]),
@@ -1727,7 +1875,7 @@ def _before_line(target) -> str:
 			"event": target.event,
 		}
 	)
-	return f"{count} step{'' if count == 1 else 's'}, {when}"
+	return f"{_count_words(count)}, {when}"
 
 
 def _card_step(n: int, row: dict, rows: list[dict]) -> str:

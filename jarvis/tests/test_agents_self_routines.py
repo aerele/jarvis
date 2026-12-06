@@ -328,7 +328,9 @@ class TestWhoMay(SelfRoutineCase):
 		_agent_run_ctx.clear_session_key()
 		with _as(OWNER), self.assertRaises(PermissionDeniedError) as caught:
 			builder.propose_routine(action="list")
-		self.assertEqual(str(caught.exception), self_routines.MAIN_CHAT)
+		# Each action names its own main-chat route (live 2026-12-07); a list names propose_agent.
+		self.assertEqual(str(caught.exception), self_routines.MAIN_LIST)
+		self.assertIn("propose_agent with no details", self_routines.MAIN_LIST)
 		self.assertIn("save_routine with no action", self_routines.MAIN_CHAT)
 
 	def test_the_main_chat_refusal_envelope_is_a_redirect_without_an_admin_hint(self):
@@ -337,7 +339,7 @@ class TestWhoMay(SelfRoutineCase):
 		with _as(OWNER):
 			result = api._dispatch_and_wrap("propose_routine", {"action": "list"}, False)
 		error = result["error"]
-		self.assertEqual(error["message"], self_routines.MAIN_CHAT)
+		self.assertEqual(error["message"], self_routines.MAIN_LIST)
 		self.assertEqual(error["kind"], "fixable")
 		self.assertNotIn("administrator", error.get("hint", "").lower())
 		self.assertEqual(error.get("hint", ""), "")

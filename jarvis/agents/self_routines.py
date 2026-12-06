@@ -51,15 +51,47 @@ NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person
 # The same refusal in the main chat, where a routine is still built (no ``action``): the bare
 # NOT_HERE read there as "no routine work at all from here" and the model gave up.
 MAIN_CHAT = (
-	"Listing, running or switching routines works only in the agent's own chat; to add a routine "
-	"from here, call propose_routine and then save_routine with no action, giving the agent's id "
-	"(propose_agent with no details lists the person's agents with their ids), a title, the steps "
-	"and a trigger."
+	"Listing, running or switching routines works only in the agent's own chat. To add or change a "
+	"routine from here, call propose_routine and then save_routine with no action, giving the "
+	"agent's id (propose_agent with no details lists the person's agents and their routines)."
 )
+# What each action teaches in the main chat (no agent session): the route that works there.
+# Short, read by a model and sometimes shown to the person (live 2026-12-07: a bare "only in the
+# agent's own chat" sent the person away from a change the main chat can make on a card).
+MAIN_CHANGE = (
+	"To change a routine from here, call propose_routine with agent, routine and only what changes "
+	"(trigger, ask_first, title or steps). Then call save_routine with the same arguments and no action."
+)
+# Where the person switches a routine on, in words they can follow (Routines on the agent's panel).
+SWITCH_ON_WHERE = "Open the agent, then its Routines, and switch it on."
+MAIN_ON = "A routine cannot be switched on from the main chat. Tell the person: " + SWITCH_ON_WHERE
+MAIN_RUN = (
+	"From here a routine runs only as a test: call try_routine with routine. A real run starts in "
+	"the agent's own chat."
+)
+MAIN_LIST = (
+	"To see an agent's routines from here, call propose_agent with no details: each agent lists "
+	"my_routines. To read one routine, call propose_routine with agent and routine."
+)
+MAIN_RUNS = (
+	"Past runs show only in the agent's own chat. To test a routine from here, call try_routine with routine."
+)
+MAIN_OTHER = "This works only in the agent's own chat. Tell the person to open the agent and ask there."
+MAIN_ROUTES = {
+	"list": MAIN_LIST,
+	"runs": MAIN_RUNS,
+	"schedule": MAIN_CHANGE,
+	"ask_first": MAIN_CHANGE,
+	"by_itself": MAIN_CHANGE,
+	"on": MAIN_ON,
+	"run": MAIN_RUN,
+}
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
+READ_WITH = "To read routines, call propose_routine with action {0}."
+CHANGE_WITH = "To do this, call save_routine with action {0}."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
 CHANGED = routine_store.CHANGED
-UNKNOWN = "Unknown action {0}. Use one of: {1}."
+UNKNOWN = "Unknown action {0}. Use one of: {1}. To add or change a routine, give no action."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
 SCHEDULE_ONLY = (
@@ -91,16 +123,29 @@ NEEDS_FIX = "Needs a clearer step: {0}"
 # --------------------------------------------------------------------------- #
 # who may
 # --------------------------------------------------------------------------- #
-def chat_scope(refusal: str = NOT_HERE) -> tuple[str, str]:
+def main_chat_words(action: str | None) -> str:
+	"""The main chat's refusal of ``action``: one or two sentences naming the call that works."""
+	return MAIN_ROUTES.get(action, MAIN_OTHER) if action else MAIN_CHAT
+
+
+def refuse_main_chat(action: str | None) -> None:
+	"""Raise the teaching refusal when this call has no agent session (the main chat). Only at
+	the park (``precheck``): Confirm has no session key either. The reads and the no-card changes
+	get the same sentence from ``person_scope``."""
+	if user_agents.agent_context() is None:
+		raise MainChatRoutineRefused(main_chat_words(action))
+
+
+def chat_scope(refusal: str = NOT_HERE, action: str | None = None) -> tuple[str, str]:
 	"""``(agent row name, person)`` when the call is a person's own interactive chat with a user
 	agent they may use: its web chat, their Telegram private chat, or their own turn in a
 	registered Telegram group (owner, 2026-12-02: "anything can be done via chat also"). A routine
 	run, a scheduled turn, a guest and an allowed request are refused. Fails closed."""
-	scope = person_scope(refusal)
+	scope = person_scope(refusal, action)
 	return scope.agent, scope.user
 
 
-def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
+def person_scope(refusal: str = NOT_HERE, action: str | None = None) -> frappe._dict:
 	"""``{agent, user, telegram}``: ``telegram`` is None in the web chat, else ``{account, sender,
 	chat}`` of the person's Telegram chat (``chat`` is the group for a group turn). The person is
 	only ever the session row's user (``frappe.session.user`` of the signed call), re-checked
@@ -109,7 +154,8 @@ def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
 
 	context = user_agents.agent_context()
 	if context is None and refusal == NOT_HERE:
-		raise MainChatRoutineRefused(MAIN_CHAT)
+		# The main chat: the sentence names the call that works there for ``action``.
+		raise MainChatRoutineRefused(main_chat_words(action))
 	if context is None or not context.agent or context.routine:
 		raise PermissionDeniedError(refusal)
 	if context.get("channel"):
@@ -182,7 +228,7 @@ def action_of(args) -> str | None:
 # reads (propose_routine)
 # --------------------------------------------------------------------------- #
 def read(action: str, routine=None) -> dict:
-	agent, user = chat_scope()
+	agent, user = chat_scope(action=action)
 	if action == "list":
 		return {"routines": list_routines(agent, user)}
 	name = _own(agent, user, routine).name if routine else None
@@ -250,7 +296,7 @@ def run_words(dto: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def change_now(action: str, routine) -> dict:
 	"""``run``, ``off`` or ``stop`` of one of the person's routines on this agent."""
-	scope = person_scope()
+	scope = person_scope(action=action)
 	agent, user = scope.agent, scope.user
 	row = _own(agent, user, routine)
 	if action == "run":
@@ -288,6 +334,9 @@ def change_now(action: str, routine) -> dict:
 def precheck(action: str, args: dict) -> dict:
 	"""The sealed call of a carded action: checked now, in the agent's own chat, and held to
 	the routine as it is now (``modified``), so Confirm does exactly what the card showed."""
+	refuse_main_chat(action)
+	if action in READ_ACTIONS:
+		frappe.throw(_(READ_WITH).format(action))
 	if action not in CARD:
 		raise PermissionDeniedError(NOT_HERE)
 	agent, user = chat_scope()
