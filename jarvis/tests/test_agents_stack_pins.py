@@ -181,6 +181,38 @@ class TestPinActions(PinCase):
 		second = self.make(stack_name="a b")
 		self.assertNotEqual(model.stack_key(first.stack_id), model.stack_key(second.stack_id))
 
+	def test_accept_needs_the_share_but_off_and_remove_do_not(self):
+		agent, stack = self.agent(), self.shared_stack()
+		self.add(agent, stack)
+		with _as(OTHER):
+			store.set_access(OTHER, stack.name, sharing.PRIVATE, [])
+		with _as(OWNER):
+			with self.assertRaises(frappe.PermissionError):
+				api.change_agent_stack(agent.name, stack.name, version=pins.LATEST)
+			self.assertFalse(api.change_agent_stack(agent.name, stack.name, enabled=0)["data"][0]["enabled"])
+			self.assertEqual(api.remove_agent_stack(agent.name, stack.name)["data"], [])
+
+	def test_a_pin_survives_an_ordinary_agent_save(self):
+		from jarvis.agents import api_agents
+
+		agent, stack = self.agent(), self.shared_stack()
+		self.add(agent, stack)
+		with _as(OWNER):
+			api_agents.update_agent(agent.name, agent_name="Renamed agent")
+		self.assertEqual([p["stack"] for p in pins.view(agent.name, OWNER)], [stack.name])
+		self.assertIn(SLUG, self.entry(agent)["skills"])
+
+	def test_the_view_names_a_short_name_clash_on_the_second_pin(self):
+		agent, first = self.agent(), self.shared_stack()
+		second = self.shared_stack(stack_name="Second")
+		self.add(agent, first)
+		self.add(agent, second)
+		# Written past ``add`` (an older id from before the one-segment key).
+		frappe.db.set_value(sharing.STACK, second.name, "stack_id", first.stack_id, update_modified=False)
+		views = pins.view(agent.name, OWNER)
+		self.assertEqual([v["problem"] for v in views], [None, pins.STACK_NAME_CLASH])
+		self.assertEqual(self.entry(agent)["skills"], [SLUG])
+
 
 class TestDelivery(PinCase):
 	def test_pinned_skills_go_after_the_own_skills_with_the_skill_line(self):
@@ -239,6 +271,15 @@ class TestDelivery(PinCase):
 		self.assertEqual(
 			(state.sync_status, state.sync_error), ("Synced", user_agent_sync.STACK_SKILLS_LEFT_OUT)
 		)
+
+	def test_a_row_read_outside_the_push_reads_its_pins(self):
+		agent, stack = self.agent(), self.shared_stack()
+		self.add(agent, stack)
+		row = frappe.db.get_value(DOCTYPE, agent.name, "*", as_dict=True)
+		got = user_agent_sync.stack_delivery(row)
+		self.assertEqual([p for p, _files in got["sources"]], ["stk-collectionstone-"])
+		self.assertIs(user_agent_sync.stack_delivery(row), got)
+		self.assertEqual(user_agent_sync.stack_delivery(frappe._dict()), pins.empty_delivery())
 
 	def test_a_host_without_other_sources_gets_no_stack_skills(self):
 		agent, stack = self.agent(), self.shared_stack()
