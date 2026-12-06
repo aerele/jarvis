@@ -193,6 +193,10 @@ def self_card_text(card) -> str:
 		lines.append("Saved switched off.")
 		if update and card.get("was_on"):
 			lines.append("It is on now. Test it again, then switch it on.")
+		if update and card.get("ask_first_off"):
+			from jarvis.agents.builder import ASK_FIRST_OFF
+
+			lines.append(html.escape(ASK_FIRST_OFF))
 	for row in card.get("rows") or []:
 		if isinstance(row, dict):
 			lines.append(

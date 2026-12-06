@@ -65,6 +65,8 @@ DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
 SCHEDULE_ONLY = "A new schedule needs a trigger of type schedule (with cron and timezone) or manual."
 NOTHING_RUNNING = "This routine has no run in progress."
 ASKS_NOW = "Done. From the next change on, this routine asks you once per run before it changes anything."
+# What "runs by itself" means, on the own-chat card and the builder's update card.
+BY_ITSELF_MEANS = "Each run writes exactly what its steps say, with no question."
 BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
 STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
@@ -359,7 +361,7 @@ def card(call: dict) -> dict:
 		rows.append(
 			{
 				"label": "What it means",
-				"value": "Each run writes exactly what its steps say, with no question.",
+				"value": BY_ITSELF_MEANS,
 			}
 		)
 	elif action == "send_to":

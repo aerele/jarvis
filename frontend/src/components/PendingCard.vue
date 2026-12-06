@@ -714,7 +714,10 @@ function tableNote(t) {
 			<div class="jv-pcard-kv">
 				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
 			</div>
-			<div v-if="card.web !== undefined && (card.web_changed || card.action === 'create')" class="jv-pcard-kv">
+			<div
+				v-if="card.web !== undefined && (card.web_changed || card.action === 'create')"
+				class="jv-pcard-kv"
+			>
 				<span>Web search</span><b>{{ card.web ? "On" : "Off" }}</b>
 			</div>
 			<div v-if="card.avatar?.changed" class="jv-pcard-kv">
@@ -725,7 +728,9 @@ function tableNote(t) {
 					<span>Apps</span><b>{{ card.apps.count }}</b>
 				</div>
 				<ul class="jv-pcard-list">
-					<li v-for="(a, i) in card.apps.items" :key="'p' + i">{{ a.label || a.key }}</li>
+					<li v-for="(a, i) in card.apps.items" :key="'p' + i">
+						{{ a.label || a.key }}
+					</li>
 				</ul>
 			</template>
 			<template v-if="card.tools.changed">
@@ -909,6 +914,10 @@ function tableNote(t) {
 			</div>
 			<div v-if="card.was_on" class="jv-pcard-warn">
 				It is on now. Test it again, then switch it on.
+			</div>
+			<div v-if="card.ask_first_off" class="jv-pcard-warn">
+				It asks you first now. After this change it runs by itself. Each run writes exactly
+				what its steps say, with no question.
 			</div>
 		</template>
 

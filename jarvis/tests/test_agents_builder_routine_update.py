@@ -12,7 +12,7 @@ import json
 
 import frappe
 
-from jarvis.agents import builder, routine_store
+from jarvis.agents import builder, routine_store, telegram_cards
 from jarvis.chat.actions_api import confirm_tool
 from jarvis.exceptions import PermissionDeniedError
 from jarvis.tests import test_agents_builder as base
@@ -209,6 +209,45 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
 		)
 		self.assertEqual(message, routine_store.IN_PROGRESS)
+
+
+class TestAskFirstTurnedOff(UpdateCase):
+	"""An update that turns "ask first" off says so on every surface (security review, finding 2)."""
+
+	def test_the_card_the_telegram_text_and_the_summary_say_it_stops_asking(self):
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "ask_first"), 1)
+		card, sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS, "ask_first": False},
+		)
+		self.assertIs(card["ask_first_off"], True, "shown even when the new steps only read")
+		self.assertEqual(
+			builder.ASK_FIRST_OFF,
+			"It asks you first now. After this change it runs by itself. "
+			"Each run writes exactly what its steps say, with no question.",
+		)
+		self.assertIn(builder.ASK_FIRST_OFF, telegram_cards.self_card_text(card))
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertIn("no longer asks you before changes", line)
+
+	def test_an_update_that_keeps_ask_first_does_not_warn(self):
+		card, sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertIs(card["ask_first_off"], False)
+		self.assertNotIn(builder.ASK_FIRST_OFF, telegram_cards.self_card_text(card))
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertNotIn("no longer asks", line)
+		self.assertIn("asks you before changes", line)
+
+	def test_a_create_never_warns(self):
+		card, _sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "title": "New", "steps": NOTE_STEPS, "ask_first": False},
+		)
+		self.assertIs(card["ask_first_off"], False)
 
 
 class TestTryReasons(base.BuilderCase):

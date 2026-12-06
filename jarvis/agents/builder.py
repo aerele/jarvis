@@ -855,6 +855,8 @@ UPDATE_TRIGGERS = BUILDER_TRIGGERS
 UPDATE_OTHER_TRIGGER = (
 	"The builder can change only a routine that runs by hand, on a schedule or when a record changes."
 )
+# An update that turns "ask first" off: the card says so plainly (as the own-chat by_itself card).
+ASK_FIRST_OFF = "It asks you first now. After this change it runs by itself. " + self_routines.BY_ITSELF_MEANS
 UPDATED = "Changed and switched off. Try it again with try_routine before it is switched on."
 # What an update keeps unless the call names it again.
 _UPDATE_FIELDS = [
@@ -1694,6 +1696,8 @@ def _routine_card(user: str, call: dict) -> dict:
 		"current_title": target.title if target else "",
 		"before": _before_line(target) if target else "",
 		"was_on": bool(target and cint(target.enabled)),
+		# Shown whatever the steps are: the next card has nothing else to compare against.
+		"ask_first_off": bool(target and cint(target.ask_first) and not values["ask_first"]),
 		"title": values["title"],
 		"agent": values["agent"],
 		"agent_name": agent.agent_name,
@@ -1827,10 +1831,15 @@ def describe_save(tool: str, args: dict) -> str:
 	if isinstance(a.get("routine"), str) and a["routine"].strip():
 		# An update. Only the routine's owner learns its stored title from its id.
 		ref = a["routine"].strip()
-		stored = frappe.db.get_value(ROUTINE, {"name": ref, "routine_owner": frappe.session.user}, "title")
-		current = _shown(stored or a.get("title") or ref, MAX_TITLE)
+		stored = frappe.db.get_value(
+			ROUTINE, {"name": ref, "routine_owner": frappe.session.user}, ["title", "ask_first"], as_dict=True
+		)
+		current = _shown((stored and stored.title) or a.get("title") or ref, MAX_TITLE)
 		new = _shown(a.get("title"), MAX_TITLE)
 		renamed = f", renamed to {new}" if new and new != current else ""
+		if stored and cint(stored.ask_first) and a.get("ask_first") is not None and not a["ask_first"]:
+			# A missing ask_first keeps the stored one; only an explicit off is a change.
+			asks = ", no longer asks you before changes"
 		return f"Change routine {current}{renamed}{extra}{asks}, switched off".strip()
 	title = _shown(a.get("title") or a.get("template"), MAX_TITLE)
 	return f"Save routine {title}{extra}{asks}, switched off".strip()
