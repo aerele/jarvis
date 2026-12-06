@@ -244,9 +244,7 @@ class TestRunMethodEmailBlock(FrappeTestCase):
 	def _as_agent(self, level="Custom"):
 		from unittest.mock import patch
 
-		return patch(
-			"jarvis.tools.run_method._level_methods.level_of_context", return_value=(True, level)
-		)
+		return patch("jarvis.tools.run_method._level_methods.level_of_context", return_value=(True, level))
 
 	def test_an_agent_cannot_send_mail_by_dotted_path(self):
 		for path in (
@@ -270,3 +268,159 @@ class TestRunMethodEmailBlock(FrappeTestCase):
 		with self.assertRaises(Exception) as ctx:
 			run_method("jarvis.no_such.method")
 		self.assertNotEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	# Finding 1: a name check that an alias, an override or another spelling slips past.
+
+	def test_an_alias_of_a_mail_function_is_refused_by_its_own_path(self):
+		from jarvis.tools import run_method as module
+
+		alias = "jarvis.tests._mail_alias.harmless_helper"
+		with self._as_agent(), self.assertRaises(PermissionDeniedError) as ctx:
+			run_method(alias, {"recipients": "a@example.com"})
+		self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+		# Judged again on the function that really runs, past the first check.
+		with self.assertRaises(PermissionDeniedError) as ctx:
+			module._run_whitelisted(alias, {}, agent=True)
+		self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	def test_a_site_override_that_sends_mail_is_refused(self):
+		from unittest.mock import patch
+
+		from jarvis.tools import run_method as module
+
+		overrides = {"jarvis.custom.approve_order": "frappe.core.doctype.communication.email.make"}
+		with (
+			patch.object(module, "resolve_method", side_effect=lambda m: overrides.get(m, m)),
+			self._as_agent(),
+			self.assertRaises(PermissionDeniedError) as ctx,
+		):
+			run_method("jarvis.custom.approve_order", {"recipients": "a@example.com"})
+		self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	def test_a_mail_doctype_in_another_case_is_refused(self):
+		from jarvis.tools import run_method as module
+
+		for doctype, method in (
+			("newsletter", "send_emails"),
+			("COMMUNICATION", "anything"),
+			("email queue", "x"),
+		):
+			with (
+				self.subTest(doctype=doctype),
+				self._as_agent(),
+				self.assertRaises(PermissionDeniedError) as ctx,
+			):
+				run_method(method, doctype=doctype, name="x")
+			self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	def test_a_controller_method_is_judged_by_its_real_name(self):
+		from unittest.mock import patch
+
+		from jarvis.tools import run_method as module
+
+		class Doc:
+			doctype = "ToDo"
+
+			def send_email(self):
+				raise AssertionError("must not run")
+
+			notify = send_email  # an alias attribute: the call says "notify"
+
+		with patch("frappe.get_doc", return_value=Doc()), self.assertRaises(PermissionDeniedError) as ctx:
+			module._run_doc_method("notify", "ToDo", "x", {}, agent=True)
+		self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	# Finding 2: generic writes of the mail record types.
+
+	def test_a_generic_write_of_a_mail_doctype_is_refused(self):
+		import json
+
+		from jarvis.tools import _agent_mail
+		from jarvis.tools import run_method as module
+
+		for doctype in sorted(_agent_mail.MAIL_DOCTYPES):
+			with (
+				self.subTest(doctype=doctype),
+				self._as_agent(),
+				self.assertRaises(PermissionDeniedError) as ctx,
+			):
+				run_method("frappe.client.insert", {"doc": {"doctype": doctype, "subject": "x"}})
+			self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+		for method, args in (
+			(
+				"frappe.desk.form.save.savedocs",
+				{"doc": json.dumps({"doctype": "Email Queue"}), "action": "Save"},
+			),
+			("frappe.client.insert_many", {"docs": [{"doctype": "ToDo"}, {"doctype": "communication"}]}),
+			(
+				"frappe.client.set_value",
+				{"doctype": "Notification", "name": "x", "fieldname": "enabled", "value": 1},
+			),
+			("frappe.client.bulk_update", {"docs": json.dumps([{"doctype": "Newsletter", "docname": "x"}])}),
+		):
+			with (
+				self.subTest(method=method),
+				self._as_agent(),
+				self.assertRaises(PermissionDeniedError) as ctx,
+			):
+				run_method(method, args)
+			self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	def test_a_confirmed_card_of_an_agent_chat_is_refused_too(self):
+		# A card runs from the browser: no session key, so level_of_context says "not an
+		# agent"; dispatch_confirmed marks the request (_own_records.CONFIRM_FLAG) instead.
+		from unittest.mock import patch
+
+		from jarvis.tools import _own_records
+		from jarvis.tools import run_method as module
+
+		before = frappe.flags.get(_own_records.CONFIRM_FLAG)
+		frappe.flags[_own_records.CONFIRM_FLAG] = True
+		try:
+			with (
+				patch("jarvis.tools.run_method._level_methods.level_of_context", return_value=(False, None)),
+				self.assertRaises(PermissionDeniedError) as ctx,
+			):
+				run_method("frappe.core.doctype.communication.email.make", {"recipients": "a@example.com"})
+		finally:
+			frappe.flags[_own_records.CONFIRM_FLAG] = before
+		self.assertEqual(str(ctx.exception), module.EMAIL_REFUSED)
+
+	# C: Server Script API methods.
+
+	def test_an_agent_cannot_run_a_server_script_api(self):
+		from unittest.mock import patch
+
+		from jarvis.tools import run_method as module
+
+		scripts = {"_api": {"jarvis_test_mail_script": "jarvis_test_mail_script"}}
+		with (
+			patch.object(module, "get_server_script_map", return_value=scripts),
+			patch.object(module, "_run_server_script", return_value={"ran": True}) as ran,
+		):
+			with self._as_agent(), self.assertRaises(PermissionDeniedError) as ctx:
+				run_method("jarvis_test_mail_script")
+			self.assertEqual(str(ctx.exception), module.SCRIPT_REFUSED)
+			ran.assert_not_called()
+			# The main assistant still runs it (its own confirm card is the guard).
+			with (
+				patch("jarvis.tools.run_method._level_methods.level_of_context", return_value=(False, None)),
+				patch("jarvis.tools._own_records.in_agent", return_value=False),
+			):
+				self.assertEqual(run_method("jarvis_test_mail_script"), {"ran": True})
+
+	def test_the_main_assistant_is_not_judged_by_the_mail_rule(self):
+		from unittest.mock import patch
+
+		from jarvis.tools import run_method as module
+
+		with (
+			patch("jarvis.tools.run_method._level_methods.level_of_context", return_value=(False, None)),
+			patch("jarvis.tools._own_records.in_agent", return_value=False),
+			patch.object(module, "_run_whitelisted", return_value={"sent": True}) as ran,
+		):
+			self.assertEqual(
+				run_method("frappe.core.doctype.communication.email.make", {"recipients": "a@example.com"}),
+				{"sent": True},
+			)
+		self.assertFalse(ran.call_args.kwargs["agent"])
