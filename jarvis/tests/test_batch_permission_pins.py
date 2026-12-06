@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.model import document as document_module
-from frappe.model.document import Document, _DocumentBase
+from frappe.model.document import Document
 from frappe.model.meta import Meta
 from frappe.tests.utils import FrappeTestCase
 
@@ -40,6 +40,9 @@ LazyDocument = getattr(document_module, "LazyDocument", None) if IS_V15 else doc
 LazyChildTable = (
 	getattr(document_module, "LazyChildTable", None) if IS_V15 else document_module.LazyChildTable
 )
+# Frappe 16.53 / 15.125 add it. Missing, only the pin test that names it fails: an import error here
+# stops every module of a run, since the old FrappeTestCase preparation imports every test file.
+_DocumentBase = getattr(document_module, "_DocumentBase", None)
 _ABSENT = object()
 
 
