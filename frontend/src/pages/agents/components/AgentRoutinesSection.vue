@@ -98,6 +98,7 @@
 			@update:modelValue="(v) => !v && (deleting = null)"
 			@confirm="confirmDelete"
 		/>
+		<RoutineStartDialog v-model="startOpen" :routine="starting" @saved="load" />
 		<RoutineRunDrawer
 			v-model="drawerOpen"
 			:run="drawerRun"
@@ -110,8 +111,8 @@
 <script setup>
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
-// asks the panel for the runs Dialog. A row is a clock, its title, a muted line (Paused, or when
-// it runs), its Switch and a small menu with Run now and Delete (asks first). When the last run
+// asks the panel for the runs Dialog. The row order is set on each read and stays put while one is switched. A row is a clock, its title, a muted line (Paused, or when
+// it runs), its Switch and a small menu with Run now, Try it, How it starts (a Dialog) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
@@ -124,6 +125,7 @@ import { routineWhen } from "@/lib/agentRoutineWhen";
 import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
+import RoutineStartDialog from "./RoutineStartDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -150,22 +152,33 @@ const busy = ref("");
 const drawerOpen = ref(false);
 const drawerRun = ref(null);
 const deleting = ref(null);
+const startOpen = ref(false);
+const starting = ref(null);
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
 const nextAt = (r) =>
 	r.next_run_at ? Date.parse(String(r.next_run_at).replace(" ", "T")) : Infinity;
-const sorted = computed(() =>
-	routines.value
+const rank = (list) =>
+	list
 		.map((r, i) => ({ r, i }))
 		.sort((a, b) => paused(a.r) - paused(b.r) || nextAt(a.r) - nextAt(b.r) || a.i - b.i)
-		.map((x) => x.r)
-);
+		.map((x) => x.r.name);
+// The order is worked out when the list is read, not on every change: switching a routine on or
+// off keeps its row where it is, so a wrong click is easy to put right.
+const order = ref([]);
+const sorted = computed(() => {
+	const byName = new Map(routines.value.map((r) => [r.name, r]));
+	const known = order.value.filter((n) => byName.has(n));
+	const rest = routines.value.map((r) => r.name).filter((n) => !known.includes(n));
+	return [...known, ...rest].map((n) => byName.get(n));
+});
 const shown = computed(() => (expanded.value ? sorted.value : sorted.value.slice(0, SHOWN)));
 
 async function load() {
 	try {
 		setIfChanged(routines, (await api.listRoutines(props.agent.name)) || []);
+		order.value = rank(routines.value);
 		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);
@@ -263,8 +276,14 @@ function menu(r) {
 	return [
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
 		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
+		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
 		{ label: "Delete", icon: "trash-2", theme: "red", onClick: () => (deleting.value = r) },
 	];
+}
+
+function openStart(r) {
+	starting.value = r;
+	startOpen.value = true;
 }
 
 function changed(fresh) {

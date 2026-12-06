@@ -9,8 +9,13 @@ const api = vi.hoisted(() => ({
 	getRun: vi.fn(),
 	copyRoutine: vi.fn(),
 	deleteRoutine: vi.fn(),
+	getRoutineStart: vi.fn(),
+	setRoutineStart: vi.fn(),
+	makeRoutineSecret: vi.fn(),
+	listMyApps: vi.fn(),
 }));
 vi.mock("@/api/agentsFramework", () => api);
+vi.mock("@/api", () => ({ searchLink: vi.fn().mockResolvedValue([]) }));
 // A run stamped "TODAY" formats like the current day (dayjs() formats ""), any other stamp does not.
 vi.mock("frappe-ui", async () => {
 	const { stubs } = await import("./frappeUiStubs.js");
@@ -143,7 +148,14 @@ describe("AgentRoutinesSection", () => {
 
 	it("says when a scheduled routine runs", async () => {
 		api.listRoutines.mockResolvedValue([
-			routine("r1", { enabled: true, trigger: { type: "schedule", cron: "30 9 * * 1-5" } }),
+			routine("r1", {
+				enabled: true,
+				trigger: {
+					type: "schedule",
+					cron: "30 9 * * 1-5",
+					when: "Every weekday at 9:30 AM",
+				},
+			}),
 		]);
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },
@@ -232,7 +244,12 @@ describe("AgentRoutinesSection", () => {
 	});
 
 	it("Try it calls try_routine and opens the run", async () => {
-		api.tryRoutine.mockResolvedValue({ name: "run7", status: "queued", trigger: "dry_run", steps: [] });
+		api.tryRoutine.mockResolvedValue({
+			name: "run7",
+			status: "queued",
+			trigger: "dry_run",
+			steps: [],
+		});
 		const w = mount(AgentRoutinesSection, {
 			props: { agent: { name: "a1", can_edit: true } },
 		});
@@ -430,5 +447,76 @@ describe("AgentRoutinesSection card: rows, footers, failed runs", () => {
 		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
 		await flushPromises();
 		expect(w.text()).toContain("Last run failed 5 minutes ago");
+	});
+});
+
+describe("AgentRoutinesSection: how it starts and a steady order", () => {
+	const mountTwo = async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("a", { title: "Alpha", enabled: 1, next_run_at: "2026-12-03 09:00:00" }),
+			routine("b", { title: "Beta", enabled: 1, next_run_at: "2026-12-04 09:00:00" }),
+		]);
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		return w;
+	};
+	const rowTitles = (w) =>
+		w
+			.findAll("[data-section='routines'] .truncate.text-base")
+			.map((n) => n.text())
+			.filter((t) => ["Alpha", "Beta"].includes(t));
+
+	it("the row line is the server's sentence, for every kind", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("w", {
+				enabled: 1,
+				trigger: { type: "webhook", when: "When its web address is called" },
+			}),
+			routine("c", {
+				enabled: 1,
+				trigger: { type: "document_event", when: "When a Task is created" },
+			}),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("When its web address is called");
+		expect(w.text()).toContain("When a Task is created");
+		expect(w.text()).not.toContain("custom schedule");
+	});
+
+	it("the More menu has How it starts, which opens its Dialog for that routine", async () => {
+		api.getRoutineStart.mockResolvedValue({
+			name: "r1",
+			kind: "manual",
+			busy: 0,
+			schedule: {},
+			record_event: {},
+			state: {},
+			app_event: {},
+			webhook: {},
+		});
+		api.listMyApps.mockResolvedValue({ apps: [] });
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		const m = await menu(w);
+		expect(m.tryIt().exists()).toBe(true);
+		await w.find("[data-option='How it starts']").trigger("click");
+		await flushPromises();
+		expect(api.getRoutineStart).toHaveBeenCalledWith("r1");
+		expect(w.text()).toContain("How Routine r1 starts");
+	});
+
+	it("switching a routine off keeps every row where it is", async () => {
+		const w = await mountTwo();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		api.setRoutineEnabled.mockResolvedValue(
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: "2026-12-03 09:00:00" })
+		);
+		await w.findAll("input.toggle")[0].setValue(false);
+		await flushPromises();
+		// paused routines sort last on a read, but a toggle is not a read
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
 	});
 });
