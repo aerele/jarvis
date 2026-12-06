@@ -24,8 +24,24 @@
 						class="block max-w-[10rem] truncate font-medium text-ink-gray-9"
 						>{{ a.agent_name }}</span
 					>
+					<Badge
+						v-if="a.draft && a.is_owner"
+						data-draft-badge
+						variant="subtle"
+						theme="orange"
+						label="Draft"
+					/>
 				</Button>
-				<Tooltip v-else :text="off(a) ? `${a.agent_name} (off)` : a.agent_name">
+				<Tooltip
+					v-else
+					:text="
+						off(a)
+							? `${a.agent_name} (off)`
+							: a.draft && a.is_owner
+								? `${a.agent_name} (draft)`
+								: a.agent_name
+					"
+				>
 					<Button
 						class="relative !size-8 shrink-0 !rounded-full !p-0"
 						:class="off(a) ? 'opacity-60' : ''"
@@ -61,7 +77,7 @@
 // its face (the name in a Tooltip), the selected one a pill with its name, tinted in its own
 // colour, and New agent at the end. A turned-off agent sleeps. The app sidebar stays the only
 // side navigation.
-import { Button, Tooltip } from "frappe-ui";
+import { Badge, Button, Tooltip } from "frappe-ui";
 import AgentAvatar from "./AgentAvatar.vue";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;

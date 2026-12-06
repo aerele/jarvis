@@ -14,6 +14,13 @@
 					>
 						{{ agent.agent_name || "Agent" }}
 					</h3>
+					<Badge
+						v-if="agent.draft && agent.is_owner"
+						data-draft-badge
+						variant="subtle"
+						theme="orange"
+						label="Draft, only you"
+					/>
 					<p class="text-p-sm text-ink-gray-7" data-settings-sub>
 						{{
 							agent.is_owner

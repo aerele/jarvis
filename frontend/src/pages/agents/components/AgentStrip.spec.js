@@ -134,4 +134,15 @@ describe("AgentStrip long names", () => {
 			true
 		);
 	});
+
+	it("an owner's draft shows a Draft badge on the selected pill and says so in the Tooltip", () => {
+		const draft = { ...agent("d"), draft: true, is_owner: true };
+		const w = mount(AgentStrip, { props: { agents: [agent("a"), draft], selected: "d" } });
+		expect(w.find("[data-agent='d'] [data-draft-badge]").text()).toBe("Draft");
+		const w2 = mount(AgentStrip, { props: { agents: [draft], selected: "x" } });
+		expect(w2.find(".tooltip[data-text='Agent d (draft)']").exists()).toBe(true);
+		const shared = { ...draft, is_owner: false };
+		const w3 = mount(AgentStrip, { props: { agents: [shared], selected: "d" } });
+		expect(w3.find("[data-draft-badge]").exists()).toBe(false);
+	});
 });

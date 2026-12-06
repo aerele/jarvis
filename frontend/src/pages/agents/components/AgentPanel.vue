@@ -40,6 +40,13 @@
 			<Badge v-else variant="subtle" theme="gray" label="Shared with you" />
 		</div>
 
+		<AgentDraftSection
+			:agent="agent"
+			class="shrink-0 pb-3"
+			@ask="(text) => emit('ask', text)"
+			@updated="(a) => emit('updated', a)"
+		/>
+
 		<!-- One scrollable column: Needs you, the Activity | Library switch, then the view. Both
 		     views stay mounted (v-show), so switching refetches nothing. -->
 		<div data-activity class="min-h-0 flex-1 overflow-y-auto">
@@ -158,6 +165,7 @@ import AgentTelegramSection from "./AgentTelegramSection.vue";
 import AgentSettingsDialog from "./AgentSettingsDialog.vue";
 import AgentAccessDialog from "./AgentAccessDialog.vue";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
+import AgentDraftSection from "./AgentDraftSection.vue";
 
 // `thread` is false where no chat is open (the /agents fallback), so there is nothing to start over.
 const props = defineProps({
