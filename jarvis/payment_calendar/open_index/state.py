@@ -25,9 +25,9 @@ from jarvis.payment_calendar.open_index.constants import (
 	RECONCILE_INTERVAL,
 	SEEN_SET_MAX_BYTES,
 )
+from jarvis.payment_calendar.open_index.constants import STATE_TABLE as TABLE
 from jarvis.payment_calendar.open_index.lock import Lock, LockLost
 
-TABLE = f"tab{DOCTYPE_STATE}"
 JSON_COLUMNS = ("rebuild_start", "rebuild_checkpoint", "ple_cursor", "invoice_cursor", "reconcile_mark")
 # Every column of the state except `seen_set` (read on its own) and Frappe's own bookkeeping columns.
 STATE_COLUMNS = (

@@ -31,7 +31,8 @@ mark less the overlap (a late commit), and the Patch Log marker is unchanged.
 
 import copy
 import time
-from dataclasses import dataclass, field, fields
+from bisect import bisect_right
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from decimal import Decimal
 
@@ -51,9 +52,12 @@ from jarvis.payment_calendar.open_index import (
 	writer,
 )
 from jarvis.payment_calendar.open_index.constants import (
+	DAY_TABLE,
 	DELTA_SLICE_S,
 	INSERT_CHUNK,
 	INVOICE_DOCTYPE,
+	ITEM_TABLE,
+	OUTLIER_TABLE,
 	OVERLAP,
 	PS_PARENT_CHUNK,
 	RECONCILE_CHUNK_S,
@@ -67,7 +71,6 @@ from jarvis.payment_calendar.open_index.open_amounts import (  # the index's own
 	round_amount,
 )
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
-from jarvis.payment_calendar.open_index.writer import DAY_TABLE, ITEM_TABLE, OUTLIER_TABLE
 
 # Parties per chunk: the size follows the time of the last chunk, between these bounds.
 CHUNK_START = 200
@@ -221,7 +224,6 @@ class _Run:
 		self.lock = None
 		self.build_version = 0
 		self.day_keys: list | None = None  # Open Day keys of this run, in order, once planned
-		self.day_pos = 0
 		self.phase = "ple"
 		self.mark: dict = {}
 
@@ -247,10 +249,9 @@ class _Run:
 			result = writer.retry_slice(self._step_once)
 		if isinstance(result, ReconcileOutcome) or result == _ELSEWHERE:
 			return result
-		kind, stats, days = result
+		kind, stats = result
 		self.started = True
 		self.stats.add(stats)
-		self._count_days(days)
 		if kind == _DONE:
 			return _DONE
 		self._resize(time.monotonic() - began)
@@ -278,11 +279,12 @@ class _Run:
 		if cursor["phase"] == "done":
 			return self._finish(row, cursor)
 		if cursor["phase"] == "open_day":
-			stats, days = self._open_day_chunk(row, cursor)
+			stats = self._open_day_chunk(cursor)
 		else:
-			stats, days = self._party_chunk(row, cursor), None
+			stats = self._party_chunk(cursor)
+		self._save_step(row, cursor, stats)
 		self.phase = cursor["phase"]
-		return _MORE, stats, days
+		return _MORE, stats
 
 	def _mark_of(self, row) -> dict:
 		"""The stored `reconcile_mark`, or {} when it was written on another clock.
@@ -333,15 +335,20 @@ class _Run:
 		self.mode = "skipped"
 		return ReconcileOutcome("skipped")
 
-	def _party_chunk(self, row, cursor: dict) -> ReconcileStats:
-		"""One party chunk: the parties, the repair, and the cursor past them, committed alone."""
+	def _party_chunk(self, cursor: dict) -> ReconcileStats:
+		"""Read and repair the next chunk of parties."""
 		pairs = self._advance(cursor)
-		stats = reconcile_parties(self.lock, self.company, pairs, self.build_version)
+		return reconcile_parties(self.lock, self.company, pairs, self.build_version)
+
+	def _save_step(self, row, cursor: dict, stats: ReconcileStats) -> None:
+		"""Commit the cursor and run totals with the repairs from this step."""
+		totals = ReconcileStats(**cursor.get("stats", {}))
+		totals.add(stats)
+		cursor["stats"] = asdict(totals)
 		state.save(
 			self.lock, row, {"reconcile_mark": {**self.mark, "cursor": cursor, "tz": state.system_timezone()}}
 		)
 		self._commit()
-		return stats
 
 	def _advance(self, cursor: dict) -> list:
 		"""The next pairs of the phase; moves `cursor` past them (and to the next phase at the end)."""
@@ -365,33 +372,37 @@ class _Run:
 		elif seconds < RECONCILE_CHUNK_S / 2:
 			self.size = min(CHUNK_MAX, self.size * 2)
 
-	def _open_day_chunk(self, row, cursor: dict) -> tuple[ReconcileStats, dict]:
+	def _open_day_chunk(self, cursor: dict) -> ReconcileStats:
 		"""I-2: Open Day rebuilt from Open Item, `INSERT_CHUNK` keys per step; the differences are counted."""
 		days = _OpenDay(self.company, self.build_version)
+		if cursor.get("day_build") != self.build_version:
+			cursor.update(day_build=self.build_version, after=None)
+			self.day_keys = None
 		if self.day_keys is None:
-			self.day_keys, self.day_pos = days.plan(), 0
-		chunk = self.day_keys[self.day_pos : self.day_pos + INSERT_CHUNK]
-		counts = days.repair(chunk)
-		if self.day_pos + INSERT_CHUNK >= len(self.day_keys):
+			self.day_keys = days.plan()
+		position = 0
+		if after := cursor.get("after"):
+			# Repairs can remove older keys. Resume by key even if the new plan is shorter.
+			side, basis, day, kind = after
+			position = bisect_right(self.day_keys, (side, basis, date.fromisoformat(day), kind))
+		chunk = self.day_keys[position : position + INSERT_CHUNK]
+		if position + len(chunk) == len(self.day_keys):
 			cursor["phase"] = "done"
-		state.save(
-			self.lock, row, {"reconcile_mark": {**self.mark, "cursor": cursor, "tz": state.system_timezone()}}
+		if not chunk:
+			return ReconcileStats()
+		side, basis, day, kind = chunk[-1]
+		cursor["after"] = [side, basis, day.isoformat(), kind]
+		counts = days.repair(chunk)
+		return ReconcileStats(
+			open_days=sum(counts.values()),
+			day_missing=counts["missing"],
+			day_extra=counts["extra"],
+			day_wrong=counts["wrong"],
 		)
-		self._commit()
-		self.day_pos += INSERT_CHUNK
-		return ReconcileStats(), counts
-
-	def _count_days(self, counts: dict | None) -> None:
-		if counts:
-			self.stats.day_missing += counts["missing"]
-			self.stats.day_extra += counts["extra"]
-			self.stats.day_wrong += counts["wrong"]
-			self.stats.open_days += sum(counts.values())
 
 	def _pause(self) -> ReconcileOutcome:
 		"""Over the slice budget, or the lock is busy after some work: the cursor is saved; queue the continuation."""
 		jobs.enqueue_reconcile(self.company, self.full)
-		self._queue_mismatch()
 		return self.ended(ReconcileOutcome("continue", self.stats))
 
 	def busy(self) -> ReconcileOutcome:
@@ -405,6 +416,7 @@ class _Run:
 		"""The last step: the marks of the finished run, and the one alert with the totals of the whole run."""
 		now = now_datetime()
 		started = get_datetime(cursor["started"])
+		totals = ReconcileStats(**cursor.get("stats", {}))
 		saved = {
 			"reconcile_mark": {
 				"ple": cursor["started"],
@@ -413,7 +425,7 @@ class _Run:
 				"tz": state.system_timezone(),
 			},
 			"last_reconcile_at": now,
-			"last_reconcile_outcome": "repaired" if self.stats.changed or self.stats.open_days else "ok",
+			"last_reconcile_outcome": "repaired" if totals.changed or totals.open_days else "ok",
 		}
 		self.full = bool(cursor["full"])
 		self.mode = "full" if self.full else "partial"
@@ -423,12 +435,11 @@ class _Run:
 			saved["ple_wm"] = max(row.ple_wm, started - OVERLAP) if row.ple_wm else started - OVERLAP
 		state.save(self.lock, row, saved)
 		self._commit()
-		self._queue_mismatch()
-		return _DONE, ReconcileStats(), None
+		self._queue_mismatch(totals)
+		return _DONE, ReconcileStats()
 
-	def _queue_mismatch(self) -> None:
+	def _queue_mismatch(self, stats: ReconcileStats) -> None:
 		"""OPS-m5: one alert for the run, with the totals and the count of each class."""
-		stats = self.stats
 		if not (stats.changed or stats.open_days):
 			return
 		metrics.queue_alert(
@@ -477,26 +488,30 @@ class _Differ:
 
 	def vouchers(self) -> tuple[set, set]:
 		"""(differing, recheck). `recheck` vouchers are re-read and compared by hash: no count says they differ."""
-		expected, unplaced = self._ledger()
+		expected, unplaced, foreign_groups = self._ledger()
 		indexed, breaches = self._index()
 		differing = set()
 		for key in expected.keys() | indexed.keys():
 			voucher = key[:2]
-			if voucher in unplaced:
+			if voucher in unplaced or key in foreign_groups:
 				continue
 			if voucher in breaches and key in expected:
 				continue  # a breach row has open 0 by design; the re-read below decides
 			if expected.get(key) != indexed.get(key):
 				differing.add(voucher)
 		differing |= self._moved_dates()
-		return differing, unplaced | breaches
+		return differing, unplaced | breaches | {key[:2] for key in foreign_groups}
 
-	def _ledger(self) -> tuple[dict, set]:
-		"""({(type, no, account, party_type, party): (open company, open account)}, vouchers the counts cannot place).
+	def _ledger(self) -> tuple[dict, set, set]:
+		"""Amounts by account and party, owner-less targets and their writers, and groups with foreign rows only.
 
 		The second set holds the writers of rows against an owner-less target AND the targets themselves: an order,
 		a revaluation, or a Payroll Entry (v16 nets its rows onto the entry's own Open Item row, BN-30). They are
 		re-read and compared by hash, whatever their type.
+
+		The third set holds non-invoice groups without an active row written against the target by the target.
+		Re-read those vouchers too. The builder decides whether a row can be placed, for example when it
+		folds a stand-alone adjustment into the voucher's own rows.
 		"""
 		sums = ledger_reads.party_balances(self.company, self.pairs)
 		targets = {
@@ -506,15 +521,19 @@ class _Differ:
 		orphans = targets - owners
 		folded = self._returns(targets - orphans)
 		totals: dict = {}
+		owned_groups = set()
 		for row in sums:
 			target = (row.against_voucher_type, row.against_voucher_no)
 			if not target[1] or target in orphans:
 				continue
 			target = (target[0], folded.get(target, target[1]))
-			pair = totals.setdefault((*target, row.account, row.party_type, row.party), [_ZERO, _ZERO])
+			key = (*target, row.account, row.party_type, row.party)
+			if row.has_own_row or target[0] in _INVOICE_TYPES:
+				owned_groups.add(key)
+			pair = totals.setdefault(key, [_ZERO, _ZERO])
 			pair[0] += row.amount
 			pair[1] += row.amount_in_account_currency
-		return self._open(totals), self._writers(orphans) | orphans
+		return self._open(totals), self._writers(orphans) | orphans, totals.keys() - owned_groups
 
 	def _open(self, totals: dict) -> dict:
 		expected = {}
@@ -769,7 +788,7 @@ class _OpenDay:
 	def plan(self) -> list:
 		"""Every key Open Item implies and every key stored, in one order (read only)."""
 		keys = self._wanted() | set(self._stored())
-		return sorted(keys, key=lambda key: tuple(str(part) for part in key))
+		return sorted(keys)
 
 	def repair(self, chunk: list) -> dict:
 		"""Recompute `chunk` (no commit) and count: absent, left over, different. Needs `state.begin_write`."""

@@ -202,6 +202,7 @@ def party_balances(company: str, party_keys: list[tuple[str, str]]) -> list:
 
 	`party_keys` are (party_type, party). Return folding and the open test stay with the caller. A group whose
 	sums are zero in BOTH currencies is dropped in the database: it is not open and a fold adds nothing to it.
+	Each group also reports whether the target voucher wrote an active row against itself in that group.
 	"""
 	return [row for page in party_balance_pages(company, party_keys) for row in page]
 
@@ -224,7 +225,8 @@ def _balance_pages(company: str, chunk: tuple):
 		rows = _select(
 			"SELECT account, account_currency, against_voucher_type, against_voucher_no, party_type, party, "
 			"CAST(SUM(amount) AS CHAR) AS amount, "
-			"CAST(SUM(amount_in_account_currency) AS CHAR) AS amount_in_account_currency "
+			"CAST(SUM(amount_in_account_currency) AS CHAR) AS amount_in_account_currency, "
+			"MAX(voucher_type = against_voucher_type AND voucher_no = against_voucher_no) AS has_own_row "
 			f"FROM `tabPayment Ledger Entry`{_hint(_PARTY_INDEX, company)}"  # nosemgrep: frappe-sql-format-injection -- constant index name
 			"WHERE company = %(company)s AND delinked = 0 "
 			"AND party IN %(parties)s AND party_type IN %(party_types)s "

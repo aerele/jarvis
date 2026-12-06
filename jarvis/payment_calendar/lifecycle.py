@@ -25,7 +25,17 @@ SITEWIDE_METHOD = "jarvis.payment_calendar.lifecycle.run_sitewide_purge"
 SITEWIDE_JOB_ID = f"pcal-cache-purge-sitewide:{read_log.SITE_DIGEST}"
 
 
+def _purge_restricted(actor):
+	try:
+		from jarvis.payment_calendar.v2.restricted import purge_user
+
+		purge_user(actor)
+	except Exception:
+		frappe.logger().warning("Payment Calendar lifecycle: restricted_purge_unavailable")
+
+
 def _purge_cache(actor):
+	_purge_restricted(actor)
 	try:
 		store.purge_actor(actor)
 	except Exception:
@@ -33,10 +43,11 @@ def _purge_cache(actor):
 
 
 def _purge(actor, clear_preferences=False):
+	_purge_restricted(actor)
 	try:
-		store.purge_actor(actor)
-		# A job admitted before this DB transaction commits must also disappear.
+		# Retry after commit even if the immediate cache purge fails.
 		frappe.db.after_commit.add(lambda: _purge_cache(actor))
+		store.purge_actor(actor)
 		if clear_preferences and frappe.db.has_column("Jarvis User Settings", "payment_calendar_preferences"):
 			frappe.db.set_value(
 				"Jarvis User Settings",

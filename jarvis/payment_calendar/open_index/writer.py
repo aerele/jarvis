@@ -23,6 +23,7 @@ from frappe.utils import now_datetime
 
 from jarvis.payment_calendar.open_index import state
 from jarvis.payment_calendar.open_index.constants import (
+	DAY_TABLE,
 	DEADLOCK_RETRIES,
 	DELETE_CHUNK,
 	DOCTYPE_OPEN_DAY,
@@ -30,14 +31,12 @@ from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_OUTLIER,
 	INSERT_CHUNK,
 	INVOICE_DOCTYPE,
+	ITEM_TABLE,
+	OUTLIER_TABLE,
 	UNDATED,
 )
 from jarvis.payment_calendar.open_index.lock import Lock, LockLost
 from jarvis.payment_calendar.open_index.voucher_build import BuildResult
-
-ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
-DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
-OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
 
 _ITEM_FIELDS = (
 	"name",

@@ -1995,3 +1995,185 @@ the Jarvis error feed. A person reads that feed; a row with another title stays 
   linear extrapolations. The memory limits suggest that one pass may not hold 50k open invoices per side within
   `RSS_CAP_MB`, so the bucket rule or OD5 may be needed. That measurement is owed before S5 serves a company larger
   than the measured one.
+
+## Payment Calendar v2 runbook
+
+### Enable v2
+
+Both flags in `jarvis.payment_calendar.v2.constants` are `False` in R1b. The switch PR sets both flags to
+`True` and adds the scheduler entries, including the export janitor, in the same change.
+
+- `API_ENABLED` opens the nine v2 POST methods. While the flag is `False`, the methods return `forbidden`,
+  also for Administrator and in developer mode.
+- `TRIGGERS_ENABLED` opens the page-open actions. These actions record `last_opened` and request the first
+  index build, a reconcile, or a delta. This flag also enables month warming and `scheduler_down` alerts.
+
+### Find the source of a figure
+
+In the `payment_calendar` INFO log, find the `pcal2_metrics op=api_v2.<op>` line for the call. Use `source=`
+to read the source. The `company=` field contains a digest. Keep company names, party names and amounts out
+of logs and error reports.
+
+| Source | Meaning |
+| --- | --- |
+| `cache` | Redis supplied the book sums. Check the reply state for freshness. |
+| `live` | The request read the book from MariaDB. |
+| `job` | A background job must calculate the requested result. Check the job state. |
+| `restricted` | The request uses the per-user path. The job checks which rows that user can read. |
+| `index` | The request read the open-item index. |
+| `mixed` | The sides, bases or months of one request used different sources. |
+
+For `source=mixed`, `month_sources` lists comma-separated `<ym>:<basis>:<source>` items. For example,
+`month_sources=2026-03:due:cache.live,2026-04:due:live` means the March due sides used different sources.
+The dot separates the two sources for the same month and basis. It gives no side order.
+
+`source=duck` means R1c supplied a DuckDB result. `duck_miss` appears only in R1c and gives the fallback
+reason by month and basis.
+In R1b, `source=` has the values in the table or `-` when no source was selected.
+
+Each read writes one line. The line also has `side`, `view`, `reason`, `rows`, `ms`, `rss_delta_kb`, `updating`
+and `ple_since`. Check the response for `state` and `as_of`. `preparing` means the overview waits for the
+index or its updates. `calculating` means the request waits for the result or a due-date window.
+`refreshing` means the response can contain older figures. A restricted list can show `partial` if a row
+fails its access check.
+
+For `reason=internal_error`, check `class=` on the same metrics line. In Error Log, find
+`jarvis.payment_calendar.<op>` for that operation. The message gives the exception class and up to five code
+locations. Repeated errors from the same location and class share one Error Log window.
+
+### Respond to alerts
+
+Find the alert in Error Log under `jarvis.payment_calendar.<kind>`. Use the company digest and the time to
+find the related metrics. A repeat alert for the same kind and company usually appears once per day.
+
+| Alert kind | Action |
+| --- | --- |
+| `no_progress` | Check the worker and job heartbeat. If a rebuild stopped, queue its current `building_version` after you correct the cause. |
+| `refresh_overdue` | Check `last_delta_at` and the month compute job after 15 minutes in `refreshing`. Queue a delta if it has stopped. |
+| `scheduler_down` | After the switch, run `bench --site "$SITE" doctor` and check the scheduler and the workers for the job type in the alert. |
+| `export_failed` | Check the export failure code and the `long` worker. For a `janitor_path` or `janitor_shared_url` message, use the file procedure below. |
+| `updating_cap` | Check whether deltas advance `ple_wm`. Restore the delta so the next read can check the backlog again. |
+| `compute_failed` | Check the `default` worker for the failure class. Correct the cause and retry the read after the backoff, which can last 15 minutes. |
+| `precision_excess` | Ask the accounting administrator to check source amount precision against System Settings and the company currency format. |
+| `isolation_not_rr` | Ask the database administrator to check the site's MariaDB session isolation and restore `REPEATABLE READ`. |
+| `config_missing` | Check that `encryption_key` or `db_password` is available in the site configuration. Keep the values private. |
+| `index_missing` | Check the named DocType and column against the indexes that the installed Frappe or ERPNext release supplies. |
+| `permission_drift` | Check the permission hooks and Permission Query Server Scripts, or the gate error class in the alert. Keep the restricted path active while you check. |
+| `enqueue_failed` | Check the queue connection and the job operation in the alert. After you restore the queue, submit the job again if it is still due. |
+| `queue_backlog` | Check the worker and the queue length. Restore the worker or let it finish older jobs before you submit more work. |
+| `rebuild_failed` | Check the phase and failure class in the alert. Correct the cause, then queue a slice for the current `building_version`. |
+| `reconcile_mismatch` | Check the mismatch counters. If the differences persist after a full reconcile, compare the affected index with the ledger. |
+| `delta_over_budget` | Check the delta queue and confirm that the continuation advances `ple_wm`. Check the backlog if it stays high. |
+| `seen_set_dropped` | Check the delta watermark and replay backlog. Queue a full reconcile if the index still differs from the ledger. |
+| `purge_failed` | Restore cache Redis, then run the Payment Calendar index janitor to sweep orphaned state. |
+
+For `compute_failed` with `key_list_failed`, `restricted_failed` or `updating_failed`, check the exception
+class in the alert and the matching `default` worker log. The company Redis prefix contains a
+`read-job-fail` key for the list binding, restricted result key digest or updating build. While this key
+exists, a read cannot queue that job again. `READ_JOB_BACKOFF_S` sets the delay to 30, 60, 120, 240, 480
+or 900 seconds as failures repeat. The `:count` key tracks failures and expires after 24 hours
+(`COMPUTE_FAIL_COUNT_TTL_S`). A successful job clears both keys. Correct the cause and retry the read
+after the delay.
+
+### Check read limits and caches
+
+- A restricted read job stops when it reads more than 10,000 source rows (`RESTRICTED_READ_MAX_ROWS`).
+  The limit applies to the whole job. The job counts book rows, Open Item rows and invoice membership
+  rows before access checks. Each repeated read adds to the count. If the count goes over the limit,
+  the job stores an `invalid_request` reply with `retryable: false` for up to 300 seconds
+  (`RESTRICTED_TTL_S`). If the view has date filters, try a smaller range. If the read still fails,
+  report the company digest and the affected view to the maintainers for a review of the limit.
+- A sorted key list holds up to 16 MiB (`KEY_LIST_MAX_BYTES`). Each key record must fit in 192 bytes
+  (`KEY_RECORD_BYTES`). If the known row count exceeds the record budget, the request goes directly to
+  date paging. If a build hits either limit, it stores a `too_large` marker in the user-bound
+  `list-capacity` key for up to 30 minutes (`BOOK_KEY_TTL_S`). The marker prevents another build for that
+  selection and lets the list use date paging when totals are available and the user can sort by date.
+  Start at the first page when the sort changes. Use a smaller selection if you need a different sort.
+- The `candidate-types` Redis cache holds the Open Item voucher types for a company, side, source and
+  build at a given writer stamp. It expires after 300 seconds (`CANDIDATE_TYPES_TTL_S`). A change to the
+  stamp causes a cache miss. If Redis is unavailable, the read gets the types from MariaDB. If these
+  reads become slow, check Redis and how often the index writer changes the stamp.
+
+### Run a job by hand
+
+Set `SITE` to the target site. Replace `COMPANY` and `BUILD` in the commands with the company and the
+current building version. The overview command runs as Administrator. It returns `forbidden` before the
+switch. `warm.dispatch` requires `TRIGGERS_ENABLED`.
+
+```bash
+bench --site "$SITE" execute jarvis.payment_calendar.api_v2.get_overview --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.v2.warm.dispatch
+bench --site "$SITE" execute jarvis.payment_calendar.v2.export_job.janitor
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_delta --kwargs "{'company': 'COMPANY'}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_reconcile --kwargs "{'company': 'COMPANY', 'full': True}"
+bench --site "$SITE" execute jarvis.payment_calendar.open_index.jobs.enqueue_rebuild_slice --kwargs "{'company': 'COMPANY', 'build_version': BUILD}"
+```
+
+### Check changes that need a reconcile
+
+The delta reads recent change records. The following six paths can change the ledger or index without
+leaving a change record that the delta can use. The affected figure can keep its old value until the next
+reconcile. Allow up to 6 hours at the normal schedule. To check a known case sooner, queue a full reconcile.
+
+1. A party rename.
+2. Deletion of a document with its linked ledger entries.
+3. Deletion of a Loan in Lending, which removes the linked journal ledger rows.
+4. A repost that leaves no ledger row.
+5. A migration patch that rewrites ledger amounts. The Patch Log marks this change for the reconcile.
+6. A direct database edit of a Payment Schedule due date.
+
+### Check the export wait list
+
+A site has two export slots. Each user can have one queued or running export. The site wait list lets
+exports take the next free slot in order. From `bench --site "$SITE" console`, read the first 20 entries,
+starting at the head. These commands read the list without changing it.
+
+```python
+from jarvis.payment_calendar.v2.keys import export_wait_key
+
+frappe.cache.execute_command("LLEN", export_wait_key())
+frappe.cache.execute_command("LRANGE", export_wait_key(), 0, 19)
+```
+
+The list contains export IDs waiting for a slot. An export that holds a slot can still wait for a `long`
+worker. The owner can poll `get_export_status` to requeue an export whose status is `queued` if its current
+job is neither queued nor running in RQ. The janitor also does this and can give an expired slot to the
+next waiting export. If a wait exceeds 25 minutes or a running export loses its heartbeat for more than
+3 minutes, the status poll or janitor can mark it `failed`.
+
+### Remove an export file
+
+The File row is in `Home/Jarvis Payment Calendar Exports`. The completed CSV is at
+`private/files/<slug>-<32 hex>.csv` under the site's directory. The retention is the value of
+`delete_background_exported_reports_after` in hours, or 48 hours by default. The janitor deletes expired
+exports with a valid file mark. It also deletes `.part` files more than 2 hours old from
+`private/jarvis_pcal_export/`.
+
+For `janitor_path` or `janitor_shared_url`, the janitor leaves the File row and the disk file in place.
+Use the following steps for a confirmed export. The same steps apply after a key rotation leaves an expired
+export in the folder.
+
+1. Identify the exact export File row by its name and folder. Check its `file_url` and find any other
+   File row with that URL.
+2. Remove only the confirmed export row. For a bad or shared path, use `frappe.delete_doc("File", row_name,
+   ignore_on_trash=True)` as Administrator in the site console, then commit. This skips Frappe's disk deletion.
+3. Remove the disk file only if it is the export's own regular file inside `private/files` and no File row
+   still uses its path. Keep a shared file for its other row. Leave an unverified path or link in place.
+
+Two exports can have the same `content_hash` and different `file_url` values. They expire on their own.
+On v15, a rollback just after a regular File deletion can leave a row whose disk file is gone. The next
+janitor run removes the row. On v16, disk deletion runs after commit.
+
+The janitor checks file marks with the current `encryption_key` and the `db_password` fallback. When you
+first add an `encryption_key`, marks made with the database password remain valid if that password stays
+the same. When you replace `encryption_key`, the fallback still checks password marks. Files signed with
+an earlier encryption key can stay past retention, including after a second key change. Remove those
+expired exports by hand.
+
+### Revert R1b
+
+Revert the PR. Run `bench --site "$SITE" clear-cache` to remove the cached v2 request hook. Then restart the
+web workers. On a production bench that manages its processes, use `bench restart`.
+
+Queued v2 jobs can fail at import because the v2 code is gone. These import errors are harmless. After the
+export workers stop, you can delete the site's `private/jarvis_pcal_export/` stage folder.

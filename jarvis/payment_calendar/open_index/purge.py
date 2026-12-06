@@ -32,15 +32,12 @@ from jarvis.payment_calendar.open_index import jobs, keys, metrics, state
 from jarvis.payment_calendar.open_index.constants import (
 	DELETE_CHUNK,
 	DOCTYPE_BOOK_MONTH,
-	DOCTYPE_OPEN_DAY,
-	DOCTYPE_OPEN_ITEM,
-	DOCTYPE_OUTLIER,
 	DOCTYPE_STATE,
+	INDEX_TABLES,
+	STATE_TABLE,
 )
 
-STATE_TABLE = f"tab{DOCTYPE_STATE}"
 MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
-INDEX_TABLES = (f"tab{DOCTYPE_OPEN_ITEM}", f"tab{DOCTYPE_OPEN_DAY}", f"tab{DOCTYPE_OUTLIER}")
 SCAN_COUNT = 500
 # Seconds. A purge job runs on `long` with a 300 s limit (`jobs.LONG_TIMEOUT_S`); it stops with room to spare.
 PURGE_SLICE_S = 240
@@ -182,21 +179,32 @@ def purge_redis(company: str) -> int:
 	return deleted
 
 
-def janitor_job(company: str) -> int:
+def janitor_job(company: str, *, retry: bool = False) -> int:
 	"""The janitor job queued after a flip: the stale builds of `company`, then the orphan sweep. Return the rows deleted.
 
 	The sweep also finishes the purge of a company whose `purge_rows_job` was lost (A6), so any later flip repairs it.
 	A company with a building build first gets `rebuild.resume_if_dead`: a janitor run also restarts a dead rebuild
-	chain (RES-M1).
+	chain (RES-M1). When either cleanup phase requests more time, queue one retry for this company after both phases.
 	"""
 	from jarvis.payment_calendar.open_index import (
 		rebuild,  # `rebuild` imports `jobs`; keep the cycle out of import time
 	)
 
+	if retry:
+		# Frappe runs its workers with the RQ scheduler disabled.
+		time.sleep(jobs.JANITOR_RETRY_S)
 	row = state.get(company)
 	if row is not None and row.building_version:
 		rebuild.resume_if_dead(company, row)
-	deleted = rebuild.janitor_company(company) + rebuild.sweep_orphans()
+	more = False
+
+	def requeue(_company: str) -> None:
+		nonlocal more
+		more = True
+
+	deleted = rebuild.janitor_company(company, requeue=requeue) + rebuild.sweep_orphans(requeue=requeue)
+	if more:
+		jobs.enqueue_janitor_retry(company)
 	metrics.flush_alerts()
 	return deleted
 

@@ -51,3 +51,9 @@ DOCTYPE_OPEN_DAY = "Jarvis Payment Calendar Open Day"
 DOCTYPE_OUTLIER = "Jarvis Payment Calendar Outlier Term"
 DOCTYPE_STATE = "Jarvis Payment Calendar Index State"
 DOCTYPE_BOOK_MONTH = "Jarvis Payment Calendar Book Month"
+
+STATE_TABLE = f"tab{DOCTYPE_STATE}"
+ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
+DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
+OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
+INDEX_TABLES = (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE)

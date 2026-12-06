@@ -32,7 +32,13 @@ def validate_document(doc):
 		return
 	if doc.get(FIELD) and doc.user != frappe.session.user:
 		raise frappe.PermissionError("Save your own Payment Calendar preferences.")
-	value = normalize_preferences(doc.get(FIELD))
+	from jarvis.payment_calendar.v2 import prefs
+
+	raw = prefs.decode(doc.get(FIELD))
+	if isinstance(raw, dict) and raw.keys() == {"company", "accounts"}:
+		value = normalize_preferences(raw)
+	else:
+		value = prefs.normalize(raw)
 	doc.set(FIELD, json.dumps(value, separators=(",", ":")) if value else "")
 
 
