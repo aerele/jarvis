@@ -283,3 +283,33 @@ class TestWebhook(TriggerCase):
 			owner=OWNER,
 		)
 		self.assertTrue(name)
+
+	def test_the_web_calls_codes_cannot_pick_a_link_target(self):
+		"""Security review finding 4: a lookup on ``context.data`` is refused at save, so a code
+		the caller sent never becomes a record the routine read (a Link target in a draft).
+		Copying plain fields into a new draft (above) still works."""
+		agent = self.make_agent(tools_json='["get_list", "get_doc", "create_doc"]')
+		lookup = {
+			"step_no": 1,
+			"step": "code.method",
+			"params_json": json.dumps(
+				{
+					"method": "match_items_by_code",
+					"input_from": "context.data",
+					"inputs": {"code": "note"},
+					"keep": "item",
+				}
+			),
+			"out": "found",
+		}
+		with self.assertRaisesRegex(frappe.ValidationError, "codes the routine read"):
+			routine_store.save_routine(
+				{
+					"agent": agent.name,
+					"title": "w2",
+					"trigger_type": "webhook",
+					"trigger_config": CONFIG,
+					"steps": [lookup],
+				},
+				owner=OWNER,
+			)

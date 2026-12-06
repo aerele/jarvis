@@ -379,6 +379,8 @@ WRITES_LAST = (
 	"all the reads and think steps."
 )
 _CONTEXT_KEYS = frozenset(("doctype", "docname", "event", "slot"))
+# Context keys the engine sets from a record event, never from what a caller sent.
+TRUSTED_CONTEXT_KEYS = frozenset(("doctype", "docname"))
 
 
 def vague_steps(rows) -> list[dict]:
@@ -891,11 +893,17 @@ def _check_calculation_settings(n: int, calc, settings: dict) -> None:
 
 def _from_read_data(rows_before: list, ref) -> bool:
 	"""True when the items of ``ref`` come from read data: the trigger's record, a fetch step,
-	through check steps and calculations, never through a think step."""
+	through check steps and calculations, never through a think step.
+
+	From the run's context only what the engine itself set from a record event counts
+	(``TRUSTED_CONTEXT_KEYS``: ``context.doctype`` and ``context.docname``). What a caller
+	sent (a webhook's or an app event's ``context.data``, ``context.app``, the whole
+	``context``) is outside data: a lookup on it must not record what it finds as read
+	(security review finding 4), so its codes cannot pick a Link target."""
 	for _hop in range(len(rows_before) + 1):
 		head, _sep, key = (ref or "").partition(".")
 		if head == CONTEXT:
-			return True
+			return key in TRUSTED_CONTEXT_KEYS
 		found = _producer_row(rows_before, head)
 		if found is None:
 			return False
