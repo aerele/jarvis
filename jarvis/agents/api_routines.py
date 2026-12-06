@@ -54,7 +54,8 @@ _ROUTINE_FIELDS = (
 	"event_doctype",
 	"event",
 	"event_condition",
-	# read for a copy only (an app event's settings); the RoutineDTO does not carry it
+	# read for the owner's own copy only (an app event's settings); the RoutineDTO does not
+	# carry it
 	"trigger_config",
 	"max_items",
 	"max_model_calls",
@@ -75,7 +76,7 @@ _COPY_FIELDS = (
 	"event",
 	"event_condition",
 	# An app event's or a web call's settings (never the web address or its secret: a copy
-	# makes its own).
+	# makes its own). Only the owner's own copy keeps the start (``copy_routine``).
 	"trigger_config",
 	"max_items",
 	"max_model_calls",
@@ -154,10 +155,19 @@ def get_routine(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def copy_routine(name: str) -> dict:
-	"""A shared user's own disabled copy. ``data``: RoutineDTO of the copy."""
+	"""A shared user's own disabled copy. ``data``: RoutineDTO of the copy.
+
+	Security review finding 6: a copy made by a person the agent is shared with starts by
+	hand and takes none of the template's start settings (an app event's ``args``,
+	``fields``, ``items`` and ``id``, a web call's ``fields``, a schedule, a record filter);
+	that person sets the start on their own copy. The owner's copy of their own routine keeps
+	its start settings (never the web address or its secret: a copy makes its own)."""
 	user = frappe.session.user
 	row = _readable_routine(name, user)
 	values = {field: row.get(field) for field in _COPY_FIELDS}
+	if row.routine_owner != user:
+		values.update(dict.fromkeys(_START_COLUMNS))
+		values.update({"trigger_type": "manual", "skip_holidays": 0})
 	values["steps"] = [
 		{k: step[k] for k in ("step_no", "step", "params_json", "out", "label")}
 		for step in _steps_of([name])[name]
@@ -252,8 +262,10 @@ def list_steps() -> dict:
 	return {"ok": True, "data": step_registry.describe()}
 
 
-# How a routine starts (its screen, U11). Owner only: a shared person sees a template's kind
-# in the RoutineDTO, never its web address or its start settings.
+# How a routine starts (its screen, U11). Owner only: a shared person sees a template's kind,
+# and for a schedule or a record start its cron and filter, in the RoutineDTO; never its web
+# address, its secret or its ``trigger_config`` (an app event's or a web call's settings), and
+# a copy they make starts by hand (``copy_routine``).
 
 START_KINDS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
 # The settings each kind takes in ``set_routine_start`` (and shows in ``get_routine_start``).

@@ -201,14 +201,29 @@ class TestRoutineStartApi(KindsCase):
 
 	# copy
 
-	def test_a_copy_of_an_app_event_template_keeps_its_settings_but_no_address(self):
+	def test_a_shared_persons_copy_starts_by_hand_with_no_start_settings(self):
+		"""Security review finding 6: the owner's app settings never reach another person."""
 		name = self.routine(enabled=False, trigger_type="app_event", trigger_config=json.dumps(APP))
 		self.share(OTHER)
 		with _as(OTHER):
 			copy = api_routines.copy_routine(name)["data"]["name"]
+		row = self.stored(copy)
+		self.assertEqual(frappe.db.get_value(ROUTINE, copy, ["routine_owner", "webhook_id"]), (OTHER, None))
+		self.assertEqual((row.trigger_type, row.enabled), ("manual", 0))
+		self.assertFalse([c for c in COLUMNS if row.get(c)])
+		schedule = self.routine(enabled=False, trigger_type="schedule", **SCHEDULE)
+		with _as(OTHER):
+			copy = api_routines.copy_routine(schedule)["data"]["name"]
+		self.assertEqual(self.stored(copy).trigger_type, "manual")
+		self.assertFalse(self.stored(copy).cron)
+
+	def test_the_owners_own_copy_keeps_its_start_settings_but_no_address(self):
+		name = self.routine(enabled=False, trigger_type="app_event", trigger_config=json.dumps(APP))
+		with _as(OWNER):
+			copy = api_routines.copy_routine(name)["data"]["name"]
 		row = frappe.db.get_value(
-			ROUTINE, copy, ["routine_owner", "trigger_config", "webhook_id"], as_dict=True
+			ROUTINE, copy, ["routine_owner", "trigger_type", "trigger_config", "webhook_id"], as_dict=True
 		)
-		self.assertEqual(row.routine_owner, OTHER)
+		self.assertEqual((row.routine_owner, row.trigger_type), (OWNER, "app_event"))
 		self.assertEqual(json.loads(row.trigger_config), APP)
 		self.assertIsNone(row.webhook_id)
