@@ -922,6 +922,16 @@ def _snapshot(state_json, request: str) -> dict:
 	return snapshot if snapshot and snapshot.get("request") == request else {}
 
 
+def _output_summary(s) -> str:
+	"""The run log line of a step's output. A notice a test run kept instead of sending says
+	who the real run would tell (older test rows hold ``sent_to: None``, so ``run_as`` stands in)."""
+	out = _loads(s.output_json)
+	if s.step == "notify.owner" and isinstance(out, dict) and out.get("test"):
+		who = out.get("would_notify") or s.run_as
+		return _("Would notify: {0}").format(who) if who else _("Would notify")
+	return _summary(out)
+
+
 def _step_dto(s) -> dict:
 	inp = _loads(s.input_json) or {}
 	return {
@@ -932,7 +942,7 @@ def _step_dto(s) -> dict:
 		"model_used": s.model_used,
 		"run_as": s.run_as,
 		"duration_ms": cint(s.duration_ms),
-		"output_summary": _summary(_loads(s.output_json)),
+		"output_summary": _output_summary(s),
 		"input_summary": inp.get("input") if isinstance(inp, dict) else "",
 		"error": s.error_message or None,
 	}

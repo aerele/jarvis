@@ -439,6 +439,22 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			const going = open(run("running", { trigger: "dry_run", test: test({ finished: 0 }) }));
 			expect(going.find("[data-test-result]").exists()).toBe(false);
 		});
+
+		it("does not show the test note in red, even when an older run stored it as an error", () => {
+			const note = "This was a test. Nothing was changed.";
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					error: note,
+					test: test({ sentence: note }),
+				})
+			);
+			expect(w.find("[data-test-sentence]").text()).toBe(note);
+			expect(w.find(".bg-surface-red-1").exists()).toBe(false);
+			// a test that failed still shows its error
+			const failed = open(run("failed", { trigger: "dry_run", error: "The ERP refused." }));
+			expect(failed.text()).toContain("The ERP refused.");
+		});
 	});
 
 	describe("drafts made by a run", () => {

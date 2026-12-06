@@ -115,6 +115,26 @@ class TestTryEndpoint(TryCase):
 		self.assertEqual((test["will"], test["changes"], test["changes_total"]), ([], [], 0))
 		self.assertEqual(frappe.db.count("Notification Log", {"for_user": OWNER}), before)
 
+	def test_the_test_notice_step_says_who_it_would_tell_never_none(self):
+		routine = self.routine(
+			self.list_step(), ("notify.owner", {"template": "Found {count}.", "input_from": "todos"})
+		)
+		with _as(OWNER):
+			run = api_routines.try_routine(routine)["data"]["name"]
+		runner.execute(run)
+		data = self.dto(run)
+		self.assertEqual(data["steps"][-1]["output_summary"], f"Would notify: {OWNER}")
+		self.assertFalse(data["error"], "a finished test is no error")
+		# an older row, written before the key was renamed
+		step = self.steps_of(run)[-1]
+		frappe.db.set_value(
+			"Jarvis Routine Run Step",
+			step.name,
+			"output_json",
+			S.dumps({"sent_to": None, "text": "Found 2.", "test": True}),
+		)
+		self.assertEqual(self.dto(run)["steps"][-1]["output_summary"], f"Would notify: {OWNER}")
+
 	def test_a_real_run_has_no_test_and_the_last_run_says_its_trigger(self):
 		routine = self.writer()
 		real = self.run_now(routine)

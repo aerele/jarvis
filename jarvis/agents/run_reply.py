@@ -54,7 +54,7 @@ def tell(run: str, status: str, label: str | None = None) -> None:
 
 def _tell(run: str, status: str, label: str | None) -> None:
 	row = frappe.db.get_value(
-		RUN, run, ["routine", "run_user", "state_json", "error", "approval_request"], as_dict=True
+		RUN, run, ["routine", "run_user", "state_json", "error", "approval_request", "trigger"], as_dict=True
 	)
 	state = _state(row.state_json) if row else {}
 	if row and state.get(S.TELEGRAM_KEY):
@@ -77,7 +77,7 @@ def _tell(run: str, status: str, label: str | None) -> None:
 		content, key = _waiting(row, state, title), f"{run}:{row.approval_request}"
 	else:
 		row.name = run
-		content, key = _ended(row, status, title, label), f"{run}:end"
+		content, key = _ended(row, state, status, title, label), f"{run}:end"
 	_post(conversation, conv.owner, content, key, title, status)
 
 
@@ -114,9 +114,19 @@ def _gate_no(row, state: dict) -> int:
 	return max((cint(k) for k in gates), default=0)
 
 
-def _ended(row, status: str, title: str, label: str | None) -> str:
+def _closing(row, state: dict, status: str) -> str:
+	"""What the run says at its end: its error text, or for a finished test run the note built
+	from the plan it prepared (a test stores no error)."""
+	if status == "completed" and row.trigger == "dry_run":
+		from jarvis.agents import runner
+
+		return _plain(runner.test_line(state))
+	return _plain(row.error or "")
+
+
+def _ended(row, state: dict, status: str, title: str, label: str | None) -> str:
 	words = {"completed": _("finished"), "failed": _("did not finish"), "stopped": _("stopped")}[status]
-	detail = _plain(row.error or "")
+	detail = _closing(row, state, status)
 	if label and status != "completed" and detail:
 		detail = f"{_plain(label)}: {detail}"
 	if status == "completed":
@@ -342,7 +352,7 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
 		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
 		return
-	detail = _plain(row.error or "")
+	detail = _closing(row, state, status)
 	if label and status != "completed" and detail:
 		detail = f"{_plain(label)}: {detail}"
 	body = [*count_lines(run), *(report_lines(run, detail) if status == "completed" else [detail])]
