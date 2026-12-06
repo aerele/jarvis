@@ -1043,7 +1043,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	per-agent cap and the routine's own save rules (``validate`` of a copy that is not
 	saved)."""
 	agent = _own_agent(_text(spec.get("agent"), _("The agent")))
-	_require_agent(agent, user)
+	agent = _require_agent(agent, user)
 	steps, trigger, title, ask_first = _plan(spec)
 	rows = [
 		{
@@ -1077,16 +1077,37 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	return {"values": values, "steps": rows}
 
 
-def _require_agent(agent: str, user: str) -> None:
-	"""The caller may add a routine to ``agent``. A missing agent and one not shared with
-	the caller read the same, so the answer never tells whether an agent exists."""
+def _require_agent(agent: str, user: str) -> str:
+	"""The agent's id, when the caller may add a routine to ``agent``. ``agent`` is the id, or
+	the exact name (case and edge spaces ignored) of the one agent the caller owns by that
+	name. A missing agent, one not shared with the caller, a name of none of the caller's agents
+	and a name of several read the same, so the answer never tells whether an agent exists."""
 	if not agent:
 		raise InvalidArgumentError("agent is required")
 	if access.may_use(agent, user):
-		return
+		return agent
 	if frappe.db.get_value(api_agents.DOCTYPE, agent, "owner") == user:
 		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
+	named = _own_agent_by_name(agent, user)
+	if named:
+		if access.may_use(named, user):
+			return named
+		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
 	frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+
+
+def _own_agent_by_name(name: str, user: str) -> str:
+	"""The id of the one agent ``user`` owns whose name is ``name`` (case and edge spaces
+	ignored), else "" when none or several have it."""
+	wanted = name.strip().casefold()
+	rows = frappe.get_list(
+		api_agents.DOCTYPE,
+		filters={"owner": user},
+		fields=["name", "agent_name"],
+		limit_page_length=0,
+	)
+	found = [r.name for r in rows if (r.agent_name or "").strip().casefold() == wanted]
+	return found[0] if len(found) == 1 else ""
 
 
 def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
