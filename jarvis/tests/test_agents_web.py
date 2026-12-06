@@ -807,11 +807,7 @@ class TestSearchHardening(WebCase):
 	def backdate_all(self, minutes):
 		for r in frappe.get_all(web.ACTION, filters={"agent": self.agent.name}, pluck="name"):
 			frappe.db.set_value(
-				web.ACTION,
-				r,
-				"creation",
-				add_to_date(now_datetime(), minutes=-minutes),
-				update_modified=False,
+				web.ACTION, r, "creation", add_to_date(now_datetime(), minutes=-minutes), update_modified=False
 			)
 
 	def test_a_degraded_answer_is_said_in_plain_words_audited_and_counted(self):
@@ -832,10 +828,7 @@ class TestSearchHardening(WebCase):
 			({"source": "bing", "attribution": "x" * 41}, (None, None)),
 			({"source": 5, "attribution": ["a"]}, (None, None)),
 		):
-			with (
-				conf(SEARCH),
-				patch.object(client, "_transport", FakeService((200, _service_answer(**extra)))),
-			):
+			with conf(SEARCH), patch.object(client, "_transport", FakeService((200, _service_answer(**extra)))):
 				out = client.query("polo makers")
 			self.assertEqual((out.get("source"), out.get("attribution")), want)
 
@@ -861,20 +854,8 @@ class TestSearchHardening(WebCase):
 
 	def test_a_result_date_passes_through_and_a_bad_one_is_dropped(self):
 		items = [
-			{
-				"title": "a",
-				"url": "https://dated.example/a",
-				"snippet": "s",
-				"engine": "x",
-				"date": "2026-12-01",
-			},
-			{
-				"title": "b",
-				"url": "https://bad.example/b",
-				"snippet": "s",
-				"engine": "x",
-				"date": "yesterday",
-			},
+			{"title": "a", "url": "https://dated.example/a", "snippet": "s", "engine": "x", "date": "2026-12-01"},
+			{"title": "b", "url": "https://bad.example/b", "snippet": "s", "engine": "x", "date": "yesterday"},
 			{"title": "c", "url": "https://none.example/c", "snippet": "s", "engine": "x"},
 			{"title": "d", "url": "https://int.example/d", "snippet": "s", "engine": "x", "date": 20261201},
 		]
@@ -884,15 +865,7 @@ class TestSearchHardening(WebCase):
 
 	def test_the_answer_shows_dates_and_carries_the_dates_rule(self):
 		conv = self.thread()
-		items = [
-			{
-				"title": "a",
-				"url": "https://dated.example/a",
-				"snippet": "s",
-				"engine": "x",
-				"date": "2026-12-01",
-			}
-		]
+		items = [{"title": "a", "url": "https://dated.example/a", "snippet": "s", "engine": "x", "date": "2026-12-01"}]
 		out = self.search(conv, FakeService((200, {"results": items})))
 		self.assertEqual(out["results"][0]["date"], "2026-12-01")
 		self.assertIn("never call it latest or current", out["message"])

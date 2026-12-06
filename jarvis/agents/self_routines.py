@@ -580,7 +580,7 @@ def _when(trigger: dict) -> str:
 
 
 def _record_event_words(trigger: dict) -> str:
-	""" "When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
+	""""When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
 	A row without its record type or a known event keeps the generic line."""
 	from jarvis.agents.builder import EVENT_WORDS
 
