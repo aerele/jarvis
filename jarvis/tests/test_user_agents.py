@@ -454,7 +454,9 @@ class TestSync(UserAgentCase):
 			patch.object(frappe.db, "commit"),
 		):
 			user_agent_sync.run_sync()
-		self.assertEqual(len(sends), 3)
+		# The job's three sends, then the ONE follow-up job's three (inline in tests). It
+		# never chains further: the row stays Pending for the sweep.
+		self.assertEqual(len(sends), 6)
 		state = frappe.db.get_value(DOCTYPE, row.name, ["sync_status", "sync_error"], as_dict=True)
 		self.assertEqual((state.sync_status, state.sync_error), ("Pending", "changed_during_sync"))
 
