@@ -650,18 +650,26 @@ class TestSessionLifecycle(FrappeTestCase):
 		]
 
 	def test_unreachable_agent_logs_once_and_stops_the_run(self):
-		"""An agent that cannot reach its own gateway fails every key the same way: one
-		Error Log, not one per key plus a job timeout."""
-		sess = _fake_sess(entries=self._orphans(3))
-		sess.delete_session.side_effect = RuntimeError(
-			"sessions.delete failed: The agent route was refused (HTTP 502): gateway connect failed"
-		)
-		with patch("frappe.log_error") as log_err:
-			summary = self._run(sess)
-		self.assertEqual(sess.delete_session.call_count, 1)
-		self.assertEqual(log_err.call_count, 1)
-		self.assertEqual(summary["errors"], 1)
-		self.assertEqual(summary["stopped"], "agent unreachable")
+		"""A failure that repeats for every key (agent cannot reach its gateway, no
+		connection to the agent, the route refusing this site's signature) is one Error
+		Log and a stop, not one per key plus a job timeout. A refusal that may be about
+		one key (a 403 gate block, a 5xx) must not stop the run."""
+		prefix = "sessions.delete failed: The agent route "
+		for message, stops in (
+			("was refused (HTTP 502): gateway connect failed", True),
+			("connect timed out.", True),
+			("was refused (HTTP 401).", True),
+			("was refused (HTTP 403).", False),
+			("was refused (HTTP 502).", False),
+		):
+			with self.subTest(message=message):
+				sess = _fake_sess(entries=self._orphans(3))
+				sess.delete_session.side_effect = RuntimeError(prefix + message)
+				with patch("frappe.log_error") as log_err:
+					summary = self._run(sess)
+				self.assertEqual(sess.delete_session.call_count, 1 if stops else 3)
+				self.assertEqual(log_err.call_count, 1 if stops else 3)
+				self.assertEqual(summary.get("stopped"), "agent unreachable" if stops else None)
 
 	def test_timed_out_deletes_are_counted_not_logged_per_key(self):
 		"""A slow delete usually finishes in the agent, so it is not an Error Log per key.
