@@ -472,6 +472,11 @@ class Plan:
 		the store's own checks (caps, shapes, steps) when nothing else is wrong."""
 		for finding in store.findings(self.snapshot, self.name, self.summary):
 			self.problems.append(_finding_words(finding, self.snapshot))
+		# The portable check reads only strings (``strip.texts_of``). A number can carry a phone,
+		# card, account, chat or record number too: a question's default, min or max from the
+		# model, or a number in a step setting of the stored routine. Each is checked as text.
+		for finding in strip.portable_findings(_number_texts(self.snapshot), ()):
+			self.problems.append(_finding_words(finding, self.snapshot))
 		if self.problems:
 			return
 		try:
@@ -809,6 +814,23 @@ def _walk(node, value, token: str, where: str, hits: list, filters: bool = False
 		hits.append(where)
 		return token
 	return node
+
+
+def _number_texts(node, where: str = "") -> list[tuple[str, str]]:
+	"""``(where, text)`` for every number in ``node`` (not a boolean: ``True`` / ``False`` carry
+	nothing), named the way ``strip.texts_of`` names places (a list item by its key, else from 1).
+	Every other value a template holds is a string (scanned by the store's check) or a boolean."""
+	out: list[tuple[str, str]] = []
+	if isinstance(node, dict):
+		for key, value in node.items():
+			out += _number_texts(value, f"{where}.{key}" if where else str(key))
+	elif isinstance(node, list):
+		for n, value in enumerate(node, start=1):
+			key = value.get("key") if isinstance(value, dict) else None
+			out += _number_texts(value, f"{where}.{key if isinstance(key, str) and key else n}")
+	elif isinstance(node, int | float) and not isinstance(node, bool):
+		out.append((where, _number_text(node)))
+	return out
 
 
 _USED_IN_BAD = re.compile(r"[^A-Za-z0-9_.]")
