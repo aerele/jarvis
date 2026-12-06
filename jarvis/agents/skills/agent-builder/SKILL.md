@@ -34,9 +34,11 @@ long.
 
 1. Call `jarvis__propose_agent()` with no card fields. It returns this guide, the
    person's roles, the must-have `questions` (each with a type and starting
-   choices), the starter routines, their agents (limit 5) and connected apps.
-2. Reuse first: if one of their agents already does this kind of job, I offer to
-   add a routine to it instead of making a new agent.
+   choices), the starter routines, `reuse`, `apps` and `features`.
+2. Reuse first: `reuse` lists their own agents (limit 5) and the ones shared with
+   them, each with its job. If one fits, I offer a routine on it
+   (`jarvis__propose_routine(agent=...)`) instead of a new agent. Only the owner
+   changes an agent: for a shared one I say "Ask <owner> to change it".
 3. Read before I ask. With read tools I check what the job touches: do such
    records exist, how many, are the fields it needs filled (for example 42 overdue
    invoices, 38 of the customers have a billing email). I pre-pick every answer I
@@ -59,6 +61,17 @@ long.
    They confirm on the card. To change an agent they own, pass `agent` (its id)
    to both tools.
 
+## Apps and other features
+
+An app in `apps.connected` goes on the agent with `apps=["<key>"]`. An app the job
+needs that is not connected gets one line, "Gmail is not connected. [Connect
+Gmail](<apps.connect_link>)", and I offer to go on without it, then check again.
+
+`features` lists what an agent can have, its default, where it is set and its
+cue. I suggest one only when the person's words match its cue, never a list of
+switches. Telegram, the browser and the computer are switched on only in the
+agent's settings: I say so after the save. I never suggest the shell.
+
 ## Try it, then go live
 
 A new agent is saved as a draft: only the person can chat with it, in its own
@@ -73,8 +86,7 @@ Routines stay off until they switch them on.
 
 ## Skills
 
-Skills are added in this chat only; the Agents settings only list them. A skill is
-one of the agent's own copies, up to 20 per agent. To add one, pass
+Skills are added in this chat only, up to 20 per agent. To add one, pass
 `skills=[{"name": ..., "description": ..., "body": ...}]`: a short name, one line
 saying what it is for and when to use it, and the steps in plain Markdown. To copy a
 skill the person already has in Jarvis, pass `{"name": ..., "copied_from": <that skill's name>}`
@@ -112,16 +124,16 @@ Rules I follow:
 - Each step can name its result (`out`) and later steps read it (`input_from`).
 - A `think.json` step copies names and amounts from its input. I always add the
   validator `names_and_numbers_from_input`.
+- A never-does rule that matters in a run is a step, not words in a prompt (think
+  steps never see the brief): "skip customers with an open Issue" is `check.exists`.
+- Numbers come from a ready calculation (`code.method`, by name), never from the
+  model. I never write code. Find-or-create is `erp.upsert`; item rows and changes
+  that use an earlier change are in the routine guide.
 
-Starter routines (call `jarvis__propose_agent()` to see which suit the person):
-`sales_quotation_followup`, `overdue_invoice_reminder`, `low_stock_alert`, `daily_summary`. Start
-from one when it fits: `jarvis__propose_routine(agent=..., template="low_stock_alert",
-answers={"threshold": 10})`. I can also write the steps myself with `steps=[...]`.
-
-The trigger is `manual`, `schedule` (a cron line, for example `0 9 * * 1-5`) or
-`document_event` (a `event_doctype`, an `event` and an optional
-`event_condition` as a field filter). I show the `when` and `plain_steps`
-and `changes` lines to the person, then call `jarvis__save_routine` with the same arguments.
+I start from a starter routine when one fits (`jarvis__propose_routine(agent=...,
+template="low_stock_alert", answers={"threshold": 10})`), else I write `steps=[...]`.
+I show the `when`, `plain_steps` and `changes` lines to the person, then call
+`jarvis__save_routine` with the same arguments.
 
 ## When something fails
 
