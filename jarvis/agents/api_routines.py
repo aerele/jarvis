@@ -608,7 +608,13 @@ def _when_words(row) -> str:
 	from jarvis.agents import self_routines
 
 	return self_routines._when(
-		{"type": row.trigger_type or "manual", "cron": row.cron, "timezone": row.timezone}
+		{
+			"type": row.trigger_type or "manual",
+			"cron": row.cron,
+			"timezone": row.timezone,
+			"event_doctype": row.event_doctype,
+			"event": row.event,
+		}
 	)
 
 

@@ -189,6 +189,19 @@ class TestNoSilentManual(base.BuilderCase):
 			builder._when_words({"trigger_type": "document_event", "event_doctype": "Note", "event": "x"})
 		self.assertEqual(builder._when_words({"trigger_type": "manual"}), "Only when the person runs it")
 
+	def test_record_event_words_match_the_card_for_every_event(self):
+		for event in builder.EVENT_WORDS:
+			with self.subTest(event=event):
+				values = {"trigger_type": "document_event", "event_doctype": "ToDo", "event": event}
+				trigger = {"type": "document_event", "event_doctype": "ToDo", "event": event}
+				self.assertEqual(self_routines._when(trigger), builder._when_words(values))
+		self.assertEqual(
+			self_routines._when({"type": "document_event", "event_doctype": "ToDo", "event": "after_insert"}),
+			"When a ToDo is created",
+		)
+		# no record type or an unknown event: the generic line, never a wrong sentence
+		self.assertEqual(self_routines._when({"type": "document_event"}), "When a record changes")
+
 	def test_own_chat_words_tell_each_stored_start_truthfully(self):
 		self.assertEqual(self_routines._when({"type": "manual"}), "Only when run by hand")
 		self.assertEqual(self_routines._when({"type": "webhook"}), "When its web address is called")
