@@ -693,25 +693,29 @@ class TestGoalSync(UserAgentCase):
 		self.assertEqual(user_agent_sync.repush_all(), 0)
 		self.sync.assert_not_called()
 
-	def test_the_deploy_patch_clears_the_old_code_and_sentence(self):
-		# L6: as the hook does, so an agent Failed before the deploy does not keep its old words.
+	def test_the_deploy_patch_pushes_and_leaves_a_failed_agent_its_words(self):
+		# A Failed row keeps its status and its sentence (what the owner has to do); a Synced
+		# one is marked Pending; the one push carries both.
 		from jarvis.patches import v2_38_agent_goal_tools
 
-		agent = self.make_agent()
+		failed = self.make_agent()
+		synced = self.make_agent()
 		frappe.db.set_value(
 			user_agents.DOCTYPE,
-			agent.name,
+			failed.name,
 			{"sync_status": "Failed", "sync_error": "runtime_missing", "sync_error_message": "Old words."},
 		)
+		frappe.db.set_value(user_agents.DOCTYPE, synced.name, {"sync_status": "Synced", "sync_error": ""})
 		self.sync.reset_mock()
 		v2_38_agent_goal_tools.execute()
-		state = frappe.db.get_value(
-			user_agents.DOCTYPE, agent.name, ["sync_status", "sync_error", "sync_error_message"], as_dict=True
+		fields = ["sync_status", "sync_error", "sync_error_message"]
+		state = frappe.db.get_value(user_agents.DOCTYPE, failed.name, fields, as_dict=True)
+		self.assertEqual(
+			(state.sync_status, state.sync_error, state.sync_error_message),
+			("Failed", "runtime_missing", "Old words."),
 		)
-		# The hook's own mark (M1) and its sentence replace the old ones.
-		self.assertEqual(state.sync_status, "Pending")
-		self.assertEqual(state.sync_error, user_agent_sync.PUSH_AGAIN)
-		self.assertEqual(state.sync_error_message, user_agent_sync.sentence_for(user_agent_sync.PUSH_AGAIN))
+		state = frappe.db.get_value(user_agents.DOCTYPE, synced.name, fields, as_dict=True)
+		self.assertEqual((state.sync_status, state.sync_error), ("Pending", user_agent_sync.PUSH_AGAIN))
 		self.sync.assert_called_once()
 
 
