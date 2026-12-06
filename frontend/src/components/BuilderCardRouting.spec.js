@@ -103,10 +103,23 @@ const ROUTINE = {
 	will: [],
 };
 
+// A main-chat update of an existing routine (``routine`` named): the same card, saying it changes
+// that routine and what it was. Its keys never include `draft`.
+const ROUTINE_UPDATE = {
+	...ROUTINE,
+	action: "update",
+	routine: "r-1",
+	current_title: "Weekly overdue invoices",
+	title: "Weekly overdue invoices (fixed)",
+	before: "2 steps, Every Monday at 9:00 AM",
+	was_on: true,
+};
+
 const CARDS = [
 	["save_agent (new, a draft)", AGENT_CREATE],
 	["save_agent (takes a draft live)", AGENT_GOES_LIVE],
 	["save_routine", ROUTINE],
+	["save_routine (changes an existing routine)", ROUTINE_UPDATE],
 ];
 // The two ways an item reaches a chat: the pending list / realtime push, and a get_conversation row.
 const shapes = (card) => [
@@ -158,6 +171,18 @@ describe("a builder save card from the main chat is a confirmation card, not a d
 			const text = mount(Card, { props: { card: ROUTINE } }).text();
 			expect(text).toContain("Weekly overdue invoices");
 			expect(text).toContain("Every Monday at 9:00 AM");
+			expect(text).toContain("Save routine");
+			expect(text).not.toContain("Change routine");
+		});
+
+		it(`${surface}: an update card says it changes the routine, what it was and that it goes off`, () => {
+			const text = mount(Card, { props: { card: ROUTINE_UPDATE } }).text();
+			expect(text).toContain("Change routine · Weekly overdue invoices");
+			expect(text).not.toContain("Save routine");
+			expect(text).toContain("New title");
+			expect(text).toContain("Weekly overdue invoices (fixed)");
+			expect(text).toContain("2 steps, Every Monday at 9:00 AM");
+			expect(text).toContain("It is on now. Test it again, then switch it on.");
 		});
 	}
 });
