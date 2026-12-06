@@ -43,6 +43,8 @@ export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { na
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });
 // BLD-1: a draft agent goes live (owner only) -> AgentDTO
 export const goLive = (name) => post(AG + "go_live", { name });
+// BLD-5: mark the answer to test question `index` (from 0) "right" / "wrong" ("" clears) -> AgentDTO
+export const markTest = (name, index, verdict) => post(AG + "mark_test", { name, index, verdict });
 // -> {feature_enabled, can_create, owned, max_per_owner}
 export const getAgentLimits = () => post(AG + "get_agent_limits");
 // -> [{type: "User" | "Role", principal, label}]

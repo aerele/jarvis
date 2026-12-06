@@ -79,6 +79,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._validate_runnable()
 		self._validate_card()
 		self._validate_telegram()
+		self._validate_tests()
 		self._validate_schedule()
 		self._keep_server_fields()
 		self._mark_pending()
@@ -538,6 +539,17 @@ class JarvisUserAgent(NotRenamable, Document):
 			frappe.throw(_("This agent is still a draft. Take it live first, then connect Telegram."))
 		if cint(self.schedule_enabled):
 			frappe.throw(_("This agent is still a draft. Take it live first, then set its schedule."))
+
+	def _validate_tests(self):
+		"""BLD-5: the guided test questions, at most ``MAX_TESTS``, stored in their clean form."""
+		from jarvis.agents import guided_test
+
+		if not self.get("test_questions"):
+			return
+		tests = guided_test.stored(self.test_questions)
+		if len(tests) > guided_test.MAX_TESTS:
+			frappe.throw(_("Give at most {0} test questions.").format(guided_test.MAX_TESTS))
+		self.test_questions = json.dumps(tests) if tests else None
 
 	def _keep_server_fields(self):
 		"""Sync and run state is written by the server with ``db.set_value``; whatever

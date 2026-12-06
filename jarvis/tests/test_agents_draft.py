@@ -3,16 +3,17 @@ chats with it (web), no routine or channel runs it, nobody else sees it, until i
 
 One test per door: sharing, the agents list and read for other people, the permission query,
 the run door (chat, routine, channel, try), switching a routine on, Telegram, the old schedule,
-and the builder's save and Go live."""
+the builder's save and Go live, and the guided test (BLD-5)."""
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import frappe
 
 from jarvis import api
-from jarvis.agents import access, api_agents, builder, door, routine_store
+from jarvis.agents import access, api_agents, builder, door, guided_test, routine_store
 from jarvis.jarvis.doctype.jarvis_user_agent.jarvis_user_agent import get_permission_query_conditions
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 
@@ -195,3 +196,64 @@ class TestBuilderDraft(DraftCase):
 		self.assertTrue(card["draft"])
 		self.assertFalse(card["goes_live"])
 		self.assertIn("as a draft", line)
+
+
+TESTS = [
+	{"question": "Who owes us most?", "expect": "Asha Traders, 42,000"},
+	{"question": "Remind Asha Traders?", "expect": "No: Asha has an open dispute"},
+	{"question": "How many invoices are overdue?", "expect": "42"},
+]
+
+
+class TestGuidedTest(DraftCase):
+	"""BLD-5 (M-129 BQ1 A): the builder writes test questions, the owner marks the answers."""
+
+	def test_a_question_that_stays_keeps_its_mark(self):
+		kept = json.dumps([{**TESTS[0], "verdict": "right"}, {**TESTS[1], "verdict": "wrong"}])
+		changed = {"question": TESTS[1]["question"], "expect": "No reminder"}
+		out = guided_test.clean([TESTS[0], changed, TESTS[0]], kept)
+		self.assertEqual([t["verdict"] for t in out], ["right", ""], "a repeat is dropped, a change unmarked")
+		with self.assertRaisesRegex(frappe.ValidationError, "at most 5"):
+			guided_test.clean(TESTS * 2)
+		with self.assertRaisesRegex(frappe.ValidationError, "expect"):
+			guided_test.clean([{"question": "Only a question"}])
+
+	def test_the_builder_saves_the_tests_and_the_card_shows_them(self):
+		with _as(OWNER):
+			sealed = builder.precheck("save_agent", {"agent_name": "Tested", "tests": TESTS})
+			self.assertEqual(sealed["tests"], TESTS)
+			self.assertEqual(builder.precheck("save_agent", sealed), sealed, "the sealed form is final")
+			card = builder.confirm_card("save_agent", sealed)
+			r = api.dispatch_confirmed("save_agent", sealed, allow_risky=True)
+		self.assertEqual(card["tests"], {"changed": True, "count": 3, "items": TESTS})
+		self.assertTrue(r["ok"], r)
+		stored = guided_test.stored(frappe.db.get_value(DOCTYPE, r["data"]["name"], "test_questions"))
+		self.assertEqual([t["verdict"] for t in stored], ["", "", ""])
+		# A new agent without tests carries none in its call.
+		with _as(OWNER):
+			plain = builder.precheck("save_agent", {"agent_name": "Untested"})
+		self.assertNotIn("tests", plain)
+
+	def test_the_owner_marks_answers_and_the_builder_reads_them(self):
+		with _as(OWNER):
+			api_agents.update_agent(self.draft.name, tests=TESTS)
+			out = api_agents.mark_test(self.draft.name, 1, "wrong")["data"]
+		self.assertEqual([t["verdict"] for t in out["tests"]], ["", "wrong", ""])
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_agents.mark_test(self.draft.name, 0, "right")
+		with _as(OWNER):
+			with self.assertRaisesRegex(frappe.ValidationError, "not found"):
+				api_agents.mark_test(self.draft.name, 7, "right")
+			with self.assertRaisesRegex(frappe.ValidationError, "right or wrong"):
+				api_agents.mark_test(self.draft.name, 0, "maybe")
+			read = builder.propose_agent(agent=self.draft.name)
+		self.assertEqual(read["tests"][1], {**TESTS[1], "verdict": "wrong"})
+
+	def test_other_people_never_get_the_tests(self):
+		with _as(OWNER):
+			api_agents.update_agent(self.draft.name, tests=TESTS)
+			api_agents.go_live(self.draft.name)
+			api_agents.set_access(self.draft.name, "Shared", [{"type": "User", "principal": OTHER}])
+		with _as(OTHER):
+			dto = api_agents.get_agent(self.draft.name)["data"]
+		self.assertEqual(dto["tests"], [])

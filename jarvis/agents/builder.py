@@ -32,6 +32,7 @@ from jarvis.agents import (
 	access,
 	api_agents,
 	card,
+	guided_test,
 	own_skills,
 	routine_store,
 	schedule_text,
@@ -57,6 +58,8 @@ WORKSPACE_DEFAULT = "Workspace default"
 MAX_CHOICES = 40
 SKILL_LINE = 120  # a new or changed skill's description on the save card, one line
 CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
+# BLD-5: the guided test questions. On the card and in the call only when they are given.
+TEST_KEY = "tests"
 SPEC_KEYS = (
 	*CARD_KEYS,
 	"ability",
@@ -64,6 +67,7 @@ SPEC_KEYS = (
 	"agent_name",
 	"enabled",
 	"live",
+	"tests",
 	"title",
 	"template",
 	"answers",
@@ -212,6 +216,8 @@ def propose_agent(**spec) -> dict:
 		"valid": not problems,
 		"problems": problems,
 		"preview": _agent_preview(doc) if doc is not None else [],
+		# BLD-5: the guided test with the owner's marks, so wrong answers get fixed.
+		"tests": guided_test.stored(doc.get("test_questions")) if doc is not None else [],
 		"note": "Nothing is saved. Call save_agent with the same details after the person agrees.",
 	}
 
@@ -306,7 +312,7 @@ def _agent_call(user: str, spec: dict):
 	call: dict = {}
 	if spec.get("agent"):
 		call["agent"] = spec["agent"]
-		keys = [k for k in (*CARD_KEYS, "agent_name", "enabled") if spec.get(k) is not None]
+		keys = [k for k in (*CARD_KEYS, TEST_KEY, "agent_name", "enabled") if spec.get(k) is not None]
 		if spec.get("live"):
 			call["live"] = True
 	else:
@@ -316,6 +322,8 @@ def _agent_call(user: str, spec: dict):
 		custom = user_agents.level_of(doc) == user_agents.LEVEL_CUSTOM
 		keys = [k for k in CARD_KEYS if k != "tools" or custom]
 		keys += ["agent_name", "enabled"]
+		if spec.get(TEST_KEY) is not None:
+			keys.append(TEST_KEY)
 	for key in keys:
 		call[key] = _stored_value(doc, key)
 	return call, doc
@@ -347,6 +355,8 @@ def _stored_value(doc, key: str):
 		return [_skill_item(r) for r in doc.get("own_skills") or []]
 	if key == "connector_actions":
 		return [{"connector": r.connector, "action": r.action} for r in doc.connector_actions or []]
+	if key == TEST_KEY:
+		return guided_test.call_form(doc.get("test_questions"))
 	if key == "enabled":
 		return cint(doc.enabled)
 	return doc.get(key) or ""
@@ -363,7 +373,7 @@ def _skill_item(row) -> dict:
 def _card_fields(spec: dict) -> dict:
 	"""The card settings the caller named (only the ones that were given). ``ability`` is
 	accepted and ignored (Amendments 21): an explicit tool list is a legacy Custom agent."""
-	return {k: spec[k] for k in CARD_KEYS if spec.get(k) is not None}
+	return {k: spec[k] for k in (*CARD_KEYS, TEST_KEY) if spec.get(k) is not None}
 
 
 def _draft_doc(user: str, spec: dict, fields: dict):
@@ -876,7 +886,7 @@ def _agent_card(user: str, call: dict) -> dict:
 	name = call.get("agent") or ""
 	doc = _agent_call(user, call)[1]  # refuses an agent the caller does not own
 	stored = doc.get_doc_before_save() if name else None  # the update target as stored now
-	keys = (*CARD_KEYS, "enabled", "ability")
+	keys = (*CARD_KEYS, TEST_KEY, "enabled", "ability")
 	after = {k: _stored_value(doc, k) for k in keys}
 	before = {k: _stored_value(stored, k) for k in keys} if stored else None
 	# The card's tool list is what the agent will be able to use: its level's tools, or
@@ -934,6 +944,8 @@ def _agent_card(user: str, call: dict) -> dict:
 			items=[s["name"] for s in after["skills"]],
 			notes=_skill_notes(after["skills"], before["skills"] if before else []),
 		),
+		# BLD-5: the test questions the owner asks in the draft chat, with the expected answers.
+		"tests": _section(changed(TEST_KEY), len(after[TEST_KEY]), items=after[TEST_KEY]),
 		"instructions": {
 			"changed": changed("instructions"),
 			"text": after["instructions"] if changed("instructions") else "",

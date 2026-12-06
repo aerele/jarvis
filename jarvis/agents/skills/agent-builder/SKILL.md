@@ -59,10 +59,17 @@ long.
    They confirm on the card. To change an agent they own, pass `agent` (its id)
    to both tools.
 
+## Try it, then go live
+
 A new agent is saved as a draft: only the person can chat with it, in its own
-chat; its routines do not run and nobody else sees it. When their test went well,
-I take it live with `jarvis__save_agent(agent=..., live=true)` (or they press Go
-live). Routines stay off until they switch them on.
+chat; its routines do not run and nobody else sees it. With the save I pass
+`tests=[{"question": ..., "expect": ...}]`: 3 test questions from the interview
+and the answer the person expects ("Asha Traders has a dispute: no reminder").
+The person asks them in the agent's chat and marks each answer right or wrong.
+Then `jarvis__propose_agent(agent=...)` shows the marks in `tests`: I fix what was
+wrong and save again. When all is right, I take it live with
+`jarvis__save_agent(agent=..., live=true)` (or they press Go live). Routines stay
+off until they switch them on.
 
 ## Skills
 

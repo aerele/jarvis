@@ -125,6 +125,20 @@ describe.each([
 		expect(text).not.toContain("Only you");
 	});
 
+	it("lists the test questions with the expected answers (BLD-5)", () => {
+		const card = agentCard({
+			tests: {
+				changed: true,
+				count: 1,
+				items: [{ question: "Who owes us most?", expect: "Asha Traders, 42,000" }],
+			},
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Test questions");
+		expect(text).toContain("Who owes us most?");
+		expect(text).toContain("Expected: Asha Traders, 42,000");
+	});
+
 	it("shows the full instructions as text in a scrolling block", () => {
 		const w = mount(Card, { props: { card: agentCard() } });
 		const pre = w.find("pre");

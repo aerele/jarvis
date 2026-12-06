@@ -818,6 +818,18 @@ function tableNote(t) {
 			<div v-else-if="!card.skills.changed" class="jv-pcard-kv">
 				<span>Skills: unchanged ({{ card.skills.count }})</span>
 			</div>
+			<!-- BLD-5: the test questions the owner asks in the draft chat. -->
+			<template v-if="card.tests && card.tests.changed && card.tests.count">
+				<div class="jv-pcard-kv">
+					<span>Test questions</span><b>{{ card.tests.count }}</b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="(t, i) in card.tests.items" :key="'t' + i">
+						{{ t.question }}
+						<div class="jv-pcard-sub">Expected: {{ t.expect }}</div>
+					</li>
+				</ul>
+			</template>
 			<template v-if="card.instructions.changed">
 				<div class="jv-pcard-kv"><span>Instructions</span></div>
 				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>

@@ -12,7 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, card, own_skills, routine_store
+from jarvis.agents import access, card, guided_test, own_skills, routine_store
 from jarvis.chat import user_agents
 from jarvis.permissions import JARVIS_ACCESS_ROLES, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -45,6 +45,7 @@ UPDATE_KEYS = frozenset(
 		"ability",
 		"connector_actions",
 		"skills",
+		"tests",
 		"memory_enabled",
 		"routines_enabled",
 		"apps",
@@ -203,6 +204,19 @@ def take_live(name: str):
 		doc.is_draft = 0
 		doc.save()
 	return doc
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def mark_test(name: str, index: int | str, verdict: str) -> dict:
+	"""Owner only (BLD-5): mark the answer to test question ``index`` (from 0) "right" or
+	"wrong" ("" clears the mark). ``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	doc = _owned_doc(name)
+	doc.test_questions = guided_test.mark(doc.test_questions, index, verdict)
+	doc.save()
+	return _ok(_dto(name))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -506,6 +520,9 @@ def _apply(doc, key: str, value) -> None:
 		doc.tools_json = json.dumps(_as_list(value, "tools"))
 	elif key == "skills":
 		doc.set("own_skills", own_skills.rows_from(_as_list(value, "skills"), doc.get("own_skills")))
+	elif key == "tests":
+		# BLD-5: a question that stays keeps the owner's mark.
+		doc.test_questions = json.dumps(guided_test.clean(value, doc.get("test_questions")))
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
