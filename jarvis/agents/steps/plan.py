@@ -42,6 +42,7 @@ from jarvis.agents.steps import (
 	CONTEXT,
 	GATE_KEY,
 	NOTES_KEY,
+	READ_KEY,
 	SOURCES_KEY,
 	STEPS_KEY,
 	StepContext,
@@ -117,6 +118,35 @@ def sources(ctx: StepContext, ref: str) -> list | None:
 def pick(src: list | None, indexes) -> list:
 	"""The sources of the kept items (``[]`` for each when the lineage is unknown)."""
 	return [(src[i] if src and i < len(src) else []) for i in indexes]
+
+
+def read_names(ctx: StepContext, ref: str) -> list | None:
+	"""Per item of ``ref``, the records a lookup read for it (``{doctype: [names]}``), or None."""
+	recorded = (ctx.state.get(READ_KEY) or {}).get(ref)
+	return recorded[: ctx.max_items] if isinstance(recorded, list) else None
+
+
+def keep_read(ctx: StepContext, ref: str, kept: list[int]) -> None:
+	"""A step whose output is some items of ``ref`` (a check, a calculation) keeps their reads."""
+	before = read_names(ctx, ref)
+	if before is not None:
+		ctx.out_read = pick(before, kept)
+
+
+def merge_read(first, second) -> dict:
+	out: dict = {}
+	for part in (first, second):
+		for doctype, names in (part or {}).items() if isinstance(part, dict) else ():
+			out.setdefault(doctype, [])
+			out[doctype] += [n for n in names or [] if isinstance(n, str) and n not in out[doctype]]
+	return out
+
+
+def _read_of(ctx: StepContext, ref: str, index: int) -> set:
+	"""The record names a lookup read for item ``index`` of ``ref``."""
+	recorded = read_names(ctx, ref) or []
+	found = recorded[index] if index < len(recorded) and isinstance(recorded[index], dict) else {}
+	return {n for names in found.values() for n in names or [] if isinstance(n, str)}
 
 
 def _producer(state: dict, out: str) -> str | None:
@@ -252,7 +282,7 @@ def build(ctx: StepContext) -> list[dict]:
 				continue
 			pointers = src[i] if src and i < len(src) else []
 			plan = _Item(row["step"], no, params, item, _record_of(ctx, pointers), caps)
-			plan.names = _origin(ctx, pointers, metas)
+			plan.names = _origin(ctx, pointers, metas) | _read_of(ctx, source, i)
 			plan.source = _source_check(ctx, pointers, plan.record)
 			entry = plan.build()
 			if plan.refused:

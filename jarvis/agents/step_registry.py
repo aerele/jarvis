@@ -148,6 +148,20 @@ STEPS: dict[str, StepSpec] = {
 			tools=("get_list",),
 		),
 		StepSpec(
+			"code.method",
+			"fetch",
+			"Calculate",
+			_params(
+				("method", "input_from", "inputs", "keep"),
+				method=_STR,
+				input_from=_STR,
+				inputs=_OBJ,
+				settings=_OBJ,
+				keep=_STR,
+			),
+			"list",
+		),
+		StepSpec(
 			"erp.create_draft",
 			"commit",
 			"Create drafts",
@@ -245,7 +259,7 @@ def check_steps(rows, *, agent: str) -> None:
 	check_shape(rows)
 	level, picked = _agent_level_and_tools(agent)
 	for n, row in enumerate(rows, start=1):
-		missing = [t for t in spec(row.get("step")).tools if t not in picked]
+		missing = [t for t in step_tools(row) if t not in picked]
 		if missing:
 			frappe.throw(missing_tools_sentence(level, missing, n))
 
@@ -283,6 +297,8 @@ def check_shape(rows) -> None:
 		_check_step_specifics(n, step, params)
 		if step.name == "check.exists":
 			_check_exists_keys(n, params, rows[: n - 1])
+		if step.name == "code.method":
+			_check_calculation(n, params, rows[: n - 1])
 		if wrote and step.kind in ("fetch", "think", "check"):
 			frappe.throw(_(WRITES_LAST).format(n))
 		if step.writes:
@@ -298,7 +314,7 @@ def check_shape(rows) -> None:
 		reads = (params.get("input_from") or "").split(".", 1)[0]
 		if out and (
 			(step.name == "think.json" and NAMES_RULE not in (params.get("validators") or []))
-			or (step.kind == "check" and reads in unchecked)
+			or ((step.kind == "check" or step.name == "code.method") and reads in unchecked)
 		):
 			unchecked.add(out)
 		if out:
@@ -522,6 +538,8 @@ def item_source(rows_before: list, ref) -> dict:
 		return {"keys": fields, "root": root, "label": label}
 	if step in CHECK_STEPS and not key:
 		return {**item_source(rows_before[: no - 1], params.get("input_from")), "label": label}
+	if step == "code.method" and not key:
+		return _calculation_source(rows_before, no, params, label)
 	if step == "think.json":
 		return _think_source(rows_before, no, params, key, label)
 	return {"keys": None, "root": None, "label": label}
@@ -572,11 +590,24 @@ def refused_tool(rows, agent: str) -> str | None:
 	"""The first tool a step needs that the agent does not have now, or None."""
 	picked = agent_tools(agent)
 	for row in ordered(rows):
-		step = spec(row.get("step"))
-		for tool in step.tools if step else ():
+		for tool in step_tools(row):
 			if tool not in picked:
 				return tool
 	return None
+
+
+def step_tools(row) -> tuple[str, ...]:
+	"""The agent tools one saved step calls: its type's, plus a calculation's own (a lookup
+	reads with ``get_list``)."""
+	from jarvis.agents import calculations
+
+	step = spec(row.get("step"))
+	if step is None:
+		return ()
+	if step.name != "code.method":
+		return step.tools
+	calc = calculations.get((params_of(row) or {}).get("method"))
+	return calc.tools if calc else ()
 
 
 def agent_tools(agent: str) -> set[str]:
@@ -674,7 +705,7 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 	doctype = params.get("doctype")
 	if doctype is not None and not frappe.db.exists("DocType", doctype):
 		frappe.throw(_("Step {0} names a document type that does not exist: {1}.").format(n, doctype))
-	if step.kind == "fetch":
+	if step.name in FETCH_STEPS:
 		fields = params.get("fields") or []
 		if not fields or any("*" in f for f in fields):
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
@@ -739,3 +770,95 @@ def check_filled(rows) -> None:
 		step = spec(row.get("step"))
 		if step is not None and step.writes and step.name != "erp.send_email":
 			_check_written_fields(int(row.get("step_no") or 0), params_of(row) or {})
+
+
+def _calculation_source(rows_before: list, no: int, params: dict, label: str) -> dict:
+	"""A per-item calculation gives back its input items with one more key (``keep``): the same
+	records. ``total_per`` makes new rows (``key`` and ``keep``), from no one record."""
+	from jarvis.agents import calculations
+
+	calc = calculations.get(params.get("method"))
+	keep = params.get("keep")
+	if calc is None or not calc.per_item:
+		key = (params.get("inputs") or {}).get("key")
+		keys = {k for k in (key, keep) if isinstance(k, str)} if calc else None
+		return {"keys": keys or None, "root": None, "label": label}
+	found = item_source(rows_before[: no - 1], params.get("input_from"))
+	keys = found.get("keys")
+	return {
+		"keys": ({*keys, keep} if keys is not None and isinstance(keep, str) else None),
+		"root": found.get("root"),
+		"label": label,
+	}
+
+
+def _check_calculation(n: int, params: dict, before: list) -> None:
+	"""``code.method``: a ready calculation by name (M-125), every input it needs mapped to a
+	key the items have, number settings it knows (each above its bound), a new key for the
+	answer, and for a lookup (``records_of``) input from read data only, never from a think
+	step (a model must not choose the record, SQ4)."""
+	from jarvis.agents import calculations
+	from jarvis.agents.steps import plan
+
+	calc = calculations.get(params.get("method"))
+	if calc is None:
+		frappe.throw(
+			_("Step {0} uses a calculation Jarvis does not have: {1}.").format(n, params.get("method"))
+		)
+	inputs = params.get("inputs") or {}
+	if set(inputs) != set(calc.inputs):
+		frappe.throw(
+			_("Step {0}: the calculation {1} needs these inputs: {2}.").format(
+				n, calc.name, ", ".join(calc.inputs)
+			)
+		)
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	for key in inputs.values():
+		if not isinstance(key, str) or not FIELD_RE.match(key):
+			frappe.throw(_("Step {0} has a bad item key in its inputs.").format(n))
+		if keys is not None and key not in keys:
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+	_check_calculation_settings(n, calc, params.get("settings") or {})
+	keep = params.get("keep")
+	if not FIELD_RE.match(keep or "") or plan.is_system_field(keep) or (keys is not None and keep in keys):
+		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))
+	if calc.returns.startswith("records_of") and not _from_read_data(before, params.get("input_from")):
+		frappe.throw(
+			_("Step {0}: {1} must look up codes the routine read, not codes a think step wrote.").format(
+				n, calc.name
+			)
+		)
+
+
+def _check_calculation_settings(n: int, calc, settings: dict) -> None:
+	for name, value in settings.items():
+		rule = calc.settings.get(name)
+		if rule is None:
+			frappe.throw(_("Step {0}: the calculation {1} has no setting {2}.").format(n, calc.name, name))
+		if isinstance(value, bool) or not isinstance(value, int | float):
+			frappe.throw(_("Step {0}: the setting {1} must be a number.").format(n, name))
+		if "above" in rule and not value > rule["above"]:
+			frappe.throw(_("Step {0}: the setting {1} must be more than {2}.").format(n, name, rule["above"]))
+	for name, rule in calc.settings.items():
+		if name not in settings and "default" not in rule:
+			frappe.throw(_("Step {0}: the calculation {1} needs the setting {2}.").format(n, calc.name, name))
+
+
+def _from_read_data(rows_before: list, ref) -> bool:
+	"""True when the items of ``ref`` come from read data: the trigger's record, a fetch step,
+	through check steps and calculations, never through a think step."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return True
+		found = _producer_row(rows_before, head)
+		if found is None:
+			return False
+		step = found[1].get("step")
+		if step in FETCH_STEPS:
+			return True
+		if step not in (*CHECK_STEPS, "code.method") or key:
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False

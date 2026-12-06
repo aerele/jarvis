@@ -1,5 +1,5 @@
 """Routine engine, wave 1 (track B): switch off after failed runs (BASE-4), token use of
-think steps (BASE-5), placeholders and ``check.exists`` (STEP-1).
+think steps (BASE-5), placeholders and ``check.exists`` (STEP-1), ready calculations (STEP-4).
 
 Same set-up as ``test_agents_runner``: the job's commit, the enqueue and the backoff sleep
 are patched, so nothing here commits or waits."""
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import door, routine_store, runner, step_registry, templates
+from jarvis.agents import calculations, door, routine_store, runner, step_registry, templates
 from jarvis.agents.steps import flow, placeholders, think
 from jarvis.chat import approvals_api, plugin_routes, usage
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase, _as
@@ -583,3 +583,233 @@ class TestCheckExists(EngineCase):
 		)
 		with self.assertRaisesRegex(frappe.ValidationError, "does not give customer"):
 			self.routine(todos, step)
+
+
+class TestCalculations(UserAgentCase):
+	"""STEP-4 (M-125): each ready calculation with its worked example."""
+
+	def test_round_up_to_pack(self):
+		self.assertEqual(calculations.round_up_to_pack(12, 5), 15)
+		self.assertEqual(calculations.round_up_to_pack(15, 5), 15)
+		self.assertEqual(calculations.round_up_to_pack(0, 5), 0)
+		self.assertEqual(calculations.round_up_to_pack(-3, 5), 0)
+		self.assertEqual(calculations.round_up_to_pack("1,201", 100), 1300)
+		# Decimal, not float: 0.3 / 0.1 is 3 packs, never 4.
+		self.assertEqual(calculations.round_up_to_pack(0.3, 0.1), 0.3)
+		for bad in (0, -1, "x", None, True):
+			with self.subTest(pack=bad), self.assertRaises(calculations.Unanswerable):
+				calculations.round_up_to_pack(12, bad)
+
+	def test_reorder_qty(self):
+		self.assertEqual(calculations.reorder_qty(50, 12, 5), 40)
+		self.assertEqual(calculations.reorder_qty(50, 12), 38)
+		self.assertEqual(calculations.reorder_qty(10, 12, 5), 0)
+		with self.assertRaises(calculations.Unanswerable):
+			calculations.reorder_qty("lots", 12)
+
+	def test_total_per(self):
+		items = [
+			{"customer": "Asha", "due": 100},
+			{"customer": "Ravi", "due": 30},
+			{"customer": "Asha", "due": "50.5"},
+			{"customer": "Ravi", "due": None},
+			{"due": 7},
+		]
+		self.assertEqual(
+			calculations.total_per(items, "customer", "due", "total"),
+			[{"customer": "Asha", "total": 150.5}, {"customer": "Ravi", "total": 30}],
+		)
+
+	def test_days_overdue(self):
+		self.assertEqual(calculations.days_overdue("2026-12-01", "2026-12-06"), 5)
+		self.assertEqual(calculations.days_overdue("2026-12-09", "2026-12-06"), 0)
+		with self.assertRaises(calculations.Unanswerable):
+			calculations.days_overdue("soon", "2026-12-06")
+		with self.assertRaises(calculations.Unanswerable):
+			calculations.days_overdue(None)
+
+	def test_percent_change(self):
+		self.assertEqual(calculations.percent_change(80, 100), 25.0)
+		self.assertEqual(calculations.percent_change(100, 80), -20.0)
+		self.assertEqual(calculations.percent_change(-50, -25), 50.0)
+		with self.assertRaises(calculations.Unanswerable):
+			calculations.percent_change(0, 10)
+
+	def test_the_list_is_the_first_list_of_the_design(self):
+		self.assertEqual(
+			set(calculations.CALCULATIONS),
+			{
+				"reorder_qty",
+				"round_up_to_pack",
+				"total_per",
+				"days_overdue",
+				"percent_change",
+				"match_items_by_code",
+			},
+		)
+		for row in calculations.describe():
+			self.assertTrue(row["sentence"] and row["example"], row["name"])
+
+
+class TestCodeMethodStep(EngineCase):
+	"""STEP-4: the ``code.method`` step runs a ready calculation by name."""
+
+	def calc(self, method, inputs, keep="answer", input_from="context.items", **params):
+		return (
+			"code.method",
+			{"method": method, "input_from": input_from, "inputs": inputs, "keep": keep, **params},
+			"calc",
+		)
+
+	def run_items(self, items, *steps, **values):
+		run = self.run_now(self.routine(*steps, **values), context={"items": items})
+		return self.run_row(run)
+
+	def test_a_per_item_calculation_adds_one_key(self):
+		row = self.run_items(
+			[{"sku": "A", "short": 12}, {"sku": "B", "short": "x"}],
+			self.calc("round_up_to_pack", {"qty": "short"}, keep="order_qty", settings={"pack_size": 5}),
+		)
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(json.loads(row.state_json)["calc"], [{"sku": "A", "short": 12, "order_qty": 15}])
+		(bad,) = json.loads(row.exceptions_json)
+		self.assertEqual(bad["item"], 1)
+		self.assertIn("not a number", bad["errors"][0])
+
+	def test_a_default_setting_is_used(self):
+		row = self.run_items(
+			[{"level": 50, "stock": 12}], self.calc("reorder_qty", {"level": "level", "stock": "stock"})
+		)
+		self.assertEqual(json.loads(row.state_json)["calc"][0]["answer"], 38)
+
+	def test_total_per_makes_rows(self):
+		row = self.run_items(
+			[{"c": "Asha", "v": 100}, {"c": "Asha", "v": 50}],
+			self.calc("total_per", {"key": "c", "value": "v"}, keep="total"),
+		)
+		self.assertEqual(json.loads(row.state_json)["calc"], [{"c": "Asha", "total": 150}])
+
+	def lookup_read(self, found, has_more=False):
+		calls = []
+
+		def fake(tool, args):
+			calls.append((tool, args))
+			rows = [{"name": code, "item_code": code} for code in found if code in args["filters"][0][2]]
+			return {"ok": True, "data": {"rows": rows, "coverage": {"has_more": has_more}}}
+
+		return fake, calls
+
+	def test_match_items_by_code(self):
+		fake, calls = self.lookup_read(["SKU-1"])
+		with patch("jarvis.agents.runner._read", side_effect=fake):
+			row = self.run_items(
+				[{"sku": "SKU-1"}, {"sku": "SKU-9"}, {}],
+				self.calc("match_items_by_code", {"code": "sku"}, keep="item"),
+			)
+		self.assertEqual(row.status, "completed")
+		((tool, args),) = calls
+		self.assertEqual(
+			(tool, args["doctype"], args["filters"]),
+			("get_list", "Item", [["item_code", "in", ["SKU-1", "SKU-9"]]]),
+		)
+		state = json.loads(row.state_json)
+		self.assertEqual(state["calc"], [{"sku": "SKU-1", "item": "SKU-1"}])
+		self.assertEqual(state["__read__"]["calc"], [{"Item": ["SKU-1"]}])
+		self.assertEqual(len(json.loads(row.exceptions_json)), 2)
+
+	def test_a_lookup_that_may_be_cut_fails(self):
+		fake, _calls = self.lookup_read(["SKU-1"], has_more=True)
+		with patch("jarvis.agents.runner._read", side_effect=fake):
+			row = self.run_items(
+				[{"sku": "SKU-1"}], self.calc("match_items_by_code", {"code": "sku"}, keep="item")
+			)
+		self.assertEqual(row.status, "failed")
+
+	def test_a_write_may_link_to_what_a_lookup_read(self):
+		fake, _calls = self.lookup_read(["SKU-1"])
+		write = (
+			"erp.create_draft",
+			{"doctype": "Item Price", "values_from": "calc", "fields": ["item_code"]},
+		)
+		with patch("jarvis.agents.runner._read", side_effect=fake):
+			row = self.run_items(
+				[{"sku": "SKU-1", "item_code": "SKU-1"}],
+				self.calc("match_items_by_code", {"code": "sku"}, keep="item"),
+				write,
+				ask_first=1,
+			)
+		self.assertEqual(row.status, "waiting_approval")  # the Link check passed: one change
+		# Without the lookup, the same Link names a record the routine never read.
+		row = self.run_items(
+			[{"item_code": "SKU-1"}],
+			(
+				"erp.create_draft",
+				{"doctype": "Item Price", "values_from": "context.items", "fields": ["item_code"]},
+			),
+			ask_first=1,
+		)
+		self.assertEqual(row.status, "completed")
+		self.assertIn("not a record this routine read", row.exceptions_json)
+
+	def test_save_refusals(self):
+		think = (
+			"think.json",
+			{
+				"prompt": "Codes",
+				"input_from": "context.items",
+				"output_schema": {"type": "object", "properties": {"sku": {"type": "string"}}},
+				"for_each": True,
+				"validators": ["names_and_numbers_from_input"],
+			},
+			"codes",
+		)
+		cases = [
+			((self.calc("no_such", {"qty": "q"}),), "does not have"),
+			(
+				(self.calc("round_up_to_pack", {"amount": "q"}, settings={"pack_size": 5}),),
+				"needs these inputs",
+			),
+			((self.calc("round_up_to_pack", {"qty": "q"}),), "needs the setting pack_size"),
+			((self.calc("round_up_to_pack", {"qty": "q"}, settings={"pack_size": 0}),), "more than 0"),
+			((self.calc("round_up_to_pack", {"qty": "q"}, settings={"pack_size": "5"}),), "must be a number"),
+			(
+				(self.calc("round_up_to_pack", {"qty": "q"}, settings={"size": 5, "pack_size": 5}),),
+				"no setting size",
+			),
+			((self.calc("days_overdue", {"due_date": "d"}, keep="name"),), "new key"),
+			(
+				(think, self.calc("match_items_by_code", {"code": "sku"}, input_from="codes")),
+				"not codes a think step",
+			),
+		]
+		for steps, words in cases:
+			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
+				self.routine(*steps)
+
+	def test_a_lookup_needs_the_get_list_tool(self):
+		agent = self.make_agent(tools_json='["create_doc"]', schedule_prompt="", agent_name="No list")
+		rows = [
+			{
+				"step_no": 1,
+				"step": "code.method",
+				"params_json": json.dumps(
+					{
+						"method": "match_items_by_code",
+						"input_from": "context.items",
+						"inputs": {"code": "sku"},
+						"keep": "item",
+					}
+				),
+			}
+		]
+		with self.assertRaisesRegex(frappe.ValidationError, "get_list"):
+			step_registry.check_steps(rows, agent=agent.name)
+		rows[0]["params_json"] = json.dumps(
+			{
+				"method": "days_overdue",
+				"input_from": "context.items",
+				"inputs": {"due_date": "d"},
+				"keep": "late",
+			}
+		)
+		step_registry.check_steps(rows, agent=agent.name)  # a pure calculation calls no tool

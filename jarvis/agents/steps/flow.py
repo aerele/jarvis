@@ -23,6 +23,7 @@ def check_rule(ctx: StepContext, params: dict) -> list:
 			passed.append(item)
 			kept.append(i)
 	ctx.out_sources[""] = plan.pick(plan.sources(ctx, params["input_from"]), kept)
+	plan.keep_read(ctx, params["input_from"], kept)
 	return passed
 
 
@@ -65,6 +66,7 @@ def check_exists(ctx: StepContext, params: dict) -> list:
 			passed.append(item)
 			kept.append(i)
 	ctx.out_sources[""] = plan.pick(plan.sources(ctx, ref), kept)
+	plan.keep_read(ctx, ref, kept)
 	return passed
 
 

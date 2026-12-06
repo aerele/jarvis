@@ -34,6 +34,9 @@ GATE_KEY = "__gate__"
 NOTES_KEY = "__notes__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
+# Records a lookup step read for each item (``code.method`` with ``records_of``):
+# ``{ref: [{doctype: [name, ...]} per item]}``. A write may link an item to them.
+READ_KEY = "__read__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
@@ -42,6 +45,7 @@ META_KEYS = (
 	LIMITS_KEY,
 	GATE_KEY,
 	SOURCES_KEY,
+	READ_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
 	NOTES_KEY,
@@ -117,6 +121,8 @@ class StepContext:
 	job_token: str | None = None
 	# Lineage of this step's output, ``{"" or key: [sources per item]}`` (``steps.plan``).
 	out_sources: dict = field(default_factory=dict)
+	# Records read for each item of this step's output (``READ_KEY``), or None.
+	out_read: list | None = None
 	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
 

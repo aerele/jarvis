@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, placeholders, plan, think
+from jarvis.agents.steps import code, erp, flow, placeholders, plan, think
 from jarvis.chat import txn
 
 ROUTINE = "Jarvis Routine"
@@ -90,6 +90,7 @@ HANDLERS = {
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
 	"check.exists": flow.check_exists,
+	"code.method": code.code_method,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
@@ -570,6 +571,8 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		lineage = ctx.state.setdefault(S.SOURCES_KEY, {})
 		for suffix, pointers in ctx.out_sources.items():
 			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
+		if ctx.out_read is not None:
+			ctx.state.setdefault(S.READ_KEY, {})[out_name] = ctx.out_read
 	_record(ctx, base, "ok", started, output=output)
 	# The prepare step stays on its write step: that step runs next.
 	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
@@ -708,6 +711,7 @@ def retry(run: str, by: str) -> str:
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
+			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
 		}
 	)
 	values = {

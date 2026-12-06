@@ -62,6 +62,17 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		return _("{0} the items of {1} that have a {2} with {3}.").format(
 			verb, _out(params.get("input_from"), before), doctype, match
 		)
+	if step == "code.method":
+		inputs = ", ".join(f"{name} = {key}" for name, key in (params.get("inputs") or {}).items())
+		settings = ", ".join(f"{k} {v}" for k, v in (params.get("settings") or {}).items())
+		extra = _(" with {0}").format(settings) if settings else ""
+		return _("Calculate {0} for the items of {1} ({2}){3}, as {4}.").format(
+			params.get("method") or "?",
+			_out(params.get("input_from"), before),
+			inputs,
+			extra,
+			params.get("keep") or "?",
+		)
 	if step == "erp.create_draft":
 		return _("Create a draft {0} for each item of {1}{2}.").format(
 			doctype, _out(params.get("values_from"), before), _sets(params)
