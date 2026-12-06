@@ -21,6 +21,7 @@ from jarvis.chat import api as chat_api
 from jarvis.exceptions import (
 	InvalidArgumentError,
 	InvalidFieldValueError,
+	MainChatRoutineRefused,
 	ResultTooLargeError,
 	RetryLaterError,
 	RoutineNotReportError,
@@ -43,6 +44,7 @@ EXPECTED_FIXABLE = (
 	frappe.exceptions.DoesNotExistError,
 	InvalidFieldValueError,
 	RoutineNotReportError,
+	MainChatRoutineRefused,
 )
 MARIADB_BAD_DATE = (
 	"Incorrect date value: '3 Oct 2026' for column `_db`.`tabToDo`.`date` at row 1"  # MariaDB quoting

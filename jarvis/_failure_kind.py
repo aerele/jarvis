@@ -32,6 +32,7 @@ import frappe
 from jarvis.connectors.outcome import FIXABLE_CODES, RETRY_LATER_CODES, inner_error_code
 from jarvis.exceptions import (
 	InvalidFieldValueError,
+	MainChatRoutineRefused,
 	ResultTooLargeError,
 	RetryLaterError,
 	RoutineNotReportError,
@@ -61,6 +62,8 @@ FIXABLE_CLASSES: tuple[type[BaseException], ...] = (
 	InvalidFieldValueError,
 	# A report name that is one of the person's routines: the model runs the routine instead.
 	RoutineNotReportError,
+	# A routine action called from the main chat: the message says how to add one there.
+	MainChatRoutineRefused,
 )
 
 # Read tools only (``query``, ``get_list``). Kept apart from FIXABLE_CLASSES: nothing

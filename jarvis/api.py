@@ -22,6 +22,7 @@ from jarvis.exceptions import (
 	FeatureDisabledError,
 	InvalidArgumentError,
 	JarvisError,
+	MainChatRoutineRefused,
 	PermissionDeniedError,
 	PreviewSandboxLost,
 	RunDisarmedError,
@@ -3862,7 +3863,9 @@ def _translate_write_error(
 	# Don't repeat the message under "Show details".
 	if detail and detail == strip_html(message).strip():
 		detail = ""
-	envelope = _error(code, message, detail=detail, hint=_hint_for(code, detail, kind=kind))
+	# The message of a main-chat routine refusal is its own how-to: no generic hint under it.
+	hint = "" if isinstance(e, MainChatRoutineRefused) else _hint_for(code, detail, kind=kind)
+	envelope = _error(code, message, detail=detail, hint=hint)
 	envelope["error"]["kind"] = kind
 	return envelope
 
