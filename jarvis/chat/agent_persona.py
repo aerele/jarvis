@@ -55,10 +55,17 @@ ROUTINES_CAN = "list (never as records), make, run, switch, reschedule, stop or 
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
 SETTINGS_CAN = "change your own settings"
+# BASE-3 (base design section 4, the 4 moments; Q6c): the model writes the result. Text first; a
+# block (table, chart, record cards, question form: the base chat blocks skill has their shapes)
+# only when it helps, in the Jarvis chat only. A number names its source (HR-3 and the chat blocks
+# skill say so; not repeated here for the budget). Telegram gets plain text,
+# a group at most 2 lines (the app adds "Show more" to its own long messages). The working line,
+# the waiting line and the run report are written by code, never by the model.
 STYLE = (
 	"Reply style: lead with the answer, at most 40 words unless a list was asked for. No notes, caveats or "
 	"offers unless they change the next step. After an action, one line: what was "
-	"done or that a card waits. No headings or bold. Always answer the person, even with one word."
+	"done or that a card waits. Always answer the person, even with one word. In Jarvis chat, text first, "
+	"then a table, chart, cards or questions only if it helps. On Telegram plain text, 2 lines in a group."
 )
 # Where things are (the owner's live test 2026-12-01: it read the ERP to find new suppliers, then sent
 # the person to an admin and to the settings). Each part shows only when it applies.
@@ -120,6 +127,14 @@ ARRIVES_NOT_LINKED = (
 ARRIVES_NOT_LINKED_SHARED = "It arrives in Jarvis. Your Telegram is not linked, so it does not arrive there."
 ARRIVES_ASK_NOTE = "Where a routine's message arrives: see the note about who you are talking to."
 ROUTINE_FIRST = "Run by name: check your routines first."
+# BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
+# the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
+# the person (owner or not, the suggestions they turned down for 30 days) is in the per-turn note.
+SUGGEST_LEAD = "Offer what you lack only on a cue, once a chat: "
+# (cue words, feature) in the order said; each shows only while the agent lacks it.
+SUGGEST_TELEGRAM = "Telegram (on my phone)"
+SUGGEST_COMPUTER = "the computer (a portal login)"
+SUGGEST_SHARING = "sharing (my team)"
 
 # --------------------------------------------------------------------------- #
 # the house rules (BASE-1, base design section 2, M-115, M-120): one numbered block, first after
@@ -536,8 +551,28 @@ def self_block(row, have: set, *, computer: bool, web: str = "") -> str:
 	lines.append(_telegram_line(row, routines))
 	if routines:
 		lines.append(ROUTINE_FIRST)
+	lines.append(suggest_line(row, have, computer))
 	lines.append(SUMMARY_LEAD + summary_line(row, have, computer, web=web))
 	return " ".join(line for line in lines if line)
+
+
+def suggest_line(row, have: set, computer: bool) -> str:
+	"""BASE-14: the features the agent may offer later, each with its cue, only those it lacks
+	and the site offers (the computer). Whether this person may get a settings link (the owner
+	only; anyone else is told the owner can) and what they turned down is in the per-turn note
+	(``who_is_chatting``), and so is "already shared" (visibility is not a pushed field, so the
+	body would go stale). Routines are not offered here: an agent with the routine tools already
+	makes one when asked ("every Monday" is its own cue), and the budget is tight. Goals are not
+	offered until their tools reach the runtime (BASE-11 wire, OPEN)."""
+	from jarvis.agents import computer as computer_module
+
+	offers = []
+	if not cint(row.get("telegram_enabled")):
+		offers.append(SUGGEST_TELEGRAM)
+	if not computer and computer_module.available():
+		offers.append(SUGGEST_COMPUTER)
+	offers.append(SUGGEST_SHARING)
+	return SUGGEST_LEAD + _join(offers) + "."
 
 
 def capabilities(have: set) -> list[str]:
@@ -740,7 +775,20 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 	elif user_agents.ROUTINE_TOOLS[0] in user_agents.effective_tools(row):
 		sentence = ARRIVES_OFF_OWNER if row.owner == person else ARRIVES_OFF_SHARED
 		linked = f"; Telegram is off for this agent. Where a routine's message arrives, say: {sentence}"
-	return who + linked
+	return who + linked + _suggest_note(agent_id, person, (row.visibility or "") == "Shared")
+
+
+def _suggest_note(agent_id: str, person: str, shared: bool = False) -> str:
+	"""BASE-14: "; do not suggest Telegram to them for now" for the suggestions this person
+	turned down in the last 30 days, and sharing for an agent that is already ``shared``; ""
+	when none (or on any failure: the turn still runs)."""
+	try:
+		from jarvis.agents import suggestions
+
+		text = suggestions.note(agent_id, person, shared=shared)
+	except Exception:
+		return ""
+	return f"; {text}" if text else ""
 
 
 def display_name(user: str, fallback: str) -> str:

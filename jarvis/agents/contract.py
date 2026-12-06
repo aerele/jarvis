@@ -3,6 +3,10 @@ same grammars on the sync payload, so both planes agree (docs/agents-framework-c
 
 import re
 
+# The agents framework version (G2, ASSUMED by the orchestrator): a stack's ``needs.jarvis`` range
+# and the ready calculations are checked against it (stacks lint L9). One definition; every
+# caller imports it from here. Raise it in the release that changes what stacks may rely on.
+FRAMEWORK_VERSION = "1.0.0"
 AVATAR_SHAPES = ("circle", "square", "hexagon", "star")
 AVATAR_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 # provider/model: one provider segment, then one or more model segments (an id such as

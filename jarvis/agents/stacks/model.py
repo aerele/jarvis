@@ -22,7 +22,7 @@ from jarvis.agents.stacks import semver
 # G2 (inventory gap, ASSUMED by the orchestrator): stacks compare ``needs.jarvis`` against a
 # framework version. Its home is ``jarvis/agents/contract.py`` (track D owns that file), so
 # it lives here until the orchestrator moves it; keep the two equal when it does.
-FRAMEWORK_VERSION = "1.0.0"
+from jarvis.agents.contract import FRAMEWORK_VERSION  # noqa: F401 (one definition, in contract.py)
 
 AERELE = "aerele"
 SITE = "site"

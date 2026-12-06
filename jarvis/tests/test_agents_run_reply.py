@@ -9,6 +9,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.agents import runner
 from jarvis.agents import steps as S
@@ -64,7 +65,8 @@ class TestRunReply(_Runner):
 		run = self.go(self.gated(), conv)
 		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "waiting_approval")
 		(msg,) = self.said(conv)
-		self.assertIn("waiting for your answer before it changes anything: 2 change(s)", msg.content)
+		self.assertIn("waiting for your approval: 2 changes.", msg.content)
+		self.assertIn("[Review](", msg.content)
 		self.assertIn("/approvals/", msg.content)
 		from jarvis.agents import run_reply
 
@@ -196,6 +198,24 @@ class TestRunReply(_Runner):
 		self.assertLessEqual(len(msg.content), 4000)
 		self.assertTrue(msg.content.endswith("Open the run for the rest."))
 
+	def test_a_run_that_writes_reports_true_counts(self):
+		# BASE-3: counted from the run's committed changes, by the saved write step (the prepare
+		# record on the same step number does not hide it). "Run by itself": no card.
+		conv = self.chat()
+		routine = self.routine(
+			self.list_step(),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
+			title="Copy to dos",
+		)
+		run = self.go(routine, conv)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "completed")
+		(msg,) = self.said(conv)
+		self.assertTrue(msg.content.startswith("Copy to dos finished.\nDone: 2 drafts made"), msg.content)
+
 	def test_the_note_for_the_next_turn_has_no_text_from_the_run(self):
 		from jarvis.chat import agent_notes
 
@@ -207,6 +227,38 @@ class TestRunReply(_Runner):
 		self.assertNotIn("Ignore", note["text"])
 		self.assertNotIn("evil", note["text"])
 		self.assertIn("already shown the result in this chat", note["text"])
+
+
+class TestRunReportCounts(FrappeTestCase):
+	"""BASE-3: the count lines of a run report, from the run's own records (no model)."""
+
+	def test_done_counts_committed_changes_by_the_kind_of_step(self):
+		from jarvis.agents import run_reply
+
+		kinds = {1: "erp.list", 2: "erp.send_email", 3: "erp.create_draft"}
+		committed = [f"2:{i}" for i in range(12)] + ["3:0", "2:0"]  # a repeated key counts once
+		self.assertEqual(run_reply.counts_of(committed, kinds, []), ["Done: 12 emails sent, 1 draft made"])
+
+	def test_skipped_counts_the_run_notes_and_empty_lines_are_left_out(self):
+		from jarvis.agents import run_reply
+
+		notes = ["Acme has no email, so it was skipped.", "", "Beta changed after the card was sent."]
+		self.assertEqual(run_reply.counts_of([], {}, notes), ["Skipped: 2"])
+		self.assertEqual(run_reply.counts_of([], {}, []), [])
+
+	def test_reads_and_unknown_keys_are_not_counted(self):
+		from jarvis.agents import run_reply
+
+		kinds = {1: "erp.list", 4: "erp.update", 5: "erp.upsert"}
+		committed = ["1:0", "junk", "9:1", "4:0", "4:1", "5:0"]
+		self.assertEqual(
+			run_reply.counts_of(committed, kinds, []), ["Done: 2 records updated, 1 record saved"]
+		)
+
+	def test_a_missing_run_has_no_count_lines(self):
+		from jarvis.agents import run_reply
+
+		self.assertEqual(run_reply.count_lines("no such run"), [])
 
 
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:

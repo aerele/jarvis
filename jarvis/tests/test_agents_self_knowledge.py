@@ -289,6 +289,17 @@ class TestPersonaComposer(AbilityCase):
 		self.assertEqual(text.count("at most 40 words unless a list was asked for"), 1)
 		self.assertNotIn("one to three short sentences", text)
 
+	def test_the_style_allows_blocks_in_the_jarvis_chat_and_keeps_groups_short(self):
+		# BASE-3: blocks are allowed (text first), a group gets 2 lines. A number names its source
+		# through house rule HR-3 (every number comes from a record or report).
+		self.assertIn("Every number comes from a record or report", agent_persona.FACTS)
+		for must in (
+			"In Jarvis chat, text first, then a table, chart, cards or questions only if it helps.",
+			"On Telegram plain text, 2 lines in a group.",
+		):
+			self.assertIn(must, agent_persona.STYLE)
+		self.assertNotIn("No headings or bold", agent_persona.STYLE)
+
 	def test_the_persona_tells_the_agent_to_always_answer_the_person(self):
 		rule = "Always answer the person, even with one word."
 		self.assertIn(rule, agent_persona.STYLE)

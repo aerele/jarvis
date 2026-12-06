@@ -144,6 +144,7 @@ CLASSIFICATION = {
 	"jarvis.agents.stacks.api.change_agent_stack": ("LOGGED", "agent", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.stacks.api.list_agent_stacks": ("SKIPPED", "read"),
 	"jarvis.agents.stacks.api.remove_agent_stack": ("LOGGED", "agent", "action", "Jarvis User Agent", 0),
+	"jarvis.agents.suggestions.not_now": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.api.call_tool": ("SKIPPED", "auth"),
 	"jarvis.api.channel_allow": ("SKIPPED", "auth"),
 	"jarvis.api.channel_ask": ("SKIPPED", "auth"),

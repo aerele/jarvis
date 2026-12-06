@@ -91,11 +91,17 @@ def _thread(row) -> str | None:
 
 
 def _waiting(row, state: dict, title: str) -> str:
+	"""BASE-3 moment 2: one line and one button, "<title>: waiting for your approval: 2 changes
+	[Review]". Nothing is changed before the answer."""
 	gate = (state.get(S.GATE_KEY) or {}).get(str(_gate_no(row, state))) or {}
 	count = len(gate.get("items") or [])
-	head = _("{0} is waiting for your answer before it changes anything: {1} change(s).").format(title, count)
+	head = _("{0}: waiting for your approval: {1}.").format(title, _changes(count))
 	url = frappe.utils.get_url(f"/jarvis/approvals/{row.approval_request}")
-	return f"{_cap(head)} [{_('Open it to approve or reject')}]({url})"
+	return f"{_cap(head)} [{_('Review')}]({url})"
+
+
+def _changes(count: int) -> str:
+	return _("1 change") if count == 1 else _("{0} changes").format(count)
 
 
 def _gate_no(row, state: dict) -> int:
@@ -115,13 +121,15 @@ def _ended(row, status: str, title: str, label: str | None) -> str:
 		detail = f"{_plain(label)}: {detail}"
 	if status == "completed":
 		return _report(row.name, f"{title} {words}.", detail)
-	return _cap(f"{title} {words}. {detail}".strip())
+	# A run that stopped part way still says what it did (BASE-3: true counts).
+	return _cap("\n".join([f"{title} {words}. {detail}".strip(), *count_lines(row.name)]))
 
 
 def _report(run: str, head: str, summary: str) -> str:
-	"""The finished line, then what the run told the person: the text of each ``notify.owner``
-	step in step order (stored in the step's output), else the run's summary, else the text
-	output of the last step that has one."""
+	"""The finished line and the count lines (``count_lines``), then what the run told the
+	person: the text of each ``notify.owner`` step in step order (stored in the step's output),
+	else the run's summary, else the text output of the last step that has one."""
+	head = "\n".join([head, *count_lines(run)])
 	text = "\n\n".join(report_lines(run, summary))
 	if not text:
 		return head
@@ -151,6 +159,61 @@ def report_lines(run: str, summary: str) -> list[str]:
 		later = [_text_of(r.output_json) for r in steps]
 		body = [t for t in later[-1:] if t]
 	return [line for t in [*body, *notes] for line in _plain(t).splitlines() if line.strip()]
+
+
+# BASE-3 (base design section 4 "Run report", Q6, Q6b): what a write step did, counted by the app
+# from the run's own records, never by the model.
+DONE_KINDS = ("erp.send_email", "erp.create_draft", "erp.update", "erp.upsert")
+
+
+def _done_words(kind: str, n: int) -> str:
+	if kind == "erp.send_email":
+		return _("1 email sent") if n == 1 else _("{0} emails sent").format(n)
+	if kind == "erp.create_draft":
+		return _("1 draft made") if n == 1 else _("{0} drafts made").format(n)
+	if kind == "erp.update":
+		return _("1 record updated") if n == 1 else _("{0} records updated").format(n)
+	return _("1 record saved") if n == 1 else _("{0} records saved").format(n)
+
+
+def count_lines(run: str) -> list[str]:
+	"""The count lines of a run report: "Done: 12 emails sent, 1 draft made" and "Skipped: 3",
+	each left out when it is empty. Done counts the changes the run (or an earlier try of the
+	same run) really committed (``steps.COMMITTED_KEY``, one key per step and item), by the kind
+	of the saved write step that made them (``plan.write_rows``: the run's own copy of its steps,
+	so the ``prepare`` record on the same step number never hides it); Skipped counts the run
+	notes (``steps.plan.note``: one line per refused or skipped change, one line for the changes
+	left for the next run). "Needs you" is the waiting message (``_waiting``): a finished run
+	waits for nothing. Never raises: a report without counts is still a report."""
+	from jarvis.agents.steps import plan
+
+	try:
+		state = _state(frappe.db.get_value(RUN, run, "state_json"))
+		kinds = {cint(r.get("step_no")): r.get("step") for r in plan.write_rows(state)}
+	except Exception:
+		return []
+	return counts_of(state.get(S.COMMITTED_KEY) or [], kinds, state.get(S.NOTES_KEY) or [])
+
+
+def counts_of(committed: list, kinds: dict, notes: list) -> list[str]:
+	"""``count_lines`` without the database: ``committed`` holds ``"<step_no>:<item>"`` keys,
+	``kinds`` maps a step number to its step (``erp.send_email``), ``notes`` the skipped lines."""
+	per_step: dict[int, set] = {}
+	for key in committed:
+		no, sep, item = str(key).partition(":")
+		if sep and no.isdigit():
+			per_step.setdefault(int(no), set()).add(item)
+	totals: dict[str, int] = {}
+	for no in sorted(per_step):
+		kind = kinds.get(no)
+		if kind in DONE_KINDS:
+			totals[kind] = totals.get(kind, 0) + len(per_step[no])
+	done = [_done_words(kind, n) for kind, n in totals.items() if n]
+	lines = [_("Done: {0}").format(", ".join(done))] if done else []
+	skipped = len([n for n in notes if isinstance(n, str) and n.strip()])
+	if skipped:
+		lines.append(_("Skipped: {0}").format(skipped))
+	return lines
 
 
 def _notes(run: str) -> list[str]:
@@ -274,7 +337,7 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		count = len(gate.get("items") or [])
 		path = f"/jarvis/approvals/{row.approval_request}"
 		link = telegram_out.url_button(_("Open the approval"), path)
-		lines = layout.routine_result(title, _("Waiting for your answer: {0} change(s).").format(count))
+		lines = layout.routine_result(title, _("Waiting for your approval: {0}.").format(_changes(count)))
 		if not link:
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
 		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
@@ -282,7 +345,7 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 	detail = _plain(row.error or "")
 	if label and status != "completed" and detail:
 		detail = f"{_plain(label)}: {detail}"
-	body = report_lines(run, detail) if status == "completed" else [detail]
+	body = [*count_lines(run), *(report_lines(run, detail) if status == "completed" else [detail])]
 	lines = layout.routine_result(title, _(TELEGRAM_STATE[status]), body)
 	first, rest = layout.first_and_rest(lines, TELEGRAM_FIRST)
 	who = {"user": row.run_user, "agent": routine.agent, "account": account, "sender": sender}
