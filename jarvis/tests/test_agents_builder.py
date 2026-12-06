@@ -633,7 +633,15 @@ class TestTemplatesRunEndToEnd(BuilderCase):
 		self._start(patch("jarvis.agents.runner._enqueue"))
 		self._start(patch("jarvis.agents.runner._sleep"))
 		self.marker = f"aftpl{frappe.generate_hash(length=6)}"
+		self.drop_leftovers()
 		self.outgoing_account()
+
+	@staticmethod
+	def drop_leftovers():
+		"""Earlier runs leave committed ``aftpl`` records with the same far-past date; they would
+		fill the template's limited list and push this run's records out. System context."""
+		for doctype in ("Sales Invoice", "Quotation"):
+			frappe.db.delete(doctype, {"name": ("like", "aftpl%")})
 
 	def outgoing_account(self):
 		"""A default outgoing account so the send queues; nothing here flushes the queue."""

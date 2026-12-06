@@ -7,6 +7,7 @@ are patched, so nothing here commits or waits."""
 
 from __future__ import annotations
 
+import copy
 import json
 from unittest.mock import patch
 
@@ -834,7 +835,8 @@ class TestActionWrites(EngineCase):
 		real = runner._write
 
 		def spy(tool, args, run, provenance="approval"):
-			self.writes.append((tool, args))
+			# As sent: the save adds ``doctype`` to each child row of the dict it is given.
+			self.writes.append((tool, copy.deepcopy(args)))
 			return real(tool, args, run, provenance)
 
 		self._start(patch("jarvis.agents.runner._write", side_effect=spy))
@@ -1189,8 +1191,14 @@ class TestActionWrites(EngineCase):
 		contact = frappe.db.get_value("Contact", {"first_name": first}, "name")
 		rows = frappe.get_all("Contact Email", filters={"parent": contact}, fields=["email_id", "is_primary"])
 		self.assertEqual([(r.email_id, r.is_primary) for r in rows], [(f"{first}@example.com", 1)])
+		approved = [{"email_id": f"{first}@example.com", "is_primary": 1}]
 		((_tool, args),) = self.writes
-		self.assertEqual(args["values"]["email_ids"], [{"email_id": f"{first}@example.com", "is_primary": 1}])
+		self.assertEqual(args["values"]["email_ids"], approved)
+		# The save does not change the stored plan: it stays as approved (the digest covers it).
+		state = json.loads(self.run_row(run).state_json)
+		snap = state["__gate__"][max(state["__gate__"], key=int)]
+		(entry,) = [e for e in snap["items"] if e["tool"] == "create_doc"]
+		self.assertEqual(entry["args"]["values"]["email_ids"], approved)
 
 	def test_bad_rows_set_the_item_aside(self):
 		agent = self.sm_agent()

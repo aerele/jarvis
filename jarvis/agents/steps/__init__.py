@@ -11,6 +11,7 @@ committed (``__committed__`` keys), and records the key in the same transaction 
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 
@@ -209,8 +210,10 @@ class StepContext:
 			savepoint = f"routine_item_{frappe.generate_hash(length=8)}"
 			frappe.db.savepoint(savepoint)
 			try:
+				# The tool gets a copy: a save changes what it is given (Frappe adds ``doctype``
+				# to each child row), and the stored plan must stay as approved (the digest).
 				with impersonate(writer):
-					envelope = runner._write(tool, args, self.run, self.provenance())
+					envelope = runner._write(tool, copy.deepcopy(args), self.run, self.provenance())
 			except Exception:
 				_rollback_to(savepoint)
 				raise

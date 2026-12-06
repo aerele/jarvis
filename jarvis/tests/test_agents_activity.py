@@ -86,7 +86,9 @@ class TestAgentActivity(_Runner):
 				"doctype": "Jarvis Channel Card",
 				"token_hash": f"af-activity-{frappe.generate_hash(length=8)}",
 				"pending_action": "PA-AF-3",
-				"status": "Pending",
+				# Closed: a live card with no expiry is swept by ``expire_cards`` once a later
+				# test in this class commits (the approval does), and it fails other suites.
+				"status": "Approved",
 				"agent": self.agent.name,
 			}
 		).insert(ignore_permissions=True)
