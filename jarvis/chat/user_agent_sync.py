@@ -24,7 +24,7 @@ import re
 import frappe
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import card, own_skills
+from jarvis.agents import card, contract, own_skills
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -99,6 +99,7 @@ _SENTENCES = {
 	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
 	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
+	"user_agent_skill_prefixes_unsupported": "This workspace's server cannot load this agent's base or stack skills yet. Ask support to update it, then use Retry sync.",
 	"model_not_offered": "The model this agent was set to is no longer offered on this workspace, so it uses the workspace default. Pick a model again on the agent.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",
@@ -263,7 +264,7 @@ def body_for(row, *, browser: bool = False, computer: bool = False, web: str = "
 		browser=browser,
 		computer=computer,
 		web=web,
-		skills=bool(row.get("own_skills")),
+		skills=bool(row.get("own_skills")) or any(files for _prefix, files in _extra_skill_sources(row)),
 	)
 
 
@@ -362,8 +363,72 @@ def _framework_keys(row, drop_model: bool = False) -> dict:
 
 	model: str | None = None if drop_model else (row.get("model_ref") or "").strip() or None
 	telegram: dict | None = channels.telegram_payload(row)
-	keys = {"model": model, **own_skills.push_keys(row), "telegram": telegram}
+	skill_keys = own_skills.push_keys(row)
+	for prefix, files in _extra_skill_sources(row):
+		skill_keys = merge_skill_files(skill_keys, prefix, files)
+	keys = {"model": model, **skill_keys, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
+
+
+def _extra_skill_sources(row) -> list[tuple[str, list[dict]]]:
+	"""``[(prefix, [{slug, description, body}])]``: the skills of other sources (base skills,
+	the agent's stacks) that this agent gets beside its own. None yet: the base and stack
+	tracks fill this, and until then the push is exactly what it was."""
+	return []
+
+
+def merge_skill_files(keys: dict, prefix: str, files: list[dict]) -> dict:
+	"""``keys`` (``{"skills": [...], "skill_files": [...]}`` or ``{}``, as
+	``own_skills.push_keys`` returns) with ``files`` of one more source appended, each slug
+	already carrying ``prefix`` (``base-`` or ``stk-<stack>-``). With no files, ``keys`` comes
+	back unchanged, so the push is byte for byte what it was. Raises ValueError when a file
+	breaks the wire rules (contract 1.70): a wrong prefix or slug, a repeat, an empty or
+	over-long text, or over the caps (32 names, 8 per stack, 400,000 characters)."""
+	if not files:
+		return keys
+	if not contract.skill_source_prefix_ok(prefix):
+		raise ValueError(f"skill source prefix {prefix!r} must be base- or stk-<stack>-")
+	skills = list(keys.get("skills") or [])
+	skill_files = list(keys.get("skill_files") or [])
+	for f in files:
+		slug, description, body = f.get("slug"), f.get("description"), f.get("body")
+		if not (
+			isinstance(slug, str)
+			and slug.startswith(prefix)
+			and len(slug) > len(prefix)
+			and contract.skill_name_ok(slug)
+		):
+			raise ValueError(f"skill slug {slug!r} must be {prefix}<name> in lower-case letters, digits and dashes")
+		if slug in skills:
+			raise ValueError(f"skill {slug!r} is listed twice")
+		if not (
+			isinstance(description, str)
+			and description.strip()
+			and len(description) <= contract.MAX_OWN_SKILL_DESCRIPTION
+			and "\n" not in description
+			and "\r" not in description
+		):
+			raise ValueError(f"skill {slug!r} needs a one-line description")
+		if not (isinstance(body, str) and body.strip() and len(body) <= contract.MAX_OWN_SKILL_BODY):
+			raise ValueError(f"skill {slug!r} needs a body of at most {contract.MAX_OWN_SKILL_BODY} characters")
+		skills.append(slug)
+		skill_files.append({"slug": slug, "description": description, "body": body})
+	_check_skill_caps(skills, skill_files)
+	return {**keys, "skills": skills, "skill_files": skill_files}
+
+
+def _check_skill_caps(skills: list[str], skill_files: list[dict]) -> None:
+	if len(skills) > contract.MAX_SKILLS:
+		raise ValueError(f"an agent can have at most {contract.MAX_SKILLS} skills")
+	per_stack: dict[str, int] = {}
+	for slug in skills:
+		m = contract.STACK_SKILL_RE.fullmatch(slug)
+		if m:
+			per_stack[m.group(1)] = per_stack.get(m.group(1), 0) + 1
+	if any(n > contract.MAX_STACK_SKILLS for n in per_stack.values()):
+		raise ValueError(f"an agent can have at most {contract.MAX_STACK_SKILLS} skills of one stack")
+	if sum(len(f["body"]) for f in skill_files) > contract.MAX_SKILLS_BODY_TOTAL:
+		raise ValueError(f"the skills of one agent can hold at most {contract.MAX_SKILLS_BODY_TOTAL} characters")
 
 
 def _send_until_settled() -> tuple[list, dict, list, dict]:
