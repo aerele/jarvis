@@ -370,6 +370,9 @@ class TestStartControls(KindsCase):
 		rows = {"c-gmail": {k: APP_ROW[k] for k in ("allowed_actions", "tools_cache")}}
 		self.connector_rows = self._start(patch.object(start_controls, "_connector_rows", return_value=rows))
 		self._start(patch("jarvis.connectors.broker._resolve_row", return_value=frappe._dict(APP_ROW)))
+		# The watch check reads the app (test_agents_app_watch): one item with an id.
+		found = {"ok": True, "result": {"structuredContent": {"threads": [{"id": "t1"}]}}}
+		self._start(patch("jarvis.connectors.broker.call", return_value=found))
 
 	def test_the_apps_list_holds_only_safe_reads_the_screen_can_fill(self):
 		name = self.routine(enabled=False)

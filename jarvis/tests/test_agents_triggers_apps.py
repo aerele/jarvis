@@ -29,6 +29,9 @@ CONFIG = {
 }
 
 
+WATCH_OK = {"ok": True, "code": "empty", "count": 0, "text": "", "state": None}
+
+
 class FakeSource(trigger_apps.EventSource):
 	def __init__(self, *batches, error=None):
 		self.batches, self.error, self.cursors = list(batches), error, []
@@ -49,6 +52,10 @@ class TestAppEvents(TriggerCase):
 	def setUp(self):
 		super().setUp()
 		self.check_app = self._start(patch("jarvis.agents.trigger_apps._check_app"))
+		# The switch-on read of the app (``check_watch``) has its own tests below.
+		self.check_watch = self._start(
+			patch("jarvis.agents.trigger_apps.check_watch", return_value=dict(WATCH_OK))
+		)
 		self.door = self._start(patch("jarvis.agents.door.check"))
 		self.name = self.routine(trigger_type="app_event", trigger_config=json.dumps(CONFIG))
 

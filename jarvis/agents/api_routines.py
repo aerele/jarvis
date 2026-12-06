@@ -180,8 +180,14 @@ def copy_routine(name: str) -> dict:
 @require_jarvis_user
 def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
 	"""Routine owner only. ``data``: RoutineDTO."""
+	from jarvis.agents import trigger_apps
+
 	routine_store.set_enabled(name, _truthy(enabled), owner=frappe.session.user)
-	return get_routine(name)
+	out = get_routine(name)
+	# An app event's switch-on check (``trigger_apps.check_watch``): {ok, code, count, text}, or
+	# None when no check ran (switched off, or another kind).
+	out["data"]["watch"] = trigger_apps.take_watch(name)
+	return out
 
 
 @frappe.whitelist(methods=["POST"])
@@ -408,7 +414,7 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	_settle(kind, values, row)
 	_check_start(kind, values, row.agent, user)
 	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
-		return get_routine_start(name)
+		return _with_watch(get_routine_start(name), _watch(kind, values, row.agent, user))
 	routine_store.save_routine(values, owner=user, name=name, switch_off=True)
 	if kind != "webhook" and row.webhook_secret_hash:
 		# A routine that no longer starts from a web call keeps no secret: a later switch back
@@ -418,7 +424,26 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	from jarvis.agents import trigger_pending
 
 	trigger_pending.forget(name)  # starts kept for the old way are not replayed
-	return get_routine_start(name)
+	# After the save, so only settings that passed every save rule are read with.
+	return _with_watch(get_routine_start(name), _watch(kind, values, row.agent, user))
+
+
+def _watch(kind: str, values: dict, agent: str, user: str) -> dict | None:
+	"""An app event's check (``trigger_apps.check_watch``): one real read, never a refusal
+	here (the routine is saved off; switching on refuses a bad one)."""
+	if kind != "app_event":
+		return None
+	from jarvis.agents import trigger_apps
+
+	config = trigger_apps.config_of(values["trigger_config"])
+	if not all(isinstance(config.get(k), str) and config[k].strip() for k in ("app", "action")):
+		return None
+	return trigger_apps.public_watch(trigger_apps.check_watch(agent, user, config))
+
+
+def _with_watch(answer: dict, watch: dict | None) -> dict:
+	answer["data"]["watch"] = watch
+	return answer
 
 
 @frappe.whitelist(methods=["POST"])
