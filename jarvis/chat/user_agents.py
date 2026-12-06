@@ -85,9 +85,11 @@ TOOL_PREFIX = "jarvis__"
 MEMORY_TOOLS = ("recall", "remember")
 # The root agent's builder tools (Amendments 13). The agent tools are never picked and
 # refused in every agent session and routine run: an agent must not build or change
-# agents, itself included. The routine tools are allowed in an agent's own WEB thread, for
-# routines on that same agent only (``builder.refuse_agent_session``); a level agent has
-# them, a Custom agent only when listed; refused on a channel and in a routine run.
+# agents, itself included. The routine tools are allowed in an agent's own web thread and in
+# a linked person's own Telegram chat (private, or their own group turn), for routines on
+# that same agent only (``builder.refuse_agent_session``); every agent has them while its
+# routines switch is on; refused for an allowed-request key, an unlinked sender and in a
+# routine run.
 AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent")
 ROUTINE_TOOLS = ("propose_routine", "save_routine")
 BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
