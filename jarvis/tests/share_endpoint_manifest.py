@@ -278,6 +278,9 @@ _unrelated(
     retry_run
     stop_run
     list_steps
+    get_routine_start
+    set_routine_start
+    make_routine_secret
     """,
 )
 

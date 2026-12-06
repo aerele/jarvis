@@ -54,6 +54,8 @@ _ROUTINE_FIELDS = (
 	"event_doctype",
 	"event",
 	"event_condition",
+	# read for a copy only (an app event's settings); the RoutineDTO does not carry it
+	"trigger_config",
 	"max_items",
 	"max_model_calls",
 	"next_run_at",
@@ -72,6 +74,9 @@ _COPY_FIELDS = (
 	"event_doctype",
 	"event",
 	"event_condition",
+	# An app event's or a web call's settings (never the web address or its secret: a copy
+	# makes its own).
+	"trigger_config",
 	"max_items",
 	"max_model_calls",
 	# A copy keeps "Ask me first": a copy never asks less than its template.
@@ -245,6 +250,274 @@ def stop_run(name: str) -> dict:
 def list_steps() -> dict:
 	"""``data``: the step registry, [{step, label, kind, params_schema}]."""
 	return {"ok": True, "data": step_registry.describe()}
+
+
+# How a routine starts (its screen, U11). Owner only: a shared person sees a template's kind
+# in the RoutineDTO, never its web address or its start settings.
+
+START_KINDS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
+# The settings each kind takes in ``set_routine_start`` (and shows in ``get_routine_start``).
+START_SETTINGS = {
+	"manual": (),
+	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list"),
+	"document_event": ("doctype", "event", "condition"),
+	"state_reached": ("doctype", "condition"),
+	"webhook": ("fields",),
+	"app_event": (
+		"app",
+		"action",
+		"args",
+		"since_arg",
+		"items",
+		"id",
+		"time",
+		"fields",
+	),
+}
+# Every stored column a start writes; a kind writes its own and clears the rest.
+_START_COLUMNS = (
+	"trigger_type",
+	"cron",
+	"timezone",
+	"skip_holidays",
+	"holiday_list",
+	"event_doctype",
+	"event",
+	"event_condition",
+	"trigger_config",
+)
+_START_ROW = (
+	"name",
+	"agent",
+	"routine_owner",
+	"enabled",
+	"next_run_at",
+	"webhook_id",
+	"webhook_secret_hash",
+	*_START_COLUMNS,
+)
+NO_KIND = "Pick how the routine starts: {0}."
+NOT_A_SETTING = "These settings do not fit this start: {0}."
+NOT_TEXT = "The setting {0} must be text."
+LOST_AGENT = "You cannot use this agent any more."
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_routine_start(name: str) -> dict:
+	"""How the caller's own routine starts, for its screen. ``data``: StartDTO (see
+	``_start_dto``). Never the web call's secret: only whether one is set."""
+	return {"ok": True, "data": _start_dto(_own_start_row(name, frappe.session.user))}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def set_routine_start(name: str, kind: str, settings: dict | str | None = None) -> dict:
+	"""Change how the caller's own routine starts: ``kind`` is one of ``START_KINDS`` and
+	``settings`` the kind's keys (``START_SETTINGS``). The routine's own save rules check it
+	(``trigger_webhook.validate``, ``trigger_state.validate``, ``trigger_apps.validate``),
+	and the read and app checks of switching on run now too. A change saves the routine
+	SWITCHED OFF in the same locked save (as the builder's update does), so the person tries
+	it and switches it on again; the same settings again change nothing. Refused while a run
+	is queued, running or waiting. ``data``: StartDTO."""
+	refuse_in_tool_dispatch()  # a person's own action, never a tool's
+	user = frappe.session.user
+	row = _own_start_row(name, user)
+	if not access.may_use(row.agent, user):
+		frappe.throw(_(LOST_AGENT), frappe.PermissionError)
+	if kind not in START_KINDS:
+		frappe.throw(_(NO_KIND).format(", ".join(START_KINDS)))
+	values = _start_values(kind, _settings_of(settings))
+	_check_start(kind, values, row.agent, user)
+	from jarvis.chat import txn
+
+	# The same order as a start (``runner._claim_start``): the routine row first, then its runs
+	# as committed now, so a start that comes in parallel waits for this save.
+	with txn.current_reads():
+		runner._lock_routine(name)
+		busy = runner._active_run(name)
+	if busy:
+		frappe.throw(_(routine_store.IN_PROGRESS))
+	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
+		return get_routine_start(name)
+	routine_store.save_routine(values, owner=user, name=name, switch_off=True)
+	if kind != "webhook" and row.webhook_secret_hash:
+		# A routine that no longer starts from a web call keeps no secret: a later switch back
+		# needs a new one, so an old secret never opens it again.
+		frappe.db.set_value(ROUTINE, name, "webhook_secret_hash", None, update_modified=False)
+	from jarvis.agents import trigger_pending
+
+	trigger_pending.forget(name)  # starts kept for the old way are not replayed
+	return get_routine_start(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def make_routine_secret(name: str) -> dict:
+	"""Make, or replace, the secret of the caller's own web call routine. The old secret stops
+	working at once; the web address stays. ``data``: ``{url, header, secret}``. The secret
+	is in this answer only: it is kept as a hash and no later call returns it."""
+	refuse_in_tool_dispatch()  # a person's own action, never a tool's
+	from jarvis.agents import trigger_webhook
+
+	user = frappe.session.user
+	_own_start_row(name, user)  # the same words as every owner-only routine endpoint
+	return {"ok": True, "data": trigger_webhook.rotate_secret(name, user)}
+
+
+def _own_start_row(name: str, user: str):
+	"""The routine's start columns when ``user`` owns it. A missing routine and another
+	person's (a template shared with ``user`` included) get the same words."""
+	# system context: the owner check is right here
+	row = frappe.db.get_value(ROUTINE, name, list(_START_ROW), as_dict=True) if name else None
+	if not row or row.routine_owner != user:
+		frappe.throw(_(runner.NOT_FOUND), frappe.PermissionError)
+	return row
+
+
+def _start_dto(row) -> dict:
+	"""StartDTO: ``{name, kind, enabled, when, busy, schedule, record_event, state, app_event,
+	webhook}``. Each section holds the stored values when the routine starts that way, else
+	empty values. ``webhook.url`` is the full address once a secret was made; the secret itself
+	is never here."""
+	from jarvis.agents import self_routines, trigger_webhook
+
+	kind = row.trigger_type or "manual"
+	config = _config(row.trigger_config)
+	condition = _condition(row.event_condition)
+	schedule = kind == "schedule"
+	url = trigger_webhook.hook_url(row.webhook_id) if kind == "webhook" and row.webhook_id else None
+	return {
+		"name": row.name,
+		"kind": kind,
+		"enabled": cint(row.enabled),
+		"when": self_routines._when({"type": kind, "cron": row.cron, "timezone": row.timezone}),
+		"busy": int(routine_store.run_in_progress([row.name])),
+		"schedule": {
+			"cron": row.cron if schedule else None,
+			"timezone": row.timezone if schedule else None,
+			"skip_holidays": cint(row.skip_holidays) if schedule else 0,
+			"holiday_list": row.holiday_list if schedule else None,
+			"text": _schedule_words(row),
+			"next_run_at": row.next_run_at if schedule else None,
+		},
+		"record_event": {
+			"doctype": row.event_doctype if kind == "document_event" else None,
+			"event": row.event if kind == "document_event" else None,
+			"condition": condition if kind == "document_event" else None,
+		},
+		"state": {
+			"doctype": row.event_doctype if kind == "state_reached" else None,
+			"condition": condition if kind == "state_reached" else None,
+		},
+		"app_event": {k: config.get(k) for k in START_SETTINGS["app_event"]} if kind == "app_event" else {},
+		"webhook": {
+			"url": url,
+			"header": trigger_webhook.HEADER,
+			"has_secret": int(kind == "webhook" and bool(row.webhook_secret_hash)),
+			"fields": list(config.get("fields") or []) if kind == "webhook" else [],
+		},
+	}
+
+
+def _settings_of(raw) -> dict:
+	if raw in (None, ""):
+		return {}
+	try:
+		value = json.loads(raw) if isinstance(raw, str) else raw
+	except ValueError:
+		frappe.throw(_("The start settings must be JSON."))
+	if not isinstance(value, dict):
+		frappe.throw(_("The start settings must be a JSON object."))
+	return value
+
+
+def _start_values(kind: str, settings: dict) -> dict:
+	"""Every start column for ``kind``: its own from ``settings``, the rest cleared, so a
+	setting of the old kind never stays behind to trip the new kind's rules."""
+	unknown = sorted(set(settings) - set(START_SETTINGS[kind]))
+	if unknown:
+		frappe.throw(_(NOT_A_SETTING).format(", ".join(unknown)))
+	values = dict.fromkeys(_START_COLUMNS)
+	values.update({"trigger_type": kind, "skip_holidays": 0})
+	if kind == "schedule":
+		values.update(
+			{
+				"cron": _text(settings, "cron"),
+				"timezone": _text(settings, "timezone"),
+				"holiday_list": _text(settings, "holiday_list"),
+				"skip_holidays": 1 if _truthy(settings.get("skip_holidays") or 0) else 0,
+			}
+		)
+	elif kind in ("document_event", "state_reached"):
+		values["event_doctype"] = _text(settings, "doctype")
+		values["event_condition"] = _condition_text(settings.get("condition"))
+		if kind == "document_event":
+			values["event"] = _text(settings, "event")
+	elif kind == "webhook":
+		values["trigger_config"] = json.dumps({"fields": settings.get("fields") or []})
+	elif kind == "app_event":
+		values["trigger_config"] = json.dumps({k: v for k, v in settings.items() if v is not None})
+	return values
+
+
+def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
+	"""The checks that would refuse switching the routine on, made now, so the person learns
+	at once: the owner reads the record type and every field of the condition, and an app
+	event's app is on the agent's list, connected, and its action a read."""
+	if kind in ("document_event", "state_reached") and values["event_doctype"]:
+		from jarvis.agents import triggers
+
+		triggers.validate_condition(values["event_doctype"], values["event_condition"], user)
+	if kind == "app_event":
+		from jarvis.agents import trigger_apps
+
+		config = trigger_apps.config_of(values["trigger_config"])
+		if all(isinstance(config.get(k), str) and config[k].strip() for k in ("app", "action")):
+			trigger_apps._check_app(agent, user, config)
+
+
+def _text(settings: dict, key: str) -> str | None:
+	value = settings.get(key)
+	if value in (None, ""):
+		return None
+	if not isinstance(value, str):
+		frappe.throw(_(NOT_TEXT).format(key))
+	return value.strip() or None
+
+
+def _condition_text(value) -> str | None:
+	"""A condition given as a JSON object or as its text, kept as text."""
+	if value in (None, "", {}):
+		return None
+	if isinstance(value, str):
+		return value.strip() or None
+	try:
+		return json.dumps(value)
+	except (TypeError, ValueError):
+		frappe.throw(_("The condition must be a JSON object of field filters."))
+
+
+def _condition(raw):
+	"""The stored condition as JSON for the screen (its text when it does not parse)."""
+	if not raw:
+		return None
+	parsed = _loads(raw)
+	return parsed if isinstance(parsed, dict) else raw
+
+
+def _config(raw) -> dict:
+	parsed = _loads(raw)
+	return parsed if isinstance(parsed, dict) else {}
+
+
+def _same(stored, new) -> bool:
+	"""One start column unchanged: empty is empty, JSON text compares by its value."""
+	if stored in (None, "", 0) and new in (None, "", 0):
+		return True
+	if isinstance(stored, str) and isinstance(new, str) and stored.lstrip().startswith(("{", "[")):
+		return _loads(stored) == _loads(new)
+	return str(stored) == str(new)
 
 
 # Routines

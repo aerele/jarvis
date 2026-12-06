@@ -128,9 +128,16 @@ def steps_refusal(steps) -> str | None:
 def make_webhook_secret(routine: str) -> dict:
 	"""A new secret for the caller's own webhook routine (the old one stops working at
 	once) and its web address. ``data``: ``{url, header, secret}``; the secret is shown
-	only here."""
+	only here. The routine's screen uses ``api_routines.make_routine_secret``."""
 	refuse_in_tool_dispatch()
-	user = frappe.session.user
+	return {"ok": True, "data": rotate_secret(routine, frappe.session.user)}
+
+
+def rotate_secret(routine: str, user: str) -> dict:
+	"""Make or replace the secret of ``user``'s own webhook routine and return
+	``{url, header, secret}``. Only the secret's SHA-256 is kept (a 256-bit random secret
+	needs no salt: nobody can guess it to test a hash), so the secret is in this answer
+	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it."""
 	row = frappe.db.get_value(
 		DOCTYPE, routine, ["name", "routine_owner", "trigger_type", "webhook_id", "agent"], as_dict=True
 	)
@@ -148,8 +155,12 @@ def make_webhook_secret(routine: str) -> dict:
 	frappe.db.set_value(
 		DOCTYPE, row.name, {"webhook_id": hook, "webhook_secret_hash": _digest(secret)}, update_modified=False
 	)
-	url = frappe.utils.get_url(f"/api/method/jarvis.agents.trigger_webhook.receive?hook={hook}")
-	return {"ok": True, "data": {"url": url, "header": HEADER, "secret": secret}}
+	return {"url": hook_url(hook), "header": HEADER, "secret": secret}
+
+
+def hook_url(hook: str) -> str:
+	"""The full web address a caller POSTs to, from the site's own URL (``get_url``)."""
+	return frappe.utils.get_url(f"/api/method/jarvis.agents.trigger_webhook.receive?hook={hook}")
 
 
 def _digest(secret: str) -> str:
