@@ -432,23 +432,36 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 		it("shows what starts it for real as one plain line, not red", () => {
 			const words = "For real, a call to its web address starts it.";
 			const w = open(
-				run("completed", { trigger: "dry_run", test: test({ start: "webhook", start_words: words }) })
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ start: "webhook", start_words: words }),
+				})
 			);
 			const line = w.find("[data-test-start]");
 			expect(line.text()).toBe(words);
 			expect(line.classes().join(" ")).not.toContain("red");
-			const none = open(run("completed", { trigger: "dry_run", test: test({ start_words: "" }) }));
+			const none = open(
+				run("completed", { trigger: "dry_run", test: test({ start_words: "" }) })
+			);
 			expect(none.find("[data-test-start]").exists()).toBe(false);
 		});
 
 		it("says how many are shown when the changes are cut", () => {
-			const w = open(run("completed", { trigger: "dry_run", test: test({ changes_total: 80 }) }));
+			const w = open(
+				run("completed", { trigger: "dry_run", test: test({ changes_total: 80 }) })
+			);
 			expect(w.find("[data-test-cut]").text()).toBe("Showing 1 of 80");
 		});
 
 		it("shows nothing extra for a real run or a test run still going", () => {
-			expect(open(run("completed", { test: null })).find("[data-test-result]").exists()).toBe(false);
-			const going = open(run("running", { trigger: "dry_run", test: test({ finished: 0 }) }));
+			expect(
+				open(run("completed", { test: null }))
+					.find("[data-test-result]")
+					.exists()
+			).toBe(false);
+			const going = open(
+				run("running", { trigger: "dry_run", test: test({ finished: 0 }) })
+			);
 			expect(going.find("[data-test-result]").exists()).toBe(false);
 		});
 
@@ -494,7 +507,13 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 		it("lists each draft as a link that opens in a new tab", () => {
 			const w = open(
 				run("completed", {
-					drafts: [{ doctype: "Sales Invoice", name: "SINV-1", url: "/app/sales-invoice/SINV-1" }],
+					drafts: [
+						{
+							doctype: "Sales Invoice",
+							name: "SINV-1",
+							url: "/app/sales-invoice/SINV-1",
+						},
+					],
 				})
 			);
 			const a = w.find("[data-draft-link]");
@@ -505,7 +524,11 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 		});
 
 		it("shows no list when the run made no drafts", () => {
-			expect(open(run("completed", { drafts: [] })).find("[data-drafts]").exists()).toBe(false);
+			expect(
+				open(run("completed", { drafts: [] }))
+					.find("[data-drafts]")
+					.exists()
+			).toBe(false);
 			expect(open(run("completed")).find("[data-drafts]").exists()).toBe(false);
 		});
 	});

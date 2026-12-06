@@ -54,7 +54,11 @@
 				</div>
 
 				<div v-if="tried" data-test-result class="mt-4 rounded-lg border p-3">
-					<p v-if="run.test.sentence" data-test-sentence class="text-base text-ink-gray-8">
+					<p
+						v-if="run.test.sentence"
+						data-test-sentence
+						class="text-base text-ink-gray-8"
+					>
 						{{ run.test.sentence }}
 					</p>
 					<p
