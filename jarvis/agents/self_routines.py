@@ -48,6 +48,14 @@ CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 MAX_LIST = 20
 NOT_HERE = "I can manage routines only in my own chat in Jarvis, with the person at the screen."
+# The same refusal in the main chat, where a routine is still built (no ``action``): the bare
+# NOT_HERE read there as "no routine work at all from here" and the model gave up.
+MAIN_CHAT = (
+	"Listing, running or switching routines works only in the agent's own chat; to add a routine "
+	"from here, call propose_routine and then save_routine with no action, giving the agent's id "
+	"(propose_agent with no details lists the person's agents with their ids), a title, the steps "
+	"and a trigger."
+)
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
 CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
@@ -90,6 +98,8 @@ def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
 	from jarvis.tools._agent_run_ctx import get_session_key
 
 	context = user_agents.agent_context()
+	if context is None and refusal == NOT_HERE:
+		raise PermissionDeniedError(MAIN_CHAT)
 	if context is None or not context.agent or context.routine:
 		raise PermissionDeniedError(refusal)
 	if context.get("channel"):
