@@ -235,6 +235,15 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.trigger_webhook",
+	"A routine's web call start (SLC-T3): the owner's own routine secret (keyed by routine name and session user), and the guest receiver that authenticates by the routine's secret header; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    make_webhook_secret
+    receive
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_web",
 	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
 	"""

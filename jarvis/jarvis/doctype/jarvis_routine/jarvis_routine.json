@@ -28,6 +28,9 @@
   "event_condition",
   "next_run_at",
   "trigger_state",
+  "trigger_config",
+  "webhook_id",
+  "webhook_secret_hash",
   "limits_section",
   "max_items",
   "max_model_calls",
@@ -117,7 +120,7 @@
    "fieldname": "trigger_type",
    "fieldtype": "Select",
    "label": "Starts",
-   "options": "manual\nschedule\ndocument_event\nstate_reached",
+   "options": "manual\nschedule\ndocument_event\nstate_reached\nwebhook",
    "default": "manual"
   },
   {
@@ -190,6 +193,33 @@
    "description": "Server only: what a state or app-event start saw last (the names that matched, or the poll cursor)."
   },
   {
+   "fieldname": "trigger_config",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "label": "Start settings",
+   "depends_on": "eval:in_list(['webhook','app_event'], doc.trigger_type)",
+   "description": "Webhook: {\"fields\": [names the call sends]}. App event: the app, read action and fields."
+  },
+  {
+   "fieldname": "webhook_id",
+   "fieldtype": "Data",
+   "label": "Web address id",
+   "read_only": 1,
+   "no_copy": 1,
+   "unique": 1,
+   "depends_on": "eval:doc.trigger_type=='webhook'",
+   "description": "Server only: the id in the routine's web address."
+  },
+  {
+   "fieldname": "webhook_secret_hash",
+   "fieldtype": "Data",
+   "label": "Secret hash",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Server only: SHA-256 of the web call secret. The secret itself is never kept."
+  },
+  {
    "fieldname": "limits_section",
    "fieldtype": "Section Break",
    "label": "Limits"
@@ -227,7 +257,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 14:10:00.000000",
+ "modified": "2026-12-06 14:20:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",
