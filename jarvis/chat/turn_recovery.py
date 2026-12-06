@@ -50,10 +50,9 @@ CEILING_ERROR_MESSAGE = "Run did not finish within the recovery window."
 
 # A turn whose run was cut (a gateway restart, a crash, a roll) and that will never finish:
 # the session is idle and its transcript stopped moving. The partial text stays on the row.
-# turn_error_rules.mjs matches this exact text.
-RESTART_ERROR_MESSAGE = (
-	"Jarvis was restarted while answering, so this answer did not finish. Please send your message again."
-)
+# turn_error_rules.mjs matches this exact text (and the older "Jarvis was restarted..." rows). No product
+# name: a site may rename its assistant.
+RESTART_ERROR_MESSAGE = "Your assistant was restarted while answering, so this answer did not finish. Please send your message again."
 # The quick-fail waits this long after the park, and needs two looks this far apart that both
 # saw the session idle and the transcript unchanged: the gateway resumes a cut run after a restart,
 # and the resume may start a little after boot.

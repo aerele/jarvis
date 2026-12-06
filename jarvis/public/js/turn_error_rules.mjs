@@ -13,9 +13,9 @@ export default [
   },
   {
     "code": "restarted",
-    "pattern": "^jarvis was restarted while answering",
-    "message": "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
-    "headline": "Jarvis was restarted while answering",
+    "pattern": "^(?:jarvis|your assistant) was restarted while answering",
+    "message": "Your assistant was restarted while answering, so this answer did not finish. Please send your message again.",
+    "headline": "Your assistant was restarted while answering",
     "hint": "This answer did not finish. Send your message again.",
     "retryable": true,
     "status": false
