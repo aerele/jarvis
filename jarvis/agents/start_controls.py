@@ -500,11 +500,25 @@ def simple_from_cron(cron) -> dict | None:
 
 def schedule_view(cron, tz) -> dict:
 	"""The stored schedule for the screen: the simple shape plus its words, or custom."""
-	text = schedule_text.plain(cron, tz)[0]
+	text, custom = schedule_text.plain(cron, tz)
 	simple = simple_from_cron(cron)
 	if simple is None:
 		return {"custom": True, "text": text}
+	if custom and simple["repeat"] == "weekly":
+		text = _days_words(simple, tz)
 	return {"custom": False, **simple, "text": text}
+
+
+def _days_words(simple: dict, tz) -> str:
+	"""Chosen week days in words ("Every Monday, Wednesday and Friday at 7:00 AM").
+	``schedule_text`` does not say a day list yet: its table must stay equal to the SPA's
+	(``agentRoutineWhen.js``), so the routine list still says "On a custom schedule"."""
+	hour, minute = (int(x) for x in simple["time"].split(":"))
+	at = schedule_text.clock(hour, minute, schedule_text.hour12_for_site())
+	days = simple["days"]
+	text = f"Every {', '.join(days[:-1])} and {days[-1]} at {at}"
+	own = schedule_text.own_timezone()
+	return text + (f" ({tz})" if tz and not schedule_text.same_zone(tz, own) else "")
 
 
 # App events
@@ -524,21 +538,17 @@ def apps_view(agent: str, user: str) -> dict:
 	from jarvis.agents import agent_apps, trigger_apps
 
 	ready = {a["key"]: a for a in agent_apps.connected_apps()} if frappe.session.user == user else {}
+	listed = [ready[key] for key in agent_apps.keys(agent) if key in ready]
+	rows = _connector_rows([app["connector"] for app in listed])
 	apps = []
-	for key in agent_apps.keys(agent):
-		if key not in ready:
-			continue
-		row = _row(key)
-		actions = (
-			[a for a in (_action_view(row, child) for child in row.get("allowed_actions") or []) if a]
-			if row
-			else []
-		)
+	for app in listed:
+		row = rows.get(app["connector"]) or {}
+		actions = [a for a in (_action_view(row, c) for c in row.get("allowed_actions") or []) if a]
 		if actions:
 			apps.append(
 				{
-					"key": key,
-					"label": _short(ready[key]["label"], MAX_LABEL),
+					"key": app["key"],
+					"label": _short(app["label"], MAX_LABEL),
 					"actions": actions[:MAX_ACTIONS],
 				}
 			)
@@ -549,13 +559,21 @@ def apps_view(agent: str, user: str) -> dict:
 	}
 
 
-def _row(key: str):
-	from jarvis.connectors import broker
+def _connector_rows(names: list[str]) -> dict[str, dict]:
+	"""``{connector name: {allowed_actions, tools_cache}}`` with only what the list needs: the
+	action flags (``action_rows.by_parent``, one query) and the tools cache (one bounded
+	``get_values``), never the whole row or its credential. ``names`` come from
+	``connected_apps``, a permission-checked list for the session user."""
+	from jarvis.connectors import action_rows
 
-	try:
-		return broker._resolve_row(key)
-	except Exception:
-		return None
+	if not names:
+		return {}
+	children = action_rows.by_parent(names, ["action", "allowed", "read_only", "destructive", "description"])
+	caches = frappe.db.get_values(
+		action_rows.CONNECTOR_DOCTYPE, {"name": ["in", names]}, ["name", "tools_cache"], as_dict=True
+	)
+	cache_of = {r.name: r.tools_cache for r in caches}
+	return {n: {"allowed_actions": children.get(n, []), "tools_cache": cache_of.get(n)} for n in names}
 
 
 def _action_view(row, child) -> dict | None:
@@ -636,14 +654,22 @@ def _arg_view(name, prop, required: bool) -> dict | None:
 
 
 def check_app_args(user: str, config: dict) -> None:
-	"""An app event's ``args`` fit the action as the screen offers it (``apps_view``): only
-	listed arguments, every required one, each value of its kind, then the app's own schema
-	(``policy.argument_error``). Run after ``trigger_apps._check_app``."""
+	"""The app event fits the list the screen shows (``apps_view``): the app is connected and
+	ready for ``user`` now, and ``args`` hold only listed arguments, every required one, each
+	value of its kind, then pass the app's own schema (``policy.argument_error``). An action
+	with no known schema takes no arguments. Run after ``trigger_apps._check_app`` (the agent's
+	list and the safe read)."""
 	from jarvis._session import impersonate
+	from jarvis.agents import agent_apps
 	from jarvis.connectors import policy
 
 	with impersonate(user):
-		row = _row(config["app"])
+		ready = {a["key"]: a["connector"] for a in agent_apps.connected_apps()}
+		row = (
+			_connector_rows([ready[config["app"]]]).get(ready[config["app"]])
+			if config["app"] in ready
+			else None
+		)
 	if row is None:
 		frappe.throw(_("You have not connected {0} yet.").format(config["app"]))
 	action = config["action"]
@@ -670,6 +696,8 @@ def check_app_args(user: str, config: dict) -> None:
 					frappe.throw(_("Fill in {0}.").format(arg["label"]))
 				continue
 			_check_arg_value(arg, value)
+	elif args:
+		frappe.throw(_("{0} takes no settings here.").format(action))
 	error = policy.argument_error(row, action, args, schema)
 	if error:
 		frappe.throw(_("The settings do not fit {0}: {1}").format(action, _short(error[1], MAX_DESCRIPTION)))

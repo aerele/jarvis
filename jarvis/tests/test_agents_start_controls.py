@@ -367,7 +367,8 @@ class TestStartControls(KindsCase):
 		self._start(patch("jarvis.agents.agent_apps.keys", return_value=list(keys)))
 		ready = [{"connector": "c-gmail", "key": "gmail", "label": "Gmail"}]
 		self._start(patch("jarvis.agents.agent_apps.connected_apps", return_value=ready))
-		self._start(patch.object(start_controls, "_row", return_value=frappe._dict(APP_ROW)))
+		rows = {"c-gmail": {k: APP_ROW[k] for k in ("allowed_actions", "tools_cache")}}
+		self.connector_rows = self._start(patch.object(start_controls, "_connector_rows", return_value=rows))
 		self._start(patch("jarvis.connectors.broker._resolve_row", return_value=frappe._dict(APP_ROW)))
 
 	def test_the_apps_list_holds_only_safe_reads_the_screen_can_fill(self):
@@ -416,10 +417,25 @@ class TestStartControls(KindsCase):
 		self.assertEqual(json.loads(self.stored(name).trigger_config), settings)
 		self.assertEqual((data["app_event"]["app"], data["app_event"]["items"]), ("gmail", None))
 
+	def test_an_app_the_person_has_not_connected_is_refused(self):
+		name = self.routine(enabled=False)
+		settings = {"app": "gmail", "action": "search_threads", "args": {"query": "x"}}
+		said = self.refused(lambda: self.set(name, "app_event", settings))
+		self.assertIn("Add gmail to this agent's apps first", said)  # the agent has no apps
+		self._start(patch("jarvis.agents.agent_apps.keys", return_value=["gmail"]))
+		with patch("jarvis.connectors.broker._resolve_row", side_effect=Exception("connector_not_found")):
+			said = self.refused(lambda: self.set(name, "app_event", settings))
+		self.assertEqual(said, "You have not connected gmail yet.")
+		# resolves, but not ready now (not tested, or no sign-in): not on the list, so refused
+		self._start(patch("jarvis.connectors.broker._resolve_row", return_value=frappe._dict(APP_ROW)))
+		self._start(patch("jarvis.agents.agent_apps.connected_apps", return_value=[]))
+		said = self.refused(lambda: self.set(name, "app_event", settings))
+		self.assertEqual(said, "You have not connected gmail yet.")
+		self.assertEqual(self.api(api_routines.get_start_apps, name)["apps"], [])
+		self.assertEqual(self.stored(name).trigger_type, "manual")
+
 	def test_bad_app_events_are_refused(self):
 		name = self.routine(enabled=False)
-		said = self.refused(lambda: self.set(name, "app_event", {"app": "gmail", "action": "search_threads"}))
-		self.assertIn("Add gmail to this agent's apps first", said)  # the agent has no apps
 		self.fake_app()
 		cases = (
 			{"action": "send_message"},  # a write: not pollable
@@ -428,12 +444,23 @@ class TestStartControls(KindsCase):
 			{"args": {"query": "x", "folder": "inbox"}},  # not an argument of the action
 			{"args": {"query": "x", "order": "random"}},  # not in its list
 			{"args": {"query": "x", "max_results": "ten"}},
+			{"action": "send_message", "args": {"x": 1}},  # a write with settings, refused either way
 		)
 		for change in cases:
 			settings = {"app": "gmail", "action": "search_threads", **change}
 			with self.subTest(settings=settings):
 				self.refused(lambda settings=settings: self.set(name, "app_event", settings))
 		self.assertEqual(self.stored(name).trigger_type, "manual")
+
+	def test_an_action_with_no_known_schema_takes_no_settings(self):
+		name = self.routine(enabled=False)
+		self.fake_app()
+		rows = {"c-gmail": {"allowed_actions": APP_ROW["allowed_actions"], "tools_cache": None}}
+		self.connector_rows.return_value = rows
+		settings = {"app": "gmail", "action": "search_threads", "args": {"query": "x"}}
+		self.assertIn("takes no settings", self.refused(lambda: self.set(name, "app_event", settings)))
+		self.set(name, "app_event", {**settings, "args": {}})
+		self.assertEqual(json.loads(self.stored(name).trigger_config)["action"], "search_threads")
 
 	# engine: an app event without a path to its list
 
