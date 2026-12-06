@@ -224,7 +224,7 @@ def _check_source(user: str, agent: str, routines) -> None:
 	tried = {r.name for r in rows if r.run}
 	for row in rows:
 		if row.name not in tried:
-			frappe.throw(_(NOT_TRIED).format(frappe.bold(escape_html(row.title or row.name))))
+			frappe.throw(_(NOT_TRIED).format(title=frappe.bold(escape_html(row.title or row.name))))
 
 
 def checksum(snapshot: dict) -> str:

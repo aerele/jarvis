@@ -704,10 +704,12 @@ class TestSave(TemplateCase):
 		self.finish_run(name, version=0)  # a run of an older version
 		self.finish_run(name, status="failed")
 		with _as(OWNER):
-			self.refused(
+			message = self.refused(
 				lambda: store.save(OWNER, agent.name, template_name="X", routines=[name]),
 				frappe.ValidationError,
 			)
+		self.assertIn("Weekly digest", message)
+		self.assertIn("has not finished a run since its last change. Try it first.", message)
 		self.finish_run(name)
 		self.make(agent=agent, routines=[name])
 
