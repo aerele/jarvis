@@ -51,6 +51,15 @@ class TestErrorTaxonomy(unittest.TestCase):
 		# The PWA and desk show the restart copy and Resend only when this rule matches.
 		self.assertEqual(classify_error_text(RESTART_ERROR_MESSAGE), "restarted")
 
+	def test_the_update_and_restart_copy_names_no_product(self):
+		# Catches a renamed (white-labelled) site showing "Jarvis" in the messages a customer sees
+		# during an image update: the cut answer, the cancelled queued message, the skipped trigger.
+		from jarvis.chat import pump
+		from jarvis.triggers import llm_action
+
+		for text in (RESTART_ERROR_MESSAGE, pump._HOLD_AGE_OUT_REASON, llm_action.HOLD_SKIPPED_MESSAGE):
+			self.assertNotIn("jarvis", text.lower())
+
 	def test_structured_error(self):
 		self.assertEqual(classify_error_text({"error": {"type": "overloaded_error"}}), "service-unavailable")
 

@@ -5608,7 +5608,8 @@ def _hold_seen_since(held: bool):
 
 
 _AGE_OUT_REASON = "Waited too long in the queue and was cancelled. Please try again."
-_HOLD_AGE_OUT_REASON = "Jarvis was being updated, so this message was not sent. Please send it again."
+# No product name: a site may rename its assistant.
+_HOLD_AGE_OUT_REASON = "Your assistant was being updated, so this message was not sent. Please send it again."
 _STALLED_ERROR = "The response was interrupted and could not be recovered."
 
 

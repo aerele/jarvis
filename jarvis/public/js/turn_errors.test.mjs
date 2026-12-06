@@ -35,7 +35,7 @@ test("a restart-recovery tombstone cannot heal, so it is not retryable", () => {
 test("a reply cut by a restart asks to send again, with no support report", () => {
   assert.equal(
     RESTART_ERROR_MESSAGE,
-    "Jarvis was restarted while answering, so this answer did not finish. Please send your message again."
+    "Your assistant was restarted while answering, so this answer did not finish. Please send your message again."
   );
   // The live event may carry the generic "gateway" code; the text still wins.
   for (const code of ["", "gateway"]) {
@@ -43,8 +43,14 @@ test("a reply cut by a restart asks to send again, with no support report", () =
     assert.equal(info.code, "restarted");
     assert.equal(info.retryable, true);
     assert.equal(info.support, false);
-    assert.equal(info.headline, "Jarvis was restarted while answering");
+    assert.equal(info.headline, "Your assistant was restarted while answering");
   }
+  // A row an earlier release wrote still reads as a restart, never as a generic error.
+  const legacy = turnErrorInfo(
+    "Jarvis was restarted while answering, so this answer did not finish. Please send your message again.",
+    ""
+  );
+  assert.equal(legacy.code, "restarted");
 });
 
 test("a role-profile key naming billing does not turn the archive error into a billing one", () => {
