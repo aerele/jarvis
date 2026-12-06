@@ -32,7 +32,7 @@
 				"filters": {
 					"actual_qty": [
 						"<",
-						"@threshold"
+						"{{ask.threshold}}"
 					]
 				},
 				"fields": [

@@ -677,6 +677,79 @@ def with_run_cache(row: dict | None, cache: dict | None) -> dict | None:
 	return {**row, **cache}
 
 
+def _accrue_user_tokens(params: dict) -> None:
+	"""Add one token delta to the person's ``Jarvis User Settings`` row (the month buckets,
+	the all-time total and the limit window). ``params``: ``in``, ``out``, ``delta``, ``month``,
+	``day_key``, ``week_key``, ``month_period_key``, ``now``, ``user``. Self-contained, so
+	``txn.replay_on_conflict`` may run it again after a lost race."""
+	frappe.db.sql(
+		"""
+		UPDATE `tabJarvis User Settings`
+		SET
+			month_input_tokens = CASE WHEN usage_month = %(month)s
+				THEN month_input_tokens + %(in)s ELSE %(in)s END,
+			month_output_tokens = CASE WHEN usage_month = %(month)s
+				THEN month_output_tokens + %(out)s ELSE %(out)s END,
+			month_tokens = CASE WHEN usage_month = %(month)s
+				THEN month_tokens + %(delta)s ELSE %(delta)s END,
+			total_tokens = total_tokens + %(delta)s,
+			usage_month = %(month)s,
+			period_tokens = CASE
+				WHEN CASE limit_period
+					WHEN 'Daily' THEN %(day_key)s
+					WHEN 'Weekly' THEN %(week_key)s
+					WHEN 'Monthly' THEN %(month_period_key)s
+					ELSE '' END = '' THEN 0
+				WHEN period_key = CASE limit_period
+					WHEN 'Daily' THEN %(day_key)s
+					WHEN 'Weekly' THEN %(week_key)s
+					WHEN 'Monthly' THEN %(month_period_key)s
+					ELSE '' END THEN period_tokens + %(delta)s
+				ELSE %(delta)s END,
+			period_key = CASE limit_period
+				WHEN 'Daily' THEN %(day_key)s
+				WHEN 'Weekly' THEN %(week_key)s
+				WHEN 'Monthly' THEN %(month_period_key)s
+				ELSE '' END,
+			last_usage_at = %(now)s,
+			modified = %(now)s
+		WHERE user = %(user)s
+		""",
+		params,
+	)
+
+
+def record_routine_usage(user: str, input_tokens: int, output_tokens: int, model: str = "") -> bool:
+	"""Count the tokens of one routine model call (a think step, BASE-5) toward ``user``'s
+	token caps: the same ``Jarvis User Settings`` buckets a chat turn adds to, plus the
+	per-model row when ``model`` is known (the model id, as ``resolved_model_identity`` gives
+	it). No chat session and no ``Jarvis Turn Usage`` row: a routine call is not a chat turn.
+	Does not commit (the routine runner commits). True when tokens were added. A write conflict
+	is re-raised (it aborted the caller's transaction); any other error is the caller's to log."""
+	input_tokens, output_tokens = max(int(input_tokens or 0), 0), max(int(output_tokens or 0), 0)
+	delta = input_tokens + output_tokens
+	if not user or delta <= 0:
+		return False
+	get_or_create_user_settings(user)
+	now = frappe.utils.now_datetime()
+	month = current_month_key()
+	params = {
+		"in": input_tokens,
+		"out": output_tokens,
+		"delta": delta,
+		"month": month,
+		"day_key": current_period_key("Daily", now),
+		"week_key": current_period_key("Weekly", now),
+		"month_period_key": current_period_key("Monthly", now),
+		"now": now,
+		"user": user,
+	}
+	txn.replay_on_conflict(lambda: _accrue_user_tokens(params), label="usage.record_routine_usage")
+	if model:
+		_upsert_model_usage(user, model, month, input_tokens, output_tokens, now)
+	return True
+
+
 def record_turn_usage(
 	session_key: str, row: dict | None, run_id: str | None = None, reply_chars: int | None = None
 ) -> str:
@@ -824,41 +897,7 @@ def _record_turn_usage(session_key, row, run_id=None, reply_chars=None):
 		# either the statement commits (done) or the engine aborts the whole
 		# transaction before anything lands (rerun starts clean).
 		def _accrue_settings():
-			frappe.db.sql(
-				"""
-				UPDATE `tabJarvis User Settings`
-				SET
-					month_input_tokens = CASE WHEN usage_month = %(month)s
-						THEN month_input_tokens + %(in)s ELSE %(in)s END,
-					month_output_tokens = CASE WHEN usage_month = %(month)s
-						THEN month_output_tokens + %(out)s ELSE %(out)s END,
-					month_tokens = CASE WHEN usage_month = %(month)s
-						THEN month_tokens + %(delta)s ELSE %(delta)s END,
-					total_tokens = total_tokens + %(delta)s,
-					usage_month = %(month)s,
-					period_tokens = CASE
-						WHEN CASE limit_period
-							WHEN 'Daily' THEN %(day_key)s
-							WHEN 'Weekly' THEN %(week_key)s
-							WHEN 'Monthly' THEN %(month_period_key)s
-							ELSE '' END = '' THEN 0
-						WHEN period_key = CASE limit_period
-							WHEN 'Daily' THEN %(day_key)s
-							WHEN 'Weekly' THEN %(week_key)s
-							WHEN 'Monthly' THEN %(month_period_key)s
-							ELSE '' END THEN period_tokens + %(delta)s
-						ELSE %(delta)s END,
-					period_key = CASE limit_period
-						WHEN 'Daily' THEN %(day_key)s
-						WHEN 'Weekly' THEN %(week_key)s
-						WHEN 'Monthly' THEN %(month_period_key)s
-						ELSE '' END,
-					last_usage_at = %(now)s,
-					modified = %(now)s
-				WHERE user = %(user)s
-				""",
-				params,
-			)
+			_accrue_user_tokens(params)
 
 		txn.replay_on_conflict(_accrue_settings, label="usage.record_turn_usage")
 		frappe.db.sql(

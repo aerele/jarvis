@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, plan, think
+from jarvis.agents.steps import code, erp, flow, placeholders, plan, think
 from jarvis.chat import txn
 
 ROUTINE = "Jarvis Routine"
@@ -89,9 +89,12 @@ HANDLERS = {
 	"erp.get": erp.erp_get,
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
+	"check.exists": flow.check_exists,
+	"code.method": code.code_method,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
+	"erp.upsert": erp.upsert,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
@@ -111,6 +114,12 @@ STOPPED = "You stopped this run."
 ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
+# M-114: a routine that fails this many runs in a row switches itself off and tells the owner.
+MAX_FAILED_RUNS = 3
+SWITCHED_OFF = (
+	"{0} stopped after {1} failed runs in a row, so it is off now. Last error: {2} "
+	"Open the routine to fix it and turn it back on."
+)
 
 
 # Start
@@ -219,6 +228,9 @@ def start(
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
+	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
+	step_rows = placeholders.fill_run(step_rows, run_user)
+	step_registry.check_filled(step_rows)
 	receipt = door.admit(row.agent, run_user, kind="routine")
 	state = {
 		S.STEPS_KEY: step_rows,
@@ -560,6 +572,8 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		lineage = ctx.state.setdefault(S.SOURCES_KEY, {})
 		for suffix, pointers in ctx.out_sources.items():
 			lineage[f"{out_name}.{suffix}" if suffix else out_name] = pointers
+		if ctx.out_read is not None:
+			ctx.state.setdefault(S.READ_KEY, {})[out_name] = ctx.out_read
 	_record(ctx, base, "ok", started, output=output)
 	# The prepare step stays on its write step: that step runs next.
 	nxt = ctx.step_no if spec.name == PREPARE else _next_step_no(ctx.state, ctx.step_no)
@@ -650,6 +664,8 @@ def _persist_committed(ctx: S.StepContext) -> None:
 def _reload_committed(ctx: S.StepContext) -> None:
 	stored = _loads(frappe.db.get_value(RUN, ctx.run, "state_json")) or {}
 	ctx.state[S.COMMITTED_KEY] = list(stored.get(S.COMMITTED_KEY) or [])
+	# What the stored writes made, with the keys (1i-2): never a record of a write that is gone.
+	ctx.state[S.CHAIN_KEY] = dict(stored.get(S.CHAIN_KEY) or {})
 
 
 # Retry
@@ -698,6 +714,9 @@ def retry(run: str, by: str) -> str:
 			S.SOURCES_KEY: {
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
+			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
+			# what the committed writes made: a retry goes on with each item's chain (1i-2)
+			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
 		}
 	)
 	values = {
@@ -757,11 +776,70 @@ def _finish(
 	if ctx is not None:
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
-	if status in ("failed", "stopped") and notify:
+	switched_off = _count_failures(run, status)
+	if switched_off:
+		# One notice on the third failure: the routine is off now (M-114).
+		_notify_switched_off(run, error)
+	elif status in ("failed", "stopped") and notify:
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
 		run_reply.tell(run, status, label=label)
+
+
+def _count_failures(run: str, status: str) -> bool:
+	"""M-114: count failed runs in a row on the routine (``failed_runs``); a completed run
+	sets the count back to 0. A stopped run (a person stopped it, its budget or its time ran
+	out) does not count either way. On the ``MAX_FAILED_RUNS``th failure in a row an enabled
+	routine switches itself off; True then. "Run now" still works on an off routine, so a
+	routine that is off already only counts. Never raises: a run always ends."""
+	if status not in ("failed", "completed"):
+		return False
+	savepoint = f"routine_fails_{frappe.generate_hash(length=8)}"
+	try:
+		frappe.db.savepoint(savepoint)
+		routine = frappe.db.get_value(RUN, run, "routine")
+		# system context: the routine of a run this runner ends
+		row = frappe.db.get_value(
+			ROUTINE, routine, ["name", "enabled", "failed_runs"], as_dict=True, for_update=True
+		)
+		if not row:
+			return False
+		if status == "completed":
+			if cint(row.failed_runs):
+				frappe.db.set_value(ROUTINE, row.name, "failed_runs", 0, update_modified=False)
+			return False
+		count = cint(row.failed_runs) + 1
+		values = {"failed_runs": count}
+		switch_off = count >= MAX_FAILED_RUNS and cint(row.enabled)
+		if switch_off:
+			values.update({"enabled": 0, "next_run_at": None})
+		frappe.db.set_value(ROUTINE, row.name, values, update_modified=bool(switch_off))
+		if switch_off:
+			from jarvis.agents import triggers
+
+			triggers.clear_cache()  # a cached event map would still start it
+		return bool(switch_off)
+	except Exception:
+		_rollback_to(savepoint)
+		frappe.log_error(title=f"Routine failure count failed: {run}")
+		return False
+
+
+def _notify_switched_off(run: str, error: str | None) -> None:
+	"""Bell and the linked channel: "<routine> stopped after 3 failed runs. Last error: ...".
+	The bell opens the routine, where the person turns it back on."""
+	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
+	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
+	title = routine.title or row.routine
+	text = _(SWITCHED_OFF).format(title, MAX_FAILED_RUNS, S.plain(error or _("not known")))
+	_notify(
+		row.run_user,
+		routine.agent,
+		_("Routine {0} is off").format(title),
+		text,
+		link=(ROUTINE, row.routine),
+	)
 
 
 def _notify_done(run: str, line: str) -> None:
@@ -805,7 +883,14 @@ def from_telegram(run: str) -> bool:
 
 
 def _notify(
-	user: str, agent: str | None, subject: str, text: str, *, channel: bool = True, routine: str | None = None
+	user: str,
+	agent: str | None,
+	subject: str,
+	text: str,
+	*,
+	channel: bool = True,
+	routine: str | None = None,
+	link: tuple[str, str] | None = None,
 ) -> str | None:
 	"""A notice in the person's bell, plus their linked channel (unless ``channel`` is off)
 	when the channels module has ``send``, plus the routine's Telegram group when it has one
@@ -823,16 +908,17 @@ def _notify(
 		if group not in (None, "sent"):
 			frappe.log_error(title="Routine group message fell back", message=f"routine={routine}")
 	try:
-		frappe.get_doc(
-			{
-				"doctype": "Notification Log",
-				"for_user": user,
-				"type": "Alert",
-				# The bell renders both as HTML: a title or template is text, never markup.
-				"subject": frappe.utils.escape_html(subject[:140]),
-				"email_content": frappe.utils.escape_html(text or ""),
-			}
-		).insert(ignore_permissions=True)
+		notice = {
+			"doctype": "Notification Log",
+			"for_user": user,
+			"type": "Alert",
+			# The bell renders both as HTML: a title or template is text, never markup.
+			"subject": frappe.utils.escape_html(subject[:140]),
+			"email_content": frappe.utils.escape_html(text or ""),
+		}
+		if link:
+			notice.update({"document_type": link[0], "document_name": link[1]})
+		frappe.get_doc(notice).insert(ignore_permissions=True)
 	except Exception:
 		frappe.log_error(title="Routine notice failed")
 	try:

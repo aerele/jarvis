@@ -33,6 +33,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import checks
+from jarvis.agents.steps import placeholders
 
 MAX_STEPS = 30
 OUT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -47,6 +48,11 @@ ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
 ITEM_RULES = ("required_fields", "no_price_promises")
 # A think step whose output reaches a write step must carry this validator.
 NAMES_RULE = "names_and_numbers_from_input"
+# Check steps: their output is the items of their input that passed, one to one.
+CHECK_STEPS = ("check.rule", "check.exists")
+# check.exists: at most this many record field and item key pairs.
+MAX_MATCH_PAIRS = 3
+FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 _STR = {"type": "string"}
 _STRS = {"type": "array", "items": {"type": "string"}}
@@ -126,10 +132,42 @@ STEPS: dict[str, StepSpec] = {
 			"list",
 		),
 		StepSpec(
+			"check.exists",
+			"check",
+			"Skip items that have a record",
+			_params(
+				("input_from", "doctype", "match_from"),
+				input_from=_STR,
+				doctype=_STR,
+				filters={"type": ["object", "array"]},
+				match_from=_OBJ,
+				when_found={"type": "string", "enum": ["skip", "keep"]},
+			),
+			"list",
+			required_ptype="read",
+			tools=("get_list",),
+		),
+		StepSpec(
+			"code.method",
+			"fetch",
+			"Calculate",
+			_params(
+				("method", "input_from", "inputs", "keep"),
+				method=_STR,
+				input_from=_STR,
+				inputs=_OBJ,
+				settings=_OBJ,
+				keep=_STR,
+			),
+			"list",
+		),
+		StepSpec(
 			"erp.create_draft",
 			"commit",
 			"Create drafts",
-			_params((), doctype=_STR, values_from=_STR, fields=_STRS, defaults=_OBJ),
+			_params(
+				(), doctype=_STR, values_from=_STR, fields=_STRS, defaults=_OBJ, rows=_OBJ, from_write=_OBJ
+			),
 			"list",
 			writes=True,
 			required_ptype="create",
@@ -147,11 +185,32 @@ STEPS: dict[str, StepSpec] = {
 				values_from=_STR,
 				fields=_STRS,
 				defaults=_OBJ,
+				from_write=_OBJ,
 			),
 			"list",
 			writes=True,
 			required_ptype="write",
 			tools=("update_doc",),
+		),
+		StepSpec(
+			"erp.upsert",
+			"commit",
+			"Find or create records",
+			_params(
+				("doctype", "values_from", "key"),
+				doctype=_STR,
+				values_from=_STR,
+				key=_OBJ,
+				fields=_STRS,
+				defaults=_OBJ,
+				when_found={"type": "string", "enum": ["use", "update"]},
+				rows=_OBJ,
+				from_write=_OBJ,
+			),
+			"list",
+			writes=True,
+			required_ptype="create",
+			tools=("get_list", "create_doc"),
 		),
 		StepSpec(
 			"erp.send_email",
@@ -223,7 +282,7 @@ def check_steps(rows, *, agent: str) -> None:
 	check_shape(rows)
 	level, picked = _agent_level_and_tools(agent)
 	for n, row in enumerate(rows, start=1):
-		missing = [t for t in spec(row.get("step")).tools if t not in picked]
+		missing = [t for t in step_tools(row) if t not in picked]
 		if missing:
 			frappe.throw(missing_tools_sentence(level, missing, n))
 
@@ -256,8 +315,19 @@ def check_shape(rows) -> None:
 		problems = checks.schema_errors(params, step.params_schema, "settings")
 		if problems:
 			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
+		placeholders.check(n, step.name, params)
 		_check_refs(n, params, outs, step)
 		_check_step_specifics(n, step, params)
+		if step.name == "check.exists":
+			_check_exists_keys(n, params, rows[: n - 1])
+		if step.name == "code.method":
+			_check_calculation(n, params, rows[: n - 1])
+		if step.writes:
+			_check_chain(n, step.name, params, rows[: n - 1])
+		if params.get("rows") is not None:
+			_check_rows(n, params, rows[: n - 1])
+		if step.name == "erp.upsert":
+			_check_upsert(n, params, rows[: n - 1])
 		if wrote and step.kind in ("fetch", "think", "check"):
 			frappe.throw(_(WRITES_LAST).format(n))
 		if step.writes:
@@ -273,7 +343,7 @@ def check_shape(rows) -> None:
 		reads = (params.get("input_from") or "").split(".", 1)[0]
 		if out and (
 			(step.name == "think.json" and NAMES_RULE not in (params.get("validators") or []))
-			or (step.kind == "check" and reads in unchecked)
+			or ((step.kind == "check" or step.name == "code.method") and reads in unchecked)
 		):
 			unchecked.add(out)
 		if out:
@@ -296,7 +366,7 @@ class VagueSteps(frappe.ValidationError):
 		super().__init__(_("This routine is not clear yet. {0}").format(" ".join(lines)))
 
 
-WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email")
+WRITE_STEPS = ("erp.create_draft", "erp.update", "erp.send_email", "erp.upsert")
 FETCH_STEPS = ("erp.list", "erp.get")
 RETIRED = {
 	"gate.approval": (
@@ -370,12 +440,14 @@ class _Vague:
 	def _fields(self, found: dict) -> None:
 		fields = _strings(self.params.get("fields"))
 		defaults = self.params.get("defaults") if isinstance(self.params.get("defaults"), dict) else {}
+		chained = self.params.get("from_write") if isinstance(self.params.get("from_write"), dict) else {}
 		target_key = self.params.get("name_from")
-		if not [f for f in fields if f != target_key] and not defaults:
+		more = chained or self.params.get("rows") or self.params.get("key")
+		if not [f for f in fields if f != target_key] and not defaults and not more:
 			self.ask("fields", _(ASK_FIELDS).format(self.n, self._where(found)))
 			return
 		meta = frappe.get_meta(self.doctype)
-		for f in [*fields, *defaults]:
+		for f in [*fields, *defaults, *chained]:
 			if f != target_key and not meta.has_field(f):
 				self.ask("fields", _(ASK_NOT_A_FIELD).format(self.n, f, self.doctype))
 		keys = found.get("keys")
@@ -393,6 +465,8 @@ class _Vague:
 			question = ASK_ABOUT if missing == "about" else ASK_TARGET
 			self.ask(missing, _(question).format(self.n, self.doctype, self._root_words(found)))
 			return
+		if "." in key and _chain_producer(self.before, key) is not None:
+			return  # the record an earlier write made for this item (``_check_chain``)
 		if root is None or "." in key:
 			self.ask(missing, _(ASK_TARGET_FROM_MODEL).format(self.n, self.doctype))
 			return
@@ -426,9 +500,12 @@ class _Vague:
 	# words
 
 	def _verb(self) -> str:
-		return {"erp.create_draft": _("create"), "erp.update": _("update"), "erp.send_email": _("send")}[
-			self.step
-		]
+		return {
+			"erp.create_draft": _("create"),
+			"erp.update": _("update"),
+			"erp.send_email": _("send"),
+			"erp.upsert": _("find or create"),
+		}[self.step]
 
 	def _where(self, found: dict) -> str:
 		return found.get("label") or _("an earlier step")
@@ -495,8 +572,10 @@ def item_source(rows_before: list, ref) -> dict:
 			return {"keys": None, "root": None, "label": label}
 		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
 		return {"keys": fields, "root": root, "label": label}
-	if step == "check.rule" and not key:
+	if step in CHECK_STEPS and not key:
 		return {**item_source(rows_before[: no - 1], params.get("input_from")), "label": label}
+	if step == "code.method" and not key:
+		return _calculation_source(rows_before, no, params, label)
 	if step == "think.json":
 		return _think_source(rows_before, no, params, key, label)
 	return {"keys": None, "root": None, "label": label}
@@ -547,11 +626,26 @@ def refused_tool(rows, agent: str) -> str | None:
 	"""The first tool a step needs that the agent does not have now, or None."""
 	picked = agent_tools(agent)
 	for row in ordered(rows):
-		step = spec(row.get("step"))
-		for tool in step.tools if step else ():
+		for tool in step_tools(row):
 			if tool not in picked:
 				return tool
 	return None
+
+
+def step_tools(row) -> tuple[str, ...]:
+	"""The agent tools one saved step calls: its type's, plus a calculation's own (a lookup
+	reads with ``get_list``)."""
+	from jarvis.agents import calculations
+
+	step = spec(row.get("step"))
+	if step is None:
+		return ()
+	if step.name == "erp.upsert" and (params_of(row) or {}).get("when_found") == "update":
+		return (*step.tools, "update_doc")
+	if step.name != "code.method":
+		return step.tools
+	calc = calculations.get((params_of(row) or {}).get("method"))
+	return calc.tools if calc else ()
 
 
 def agent_tools(agent: str) -> set[str]:
@@ -627,6 +721,11 @@ def _check_refs(n: int, params: dict, outs: set, step: StepSpec | None = None) -
 			continue
 		if not REF_RE.match(ref) or ref.split(".", 1)[0] not in outs:
 			frappe.throw(_("Step {0} reads {1}, but no step before it makes that output.").format(n, ref))
+	for ref in (
+		(params.get("from_write") or {}).values() if isinstance(params.get("from_write"), dict) else ()
+	):
+		if not isinstance(ref, str) or not REF_RE.match(ref) or ref.split(".", 1)[0] not in outs:
+			frappe.throw(_("Step {0} reads {1}, but no step before it makes that output.").format(n, ref))
 	name_from = params.get("name_from")
 	if isinstance(name_from, str) and "." in name_from:
 		if not REF_RE.match(name_from) or name_from.split(".", 1)[0] not in outs:
@@ -649,7 +748,7 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 	doctype = params.get("doctype")
 	if doctype is not None and not frappe.db.exists("DocType", doctype):
 		frappe.throw(_("Step {0} names a document type that does not exist: {1}.").format(n, doctype))
-	if step.kind == "fetch":
+	if step.name in FETCH_STEPS:
 		fields = params.get("fields") or []
 		if not fields or any("*" in f for f in fields):
 			frappe.throw(_("Step {0} must list the fields it reads, by name.").format(n))
@@ -663,6 +762,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		bad = [v for v in params.get("validators") or [] if not checks.rule_ok(v)]
 		if bad:
 			frappe.throw(_("Step {0} uses an unknown check: {1}.").format(n, bad[0]))
+	if step.name == "check.exists":
+		_check_exists(n, params)
 	if step.name == "check.rule":
 		rule = params.get("rule")
 		if not (rule in ITEM_RULES or (checks.rule_ok(rule) and rule.startswith("max_length:"))):
@@ -671,3 +772,273 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		value = params.get(key)
 		if value is not None and not REF_RE.match(value):
 			frappe.throw(_("Step {0} has a bad field name in {1}.").format(n, key))
+
+
+def _check_exists(n: int, params: dict) -> None:
+	"""``check.exists``: a record type that is not a table inside another record, and at most
+	``MAX_MATCH_PAIRS`` pairs of a field of that record type and a key of each item."""
+	doctype = params.get("doctype")
+	if frappe.get_meta(doctype).istable:
+		frappe.throw(
+			_("Step {0} cannot look up {1}: it is a table inside another record.").format(n, doctype)
+		)
+	pairs = params.get("match_from")
+	if not pairs or len(pairs) > MAX_MATCH_PAIRS:
+		frappe.throw(
+			_("Step {0} must match 1 to {1} fields of {2} with the items.").format(
+				n, MAX_MATCH_PAIRS, doctype
+			)
+		)
+	meta = frappe.get_meta(doctype)
+	for fieldname, key in pairs.items():
+		if not FIELD_RE.match(fieldname) or not (fieldname == "name" or meta.has_field(fieldname)):
+			frappe.throw(_("Step {0}: {1} has no field {2}.").format(n, doctype, fieldname))
+		if not isinstance(key, str) or not FIELD_RE.match(key):
+			frappe.throw(_("Step {0} has a bad item key for {1}.").format(n, fieldname))
+
+
+def _check_exists_keys(n: int, params: dict, before: list) -> None:
+	"""Each item key ``match_from`` reads must be one the items have, when that is known."""
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	for key in (params.get("match_from") or {}).values():
+		if keys is not None and key not in keys:
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+
+
+def check_filled(rows) -> None:
+	"""After the run-time placeholders are filled (``placeholders.fill_run``): every fixed
+	value a write step sets passes the save checks again (plain, no < or >, not too long)."""
+	for row in ordered(rows):
+		step = spec(row.get("step"))
+		if step is not None and step.writes and step.name != "erp.send_email":
+			_check_written_fields(int(row.get("step_no") or 0), params_of(row) or {})
+
+
+def _calculation_source(rows_before: list, no: int, params: dict, label: str) -> dict:
+	"""A per-item calculation gives back its input items with one more key (``keep``): the same
+	records. ``total_per`` makes new rows (``key`` and ``keep``), from no one record."""
+	from jarvis.agents import calculations
+
+	calc = calculations.get(params.get("method"))
+	keep = params.get("keep")
+	if calc is None or not calc.per_item:
+		key = (params.get("inputs") or {}).get("key")
+		keys = {k for k in (key, keep) if isinstance(k, str)} if calc else None
+		return {"keys": keys or None, "root": None, "label": label}
+	found = item_source(rows_before[: no - 1], params.get("input_from"))
+	keys = found.get("keys")
+	return {
+		"keys": ({*keys, keep} if keys is not None and isinstance(keep, str) else None),
+		"root": found.get("root"),
+		"label": label,
+	}
+
+
+def _check_calculation(n: int, params: dict, before: list) -> None:
+	"""``code.method``: a ready calculation by name (M-125), every input it needs mapped to a
+	key the items have, number settings it knows (each above its bound), a new key for the
+	answer, and for a lookup (``records_of``) input from read data only, never from a think
+	step (a model must not choose the record, SQ4)."""
+	from jarvis.agents import calculations
+	from jarvis.agents.steps import plan
+
+	calc = calculations.get(params.get("method"))
+	if calc is None:
+		frappe.throw(
+			_("Step {0} uses a calculation Jarvis does not have: {1}.").format(n, params.get("method"))
+		)
+	inputs = params.get("inputs") or {}
+	if set(inputs) != set(calc.inputs):
+		frappe.throw(
+			_("Step {0}: the calculation {1} needs these inputs: {2}.").format(
+				n, calc.name, ", ".join(calc.inputs)
+			)
+		)
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	for key in inputs.values():
+		if not isinstance(key, str) or not FIELD_RE.match(key):
+			frappe.throw(_("Step {0} has a bad item key in its inputs.").format(n))
+		if keys is not None and key not in keys:
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+	_check_calculation_settings(n, calc, params.get("settings") or {})
+	keep = params.get("keep")
+	if not FIELD_RE.match(keep or "") or plan.is_system_field(keep) or (keys is not None and keep in keys):
+		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))
+	if calc.returns.startswith("records_of") and not _from_read_data(before, params.get("input_from")):
+		frappe.throw(
+			_("Step {0}: {1} must look up codes the routine read, not codes a think step wrote.").format(
+				n, calc.name
+			)
+		)
+
+
+def _check_calculation_settings(n: int, calc, settings: dict) -> None:
+	for name, value in settings.items():
+		rule = calc.settings.get(name)
+		if rule is None:
+			frappe.throw(_("Step {0}: the calculation {1} has no setting {2}.").format(n, calc.name, name))
+		if isinstance(value, bool) or not isinstance(value, int | float):
+			frappe.throw(_("Step {0}: the setting {1} must be a number.").format(n, name))
+		if "above" in rule and not value > rule["above"]:
+			frappe.throw(_("Step {0}: the setting {1} must be more than {2}.").format(n, name, rule["above"]))
+	for name, rule in calc.settings.items():
+		if name not in settings and "default" not in rule:
+			frappe.throw(_("Step {0}: the calculation {1} needs the setting {2}.").format(n, calc.name, name))
+
+
+def _from_read_data(rows_before: list, ref) -> bool:
+	"""True when the items of ``ref`` come from read data: the trigger's record, a fetch step,
+	through check steps and calculations, never through a think step."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return True
+		found = _producer_row(rows_before, head)
+		if found is None:
+			return False
+		step = found[1].get("step")
+		if step in FETCH_STEPS:
+			return True
+		if step not in (*CHECK_STEPS, "code.method") or key:
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False
+
+
+# Action routine writes (1i-2 to 1i-4)
+
+CHAIN_STEPS = ("erp.create_draft", "erp.update", "erp.upsert")
+
+
+def _source_ref(step: str, params: dict) -> str:
+	return (params.get("input_from") if step == "erp.send_email" else params.get("values_from")) or ""
+
+
+def _chain_producer(before: list, ref: str):
+	"""``(step number, row)`` of the earlier write step whose ``out`` is the head of ``ref``."""
+	found = _producer_row(before, (ref or "").partition(".")[0])
+	if found is None or found[1].get("step") not in CHAIN_STEPS:
+		return None
+	return found
+
+
+def _check_chain(n: int, step: str, params: dict, before: list) -> None:
+	"""Chained writes (1i-2): a value from an earlier write step's result (``from_write``, or a
+	dotted ``name_from`` as the target) must be ``<out>.name`` of an earlier create, update or
+	upsert step that works on the SAME items (item 3 uses item 3's record). A field it fills
+	must be a Link to that step's record type; a target must be of this step's type. A record an
+	upsert FOUND by values the routine did not read may be linked to, never changed or written
+	about (SQ18): only an upsert with ``when_found: update`` (its key bound to the fetched
+	record) may give a target."""
+	refs = dict(params.get("from_write") or {})
+	name_from = params.get("name_from")
+	target = name_from if isinstance(name_from, str) and "." in name_from else None
+	if target and step in ("erp.update", "erp.send_email"):
+		refs["__target__"] = target
+	if not refs:
+		return
+	doctype = params.get("doctype")
+	meta = frappe.get_meta(doctype)
+	plain_fields = set(_strings(params.get("fields"))) | set(params.get("defaults") or {})
+	for fieldname, ref in refs.items():
+		found = _chain_producer(before, ref)
+		if found is None or ref.partition(".")[2] != "name":
+			frappe.throw(
+				_("Step {0} reads {1}, but that is not a record an earlier change made.").format(n, ref)
+			)
+		no, producer = found
+		pparams = params_of(producer) or {}
+		if _source_ref(producer.get("step"), pparams) != _source_ref(step, params):
+			frappe.throw(
+				_("Step {0} must work on the same items as step {1} to use what step {1} made.").format(n, no)
+			)
+		made = pparams.get("doctype")
+		if fieldname == "__target__":
+			if made != doctype:
+				frappe.throw(_("Step {0}: step {1} makes a {2}, not a {3}.").format(n, no, made, doctype))
+			# Only ``when_found: update`` binds the key to the fetched record (``plan._key_values``
+			# reads it from the record and refuses a model value that differs); with ``use`` the
+			# key may be what a think step wrote, even when the items came from a fetch.
+			if producer.get("step") == "erp.upsert" and pparams.get("when_found") != "update":
+				frappe.throw(
+					_(
+						"Step {0} cannot change or write about the record step {1} finds, because step {1} "
+						'may find it by values the routine did not read. Set step {1} to "update".'
+					).format(n, no)
+				)
+			continue
+		df = meta.get_field(fieldname)
+		if _is_system_field(fieldname) or fieldname in plain_fields:
+			frappe.throw(_("Step {0} sets {1} twice.").format(n, fieldname))
+		if not df or not ((df.fieldtype == "Link" and df.options == made) or df.fieldtype == "Dynamic Link"):
+			frappe.throw(_("Step {0}: {1} of {2} does not name a {3}.").format(n, fieldname, doctype, made))
+
+
+def _is_system_field(field: str) -> bool:
+	from jarvis.agents.steps import plan
+
+	return plan.is_system_field(field)
+
+
+def _check_rows(n: int, params: dict, before: list) -> None:
+	"""Item rows (1i-3): a table of the record type, the key of each item that holds the rows,
+	and the row fields, each a field of that table and no system field."""
+	spec_ = params.get("rows") or {}
+	doctype = params.get("doctype")
+	table, key, fields = spec_.get("table"), spec_.get("rows_from"), spec_.get("fields")
+	if set(spec_) - {"table", "rows_from", "fields"}:
+		frappe.throw(_("Step {0}: rows take only table, rows_from and fields.").format(n))
+	df = frappe.get_meta(doctype).get_field(table) if isinstance(table, str) else None
+	if not df or df.fieldtype != "Table":
+		frappe.throw(_("Step {0}: {1} has no table {2}.").format(n, doctype, table))
+	if not isinstance(key, str) or not FIELD_RE.match(key):
+		frappe.throw(_("Step {0}: say which key of each item holds the rows (rows_from).").format(n))
+	if not isinstance(fields, list) or not fields or not all(isinstance(f, str) for f in fields):
+		frappe.throw(_("Step {0}: list the fields each row sets.").format(n))
+	child = frappe.get_meta(df.options)
+	for fieldname in fields:
+		if _is_system_field(fieldname) or not child.has_field(fieldname):
+			frappe.throw(_("Step {0}: the table {1} has no field {2}.").format(n, table, fieldname))
+	if table in set(_strings(params.get("fields"))) | set(params.get("defaults") or {}) | set(
+		params.get("from_write") or {}
+	):
+		frappe.throw(_("Step {0} sets {1} twice.").format(n, table))
+	found = item_source(before, params.get("values_from"))
+	if found.get("keys") is not None and key not in found["keys"]:
+		frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+
+
+def _check_upsert(n: int, params: dict, before: list) -> None:
+	"""``erp.upsert`` (1i-4): 1 to ``MAX_MATCH_PAIRS`` key pairs of a record field and a key of
+	each item; a record type that is not a table. ``when_found: update`` only with a key the
+	routine read (the record to change must not be picked by the model, SQ14 and SQ18)."""
+	doctype = params.get("doctype")
+	meta = frappe.get_meta(doctype)
+	if meta.istable:
+		frappe.throw(_("Step {0} cannot make {1}: it is a table inside another record.").format(n, doctype))
+	key = params.get("key") or {}
+	if not key or len(key) > MAX_MATCH_PAIRS:
+		frappe.throw(_("Step {0} must find each {1} by 1 to {2} fields.").format(n, doctype, MAX_MATCH_PAIRS))
+	found = item_source(before, params.get("values_from"))
+	for fieldname, item_key in key.items():
+		if not FIELD_RE.match(fieldname) or _is_system_field(fieldname) or not meta.has_field(fieldname):
+			frappe.throw(_("Step {0}: {1} has no field {2}.").format(n, doctype, fieldname))
+		if not isinstance(item_key, str) or not FIELD_RE.match(item_key):
+			frappe.throw(_("Step {0} has a bad item key for {1}.").format(n, fieldname))
+		if found.get("keys") is not None and item_key not in found["keys"]:
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, item_key, found.get("label") or _("an earlier step")))
+	if params.get("when_found") == "update" and not _key_from_read(before, params):
+		frappe.throw(
+			_(
+				"Step {0} may update a {1} only when it finds it by fields of the records the routine read. "
+				'Use "use" to only find it.'
+			).format(n, doctype)
+		)
+
+
+def _key_from_read(before: list, params: dict) -> bool:
+	"""True when every key value of an upsert comes from the fetched record each item came from."""
+	root = item_source(before, params.get("values_from")).get("root")
+	return root is not None and all(k in root["fields"] for k in (params.get("key") or {}).values())

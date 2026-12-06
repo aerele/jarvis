@@ -14,6 +14,7 @@
   "deliver_to_group",
   "ask_first",
   "needs_fix",
+  "failed_runs",
   "version",
   "trigger_section",
   "trigger_type",
@@ -88,6 +89,15 @@
    "label": "Needs a clearer step",
    "read_only": 1,
    "description": "Set by the server when a step is not clear enough to run. The routine stays off until it is saved again with clear steps."
+  },
+  {
+   "fieldname": "failed_runs",
+   "fieldtype": "Int",
+   "label": "Failed runs in a row",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Set by the server. After 3 failed runs in a row the routine switches itself off. Turning it on again starts the count at 0."
   },
   {
    "fieldname": "version",
@@ -207,7 +217,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-02 20:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",

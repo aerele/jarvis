@@ -25,8 +25,9 @@ MAX_MODEL_CALLS = 60
 TRIGGERS = ("manual", "schedule", "document_event")
 EVENTS = ("after_insert", "on_update", "on_submit")
 # ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
-# clears itself when the steps pass the checks again.
-_SERVER_FIELDS = ("version", "next_run_at", "needs_fix")
+# clears itself when the steps pass the checks again. ``failed_runs``: failed runs in a row
+# (``runner``, M-114); switching the routine on starts the count again.
+_SERVER_FIELDS = ("version", "next_run_at", "needs_fix", "failed_runs")
 
 
 class JarvisRoutine(NotRenamable, Document):
@@ -124,6 +125,9 @@ class JarvisRoutine(NotRenamable, Document):
 				self.set(field, before.get(field))
 			else:
 				self.set(field, 1 if field == "version" else None)
+		if before and cint(self.enabled) and not cint(before.enabled):
+			# Turned back on (after 3 failed runs, or by hand): the count starts again.
+			self.failed_runs = 0
 
 	def _clamp_limits(self):
 		self.max_items = _clamp(self.max_items, MAX_ITEMS)
