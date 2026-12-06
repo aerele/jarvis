@@ -148,6 +148,20 @@ class TestAgentActivity(_Runner):
 		(seen,) = [r for r in admin["rows"] if r["by"] == OTHER]
 		self.assertEqual(seen["record"]["name"], todo.name)
 
+	def test_the_owner_does_not_see_the_title_of_another_persons_routine(self):
+		"""Security review finding 7: a shared person's routine is private to them."""
+		run = self.run_now(self.auto_routine())
+		self.assertEqual(self.run_row(run).status, "completed", self.run_row(run).error)
+		routine = frappe.db.get_value("Jarvis Routine Run", run, "routine")
+		# Stand in for a routine a shared person made on this agent: it is theirs, not the owner's.
+		frappe.db.set_value("Jarvis Routine", routine, "routine_owner", OTHER)
+		rows = [r for r in self.activity(OWNER)["rows"] if r["run"] == run]
+		self.assertTrue(rows)
+		self.assertEqual({r["routine_title"] for r in rows}, {""})
+		with _as(SM_USER):
+			admin = api_controls.list_agent_activity(self.agent.name)["data"]["rows"]
+		self.assertEqual({r["routine_title"] for r in admin if r["run"] == run}, {"AF routine"})
+
 	def test_anyone_else_is_refused_with_the_same_words(self):
 		with _as(OTHER):
 			for agent in (self.agent.name, "no-such-agent"):

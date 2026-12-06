@@ -206,7 +206,8 @@ def list_agent_activity(agent: str, start: int | str = 0, page_length: int | str
 
 	ActivityRow: ``{name, at, change, tool, outcome, count, record: {doctype, name} | None,
 	approved_by, approved_by_name, run_by_itself, by, by_name, run, routine_title}``.
-	``record.name`` is empty when the owner may not read a record another person changed."""
+	``record.name`` is empty when the owner may not read a record another person changed;
+	``routine_title`` is empty unless the viewer owns that routine or is a Jarvis admin."""
 	user = frappe.session.user
 	scope = _activity_scope(agent, user)
 	start = max(cint(start), 0)
@@ -263,6 +264,7 @@ def _activity_rows(agent: str, only_actor: str | None, start: int, limit: int) -
 			aw.bulk_count,
 			run.name.as_("run"),
 			routine.title.as_("routine_title"),
+			routine.routine_owner.as_("routine_owner"),
 		)
 		.where(aw.agent == agent)
 		.where(aw.outcome.isin(ACTIVITY_OUTCOMES))
@@ -298,8 +300,17 @@ def _activity_row(row, viewer: str, admin: bool) -> dict:
 		"by": row.actor,
 		"by_name": row.actor_name or row.actor,
 		"run": row.run or None,
-		"routine_title": row.routine_title or None,
+		"routine_title": _routine_title(row, viewer, admin),
 	}
+
+
+def _routine_title(row, viewer: str, admin: bool) -> str | None:
+	"""The routine's title for its owner and for a Jarvis admin only (security review finding
+	7): a routine is private to its owner, so the agent owner sees an empty title for a write
+	made by a shared person's own routine. None when no routine made the write."""
+	if not row.routine_title:
+		return None
+	return row.routine_title if admin or row.routine_owner == viewer else ""
 
 
 def _may_read(doctype: str, name: str, user: str) -> bool:
