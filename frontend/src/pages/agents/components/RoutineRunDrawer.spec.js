@@ -402,4 +402,64 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 		expect(text).toContain("Changed since approval.");
 		expect((await open(run("completed"))).find("[data-exceptions]").exists()).toBe(false);
 	});
+
+	describe("a test run (Try it)", () => {
+		const test = (extra = {}) => ({
+			finished: 1,
+			sentence: "This was a test. Nothing was changed.",
+			will: ["Create 2 ToDo"],
+			changes: [{ description: "Call Acme" }],
+			changes_total: 1,
+			labels: { description: "Description" },
+			notes: ["One was refused."],
+			notices: ["Done, 2 drafts."],
+			...extra,
+		});
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+
+		it("a finished test run shows the sentence, will lines, changes, notes and notices", () => {
+			const w = open(run("completed", { trigger: "dry_run", test: test() }));
+			expect(w.find("[data-test-sentence]").text()).toContain("Nothing was changed");
+			expect(w.find("[data-test-will]").text()).toContain("Create 2 ToDo");
+			expect(w.find("[data-test-changes]").text()).toContain("Call Acme");
+			expect(w.find("[data-test-changes]").text()).toContain("Description");
+			expect(w.find("[data-test-cut]").exists()).toBe(false);
+			expect(w.find("[data-test-notes]").text()).toContain("One was refused.");
+			expect(w.find("[data-test-notices]").text()).toContain("Done, 2 drafts.");
+			expect(w.text()).toContain("Would notify");
+		});
+
+		it("says how many are shown when the changes are cut", () => {
+			const w = open(run("completed", { trigger: "dry_run", test: test({ changes_total: 80 }) }));
+			expect(w.find("[data-test-cut]").text()).toBe("Showing 1 of 80");
+		});
+
+		it("shows nothing extra for a real run or a test run still going", () => {
+			expect(open(run("completed", { test: null })).find("[data-test-result]").exists()).toBe(false);
+			const going = open(run("running", { trigger: "dry_run", test: test({ finished: 0 }) }));
+			expect(going.find("[data-test-result]").exists()).toBe(false);
+		});
+	});
+
+	describe("drafts made by a run", () => {
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+
+		it("lists each draft as a link that opens in a new tab", () => {
+			const w = open(
+				run("completed", {
+					drafts: [{ doctype: "Sales Invoice", name: "SINV-1", url: "/app/sales-invoice/SINV-1" }],
+				})
+			);
+			const a = w.find("[data-draft-link]");
+			expect(w.find("[data-drafts]").text()).toContain("Drafts to review");
+			expect(a.text()).toBe("Sales Invoice SINV-1");
+			expect(a.attributes("href")).toBe("/app/sales-invoice/SINV-1");
+			expect(a.attributes("target")).toBe("_blank");
+		});
+
+		it("shows no list when the run made no drafts", () => {
+			expect(open(run("completed", { drafts: [] })).find("[data-drafts]").exists()).toBe(false);
+			expect(open(run("completed")).find("[data-drafts]").exists()).toBe(false);
+		});
+	});
 });

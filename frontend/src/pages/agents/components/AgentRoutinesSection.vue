@@ -211,6 +211,19 @@ async function runNow(r) {
 	}
 }
 
+async function tryIt(r) {
+	busy.value = r.name + ":run";
+	try {
+		drawerRun.value = await api.tryRoutine(r.name);
+		drawerOpen.value = true;
+		await load();
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
 async function confirmDelete() {
 	const r = deleting.value;
 	if (!r) return;
@@ -249,6 +262,7 @@ function failedLine(r) {
 function menu(r) {
 	return [
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
+		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
 		{ label: "Delete", icon: "trash-2", theme: "red", onClick: () => (deleting.value = r) },
 	];
 }
