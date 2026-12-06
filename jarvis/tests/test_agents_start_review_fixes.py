@@ -15,7 +15,15 @@ from frappe.utils import now_datetime
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
-from jarvis.agents import api_routines, trigger_apps, trigger_pending, trigger_webhook
+from jarvis.agents import (
+	api_routines,
+	routine_store,
+	trigger_apps,
+	trigger_pending,
+	trigger_state,
+	trigger_webhook,
+	triggers,
+)
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_trigger_kinds import PEER, KindsCase
 
@@ -260,3 +268,36 @@ class TestTooDeep(KindsCase):
 			del frappe.local.request
 		self.assertEqual((out, frappe.local.response.get("http_status_code")), ({"ok": False}, 400))
 		self.assertEqual(self.runs(name), [])
+
+
+def _create_step(doctype: str) -> dict:
+	params = {"doctype": doctype, "values_from": "context.data", "fields": ["description"]}
+	return {"step_no": 1, "step": "erp.create_draft", "params_json": json.dumps(params)}
+
+
+class TestStateOwnWriteLoop(KindsCase):
+	"""Finding 4: a state routine that makes new records of the type it watches is refused when
+	it is switched on, as a record event routine is (``triggers.own_write_loop``)."""
+
+	def test_a_step_that_makes_its_own_record_type_is_found(self):
+		self.assertEqual(triggers.own_create_step("ToDo", [_create_step("ToDo")]), 1)
+		upsert = {"step_no": 2, "step": "erp.upsert", "params_json": json.dumps({"doctype": "ToDo"})}
+		self.assertEqual(triggers.own_create_step("ToDo", [upsert]), 2)
+		self.assertIsNone(triggers.own_create_step("Note", [_create_step("ToDo")]))
+		update = {"step_no": 1, "step": "erp.update", "params_json": json.dumps({"doctype": "ToDo"})}
+		self.assertIsNone(triggers.own_create_step("ToDo", [update]))
+
+	def test_switch_on_is_refused_with_the_sentence(self):
+		agent = self.make_agent(tools_json='["get_list", "get_doc", "create_doc"]')
+		name = self.routine(
+			enabled=False,
+			agent=agent.name,
+			trigger_type="state_reached",
+			event_doctype="ToDo",
+			event_condition=json.dumps({"status": "Open"}),
+			steps=[_create_step("ToDo")],
+		)
+		with self.assertRaises(frappe.ValidationError) as raised:
+			routine_store.set_enabled(name, True, owner=OWNER)
+		self.assertEqual(str(raised.exception), trigger_state.SELF_STATE.format(1, "ToDo"))
+		self.assertFalse(frappe.db.get_value(ROUTINE, name, "enabled"))

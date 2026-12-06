@@ -37,6 +37,11 @@ MAX_MATCHES = 500
 MAX_ENABLED_PER_OWNER = 20
 TOO_MANY = "more than 500 records are in that state, so it waits until fewer are"
 NO_LONGER = "you can no longer use its filter or read these records"
+# Security review finding 4: the state version of ``triggers.own_write_loop``.
+SELF_STATE = (
+	"This routine would start itself: step {0} makes a new {1}, and a new {1} can reach the "
+	"state that starts it. Start it from another kind of record."
+)
 
 
 def filters_of(condition) -> list:
@@ -71,6 +76,9 @@ def validate(doc) -> None:
 	if not cint(doc.enabled):
 		return
 	triggers.validate_condition(doc.event_doctype, doc.event_condition, doc.routine_owner)
+	steps = [row.as_dict() if hasattr(row, "as_dict") else row for row in doc.get("steps") or []]
+	if (step := triggers.own_create_step(doc.event_doctype, steps)) is not None:
+		frappe.throw(_(SELF_STATE).format(step, _(doc.event_doctype)))
 	before = doc.get_doc_before_save()
 	if before and cint(before.enabled) and before.trigger_type == KIND:
 		return
