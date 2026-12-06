@@ -97,6 +97,27 @@ class TestProposeAgent(BuilderCase):
 		self.assertNotIn("| `erp.create_draft` |", out["guide"])
 		self.assertIn("check.rule", builder.routine_guide()["steps"])
 
+	def test_the_trimmed_guide_keeps_the_rules_the_model_still_needs(self):
+		"""S0 (guide trim): the cuts were rules a refusal or the routine guide also teaches.
+		The rules below stay in the guide itself, and the cut wording does not come back."""
+		guide = builder.guide_text()
+		for words in (
+			"The `save` tools always ask on a card first",
+			"Routines are saved OFF.",
+			"`ask_first=true`",
+			"I first call `jarvis__propose_routine(agent=...)`",
+			"`names_and_numbers_from_input`",
+			"`required_fields`",
+			"`tools=[...]`",
+			"ask first before changes or not",
+			"I never try to get around a refusal",
+		):
+			with self.subTest(words=words):
+				self.assertIn(words, guide)
+		for gone in ("inside an agent's own session", "from the Agents page", "legacy Custom"):
+			with self.subTest(gone=gone):
+				self.assertNotIn(gone, guide)
+
 	def test_the_interview_answers_when_the_apps_cannot_be_read(self):
 		with patch("jarvis.agents.agent_apps.connected_apps", side_effect=RuntimeError("down")):
 			out = self.tool("propose_agent")
