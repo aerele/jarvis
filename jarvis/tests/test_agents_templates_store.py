@@ -1202,7 +1202,17 @@ class TestApi(TemplateCase):
 		self.assertEqual(
 			set(got["data"]),
 			self.CARD
-			| {"agent", "skills", "routines", "questions", "stripped", "source_agent", "access", "findings"},
+			| {
+				"agent",
+				"skills",
+				"routines",
+				"questions",
+				"stripped",
+				"residual",
+				"source_agent",
+				"access",
+				"findings",
+			},
 		)
 
 	def test_set_access_and_delete_shapes(self):
