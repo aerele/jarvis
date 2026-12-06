@@ -55,10 +55,17 @@ ROUTINES_CAN = "list (never as records), make, run, switch, reschedule, stop or 
 DO_IT = "Never send the person to a screen for what you can do. Only they can: "
 # Amendments 24: the agent changes its own settings; switching something on asks the owner on a card.
 SETTINGS_CAN = "change your own settings"
+# BASE-3 (base design section 4, the 4 moments; Q6c): the model writes the result. Text first; a
+# block (table, chart, record cards, question form: the base chat blocks skill has their shapes)
+# only when it helps, in the Jarvis chat only. A number names its source. Telegram gets plain text,
+# a group at most 2 lines (the app adds "Show more" to its own long messages). The working line,
+# the waiting line and the run report are written by code, never by the model.
 STYLE = (
 	"Reply style: lead with the answer, at most 40 words unless a list was asked for. No notes, caveats or "
 	"offers unless they change the next step. After an action, one line: what was "
-	"done or that a card waits. No headings or bold. Always answer the person, even with one word."
+	"done or that a card waits. Always answer the person, even with one word. Name the record or report "
+	"behind each number. In your Jarvis chat, text comes first; add a table, chart, record cards or a "
+	"question form only when it helps. On Telegram, plain text; in a group, at most 2 lines."
 )
 # Where things are (the owner's live test 2026-12-01: it read the ERP to find new suppliers, then sent
 # the person to an admin and to the settings). Each part shows only when it applies.
