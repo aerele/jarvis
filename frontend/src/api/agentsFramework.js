@@ -92,6 +92,9 @@ export const setRoutineStart = (name, kind, settings = {}) =>
 // connected apps with what each can watch.
 export const getStartFields = (name, doctype) => post(RT + "get_start_fields", { name, doctype });
 export const getStartApps = (name) => post(RT + "get_start_apps", { name });
+// One real read of the app a saved routine watches (SC19) -> {watch: {ok, code, count, text} | null}.
+// The save itself reads no app, so the screen asks right after it.
+export const checkRoutineWatch = (name) => post(RT + "check_routine_watch", { name });
 // -> {url, header, secret}: the secret is in this answer only
 export const makeRoutineSecret = (name) => post(RT + "make_routine_secret", { name });
 export const listSteps = () => post(RT + "list_steps");

@@ -500,6 +500,17 @@ async function load() {
 	fill();
 }
 
+// After an app start is saved, one real read of the app says what Jarvis found there. It is
+// never awaited by the save and a failed check says nothing: the save itself went through.
+function sayWatch(name) {
+	api.checkRoutineWatch(name)
+		.then((res) => {
+			const found = res?.watch;
+			if (found?.text) (found.ok ? toast.success : toast.warning)(found.text);
+		})
+		.catch(() => {});
+}
+
 async function save() {
 	saving.value = true;
 	saveError.value = "";
@@ -507,9 +518,7 @@ async function save() {
 		data.value = await api.setRoutineStart(props.routine.name, kind.value, settings.value);
 		fill();
 		toast.success(SAVED);
-		// An app start: the server read the app once and says what it found there.
-		const watch = data.value?.watch;
-		if (watch?.text) (watch.ok ? toast.success : toast.warning)(watch.text);
+		if (kind.value === "app_event") sayWatch(props.routine.name);
 		emit("saved", data.value);
 	} catch (e) {
 		saveError.value = errMessage(e);

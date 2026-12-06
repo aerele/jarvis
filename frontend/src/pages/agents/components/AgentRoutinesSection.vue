@@ -197,8 +197,14 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		// A switch-on that the app check refused is not an error: the routine comes back off,
+		// with the sentence that says why.
+		if (on && !res?.enabled) {
+			toast.error(res?.watch?.text || "Could not switch it on. Try again.");
+			return;
+		}
 		toast.success(on ? "Switched on." : "Switched off.");
-		if (on && res?.watch?.ok && res.watch.text) toast.success(res.watch.text);
+		if (on && res?.watch?.text) toast.success(res.watch.text);
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {

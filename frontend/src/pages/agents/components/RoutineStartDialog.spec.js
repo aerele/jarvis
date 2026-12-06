@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
 	makeRoutineSecret: vi.fn(),
 	getStartFields: vi.fn(),
 	getStartApps: vi.fn(),
+	checkRoutineWatch: vi.fn().mockResolvedValue({ watch: null }),
 }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api", () => ({ searchLink: vi.fn().mockResolvedValue([{ value: "Task" }]) }));
