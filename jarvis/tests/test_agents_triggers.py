@@ -23,6 +23,8 @@ class TestRoutineTriggers(UserAgentCase):
 		self.addCleanup(triggers.clear_cache)
 		self.agent = self.make_agent()
 		self.start = self._start(patch(START, return_value="RUN-1"))
+		# SLC-T1: other tests' active runs must not make this site "busy" (R14 hold).
+		self._start(patch("jarvis.agents.trigger_pending.site_busy", return_value=False))
 
 	# helpers
 

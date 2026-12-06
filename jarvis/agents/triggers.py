@@ -7,6 +7,11 @@ admission door and writes the run with a dedupe key (``context["dedupe_key"]``).
 
 Routines ship off: only ``enabled = 1`` rows fire. Nothing here raises into a
 user's save, and each sweep does a bounded amount of work.
+
+SLC-T1: a start that finds its routine still running (or the site at its run cap, R14)
+is kept in ``trigger_pending`` instead of dropped; ``on_cancel`` is an event; the site
+config ``agents_triggers_off`` stops every trigger start; and a routine that would start
+itself from its own write is refused when it is switched on (``own_write_loop``).
 """
 
 from __future__ import annotations
@@ -22,7 +27,11 @@ from frappe.utils import cint, flt, get_datetime, get_system_timezone, getdate, 
 
 DOCTYPE = "Jarvis Routine"
 MAX_PER_TICK = 25
-EVENTS = ("after_insert", "on_update", "on_submit")
+EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
+# Site config switch (apps design 7.3 "Off switch"): every trigger start stops.
+OFF_SWITCH = "agents_triggers_off"
+# What ``_start`` did.
+STARTED, HELD, BUSY, REFUSED = "started", "held", "busy", "refused"
 MAP_KEY = "jarvis:agent_routine_events"
 MAP_TTL_SEC = 300
 MAX_HOLIDAY_SKIPS = 366
@@ -78,6 +87,11 @@ class ConditionError(ValueError):
 	"""The event condition is not in the grammar. The routine does not fire."""
 
 
+def triggers_off() -> bool:
+	"""The site config ``agents_triggers_off`` (a plain conf read, no query)."""
+	return bool(cint(frappe.conf.get(OFF_SWITCH)))
+
+
 # Schedule
 
 
@@ -129,6 +143,8 @@ def run_due_routines() -> None:
 	tick cannot start the same slot again; the dedupe key is the slot being run. A
 	missed slot runs once, then the schedule continues from now. At most
 	``MAX_PER_TICK`` routines per tick; each start has its own try/except."""
+	if triggers_off():
+		return
 	# system context (scheduler): reads every person's enabled routines, runs each as its owner
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -166,29 +182,67 @@ def _start_slot(row) -> None:
 		frappe.db.set_value(DOCTYPE, row.name, "next_run_at", None, update_modified=False)
 		frappe.log_error(title=f"Routine schedule broken: {row.name}")
 		return
-	context = {"dedupe_key": slot_key(row.name, slot), "slot": str(slot)}
-	_start(row.name, "schedule", row.routine_owner, context)
+	key = slot_key(row.name, slot)
+	_start(row.name, "schedule", row.routine_owner, {"dedupe_key": key, "slot": str(slot)}, pending_id=key)
 
 
-def _start(routine: str, trigger: str, run_user: str, context: dict) -> bool:
-	"""Start one run; a refusal or any error is logged and never stops the caller."""
+def runner_trigger(kind: str) -> str:
+	"""The runner's trigger name for a kind of start. A kind the runner does not know yet
+	(``state_reached``, ``webhook``, ``app_event``) starts as ``document_event``, which the
+	runner also checks for ``enabled``; the kind itself goes into the run's context as
+	``start`` (ASSUMED until ``runner.TRIGGERS`` and the Run's options name them)."""
 	from jarvis.agents import runner
 
+	return kind if kind in runner.TRIGGERS else "document_event"
+
+
+def _start(
+	routine: str,
+	trigger: str,
+	run_user: str,
+	context: dict,
+	*,
+	hold: bool = True,
+	pending_id: str | None = None,
+) -> str:
+	"""Start one run of ``routine`` as ``run_user`` (its owner); returns ``STARTED``,
+	``HELD``, ``BUSY`` or ``REFUSED``. A refusal or any error is logged and never stops the
+	caller.
+
+	With ``hold`` (every live trigger), a start that finds the routine still running, or
+	the site at its run cap (``trigger_pending.site_busy``, R14), is kept for later
+	(``trigger_pending.hold``, keyed by ``pending_id``) instead of dropped. A schedule slot
+	whose own routine still runs is skipped, as before: the next slot comes anyway."""
+	from jarvis.agents import runner, trigger_pending
+
+	if triggers_off():
+		return REFUSED
+	context = dict(context or {})
+	run_as = runner_trigger(trigger)
+	if run_as != trigger:
+		context.setdefault("start", trigger)
+	pending_id = pending_id or str(context.get("dedupe_key") or "")
+	if hold and pending_id and trigger_pending.site_busy():
+		return HELD if trigger_pending.hold(routine, trigger, run_user, context, pending_id) else REFUSED
 	frappe.db.savepoint("agent_trigger_start")
 	try:
-		runner.start(routine, trigger=trigger, run_user=run_user, context=context)
-		return True
+		runner.start(routine, trigger=run_as, run_user=run_user, context=context)
+		return STARTED
 	except runner.RoutineBusy:
-		# The routine is still running its last start: skip this one, no notice to anyone.
 		frappe.db.rollback(save_point="agent_trigger_start")
+		if hold and pending_id and trigger != "schedule":
+			kept = trigger_pending.hold(routine, trigger, run_user, context, pending_id)
+			return HELD if kept else REFUSED
+		# The routine is still running its last start: skip this one, no notice to anyone.
 		frappe.logger("jarvis.agents").info(f"Routine {routine} is busy: {trigger} start skipped")
+		return BUSY
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		frappe.db.rollback(save_point="agent_trigger_start")
 		note_skipped(routine, run_user, _plain(e))
 	except Exception:
 		frappe.db.rollback(save_point="agent_trigger_start")
 		_log_quietly(f"Routine start failed: {routine}", frappe.get_traceback())
-	return False
+	return REFUSED
 
 
 def _plain(exc: BaseException) -> str:
@@ -249,9 +303,12 @@ def _schedule_changed(before, doc) -> bool:
 
 
 def on_doc_event(doc, method=None) -> None:
-	"""``doc_events "*"`` hook for after_insert, on_update and on_submit. One cached map
-	read for a doctype with no routines. Never raises into the save."""
+	"""``doc_events "*"`` hook for after_insert, on_update, on_submit and on_cancel. One
+	cached map read for a doctype with no routines (none at all with the site's trigger
+	switch off). Never raises into the save."""
 	try:
+		if triggers_off():
+			return
 		flags = frappe.local.flags
 		if method not in EVENTS or flags.in_agent_routine or flags.in_agent_trigger:
 			return
@@ -333,7 +390,8 @@ def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:
 			"docname": doc.name,
 			"event": method,
 		}
-		_start(name, "document_event", owner, context)
+		# Kept once per record and event while the routine is busy (apps design 7.3).
+		_start(name, "document_event", owner, context, pending_id=f"{doc.doctype}\x00{doc.name}\x00{method}")
 	except Exception:
 		_log_quietly(f"Routine document event failed: {name}")
 
@@ -549,6 +607,69 @@ def validate_condition(doctype: str, condition, owner: str) -> None:
 		frappe.throw(_("The condition cannot be used: {0}").format(str(e)))
 	except (TypeError, ValueError, RecursionError):
 		frappe.throw(_("The condition must be a JSON object of field filters."))
+
+
+# A routine that would start itself (apps design 7.3 "Loop guard", SLC-T1).
+SELF_UPDATE = (
+	"This routine would start itself: step {0} changes the {1} records it starts from. Add a "
+	'condition on a field it does not change, like {{"status": {{"changed": true}}}}.'
+)
+SELF_CREATE = (
+	"This routine would start itself: step {0} makes a new {1} each time a {1} is saved. "
+	"Start it from another kind of record."
+)
+_CREATES = ("erp.create_draft", "erp.upsert")
+_UPDATES = ("erp.update",)
+
+
+def own_write_loop(doctype: str, event: str, condition, steps) -> str | None:
+	"""The sentence that refuses a document-event routine that would start itself, else
+	None. Checked when the routine is switched on (and on every save while on):
+
+	* a step that creates a record of ``doctype`` on ``after_insert`` or ``on_update``
+	  (each new record would start it again);
+	* a step that updates records of ``doctype`` on ``on_update``, unless the condition
+	  has ``{"changed": true}`` on a field no such step sets.
+
+	``on_submit`` and ``on_cancel`` never loop: a routine never submits or cancels (M-122).
+	The runner's in-step flag and the quiet window (``touched``) still stand behind this."""
+	from jarvis.agents import step_registry
+
+	if event not in ("after_insert", "on_update") or not doctype:
+		return None
+	guard = _changed_fields(condition)
+	for row in step_registry.ordered(steps or []):
+		params = step_registry.params_of(row) or {}
+		if params.get("doctype") != doctype:
+			continue
+		step, no = row.get("step"), row.get("step_no")
+		if step in _CREATES:
+			return SELF_CREATE.format(no, doctype)
+		if step in _UPDATES and event == "on_update" and not (guard - _written_fields(params)):
+			return SELF_UPDATE.format(no, doctype)
+	return None
+
+
+def _changed_fields(condition) -> set:
+	"""Fields the condition tests with ``{"changed": true}``."""
+	if not condition or not str(condition).strip():
+		return set()
+	try:
+		clauses = _clauses(parse_condition(condition))
+	except (ConditionError, TypeError, ValueError, RecursionError):
+		return set()
+	return {field for field, tests in clauses if ("changed", True) in tests}
+
+
+def _written_fields(params: dict) -> set:
+	written = set()
+	fields = params.get("fields")
+	if isinstance(fields, list):
+		written |= {f for f in fields if isinstance(f, str)}
+	for key in ("defaults", "from_write"):
+		if isinstance(params.get(key), dict):
+			written |= set(params[key])
+	return written
 
 
 def _test(field, op, operand, value, doc) -> bool:

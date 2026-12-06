@@ -23,7 +23,7 @@ AGENT = "Jarvis User Agent"
 MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
 TRIGGERS = ("manual", "schedule", "document_event")
-EVENTS = ("after_insert", "on_update", "on_submit")
+EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
 # clears itself when the steps pass the checks again. ``failed_runs``: failed runs in a row
 # (``runner``, M-114); switching the routine on starts the count again.
@@ -61,9 +61,10 @@ class JarvisRoutine(NotRenamable, Document):
 
 	def on_trash(self):
 		self._refuse_tool_write()
-		from jarvis.agents import triggers
+		from jarvis.agents import trigger_pending, triggers
 
 		triggers.clear_cache()
+		trigger_pending.forget(self.name)
 
 	def _trusted(self) -> bool:
 		"""The routines API or a System Manager may set the run-as person."""
@@ -174,11 +175,16 @@ class JarvisRoutine(NotRenamable, Document):
 		if not self.event_doctype:
 			frappe.throw(_("Pick the document type that starts the routine."))
 		if self.event not in EVENTS:
-			frappe.throw(_("Pick the event that starts the routine: after insert, on update or on submit."))
+			frappe.throw(
+				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
+			)
 		if cint(self.enabled):
 			from jarvis.agents import triggers
 
 			triggers.validate_condition(self.event_doctype, self.event_condition, self.routine_owner)
+			steps = [row.as_dict() for row in self.steps or []]
+			if loop := triggers.own_write_loop(self.event_doctype, self.event, self.event_condition, steps):
+				frappe.throw(_(loop))
 			self._check_event_routine_cap()
 
 	def _check_event_routine_cap(self):

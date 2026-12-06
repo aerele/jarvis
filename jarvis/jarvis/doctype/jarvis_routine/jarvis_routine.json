@@ -161,7 +161,7 @@
    "fieldname": "event",
    "fieldtype": "Select",
    "label": "Event",
-   "options": "\nafter_insert\non_update\non_submit",
+   "options": "\nafter_insert\non_update\non_submit\non_cancel",
    "depends_on": "eval:doc.trigger_type=='document_event'"
   },
   {
@@ -217,7 +217,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 12:00:00.000000",
+ "modified": "2026-12-06 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",
