@@ -472,7 +472,15 @@ def _stamp_converged_ok(settings, *, is_pool: bool) -> bool:
 	if not _write_settings_fields(settings, fields):
 		return False
 	_commit_terminal_sync_status()
+	_record_goal_pool(settings)
 	return True
+
+
+def _record_goal_pool(settings) -> None:
+	"""BASE-11 goal gate: the pool this apply pushed is the runtime's now (user_agents)."""
+	from jarvis.chat.user_agents import record_pool_applied
+
+	record_pool_applied(settings)
 
 
 def _converge_via_admin(
@@ -2643,6 +2651,7 @@ def _stamp_pool_applied_ok(settings, result: dict) -> bool:
 	# JobTimeoutException can't roll the terminal status back to "pending:", and so
 	# llm_pool_synced_at is durable.
 	_commit_terminal_sync_status()
+	_record_goal_pool(settings)
 	return True
 
 

@@ -594,6 +594,33 @@ def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
 		return False
 
 
+# Whether the pool the runtime holds is all Claude plan (1 or 0), set by the pool apply's own
+# success stamps from the Jarvis Settings they pushed (``record_pool_applied``). Absent: not known.
+POOL_APPLIED_KEY = "jarvis:user_agents_sweep:pool_all_claude"
+
+
+def record_pool_applied(settings) -> None:
+	"""Called where a pool apply is stamped ok (``jarvis_settings._stamp_pool_applied_ok`` and
+	``_stamp_converged_ok``), with the settings that apply pushed: remembers whether the
+	runtime's pool is now all Claude plan. Never raises into the stamp."""
+	try:
+		frappe.cache.set_value(POOL_APPLIED_KEY, int(goals_runtime_ok(settings)))
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not recorded", exc_info=True)
+
+
+def forget_pool_applied() -> None:
+	"""A save that takes the pool off all Claude plan: until an apply says otherwise, the
+	runtime's pool is not known to be all Claude plan."""
+	frappe.cache.set_value(POOL_APPLIED_KEY, 0)
+
+
+def pool_applied_ok() -> bool:
+	"""The last pool apply stamped ok pushed an all Claude plan pool. Not known is False."""
+	got = frappe.cache.get_value(POOL_APPLIED_KEY, expires=True)
+	return got is not None and bool(cint(got))
+
+
 def goal_tools(row, others: list[str], *, runtime_ok: bool | None = None) -> list[str]:
 	"""The runtime goal tool names this agent gets (``GOAL_TOOLS``), unprefixed, for the runtime
 	allowlist beside ``others`` (everything else the agent gets on the wire: its prefixed tools

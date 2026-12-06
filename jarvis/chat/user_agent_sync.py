@@ -206,6 +206,8 @@ def on_goal_runtime_changed(before, after) -> None:
 	# way, ``goals_verdict`` waits for the applied pool and the sweep sends them then.
 	if not user_agents.goals_runtime_ok(before) or user_agents.goals_runtime_ok(after):
 		return
+	# The runtime's pool is no longer known to be all Claude plan until its apply says so.
+	user_agents.forget_pool_applied()
 	if not user_agents.goals_on():
 		return
 	push_all_again()
@@ -234,17 +236,13 @@ def _mark_all() -> list[str]:
 
 def goals_verdict() -> bool:
 	"""The goal verdict a push is built with (``user_agents.goal_tools``' ``runtime_ok``): the
-	pool, read fresh, is all Claude plan (``goals_runtime_ok``), and either the last push
-	already carried the tools or the pool's own apply has finished (``last_sync_status`` starts
-	with "ok"). So the tools never go out before an all Claude pool reaches the runtime (a pool
-	save is applied by a job of its own), and tools already out are not taken back while an
-	unrelated pool save is being applied."""
-	if not user_agents.goals_runtime_ok(fresh=True):
-		return False
-	if goals_sent() is True:
-		return True
-	status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False) or ""
-	return status.strip().lower().startswith("ok")
+	pool, read fresh, is all Claude plan (``goals_runtime_ok``) AND the last pool apply stamped
+	ok pushed an all Claude plan pool (``user_agents.pool_applied_ok``, recorded from the
+	settings that apply pushed, so an "ok" left by an older apply never counts for a newer
+	pool). Not known is no. So the tools never go out before an all Claude pool reaches the
+	runtime (a pool save is applied by a job of its own); an unrelated save that keeps the
+	pool all Claude plan does not take them back."""
+	return bool(user_agents.goals_runtime_ok(fresh=True) and user_agents.pool_applied_ok())
 
 
 def goals_sent() -> bool | None:

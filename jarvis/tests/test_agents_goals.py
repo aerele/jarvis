@@ -169,7 +169,8 @@ class TestGoalSync(UserAgentCase):
 		frappe.conf.pop(user_agents.GOALS_CONF, None)
 		self._start(patch.object(user_agent_sync.card, "models_offered", return_value=[]))
 		# L1: the pool's own apply has finished, and no push is recorded yet.
-		frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (pool_update via admin)")
+		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+		self.addCleanup(frappe.cache.delete_value, user_agents.POOL_APPLIED_KEY)
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.GOALS_SENT_KEY)
 
@@ -234,19 +235,53 @@ class TestGoalSync(UserAgentCase):
 		user_agent_sync.on_goal_runtime_changed(mixed, claude)
 		self.sync.assert_not_called()
 
-	def test_goals_wait_for_the_pool_apply_unless_already_out(self):
+	def test_a_change_that_takes_goals_away_forgets_the_applied_pool(self):
+		self.make_agent()
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		user_agent_sync.on_goal_runtime_changed(claude, mixed)
+		self.assertFalse(user_agents.pool_applied_ok())
+
+	def test_goals_go_out_only_when_the_applied_pool_is_all_claude(self):
 		agent = self.make_agent()
-		frappe.db.set_single_value(
-			"Jarvis Settings", "last_sync_status", "pending: provisioning container (pool)"
-		)
-		self.assertFalse(set(user_agents.GOAL_TOOLS) & set(self.entry(agent)["tools_allow"]))
-		# Tools the runtime already has stay while an unrelated pool save is applied.
+		has = lambda **kw: bool(set(user_agents.GOAL_TOOLS) & set(self.entry(agent, **kw)["tools_allow"]))  # noqa: E731
+		self.assertTrue(has())
+		# The runtime still has a pool that is not all Claude plan, or nobody knows: no tools,
+		# whatever went out before and whatever ``last_sync_status`` says.
 		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
-		self.assertEqual(self.entry(agent)["tools_allow"][-3:], list(user_agents.GOAL_TOOLS))
-		# Never on a pool that is not all Claude plan, whatever went out before.
-		self.assertFalse(
-			set(user_agents.GOAL_TOOLS) & set(self.entry(agent, runtime_ok=False)["tools_allow"])
-		)
+		frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (old apply)")
+		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
+		self.assertFalse(has())
+		frappe.cache.delete_value(user_agents.POOL_APPLIED_KEY)
+		self.assertFalse(has())
+		# Never on a pool that is not all Claude plan now, whatever was applied.
+		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+		self.assertFalse(has(runtime_ok=False))
+
+	def test_the_pool_stamps_record_what_their_apply_pushed(self):
+		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
+
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		for stamp in (
+			lambda doc: js._stamp_pool_applied_ok(doc, {"status": "applied", "unchanged": True}),
+			lambda doc: js._stamp_converged_ok(doc, is_pool=True),
+		):
+			with (
+				patch.object(js, "_write_settings_fields", return_value=True),
+				patch.object(js, "_commit_terminal_sync_status"),
+			):
+				self.assertTrue(stamp(mixed))
+				self.assertFalse(user_agents.pool_applied_ok())
+				self.assertTrue(stamp(claude))
+				self.assertTrue(user_agents.pool_applied_ok())
+			with (
+				patch.object(js, "_write_settings_fields", return_value=False),
+				patch.object(js, "_commit_terminal_sync_status"),
+			):
+				# A stamp that did not land records nothing.
+				self.assertFalse(stamp(mixed))
+				self.assertTrue(user_agents.pool_applied_ok())
 
 	def test_a_push_records_whether_it_carried_the_tools(self):
 		agent = self.make_agent(synced=False)
@@ -280,16 +315,11 @@ class TestGoalSync(UserAgentCase):
 		self.sync.reset_mock()
 		state = lambda: frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status")  # noqa: E731
 		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
-			# No push recorded: nothing to compare.
-			user_agent_sync.retry_pending()
-			self.sync.assert_not_called()
 			frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
-			frappe.db.set_single_value(
-				"Jarvis Settings", "last_sync_status", "pending: admin applying config"
-			)
+			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
 			user_agent_sync.retry_pending()
 			self.sync.assert_not_called()
-			frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (pool_update via admin)")
+			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
 			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
 		self.assertEqual(state(), "Pending")
