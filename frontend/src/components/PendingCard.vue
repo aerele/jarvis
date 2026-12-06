@@ -86,6 +86,12 @@ const warning = computed(() => cardWarningOf(props.card));
 // " · ". unknown_columns MUST surface - the server counts keys it dropped rather
 // than rendering them (they are not real child fields, so the save discards
 // them), and a count nobody sees makes a silent drop silent again.
+// UX-2: a new or changed skill's one-line description, shown under its name.
+function skillNote(name) {
+	const note = (props.card.skills?.notes || []).find((n) => n && n.name === name);
+	return note?.description || "";
+}
+
 function tableNote(t) {
 	const parts = [];
 	if (t.extra > 0) parts.push(`+${t.extra} more rows`);
@@ -694,6 +700,14 @@ function tableNote(t) {
 						size="sm"
 				/></b>
 			</div>
+			<!-- BLD-1: a new agent is its owner's draft until it goes live. -->
+			<div v-if="card.draft" class="jv-pcard-kv">
+				<span>Draft</span
+				><b><Badge label="Only you" theme="blue" variant="subtle" size="sm" /></b>
+			</div>
+			<div v-else-if="card.goes_live" class="jv-pcard-kv">
+				<span>Goes live</span><b>It can be shared; its routines stay off</b>
+			</div>
 			<div class="jv-pcard-kv">
 				<span>Model</span><b>{{ card.model_changed ? card.model : "Unchanged" }}</b>
 			</div>
@@ -795,12 +809,27 @@ function tableNote(t) {
 					<span>Skills</span><b>{{ card.skills.count }}</b>
 				</div>
 				<ul class="jv-pcard-list">
-					<li v-for="s in card.skills.items" :key="'s' + s">{{ s }}</li>
+					<li v-for="s in card.skills.items" :key="'s' + s">
+						{{ s }}
+						<div v-if="skillNote(s)" class="jv-pcard-sub">{{ skillNote(s) }}</div>
+					</li>
 				</ul>
 			</template>
 			<div v-else-if="!card.skills.changed" class="jv-pcard-kv">
 				<span>Skills: unchanged ({{ card.skills.count }})</span>
 			</div>
+			<!-- BLD-5: the test questions the owner asks in the draft chat. -->
+			<template v-if="card.tests && card.tests.changed && card.tests.count">
+				<div class="jv-pcard-kv">
+					<span>Test questions</span><b>{{ card.tests.count }}</b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="(t, i) in card.tests.items" :key="'t' + i">
+						{{ t.question }}
+						<div class="jv-pcard-sub">Expected: {{ t.expect }}</div>
+					</li>
+				</ul>
+			</template>
 			<template v-if="card.instructions.changed">
 				<div class="jv-pcard-kv"><span>Instructions</span></div>
 				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>

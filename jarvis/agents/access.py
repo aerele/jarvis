@@ -19,15 +19,15 @@ SHARED = "Shared"
 # Never a person who may use an agent, even when a row names them: Administrator has
 # every role, and Guest or All reach everyone.
 _NEVER = frozenset({"Administrator", "Guest", "All", ""})
-_ROW_FIELDS = ("name", "owner", "enabled", "visibility")
+_ROW_FIELDS = ("name", "owner", "enabled", "visibility", "is_draft")
 
 
 def may_use(agent_name: str, user: str) -> bool:
 	"""True when ``user`` may chat with, run or message the agent ``agent_name``.
 
 	The user is enabled, has Jarvis access and is not Administrator or Guest; the
-	agent is enabled; and the user owns it, or it is Shared and the user or one of
-	their roles is in its ``access`` table."""
+	agent is enabled; and the user owns it, or it is Shared, not a draft, and the user
+	or one of their roles is in its ``access`` table."""
 	if not agent_name or not isinstance(agent_name, str):
 		return False
 	row = frappe.db.get_value(DOCTYPE, agent_name, _ROW_FIELDS, as_dict=True)
@@ -55,9 +55,21 @@ def reaches(row, user: str) -> bool:
 		return False
 	if row.get("owner") == user:
 		return True
-	if row.get("visibility") != SHARED:
+	if row.get("visibility") != SHARED or is_draft(row):
 		return False
 	return _in_access(row.get("name"), user)
+
+
+def is_draft(row) -> bool:
+	"""Whether the agent is a draft (BLD-1): only its owner reaches it, and no routine or
+	channel runs it (``door``). A row read without ``is_draft`` is read again, so a caller
+	with an older field list never lets a shared person into a draft."""
+	if not row:
+		return False
+	value = row.get("is_draft")
+	if value is None and row.get("name"):
+		value = frappe.db.get_value(DOCTYPE, row.get("name"), "is_draft")
+	return bool(cint(value))
 
 
 def person_ok(user) -> bool:

@@ -121,6 +121,8 @@ ENDPOINTS = {
 		"create_agent",
 		"update_agent",
 		"delete_agent",
+		"go_live",
+		"mark_test",
 		"set_access",
 		"list_models",
 		"list_connector_actions_for_pick",

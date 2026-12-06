@@ -16,10 +16,16 @@ def save_agent(
 	skills: list | None = None,
 	model_ref: str | None = None,
 	enabled: bool | None = None,
+	live: bool | None = None,
+	tests: list | None = None,
 ) -> dict:
 	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
 	To copy a Jarvis skill pass ``{name, copied_from}`` (the Jarvis skill's name) and no body:
-	the text is copied once. A bare name string also copies that Jarvis skill."""
+	the text is copied once. A bare name string also copies that Jarvis skill.
+	``tests``: the guided test, a list of ``{question, expect}`` (at most 5) the owner asks
+	in the draft agent's chat and marks right or wrong.
+	A new agent is saved as a draft (only its owner can chat with it); ``live=True`` with
+	``agent`` takes that draft live."""
 	return builder.save_agent(
 		agent_name=agent_name,
 		agent=agent,
@@ -30,4 +36,6 @@ def save_agent(
 		skills=skills,
 		model_ref=model_ref,
 		enabled=enabled,
+		live=live,
+		tests=tests,
 	)

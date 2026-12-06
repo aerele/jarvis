@@ -73,10 +73,37 @@ class TestProposeAgent(BuilderCase):
 		self.assertEqual(out["routine_templates"][0]["key"], "sales_quotation_followup")
 		self.assertIn("Sales User", out["roles"])
 		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
-		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
+		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "who", "never"])
 		self.assertIn("get_list", [t for ids in out["tool_choices"].values() for t in ids])
 		self.assertIn("one job", out["guide"].lower())
 		self.assertNotIn("name: agent-builder", out["guide"])
+
+	def test_the_interview_asks_the_must_haves_on_one_card(self):
+		"""BLD-2 (M-130): the must-have facts with card types, at most 5 asked, the person's
+		connected apps as choices, and a guide that says read first, then one jarvis-ask card."""
+		apps = [{"connector": "c1", "key": "gmail", "label": "Gmail"}]
+		with patch("jarvis.agents.agent_apps.connected_apps", return_value=apps):
+			out = self.tool("propose_agent")
+		by_key = {q["key"]: q for q in out["questions"]}
+		self.assertEqual(list(by_key), ["job", "who", "never", "when", "ask_first", "apps"])
+		self.assertEqual(by_key["ask_first"]["type"], "yesno")
+		self.assertEqual(by_key["apps"]["choices"], ["Gmail", "None, only the ERP"])
+		self.assertEqual(out["connected_apps"], ["Gmail"])
+		self.assertEqual(out["ask"]["max_questions"], 5)
+		for words in ("jarvis-ask", "(my pick)", "Read before I ask", "assumptions"):
+			with self.subTest(words=words):
+				self.assertIn(words, out["guide"])
+		# The step table lives in the routine guide, not in the builder guide.
+		self.assertNotIn("| `erp.create_draft` |", out["guide"])
+		self.assertIn("check.rule", builder.routine_guide()["steps"])
+
+	def test_the_interview_answers_when_the_apps_cannot_be_read(self):
+		with patch("jarvis.agents.agent_apps.connected_apps", side_effect=RuntimeError("down")):
+			out = self.tool("propose_agent")
+		self.assertEqual(out["connected_apps"], [])
+		self.assertEqual(
+			[q for q in out["questions"] if q["key"] == "apps"][0]["choices"], ["None, only the ERP"]
+		)
 
 	def test_a_draft_is_checked_and_never_written(self):
 		out = self.tool(
@@ -953,6 +980,44 @@ class TestAgentSaveCard(CardCase):
 		self.assertEqual(plain["model"], "Workspace default")
 		self.assertEqual(plain["instructions"]["text"], api_agents.DEFAULT_BRIEF.format(name="Plain"))
 
+	def test_card_shows_each_new_or_changed_skill_with_one_line(self):
+		"""UX-2: the person reads what a skill is for, not only its name; a kept skill
+		gets no note, a long description is cut to one short line."""
+		tone = {"name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."}
+		greet = {
+			"name": "greeting-style",
+			"description": "Start with the name.",
+			"body": "Say hi, then the name.",
+		}
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Skilled", "tools": ["get_list"], "skills": [tone, greet]}
+		)
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		self.assertEqual(
+			card["skills"]["notes"],
+			[
+				{"name": "reminder-tone", "description": "Polite tone.", "change": "new"},
+				{"name": "greeting-style", "description": "Start with the name.", "change": "new"},
+			],
+		)
+		target = self.make_agent(
+			agent_name="Skilled agent",
+			enabled=1,
+			own_skills=[
+				{"skill_name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."},
+				{"skill_name": "greeting-style", "description": "Old.", "body": "Hi."},
+			],
+		)
+		long_line = "Say hello first. " * 15  # 255 characters: under the 300 cap, over one line
+		changed = {"name": "greeting-style", "description": long_line, "body": "Say hi, then the name."}
+		card, _sealed, _token = self.parked("save_agent", {"agent": target.name, "skills": [tone, changed]})
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		[note] = card["skills"]["notes"]
+		self.assertEqual((note["name"], note["change"]), ("greeting-style", "changed"))
+		self.assertLessEqual(len(note["description"]), builder.SKILL_LINE)
+		self.assertTrue(note["description"].endswith("..."))
+		self.assertNotIn("\n", note["description"])
+
 	def test_card_says_on_or_off(self):
 		on, sealed, _token = self.parked("save_agent", {"agent_name": "On by default", "tools": ["get_list"]})
 		self.assertIs(on["enabled"], True)
@@ -988,7 +1053,7 @@ class TestAgentSaveCard(CardCase):
 		# Only what changes, plus counts for the rest.
 		self.assertFalse(card["instructions"]["changed"])
 		self.assertEqual(card["instructions"]["text"], "")
-		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": []})
+		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": [], "notes": []})
 		self.assertEqual(sealed["agent"], target.name)
 		self.assertNotIn("instructions", sealed)
 		with _as(OWNER):

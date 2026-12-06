@@ -12,7 +12,7 @@ from frappe import _
 from frappe.query_builder.functions import Count, Max
 from frappe.utils import cint
 
-from jarvis.agents import access
+from jarvis.agents import access, guided_test
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -222,6 +222,10 @@ def _build(row, user: str, extras: dict) -> dict:
 				**_group_fields(row, is_owner),
 			},
 			"is_owner": is_owner,
+			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
+			"draft": bool(cint(row.get("is_draft"))),
+			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
+			"tests": guided_test.stored(row.get("test_questions")) if is_owner else [],
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.

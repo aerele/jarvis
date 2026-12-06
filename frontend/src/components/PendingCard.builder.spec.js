@@ -89,6 +89,56 @@ describe.each([
 		expect(badges).toContain("Can change or send");
 	});
 
+	it("shows a new or changed skill's one line under its name (UX-2)", () => {
+		const card = agentCard({
+			skills: {
+				changed: true,
+				count: 2,
+				items: ["gst-check", "late-fee"],
+				notes: [
+					{ name: "late-fee", description: "Adds the late fee line.", change: "new" },
+				],
+			},
+		});
+		const items = mount(Card, { props: { card } })
+			.findAll("li")
+			.map((li) => li.text());
+		expect(items).toContain("gst-check");
+		expect(items.find((t) => t.startsWith("late-fee"))).toContain("Adds the late fee line.");
+	});
+
+	it("shows skill names alone on a card from before notes", () => {
+		const text = mount(Card, { props: { card: agentCard() } }).text();
+		expect(text).toContain("gst-check");
+	});
+
+	it("says a new agent is a draft only the owner sees (BLD-1)", () => {
+		const w = mount(Card, { props: { card: agentCard({ draft: true }) } });
+		expect(w.text()).toContain("Draft");
+		expect(w.findAll(".badge").map((b) => b.text())).toContain("Only you");
+	});
+
+	it("says when a save takes a draft live (BLD-1)", () => {
+		const card = agentCard({ action: "update", draft: false, goes_live: true });
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Goes live");
+		expect(text).not.toContain("Only you");
+	});
+
+	it("lists the test questions with the expected answers (BLD-5)", () => {
+		const card = agentCard({
+			tests: {
+				changed: true,
+				count: 1,
+				items: [{ question: "Who owes us most?", expect: "Asha Traders, 42,000" }],
+			},
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Test questions");
+		expect(text).toContain("Who owes us most?");
+		expect(text).toContain("Expected: Asha Traders, 42,000");
+	});
+
 	it("shows the full instructions as text in a scrolling block", () => {
 		const w = mount(Card, { props: { card: agentCard() } });
 		const pre = w.find("pre");
