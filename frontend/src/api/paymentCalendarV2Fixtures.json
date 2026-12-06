@@ -2791,16 +2791,55 @@
         }
       }
     },
-    "$map": {
-      "days": {
-        "payable": {
-          "net": null,
-          "tax": null
-        },
-        "difference": {
-          "net": null
-        }
-      }
+    "$set": {
+      "data.days.1.payable.net": null,
+      "data.days.1.payable.tax": null,
+      "data.days.1.difference.net": null,
+      "data.days.3.payable.net": null,
+      "data.days.3.payable.tax": null,
+      "data.days.3.difference.net": null,
+      "data.days.4.payable.net": null,
+      "data.days.4.payable.tax": null,
+      "data.days.4.difference.net": null,
+      "data.days.6.payable.net": null,
+      "data.days.6.payable.tax": null,
+      "data.days.6.difference.net": null,
+      "data.days.8.payable.net": null,
+      "data.days.8.payable.tax": null,
+      "data.days.8.difference.net": null,
+      "data.days.10.payable.net": null,
+      "data.days.10.payable.tax": null,
+      "data.days.10.difference.net": null,
+      "data.days.11.payable.net": null,
+      "data.days.11.payable.tax": null,
+      "data.days.11.difference.net": null,
+      "data.days.12.payable.net": null,
+      "data.days.12.payable.tax": null,
+      "data.days.12.difference.net": null,
+      "data.days.13.payable.net": null,
+      "data.days.13.payable.tax": null,
+      "data.days.13.difference.net": null,
+      "data.days.15.payable.net": null,
+      "data.days.15.payable.tax": null,
+      "data.days.15.difference.net": null,
+      "data.days.16.payable.net": null,
+      "data.days.16.payable.tax": null,
+      "data.days.16.difference.net": null,
+      "data.days.17.payable.net": null,
+      "data.days.17.payable.tax": null,
+      "data.days.17.difference.net": null,
+      "data.days.20.payable.net": null,
+      "data.days.20.payable.tax": null,
+      "data.days.20.difference.net": null,
+      "data.days.21.payable.net": null,
+      "data.days.21.payable.tax": null,
+      "data.days.21.difference.net": null,
+      "data.days.25.payable.net": null,
+      "data.days.25.payable.tax": null,
+      "data.days.25.difference.net": null,
+      "data.days.29.payable.net": null,
+      "data.days.29.payable.tax": null,
+      "data.days.29.difference.net": null
     }
   },
   "F29": {
