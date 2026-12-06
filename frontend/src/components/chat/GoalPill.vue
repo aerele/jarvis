@@ -84,16 +84,26 @@ const ending = ref(false);
 let seq = 0;
 
 // Fire and forget: never awaited by the chat, and only the newest read may answer.
-function read() {
+// "Could not read" (`unknown`) is not "no goal": the pill keeps what it showed for this
+// chat, and the read is tried once more a few seconds later.
+let shownFor = null;
+function read(again = true) {
 	const mine = ++seq;
 	const id = props.conversation;
 	if (!id) {
 		goal.value = null;
+		shownFor = null;
 		return;
 	}
+	if (shownFor !== id) goal.value = null;
+	shownFor = id;
 	getChatGoal(id)
 		.then((res) => {
 			if (mine !== seq) return;
+			if (res?.unknown) {
+				if (again) setTimeout(() => mine === seq && read(false), 5000);
+				return;
+			}
 			const g = res?.goal;
 			goal.value =
 				g && STATUS[g.status] && g.text ? { text: g.text, status: g.status } : null;

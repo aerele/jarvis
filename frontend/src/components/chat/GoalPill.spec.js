@@ -117,6 +117,22 @@ describe("GoalPill", () => {
 		expect(w.find("[data-goal-badge]").text()).toBe("Goal: done");
 	});
 
+	it("keeps the pill when a later read could not reach the agent, and reads once more", async () => {
+		vi.useFakeTimers();
+		const w = await mountIt(goalOf("active"));
+		await w.setProps({ busy: true });
+		api.getChatGoal.mockResolvedValue({ goal: null, unknown: true });
+		await w.setProps({ busy: false });
+		await flushPromises();
+		expect(w.find("[data-goal-badge]").text()).toBe("Goal: in progress");
+		api.getChatGoal.mockResolvedValue(goalOf("paused"));
+		vi.advanceTimersByTime(5000);
+		await flushPromises();
+		expect(api.getChatGoal).toHaveBeenCalledTimes(3);
+		expect(w.find("[data-goal-badge]").text()).toBe("Goal: paused");
+		vi.useRealTimers();
+	});
+
 	it("stays silent when the read fails", async () => {
 		api.getChatGoal.mockRejectedValue(new Error("boom"));
 		const w = mount(GoalPill, { props: { conversation: "C1", canEnd: true } });
