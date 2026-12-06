@@ -636,6 +636,66 @@ class TestSessionLifecycle(FrappeTestCase):
 			summary = session_lifecycle.rotate_dormant_sessions()
 		self.assertEqual(summary, {"skipped": "connect failed"})
 
+	# ---- failure handling and run limits ------------------------------
+
+	def _orphans(self, n):
+		return [
+			{
+				"key": f"test-lc-orph:dashboard:f{i}",
+				"label": f"jarvis-prewarm-{i}",
+				"hasActiveRun": False,
+				"updatedAt": THROWAWAY_OLD_MS,
+			}
+			for i in range(n)
+		]
+
+	def test_unreachable_agent_logs_once_and_stops_the_run(self):
+		"""An agent that cannot reach its own gateway fails every key the same way: one
+		Error Log, not one per key plus a job timeout."""
+		sess = _fake_sess(entries=self._orphans(3))
+		sess.delete_session.side_effect = RuntimeError(
+			"sessions.delete failed: The agent route was refused (HTTP 502): gateway connect failed"
+		)
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual(sess.delete_session.call_count, 1)
+		self.assertEqual(log_err.call_count, 1)
+		self.assertEqual(summary["errors"], 1)
+		self.assertEqual(summary["stopped"], "agent unreachable")
+
+	def test_timed_out_deletes_are_counted_not_logged_per_key(self):
+		"""A slow delete usually finishes in the agent, so it is not an Error Log per key.
+		The row keeps its key for the next run. Only a run where NOTHING got through logs,
+		and then once."""
+		kept = self._conv(session_key="test-lc-slow", idle_days=41, has_message=True)
+		self._conv(session_key="test-lc-fast", idle_days=40, has_message=True)
+		timed_out = RuntimeError("sessions.delete failed: The agent route timed out.")
+
+		sess = _fake_sess()
+		sess.delete_session.side_effect = [timed_out, None]
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual((summary["timeouts"], summary["sessions_freed"], summary["errors"]), (1, 1, 0))
+		log_err.assert_not_called()
+		self.assertEqual(self._get(kept, "session_key"), "test-lc-slow")
+
+		sess = _fake_sess()
+		sess.delete_session.side_effect = timed_out
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual((summary["timeouts"], summary["sessions_freed"]), (1, 0))
+		self.assertEqual(log_err.call_count, 1)
+
+	def test_no_delete_starts_past_the_deadline(self):
+		"""The job is killed at 300 s, so a long backlog must stop cleanly before that."""
+		name = self._conv(session_key="test-lc-late", idle_days=40, has_message=True)
+		sess = _fake_sess(entries=self._orphans(2))
+		with patch.object(session_lifecycle, "SWEEP_DEADLINE_S", 0):
+			summary = self._run(sess)
+		sess.delete_session.assert_not_called()
+		self.assertEqual(summary["stopped"], "deadline")
+		self.assertEqual(self._get(name, "session_key"), "test-lc-late")
+
 
 class TestRetentionSettingValidation(FrappeTestCase):
 	"""The floor lives in the Jarvis Settings controller so a fumbled tiny value
