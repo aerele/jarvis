@@ -885,6 +885,70 @@ class TestChatGoalEndpoints(UserAgentCase):
 		self.assertFalse(out["ok"])
 		self.assertIn("couldn't reach the agent", out["reason"])
 
+	def busy_key(self) -> bytes:
+		busy = frappe.cache.make_key(user_agents_api.GOAL_BUSY_KEY.format(OWNER))
+		frappe.cache.delete(busy)
+		self.addCleanup(frappe.cache.delete, busy)
+		return busy
+
+	def test_the_slot_counter_gets_its_ttl_once_and_a_refusal_never_renews_it(self):
+		# F-A5: a new counter always has a TTL; a refused try does not keep a leaked count alive.
+		busy = self.busy_key()
+		self.assertTrue(user_agents_api._take_read_slot(busy))
+		self.assertTrue(0 < frappe.cache.ttl(busy) <= user_agents_api.GOAL_BUSY_TTL_S)
+		frappe.cache.set(busy, user_agents_api.GOAL_READS_AT_ONCE, ex=3)
+		self.assertFalse(user_agents_api._take_read_slot(busy))
+		self.assertLessEqual(frappe.cache.ttl(busy), 3, "the refusal left the TTL as it was")
+		self.assertEqual(int(frappe.cache.get(busy)), user_agents_api.GOAL_READS_AT_ONCE)
+		# A counter left without a TTL (older code) gets one back.
+		frappe.cache.set(busy, 0)
+		self.assertTrue(user_agents_api._take_read_slot(busy))
+		self.assertGreater(frappe.cache.ttl(busy), 0)
+
+	def test_ending_shares_the_read_slots(self):
+		# F-A2: an end holds a worker like a read, so it counts against the same cap.
+		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
+		busy = self.busy_key()
+		frappe.cache.set(busy, user_agents_api.GOAL_READS_AT_ONCE)
+		with _as(OWNER):
+			out = user_agents_api.end_chat_goal(self.conv)
+		self.assertEqual(out, {"ok": False, "reason": user_agents_api._goal_unreachable()})
+		self.assertEqual((fake.described, fake.cleared), ([], []))
+		self.assertEqual(int(frappe.cache.get(busy)), user_agents_api.GOAL_READS_AT_ONCE)
+		frappe.cache.set(busy, 0)
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		self.assertEqual(int(frappe.cache.get(busy)), 0, "the slot is given back")
+
+	def test_ending_runs_the_read_and_the_clear_under_one_deadline(self):
+		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
+		started = time.monotonic()
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		# Two checkouts (the read, the clear), each with a bounded wait and a connect deadline.
+		self.assertEqual(len(fake.deadlines), 2)
+		read_by, clear_by = fake.deadlines
+		self.assertTrue(all(w is not None for w in fake.waits))
+		self.assertLessEqual(read_by - started, user_agents_api.GOAL_END_READ_S + 0.1)
+		self.assertLessEqual(clear_by - started, user_agents_api.GOAL_END_BUDGET_S + 0.1)
+		self.assertGreaterEqual(clear_by, read_by)
+
+	def test_ending_out_of_time_says_the_agent_could_not_be_reached(self):
+		unreachable = {"ok": False, "reason": user_agents_api._goal_unreachable()}
+		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
+		# No time left for the read: nothing is asked.
+		with patch.object(user_agents_api, "GOAL_END_BUDGET_S", 0.0), _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), unreachable)
+		self.assertEqual(fake.cleared, [])
+		# The read used up the time: the clear is not tried.
+		with (
+			patch.object(user_agents_api, "GOAL_END_BUDGET_S", 0.3),
+			patch.object(user_agents_api, "_read_goal", return_value=(GOAL, "s-1")),
+			_as(OWNER),
+		):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), unreachable)
+		self.assertEqual(fake.cleared, [])
+
 
 class TestPausedAgentsCannotMoveAGoal(UserAgentCase):
 	"""On claude-cli a goal moves only in an admitted turn; Pause all agents refuses every turn

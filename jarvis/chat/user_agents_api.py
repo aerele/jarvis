@@ -425,9 +425,16 @@ GOAL_CACHE_KEY = "jarvis:agent_chat_goal:{0}"
 GOAL_CACHE_S = 5
 GOAL_EMPTY_CACHE_S = 1
 GOAL_UNKNOWN_CACHE_S = 8
-# At most this many reads at once per person (each holds a web worker up to the budget).
+# ``end_chat_goal``: ONE deadline for its read and its clear together; the read gets at most
+# ``GOAL_END_READ_S`` of it, so the clear keeps time.
+GOAL_END_BUDGET_S = 10.0
+GOAL_END_READ_S = 5.0
+# At most this many goal reads and ends at once per person (each holds a web worker up to its
+# budget). The counter lives a little longer than the longest budget, so a worker killed in the
+# middle frees its slot.
 GOAL_READS_AT_ONCE = 2
 GOAL_BUSY_KEY = "jarvis:agent_chat_goal_busy:{0}"
+GOAL_BUSY_TTL_S = int(max(GOAL_READ_BUDGET_S, GOAL_END_BUDGET_S)) + 5
 UNKNOWN_GOAL = {"goal": None, "unknown": True}
 
 
@@ -478,11 +485,22 @@ def get_chat_goal(conversation: str) -> dict:
 
 
 def _take_read_slot(busy: str) -> bool:
-	"""One of the person's ``GOAL_READS_AT_ONCE`` read slots (a counter with a TTL a little
-	over the budget, so a worker killed mid-read frees its slot). Redis down: no cap."""
+	"""One of the person's ``GOAL_READS_AT_ONCE`` slots (a counter with a TTL a little over the
+	longest budget, ``GOAL_BUSY_TTL_S``, so a worker killed mid-read frees its slot). Redis down:
+	no cap.
+
+	F-A5: the TTL is set only when the counter is created, in the same MULTI as the count
+	(``SET NX EX`` then ``INCR``; any Redis version), so a refused try never renews a count that
+	leaked and a new counter never exists without a TTL. A counter found without one (left by
+	older code) gets it back."""
 	try:
-		taken = frappe.cache.incr(busy)
-		frappe.cache.expire(busy, int(GOAL_READ_BUDGET_S) + 5)
+		pipe = frappe.cache.pipeline()
+		pipe.set(busy, 0, ex=GOAL_BUSY_TTL_S, nx=True)
+		pipe.incr(busy)
+		pipe.ttl(busy)
+		_created, taken, ttl = pipe.execute()
+		if ttl is not None and ttl < 0:
+			frappe.cache.expire(busy, GOAL_BUSY_TTL_S)
 	except Exception:
 		return True
 	if taken > GOAL_READS_AT_ONCE:
@@ -502,6 +520,7 @@ def _give_read_slot(busy: str) -> None:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@rate_limit(key="conversation", limit=20, seconds=60)
 def end_chat_goal(conversation: str) -> dict:
 	"""End the goal of an agent chat: the gateway clears it (``sessions.goal.clear``); the chat
 	history keeps what was done. Only the owner of the chat, not a person it is shared with.
@@ -511,15 +530,33 @@ def end_chat_goal(conversation: str) -> dict:
 	start a turn outside Jarvis's own checks. The person ends the goal and asks again.
 
 	Returns ``{"ok": True}``, or ``{"ok": False, "reason": str}`` when the agent cannot be
-	reached."""
+	reached in ``GOAL_END_BUDGET_S`` (the read and the clear together), or the person already
+	has ``GOAL_READS_AT_ONCE`` goal reads or ends running.
+
+	At most 20 calls a minute per chat and caller address (``rate_limit``, as ``get_chat_goal``;
+	only the owner may end, so per chat is per person)."""
 	refuse_in_tool_dispatch()
+	deadline = time.monotonic() + GOAL_END_BUDGET_S
 	conv, role = _readable_chat(conversation)
 	if role != "owner":
 		frappe.throw(_("Only the person who owns this chat can end its goal."), frappe.PermissionError)
 	key = _agent_session_key(conv)
 	if not key:
 		return {"ok": True}
-	goal, session_id = _read_goal(key, quiet=False)
+	busy = frappe.cache.make_key(GOAL_BUSY_KEY.format(frappe.session.user))
+	if not _take_read_slot(busy):
+		return {"ok": False, "reason": _goal_unreachable()}
+	try:
+		return _end_goal(conv, key, deadline)
+	finally:
+		_give_read_slot(busy)
+
+
+def _end_goal(conv, key: str, deadline: float) -> dict:
+	"""``end_chat_goal`` once the caller holds a slot: read the goal (at most
+	``GOAL_END_READ_S``), then clear it, all by ``deadline``."""
+	read_by = min(deadline, time.monotonic() + GOAL_END_READ_S)
+	goal, session_id = _read_goal(key, quiet=False, deadline=read_by)
 	if goal is False:
 		return {"ok": False, "reason": _goal_unreachable()}
 	# Whatever was kept (a goal, "no goal" or "could not read") is old after an end.
@@ -529,9 +566,17 @@ def end_chat_goal(conversation: str) -> dict:
 		return {"ok": True}
 	from jarvis.chat import agent_session_pool
 
+	left = deadline - time.monotonic()
+	if left <= 0.5:
+		return {"ok": False, "reason": _goal_unreachable()}
 	try:
-		with agent_session_pool.checkout(_gateway_url()) as sess:
-			sess.clear_session_goal(key, goal_id, session_id=session_id, timeout_s=GOAL_CLEAR_TIMEOUT_S)
+		with agent_session_pool.checkout(_gateway_url(), wait_s=left, connect_deadline=deadline) as sess:
+			left = deadline - time.monotonic()
+			if left <= 0:
+				raise TimeoutError("goal clear out of time")
+			sess.clear_session_goal(
+				key, goal_id, session_id=session_id, timeout_s=max(min(GOAL_CLEAR_TIMEOUT_S, left), 0.5)
+			)
 	except Exception:
 		frappe.log_error(title="Jarvis: agent chat goal could not be ended", message=frappe.get_traceback())
 		return {"ok": False, "reason": _goal_unreachable()}
