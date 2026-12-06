@@ -1241,3 +1241,41 @@ describe("AgentSettingsDialog skills", () => {
 		expect(live.find("[data-draft-badge]").exists()).toBe(false);
 	});
 });
+
+describe("AgentSettingsDialog money cap", () => {
+	const input = (w) => w.find("input[data-money-cap]");
+
+	it("shows the saved value, and nothing to a shared person", async () => {
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		expect(input(w).element.value).toBe("500");
+		const shared = await mountAt("abilities", {
+			agent: agent({ money_cap: 0, is_owner: false, can_edit: false }),
+		});
+		expect(input(shared).exists()).toBe(false);
+	});
+
+	it("sends the changed value, and an empty input as 0", async () => {
+		api.updateAgent.mockResolvedValue(agent({ money_cap: 750 }));
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await input(w).setValue("750");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { money_cap: 750 });
+		api.updateAgent.mockClear();
+		const w2 = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await input(w2).setValue("");
+		await save(w2).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { money_cap: 0 });
+	});
+
+	it("does not send it when unchanged", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountAt("abilities", { agent: agent({ money_cap: 500 }) });
+		await w.find("[data-tab='about']").trigger("click");
+		await w.find("input[data-label='Name']").setValue("New name");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { agent_name: "New name" });
+	});
+});

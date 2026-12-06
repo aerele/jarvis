@@ -374,3 +374,32 @@ describe("RoutineRunDrawer", () => {
 		});
 	});
 });
+
+describe("RoutineRunDrawer test runs and exceptions", () => {
+	const open = async (r) => {
+		const w = mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		await flushPromises();
+		return w;
+	};
+
+	it("marks a dry run with a Test badge", async () => {
+		const w = await open(run("completed", { trigger: "dry_run" }));
+		expect(w.find("[data-test-badge]").exists()).toBe(true);
+		expect((await open(run("completed"))).find("[data-test-badge]").exists()).toBe(false);
+	});
+
+	it("lists every exception message, a readback one too", async () => {
+		const w = await open(
+			run("completed", {
+				exceptions: [
+					{ step_no: 2, code: "readback", errors: ["The saved record differs."] },
+					{ step_no: 3, code: "changed", errors: ["Changed since approval."] },
+				],
+			})
+		);
+		const text = w.find("[data-exceptions]").text();
+		expect(text).toContain("The saved record differs.");
+		expect(text).toContain("Changed since approval.");
+		expect((await open(run("completed"))).find("[data-exceptions]").exists()).toBe(false);
+	});
+});
