@@ -24,6 +24,8 @@ IN_PROGRESS = "This routine has a run in progress. Wait for it to finish or stop
 # Routines one person may keep on one agent (Amendments 9).
 MAX_PER_AGENT = 20
 FULL = "This agent already has {0} of your routines. Delete one first."
+# A confirmed change whose routine moved after its card was made (``seen``).
+CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
 _NOT_SETTABLE = (
 	"name",
 	"doctype",
@@ -37,17 +39,32 @@ _NOT_SETTABLE = (
 )
 
 
-def save_routine(values: dict, *, owner: str, name: str | None = None) -> str:
+def save_routine(
+	values: dict,
+	*,
+	owner: str,
+	name: str | None = None,
+	seen: str | None = None,
+	switch_off: bool = False,
+) -> str:
 	"""Insert a routine for ``owner``, or update the routine ``name``; return its name.
 
 	A new routine is always saved off (``validate`` forces it); turn it on with
 	``set_enabled``. ``values`` never moves ownership, ``enabled``, ``version`` or
 	``next_run_at``. Raises ``frappe.PermissionError`` when ``name`` belongs to
-	another person."""
+	another person.
+
+	For a confirmed update (internal callers only, never from tool input): ``seen`` is the
+	routine's ``modified`` the card showed, compared again with the row locked; ``switch_off``
+	saves it off in the same write, so it cannot be switched on between a check and the save."""
 	fields = {k: v for k, v in (values or {}).items() if k not in _NOT_SETTABLE}
 	if name:
-		doc = _owned(name, owner)
+		doc = _owned(name, owner, for_update=seen is not None or switch_off)
+		if seen is not None and str(doc.modified) != seen:
+			frappe.throw(_(CHANGED))
 		doc.update(fields)
+		if switch_off:
+			doc.enabled = 0
 	else:
 		check_room(fields.get("agent"), owner)
 		doc = frappe.new_doc("Jarvis Routine")
@@ -124,11 +141,12 @@ def delete_runs(routine: str, owner: str) -> None:
 		frappe.db.delete(APPROVAL, {"name": ["in", requests]})
 
 
-def _owned(name: str, owner: str):
-	"""The stored routine, when ``owner`` owns it."""
+def _owned(name: str, owner: str, for_update: bool = False):
+	"""The stored routine, when ``owner`` owns it; its row locked until the end of the
+	transaction with ``for_update``."""
 	stored = frappe.db.get_value("Jarvis Routine", name, "routine_owner")
 	if stored is None:
 		raise frappe.DoesNotExistError(_("Routine not found."))
 	if stored != owner:
 		frappe.throw(_("That routine belongs to someone else."), frappe.PermissionError)
-	return frappe.get_doc("Jarvis Routine", name)  # to save or delete it
+	return frappe.get_doc("Jarvis Routine", name, for_update=for_update)  # to save or delete it

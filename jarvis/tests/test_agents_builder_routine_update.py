@@ -9,6 +9,7 @@ Also: a failed "Try it" gives the model the run's own per-item errors (``reasons
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import frappe
 
@@ -248,6 +249,52 @@ class TestAskFirstTurnedOff(UpdateCase):
 			{"agent": self.agent.name, "title": "New", "steps": NOTE_STEPS, "ask_first": False},
 		)
 		self.assertIs(card["ask_first_off"], False)
+
+
+class TestOneLockedWrite(UpdateCase):
+	"""The update is one write with the row locked (security review, finding 3)."""
+
+	def test_a_routine_switched_on_after_its_card_is_refused(self):
+		_card, _sealed, token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		routine_store.set_enabled(self.name, True, owner=OWNER)  # moves `modified`
+		with _as(OWNER):
+			result = confirm_tool(token)
+		self.assertIn(routine_store.CHANGED, json.dumps(result, default=str))
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 1)
+		self.assertEqual(len(self.steps_of(self.name)), 3, "the new steps are not saved on")
+
+	def test_the_store_checks_the_sealed_state_under_the_lock(self):
+		# The builder's own check runs earlier; this is the one made with the row locked.
+		with self.assertRaisesRegex(frappe.ValidationError, "changed after the card"):
+			routine_store.save_routine(
+				{"title": "Moved"},
+				owner=OWNER,
+				name=self.name,
+				seen="2000-01-01 00:00:00",
+				switch_off=True,
+			)
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "title"), "Quotation follow-up")
+
+	def test_an_update_of_a_routine_that_was_on_is_one_save_that_ends_off(self):
+		from jarvis.jarvis.doctype.jarvis_routine.jarvis_routine import JarvisRoutine
+
+		routine_store.set_enabled(self.name, True, owner=OWNER)
+		_card, _sealed, token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		with (
+			patch.object(routine_store, "set_enabled", wraps=routine_store.set_enabled) as switch,
+			patch.object(JarvisRoutine, "save", autospec=True, side_effect=JarvisRoutine.save) as save,
+			_as(OWNER),
+		):
+			result = confirm_tool(token)
+		self.assertTrue(result["ok"], result)
+		switch.assert_not_called()
+		self.assertEqual(save.call_count, 1, "the steps and enabled = 0 in one save")
+		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 0)
+		self.assertEqual(self.steps_of(self.name), ["erp.list"])
 
 
 class TestTryReasons(base.BuilderCase):

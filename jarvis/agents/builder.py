@@ -827,9 +827,11 @@ def save_routine(**spec) -> dict:
 	with write_scope():
 		if target:
 			# An update is new, untested behaviour: it is saved switched off, like a new routine.
-			if cint(target.enabled):
-				routine_store.set_enabled(target.name, False, owner=user)
-			name = routine_store.save_routine(draft["values"], owner=user, name=target.name)
+			# One write with the row locked: the sealed state is checked again under the lock and
+			# the steps are saved off together, so a switch on after the check cannot keep them on.
+			name = routine_store.save_routine(
+				draft["values"], owner=user, name=target.name, seen=spec["seen"], switch_off=True
+			)
 		else:
 			name = routine_store.save_routine(draft["values"], owner=user)
 	return {

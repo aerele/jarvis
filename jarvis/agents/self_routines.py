@@ -58,7 +58,7 @@ MAIN_CHAT = (
 )
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
-CHANGED = "The routine changed after the card was made, so nothing was done. Ask me again."
+CHANGED = routine_store.CHANGED
 UNKNOWN = "Unknown action {0}. Use one of: {1}."
 NEEDS_ROUTINE = "Say which routine: its title or its id."
 DELIVER_TO = 'Say where: deliver_to "me", or "group:<the group\'s title>".'
