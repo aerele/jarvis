@@ -595,8 +595,8 @@ def _interview(user: str, role_hint) -> dict:
 
 def _reuse(user: str) -> list[dict]:
 	"""BLD-3 (M-131 rung 1): the agents the person already has, their own first, then the ones
-	shared with them, each with its job in one line, its apps and the person's own routines on
-	it, so the builder can offer a routine on one that fits instead of a new agent. Only the
+	shared with them, each with its apps and the person's own routines on it (and, for their
+	own, its job in one line), so the builder can offer a routine on one that fits instead of a new agent. Only the
 	owner may change an agent (``mine``); a shared one names its owner."""
 	fields = ["name", "agent_name", "instructions", "enabled", "is_draft", "owner"]
 	rows = frappe.get_list(
@@ -629,20 +629,27 @@ def _reuse(user: str) -> list[dict]:
 		if others
 		else {}
 	)
-	return [
-		{
-			"agent": r.name,
-			"agent_name": r.agent_name,
-			"job": _one_line(r.instructions, JOB_LINE),
-			"mine": r.owner == user,
-			"owner": "" if r.owner == user else (owners.get(r.owner) or r.owner),
-			"on": bool(cint(r.enabled)),
-			"draft": bool(cint(r.is_draft)),
-			"apps": apps.get(r.name, []),
-			"my_routines": routines.get(r.name, []),
-		}
-		for r in rows
-	]
+	return [_reuse_row(r, user, owners, apps, routines) for r in rows]
+
+
+def _reuse_row(r, user: str, owners: dict, apps: dict, routines: dict) -> dict:
+	"""One agent for ``_reuse``. ``job`` (the first line of the brief) only for the person's
+	own agents (security review finding 8): another person's brief is text this person did
+	not write, and it would reach the main chat's tool result, which has their full tools."""
+	mine = r.owner == user
+	row = {
+		"agent": r.name,
+		"agent_name": r.agent_name,
+		"mine": mine,
+		"owner": "" if mine else (owners.get(r.owner) or r.owner),
+		"on": bool(cint(r.enabled)),
+		"draft": bool(cint(r.is_draft)),
+		"apps": apps.get(r.name, []),
+		"my_routines": routines.get(r.name, []),
+	}
+	if mine:
+		row["job"] = _one_line(r.instructions, JOB_LINE)
+	return row
 
 
 def _app_choices() -> dict:
