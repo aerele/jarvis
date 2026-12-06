@@ -85,19 +85,42 @@ TRIGGER_KEYS = (
 # Trigger settings that are text (a number or a list there is a plain refusal).
 TRIGGER_TEXT_KEYS = ("type", "cron", "timezone", "holiday_list", "event_doctype", "event")
 EVENT_WORDS = {"after_insert": "is created", "on_update": "is saved", "on_submit": "is submitted"}
+# BLD-2 (M-130): the must-have facts before a draft. The builder reads the ERP first,
+# pre-picks what it can and asks only the missing ones, at most ``MAX_ASKED``, on one
+# ``jarvis-ask`` card. ``type`` is the card's question type; ``choices`` are starting
+# options the builder may rewrite for the job (its guess first, marked "(my pick)").
+MAX_ASKED = 5
 QUESTIONS = (
-	{"key": "job", "text": "What is the one job this agent does?", "choices": []},
+	{"key": "job", "text": "What is the one job this agent does?", "type": "text", "choices": []},
 	{
-		"key": "voice",
-		"text": "How should it sound?",
-		"choices": ["Friendly and short", "Formal and careful", "Direct, facts only"],
+		"key": "who",
+		"text": "Who gets what it makes?",
+		"type": "single",
+		"choices": ["Only me", "My team", "Customers, as drafts I check first"],
 	},
-	{"key": "never", "text": "What must it never do?", "choices": []},
-	{"key": "tools", "text": "Which records and actions does it need?", "choices": []},
+	{"key": "never", "text": "What must it never do?", "type": "multi", "choices": []},
 	{
-		"key": "routine",
-		"text": "Should it do a job on its own on a schedule? Pick a starter, or none.",
-		"choices": ["none"],
+		"key": "when",
+		"text": "When should it work?",
+		"type": "single",
+		"choices": [
+			"Only when I ask",
+			"Every weekday morning",
+			"Every Monday morning",
+			"When a record changes",
+		],
+	},
+	{
+		"key": "ask_first",
+		"text": "Should it ask you before it changes anything?",
+		"type": "yesno",
+		"choices": [],
+	},
+	{
+		"key": "apps",
+		"text": "Which apps does the job need?",
+		"type": "multi",
+		"choices": ["None, only the ERP"],
 	},
 )
 
@@ -428,8 +451,11 @@ def _interview(user: str, role_hint) -> dict:
 			}
 		)
 	listed.sort(key=lambda t: not t["suggested"])
+	apps = _connected_app_labels()
 	questions = [dict(q) for q in QUESTIONS]
-	questions[-1]["choices"] = ["none", *[t["key"] for t in listed]]
+	for question in questions:
+		if question["key"] == "apps":
+			question["choices"] = [*apps, *question["choices"]]
 	owned = frappe.db.count(api_agents.DOCTYPE, {"owner": user})
 	return {
 		"guide": guide_text(),
@@ -438,17 +464,39 @@ def _interview(user: str, role_hint) -> dict:
 		"core_tools": len(user_agents.level_tools(user_agents.LEVEL_CHANGE)),
 		"routine_templates": listed,
 		"questions": questions,
+		"ask": {
+			"max_questions": MAX_ASKED,
+			"how": "Read the ERP first and pre-pick. Ask only the missing ones, on one jarvis-ask card.",
+		},
+		"connected_apps": apps,
 		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
 		"my_agents": [
-			{"agent": r.name, "agent_name": r.agent_name, "enabled": cint(r.enabled)}
+			{
+				"agent": r.name,
+				"agent_name": r.agent_name,
+				"enabled": cint(r.enabled),
+				"draft": cint(r.is_draft),
+			}
 			for r in frappe.get_list(
 				api_agents.DOCTYPE,
 				filters={"owner": user},
-				fields=["name", "agent_name", "enabled"],
+				fields=["name", "agent_name", "enabled", "is_draft"],
 				order_by="creation asc",
 			)
 		],
 	}
+
+
+def _connected_app_labels() -> list[str]:
+	"""The labels of the apps the person has connected, for the apps question. The interview
+	still answers when the connector list cannot be read (the question then offers none)."""
+	from jarvis.agents import agent_apps
+
+	try:
+		return [a["label"] for a in agent_apps.connected_apps() if a.get("label")][:MAX_CHOICES]
+	except Exception:
+		frappe.log_error(title="jarvis.builder.connected_apps", message=frappe.get_traceback())
+		return []
 
 
 def guide_text() -> str:
@@ -549,7 +597,9 @@ GUIDE_TRIGGER = (
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
-	"from an earlier output (the model fills values only). Changes, always explicit: "
+	"from an earlier output (the model fills values only; always add the validator "
+	"names_and_numbers_from_input); check.rule {rule, input_from, fields} checks each item "
+	"(rule: required_fields or no_price_promises). Changes, always explicit: "
 	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
 	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
 	"name or name_from, subject_from, body_from}. values_from/input_from is the step whose items it "

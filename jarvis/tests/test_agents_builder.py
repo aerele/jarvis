@@ -73,10 +73,37 @@ class TestProposeAgent(BuilderCase):
 		self.assertEqual(out["routine_templates"][0]["key"], "sales_quotation_followup")
 		self.assertIn("Sales User", out["roles"])
 		self.assertEqual(out["limits"], {"owned": 0, "max_per_owner": 5})
-		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "voice", "never"])
+		self.assertEqual([q["key"] for q in out["questions"]][:3], ["job", "who", "never"])
 		self.assertIn("get_list", [t for ids in out["tool_choices"].values() for t in ids])
 		self.assertIn("one job", out["guide"].lower())
 		self.assertNotIn("name: agent-builder", out["guide"])
+
+	def test_the_interview_asks_the_must_haves_on_one_card(self):
+		"""BLD-2 (M-130): the must-have facts with card types, at most 5 asked, the person's
+		connected apps as choices, and a guide that says read first, then one jarvis-ask card."""
+		apps = [{"connector": "c1", "key": "gmail", "label": "Gmail"}]
+		with patch("jarvis.agents.agent_apps.connected_apps", return_value=apps):
+			out = self.tool("propose_agent")
+		by_key = {q["key"]: q for q in out["questions"]}
+		self.assertEqual(list(by_key), ["job", "who", "never", "when", "ask_first", "apps"])
+		self.assertEqual(by_key["ask_first"]["type"], "yesno")
+		self.assertEqual(by_key["apps"]["choices"], ["Gmail", "None, only the ERP"])
+		self.assertEqual(out["connected_apps"], ["Gmail"])
+		self.assertEqual(out["ask"]["max_questions"], 5)
+		for words in ("jarvis-ask", "(my pick)", "Read before I ask", "assumptions"):
+			with self.subTest(words=words):
+				self.assertIn(words, out["guide"])
+		# The step table lives in the routine guide, not in the builder guide.
+		self.assertNotIn("| `erp.create_draft` |", out["guide"])
+		self.assertIn("check.rule", builder.routine_guide()["steps"])
+
+	def test_the_interview_answers_when_the_apps_cannot_be_read(self):
+		with patch("jarvis.agents.agent_apps.connected_apps", side_effect=RuntimeError("down")):
+			out = self.tool("propose_agent")
+		self.assertEqual(out["connected_apps"], [])
+		self.assertEqual(
+			[q for q in out["questions"] if q["key"] == "apps"][0]["choices"], ["None, only the ERP"]
+		)
 
 	def test_a_draft_is_checked_and_never_written(self):
 		out = self.tool(
