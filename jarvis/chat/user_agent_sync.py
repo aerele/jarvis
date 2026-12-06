@@ -24,7 +24,7 @@ import re
 import frappe
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import card, contract, own_skills
+from jarvis.agents import base_skills, card, contract, own_skills
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -73,6 +73,26 @@ UNSUPPORTED_KEYS = {
 	"user_agents_unsupported_fleet": ("model", "skills", "skill_files"),
 	"user_agent_telegram_unsupported": ("telegram",),
 }
+# A host that cannot take skills of other sources (base-, stk-) answers one of these, depending
+# on how old it is (admin checks ``user_agent_model``, then ``user_agent_skill_files``, then
+# ``user_agent_skill_prefixes``). The first answer to any of them drops the other sources from
+# every agent that carries some (own skills kept) and sends again; only a refusal after that
+# falls through to ``UNSUPPORTED_KEYS``. ``SKILL_SOURCES`` is the marker in ``strip``: not a
+# payload key, it tells ``build_payload`` to build the agent without other sources.
+SKILL_SOURCE_CODES = frozenset(
+	{
+		"user_agents_unsupported_fleet",
+		"user_agent_skill_files_unsupported",
+		"user_agent_skill_prefixes_unsupported",
+	}
+)
+SKILL_SOURCES = "skill_sources"
+SKILL_SOURCES_OFF = "_skill_sources_off"  # the row flag ``build_payload`` sets from the marker
+SKILL_SOURCES_DROPPED = "user_agent_skill_prefixes_unsupported"
+# An agent whose own skills leave no room for every base skill (the wire caps): own skills win.
+SKILLS_LEFT_OUT = "base_skills_left_out"
+# Notes after which the agent still runs as sent: Synced with the sentence, never Failed.
+SYNCED_NOTES = frozenset({"model_not_offered", SKILL_SOURCES_DROPPED, SKILLS_LEFT_OUT})
 _MAX_ATTEMPTS = 6
 _CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _SENTENCES = {
@@ -99,7 +119,8 @@ _SENTENCES = {
 	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
 	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
-	"user_agent_skill_prefixes_unsupported": "This workspace's server cannot load this agent's base or stack skills yet. Ask support to update it, then use Retry sync.",
+	"user_agent_skill_prefixes_unsupported": "This workspace's server cannot load Jarvis's built-in skills yet, so this agent runs without them. Ask support to update it, then use Retry sync.",
+	"base_skills_left_out": "This agent has too many skills of its own to also get all of Jarvis's built-in skills, so some were left out. Remove a skill to make room.",
 	"model_not_offered": "The model this agent was set to is no longer offered on this workspace, so it uses the workspace default. Pick a model again on the agent.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",
@@ -178,13 +199,17 @@ def request_sync() -> None:
 	)
 
 
-def build_payload(strip: dict | None = None, dropped_models: set | None = None) -> list[dict]:
+def build_payload(
+	strip: dict | None = None, dropped_models: set | None = None, left_out: dict | None = None
+) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
 	agent has the browser; otherwise it is left out (an older control plane refuses
 	unknown keys). ``strip`` maps an agent id to entry keys to leave out (a host that
 	refused them). A ``model`` the pool no longer offers is always left out, and its
-	agent id is added to ``dropped_models`` when the caller passes a set."""
+	agent id is added to ``dropped_models`` when the caller passes a set. ``strip`` may also
+	hold ``SKILL_SOURCES`` for an agent: it is then built without base and stack skills (body
+	line included). ``left_out`` (agent id to slugs): the base skills an agent had no room for."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -223,6 +248,8 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 	own = own_skills.files_by_agent([row.name for row in rows])
 	for row in rows:
 		row["own_skills"] = own.get(row.name, [])
+		if SKILL_SOURCES in (strip or {}).get(row.agent_id, ()):
+			row[SKILL_SOURCES_OFF] = True
 	gone = _unoffered_models(rows)
 	if dropped_models is not None:
 		dropped_models.update(gone)
@@ -231,6 +258,8 @@ def build_payload(strip: dict | None = None, dropped_models: set | None = None) 
 		entry = _entry(row, browser_on, drop_model=row.agent_id in gone)
 		for key in (strip or {}).get(row.agent_id, ()):
 			entry.pop(key, None)
+		if left_out is not None and row.get(SKILLS_LEFT_OUT):
+			left_out[row.agent_id] = list(row[SKILLS_LEFT_OUT])
 		entries.append(entry)
 	return entries
 
@@ -366,17 +395,35 @@ def _framework_keys(row, drop_model: bool = False) -> dict:
 	model: str | None = None if drop_model else (row.get("model_ref") or "").strip() or None
 	telegram: dict | None = channels.telegram_payload(row)
 	skill_keys = own_skills.push_keys(row)
+	left_out: list[str] = []
 	for prefix, files in _extra_skill_sources(row):
+		# The carried skills win: what has no room is left out and noted, never a refused push.
+		files, dropped = base_skills.fit(skill_keys, files)
+		left_out += dropped
 		skill_keys = merge_skill_files(skill_keys, prefix, files)
+	if isinstance(row, dict):
+		row[SKILLS_LEFT_OUT] = left_out  # read by build_payload; a fresh list on every build
 	keys = {"model": model, **skill_keys, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
 
 
 def _extra_skill_sources(row) -> list[tuple[str, list[dict]]]:
-	"""``[(prefix, [{slug, description, body}])]``: the skills of other sources (base skills,
-	the agent's stacks) that this agent gets beside its own. None yet: the base and stack
-	tracks fill this, and until then the push is exactly what it was."""
-	return []
+	"""``[(prefix, [{slug, description, body}])]``: the skills of other sources that this agent
+	gets beside its own, in push order. Today the base skills (BASE-9): each one whose tools
+	the agent has (``base_skills.for_tools``). None while the site switch
+	``jarvis_agent_base_skills`` is off, or for an agent whose host refused other sources
+	(``SKILL_SOURCES_OFF``). Stacks add their own sources here later.
+
+	A base skill file that cannot be read fails no push: it is logged and the agent goes
+	without base skills."""
+	if row.get(SKILL_SOURCES_OFF) or not base_skills.delivery_on():
+		return []
+	try:
+		files = base_skills.for_tools(user_agents.effective_tools(row))
+	except (ValueError, OSError):
+		frappe.log_error(title="Jarvis: base skills unreadable", message=frappe.get_traceback())
+		return []
+	return [(contract.BASE_SKILL_PREFIX, files)] if files else []
 
 
 def merge_skill_files(keys: dict, prefix: str, files: list[dict]) -> dict:
@@ -400,7 +447,9 @@ def merge_skill_files(keys: dict, prefix: str, files: list[dict]) -> dict:
 			and len(slug) > len(prefix)
 			and contract.skill_name_ok(slug)
 		):
-			raise ValueError(f"skill slug {slug!r} must be {prefix}<name> in lower-case letters, digits and dashes")
+			raise ValueError(
+				f"skill slug {slug!r} must be {prefix}<name> in lower-case letters, digits and dashes"
+			)
 		if slug in skills:
 			raise ValueError(f"skill {slug!r} is listed twice")
 		if not (
@@ -412,7 +461,9 @@ def merge_skill_files(keys: dict, prefix: str, files: list[dict]) -> dict:
 		):
 			raise ValueError(f"skill {slug!r} needs a one-line description")
 		if not (isinstance(body, str) and body.strip() and len(body) <= contract.MAX_OWN_SKILL_BODY):
-			raise ValueError(f"skill {slug!r} needs a body of at most {contract.MAX_OWN_SKILL_BODY} characters")
+			raise ValueError(
+				f"skill {slug!r} needs a body of at most {contract.MAX_OWN_SKILL_BODY} characters"
+			)
 		skills.append(slug)
 		skill_files.append({"slug": slug, "description": description, "body": body})
 	_check_skill_caps(skills, skill_files)
@@ -430,7 +481,9 @@ def _check_skill_caps(skills: list[str], skill_files: list[dict]) -> None:
 	if any(n > contract.MAX_STACK_SKILLS for n in per_stack.values()):
 		raise ValueError(f"an agent can have at most {contract.MAX_STACK_SKILLS} skills of one stack")
 	if sum(len(f["body"]) for f in skill_files) > contract.MAX_SKILLS_BODY_TOTAL:
-		raise ValueError(f"the skills of one agent can hold at most {contract.MAX_SKILLS_BODY_TOTAL} characters")
+		raise ValueError(
+			f"the skills of one agent can hold at most {contract.MAX_SKILLS_BODY_TOTAL} characters"
+		)
 
 
 def _send_until_settled() -> tuple[list, dict, list, dict]:
@@ -448,7 +501,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	strip: dict = {}
 	notes: dict = {}
 	gone: set = set()
-	payload = build_payload(strip, gone)
+	left_out: dict = {}
+	payload = build_payload(strip, gone, left_out)
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -460,24 +514,40 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			code = classify(exc)
 			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
 				raise
-			gone = set()
-			payload = build_payload(strip, gone)
+			gone, left_out = set(), {}
+			payload = build_payload(strip, gone, left_out)
 			continue
 		sends += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
-		gone = set()
-		current = build_payload(strip, gone)
+		gone, left_out = set(), {}
+		current = build_payload(strip, gone, left_out)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
 	for agent_id in gone:
 		notes.setdefault(agent_id, "model_not_offered")
+	for agent_id in left_out:
+		notes.setdefault(agent_id, SKILLS_LEFT_OUT)
 	return payload, result, current, notes
 
 
 def _strip_offenders(code: str, payload: list, strip: dict, notes: dict) -> bool:
 	"""Mark the agents of ``payload`` that carry a key the host refused. False when the
-	code is not a capability refusal or no agent carries the key (nothing to retry)."""
+	code is not a capability refusal or no agent carries the key (nothing to retry).
+
+	A skills refusal (``SKILL_SOURCE_CODES``) first drops the base and stack skills of every
+	agent that carries some, own skills kept, noted ``SKILL_SOURCES_DROPPED`` (the agent
+	runs without them). Only when no agent carries such a skill any more do the keys of
+	``UNSUPPORTED_KEYS`` go, and their note replaces this one."""
+	if code in SKILL_SOURCE_CODES:
+		found = False
+		for entry in payload:
+			if _has_skill_sources(entry):
+				strip.setdefault(entry["id"], set()).add(SKILL_SOURCES)
+				notes.setdefault(entry["id"], SKILL_SOURCES_DROPPED)
+				found = True
+		if found:
+			return True
 	keys = UNSUPPORTED_KEYS.get(code)
 	found = False
 	for entry in payload if keys else []:
@@ -489,12 +559,19 @@ def _strip_offenders(code: str, payload: list, strip: dict, notes: dict) -> bool
 	return found
 
 
+def _has_skill_sources(entry: dict) -> bool:
+	"""The entry carries a skill of another source (``base-`` or ``stk-``)."""
+	other = (contract.BASE_SKILL_PREFIX, contract.STACK_SKILL_PREFIX)
+	return any(str(slug).startswith(other) for slug in entry.get("skills") or [])
+
+
 def _record_success(payload: list, result: dict, current: list, notes: dict | None = None) -> None:
 	"""Each row against what was SENT, not what it holds now: a row saved after the
 	last send is not on the runtime yet, so it stays Pending with a retryable code.
 	One grouped update per outcome. ``notes`` (agent id to code): an agent sent without a
 	key its host refuses is Failed with that code's sentence (it runs without the key);
-	one whose model is no longer offered is Synced with the sentence."""
+	one with a ``SYNCED_NOTES`` code (a model no longer offered, base skills its host cannot
+	take or has no room for) is Synced with the sentence: it runs as sent."""
 	notes = notes or {}
 	sent = {entry["id"]: entry for entry in payload}
 	now_held = {entry["id"]: entry for entry in current}
@@ -519,7 +596,7 @@ def _record_success(payload: list, result: dict, current: list, notes: dict | No
 	_set(missing, "Failed", "runtime_missing")
 	_set(synced, "Synced", "", synced_at=now_datetime())
 	for code, names in noted.items():
-		_set(names, "Synced" if code == "model_not_offered" else "Failed", code, synced_at=now_datetime())
+		_set(names, "Synced" if code in SYNCED_NOTES else "Failed", code, synced_at=now_datetime())
 
 
 def _record_failure(code: str) -> None:

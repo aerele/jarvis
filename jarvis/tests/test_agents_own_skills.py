@@ -118,16 +118,20 @@ class TestOwnSkillsPatch(UserAgentCase):
 
 	def skill(self, slug, owner=OWNER):
 		with _as(owner):
-			return frappe.get_doc(
-				{
-					"doctype": SKILL,
-					"skill_name": slug,
-					"description": "About " + slug,
-					"instructions": "Steps of " + slug,
-					"scope": "User",
-					"enabled": 1,
-				}
-			).insert().name
+			return (
+				frappe.get_doc(
+					{
+						"doctype": SKILL,
+						"skill_name": slug,
+						"description": "About " + slug,
+						"instructions": "Steps of " + slug,
+						"scope": "User",
+						"enabled": 1,
+					}
+				)
+				.insert()
+				.name
+			)
 
 	def test_names_become_copies_and_unreadable_ones_are_skipped(self):
 		docname = self.skill("osp-mine")
@@ -186,7 +190,8 @@ def _src(slug, **over):
 class TestSkillSources(FrappeTestCase):
 	"""Contract 1.70: other skill sources (base-, stk-<stack>-) merged into the push keys."""
 
-	def test_the_push_is_byte_identical_without_other_sources(self):
+	@patch("jarvis.agents.base_skills.delivery_on", return_value=False)
+	def test_the_push_is_byte_identical_without_other_sources(self, _base_off):
 		row = frappe._dict(enabled=1, model_ref="openai/gpt-5.1", own_skills=[ROW])
 		self.assertEqual(user_agent_sync._extra_skill_sources(row), [])
 		before = {"model": "openai/gpt-5.1", **own_skills.push_keys(row)}
@@ -211,7 +216,9 @@ class TestSkillSources(FrappeTestCase):
 
 	def test_a_base_only_agent_gets_the_keys(self):
 		row = frappe._dict(enabled=1, own_skills=[])
-		with patch.object(user_agent_sync, "_extra_skill_sources", return_value=[("base-", [_src("base-core")])]):
+		with patch.object(
+			user_agent_sync, "_extra_skill_sources", return_value=[("base-", [_src("base-core")])]
+		):
 			keys = user_agent_sync._framework_keys(row)
 		self.assertEqual(keys["skills"], ["base-core"])
 
@@ -240,8 +247,9 @@ class TestSkillSources(FrappeTestCase):
 	def test_the_text_cap_counts_every_source(self):
 		own = {
 			"skills": [f"own-s{n}" for n in range(20)],
-			"skill_files": [{"slug": f"own-s{n}", "description": "d", "body": "b" * 20000} for n in range(20)],
+			"skill_files": [
+				{"slug": f"own-s{n}", "description": "d", "body": "b" * 20000} for n in range(20)
+			],
 		}
 		with self.assertRaises(ValueError):
 			user_agent_sync.merge_skill_files(own, "base-", [_src("base-x")])
-

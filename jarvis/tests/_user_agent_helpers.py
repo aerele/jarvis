@@ -28,6 +28,9 @@ class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 		frappe.db.delete(DOCTYPE)
 		self.sync = self._start(patch("jarvis.chat.user_agent_sync.request_sync"))
 		self._start(patch("jarvis.chat.device.has_paired_token", return_value=True))
+		# BASE-9: base skills off, so these tests see the push as before; the base skill tests
+		# (test_agents_base_skills) switch them on.
+		self.base_skills_on = self._start(patch("jarvis.agents.base_skills.delivery_on", return_value=False))
 
 	def _start(self, p):
 		mock = p.start()
