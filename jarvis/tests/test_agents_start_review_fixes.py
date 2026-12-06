@@ -6,11 +6,17 @@ run cap is held off (``UserAgentCase``)."""
 
 from __future__ import annotations
 
+import json
+from datetime import timedelta
+
 import frappe
+from frappe.utils import now_datetime
+from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
 
 from jarvis.agents import api_routines, trigger_pending, trigger_webhook
 from jarvis.tests._user_agent_helpers import OWNER, _as
-from jarvis.tests.test_agents_trigger_kinds import KindsCase
+from jarvis.tests.test_agents_trigger_kinds import PEER, KindsCase
 
 ROUTINE = "Jarvis Routine"
 RUN = "Jarvis Routine Run"
@@ -49,3 +55,83 @@ class TestNewSecretDropsWaitingCalls(KindsCase):
 		self.assertEqual(trigger_pending.count(name), 0)
 		self.assertEqual(trigger_pending.count(other), 1)
 		self.assertEqual(frappe.db.get_value(RUN, other_queued, "status"), "queued")
+
+
+class TestReplayWindows(KindsCase):
+	"""Finding 2: a replay is a replay only within its window: a day for the caller's own id,
+	a few minutes for a call keyed on its body. Real Run rows, backdated by ``creation``."""
+
+	def setUp(self):
+		super().setUp()
+		self.name, self.secret = self.webhook_routine()
+
+	def send(self, body, headers=None, raw=None):
+		hook = frappe.db.get_value(ROUTINE, self.name, "webhook_id")
+		env = EnvironBuilder(
+			path="/api/method/jarvis.agents.trigger_webhook.receive",
+			query_string={"hook": hook},
+			method="POST",
+			data=raw if raw is not None else json.dumps(body).encode(),
+			headers={trigger_webhook.HEADER: self.secret, **(headers or {})},
+			content_type="application/json",
+			environ_base={"REMOTE_ADDR": PEER},
+		)
+		frappe.local.request = Request(env.get_environ())
+		frappe.local.response = frappe._dict()
+		try:
+			out = trigger_webhook.receive()
+		finally:
+			del frappe.local.request
+		return out, frappe.local.response.get("http_status_code")
+
+	def only_run(self) -> str:
+		"""The one run so far, finished, so the routine is free for the next call."""
+		runs = self.runs(self.name)
+		self.assertEqual(len(runs), 1)
+		self.assertEqual(self.finish(runs[0].name), "completed")
+		return runs[0].name
+
+	def age(self, run: str, **delta):
+		frappe.db.set_value(RUN, run, "creation", now_datetime() - timedelta(**delta), update_modified=False)
+
+	def test_the_same_id_inside_the_window_is_a_duplicate(self):
+		self.assertEqual(self.send({"email": "a"}, {"X-Request-Id": "evt-1"})[1], 202)
+		first = self.only_run()
+		self.age(first, hours=trigger_webhook.ID_WINDOW_HOURS - 1)
+		out, _status = self.send({"email": "b"}, {"X-Request-Id": "evt-1"})
+		self.assertEqual(out, {"ok": True, "duplicate": True})
+		self.assertEqual(len(self.runs(self.name)), 1)
+
+	def test_the_same_id_after_the_window_starts_again(self):
+		self.send({"email": "a"}, {"X-Request-Id": "evt-1"})
+		first = self.only_run()
+		key = frappe.db.get_value(RUN, first, "dedupe_key")
+		self.age(first, hours=trigger_webhook.ID_WINDOW_HOURS + 1)
+		self.assertEqual(self.send({"email": "a"}, {"X-Request-Id": "evt-1"}), ({"ok": True}, 202))
+		runs = {r.name for r in self.runs(self.name)}
+		self.assertEqual(len(runs), 2)
+		(second,) = runs - {first}
+		# The new run holds the call's key; the old run keeps it with its own name added.
+		self.assertEqual(frappe.db.get_value(RUN, second, "dedupe_key"), key)
+		self.assertEqual(frappe.db.get_value(RUN, first, "dedupe_key"), f"{key}:{first}")
+
+	def test_an_identical_body_twice_within_minutes_starts_one_run(self):
+		self.send({})
+		first = self.only_run()
+		self.age(first, minutes=trigger_webhook.BODY_WINDOW_MINUTES - 2)
+		self.assertEqual(self.send({})[0], {"ok": True, "duplicate": True})
+		self.assertEqual(len(self.runs(self.name)), 1)
+
+	def test_an_identical_body_a_day_apart_starts_two_runs(self):
+		self.send({})
+		first = self.only_run()
+		self.age(first, days=1)
+		self.assertEqual(self.send({}), ({"ok": True}, 202))
+		self.assertEqual(len(self.runs(self.name)), 2)
+
+	def test_a_body_key_is_not_held_for_a_day(self):
+		self.send({"email": "a"})
+		first = self.only_run()
+		self.age(first, minutes=trigger_webhook.BODY_WINDOW_MINUTES + 1)
+		self.assertEqual(self.send({"email": "a"})[1], 202)
+		self.assertEqual(len(self.runs(self.name)), 2)

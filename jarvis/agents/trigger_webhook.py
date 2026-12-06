@@ -17,8 +17,13 @@ with the header ``X-Jarvis-Secret: <secret>``. ``receive``:
 * keeps only the top-level fields the routine named at save (``trigger_config.fields``),
   plain values only, each cut to ``MAX_VALUE_CHARS``; everything else is dropped;
 * starts at most ``MAX_CALLS_PER_HOUR`` runs per routine per hour, and never twice for
-  the same call: the key is the caller's request id header, else a hash of the body
-  (kept as the run's unique dedupe key, so a replay never starts a second run);
+  the same call within a window (security review finding 2): the key is the caller's
+  request id header (a replay within ``ID_WINDOW_HOURS`` is a duplicate), else a hash of
+  the body (a repeat within ``BODY_WINDOW_MINUTES`` is a duplicate, so a retry storm starts
+  one run and a daily identical call, a heartbeat or ``{}``, starts each day). The key is the
+  run's unique dedupe key, so two identical calls at the same moment still start one run
+  (``runner._claim_start``); once the window has passed, the old run's key is retired
+  (``_replayed``) so the next call can start;
 * starts the run AS THE OWNER through ``triggers._start`` (door, hourly cap, kept starts),
   with ``context = {"event": "webhook", "data": {named fields}}``.
 
@@ -37,6 +42,7 @@ import hmac
 import json
 import re
 import secrets
+from datetime import timedelta
 
 import frappe
 from frappe import _
@@ -53,6 +59,11 @@ MAX_BODY_BYTES = 64 * 1024
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
 MAX_CALLS_PER_HOUR = 60  # per routine (ASSUMED in apps design 7.3)
+# How long a call counts as a replay of an earlier one (by the earlier run's ``creation``, or
+# the kept start's ``event_at``): a caller's own id for a day; a call with no id, keyed on its
+# body, only for a few minutes (a retry storm, not a heartbeat or a daily identical call).
+ID_WINDOW_HOURS = 24
+BODY_WINDOW_MINUTES = 5
 IP_LIMIT_PER_MINUTE = 120  # calls with a wrong hook or secret, per caller address
 HOOK_RE = re.compile(r"^[a-z0-9]{16,40}$")
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -246,7 +257,7 @@ def receive(hook: str | None = None):
 		return _refuse(400)
 	event_id = _event_id(raw)
 	key = f"{row.name}:wh:{hashlib.sha256(event_id.encode()).hexdigest()[:64]}"
-	if _seen(row.name, key, event_id):
+	if _replayed(row.name, key, event_id):
 		return {"ok": True, "duplicate": True}
 	if refusal := steps_refusal(_steps(row.name)):
 		triggers.note_skipped(row.name, row.routine_owner, refusal.rstrip("."))
@@ -317,17 +328,47 @@ def _steps(routine: str) -> list:
 	)
 
 
-def _seen(routine: str, key: str, event_id: str) -> bool:
-	"""A replay: a run with this key exists, or the call is already kept."""
-	from jarvis.agents import trigger_pending
+def _replayed(routine: str, key: str, event_id: str) -> bool:
+	"""A replay: a run with this key started within the call's window (``_window``), or the
+	call is kept and was kept within it.
 
-	if frappe.db.exists("Jarvis Routine Run", {"dedupe_key": key}):
+	A run with this key that is older than the window is no replay: its key is retired (the
+	run's own name added, so it stays unique and still tells which call started it), so the
+	unique key is free and ``runner._claim_start`` starts a new run with it. Two identical
+	calls at the same moment both retire the same old key and then share the new one, so
+	they still start one run. A call whose kept start is older than the window joins that
+	kept start (one row per routine and call: ``trigger_pending.hold``), which starts once."""
+	from jarvis.agents import runner, trigger_pending
+	from jarvis.chat import txn
+
+	cutoff = frappe.utils.now_datetime() - _window(event_id)
+	# system context: runs of the routine the secret opened, looked up by their unique key
+	old = frappe.db.get_value(runner.RUN, {"dedupe_key": key}, ["name", "creation"], as_dict=True)
+	if old and frappe.utils.get_datetime(old.creation) >= cutoff:
 		return True
+	if old:
+		# Locking write inside ``current_reads``: the old run may still be writing its heartbeat.
+		with txn.current_reads():
+			frappe.db.set_value(
+				runner.RUN, old.name, "dedupe_key", f"{key}:{old.name}"[:140], update_modified=False
+			)
 	return bool(
 		frappe.db.exists(
-			trigger_pending.PENDING, {"pending_key": trigger_pending.pending_key(routine, event_id)}
+			trigger_pending.PENDING,
+			{
+				"pending_key": trigger_pending.pending_key(routine, event_id),
+				"event_at": [">=", cutoff],
+			},
 		)
 	)
+
+
+def _window(event_id: str) -> timedelta:
+	"""How long a call is a replay of an earlier one: a day for the caller's own id, a few
+	minutes for a call keyed on its body."""
+	if event_id.startswith("id:"):
+		return timedelta(hours=ID_WINDOW_HOURS)
+	return timedelta(minutes=BODY_WINDOW_MINUTES)
 
 
 def _event_id(raw: bytes) -> str:
