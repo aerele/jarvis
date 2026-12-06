@@ -468,17 +468,41 @@ class TestGoalSync(UserAgentCase):
 			user_agent_sync.run_sync()
 		self.assertIs(user_agent_sync.goals_sent(), True)
 
-	def test_the_sweep_pushes_when_nobody_knows_what_went_out(self):
-		# Not known may mean tools on the runtime: one push settles it, whatever the site gives.
+	def test_the_sweep_asks_one_push_when_nobody_knows_what_went_out(self):
+		# F8: not known (redis lost, the first deploy) while the site gives the tools: one push,
+		# no row changes status. Not known while the site gives none: nothing.
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
-		self.make_agent()
+		agent = self.make_agent()
+		failed = self.make_agent(agent_name="Refused")
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
 		self.sync.reset_mock()
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
 		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
 			user_agent_sync.retry_pending()
+		self.sync.assert_not_called()
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Synced")
+		self.assertEqual(
+			frappe.db.get_value(user_agents.DOCTYPE, failed.name, ["sync_status", "sync_error"]),
+			("Failed", "model_refused"),
+		)
+
+	def test_a_known_drift_marks_every_agent_but_a_failed_one(self):
+		failed = self.make_agent(agent_name="Refused")
+		other = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		names = user_agent_sync._mark_all()
+		self.assertIn(other.name, names)
+		self.assertNotIn(failed.name, names)
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, failed.name, "sync_error"), "model_refused")
 
 	def test_the_sweep_sends_the_tools_once_the_pool_is_applied(self):
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))

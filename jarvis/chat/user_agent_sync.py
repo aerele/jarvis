@@ -228,8 +228,10 @@ def _mark_all() -> list[str]:
 	"""``push_all_again`` without the push (the sweep asks for it behind its back-off)."""
 	if not user_agents.is_enabled():
 		return []
-	# System context: a site change concerns every owner's agents.
-	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
+	# System context: a site change concerns every owner's agents. A Failed row keeps its
+	# status and its sentence (what the owner has to do); the push carries it anyway, as it
+	# carries every enabled agent, and records what comes of it.
+	names = frappe.get_all(DOCTYPE, filters={"enabled": 1, "sync_status": ["!=", "Failed"]}, pluck="name")
 	_set(names, "Pending", PUSH_AGAIN)
 	return names
 
@@ -239,8 +241,8 @@ def goals_verdict() -> bool:
 	pool, read fresh, is all Claude plan (``goals_runtime_ok``) AND the runtime is known to hold
 	this very pool (``user_agents.pool_applied_ok``: the applied pool's fingerprint, stored on
 	Jarvis Settings by the pool stamps, equals the current pool's, so a record left by an older
-	apply never counts for a newer pool). Not known is no. So the tools never go out before an all Claude pool reaches the
-	runtime (a pool save is applied by a job of its own); an unrelated save that keeps the
+	apply never counts for a newer pool). Not known is no. So the tools never go out before an
+	all Claude pool reaches the runtime (a pool save is applied by a job of its own); an unrelated save that keeps the
 	pool all Claude plan does not take them back."""
 	return bool(user_agents.goals_runtime_ok(fresh=True) and user_agents.pool_applied_ok())
 
@@ -526,10 +528,14 @@ def retry_pending() -> None:
 		for r in rows
 		if (cint(r.enabled) or r.synced_at) and (not r.sync_error or is_retryable(r.sync_error))
 	]
-	if not waiting and _goals_drift():
+	drift = "" if waiting else _goals_drift()
+	if drift == MARK:
 		# L1 and L2: the tools on the runtime are not what the site gives now (an all Claude
 		# pool finished applying, or the goals switch went off): every agent waits for a push.
 		waiting = _mark_all()
+	elif drift == ASK:
+		# F8: not known what went out: one push settles it, no row changes status.
+		waiting = [ASK]
 	if not waiting:
 		frappe.cache.delete_value(SWEEP_KEY)
 		return
@@ -537,12 +543,22 @@ def retry_pending() -> None:
 		request_sync()
 
 
-def _goals_drift() -> bool:
-	"""The last push admin took carried the goal tools and the site gives none now, or the
-	other way round. Not known (no push recorded, or redis lost) is drift: the tools may be on
-	the runtime, so one push settles it (and records it)."""
+MARK = "mark"
+ASK = "ask"
+
+
+def _goals_drift() -> str:
+	"""``MARK`` when the last push admin took carried the goal tools and the site gives none
+	now, or the other way round: every agent waits for a push. ``ASK`` when it is not known
+	(redis lost, the first deploy) and the site gives the tools now: one push, no row marked
+	(F8: a Failed row keeps its sentence, a Synced row stays Synced). Not known while the site
+	gives none is no drift: a push that took the tools away (a pool change, the switch) is
+	marked in the database at that change, and a push records what it sent. "" otherwise."""
+	given = bool(user_agents.goals_on() and goals_verdict())
 	sent = goals_sent()
-	return sent is None or sent != bool(user_agents.goals_on() and goals_verdict())
+	if sent is None:
+		return ASK if given else ""
+	return MARK if sent != given else ""
 
 
 def _sweep_due() -> bool:
