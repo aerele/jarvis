@@ -567,17 +567,23 @@ def goals_on() -> bool:
 	return value is None or str(value).strip().lower() not in ("0", "false", "no", "off")
 
 
-def goals_runtime_ok(settings=None) -> bool:
+def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
 	"""BASE-11 (wave 15): True only when EVERY enabled model of the workspace pool is a Claude
 	plan. A Claude plan always runs on the claude-cli runtime (fleet binds ``anthropic/*`` to
 	it), where a goal never continues by itself: each goal turn is a person's message through
 	the door (admission, usage count, Pause all agents). Any other leg (an API key, ChatGPT, a
 	failover leg of a mixed pool) runs on the built-in runtime, whose automatic goal turns go
 	through the runtime's own queue and skip all three, so then no agent gets goal tools. A
-	pool that cannot be read counts as not ok (fail closed)."""
+	pool that cannot be read counts as not ok (fail closed).
+
+	``fresh`` (the sync job): drop the cached settings first and read them from the database.
+	``get_cached_doc`` keeps its copy in ``frappe.local`` for the whole job, so without it a
+	push running while someone saves the pool would build on the pool it read at its start."""
 	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _subscription_upstream
 
 	try:
+		if settings is None and fresh:
+			frappe.clear_document_cache(SETTINGS, SETTINGS)
 		rows = _enabled_models(settings if settings is not None else frappe.get_cached_doc(SETTINGS))
 		return bool(rows) and all(
 			_credential_type(m) == "subscription" and _subscription_upstream(m) == CLAUDE_PLAN_PROVIDER

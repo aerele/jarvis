@@ -253,9 +253,10 @@ class TestGoalSync(UserAgentCase):
 		state = frappe.db.get_value(
 			user_agents.DOCTYPE, agent.name, ["sync_status", "sync_error", "sync_error_message"], as_dict=True
 		)
+		# The hook's own mark (M1) and its sentence replace the old ones.
 		self.assertEqual(state.sync_status, "Pending")
-		self.assertFalse(state.sync_error)
-		self.assertFalse(state.sync_error_message)
+		self.assertEqual(state.sync_error, user_agent_sync.PUSH_AGAIN)
+		self.assertEqual(state.sync_error_message, user_agent_sync.sentence_for(user_agent_sync.PUSH_AGAIN))
 		self.sync.assert_called_once()
 
 

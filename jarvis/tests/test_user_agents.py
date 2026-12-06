@@ -526,6 +526,25 @@ class TestSync(UserAgentCase):
 			user_agent_sync.run_sync()
 		self.assertEqual(frappe.db.get_value(DOCTYPE, synced.name, "sync_status"), "Synced")
 
+	def test_the_build_reads_the_pool_fresh(self):
+		# M1: never the settings copy the job cached at its start.
+		self.make_agent()
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False) as gate:
+			user_agent_sync.build_payload()
+		gate.assert_called_once_with(fresh=True)
+
+	def test_a_fresh_read_drops_the_cached_settings(self):
+		cached = frappe.get_cached_doc("Jarvis Settings")
+		self.addCleanup(frappe.clear_document_cache, "Jarvis Settings", "Jarvis Settings")
+		# What a job would still hold after another process saved the pool.
+		cached.models = [
+			frappe._dict(enabled=1, credential_type="subscription", accounts=[{"upstream": "anthropic"}])
+		]
+		self.assertTrue(user_agents.goals_runtime_ok())
+		fresh = user_agents.goals_runtime_ok(fresh=True)
+		self.assertIsNot(frappe.get_cached_doc("Jarvis Settings"), cached)
+		self.assertEqual(fresh, user_agents.goals_runtime_ok(frappe.get_doc("Jarvis Settings")))
+
 	def test_only_definition_changes_request_a_sync(self):
 		row = self.make_agent()
 		self.sync.reset_mock()
@@ -535,3 +554,109 @@ class TestSync(UserAgentCase):
 		with _as(OWNER):
 			user_agents_api.set_user_agent_enabled(row.name, 0)
 		self.sync.assert_called_once()
+
+
+class TestSyncMarks(UserAgentCase):
+	"""M1: a site change (``push_all_again``) that lands while a push runs is never lost. The
+	queued push it asks for is dropped then (the job is running), as ``self.sync`` models."""
+
+	def push(self, side_effect=None):
+		def accept(user_agents):
+			return {"user_agents": [e["id"] for e in user_agents]}
+
+		return patch("jarvis.admin_client.post_push_user_agents", side_effect=side_effect or accept)
+
+	def flip_after_build(self, *calls):
+		"""``build_payload`` as it is, then a site change right after the listed calls."""
+		real = user_agent_sync.build_payload
+		seen = []
+
+		def build(*args, **kwargs):
+			out = real(*args, **kwargs)
+			seen.append(1)
+			if len(seen) in calls:
+				user_agent_sync.push_all_again()
+			return out
+
+		return patch.object(user_agent_sync, "build_payload", side_effect=build)
+
+	def state(self, row):
+		got = frappe.db.get_value(DOCTYPE, row.name, ["sync_status", "sync_error"], as_dict=True)
+		return got.sync_status, got.sync_error or ""
+
+	def test_a_mark_after_the_last_build_is_not_overwritten(self):
+		row = self.make_agent(synced=False)
+		with (
+			self.push() as push,
+			self.flip_after_build(2),
+			patch.object(frappe.db, "commit"),
+			patch.object(user_agent_sync, "_push_again") as again,
+		):
+			user_agent_sync.run_sync()
+		push.assert_called_once()
+		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
+		again.assert_called_once()
+
+	def test_a_mark_during_the_send_is_taken_by_the_settle_build(self):
+		# The build after the send reads the change, so the row is Synced as what it holds now.
+		row = self.make_agent(synced=False)
+
+		def push(user_agents):
+			user_agent_sync.push_all_again()
+			return {"user_agents": [e["id"] for e in user_agents]}
+
+		with (
+			self.push(push),
+			patch.object(frappe.db, "commit"),
+			patch.object(user_agent_sync, "_push_again") as again,
+		):
+			user_agent_sync.run_sync()
+		self.assertEqual(self.state(row), ("Synced", ""))
+		again.assert_not_called()
+
+	def test_the_follow_up_job_sends_the_marked_rows(self):
+		row = self.make_agent(synced=False)
+		with self.push() as push, self.flip_after_build(2), patch.object(frappe.db, "commit"):
+			user_agent_sync.run_sync()
+		self.assertEqual(push.call_count, 2)
+		self.assertEqual(self.state(row), ("Synced", ""))
+
+	def test_the_follow_up_job_queues_no_further_job(self):
+		row = self.make_agent(synced=False)
+		with (
+			self.push() as push,
+			self.flip_after_build(2, 4),
+			patch.object(frappe.db, "commit"),
+			patch.object(user_agent_sync, "_push_again", wraps=user_agent_sync._push_again) as again,
+		):
+			user_agent_sync.run_sync()
+		self.assertEqual(push.call_count, 2)
+		again.assert_called_once()
+		# Left Pending for the sweep (``retry_pending``).
+		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
+
+	def test_a_failed_push_keeps_a_mark_made_during_it(self):
+		row = self.make_agent(synced=False)
+
+		def push(user_agents):
+			user_agent_sync.push_all_again()
+			raise AdminUnreachableError("down")
+
+		with (
+			self.push(push),
+			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
+			patch.object(user_agent_sync, "_push_again") as again,
+		):
+			user_agent_sync.run_sync()
+		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
+		again.assert_called_once()
+
+	def test_a_mark_before_the_job_is_taken_and_synced(self):
+		row = self.make_agent()
+		user_agent_sync.push_all_again()
+		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
+		with self.push() as push, patch.object(frappe.db, "commit"):
+			user_agent_sync.run_sync()
+		push.assert_called_once()
+		self.assertEqual(self.state(row), ("Synced", ""))

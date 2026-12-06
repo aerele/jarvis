@@ -30,6 +30,9 @@ from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
 JOB_ID = "jarvis_user_agents_sync"
+# The one follow-up push a job queues for rows marked while it ran (``run_sync``). Its own id:
+# a ``request_sync`` from inside the job is dropped, as the job is still running.
+JOB_ID_AGAIN = "jarvis_user_agents_sync_again"
 _LOCK = "jarvis:user_agents_sync"
 TIMEOUT_S = 900
 _MAX_SENDS = 3
@@ -49,8 +52,14 @@ RETRYABLE = frozenset(
 		"FleetError",
 		"admin_unreachable",
 		"changed_during_sync",
+		"settings_changed",
 	}
 )
+# The code ``push_all_again`` marks rows with: a site change that every agent must get. The job
+# clears it from every row before each build (``_take_marks``), so a row that still carries it
+# when the outcome is written was marked after the job read what it sent: the outcome skips
+# that row (it stays Pending) and one more push follows (``run_sync``).
+PUSH_AGAIN = "settings_changed"
 # Failures on the workspace side that only support can fix. They, and any code this
 # bench does not know, get the support sentence with the code in it.
 NEEDS_SUPPORT = frozenset(
@@ -130,6 +139,7 @@ _SENTENCES = {
 	"admin_auth": "This site is not connected to Jarvis. Ask your Jarvis admin to reconnect it, then use Retry sync.",
 	"admin_outdated": "This workspace's control plane cannot apply custom agents yet. Ask support to update it, then use Retry sync.",
 	"changed_during_sync": "This agent changed while it was being applied. Use Retry sync to send the latest version.",
+	"settings_changed": "A workspace setting changed, so Jarvis is applying this agent again. This takes a minute.",
 	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
 	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
@@ -189,8 +199,8 @@ def on_goal_runtime_changed(before, after) -> None:
 
 
 def push_all_again() -> list[str]:
-	"""Mark every enabled agent Pending (with no code or sentence) and queue one push, as a
-	save of each would. Returns the names marked. Nothing while user agents are off (the
+	"""Mark every enabled agent Pending with ``PUSH_AGAIN`` (its sentence replaces any old one)
+	and queue one push, as a save of each would. Returns the names marked. Nothing while user agents are off (the
 	runtime then has none). Used by the hooks above that change what every agent gets, the
 	deploy patches and ``repush_all``."""
 	if not user_agents.is_enabled():
@@ -198,7 +208,7 @@ def push_all_again() -> list[str]:
 	# System context: a site change concerns every owner's agents.
 	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
 	if names:
-		_set(names, "Pending", "")
+		_set(names, "Pending", PUSH_AGAIN)
 		request_sync()
 	return names
 
@@ -309,8 +319,9 @@ def build_payload(
 		row[STACK_DELIVERY] = stacks.get(row.name) or pins.empty_delivery()
 		if SKILL_SOURCES in (strip or {}).get(row.agent_id, ()):
 			row[SKILL_SOURCES_OFF] = True
-	# BASE-11: one read of the pool for the whole push, not one per agent.
-	goals_ok = user_agents.goals_runtime_ok()
+	# BASE-11: one read of the pool for the whole push, not one per agent; fresh, never the copy
+	# this job cached at its start (a save of the pool may have landed since).
+	goals_ok = user_agents.goals_runtime_ok(fresh=True)
 	for row in rows:
 		row[GOALS_RUNTIME_OK] = goals_ok
 	gone = _unoffered_models(rows)
@@ -404,8 +415,10 @@ def body_for(
 	)
 
 
-def run_sync() -> None:
-	"""Background job: push the set, again while it changes, and record the outcome."""
+def run_sync(again: bool = False) -> None:
+	"""Background job: push the set, again while it changes, and record the outcome. Rows
+	marked ``PUSH_AGAIN`` while it ran stay Pending and get one follow-up job (``again``),
+	which queues none itself: the sweep (``retry_pending``) takes what is left."""
 	from jarvis._redis_lock import redis_lock
 
 	with redis_lock(_LOCK, timeout_s=TIMEOUT_S, blocking_timeout_s=60.0) as acquired:
@@ -420,6 +433,47 @@ def run_sync() -> None:
 			if code == "unexpected":
 				frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
 			_record_failure(code)
+		# The outcome is committed before the check, so the check sees every mark committed since.
+		_commit()
+		marked = bool(frappe.db.exists(DOCTYPE, {"sync_status": "Pending", "sync_error": PUSH_AGAIN}))
+	if marked and not again:
+		_push_again()
+
+
+def _push_again() -> None:
+	"""Queue the follow-up job, after this job let go of the lock (inline in tests)."""
+	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
+	frappe.enqueue(
+		"jarvis.chat.user_agent_sync.run_sync",
+		queue="long",
+		timeout=TIMEOUT_S,
+		now=run_inline,
+		job_id=JOB_ID_AGAIN,
+		deduplicate=True,
+		again=True,
+	)
+
+
+def _commit() -> None:
+	"""Commit inside the sync job: it releases the row locks of the last write and gives the
+	next read a new snapshot, so a build sees every save committed before it. Not in tests,
+	which run in one transaction they roll back. ``run_sync`` rolls back on any error."""
+	if not frappe.flags.in_test:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the docstring
+
+
+def _take_marks() -> None:
+	"""Before a build: clear ``PUSH_AGAIN`` from every row that carries it (the build covers
+	what it was marked for), then commit. The update waits for a save that is still writing a
+	mark, and the commit makes the build read after it."""
+	table = frappe.qb.DocType(DOCTYPE)
+	(
+		frappe.qb.update(table)
+		.set(table.sync_error, "")
+		.set(table.sync_error_message, "")
+		.where(table.sync_error == PUSH_AGAIN)
+	).run()
+	_commit()
 
 
 def classify(exc: BaseException) -> str:
@@ -634,6 +688,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	gone: set = set()
 	left_out: dict = {}
 	stack_notes: dict = {}
+	_take_marks()
 	payload = build_payload(strip, gone, left_out, stack_notes)
 	result: dict = {}
 	current = payload
@@ -647,11 +702,13 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
 				raise
 			gone, left_out, stack_notes = set(), {}, {}
+			_take_marks()
 			payload = build_payload(strip, gone, left_out, stack_notes)
 			continue
 		sends += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
 		gone, left_out, stack_notes = set(), {}, {}
+		_take_marks()
 		current = build_payload(strip, gone, left_out, stack_notes)
 		if current == payload or sends == _MAX_SENDS:
 			break
@@ -730,12 +787,14 @@ def _record_success(payload: list, result: dict, current: list, notes: dict | No
 			noted.setdefault(notes[row.agent_id], []).append(row.name)
 		else:
 			synced.append(row.name)
-	_set(changed, "Pending", "changed_during_sync")
-	_set(removed, "Synced", "")
-	_set(missing, "Failed", "runtime_missing")
-	_set(synced, "Synced", "", synced_at=now_datetime())
+	# A row marked PUSH_AGAIN after the last build keeps its mark (``_set`` with ``keep_marked``).
+	_set(changed, "Pending", "changed_during_sync", keep_marked=True)
+	_set(removed, "Synced", "", keep_marked=True)
+	_set(missing, "Failed", "runtime_missing", keep_marked=True)
+	_set(synced, "Synced", "", keep_marked=True, synced_at=now_datetime())
 	for code, names in noted.items():
-		_set(names, "Synced" if code in SYNCED_NOTES else "Failed", code, synced_at=now_datetime())
+		status = "Synced" if code in SYNCED_NOTES else "Failed"
+		_set(names, status, code, keep_marked=True, synced_at=now_datetime())
 
 
 def _record_failure(code: str) -> None:
@@ -748,10 +807,13 @@ def _record_failure(code: str) -> None:
 		DOCTYPE, filters={"sync_status": "Pending"}, fields=["name", "enabled", "synced_at"]
 	)
 	carried = [r.name for r in rows if cint(r.enabled) or r.synced_at]
-	_set(carried, "Pending" if is_retryable(code) else "Failed", code)
+	_set(carried, "Pending" if is_retryable(code) else "Failed", code, keep_marked=True)
 
 
-def _set(names: list, status: str, code: str, **extra) -> None:
+def _set(names: list, status: str, code: str, *, keep_marked: bool = False, **extra) -> None:
+	"""One grouped update. ``keep_marked``: leave a row that carries ``PUSH_AGAIN`` as it is
+	(a compare and set: the update reads the row as committed, so a mark that lands after the
+	job's last build is never overwritten)."""
 	if not names:
 		return
 	table = frappe.qb.DocType(DOCTYPE)
@@ -763,4 +825,7 @@ def _set(names: list, status: str, code: str, **extra) -> None:
 	)
 	for field, value in extra.items():
 		query = query.set(getattr(table, field), value)
-	query.where(table.name.isin(names)).run()
+	query = query.where(table.name.isin(names))
+	if keep_marked:
+		query = query.where(table.sync_error.isnull() | (table.sync_error != PUSH_AGAIN))
+	query.run()
