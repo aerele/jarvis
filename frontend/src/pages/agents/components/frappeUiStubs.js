@@ -52,6 +52,12 @@ export const stubs = {
 		emits: ["update:modelValue"],
 		template: `<select class="select" :data-label="label" :value="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
 	},
+	// Mirrors TextInput.vue: one <input>, the model is a string.
+	TextInput: {
+		props: ["modelValue", "type", "placeholder", "disabled"],
+		emits: ["update:modelValue"],
+		template: `<input class="text-input" :type="type || 'text'" :value="modelValue" :placeholder="placeholder" :disabled="disabled" @input="$emit('update:modelValue', $event.target.value)" />`,
+	},
 	FormControl: {
 		props: ["modelValue", "type", "label", "options", "disabled", "placeholder"],
 		emits: ["update:modelValue"],
