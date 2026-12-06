@@ -15,7 +15,7 @@ import frappe
 
 from jarvis.agents import door, runner
 from jarvis.agents import steps as S
-from jarvis.agents.steps import plan
+from jarvis.agents.steps import plan, readback
 from jarvis.chat import user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OWNER
 from jarvis.tests.test_agents_runner import ROUTINE, RUN, RUN_STEP
@@ -458,6 +458,72 @@ class TestMoneyCapInARun(EngineCase):
 		self.assertEqual(row.status, "completed")
 		self.assertFalse(row.approval_request)
 		self.assertIn("Above the money cap of", row.error)
+
+
+# SLC-RC2: the read-back after each write (R13)
+
+
+class TestReadBack(EngineCase):
+	def todo(self, **values) -> str:
+		doc = frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} rb", **values}).insert()
+		return doc.name
+
+	def test_a_value_that_held_gives_nothing(self):
+		name = self.todo(priority="High")
+		args = {"doctype": "ToDo", "name": name, "changes": {"priority": "High"}}
+		self.assertEqual(readback.check(2, "update_doc", args, None), [])
+		made = {"doctype": "ToDo", "values": {"priority": "High", "description": "x"}}
+		self.assertEqual(readback.check(2, "create_doc", made, {"name": name}), [])
+
+	def test_a_value_the_save_changed_is_reported(self):
+		name = self.todo(priority="Low")
+		args = {"doctype": "ToDo", "name": name, "changes": {"priority": "High"}}
+		(line,) = readback.check(3, "update_doc", args, None)
+		self.assertIn(f"Step 3: ToDo {name}", line)
+		self.assertIn("= Low after it was saved, not High.", line)
+
+	def test_a_record_that_is_gone_is_reported(self):
+		args = {"doctype": "ToDo", "values": {"priority": "High"}}
+		(line,) = readback.check(2, "create_doc", args, {"name": "no-such-todo"})
+		self.assertIn("could not be found after it was saved", line)
+
+	def test_an_email_and_rich_text_are_not_compared(self):
+		self.assertEqual(readback.check(2, "send_email", {"doctype": "ToDo", "name": "x"}, None), [])
+		name = self.todo()
+		# ToDo.description is a Text Editor: Frappe cleans it on save, so it is never compared.
+		args = {"doctype": "ToDo", "name": name, "changes": {"description": "<b>other</b>"}}
+		self.assertEqual(readback.check(2, "update_doc", args, None), [])
+
+	def test_a_check_that_fails_never_raises(self):
+		with patch.object(readback, "_check", side_effect=RuntimeError("boom")):
+			self.assertEqual(readback.check(2, "update_doc", {}, None), [])
+
+	def test_values_are_compared_by_field_type(self):
+		df = frappe._dict
+		self.assertTrue(readback.same(df(fieldtype="Check"), True, 1))
+		self.assertTrue(readback.same(df(fieldtype="Int"), "3", 3))
+		self.assertTrue(readback.same(df(fieldtype="Currency", precision="2"), 1234.5, 1234.50))
+		self.assertFalse(readback.same(df(fieldtype="Currency", precision="2"), 1234.5, 1234.0))
+		self.assertTrue(readback.same(df(fieldtype="Date"), "2026-12-06", frappe.utils.getdate("2026-12-06")))
+		self.assertTrue(readback.same(df(fieldtype="Link"), "acme traders", "Acme Traders"))
+		self.assertTrue(readback.same(df(fieldtype="Data"), " x ", "x"))
+		self.assertTrue(readback.same(df(fieldtype="Data"), None, ""))
+		self.assertFalse(readback.same(df(fieldtype="Data"), "a", "b"))
+
+	def test_a_run_reports_what_did_not_hold_and_still_completes(self):
+		routine = self.routine(self.list_step(), self.write_step())
+		line = "Step 2: ToDo X has Priority = Low after it was saved, not High."
+		with patch.object(readback, "check", return_value=[line]) as checked:
+			run = self.run_now(routine)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(checked.call_count, 2, "one read-back per write")
+		self.assertEqual(self.todos(), 4)
+		self.assertIn(line, row.error)
+		codes = [e.get("code") for e in json.loads(row.exceptions_json)]
+		self.assertEqual(codes, ["readback", "readback"])
+		# the committed keys were on disk before the check ran
+		self.assertEqual(sorted(json.loads(row.state_json)[S.COMMITTED_KEY]), ["2:0", "2:1"])
 
 
 # The inherited runner tests run in their own module, not again here.
