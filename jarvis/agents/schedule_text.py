@@ -22,6 +22,8 @@ CUSTOM = "On a custom schedule"
 DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 _NUMBER = re.compile(r"\d{1,2}")
 _STEP = re.compile(r"\*/(\d{1,2})")
+# Chosen week days, like "1,3,5" (0 is Sunday). The frontend table does not say these yet.
+_DAY_LIST = re.compile(r"[0-6](,[0-6])+")
 # Names that are the same clock under two spellings.
 _SAME_ZONE = {"Asia/Calcutta": "Asia/Kolkata"}
 
@@ -92,6 +94,10 @@ def _describe(f: list[str], hour12: bool) -> str | None:
 			return f"Every weekday at {at}"
 		if _in_range(dow, 7):
 			return f"Every {DAYS[int(dow) % 7]} at {at}"
+		if _DAY_LIST.fullmatch(dow):
+			names = list(dict.fromkeys(DAYS[int(d)] for d in dow.split(",")))
+			if len(names) > 1:
+				return f"Every {', '.join(names[:-1])} and {names[-1]} at {at}"
 		return None
 	if dow == "*" and _in_range(dom, 31) and int(dom) >= 1:
 		return f"On the {_ordinal(int(dom))} of every month at {at}"

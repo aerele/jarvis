@@ -9,6 +9,12 @@ one READ action of one app on its agent's list:
      "since_arg": "<arg that takes the cursor>", "items": "<path to the list>",
      "id": "<item id field>", "time": "<item time field>", "fields": ["<kept fields>"]}
 
+Only ``app`` and ``action`` are required (the routine's screen sends ``app``, ``action`` and
+``args``, wave 18). Without ``items`` the list is found in the answer (``_auto_items``:
+the answer itself when it is a list, else its one top-level list of objects); without
+``id`` each item's ``"id"`` is its id; without ``fields`` an event keeps the plain top-level
+values of its item (at most ``MAX_FIELDS``).
+
 Every ``EVERY_MINUTES`` the routine's source is polled (``EventSource.poll(cursor)``,
 shaped like MCP Events: it returns ``[{"id", "data", "time"}]`` and the next cursor, so a
 push source can replace it later). Rules:
@@ -51,6 +57,7 @@ MAX_SEEN = 500
 MAX_ARGS_BYTES = 2048
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
+DEFAULT_ID = "id"
 MAX_SETTING_CHARS = 140  # each text setting and each field name (security review finding 8)
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
 POLL_FAILED = "it could not read {0} for new events ({1})"
@@ -99,7 +106,9 @@ class ConnectorSource(EventSource):
 			answer = broker.call(self.config["app"], self.config["action"], args)
 		if not answer.get("ok"):
 			raise SourceError(str((answer.get("error") or {}).get("code") or "failed")[:40])
-		items = _at(_payload(answer.get("result")), self.config.get("items"))
+		payload = _payload(answer.get("result"))
+		path = self.config.get("items")
+		items = _at(payload, path) if path else _auto_items(payload)
 		return events_of(items, self.config), _next_cursor(items, self.config, cursor)
 
 
@@ -122,14 +131,16 @@ def events_of(items, config: dict) -> list[dict]:
 	"""Items as events: the id field (required), the kept fields (plain values only), the
 	time field. Items without an id are skipped."""
 	out = []
+	id_field = config.get("id") or DEFAULT_ID
 	for item in items if isinstance(items, list) else []:
 		if not isinstance(item, dict):
 			continue
-		ident = item.get(config.get("id"))
+		ident = item.get(id_field)
 		if ident in (None, "") or isinstance(ident, (dict, list)):
 			continue
 		data = {}
-		for field in config.get("fields") or []:
+		kept = config["fields"] if "fields" in config else list(item)[:MAX_FIELDS]
+		for field in kept or []:
 			value = item.get(field)
 			if isinstance(value, str):
 				data[field] = value[:MAX_VALUE_CHARS]
@@ -144,6 +155,20 @@ def _next_cursor(items, config: dict, cursor):
 	"""The largest item time when the routine names a time field, else the cursor as it was."""
 	times = [e["time"] for e in events_of(items, config) if e["time"]]
 	return max(times) if times else cursor
+
+
+def _auto_items(payload):
+	"""The list of items in an answer when the routine names no path: the answer itself when
+	it is a list, else its only top-level list of objects (None when there is not exactly one)."""
+	if isinstance(payload, list):
+		return payload
+	if not isinstance(payload, dict):
+		return None
+	lists = [v for v in payload.values() if isinstance(v, list) and v and all(isinstance(i, dict) for i in v)]
+	if len(lists) == 1:
+		return lists[0]
+	empty = [v for v in payload.values() if isinstance(v, list)]
+	return [] if not lists and empty else None
 
 
 def _payload(result):
@@ -185,10 +210,10 @@ def validate(doc) -> None:
 	unknown = sorted(set(config) - set(CONFIG_KEYS))
 	if unknown:
 		frappe.throw(_("These start settings are not known: {0}.").format(", ".join(unknown)))
-	for key in ("app", "action", "items", "id"):
+	for key in ("app", "action"):
 		if not isinstance(config.get(key), str) or not config[key].strip():
 			frappe.throw(_("The app event needs {0}.").format(key))
-	for key in ("since_arg", "time"):
+	for key in ("items", "id", "since_arg", "time"):
 		if config.get(key) is not None and not isinstance(config[key], str):
 			frappe.throw(_("The start setting {0} must be text.").format(key))
 	args = config.get("args") or {}

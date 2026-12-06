@@ -136,6 +136,8 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.get_routine": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.get_routine_start": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.get_run": ("SKIPPED", "read"),
+	"jarvis.agents.api_routines.get_start_apps": ("SKIPPED", "read"),
+	"jarvis.agents.api_routines.get_start_fields": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.list_agent_runs": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.list_routines": ("SKIPPED", "read"),
 	"jarvis.agents.api_routines.list_runs": ("SKIPPED", "read"),
