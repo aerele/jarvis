@@ -29,6 +29,16 @@ MAX_LIMIT = 200
 MAX_GATE_ITEMS = 50
 MAX_DRAFTS = 50
 APPROVAL_REQUEST = "Jarvis Approval Request"
+# A test run ("Try it") says what starts the routine for real, by the routine's kind at the
+# test's start (``steps.START_KEY``). A kind that brings values says the test had none.
+TRY_STARTS = {
+	"manual": "For real, it runs when you run it.",
+	"schedule": "For real, it runs on its schedule.",
+	"document_event": "For real, a record change starts it. This test had no record, so steps that read it found none.",
+	"state_reached": "For real, a record that reaches its state starts it. This test had no record, so steps that read it found none.",
+	"webhook": "For real, a call to its web address starts it. This test had no call, so steps that read the call found nothing.",
+	"app_event": "For real, a new event in the app starts it. This test had no event, so steps that read it found nothing.",
+}
 _ROUTINE_FIELDS = (
 	"name",
 	"agent",
@@ -488,11 +498,15 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 	change step), ``changes`` (each change as the approval card shows it, at most
 	``MAX_GATE_ITEMS``) with ``changes_total`` and ``labels``, ``notes`` (changes it refused or
 	skipped) and ``notices`` (the text a notice step would have sent). The plan exists only once
-	the run reached its first change step; a routine with no change step has none."""
+	the run reached its first change step; a routine with no change step has none. ``start`` is
+	the routine's kind when the test started and ``start_words`` what starts it for real ("" for
+	a test run from before the kind was kept)."""
 	from jarvis.agents import steps as S
 	from jarvis.agents.steps import plan
 
 	state = state if isinstance(state, dict) else {}
+	kind = state.get(S.START_KEY)
+	kind = kind if kind in TRY_STARTS else ""
 	_no, snap = plan.snapshot(state)
 	snap = snap or {}
 	entries = [e for e in snap.get("items") or [] if isinstance(e, dict)]
@@ -506,6 +520,8 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 		"labels": plan.entry_labels(shown),
 		"notes": [n for n in state.get(S.NOTES_KEY) or [] if isinstance(n, str)],
 		"notices": list(notices),
+		"start": kind,
+		"start_words": _(TRY_STARTS[kind]) if kind else "",
 	}
 
 

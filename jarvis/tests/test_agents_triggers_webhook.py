@@ -121,9 +121,9 @@ class TestWebhook(TriggerCase):
 		args, kwargs = self.start.call_args
 		self.assertEqual(args[0], self.name)
 		self.assertEqual(kwargs["run_user"], OWNER)
-		self.assertEqual(kwargs["trigger"], "document_event")
+		self.assertEqual(kwargs["trigger"], "webhook")  # its true kind, no stand-in
 		context = kwargs["context"]
-		self.assertEqual(context["start"], "webhook")
+		self.assertNotIn("start", context)
 		self.assertEqual(set(context["data"]), {"email", "amount", "note"})
 		self.assertEqual(len(context["data"]["note"]), trigger_webhook.MAX_VALUE_CHARS)
 		self.assertNotIn(self.name, json.dumps(out))
