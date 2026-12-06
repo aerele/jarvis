@@ -4213,12 +4213,23 @@ class TestPrepareSessionRepair(_PipelineCase):
 		describe=_UNSET,
 		restore_error=None,
 		message="hello",
+		row_device=None,
 	):
 		conv = self._mk_conv()
 		# Conversation.session_key is unique, so every call gets its own key.
 		self.key = f"{self.KEY}-{frappe.generate_hash(length=6)}" if key is _UNSET else key
 		if self.key:
 			frappe.db.set_value(CONV, conv, "session_key", self.key, update_modified=False)
+			if row_device is not None:
+				# The Chat Session row, stamped with the pairing the key was minted under.
+				frappe.get_doc(
+					{
+						"doctype": SESSION,
+						"session_key": self.key,
+						"user": TEST_USER,
+						"chat_device_id": row_device,
+					}
+				).insert(ignore_permissions=True)
 			frappe.db.commit()
 		seed = self._mk_msg(conv, content=message)
 		rid = "pmp_rep_" + frappe.generate_hash(length=6)
@@ -4365,6 +4376,46 @@ class TestPrepareSessionRepair(_PipelineCase):
 		self.assertIn("outcome=restored", lines[0])
 		self.assertIn("path=pump", lines[0])
 		self.assertNotIn(self.key, lines[0])
+
+	def _repair_device(self):
+		"""The bench re-paired: its current chat_device_id differs from an older key's row."""
+		original = frappe.db.get_single_value("Jarvis Settings", "chat_device_id")
+		frappe.db.set_single_value("Jarvis Settings", "chat_device_id", "device-after-repair")
+		frappe.db.commit()
+
+		def _restore():
+			frappe.db.set_single_value("Jarvis Settings", "chat_device_id", original)
+			frappe.db.commit()
+
+		self.addCleanup(_restore)
+
+	def test_a_stale_device_key_is_minted_not_probed_and_waking_is_published_once(self):
+		# jarvis #712 on the pump path: reusing a key minted under an older pairing would
+		# 401 every tool call of this conversation forever (the call_tool guard).
+		self._repair_device()
+		conv, rid, fake, res = self._prepare(row_device="device-before-repair")
+		self.assertTrue(res.get("ready"))
+		self.assertEqual(self._names(fake), ["create", "patch"], "the dead key is never probed")
+		new_key = frappe.db.get_value(CONV, conv, "session_key")
+		self.assertNotEqual(new_key, self.key)
+		self.assertEqual(self._payload(rid)["session_key"], new_key)
+		self.assertEqual(
+			frappe.db.get_value(SESSION, {"session_key": new_key}, "chat_device_id"), "device-after-repair"
+		)
+		# The old row stays bound to the old pairing: a leaked old key is still refused.
+		self.assertEqual(
+			frappe.db.get_value(SESSION, {"session_key": self.key}, "chat_device_id"), "device-before-repair"
+		)
+		waking = [p for p in self._pubs if p.get("kind") == "run:status" and p.get("status") == "waking"]
+		self.assertEqual(len(waking), 1)
+
+	def test_a_key_on_the_current_pairing_is_reused(self):
+		self._repair_device()
+		conv, rid, fake, res = self._prepare(row_device="device-after-repair")
+		self.assertTrue(res.get("ready"))
+		self.assertEqual(fake.created, 0)
+		self.assertEqual(self._names(fake), ["describe", "patch"])
+		self.assertEqual(self._payload(rid)["session_key"], self.key)
 
 	def test_kill_switch_off_sends_no_describe(self):
 		for token in ("", 0, "0", False, "false", "off", "no"):
