@@ -2859,6 +2859,13 @@
 
 				<!-- Agents frame: "Updating the agent" while the agent catches up after a settings change. -->
 				<slot name="agent-sync-note" />
+				<!-- A user agent chat with a goal: one pill (read when the chat opens and after each turn). -->
+				<GoalPill
+					v-if="agentMode && currentId"
+					:conversation="currentId"
+					:busy="busy"
+					can-end
+				/>
 				<div style="max-width: 1280px; margin: 0 auto">
 					<!-- DO NOT REMOVE `@submit="send()"`: the Send BUTTON's click is
 					     `emit('submit')` inside Composer, so this binding is the
@@ -4363,6 +4370,7 @@ import {
 	stampDraftModel,
 } from "@/lib/draftSave";
 import UsagePill from "@/components/chat/UsagePill.vue";
+import GoalPill from "@/components/chat/GoalPill.vue";
 import { myUsage, loadMyUsage, takeUsage } from "@/stores/usage";
 import CompactDialog from "@/components/chat/CompactDialog.vue";
 import { parseCompactCommand, compactOutcome } from "@/lib/compact";
