@@ -24,7 +24,6 @@ from jarvis.tests import test_agents_builder as base
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 
 TOOLS = '["get_list", "get_doc", "create_doc", "update_doc", "send_email"]'
-CONNECT_LINK = "/jarvis/?settings=connectors"
 
 
 def _action_steps(note="{{ask.note}}"):
@@ -223,8 +222,13 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 			apps["not_ready"],
 			[{"key": "afbslack", "label": "Slack", "why": builder.NOT_READY_WORDS["not_signed_in"]}],
 		)
-		self.assertEqual(apps["connect_link"], CONNECT_LINK)
+		self.assertEqual(apps["connect_link"], builder.connect_link())
 		self.assertEqual(apps["can_add"], list(catalog.preset_names())[: builder.MAX_CHOICES])
+
+	def test_the_connect_link_is_a_full_address_the_chat_makes_a_link(self):
+		link = builder.connect_link()
+		self.assertTrue(link.startswith(("http://", "https://")), link)
+		self.assertTrue(link.endswith("/jarvis/?settings=connectors"), link)
 
 	def test_the_interview_answers_when_the_connectors_cannot_be_read(self):
 		with patch(
@@ -232,7 +236,7 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 		):
 			out = self.tool("propose_agent")
 		self.assertEqual(out["apps"]["not_ready"], [])
-		self.assertEqual(out["apps"]["connect_link"], CONNECT_LINK)
+		self.assertEqual(out["apps"]["connect_link"], builder.connect_link())
 
 
 class TestFeaturesOnTheCard(base.CardCase):
@@ -289,8 +293,11 @@ class TestFeaturesOnTheCard(base.CardCase):
 
 	def test_an_update_shows_only_what_changes(self):
 		agent = self.make_agent(enabled=1)
+		with _as(OWNER):
+			call = builder.precheck("save_agent", {"agent": agent.name, "web_enabled": False})
+		self.assertEqual(call, {"agent": agent.name, "web_enabled": 0})
 		card, sealed, _token = self.parked("save_agent", {"agent": agent.name, "web_enabled": False})
-		self.assertEqual(sealed, {"agent": agent.name, "web_enabled": 0})
+		self.assertEqual(sealed["web_enabled"], 0)
 		self.assertEqual((card["web"], card["web_changed"], card["memory_changed"]), (False, True, False))
 		self.assertFalse(card["apps"]["changed"])
 		self.assertFalse(card["avatar"]["changed"])
@@ -312,7 +319,9 @@ class TestFeaturesOnTheCard(base.CardCase):
 		self.connector("afbgmail", actions=("send",))
 		out = self.tool("propose_agent", agent_name="Mailer", apps=["afbgmail"])
 		self.assertTrue(out["valid"], out)
-		self.assertEqual(out["connect"], [{"key": "afbgmail", "label": "AF afbgmail", "link": CONNECT_LINK}])
+		self.assertEqual(
+			out["connect"], [{"key": "afbgmail", "label": "AF afbgmail", "link": builder.connect_link()}]
+		)
 		self.assertIn("Apps: AF afbgmail", out["preview"])
 		ready = [{"connector": "x", "key": "afbgmail", "label": "AF afbgmail"}]
 		with patch("jarvis.agents.agent_apps.connected_apps", return_value=ready):
