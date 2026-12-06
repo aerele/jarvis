@@ -90,7 +90,7 @@ MEMORY_TOOLS = ("recall", "remember")
 # that same agent only (``builder.refuse_agent_session``); every agent has them while its
 # routines switch is on; refused for an allowed-request key, an unlinked sender and in a
 # routine run.
-AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent")
+AGENT_BUILDER_TOOLS = ("propose_agent", "save_agent", "try_routine")
 ROUTINE_TOOLS = ("propose_routine", "save_routine")
 BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 # Amendments 24: every agent reads and changes its own settings from its own web chat. Never

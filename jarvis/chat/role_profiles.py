@@ -159,6 +159,7 @@ _STANDARD_TOOLS_ALLOW = [
 	"jarvis__share_doc",
 	"jarvis__submit_doc",
 	"jarvis__summarize_dataset",
+	"jarvis__try_routine",
 	"jarvis__unassign_from",
 	"jarvis__unfollow_document",
 	"jarvis__unshare_doc",
@@ -182,7 +183,8 @@ def standard_tools_allow() -> list[str]:
 	schedule_run added: a standard user may set a one-time run, behind its card;
 	propose_agent, save_agent, propose_routine and save_routine added: the root
 	agent's builder, saves behind their card. compute added: a read that runs under the
-	user's own permissions, like query)."""
+	user's own permissions, like query. try_routine added: the builder's test run of a
+	routine, which changes nothing)."""
 	return list(_STANDARD_TOOLS_ALLOW)
 
 

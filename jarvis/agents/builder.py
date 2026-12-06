@@ -1,4 +1,4 @@
-"""The root agent's guided builder: four tools that let a person build an agent and its
+"""The root agent's guided builder: five tools that let a person build an agent and its
 routines by talking to the main Jarvis chat.
 
 ``propose_agent`` and ``propose_routine`` check a draft and answer in plain words; they
@@ -7,11 +7,12 @@ always gated: they sit in the always-ask set of ``jarvis.api`` (``_BRAKE``), so 
 confirm card is shown on every route and the tool body only runs after the person
 confirmed it. The save goes through the same code as the Agents page
 (``api_agents.create_card`` / ``update_card`` and ``routine_store.save_routine``), so the
-same validation, caps and owner-only rules apply.
+same validation, caps and owner-only rules apply. ``try_routine`` starts only a test run
+("Try it", SLC-RC2) of a routine the person owns on an agent they own, and reads its result.
 
 An agent must not build or change agents: every function here refuses inside a user
 agent session or a routine run (``user_agents.agent_context``), and ``propose_agent`` /
-``save_agent`` are never pickable (``user_agents.AGENT_BUILDER_TOOLS``). The one exception
+``save_agent`` / ``try_routine`` are never pickable (``user_agents.AGENT_BUILDER_TOOLS``). The one exception
 (Amendments 13): an agent's own web thread may check a routine and park a
 ``save_routine`` card for a routine on that same agent (``refuse_agent_session``).
 """
@@ -792,6 +793,106 @@ def save_routine(**spec) -> dict:
 		"enabled": 0,
 		"spa_route": spa_route(draft["values"]["agent"]),
 		"note": "Saved and switched off. Offer to switch it on or run it now.",
+	}
+
+
+# --------------------------------------------------------------------------- #
+# "Try it" (SLC-RC2, BLD-5): a test run from the builder chat
+# --------------------------------------------------------------------------- #
+TRY_NOT_YOURS = "Only a routine you own, on an agent you own, can be tried here."
+TRY_RUN_NOT_FOUND = "This test run was not found."
+TRY_STARTED = (
+	"The test is running. It changes nothing and sends no notice. Call try_routine with run={0} "
+	"in a few seconds for the result."
+)
+TRY_RUNNING = "Still running. Call try_routine with this run again in a few seconds."
+TRY_DONE = "Tell the person in plain words what the routine would do. Nothing was changed."
+TRY_FAILED = "The test stopped. Fix the routine with the person, save it and try again."
+TRY_NOT_STARTED = "The test did not start. Nothing was changed."
+MAX_TRY_CHANGES = 10
+
+
+def try_routine(routine=None, run=None) -> dict:
+	"""Start a test run ("Try it") of a routine, or read the result of one (``run``). Only ever
+	a dry run (``runner.DRY_RUN``): reads and think steps run for real, it stops before its first
+	change, sends no notice and changes nothing; it counts as one run of the day's budget. Main
+	chat only, like ``propose_agent``. Only a routine the session user owns, on an agent the
+	session user owns (a copy of another person's routine on a shared agent is refused here)."""
+	from jarvis.agents import runner
+
+	user = _begin()
+	if run is not None:
+		return _try_result(user, _text(run, _("The run")))
+	name = _tryable(user, _text(routine, _("The routine")))
+	try:
+		started = runner.start(name, trigger=runner.DRY_RUN, run_user=user)
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		# busy, a run waiting for an answer, the day's budget, paused agents: plain words back
+		return {"started": False, "problems": [_plain(e)], "note": _(TRY_NOT_STARTED)}
+	return {
+		"started": True,
+		"run": started,
+		"routine": name,
+		"status": "queued",
+		"note": _(TRY_STARTED).format(started),
+	}
+
+
+def _tryable(user: str, ref: str) -> str:
+	"""The routine ``ref`` names (its id, or the exact title of one of the user's routines) when
+	the user owns it and its agent. Raises ``frappe.PermissionError`` with the same words for
+	missing and not yours."""
+	if not ref:
+		frappe.throw(_("Say which routine to try: its id."))
+	fields = ["name", "agent", "routine_owner"]
+	# system context: the owner rule below decides
+	row = frappe.db.get_value(ROUTINE, ref, fields, as_dict=True)
+	if not row:
+		found = frappe.get_list(
+			ROUTINE, filters={"title": ref, "routine_owner": user}, fields=fields, limit=2
+		)
+		row = found[0] if len(found) == 1 else None
+	if (
+		not row
+		or row.routine_owner != user
+		or frappe.db.get_value(api_agents.DOCTYPE, row.agent, "owner") != user
+	):
+		frappe.throw(_(TRY_NOT_YOURS), frappe.PermissionError)
+	return row.name
+
+
+def _try_result(user: str, run: str) -> dict:
+	"""What a test run found, for the model: the plan lines, the first changes, the notes and the
+	text a notice would have sent. Only the user's own test runs."""
+	from jarvis.agents import api_routines, runner
+
+	# system context: the run person and the trigger are checked right here
+	row = frappe.db.get_value(api_routines.RUN, run, ["run_user", "trigger"], as_dict=True) if run else None
+	if not row or row.run_user != user or row.trigger != runner.DRY_RUN:
+		frappe.throw(_(TRY_RUN_NOT_FOUND), frappe.PermissionError)
+	dto = api_routines.run_dto(run)
+	test = dto.get("test") or {}
+	out = {
+		"run": dto["name"],
+		"routine": dto["routine"],
+		"title": dto.get("routine_title") or "",
+		"status": dto["status"],
+		"finished": bool(test.get("finished")),
+	}
+	if not out["finished"]:
+		return {**out, "note": _(TRY_RUNNING)}
+	if dto["status"] != "completed":
+		return {**out, "error": dto.get("error") or "", "note": _(TRY_FAILED)}
+	return {
+		**out,
+		"result": test.get("sentence") or "",
+		"will": test.get("will") or [],
+		"changes": (test.get("changes") or [])[:MAX_TRY_CHANGES],
+		"changes_total": test.get("changes_total") or 0,
+		"notes": test.get("notes") or [],
+		"notices": test.get("notices") or [],
+		"summary": dto.get("error") or "",
+		"note": _(TRY_DONE),
 	}
 
 
