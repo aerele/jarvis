@@ -733,6 +733,21 @@ export function receiptView(tool, args, result, outcome) {
 	const reference = ["failed", "partial", "unknown"].includes(icon)
 		? failureReferenceOf(result)
 		: "";
+	// A routine switch-on that ran but left the routine off (an app check refused it): the
+	// result says so in `note` with `enabled: 0`, never a success tick.
+	const note = typeof data.note === "string" ? data.note.trim() : "";
+	if (
+		outcome === "confirmed" &&
+		tool === "save_routine" &&
+		args.action === "on" &&
+		"enabled" in data &&
+		!Number(data.enabled) &&
+		note
+	) {
+		icon = "partial";
+		tone = "warning";
+		title = `Not switched on: ${note}`;
+	}
 	return {
 		outcome,
 		icon,

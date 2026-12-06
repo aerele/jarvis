@@ -459,8 +459,8 @@ class TestGoalSync(UserAgentCase):
 			patch.object(user_agents, "goals_runtime_ok", return_value=True),
 		):
 			user_agent_sync.run_sync()
-		# A push admin did not take changes nothing on the runtime.
-		self.assertIs(user_agent_sync.goals_sent(), False)
+		# A push with the tools and no answer may have been applied: not known (item 3).
+		self.assertIsNone(user_agent_sync.goals_sent())
 
 	def test_an_error_after_an_accepted_send_still_records_the_tools(self):
 		# Review point 2: the record is written at the send, not after the bookkeeping.
@@ -477,6 +477,128 @@ class TestGoalSync(UserAgentCase):
 		):
 			user_agent_sync.run_sync()
 		self.assertIs(user_agent_sync.goals_sent(), True)
+
+	def test_a_send_with_the_tools_and_no_answer_makes_the_removal_go(self):
+		# Item 3: sent 0; an add push is applied on the runtime but its answer times out; then
+		# the site config switch goes off (no Settings save). The sweep must not read 0 / 0.
+		from jarvis.exceptions import AdminUnreachableError
+
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		self.make_agent()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=True),
+			patch(
+				"jarvis.admin_client.post_push_user_agents",
+				side_effect=AdminUnreachableError("timed out"),
+			) as push,
+			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
+		):
+			user_agent_sync.run_sync()
+		sent = push.call_args.kwargs["user_agents"]
+		self.assertTrue(set(user_agents.GOAL_TOOLS) <= set(sent[0]["tools_allow"]), "the add went out")
+		self.assertIsNone(user_agent_sync.goals_sent())
+		self.sync.reset_mock()
+		frappe.conf[user_agents.GOALS_CONF] = "0"
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			self.assertEqual(user_agent_sync._goals_drift(), user_agent_sync.ASK)
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+
+	def test_a_failed_send_without_the_tools_keeps_a_record_of_none(self):
+		# Nothing with tools went out and the runtime had none: a failure changes nothing.
+		self.make_agent(synced=False)
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=False),
+			patch("jarvis.admin_client.post_push_user_agents", side_effect=RuntimeError("down")),
+			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
+		):
+			user_agent_sync.run_sync()
+		self.assertIs(user_agent_sync.goals_sent(), False)
+
+	def test_the_record_is_not_known_while_a_send_with_the_tools_waits_for_its_answer(self):
+		# A worker killed mid-POST never reaches an error branch: the record is cleared first.
+		agent = self.make_agent(synced=False)
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+		during = []
+
+		def answer(user_agents=None):
+			during.append(user_agent_sync.goals_sent())
+			return {"user_agents": [agent.agent_id]}
+
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=True),
+			patch("jarvis.admin_client.post_push_user_agents", side_effect=answer),
+			patch.object(frappe.db, "commit"),
+		):
+			user_agent_sync.run_sync()
+		self.assertEqual(during, [None])
+		self.assertIs(user_agent_sync.goals_sent(), True)
+
+	def test_the_record_before_a_send_truth_table(self):
+		D = user_agent_sync
+		cases = [
+			# record, carried, record while the POST has no answer
+			(0, False, False),
+			(0, True, None),
+			(1, False, None),
+			(1, True, True),
+			(None, False, None),
+			(None, True, None),
+		]
+		for record, carried, result in cases:
+			with self.subTest(record=record, carried=carried):
+				if record is None:
+					frappe.cache.delete_value(D.GOALS_SENT_KEY)
+				else:
+					frappe.cache.set_value(D.GOALS_SENT_KEY, record)
+				D._goals_sent_unknown_unless(carried)
+				self.assertIs(D.goals_sent(), result)
+
+	def test_an_add_after_a_removal_push_does_not_wait_behind_its_back_off(self):
+		# Item 2: the back-off a MARK push left must not hold the ADD that follows (and the
+		# other way: a removal never waits behind an add's back-off).
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		self.sync.reset_mock()
+
+		def pushed(carried: int) -> None:
+			# The push went through: the rows are Synced and the record says what went out.
+			frappe.db.set_value(user_agents.DOCTYPE, agent.name, {"sync_status": "Synced", "sync_error": ""})
+			frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, carried)
+
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			user_agent_sync.retry_pending()  # MARK
+		self.assertEqual(self.sync.call_count, 1)
+		pushed(0)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			user_agent_sync.retry_pending()  # ADD, at once
+			self.assertEqual(self.sync.call_count, 2)
+			pushed(1)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			user_agent_sync.retry_pending()  # MARK, at once
+		self.assertEqual(self.sync.call_count, 3)
+
+	def test_the_same_kind_keeps_its_back_off(self):
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		self.make_agent()
+		self.sync.reset_mock()
+		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		user_agent_sync.retry_pending()
+		user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+		state = frappe.cache.get_value(user_agent_sync.SWEEP_KEY, expires=True)
+		self.assertEqual(state["kind"], user_agent_sync.ASK)
 
 	def test_the_sweep_asks_one_push_when_nobody_knows_what_went_out(self):
 		# F8: not known (redis lost, the first deploy): one push, no row changes status.
@@ -722,7 +844,8 @@ class TestGoalSync(UserAgentCase):
 class TestGoalGateRecovery(UserAgentCase):
 	"""F-A1: the sweep asks for one pool apply when an applied all Claude pool has no goal gate
 	record (a POST admin applied but whose answer timed out, or user agents switched on after
-	the release patch), at most once per ``GATE_RECOVERY_S``."""
+	the release patch): at once, then after 30 minutes, after 2 hours, then once a day, with one
+	Error Log line after the 3rd ask (``GATE_RECOVERY_STEPS_S``)."""
 
 	def setUp(self):
 		super().setUp()
@@ -736,11 +859,26 @@ class TestGoalGateRecovery(UserAgentCase):
 		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=""))
 		self.refresh = self._start(patch.object(user_agent_sync, "refresh_goal_gate", return_value="pool"))
 		self.all_claude = self._start(patch.object(user_agents, "goals_runtime_ok", return_value=True))
+		# The sweep's clock (``time.time`` in the module), moved by the tests.
+		self.now = [1_000_000.0]
+		self._start(patch.object(user_agent_sync, "time", FakeClock(self.now)))
+		# An ask needs an enabled agent (``_any_enabled``).
+		self.agent = self.make_agent()
 		self.status("ok (converged via admin reconcile)")
 		record_applied(False)
+		# The gate was seen settled before this test's episode (a missing state means a lost one).
+		user_agent_sync._gate_settled()
 
 	def status(self, value: str) -> None:
 		frappe.db.set_single_value(user_agents.SETTINGS, "last_sync_status", value, update_modified=False)
+
+	def at(self, seconds: float) -> None:
+		self.now[0] = 1_000_000.0 + seconds
+
+	def stuck_logs(self, logged) -> int:
+		return sum(
+			1 for c in logged.call_args_list if c.kwargs.get("title") == user_agent_sync.GATE_STUCK_TITLE
+		)
 
 	def test_an_ok_all_claude_pool_without_a_record_asks_one_apply(self):
 		user_agent_sync.retry_pending()
@@ -749,12 +887,96 @@ class TestGoalGateRecovery(UserAgentCase):
 		user_agent_sync.retry_pending()
 		user_agent_sync.retry_pending()
 		self.refresh.assert_called_once()
-		ttl = frappe.cache.ttl(frappe.cache.make_key(user_agent_sync.GATE_RECOVERY_KEY))
-		self.assertTrue(0 < ttl <= user_agent_sync.GATE_RECOVERY_S)
-		# A lost key costs one more ask, nothing else.
-		frappe.cache.delete_value(user_agent_sync.GATE_RECOVERY_KEY)
+		state = frappe.cache.get_value(user_agent_sync.GATE_RECOVERY_KEY, expires=True)
+		self.assertEqual(state["tries"], 1)
+		self.assertEqual(state["at"], self.now[0] + user_agent_sync.GATE_RECOVERY_STEPS_S[0])
+
+	def test_the_asks_slow_down_and_log_once_after_the_third(self):
+		steps = user_agent_sync.GATE_RECOVERY_STEPS_S
+		self.assertEqual(steps, (30 * 60, 2 * 3600, 24 * 3600))
+		with patch.object(frappe, "log_error") as logged:
+			user_agent_sync.retry_pending()  # 1st, at 0
+			self.at(steps[0] - 1)
+			user_agent_sync.retry_pending()
+			self.assertEqual(self.refresh.call_count, 1)
+			self.at(steps[0])
+			user_agent_sync.retry_pending()  # 2nd, 30 minutes on
+			self.assertEqual(self.refresh.call_count, 2)
+			self.at(steps[0] + steps[1] - 1)
+			user_agent_sync.retry_pending()
+			self.assertEqual(self.refresh.call_count, 2)
+			self.assertEqual(self.stuck_logs(logged), 0)
+			self.at(steps[0] + steps[1])
+			user_agent_sync.retry_pending()  # 3rd, 2 hours on: the one log line
+			self.assertEqual(self.refresh.call_count, 3)
+			self.assertEqual(self.stuck_logs(logged), 1)
+			third = self.now[0]
+			for day in (1, 2):
+				self.now[0] = third + day * steps[2] - 1
+				user_agent_sync.retry_pending()
+				self.assertEqual(self.refresh.call_count, 2 + day)
+				self.now[0] = third + day * steps[2]
+				user_agent_sync.retry_pending()  # once a day from now on
+				self.assertEqual(self.refresh.call_count, 3 + day)
+			self.assertEqual(self.stuck_logs(logged), 1, "logged once, not on every later ask")
+		message = next(
+			c.kwargs["message"]
+			for c in logged.call_args_list
+			if c.kwargs.get("title") == user_agent_sync.GATE_STUCK_TITLE
+		)
+		self.assertIn("last_sync_status", message)
+		self.assertIn("refresh_goal_gate", message)
+
+	def test_the_count_starts_over_once_the_record_names_the_pool(self):
+		user_agent_sync.retry_pending()
+		self.at(user_agent_sync.GATE_RECOVERY_STEPS_S[0])
 		user_agent_sync.retry_pending()
 		self.assertEqual(self.refresh.call_count, 2)
+		record_applied()
+		user_agent_sync.retry_pending()
+		state = frappe.cache.get_value(user_agent_sync.GATE_RECOVERY_KEY, expires=True)
+		self.assertEqual((state["tries"], state["at"]), (0, 0))
+		# A new episode starts at the first step again, at once.
+		record_applied(False)
+		user_agent_sync.retry_pending()
+		self.assertEqual(self.refresh.call_count, 3)
+		state = frappe.cache.get_value(user_agent_sync.GATE_RECOVERY_KEY, expires=True)
+		self.assertEqual(state["tries"], 1)
+
+	def test_a_lost_state_costs_one_ask_then_the_daily_pace(self):
+		user_agent_sync.retry_pending()
+		self.assertEqual(self.refresh.call_count, 1)
+		for lost in (None, 1):  # gone, or the plain 1 an older back-off wrote
+			with self.subTest(lost=lost):
+				self.refresh.reset_mock()
+				if lost is None:
+					frappe.cache.delete_value(user_agent_sync.GATE_RECOVERY_KEY)
+				else:
+					frappe.cache.set_value(user_agent_sync.GATE_RECOVERY_KEY, lost, expires_in_sec=600)
+				with patch.object(frappe, "log_error") as logged:
+					user_agent_sync.retry_pending()
+				self.refresh.assert_called_once()
+				self.assertEqual(self.stuck_logs(logged), 1)
+				state = frappe.cache.get_value(user_agent_sync.GATE_RECOVERY_KEY, expires=True)
+				self.assertEqual(state["at"], self.now[0] + user_agent_sync.GATE_RECOVERY_STEPS_S[-1])
+				# No quick retries after a loss: the next ask waits a day.
+				self.now[0] += user_agent_sync.GATE_RECOVERY_STEPS_S[0]
+				user_agent_sync.retry_pending()
+				self.refresh.assert_called_once()
+
+	def test_no_ask_without_an_enabled_agent(self):
+		frappe.db.set_value(user_agents.DOCTYPE, self.agent.name, "enabled", 0)
+		user_agent_sync.retry_pending()
+		self.refresh.assert_not_called()
+		frappe.db.set_value(user_agents.DOCTYPE, self.agent.name, "enabled", 1)
+		user_agent_sync.retry_pending()
+		self.refresh.assert_called_once()
+
+	def test_the_state_key_is_under_the_sweeps_persistent_prefix(self):
+		from jarvis import hooks
+
+		self.assertTrue(user_agent_sync.GATE_RECOVERY_KEY.startswith("jarvis:user_agents_sweep:"))
+		self.assertIn("jarvis:user_agents_sweep:", hooks.persistent_cache_keys)
 
 	def test_nothing_is_asked_when_the_gate_needs_no_help(self):
 		cases = {
@@ -824,6 +1046,16 @@ class TestGoalGateRecovery(UserAgentCase):
 		logged.assert_called_once()
 		# The waiting agent still gets its push.
 		self.sync.assert_called_once()
+
+
+class FakeClock:
+	"""Stands in for the ``time`` module of ``user_agent_sync``: ``time()`` reads ``now[0]``."""
+
+	def __init__(self, now: list):
+		self.now = now
+
+	def time(self) -> float:
+		return self.now[0]
 
 
 class FakeGateway:
@@ -1103,20 +1335,47 @@ class TestChatGoalEndpoints(UserAgentCase):
 		self.assertTrue(user_agents_api._take_read_slot(busy))
 		self.assertGreater(frappe.cache.ttl(busy), 0)
 
-	def test_ending_shares_the_read_slots(self):
-		# F-A2: an end holds a worker like a read, so it counts against the same cap.
+	def end_busy_key(self) -> bytes:
+		busy = frappe.cache.make_key(user_agents_api.GOAL_END_BUSY_KEY.format(OWNER))
+		frappe.cache.delete(busy)
+		self.addCleanup(frappe.cache.delete, busy)
+		return busy
+
+	def test_slow_reads_never_refuse_an_end(self):
+		# Item 4: an end has its own slot, so two goal reads in flight do not block it.
 		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
-		busy = self.busy_key()
-		frappe.cache.set(busy, user_agents_api.GOAL_READS_AT_ONCE)
+		reads = self.busy_key()
+		ends = self.end_busy_key()
+		frappe.cache.set(reads, user_agents_api.GOAL_READS_AT_ONCE)
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		self.assertEqual(len(fake.described), 1, "the end ran")
+		self.assertEqual(int(frappe.cache.get(reads)), user_agents_api.GOAL_READS_AT_ONCE, "reads untouched")
+		self.assertEqual(int(frappe.cache.get(ends)), 0, "the end slot is given back")
+
+	def test_one_end_at_once_per_person(self):
+		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
+		ends = self.end_busy_key()
+		self.assertEqual(user_agents_api.GOAL_ENDS_AT_ONCE, 1)
+		frappe.cache.set(ends, user_agents_api.GOAL_ENDS_AT_ONCE, ex=3)
 		with _as(OWNER):
 			out = user_agents_api.end_chat_goal(self.conv)
 		self.assertEqual(out, {"ok": False, "reason": user_agents_api._goal_unreachable()})
 		self.assertEqual((fake.described, fake.cleared), ([], []))
-		self.assertEqual(int(frappe.cache.get(busy)), user_agents_api.GOAL_READS_AT_ONCE)
-		frappe.cache.set(busy, 0)
+		self.assertEqual(int(frappe.cache.get(ends)), user_agents_api.GOAL_ENDS_AT_ONCE)
+		# Like the read slots: the refused try left the TTL as it was.
+		self.assertLessEqual(frappe.cache.ttl(ends), 3)
+		frappe.cache.set(ends, 0)
 		with _as(OWNER):
 			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
-		self.assertEqual(int(frappe.cache.get(busy)), 0, "the slot is given back")
+		self.assertEqual(int(frappe.cache.get(ends)), 0, "the slot is given back")
+
+	def test_an_end_slot_gets_its_ttl_once(self):
+		ends = self.end_busy_key()
+		self.assertTrue(user_agents_api._take_read_slot(ends, user_agents_api.GOAL_ENDS_AT_ONCE))
+		self.assertTrue(0 < frappe.cache.ttl(ends) <= user_agents_api.GOAL_BUSY_TTL_S)
+		self.assertFalse(user_agents_api._take_read_slot(ends, user_agents_api.GOAL_ENDS_AT_ONCE))
+		self.assertEqual(int(frappe.cache.get(ends)), 1)
 
 	def test_ending_runs_the_read_and_the_clear_under_one_deadline(self):
 		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})

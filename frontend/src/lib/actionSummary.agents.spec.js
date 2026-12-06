@@ -92,6 +92,27 @@ describe("receipt of a saved agent or routine", () => {
 		expect(declined.title).toBe("Discarded, did not save the routine Morning check");
 	});
 
+	it("never ticks a routine switch-on that left the routine off", () => {
+		const note = "Gmail needs a new sign-in. The routine is off.";
+		const off = receiptView(
+			"save_routine",
+			{ action: "on", routine: "RT-0003" },
+			{ ok: true, data: { name: "RT-0003", enabled: 0, note } },
+			"confirmed"
+		);
+		expect(off.title).toBe(`Not switched on: ${note}`);
+		expect(off.tone).toBe("warning");
+		expect(off.icon).not.toBe("confirmed");
+		const on = receiptView(
+			"save_routine",
+			{ action: "on", routine: "RT-0003" },
+			{ ok: true, data: { name: "RT-0003", enabled: 1, note: "Switched on." } },
+			"confirmed"
+		);
+		expect(on.icon).toBe("confirmed");
+		expect(on.tone).toBe("success");
+	});
+
 	it("offers no link when the save did not run", () => {
 		const v = receiptView("save_agent", {}, agentResult(), "discarded");
 		expect(v.targets).toEqual([]);

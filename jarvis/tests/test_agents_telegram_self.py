@@ -189,6 +189,8 @@ class TestOwnerOnTelegram(TelegramSelfCase):
 			frappe.set_user("Administrator")
 		self.assertTrue(result["ok"], result)
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.mine, "enabled"), 1)
+		# The card shows the result's own sentence, read through the real executor's result.
+		self.assertTrue(result["text"].startswith("Approved. Switched on."), result["text"])
 
 	def test_a_carded_change_in_the_group_asks_him_by_mention(self):
 		# Files are always on, so the carded widening here is the memory switch.
