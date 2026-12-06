@@ -671,6 +671,8 @@ class TestSyncSweep(UserAgentCase):
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
 		self.running = self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		# The goal tool record agrees with the site here; test_agents_goals covers its drift.
+		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=False))
 
 	def pending(self, code=""):
 		row = self.make_agent()
