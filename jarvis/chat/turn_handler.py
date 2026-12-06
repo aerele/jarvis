@@ -1116,6 +1116,79 @@ def _org_locale_clause() -> str:
 	return ("; " + "; ".join(parts)) if parts else ""
 
 
+# BASE-2 (base design section 3, M-114): the PERSON's own defaults in an agent's turn. Frappe's
+# ``get_defaults(user)`` merges the global defaults with the person's own, so the company is
+# theirs, not the site's default. A short whitelist, in this order; flags show only when on.
+_PERSON_DEFAULTS: tuple[tuple[str, str], ...] = (
+	("company", "company"),
+	("currency", "currency"),
+	("default_warehouse", "warehouse"),
+	("selling_price_list", "selling price list"),
+	("buying_price_list", "buying price list"),
+	("customer_group", "customer group"),
+	("territory", "territory"),
+	("supplier_group", "supplier group"),
+	("item_group", "item group"),
+	("stock_uom", "uom"),
+	("lang", "language"),
+)
+_PERSON_FLAGS: tuple[tuple[str, str], ...] = (
+	("allow_negative_stock", "negative stock allowed"),
+	("add_taxes_from_item_tax_template", "taxes from item tax template"),
+	("enable_common_party_accounting", "common party accounting"),
+)
+# The added part stays near 300 characters: a value that would pass it is left out.
+_PERSON_DEFAULTS_CAP = 300
+
+
+def _person_defaults_clause(chat_user: str, conv) -> str:
+	"""``; channel: web; my defaults: company X; currency INR; ...`` for a turn of a user
+	agent, "" for any other chat. Read for ``chat_user`` (the person chatting, never the session
+	user, which may be a worker), from the cached defaults; any failure is "" so the turn still
+	runs. Values are folded into the trusted bracket, so each is one short line with no bracket,
+	semicolon or backtick. Telegram and routine turns do not pass here (they get their context
+	elsewhere), so the channel word on this path is always ``web``."""
+	from jarvis.chat.user_agents import bound_agent
+
+	if not bound_agent(conv):
+		return ""
+	try:
+		defaults = frappe.defaults.get_defaults(chat_user) or {}
+	except Exception:
+		defaults = {}
+	out = "; channel: web"
+	items = []
+	for key, label in _PERSON_DEFAULTS:
+		value = _one_default(defaults, key)
+		if value:
+			items.append(f"{label} {value}")
+	for key, label in _PERSON_FLAGS:
+		if str(_one_default(defaults, key)) == "1":
+			items.append(label)
+	added = ""
+	for item in items:
+		piece = ("; my defaults: " if not added else "; ") + item
+		if len(out) + len(added) + len(piece) > _PERSON_DEFAULTS_CAP:
+			break
+		added += piece
+	return out + added
+
+
+def _one_default(defaults: dict, key: str) -> str:
+	"""One safe value: a list counts only when it holds exactly one (two companies is no
+	default). A key that is also a DocType (``company`` / ``Company``) falls back to the
+	person's single permitted value."""
+	value = defaults.get(key)
+	if not value and key in ("company", "territory", "customer_group", "supplier_group", "item_group"):
+		value = defaults.get(key.replace("_", " ").title())
+	if isinstance(value, list | tuple):
+		value = value[0] if len(value) == 1 else ""
+	text = re.sub(r"\s+", " ", str(value or "")).strip()
+	for char in "[]`;":
+		text = text.replace(char, "")
+	return text[:40].rstrip()
+
+
 # The apps a "what version / what environment are you" question is actually
 # about - the Jarvis + ERPNext platform stack, in this order (jarvis FIRST: it is
 # the agent's own identity). DELIBERATELY curated, not every installed app: this
@@ -1736,6 +1809,8 @@ def _assemble_prompt(
 	# what environment are you" with the real Frappe/app versions - Jarvis as one
 	# app among the others - instead of guessing or naming the runtime beneath it.
 	versions_clause = _app_versions_clause()
+	# BASE-2: an agent's turn also says the channel and the person's own defaults.
+	person_clause = _person_defaults_clause(chat_user, conv)
 	# Script Reports on/off (the safe_exec gate) for the report-drafting policy, only
 	# on report/script/console turns; rides with the org/site clauses below.
 	server_scripts_clause = _server_scripts_clause(user_message)
@@ -1856,7 +1931,7 @@ def _assemble_prompt(
 		# (skill_clause) stays intentional and is not demoted. The
 		# customizations clause is org-level too, so it sits with the org
 		# clauses - before personal, which stays last.
-		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
+		f"[Context: today is {today}{locale_clause}{versions_clause}{person_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
 		f"{ground_block}"
