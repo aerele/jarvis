@@ -30,16 +30,16 @@
 				<template v-if="kind === 'document_event' || kind === 'state_reached'">
 					<div>
 						<label class="mb-1.5 block text-xs text-ink-gray-5">Record type</label>
-						<Autocomplete
+						<Combobox
 							data-start-doctype
 							:options="doctypeSearch.options.value"
 							:loading="doctypeSearch.loading.value"
-							:modelValue="doctype ? { label: doctype, value: doctype } : null"
+							:modelValue="doctype || null"
 							placeholder="Pick a record type"
+							open-on-focus
+							open-on-click
 							@update:query="doctypeSearch.onQuery"
-							@update:modelValue="
-								(o) => (doctype = o && o.value ? String(o.value) : '')
-							"
+							@update:modelValue="(v) => (doctype = v ? String(v) : '')"
 						/>
 					</div>
 					<div v-if="kind === 'document_event'">
@@ -64,6 +64,8 @@
 						<Button
 							variant="ghost"
 							label="Connect an app first."
+							iconRight="chevron-right"
+							data-connect-app
 							@click="connectApp"
 						/>
 					</div>
@@ -156,7 +158,7 @@
 // line says to ask Jarvis. A save switches the routine off (the server does that). The secret of
 // a web address is held in this component only, shown once, and dropped on close.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Autocomplete, Button, Dialog, ErrorMessage, Select, toast } from "frappe-ui";
+import { Button, Combobox, Dialog, ErrorMessage, Select, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { searchLink } from "@/api";
 import { useLinkSearch } from "@/composables/useLinkSearch";
@@ -218,6 +220,9 @@ const madeUrl = ref("");
 const askNew = ref(false);
 const making = ref(false);
 
+// The record type is a Combobox, not an Autocomplete: the Autocomplete puts its search box in a
+// popover teleported to <body>, outside this Dialog's focus trap, so the box never took focus.
+// The Combobox's input IS the field and stays inside the Dialog.
 // 20 rows, not the 8 of a bare search: the list scrolls, and a short list hides most record types.
 const doctypeSearch = useLinkSearch((q) => searchLink("DocType", q, 20), {
 	mapper: (rows) => (rows || []).map((x) => ({ label: x.value, value: x.value })),
@@ -304,7 +309,9 @@ const note = computed(() => {
 	if (k === "schedule") return "Ask Jarvis to change the schedule.";
 	if (k === "state_reached" && !stored.value.state_reached)
 		return "Ask Jarvis to set the condition.";
-	if (k === "app_event" && !stored.value.app_event) return "Ask Jarvis to choose what to watch.";
+	// With no app at all the line is the "Connect an app first." button, not this one.
+	if (k === "app_event" && !stored.value.app_event && apps.value.length)
+		return "Ask Jarvis to choose what to watch.";
 	return "";
 });
 
