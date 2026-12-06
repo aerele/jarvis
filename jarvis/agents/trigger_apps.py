@@ -51,6 +51,7 @@ MAX_SEEN = 500
 MAX_ARGS_BYTES = 2048
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
+MAX_SETTING_CHARS = 140  # each text setting and each field name (security review finding 8)
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
 POLL_FAILED = "it could not read {0} for new events ({1})"
 NOT_READY = "it cannot use that app now"
@@ -200,6 +201,13 @@ def validate(doc) -> None:
 		or not all(isinstance(f, str) for f in fields)
 	):
 		frappe.throw(_("Name at most {0} fields of each event, as a list.").format(MAX_FIELDS))
+	for key in ("app", "action", "items", "id", "since_arg", "time"):
+		if len(config.get(key) or "") > MAX_SETTING_CHARS:
+			frappe.throw(
+				_("The start setting {0} can be at most {1} characters.").format(key, MAX_SETTING_CHARS)
+			)
+	if any(len(f) > MAX_SETTING_CHARS for f in fields):
+		frappe.throw(_("Each field name can be at most {0} characters.").format(MAX_SETTING_CHARS))
 	if not cint(doc.enabled):
 		return
 	_check_app(doc.agent, doc.routine_owner, config)

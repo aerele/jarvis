@@ -318,3 +318,31 @@ class TestAppEventOwnerCap(KindsCase):
 		for name in mine:  # now another person's: they no longer count for OWNER
 			frappe.db.set_value(ROUTINE, name, "routine_owner", OTHER, update_modified=False)
 		self.assertTrue(frappe.db.get_value(ROUTINE, self.app_routine(), "enabled"))
+
+
+class TestAppSettingLengths(KindsCase):
+	"""Finding 8: every text setting of an app event, and each field name, is 140 characters at most."""
+
+	BASE = {"app": "gmail", "action": "search_threads", "items": "threads", "id": "id"}
+
+	def said(self, config) -> str | None:
+		try:
+			trigger_apps.validate(frappe._dict(trigger_config=config, enabled=0))
+		except frappe.ValidationError as e:
+			return str(e)
+		return None
+
+	def test_each_text_setting_is_capped(self):
+		long = "x" * (trigger_apps.MAX_SETTING_CHARS + 1)
+		for key in ("app", "action", "items", "id", "since_arg", "time"):
+			with self.subTest(key=key):
+				self.assertEqual(
+					self.said({**self.BASE, key: long}),
+					f"The start setting {key} can be at most 140 characters.",
+				)
+				self.assertIsNone(self.said({**self.BASE, key: long[:-1]}))
+		self.assertEqual(
+			self.said({**self.BASE, "fields": ["subject", long]}),
+			"Each field name can be at most 140 characters.",
+		)
+		self.assertIsNone(self.said({**self.BASE, "fields": ["subject", long[:-1]]}))
