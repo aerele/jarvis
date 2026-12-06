@@ -1,0 +1,219 @@
+"""The only module of the open-item index that puts a job on a queue (design 7, S-7, B7; R1a-AC140).
+
+A job method is a dotted-path string, so this module imports none of `delta`, `rebuild`, `reconcile` and
+`purge` (no import cycle). Delta and reconcile run on `default` with a 150 s limit; a rebuild slice and a purge
+job run on `long` with a 300 s limit.
+
+The job id is `pcal2:<op>:<company hash>` with `deduplicate=True`. The hash is a plain sha256 of the company name
+(the way `keys.company_prefix` hashes it): it needs no encryption key, so a site without one keeps its
+deduplication, and the company name is never put in an id (BN-17, BN-41). RQ deduplication is a hint only: the
+single writer lock of `open_index.lock` keeps two jobs apart. A rebuild slice id also holds its build version, so a
+slice of a purged build cannot hide the first slice of the build that replaces it.
+
+A job that queues its own next step (a delta continuation, the next rebuild slice) runs while its own id is
+still in state `started`, so frappe's deduplication would drop the new job and the chain would stop. Such a call
+is detected from `frappe.local.job` and sent without a job id and without deduplication.
+
+An enqueue never passes a user. `frappe.enqueue` stores the session user of the caller, so a job runs as the user
+whose action queued it: index code does not depend on that user (S-7), and every row it writes is stamped
+`Administrator` (`state.STAMP_USER`). An enqueue that fails is logged by class and queues an `enqueue_failed`
+alert (the caller flushes it), then returns False.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+
+import frappe
+from frappe.utils.background_jobs import get_job
+
+from jarvis.payment_calendar import read_log
+from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import constants, keys, metrics
+
+PACKAGE = "jarvis.payment_calendar.open_index"
+METHODS = {
+	"delta": f"{PACKAGE}.delta.run_delta",
+	"rebuild": f"{PACKAGE}.rebuild.run_rebuild_slice",
+	"reconcile": f"{PACKAGE}.reconcile.run_reconcile",
+	"purge_rows": f"{PACKAGE}.purge.purge_rows_job",
+	"purge_sitewide": f"{PACKAGE}.purge.purge_sitewide_job",
+	"janitor": f"{PACKAGE}.purge.janitor_job",
+}
+DEFAULT_QUEUE = "default"
+LONG_QUEUE = "long"
+# Seconds. Both are shorter than the queue defaults (1,500 s on long) and longer than the job's own budget.
+DEFAULT_TIMEOUT_S = 150
+LONG_TIMEOUT_S = 300
+JOB_ID_PREFIX = "pcal2:"
+# A queued job counts as waiting only in this state of the RQ job.
+QUEUED = "queued"
+_VERSIONS_HASH_CHARS = 12
+
+
+def enqueue_delta(company: str, *, requeued: bool = False) -> bool:
+	"""Queue one delta of `company`. `requeued` is True for the single retry after a busy lock (T10).
+
+	True when a job was queued; False when deduplication or the queue refused it.
+	"""
+	return _enqueue("delta", "delta", company, DEFAULT_QUEUE, DEFAULT_TIMEOUT_S, requeued=bool(requeued))
+
+
+def enqueue_rebuild_slice(company: str, build_version: int) -> bool:
+	"""Queue the next slice of the rebuild that fills `build_version`.
+
+	The id holds the build version: after a purge, the first fill of the company has a new version and is not
+	dropped as a duplicate of a slice of the purged build that still waits in the queue (CDX-3)."""
+	return _enqueue(
+		"rebuild",
+		"rebuild",
+		company,
+		LONG_QUEUE,
+		LONG_TIMEOUT_S,
+		id_suffix=str(int(build_version)),
+		build_version=int(build_version),
+	)
+
+
+def enqueue_reconcile(company: str, full: bool) -> bool:
+	"""Queue a reconcile of `company`: the full pass or the partial one. They have separate job ids."""
+	op = "reconcile_full" if full else "reconcile"
+	return _enqueue(op, "reconcile", company, DEFAULT_QUEUE, DEFAULT_TIMEOUT_S, full=bool(full))
+
+
+def enqueue_purge_rows(company: str, versions) -> bool:
+	"""Queue the deletion of the index rows of `company` in the build versions captured at purge time (A6).
+
+	The id holds a short hash of the version set: a second purge of a re-created company, with other versions,
+	is not dropped as a duplicate of the first.
+	"""
+	ordered = sorted({int(version) for version in versions})
+	suffix = sha256(",".join(map(str, ordered)).encode()).hexdigest()[:_VERSIONS_HASH_CHARS]
+	return _enqueue(
+		"purge_rows",
+		"purge_rows",
+		company,
+		LONG_QUEUE,
+		LONG_TIMEOUT_S,
+		id_suffix=suffix,
+		versions=ordered,
+	)
+
+
+def enqueue_janitor(company: str) -> bool:
+	"""Queue the janitor: the stale builds of `company`, then the orphan sweep (after a flip, T12/T13)."""
+	return _enqueue("janitor", "janitor", company, LONG_QUEUE, LONG_TIMEOUT_S)
+
+
+def enqueue_sitewide_purge() -> bool:
+	"""Queue the site-wide purge: every company that has an Index State row (a site-wide Transaction Deletion Record).
+
+	One id for the site (Frappe adds the site name), so a burst of events queues one job. True when queued; False
+	when deduplication dropped it or the queue refused it (a refusal also queues an `enqueue_failed` alert)."""
+	return _dispatch(
+		"purge_sitewide",
+		METHODS["purge_sitewide"],
+		"",
+		LONG_QUEUE,
+		LONG_TIMEOUT_S,
+		job_id=f"{JOB_ID_PREFIX}purge_sitewide:{read_log.SITE_DIGEST}",
+		kwargs={},
+	)
+
+
+def major() -> str:
+	"""The installed Frappe major as a string, for example "16"."""
+	return str(frappe.__version__).split(".", 1)[0]
+
+
+def stale_after() -> timedelta:
+	"""How long a queued job may wait before it counts as a backlog (G-4a). An unknown major uses the longer limit."""
+	return constants.STALE_AFTER.get(major()) or max(constants.STALE_AFTER.values())
+
+
+def _enqueue(
+	op: str, module: str, company: str, queue: str, timeout: int, *, id_suffix: str = "", **kwargs
+) -> bool:
+	method = METHODS[module]
+	job_id = None
+	if not _is_own_continuation(method, company):
+		job_id = f"{JOB_ID_PREFIX}{op}:{company_hash(company)}" + (f":{id_suffix}" if id_suffix else "")
+		_check_backlog(job_id, company)
+	return _dispatch(
+		op, method, company, queue, timeout, job_id=job_id, kwargs={"company": company, **kwargs}
+	)
+
+
+def company_hash(company: str) -> str:
+	"""A plain sha256 prefix of the company name, for a job id: no key needed, no name in the id."""
+	return sha256(company.encode()).hexdigest()[: keys.DIGEST_LENGTH]
+
+
+def _dispatch(op: str, method: str, company: str, queue: str, timeout: int, *, job_id, kwargs: dict) -> bool:
+	identity = {"job_id": job_id, "deduplicate": True} if job_id else {}
+	try:
+		queued = frappe.enqueue(
+			method,
+			queue=queue,
+			timeout=timeout,
+			# The caller's own transaction decides what is committed; no job row waits for a commit here.
+			enqueue_after_commit=False,
+			**identity,
+			**kwargs,
+		)
+	except TIMEOUTS:
+		raise
+	except Exception as exc:
+		# The class only: the text of a queue error may hold a company name.
+		frappe.logger("payment_calendar").warning(
+			"pcal2_enqueue failed op=%s class=%s", op, type(exc).__name__
+		)
+		_alert_enqueue_failed(op, company)
+		return False
+	return queued is not None
+
+
+def _alert_enqueue_failed(op: str, company: str) -> None:
+	try:
+		metrics.queue_alert("enqueue_failed", company, f"enqueue_failed op={op}")
+	except Exception:
+		pass  # the log line above is the record; an alert must never turn a failed enqueue into an error
+
+
+def _is_own_continuation(method: str, company: str) -> bool:
+	"""True when the code runs inside a job of the same method for the same company."""
+	job = getattr(frappe.local, "job", None)
+	if not job:
+		return False
+	return job.get("method") == method and (job.get("kwargs") or {}).get("company") == company
+
+
+def _check_backlog(job_id: str, company: str) -> None:
+	"""Queue a `queue_backlog` alert when a job with this id has waited in the queue past STALE_AFTER.
+
+	The alert is only stored (`metrics.queue_alert`); the caller's job flushes it after its own commit. A lookup
+	failure never stops the enqueue.
+	"""
+	try:
+		job = get_job(job_id)
+		if job is None or _status(job) != QUEUED or job.enqueued_at is None:
+			return
+		if _age(job.enqueued_at) > stale_after():
+			metrics.queue_alert("queue_backlog", company, "job waits past stale limit")
+	except TIMEOUTS:
+		raise
+	except Exception:
+		return
+
+
+def _status(job) -> str:
+	status = job.get_status(refresh=False)
+	return str(getattr(status, "value", status))
+
+
+def _age(enqueued_at: datetime) -> timedelta:
+	"""Age of an RQ timestamp. RQ 1.x stores naive UTC, RQ 2.x an aware datetime."""
+	if enqueued_at.tzinfo is None:
+		enqueued_at = enqueued_at.replace(tzinfo=timezone.utc)
+	return datetime.now(timezone.utc) - enqueued_at

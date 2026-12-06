@@ -1,0 +1,245 @@
+"""Purge of the open-item index: one company, a whole site, the Redis keys and the janitor job (design 5 Purge,
+G-3a, A6, B4; plan T13, BN-17, BN-37).
+
+`purge_in_transaction(company)` runs in the CALLER's transaction (a Company delete, a Transaction Deletion
+Record). It locks the Index State row first (`SELECT ... FOR UPDATE`, the order of the writer: Index State, then
+Book Month, so a delta that holds the row and has bumped a book makes the purge wait, never deadlock), deletes the
+Index State row and the company's Book Month rows, and captures the build versions the company has. After the
+commit it queues `purge_rows_job` for those versions, always (the job also clears the company's Redis keys, so no
+Redis scan runs in a request). A database error propagates, so the caller fails as one unit and nothing is queued.
+
+The rows of the three big tables go in the job, by (company, build_version in the captured versions) and never by
+company alone: a company created again before the job runs has a new build version, and that build stays (A6).
+A lost job is covered by the orphan sweep of the janitor (`janitor_job`, T12).
+
+`purge_rows_job` has a time budget (`PURGE_SLICE_S`): past it the job queues itself again for the same versions and
+stops (every delete is idempotent). It writes one `purge` metrics line per run. A job that cannot be queued, and a
+Redis purge that fails, each queue an alert (`enqueue_failed`, `purge_failed`).
+
+The Redis purge is its own SCAN loop on the company prefix (`keys.company_prefix`). `frappe.cache.keys`,
+`get_keys` and `delete_keys` are never used: they run `KEYS`, which blocks Redis (G-3a).
+
+Every handler is inert without work: no Index State table (B4) or no state row of the company means no write, no
+job and no Redis call.
+"""
+
+import time
+
+import frappe
+
+from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import jobs, keys, metrics, state
+from jarvis.payment_calendar.open_index.constants import (
+	DELETE_CHUNK,
+	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_OPEN_DAY,
+	DOCTYPE_OPEN_ITEM,
+	DOCTYPE_OUTLIER,
+	DOCTYPE_STATE,
+)
+
+STATE_TABLE = f"tab{DOCTYPE_STATE}"
+MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
+INDEX_TABLES = (f"tab{DOCTYPE_OPEN_ITEM}", f"tab{DOCTYPE_OPEN_DAY}", f"tab{DOCTYPE_OUTLIER}")
+SCAN_COUNT = 500
+# Seconds. A purge job runs on `long` with a 300 s limit (`jobs.LONG_TIMEOUT_S`); it stops with room to spare.
+PURGE_SLICE_S = 240
+# `SCAN MATCH` glob characters. The prefix holds none today; escaped all the same, so no name can widen the match.
+_GLOB = str.maketrans({char: f"\\{char}" for char in "\\*?[]"})
+
+
+def purge_in_transaction(company: str) -> list[int] | None:
+	"""Delete the Index State row and the Book Month rows of `company` in the caller's transaction.
+
+	Return None when there is nothing to purge (no state table, no company, no state row): no write, no job.
+	Otherwise return the sorted build versions of the company and queue, after the commit, the row job (which also
+	clears Redis). A rollback queues nothing.
+	"""
+	if not company or not frappe.db.table_exists(DOCTYPE_STATE):
+		return None
+	if not frappe.db.sql(
+		f"SELECT name FROM `{STATE_TABLE}` WHERE name = %s", (company,)
+	):  # nosemgrep: frappe-sql-format-injection -- constant table name
+		return None
+	locked = frappe.db.sql(
+		f"SELECT build_version, building_version FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",  # nosemgrep: frappe-sql-format-injection -- constant table name
+		(company,),
+	)
+	if not locked:
+		return None  # gone between the read and the lock: another purge won
+	versions = _versions(company, locked[0])
+	frappe.db.sql(
+		f"DELETE FROM `{MONTH_TABLE}` WHERE company = %s", (company,)
+	)  # nosemgrep: frappe-sql-format-injection -- constant table name
+	frappe.db.sql(
+		f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,)
+	)  # nosemgrep: frappe-sql-format-injection -- constant table name
+	frappe.db.after_commit.add(lambda: _after_commit(company, versions))
+	return versions
+
+
+def has_other_states(company: str) -> bool:
+	"""True when a company other than `company` has an Index State row (a site-wide purge has work)."""
+	if not frappe.db.table_exists(DOCTYPE_STATE):
+		return False
+	return bool(
+		frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}` WHERE name != %s LIMIT 1", (company or "",))
+	)  # nosemgrep: frappe-sql-format-injection -- constant table name
+
+
+def purge_sitewide_job() -> int:
+	"""The job of a site-wide Transaction Deletion Record: purge every company that has an Index State.
+
+	The own company of the record is already gone (purged in the record's transaction). Companies go in name
+	order, each in its own transaction; the commit runs the row job and the Redis purge of that company. A
+	database error rolls back that company and propagates. Return the number of companies purged.
+	"""
+	if not frappe.db.table_exists(DOCTYPE_STATE):
+		return 0
+	frappe.db.rollback()
+	companies = [
+		row[0] for row in frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}` ORDER BY name")
+	]  # nosemgrep: frappe-sql-format-injection -- constant table name
+	purged = 0
+	for company in companies:
+		try:
+			if purge_in_transaction(company) is not None:
+				purged += 1
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- job, one company per transaction; never a request
+		except BaseException:
+			frappe.db.rollback()
+			raise
+	metrics.flush_alerts()
+	return purged
+
+
+def purge_rows_job(company: str, versions) -> int:
+	"""Clear the Redis keys of `company`, then delete its Open Item, Open Day and Outlier Term rows in the given builds.
+
+	Primary-key chunks of `DELETE_CHUNK`, one commit per chunk. The company and the version stay in the WHERE of
+	every statement (equality, never a pattern), so another company, or a newer build of this one, keeps its rows.
+	Past `PURGE_SLICE_S` the job queues itself again for the same versions (what is gone is gone) and stops.
+	Write one `purge` metrics line. Return the rows deleted.
+	"""
+	started = time.monotonic()
+	frappe.db.rollback()
+	ordered = sorted({int(version) for version in versions})
+	redis_deleted = purge_redis(company)
+	deleted, finished = _delete_rows(company, ordered, started)
+	if not finished:
+		jobs.enqueue_purge_rows(
+			company, ordered
+		)  # a refusal queues an `enqueue_failed` alert; the janitor sweeps
+	metrics.metrics_line(
+		"purge",
+		company,
+		rows=deleted,
+		versions=len(ordered),
+		redis_deleted=redis_deleted,
+		requeued=not finished,
+	)
+	metrics.flush_alerts()
+	return deleted
+
+
+def _delete_rows(company: str, versions: list[int], started: float) -> tuple[int, bool]:
+	"""Delete the rows of the versions in chunks. Return (rows deleted, True when nothing is left to do)."""
+	deleted = 0
+	for version in versions:
+		for table in INDEX_TABLES:
+			while count := delete_build_chunk(table, company, version):
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- job, one chunk per transaction; never a request
+				deleted += count
+				if time.monotonic() - started > PURGE_SLICE_S:
+					return deleted, False
+			frappe.db.rollback()  # ends the empty read that found nothing
+	return deleted, True
+
+
+def purge_redis(company: str) -> int:
+	"""Delete the Redis keys of `company`: SCAN on its prefix, never KEYS (G-3a). Return the keys deleted.
+
+	Redis that is down or fails is logged by class (never a name or a message), queues a `purge_failed` alert (the
+	job flushes it) and returns what was deleted so far: the cache token already made every old key useless, so a
+	purge of the rows must not wait for Redis. A job deadline propagates.
+	"""
+	deleted = 0
+	try:
+		pattern = keys.company_prefix(company).translate(_GLOB) + keys.SEPARATOR + "*"
+		cursor = 0
+		while True:
+			cursor, found = frappe.cache.scan(cursor=cursor, match=pattern, count=SCAN_COUNT)
+			if found:
+				frappe.cache.unlink(*found)
+				deleted += len(found)
+			if not cursor:
+				break
+	except TIMEOUTS:
+		raise
+	except Exception as exc:
+		frappe.logger("payment_calendar").warning("pcal2_purge_redis failed class=%s", type(exc).__name__)
+		metrics.queue_alert("purge_failed", company, "purge_redis_failed")
+	return deleted
+
+
+def janitor_job(company: str) -> int:
+	"""The janitor job queued after a flip: the stale builds of `company`, then the orphan sweep. Return the rows deleted.
+
+	The sweep also finishes the purge of a company whose `purge_rows_job` was lost (A6), so any later flip repairs it.
+	A company with a building build first gets `rebuild.resume_if_dead`: a janitor run also restarts a dead rebuild
+	chain (RES-M1).
+	"""
+	from jarvis.payment_calendar.open_index import (
+		rebuild,  # `rebuild` imports `jobs`; keep the cycle out of import time
+	)
+
+	row = state.get(company)
+	if row is not None and row.building_version:
+		rebuild.resume_if_dead(company, row)
+	deleted = rebuild.janitor_company(company) + rebuild.sweep_orphans()
+	metrics.flush_alerts()
+	return deleted
+
+
+def _versions(company: str, pointers) -> list[int]:
+	"""The build versions of the company: both pointers (but 0) and every version that has an index row.
+
+	The pointers come from the locked row. The row versions come from the leading `(company, build_version)` of
+	the indexes (no scan of other companies).
+	"""
+	versions = {int(version) for version in pointers if version}
+	for table in INDEX_TABLES:
+		rows = frappe.db.sql(
+			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
+		)  # nosemgrep: frappe-sql-format-injection -- constant table names
+		versions.update(int(row[0]) for row in rows if row[0])
+	return sorted(versions)
+
+
+def _after_commit(company: str, versions: list[int]) -> None:
+	"""Queue the purge job once, always: it deletes the rows and clears Redis. A refusal is an alert, not an error."""
+	jobs.enqueue_purge_rows(
+		company, versions
+	)  # an enqueue error is logged by class and alerted inside `jobs`
+	metrics.flush_alerts()
+
+
+def delete_build_chunk(table: str, company: str, version: int) -> int:
+	"""Delete up to `DELETE_CHUNK` rows by primary key; the company and the build stay in the WHERE.
+
+	The one chunk delete of the index: the purge job, the janitor and the orphan sweep all call it. The caller
+	commits. Return the rows found (0: nothing left)."""
+	names = [
+		row[0]
+		for row in frappe.db.sql(
+			f"SELECT name FROM `{table}` WHERE company = %s AND build_version = %s LIMIT %s",  # nosemgrep: frappe-sql-format-injection -- constant table names
+			(company, version, DELETE_CHUNK),
+		)
+	]
+	if names:
+		frappe.db.sql(
+			f"DELETE FROM `{table}` WHERE name IN %(names)s AND company = %(company)s "  # nosemgrep: frappe-sql-format-injection -- constant table names
+			"AND build_version = %(version)s",
+			{"names": names, "company": company, "version": version},
+		)
+	return len(names)
