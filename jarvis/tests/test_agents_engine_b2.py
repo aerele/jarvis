@@ -89,6 +89,7 @@ class TestPauseInsideARun(EngineCase):
 		self.assertEqual(row.status, "stopped")
 		self.assertEqual(row.error, user_agents.PAUSED_SENTENCE)
 		self.assertEqual(self.todos(), 2)
+		self.assertEqual([s.status for s in self.steps_of(run)], ["ok", "skipped"])
 
 	def test_an_unreadable_switch_stops_the_run_too(self):
 		routine = self.routine(self.list_step())

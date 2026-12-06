@@ -531,6 +531,8 @@ def _paused(run: str) -> bool:
 	``user_agents.is_paused`` fails closed: an unreadable switch stops the run too."""
 	if not user_agents.is_paused():
 		return False
+	# An approved run that never resumed: its waiting step did not run.
+	frappe.db.set_value(RUN_STEP, {"run": run, "status": "waiting"}, "status", "skipped")
 	_finish(run, "stopped", _(user_agents.PAUSED_SENTENCE))
 	return True
 
