@@ -77,8 +77,8 @@ describe("AgentRoutinesSection", () => {
 		await flushPromises();
 		expect(api.listRoutines).toHaveBeenCalledWith("a1");
 		expect(w.text()).toContain("Routine r1");
-		// a switched-off routine says Paused, a switched-on one says when it runs
-		expect(w.text()).toContain("Paused");
+		// a switched-off routine says Off, a switched-on one says when it runs
+		expect(w.text()).toContain("Off");
 		expect(w.text()).not.toContain("When you run it");
 	});
 
@@ -89,7 +89,7 @@ describe("AgentRoutinesSection", () => {
 		});
 		await flushPromises();
 		expect(w.text()).toContain("When you run it");
-		expect(w.text()).not.toContain("Paused");
+		expect(w.text()).not.toContain("Off");
 	});
 
 	it("a routine that needs a clearer step or asks first says so in its line", async () => {
