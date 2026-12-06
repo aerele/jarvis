@@ -275,4 +275,4 @@ class TestStateChangingEndpointsArePostOnly(FrappeTestCase):
 			private_network.save_public_address,
 		):
 			with self.subTest(fn=fn.__name__):
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])

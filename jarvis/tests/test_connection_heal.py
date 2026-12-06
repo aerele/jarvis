@@ -196,7 +196,9 @@ class TestTriggers(_HealCase):
 	def test_the_ping_is_a_guest_post(self):
 		# admin's ping carries no session: without allow_guest it would be refused with a 403
 		self.assertIn(connection_heal.nudge, frappe.guest_methods)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[connection_heal.nudge], ["POST"])
+		self.assertEqual(
+			list(frappe.allowed_http_methods_for_whitelisted_func[connection_heal.nudge]), ["POST"]
+		)
 
 	def test_the_chat_gate_hands_admins_answer_to_the_heal(self):
 		from jarvis import account

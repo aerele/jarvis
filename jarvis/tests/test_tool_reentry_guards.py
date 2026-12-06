@@ -151,7 +151,7 @@ class TestPostOnlyEndpoints(_RequestRestoring):
 			with self.subTest(path=path):
 				fn = frappe.get_attr(path)
 				self.assertIn(fn, frappe.whitelisted)
-				self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+				self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_get_is_rejected_and_post_passes(self):
 		for path in POST_ONLY:

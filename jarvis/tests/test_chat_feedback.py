@@ -171,7 +171,7 @@ class TestSubmitFeedback(_FeedbackTestCase):
 	def test_is_post_only(self):
 		"""It writes, and the delivery is queued for after the commit: reached over
 		GET the rating would be rolled back and never sent."""
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[submit_feedback], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[submit_feedback]), ["POST"])
 
 
 if __name__ == "__main__":

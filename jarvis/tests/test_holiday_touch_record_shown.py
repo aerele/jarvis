@@ -68,7 +68,7 @@ class _Case(_Base):
 class TestEndpointShape(_Case):
 	def test_it_is_a_post_only_whitelisted_endpoint_with_no_arguments(self):
 		self.assertIn(api.record_shown, frappe.whitelisted)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[api.record_shown], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[api.record_shown]), ["POST"])
 		self.assertEqual(api.record_shown.__code__.co_argcount, 0)
 		self.assertNotIn(api.record_shown, frappe.guest_methods)
 
