@@ -508,12 +508,17 @@ def _admit(agent_name: str, user: str) -> str | None:
 		receipt = door.admit(agent_name, user, kind="channel")
 	except (frappe.PermissionError, frappe.ValidationError) as exc:
 		return _refusal(exc)
+	# The counted run is given back on every way out but admission (F7: a DB error too).
+	admitted = False
 	try:
 		row = frappe.db.get_value(AGENT, agent_name, ["enabled", "sync_status"], as_dict=True)
 		user_agents.refuse_unusable(row or frappe._dict())
+		admitted = True
 	except user_agents.UserAgentUnavailableError as exc:
-		door.refund(receipt)
 		return _refusal(exc)
+	finally:
+		if not admitted:
+			door.refund(receipt)
 	return None
 
 

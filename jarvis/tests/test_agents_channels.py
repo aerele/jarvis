@@ -242,6 +242,16 @@ class TestChannelLink(UserAgentCase):
 		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Synced")
 		self.assertTrue(self.session()["linked"])
 
+	def test_a_read_error_after_admission_gives_the_run_back(self):
+		# F7: the counted run never leaks, whatever fails between admission and the answer.
+		self.link()
+		with (
+			patch.object(user_agents, "refuse_unusable", side_effect=RuntimeError("database lost")),
+			self.assertRaises(RuntimeError),
+		):
+			self.session()
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+
 	def test_agent_disable_stops_next_message(self):
 		self.link()
 		self.session()
