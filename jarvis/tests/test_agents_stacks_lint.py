@@ -10,6 +10,7 @@ import copy
 import json
 import unittest
 
+from jarvis.agents import contract
 from jarvis.agents.stacks import lint, model, semver
 
 SKILL = model.render_skill(
@@ -210,8 +211,16 @@ class TestL3Clash(unittest.TestCase):
 		self.assertTrue(_rules(lint.lint(_stack(), ctx), "L3", "error"))
 
 	def test_whole_slugs_are_compared(self):
-		# site.a + skill b-c and site.a-b + skill c give the same file name.
-		self.assertEqual(model.skill_slug("site.a", "b-c"), model.skill_slug("site.a-b", "c"))
+		# The wire key drops the stack name's hyphens, so the stack of a slug is never unclear.
+		self.assertEqual(model.skill_slug("site.a-b", "c"), "stk-ab-c")
+		self.assertNotEqual(model.skill_slug("site.a", "b-c"), model.skill_slug("site.a-b", "c"))
+
+	def test_the_stack_key_is_one_wire_segment(self):
+		self.assertEqual(model.stack_key("site.collections-tone"), "collectionstone")
+		self.assertEqual(model.stack_key("aerele.finance"), "finance")
+		self.assertTrue(contract.STACK_KEY_RE.fullmatch(model.stack_key("site.a-1-b")))
+		slug = model.skill_slug("site.collections-tone", "polite-reminder")
+		self.assertEqual(contract.STACK_SKILL_RE.fullmatch(slug).group(1), "collectionstone")
 
 
 class TestL4DeclaredAgainstUsed(unittest.TestCase):

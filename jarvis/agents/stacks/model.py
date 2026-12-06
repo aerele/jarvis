@@ -75,13 +75,20 @@ def split_id(stack_id) -> tuple[str, str] | None:
 	return (match.group(1), match.group(2)) if match else None
 
 
-def skill_slug(stack_id: str, skill: str) -> str:
-	"""The file name an agent gets for a stack skill: ``stk-<stack>-<skill>``. ``<stack>`` is
-	the name after ``aerele.`` or ``site.``, so an Aerele stack and a site copy with the same
-	name give the same slug (lint L3 refuses the pair on one agent)."""
+def stack_key(stack_id) -> str:
+	"""The stack's ONE-segment key on the wire (contract 1.70 ``STACK_KEY_RE``: lower-case
+	letters and digits only): the name after ``aerele.`` or ``site.`` without its hyphens, so
+	``site.collections-tone`` is ``collectionstone``. Fleet counts the 8-per-stack cap by this
+	key, so it must not hold a hyphen. An Aerele stack and a site copy with the same name, or
+	``site.a-b`` and ``site.ab``, share a key: one agent never gets both (``pins``)."""
 	parts = split_id(stack_id)
 	name = parts[1] if parts else str(stack_id or "")
-	return f"{STACK_SKILL_PREFIX}{name}-{skill}"
+	return name.replace("-", "")
+
+
+def skill_slug(stack_id: str, skill: str) -> str:
+	"""The file name an agent gets for a stack skill: ``stk-<key>-<skill>`` (``stack_key``)."""
+	return f"{STACK_SKILL_PREFIX}{stack_key(stack_id)}-{skill}"
 
 
 def slug_ok(slug: str) -> bool:

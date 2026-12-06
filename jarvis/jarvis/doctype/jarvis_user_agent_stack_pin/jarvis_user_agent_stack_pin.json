@@ -1,0 +1,78 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-06 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "stack",
+  "stack_id",
+  "version",
+  "stack_version",
+  "enabled",
+  "pinned_on"
+ ],
+ "fields": [
+  {
+   "fieldname": "stack",
+   "fieldtype": "Data",
+   "label": "Stack",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1,
+   "description": "The Jarvis Agent Stack this agent uses. A plain name, so the stack's owner can still delete it."
+  },
+  {
+   "fieldname": "stack_id",
+   "fieldtype": "Data",
+   "label": "Stack id",
+   "read_only": 1,
+   "description": "The stack's id (site.<name>) when it was pinned."
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Data",
+   "label": "Version",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1,
+   "description": "The published version the agent uses, such as 1.2.0. It changes only when the owner accepts an update."
+  },
+  {
+   "fieldname": "stack_version",
+   "fieldtype": "Data",
+   "label": "Stack version record",
+   "reqd": 1,
+   "read_only": 1,
+   "description": "The Jarvis Agent Stack Version row of that version."
+  },
+  {
+   "default": "1",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "On",
+   "in_list_view": 1,
+   "read_only": 1,
+   "description": "Off: the agent keeps the stack pinned but does not get it."
+  },
+  {
+   "fieldname": "pinned_on",
+   "fieldtype": "Datetime",
+   "label": "Pinned on",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-06 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis User Agent Stack Pin",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -202,6 +202,17 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.stacks.api",
+	"The stacks one agent uses (M-126 pins): its owner only, keyed by agent name, stack name and session user; the stack must be one the owner may use; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    list_agent_stacks
+    add_agent_stack
+    change_agent_stack
+    remove_agent_stack
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_web",
 	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
 	"""

@@ -45,7 +45,7 @@
    "unique": 1,
    "read_only": 1,
    "in_list_view": 1,
-   "description": "site.<name>. Set once, never changes. Skill files are stk-<name>-<skill>."
+   "description": "site.<name>. Set once, never changes. Skill files are stk-<name without hyphens>-<skill>."
   },
   {
    "fieldname": "description",
@@ -172,7 +172,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 10:00:00.000000",
+ "modified": "2026-12-06 13:05:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Agent Stack",

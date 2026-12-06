@@ -28,6 +28,7 @@
   "connector_actions",
   "skills_json",
   "own_skills",
+  "stack_pins",
   "test_questions",
   "memory_enabled",
   "routines_enabled",
@@ -220,6 +221,14 @@
    "label": "Skills",
    "options": "Jarvis User Agent Skill",
    "description": "The agent's own skills, at most 20. Each is a copy: later edits to a Jarvis skill do not change it."
+  },
+  {
+   "fieldname": "stack_pins",
+   "fieldtype": "Table",
+   "label": "Stacks",
+   "options": "Jarvis User Agent Stack Pin",
+   "read_only": 1,
+   "description": "The site stacks this agent uses, each at the version its owner accepted. Changed on the agent's Abilities tab."
   },
   {
    "fieldname": "test_questions",
@@ -524,7 +533,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 12:00:00.000000",
+ "modified": "2026-12-06 13:05:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

@@ -63,8 +63,11 @@ def new_stack_id(stack_name) -> str:
 	while slug.startswith(model.RESERVED_NAME_PREFIX):
 		slug = slug[len(model.RESERVED_NAME_PREFIX) :]
 	slug = slug[: model.MAX_STACK_NAME].strip("-") or "stack"
+	# system context: ids of every owner's stacks. Two stacks never share a wire key
+	# (``model.stack_key``: ``site.a-b`` and ``site.ab`` would), so one agent can pin both.
+	taken = {model.stack_key(i) for i in frappe.get_all(STACK, pluck="stack_id") if i}
 	candidate, n = f"{model.SITE}.{slug}", 1
-	while frappe.db.exists(STACK, {"stack_id": candidate}):
+	while model.stack_key(candidate) in taken:
 		n += 1
 		tail = f"-{n}"
 		candidate = f"{model.SITE}.{slug[: model.MAX_STACK_NAME - len(tail)].strip('-')}{tail}"

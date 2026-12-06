@@ -52,6 +52,15 @@ class JarvisAgentStack(NotRenamable, Document):
 		store.check_into(self)
 		self._mark_changed()
 
+	def on_update(self):
+		before = self.get_doc_before_save()
+		if before and _share_of(before) != _share_of(self):
+			from jarvis.agents.stacks import pins
+
+			# Who may use it changed: agents that pin it are pushed again, so a person who lost
+			# the share loses the stack's skills on their agent (STK-3).
+			pins.on_stack_changed(self.name)
+
 	def on_trash(self):
 		store.refuse_tool_write()
 		if frappe.session.user not in (self.owner, "Administrator"):
@@ -60,6 +69,12 @@ class JarvisAgentStack(NotRenamable, Document):
 		# newest version goes first, or that link would block deleting the version.
 		frappe.db.set_value(self.doctype, self.name, "latest_version", None, update_modified=False)
 		store.delete_versions(self.name)
+
+	def after_delete(self):
+		from jarvis.agents.stacks import pins
+
+		# Agents that pin it are pushed again without it; their pins stay and say why (STK-3).
+		pins.on_stack_changed(self.name)
 
 	def _validate_owner(self):
 		owner = self.owner or frappe.session.user
@@ -89,6 +104,13 @@ class JarvisAgentStack(NotRenamable, Document):
 			return
 		if store.content_signature(before) != store.content_signature(self):
 			self.has_changes = 1
+
+
+def _share_of(doc) -> tuple:
+	return (
+		doc.get("visibility"),
+		tuple(sorted((r.get("principal_type"), r.get("principal")) for r in doc.get("access") or [])),
+	)
 
 
 def get_permission_query_conditions(user=None, doctype=None) -> str:
