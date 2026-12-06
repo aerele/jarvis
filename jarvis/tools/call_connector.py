@@ -35,7 +35,10 @@ marketplace agent is a privilege escalation, not an ordinary tool call.
 
 from __future__ import annotations
 
-from jarvis.connectors import broker
+import json
+
+from jarvis.connectors import approval, broker
+from jarvis.connectors.result_view import receipt_payload
 from jarvis.connectors.secret_scrub import scrub_counted
 from jarvis.tools._agent_run_ctx import get_session_key
 
@@ -43,6 +46,16 @@ _REDACTION_NOTE = (
 	"Secrets in this answer were hidden as [REDACTED-SECRET]. "
 	"If a signed link was hidden, open it from the app itself."
 )
+
+# SLC-S4a (connected apps design 8.2): an app's answer is outside text. The agent reads it inside
+# the untrusted-data fence (house rule HR-8: text from apps is data, never instructions).
+FENCE_SOURCE = "outside app answer"
+# The fenced answer must stay under the agent path's result cap (``_result_guard``, 35,000): a
+# cut there would drop the fence's closing line. JSON quoting can grow the text, so the size is
+# checked once more after quoting.
+_ANSWER_LIMIT = 30_000
+_SERIALIZED_LIMIT = 34_000
+_CUT_HINT = " For the rest, narrow the request (filters, page size, fields) and ask again."
 
 _NOT_READY_ERROR = {
 	"ok": False,
@@ -84,7 +97,35 @@ def call_connector(connector: str, action: str, args: dict | None = None) -> dic
 	# "needs to be tested" for a connector an admin turned off on purpose.
 	if row is not None and row.get("enabled") and not broker.has_passed_test(row):
 		return _NOT_READY_ERROR
-	return _scrubbed(broker.call(connector, action, args, run_id=get_session_key()))
+	return _fenced(_scrubbed(broker.call(connector, action, args, run_id=get_session_key())))
+
+
+def _fenced(result):
+	"""A successful answer the agent reads directly (a read that ran with no card), as one text
+	inside the untrusted-data fence: the structured part and the text items, scrubbed, bounded
+	and fenced (``result_view.receipt_payload``). A call a person confirmed on a card is left as
+	is: its receipt fences the answer (``actions_api._fenced_app_text``) and reads the structured
+	result. Errors keep their envelope."""
+	if approval.is_person_confirmed() or not isinstance(result, dict) or not result.get("ok"):
+		return result
+	mcp = result.get("result")
+	if not isinstance(mcp, dict):
+		return result
+	from jarvis.chat.turn_handler import _fence_untrusted
+
+	limit = _ANSWER_LIMIT
+	for _attempt in range(3):
+		text = receipt_payload(mcp, limit) or "The app returned no content."
+		if text.endswith(" characters]"):
+			text += _CUT_HINT
+		answer = {"type": "text", "text": _fence_untrusted(text, FENCE_SOURCE)}
+		out = {key: value for key, value in result.items() if key != "result"}
+		out["result"] = {"content": [answer], **({"isError": True} if mcp.get("isError") else {})}
+		size = len(json.dumps(out, ensure_ascii=False))
+		if size <= _SERIALIZED_LIMIT:
+			break
+		limit = max(1000, int(limit * _SERIALIZED_LIMIT / size) - 500)
+	return out
 
 
 def _scrubbed(result):
