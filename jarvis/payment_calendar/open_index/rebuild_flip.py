@@ -1,0 +1,474 @@
+"""Full rebuild of the open-item index, part 2: replay, flip, janitor (design 4.2, E-o, A2, A3; plan T12).
+
+`rebuild.py` fills the building build (phases 1 and 2) and stops at phase `replay`. This module then:
+
+1. REPLAY: `delta.run_delta(company, target=building_version)` brings the building build up to date with the
+   changes made since `rebuild_start`. The delta keeps its own cursors, its own seen-set and its own reached
+   watermarks in `rebuild_checkpoint["replay"]` (BN-34). It holds the writer lock only inside one run, so the
+   current build stays fresh between runs. It never queues a job: on `continue` or `busy` the rebuild slice
+   queues the next REBUILD slice (the caller of `replay_slice`).
+2. RECOMPUTE: a side that was empty when the window was chosen and got its first invoice during the rebuild
+   (`window_recompute`, BN-31) gets its window and outlier terms now.
+3. FINAL STEP, in ONE writer-lock tenure: a last catch-up run with the HELD lock, then the flip in a new fenced
+   transaction. The lock is not let go between the two, so no delta of the current build can run in between.
+4. FLIP: one UPDATE of Index State makes the building build the current one. A reader sees the old pointers or the
+   new ones, never a mix.
+
+The JANITOR deletes the rows of the builds that are neither current nor building, in primary-key batches, taking
+the writer lock and re-reading the pointers before EACH batch (a rebuild may start between two batches). The orphan
+sweep (`sweep_orphans`) does the same for companies whose Index State is gone (a purge whose job was lost): it
+deletes only the (company, build_version) pairs it captured when it started (A6).
+
+`rebuild.py` imports this module; this module reads through `rebuild_reads` and imports `delta` only inside a function
+(`delta` imports `rebuild`, which imports this module).
+"""
+
+import json
+import time
+from datetime import datetime
+
+import frappe
+from frappe.utils import add_months, get_datetime, now_datetime
+
+from jarvis.payment_calendar.open_index import change_sources, jobs, state, writer
+from jarvis.payment_calendar.open_index import rebuild_reads as reads
+from jarvis.payment_calendar.open_index.constants import (
+	DOCTYPE_STATE,
+	INVOICE_DOCTYPE,
+	OVERLAP,
+	REBUILD_SLICE_S,
+	SIDES,
+)
+from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
+from jarvis.payment_calendar.open_index.purge import delete_build_chunk
+from jarvis.payment_calendar.open_index.voucher_build import BuildResult
+
+# Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
+CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"
+# `janitor_job` runs `janitor_company` and then `sweep_orphans`: two budgets under the 300 s job limit (RES-m4).
+JANITOR_SLICE_S = 120
+CATCH_UP_ROUNDS = 3  # catch-up runs inside one lock tenure before the slice lets go and tries again
+STATE_TABLE = f"tab{DOCTYPE_STATE}"
+_INDEX_TABLES = (writer.ITEM_TABLE, writer.DAY_TABLE, writer.OUTLIER_TABLE)
+
+
+# -- public API -------------------------------------------------------------------------------
+
+
+def replay_slice(company: str, build_version: int) -> str:
+	"""One replay slice of the rebuild of `build_version`. Return `FLIPPED`, `CONTINUE`, `BUSY`, `STALE` or `LOST`.
+
+	`CONTINUE` and `BUSY`: the caller queues the next REBUILD slice. A deadlock (`WriteConflict`) runs the whole
+	slice again from the committed checkpoint. Any other error propagates; the caller alerts it and keeps the
+	building build (the old build keeps serving).
+	"""
+	try:
+		return writer.retry_slice(lambda: _Replay(company, build_version).run())
+	except WriterBusy:
+		return BUSY
+	except LockLost:
+		frappe.db.rollback()
+		return LOST
+
+
+def janitor() -> int:
+	"""Delete the rows of every stale build of every company, then the orphans. Return the rows deleted."""
+	frappe.db.rollback()
+	companies = [
+		row[0] for row in frappe.db.sql(f"SELECT name FROM `{STATE_TABLE}`")
+	]  # nosemgrep: frappe-sql-format-injection -- constant table name
+	return sum(janitor_company(company) for company in companies) + sweep_orphans()
+
+
+def janitor_company(company: str) -> int:
+	"""Delete the rows of the builds of `company` that are neither current nor building. Return the rows deleted.
+
+	Each batch runs under the writer lock after `begin_write` re-read the pointers: a build that became the
+	building one since the sweep began is never touched. A lost fence stops this company. A busy lock, or the
+	end of `JANITOR_SLICE_S`, queues the janitor job again and stops (RES-m4).
+	"""
+	frappe.db.rollback()
+	row = state.get(company)
+	if row is None:
+		return 0
+	live = {row.build_version, row.building_version}
+	deadline = time.monotonic() + JANITOR_SLICE_S
+	deleted = 0
+	for table, version in _versions_of(company, exclude=live):
+		while True:
+			count = _guarded_batch(company, table, version)
+			if not count:
+				break
+			deleted += count
+			if time.monotonic() >= deadline:
+				jobs.enqueue_janitor(company)  # what is left goes in the next run
+				return deleted
+		if count is None:
+			return deleted
+	return deleted
+
+
+def sweep_orphans() -> int:
+	"""Delete the index rows of companies with no Index State. Return the rows deleted.
+
+	Only the (company, build_version) pairs captured at the start are deleted (A6): a build written after the
+	start has another version and stays. Before each batch the state is read again; if it appeared, the
+	company is left alone. At the end of `JANITOR_SLICE_S` the janitor job is queued again (for the company at
+	hand: its own state is gone, so that run goes straight to this sweep) and the sweep stops (RES-m4).
+	"""
+	frappe.db.rollback()
+	pairs = _captured_pairs()
+	deadline = time.monotonic() + JANITOR_SLICE_S
+	deleted = 0
+	for company, version in sorted(pairs):
+		for table in _INDEX_TABLES:
+			while state.get(company) is None:
+				count = delete_build_chunk(table, company, version)
+				frappe.db.commit()
+				if not count:
+					break
+				deleted += count
+				if time.monotonic() >= deadline:
+					jobs.enqueue_janitor(company)
+					return deleted
+	return deleted
+
+
+# -- replay slice -----------------------------------------------------------------------------
+
+
+class _Replay:
+	"""One replay slice: replay run, window recompute, then the final catch-up and flip."""
+
+	def __init__(self, company: str, build_version: int):
+		self.company = company
+		self.build_version = build_version
+		self.started = time.monotonic()
+
+	def run(self) -> str:
+		frappe.db.rollback()  # the reads of the run must see what is committed now
+		row = state.get(self.company)
+		if row is None:
+			return LOST
+		if row.building_version != self.build_version:
+			return STALE
+		self._touch_heartbeat()
+		outcome = self._replay_run(lock=None)
+		if outcome != "done":
+			return outcome
+		self._recompute_windows()
+		return self._final_step()
+
+	def _touch_heartbeat(self) -> None:
+		"""The replay is alive: the site slot and `resume_if_dead` read the heartbeat (RES-m5). Best effort."""
+		try:
+			with writer_lock(self.company) as lock:
+				row = state.begin_write(lock)
+				if row.building_version != self.build_version:
+					frappe.db.rollback()
+					return
+				state.save(lock, row, {"building_heartbeat": now_datetime()})
+				lock.assert_held()
+				frappe.db.commit()
+		except (WriterBusy, LockLost):
+			frappe.db.rollback()  # a delta runs: the run below is alive too
+
+	def _replay_run(self, lock) -> str:
+		"""`run_delta` into the building build. Its `done` is returned as "done"; the others as slice outcomes."""
+		from jarvis.payment_calendar.open_index import delta  # a cycle at import time: delta imports rebuild
+
+		outcome = delta.run_delta(self.company, target=self.build_version, lock=lock)
+		if outcome.deferred:
+			self._remember_deferred(lock, outcome.deferred)
+		status = outcome.status
+		return {delta.DONE: "done", delta.CONTINUE: CONTINUE, delta.BUSY: BUSY}.get(status, status)
+
+	def _remember_deferred(self, lock, count: int) -> None:
+		"""A party too large for a replay slice is left to a reconcile job; the flip queues it (the replay never
+		does). The count is kept in the checkpoint, which the next replay run and the flip read again."""
+		if lock is None:
+			with writer_lock(self.company) as own:
+				self._save_deferred(own, count)
+		else:
+			self._save_deferred(lock, count)
+
+	def _save_deferred(self, lock, count: int) -> None:
+		row = state.begin_write(lock)
+		if row.building_version != self.build_version:
+			frappe.db.rollback()
+			return
+		checkpoint = dict(row.rebuild_checkpoint or {})
+		checkpoint["deferred"] = checkpoint.get("deferred", 0) + count
+		state.save(lock, row, {"rebuild_checkpoint": checkpoint})
+		lock.assert_held()
+		frappe.db.commit()
+
+	# -- window recompute (BN-31) -------------------------------------------------------------
+
+	def _recompute_windows(self) -> None:
+		frappe.db.rollback()
+		sides = (state.get(self.company).rebuild_checkpoint or {}).get("window_recompute") or []
+		if not sides:
+			return
+		with writer_lock(self.company) as lock:
+			for side in sides:
+				_SideWindow(lock, self.company, self.build_version, side).recompute()
+
+	# -- final step ---------------------------------------------------------------------------
+
+	def _final_step(self) -> str:
+		"""Catch up and flip in ONE lock tenure; an unfinished catch-up lets go and asks for another slice."""
+		reached = None
+		with writer_lock(self.company) as lock:
+			for _ in range(CATCH_UP_ROUNDS):
+				if time.monotonic() - self.started >= REBUILD_SLICE_S:
+					break
+				frappe.db.rollback()
+				outcome = self._replay_run(lock=lock)
+				if outcome != "done":
+					return outcome
+				row = state.begin_write(lock)
+				verdict = self._verdict(row, reached)
+				if verdict == FLIPPED:
+					_Flip(lock, row).run()  # commits
+					return FLIPPED
+				if verdict:
+					frappe.db.rollback()
+					return verdict
+				reached = dict(_reached(row))
+				frappe.db.rollback()  # ends the row lock; the lock itself stays
+		return CONTINUE
+
+	def _verdict(self, row: state.IndexState, previous: dict | None) -> str | None:
+		"""FLIPPED: flip now. STALE / CONTINUE: stop. None: not caught up, run again."""
+		if row.building_version != self.build_version:
+			return STALE
+		if (row.rebuild_checkpoint or {}).get("window_recompute"):
+			return CONTINUE  # a first invoice arrived during the catch-up: choose that window first
+		reached = _reached(row)
+		if _ready(row, reached, previous):
+			# A source that has not moved since the last run read to the end of its data (a whole `done` run
+			# read it and moved nothing), even when it is below the watermark of the current build: waiting
+			# for the watermark would never end (an empty read takes the site maximum). The run happened under
+			# the lock, so no delta can have added a change since.
+			return FLIPPED
+		return None
+
+
+class _SideWindow:
+	"""Choose the window of one side again and write its outlier terms into the building build."""
+
+	def __init__(self, lock, company: str, build_version: int, side: str):
+		self.lock = lock
+		self.company = company
+		self.build_version = build_version
+		self.side = side
+		self.doctype = INVOICE_DOCTYPE[side]
+
+	def recompute(self) -> None:
+		window = self._window()
+		if window:
+			self._write_outliers(window)
+		row = state.begin_write(self.lock)
+		checkpoint = dict(row.rebuild_checkpoint or {})
+		checkpoint["window_recompute"] = [
+			side for side in checkpoint.get("window_recompute", ()) if side != self.side
+		]
+		state.save(self.lock, row, {"rebuild_checkpoint": checkpoint, **self._columns(row, window)})
+		self.lock.assert_held()
+		frappe.db.commit()
+
+	def _window(self) -> list | None:
+		counts: dict[int, int] = {}
+		low, high = reads.posting_range(self.company, self.doctype)
+		start = low.replace(day=1) if low else None
+		while start and start <= high:
+			end = add_months(start, 1)
+			for lag, n in reads.lag_counts(self.company, self.doctype, start, end).items():
+				counts[lag] = counts.get(lag, 0) + n
+			start = end
+		return reads.side_window(counts)
+
+	def _write_outliers(self, window: list) -> None:
+		after = ""
+		while names := reads.invoice_page(self.company, self.doctype, after):
+			after = names[-1]
+			rows = reads.outlier_rows(self.company, self.build_version, self.side, names, window)
+			keys = tuple((self.doctype, name) for name in names)
+			result = BuildResult((), (), keys, tuple(rows), (), ())
+			state.begin_write(self.lock)
+			writer.apply(self.lock, self.company, self.build_version, result)
+			self.lock.assert_held()
+			frappe.db.commit()
+
+	def _columns(self, row: state.IndexState, window: list | None) -> dict:
+		current = {
+			side: (
+				getattr(row, f"building_lmin_{side.lower()}"),
+				getattr(row, f"building_lmax_{side.lower()}"),
+			)
+			for side in SIDES
+		}
+		windows = {side: None if reads.is_empty(bounds) else list(bounds) for side, bounds in current.items()}
+		windows[self.side] = window
+		return reads.window_fields(windows)
+
+
+# -- flip -------------------------------------------------------------------------------------
+
+
+class _Flip:
+	"""The atomic swap: ONE fenced UPDATE of Index State, then the commit."""
+
+	def __init__(self, lock, row: state.IndexState):
+		self.lock = lock
+		self.row = row
+		self.checkpoint = row.rebuild_checkpoint or {}
+		self.reached = _reached(row)
+
+	def run(self) -> None:
+		state.save(self.lock, self.row, self._fields())
+		self.lock.assert_held()  # a lost lock stops here, before the commit
+		frappe.db.commit()
+		jobs.enqueue_janitor(self.row.company)  # the old build's rows go in the janitor job (BN-37)
+		if self.checkpoint.get("deferred"):
+			jobs.enqueue_reconcile(self.row.company, False)  # the large parties the replay left out (BN-41)
+
+	def _fields(self) -> dict:
+		row, now = self.row, now_datetime()
+		marks = self._watermarks()
+		fields = {
+			"build_version": row.building_version,
+			"building_version": 0,
+			"building_large": 0,  # the site slot is free again
+			"building_started": None,
+			"building_heartbeat": None,
+			"building_window_set": 0,
+			"rebuild_start": None,
+			"rebuild_checkpoint": None,
+			"rebuild_reason": None,
+			# The format and the timezone of the build: the next delta must not see the old ones and start again.
+			"index_format": self.checkpoint.get("format") or row.index_format,
+			"system_timezone": self.checkpoint.get("timezone") or row.system_timezone,
+			"precisions": self.checkpoint.get("precisions") or row.precisions,
+			"window_set": row.building_window_set,
+			**self._windows(),
+			**marks,
+			"ple_cursor": None,
+			"invoice_cursor": None,
+			"seen_set": self._seen(marks["ple_wm"]),
+			"index_rows": self._index_rows(),
+			"last_rebuild_at": now,
+			"last_rebuild_outcome": "done",
+			"error_code": None,
+		}
+		return fields  # `cache_token` stays (S-3a)
+
+	def _watermarks(self) -> dict:
+		"""max(current, reached) per source; the current ones are NULL after a first fill.
+
+		After a timezone change the current watermarks are in the OLD clock: a later one would win over the
+		replay's and a delta would then start up to the shift (minus the overlap) too late and skip changes. The
+		replay's own are kept alone (they were taken in the new clock)."""
+		same_clock = (self.checkpoint.get("timezone") or self.row.system_timezone) == self.row.system_timezone
+		marks = {}
+		for source in change_sources.SOURCES:
+			values = [_parse(self.reached.get(source))]
+			if same_clock:
+				values.append(getattr(self.row, f"{source}_wm"))
+			marks[f"{source}_wm"] = max((value for value in values if value), default=None)
+		return marks
+
+	def _windows(self) -> dict:
+		fields = {}
+		for side in (side.lower() for side in SIDES):
+			for edge in ("lmin", "lmax"):
+				fields[f"{edge}_{side}"] = getattr(self.row, f"building_{edge}_{side}")
+				fields[f"building_{edge}_{side}"] = 0
+		return fields
+
+	def _seen(self, ple_wm: datetime | None) -> state.SeenSet:
+		"""The replay's own seen-set, cut at the new floor. None or too big (stored as None): re-read the overlap."""
+		stored = (self.checkpoint.get("replay") or {}).get("seen")
+		if stored is None:
+			return state.SeenSet.dropped_set()
+		seen = state.SeenSet.decode(json.dumps(stored))
+		seen.prune(ple_wm - OVERLAP)
+		return seen
+
+	def _index_rows(self) -> int:
+		"""Counted, not summed: a count cannot drift from the rows that really are in the build."""
+		return frappe.db.sql(
+			f"SELECT COUNT(*) FROM `{writer.ITEM_TABLE}` WHERE company = %s AND build_version = %s",  # nosemgrep: frappe-sql-format-injection -- constant table name
+			(self.row.company, self.row.building_version),
+		)[0][0]
+
+
+def _reached(row: state.IndexState) -> dict:
+	return ((row.rebuild_checkpoint or {}).get("replay") or {}).get("reached") or {}
+
+
+def _ready(row: state.IndexState, reached: dict, previous: dict | None) -> bool:
+	"""True when, for EVERY source, the replay reached the watermark of the current build (a NULL watermark:
+	nothing to reach) OR did not move since the previous run (`previous` None: no previous run)."""
+	for source in change_sources.SOURCES:
+		current = getattr(row, f"{source}_wm")
+		got = _parse(reached.get(source))
+		if current is None or (got or datetime.min) >= current:
+			continue
+		if previous is not None and got == _parse(previous.get(source)):
+			continue
+		return False
+	return True
+
+
+def _parse(value) -> datetime | None:
+	return get_datetime(value) if value else None
+
+
+# -- janitor ----------------------------------------------------------------------------------
+
+
+def _guarded_batch(company: str, table: str, version: int) -> int | None:
+	"""One batch under the writer lock. 0: nothing left (or the version went live). None: stop this company.
+
+	A busy lock queues the janitor job again (RES-m4): the next run takes the batch up."""
+	try:
+		with writer_lock(company) as lock:
+			row = state.begin_write(lock)
+			if version in (row.build_version, row.building_version):
+				frappe.db.rollback()
+				return 0
+			count = delete_build_chunk(table, company, version)
+			lock.assert_held()
+			frappe.db.commit()
+			return count
+	except WriterBusy:
+		frappe.db.rollback()
+		jobs.enqueue_janitor(company)
+		return None
+	except LockLost:
+		frappe.db.rollback()
+		return None
+
+
+def _versions_of(company: str, exclude: set) -> list[tuple[str, int]]:
+	"""(table, build_version) pairs of the company that are not in `exclude`, read now."""
+	pairs = []
+	for table in _INDEX_TABLES:
+		rows = frappe.db.sql(
+			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
+		)  # nosemgrep: frappe-sql-format-injection -- constant table names
+		pairs += [(table, row[0]) for row in rows if row[0] not in exclude]
+	return pairs
+
+
+def _captured_pairs() -> set[tuple[str, int]]:
+	"""(company, build_version) of every index row of a company that has no Index State, read now."""
+	pairs = set()
+	for table in _INDEX_TABLES:
+		pairs |= {
+			tuple(row) for row in frappe.db.sql(f"SELECT DISTINCT company, build_version FROM `{table}`")
+		}  # nosemgrep: frappe-sql-format-injection -- constant table names
+	frappe.db.rollback()
+	return {pair for pair in pairs if state.get(pair[0]) is None}
