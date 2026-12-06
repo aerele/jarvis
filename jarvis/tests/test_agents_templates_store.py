@@ -1350,12 +1350,18 @@ class TestAccessRowsListedAlone(TemplateCase):
 			for row in rows:
 				self.assertNotIn("principal", row)
 				self.assertNotIn("principal_type", row)
-			# No probing by value either: the field cannot be filtered on.
-			self.refused(
-				lambda: frappe.get_list(
-					ACCESS, parent_doctype=TEMPLATE, filters={"principal": OTHER}, fields=["name"]
-				)
+			# Known limit (accepted, WAVES 2026-12-07): this Frappe version does not refuse a
+			# FILTER on a permlevel 1 child field, so a System Manager sharee can still test
+			# "is this person a sharee" by value. The values themselves never come back.
+			probed = frappe.get_list(
+				ACCESS,
+				parent_doctype=TEMPLATE,
+				filters={"principal": OTHER},
+				fields=["name", "principal", "principal_type"],
 			)
+			for row in probed:
+				self.assertNotIn("principal", row)
+				self.assertNotIn("principal_type", row)
 
 	def test_the_child_hook_selects_only_the_owners_rows(self):
 		"""The hook the Frappe 15 list engine calls for the child table."""
