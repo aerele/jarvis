@@ -813,25 +813,6 @@ def _check_exists_keys(n: int, params: dict, before: list) -> None:
 			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
 
 
-# The JSON Schema words a think step's ``output_schema`` may use at its top level
-# (``checks.schema_errors`` reads these; the rest only describe).
-SCHEMA_WORDS = frozenset(
-	(
-		"type",
-		"properties",
-		"required",
-		"additionalProperties",
-		"items",
-		"minItems",
-		"maxItems",
-		"maxLength",
-		"enum",
-		"description",
-		"title",
-	)
-)
-
-
 def _check_think(n: int, params: dict, before: list) -> None:
 	"""``think.json``: ``output_schema`` is the full JSON Schema of an object (a short form such
 	as ``{text: string}`` shows the model no keys and checks nothing, so ``summary.text`` is
@@ -839,14 +820,12 @@ def _check_think(n: int, params: dict, before: list) -> None:
 	(``checks._names_and_numbers`` matches each record to an input item by a shared key: with
 	none it fails on every run)."""
 	schema = params.get("output_schema") or {}
-	short = [k for k in schema if k not in SCHEMA_WORDS]
-	if short:
-		key = short[0]
+	if schema and "type" not in schema and "properties" not in schema:
+		bare = [k for k, v in schema.items() if isinstance(v, str)]
+		key = bare[0] if bare else "text"
 		full = f"{{type: object, required: [{key}], properties: {{{key}: {{type: string}}}}}}"
 		frappe.throw(
-			_(
-				"Step {0} has output_schema in short form (key {1}). Write it in full, for example {2}."
-			).format(n, key, full)
+			_("Step {0} has output_schema in short form. Write it in full, for example {1}.").format(n, full)
 		)
 	kind = schema.get("type")
 	if kind is not None and "object" not in (kind if isinstance(kind, list) else [kind]):

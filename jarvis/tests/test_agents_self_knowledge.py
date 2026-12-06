@@ -809,7 +809,7 @@ class TestDailySummaryToMe(UserAgentCase):
 				"params": {
 					"doctype": "ToDo",
 					"fields": ["name", "description", "date"],
-					"filters": {"description": ["like", f"{self.marker}%"], "date": ["is", "set"]},
+					"filters": {"description": ["like", f"{self.marker} overdue%"]},
 					"order_by": "date asc",
 					"limit": 50,
 				},
@@ -841,8 +841,12 @@ class TestDailySummaryToMe(UserAgentCase):
 		names = ["names_and_numbers_from_input"]
 		cases = (
 			# the stored shape, as the builder wrote it
-			(self.overdue_steps({"text": "string"}, names), r"short form \(key text\).*required: \[text\]"),
+			(
+				self.overdue_steps({"text": "string"}, names),
+				r"short form\. .*required: \[text\], properties: \{text: \{type: string\}\}",
+			),
 			(self.overdue_steps({"text": "string"}), r"Step 3 has output_schema in short form"),
+			(self.overdue_steps({"description": "string"}), r"required: \[description\]"),
 			(
 				self.overdue_steps({"type": "object", "properties": {"text": "string"}}),
 				"Give each key a schema",
@@ -877,6 +881,8 @@ class TestDailySummaryToMe(UserAgentCase):
 		}
 		self.routine(*self.overdue_steps(rows, names)[:3], title="AF records")
 		self.routine(*self.overdue_steps({"type": "object"}, names)[:3], title="AF bare")
+		dollar = {"$schema": "x", "type": "object", "properties": {"text": {"type": "string"}}}
+		self.routine(*self.overdue_steps(dollar), title="AF dollar")
 		context = self.overdue_steps(validators=names)[2:3]
 		context[0]["params"]["input_from"] = "context.rows"
 		self.routine(*context, title="AF context")
