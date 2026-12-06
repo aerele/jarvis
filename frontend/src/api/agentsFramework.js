@@ -160,3 +160,20 @@ export const setAgentsPause = (paused, reason = "") =>
 // BASE-8: the changes an agent made. -> {rows, has_more, scope: "all" | "mine"}
 export const listAgentActivity = (agent, start = 0, page_length = 20) =>
 	post(CT + "list_agent_activity", { agent, start, page_length });
+
+// ── stacks an agent uses (M-126). Each answers the agent's [StackPin] ─────────
+const SK = "jarvis.agents.stacks.api.";
+export const listStacks = () => post(SK + "list_stacks");
+export const listAgentStacks = (agent) => post(SK + "list_agent_stacks", { agent });
+export const addAgentStack = (agent, stack, version) =>
+	post(SK + "add_agent_stack", version ? { agent, stack, version } : { agent, stack });
+// version: "latest" or "1.2.0"; enabled: 0 or 1. Send only what changes.
+export const changeAgentStack = (agent, stack, { version, enabled } = {}) =>
+	post(SK + "change_agent_stack", {
+		agent,
+		stack,
+		...(version ? { version } : {}),
+		...(enabled === undefined ? {} : { enabled }),
+	});
+export const removeAgentStack = (agent, stack) =>
+	post(SK + "remove_agent_stack", { agent, stack });
