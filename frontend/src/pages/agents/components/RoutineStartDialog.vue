@@ -507,6 +507,9 @@ async function save() {
 		data.value = await api.setRoutineStart(props.routine.name, kind.value, settings.value);
 		fill();
 		toast.success(SAVED);
+		// An app start: the server read the app once and says what it found there.
+		const watch = data.value?.watch;
+		if (watch?.text) (watch.ok ? toast.success : toast.warning)(watch.text);
 		emit("saved", data.value);
 	} catch (e) {
 		saveError.value = errMessage(e);

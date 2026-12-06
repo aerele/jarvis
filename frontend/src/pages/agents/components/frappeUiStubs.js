@@ -1,6 +1,6 @@
 // Shared frappe-ui doubles for the agents specs. Use as:
 //   vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
-export const toast = { success: () => {}, error: () => {} };
+export const toast = { success: () => {}, error: () => {}, warning: () => {} };
 // confirmDialog records its options so a spec can press Confirm: confirmCalls.at(-1).onConfirm(...)
 export const confirmCalls = [];
 const confirmDialog = (options) => confirmCalls.push(options);
