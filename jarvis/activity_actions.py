@@ -155,6 +155,7 @@ CLASSIFICATION = {
 	"jarvis.agents.site_templates.api.export_template": ("LOGGED", "name", "export", "Jarvis Agent Template", 0),
 	"jarvis.agents.site_templates.api.get_template": ("SKIPPED", "read"),
 	"jarvis.agents.site_templates.api.list_templates": ("SKIPPED", "read"),
+	"jarvis.agents.site_templates.api.remove_template": ("LOGGED", "name", "action", "Jarvis Agent Template", 0),
 	"jarvis.agents.site_templates.api.set_template_access": ("LOGGED", "name", "action", "Jarvis Agent Template", 0),
 	"jarvis.agents.stacks.api.add_agent_stack": ("LOGGED", "agent", "action", "Jarvis User Agent", 0),
 	"jarvis.agents.stacks.api.change_agent_stack": ("LOGGED", "agent", "action", "Jarvis User Agent", 0),

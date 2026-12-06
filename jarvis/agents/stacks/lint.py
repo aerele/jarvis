@@ -90,10 +90,48 @@ _SECRET_RES = (
 		r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\b\s*[:=]\s*['\"]?(?!\{\{)[^\s'\"]{8,}"
 	),
 	re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}"),
+	# Added for site templates (TPL-2 review F5); each one only adds matches.
+	# A Telegram bot token: <bot id>:AA<35 characters>.
+	re.compile(r"\b\d{6,12}:" + "A" + r"A[A-Za-z0-9_-]{30,}"),
+	# Stripe and Razorpay secret keys.
+	re.compile(r"\b[sr]" + "k_" + r"(?:live|test)_[A-Za-z0-9]{10,}"),
+	re.compile(r"\b" + "rz" + r"p_(?:live|test)_[A-Za-z0-9]{8,}"),
+	# A Google API key.
+	re.compile(r"\b" + "AI" + r"za[0-9A-Za-z_-]{35}"),
+	# A JSON web token: header and payload both start with {" (base64 "eyJ").
+	re.compile(r"\b" + "ey" + r"J[A-Za-z0-9_-]{8,}\.ey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+	# A Slack incoming webhook.
+	re.compile(r"hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{16,}"),
+	# ``client_secret=``, ``my_api_key:``, ``**password**:``: the name may carry a prefix and
+	# Markdown marks; the value must hold a letter AND a digit before any bracket, so
+	# "password: required" is left to the pattern above, a word such as "Settings" never
+	# matches here, and code such as ``client_secret = make_hash(length=10)`` does not either.
+	re.compile(
+		r"(?i)[a-z0-9_]*(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token"
+		r"|private[_-]?key)[*_`'\"]*\s*[:=]\s*[*_`'\"]*(?!\{\{)"
+		r"(?=[^\s'\"`*()]*\d)(?=[^\s'\"`*()]*[A-Za-z])[^\s'\"`*()]{8,}"
+	),
+	# A key or token in a web address: ``?token=...``, ``&api_key=...`` (letters and a digit).
+	re.compile(
+		r"(?i)[?&][a-z0-9_]*(?:token|key|secret|password|signature|sig)=(?!\{\{)"
+		r"(?=[^&\s#'\"]*\d)[^&\s#'\"]{8,}"
+	),
 )
 # L6: private data (warnings).
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE_RE = re.compile(r"(?<![\w.-])\+?\d(?:[ -]?\d){9,13}(?![\w-]|\.\d)")
+_PHONE_RE = re.compile(
+	"|".join(
+		(
+			r"(?<![\w.-])\+?\d(?:[ -]?\d){9,13}(?![\w-]|\.\d)",
+			# Added (TPL-2 F5): dotted (555.123.4567) and bracketed ((555) 123-4567) numbers.
+			r"(?<![\w.])\+?\d{2,4}\.\d{3,4}\.\d{4}(?!\w|\.\d)",
+			r"\(\+?\d{1,4}\)[ .-]?\d{3,5}[ .-]?\d{3,5}(?!\w)",
+		)
+	)
+)
+# Added (TPL-2 F5): 15 or more digits in a row (a card or bank account) and a Telegram group
+# chat id (-100 and 9 or more digits).
+_ID_NUMBER_RE = re.compile(r"(?<![\w.-])\d{15,}(?!\w|\.\d)|(?<![\w-])-100\d{9,}(?!\w)")
 _HANDLE_RE = re.compile(
 	r"(?<![\w@\"'])@[A-Za-z][A-Za-z0-9_]{3,}\b|\bt\.me/[A-Za-z0-9_]+|(?<![\w#&])#[a-z][a-z0-9_-]{2,}\b"
 )
@@ -662,6 +700,7 @@ def _l6(stack, card, ctx, out):
 			(_PHONE_RE, "a phone number"),
 			(_HANDLE_RE, "a chat handle or channel"),
 			(_RECORD_ID_RE, "a record number"),
+			(_ID_NUMBER_RE, "an account, card or chat number"),
 		):
 			if regex.search(_without_placeholders(text)):
 				out.append(

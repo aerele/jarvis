@@ -11,6 +11,9 @@ plans/2026-12-07-templates-via-builder-design.md sections 2, 3c and 7).
 - The permission query conditions select exactly what ``has_permission`` allows.
 - Copy only: a made agent keeps its stamp and is never touched by a change or a delete.
 - The endpoint shapes.
+- The review fixes (plans/2026-12-06-build-waves/S1-template-storage-review.md, F1 to F12): one
+  test class per finding at the end. Concurrency is shown as far as one connection can show it:
+  the id format, a clash retried, no id given twice, and the lock calls being made.
 
 Nothing is committed."""
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from unittest.mock import patch
 
 import frappe
@@ -37,6 +41,11 @@ ROLE_READER = "tpl-role-reader@example.com"
 SM_USER = "tpl-sysman@example.com"
 ADMIN_OWNER = "tpl-admin@example.com"
 READER_ROLE = "Tpl Test Readers"
+EMPTY_ROLE = "Tpl Test Nobody"
+DISABLED_ROLE = "Tpl Test Off"
+PLAIN = "tpl-plain@example.com"  # a System User with no Jarvis role
+LEAVER = "tpl-leaver@example.com"  # a Jarvis user each test may switch off
+WEB_USER = "tpl-web@example.com"  # a Website User
 NOTIFY = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Your digest is ready."}'}
 _LAYOUT = ("Section Break", "Column Break", "Tab Break")
 
@@ -317,10 +326,27 @@ class TemplateCase(UserAgentCase):
 		from jarvis.permissions import ensure_jarvis_admin_role
 
 		ensure_jarvis_admin_role()
-		if not frappe.db.exists("Role", READER_ROLE):
-			frappe.get_doc({"doctype": "Role", "role_name": READER_ROLE, "desk_access": 1}).insert(
-				ignore_permissions=True
-			)
+		for role in (READER_ROLE, EMPTY_ROLE, DISABLED_ROLE, *sorted(sharing.SITE_WIDE_ROLES)):
+			if not frappe.db.exists("Role", role):
+				frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
+					ignore_permissions=True
+				)
+		frappe.db.set_value("Role", DISABLED_ROLE, "disabled", 1)
+		frappe.db.set_value("Role", EMPTY_ROLE, "disabled", 0)
+		frappe.db.delete("Has Role", {"role": EMPTY_ROLE})
+		_ensure_user(PLAIN, [])
+		_ensure_user(LEAVER, ["Jarvis User"])
+		frappe.db.set_value("User", LEAVER, "enabled", 1)
+		if not frappe.db.exists("User", WEB_USER):
+			frappe.get_doc(
+				{
+					"doctype": "User",
+					"email": WEB_USER,
+					"first_name": "Tpl",
+					"send_welcome_email": 0,
+					"user_type": "Website User",
+				}
+			).insert(ignore_permissions=True)
 		_ensure_user(STRANGER, ["Jarvis User"])
 		_ensure_user(ROLE_READER, ["Jarvis User", READER_ROLE])
 		_ensure_user(SM_USER, ["Jarvis User", "System Manager"])
@@ -328,6 +354,9 @@ class TemplateCase(UserAgentCase):
 		# The portable check reads real names of the site; a shared test site has many. Each test
 		# that checks names sets them.
 		self.names = self._start(patch("jarvis.agents.stacks.env.site_names", return_value=[]))
+		# The share rate limit counts per person per minute in the cache: a minute of its own per
+		# test, so tests never share a count.
+		self._start(patch.object(api, "_minute", return_value=int(frappe.generate_hash(length=8), 16)))
 
 	# helpers
 
@@ -466,9 +495,11 @@ class TestStripTable(TemplateCase):
 			access=[frappe._dict(principal_type="User", principal="zz")],
 		)
 		lines = " ".join(out.stripped)
-		for words in ("Company notes", "site.collections", "Telegram", "test questions", "Sharing"):
+		for words in ("Company notes", "Stacks are left out (1).", "Telegram", "test questions", "Sharing"):
 			self.assertIn(words, lines)
-		self.assertNotIn("zz-notes", lines)
+		# F6: the lines go to every sharee: a count, never a stack id or row name.
+		for private in ("zz-notes", "site.collections", "zz-stack-row"):
+			self.assertNotIn(private, lines)
 		# A plain agent leaves no line (defaults such as Private or the browser mode say nothing).
 		_agent, plain = self.agent()
 		self.assertEqual(plain.stripped, [])
@@ -704,10 +735,12 @@ class TestSave(TemplateCase):
 		self.finish_run(name, version=0)  # a run of an older version
 		self.finish_run(name, status="failed")
 		with _as(OWNER):
-			self.refused(
+			message = self.refused(
 				lambda: store.save(OWNER, agent.name, template_name="X", routines=[name]),
 				frappe.ValidationError,
 			)
+		self.assertIn("Weekly digest", message)
+		self.assertIn("has not finished a run since its last change. Try it first.", message)
 		self.finish_run(name)
 		self.make(agent=agent, routines=[name])
 
@@ -721,21 +754,37 @@ class TestSave(TemplateCase):
 		agent = self.make_agent()
 		routines = [self.routine(agent.name, title=f"R{n}") for n in range(6)]
 		with _as(OWNER):
-			self.refused(
-				lambda: store.save(OWNER, agent.name, template_name="X", routines=routines),
-				frappe.ValidationError,
+			self.assertIn(
+				"A template can hold at most 5 routines.",
+				self.refused(
+					lambda: store.save(OWNER, agent.name, template_name="X", routines=routines),
+					frappe.ValidationError,
+				),
 			)
-			self.refused(
-				lambda: store.save(OWNER, agent.name, template_name="x" * 141), frappe.ValidationError
+			self.assertIn(
+				"The name can be at most 140 characters.",
+				self.refused(
+					lambda: store.save(OWNER, agent.name, template_name="x" * 141), frappe.ValidationError
+				),
 			)
-			self.refused(
-				lambda: store.save(OWNER, agent.name, template_name="X", summary="s" * 201),
-				frappe.ValidationError,
+			# 140 is still fine: the cap is the 141st character, not one before it.
+			store.save(OWNER, agent.name, template_name="x" * 140)
+			self.assertIn(
+				"The summary can be at most 200 characters.",
+				self.refused(
+					lambda: store.save(OWNER, agent.name, template_name="X", summary="s" * 201),
+					frappe.ValidationError,
+				),
 			)
+		frappe.db.delete(TEMPLATE)
 		with patch.object(store, "MAX_PER_OWNER", 1):
 			self.make(agent=agent, routines=[])
 			with _as(OWNER):
-				self.refused(lambda: store.save(OWNER, agent.name, template_name="Y"), frappe.ValidationError)
+				message = self.refused(
+					lambda: store.save(OWNER, agent.name, template_name="Y"), frappe.ValidationError
+				)
+		self.assertIn("You can have at most 1 templates. Delete one to make room.", message)
+		self.assertEqual(frappe.db.count(TEMPLATE, {"owner": OWNER}), 1)
 
 	def test_snapshot_size_cap(self):
 		def big(snapshot):
@@ -882,20 +931,34 @@ class TestAccess(TemplateCase):
 		self.assertTrue(frappe.db.exists(TEMPLATE, doc.name))
 
 	def test_only_the_owner_writes(self):
+		from jarvis.jarvis.doctype.jarvis_agent_template import jarvis_agent_template as controller
+
 		doc = self.make()
 		with _as(OTHER):
-			self.refused(lambda: store.set_access(OTHER, doc.name, sharing.SHARED, []))
-			self.refused(lambda: store.delete(OTHER, doc.name))
-		# Not even the owner writes past the store (Desk, REST, a data import).
+			for call in (
+				lambda: store.set_access(OTHER, doc.name, sharing.SHARED, []),
+				lambda: store.delete(OTHER, doc.name),
+				lambda: store.save(OTHER, self.make_agent(OTHER).name, template_name="X", name=doc.name),
+			):
+				self.assertIn(sharing.NOT_FOUND, self.refused(call))
+		# Not even the owner writes past the store (Desk, REST, a data import), nor deletes.
 		with _as(OWNER):
 			row = frappe.get_doc(TEMPLATE, doc.name)  # to try a save outside the store
 			row.summary = "Changed on the desk."
-			self.refused(row.save)
-			self.refused(
-				lambda: frappe.get_doc(
-					{"doctype": TEMPLATE, "template_name": "Desk", "snapshot_json": "{}"}
-				).insert()
+			self.assertIn(controller.STORE_ONLY, self.refused(row.save))
+			self.assertIn(
+				controller.STORE_ONLY,
+				self.refused(
+					lambda: frappe.get_doc(
+						{"doctype": TEMPLATE, "template_name": "Desk", "snapshot_json": "{}"}
+					).insert()
+				),
 			)
+			self.assertIn(
+				controller.STORE_ONLY,
+				self.refused(lambda: frappe.delete_doc(TEMPLATE, doc.name, ignore_permissions=True)),
+			)
+		self.assertEqual(frappe.db.get_value(TEMPLATE, doc.name, "summary"), doc.summary)
 
 	def test_shared_with_a_person(self):
 		doc = self.make()
@@ -932,38 +995,73 @@ class TestAccess(TemplateCase):
 
 	def test_site_wide_sharing_needs_a_jarvis_admin(self):
 		doc = self.make()
-		for role in sorted(sharing.SITE_WIDE_ROLES):
-			if not frappe.db.exists("Role", role):
-				continue
+		self.assertEqual(len(sharing.SITE_WIDE_ROLES), 4)
+		for role in sorted(sharing.SITE_WIDE_ROLES):  # setUp makes any that a site lacks
 			with self.subTest(role=role):
 				message = self.refused(
 					lambda r=role: self.share(doc.name, [{"principal_type": "Role", "principal": r}])
 				)
-				self.assertIn("Jarvis admin", message)
+				self.assertIn(sharing.SITE_WIDE_REFUSED, message)
+		self.assertEqual(frappe.db.count(ACCESS, {"parent": doc.name}), 0)
 		mine = self.make(ADMIN_OWNER)
 		self.share(mine.name, [{"principal_type": "Role", "principal": "Jarvis User"}], owner=ADMIN_OWNER)
 		self.assertTrue(sharing.may_read(mine.name, OTHER))
 		self.assertFalse(sharing.may_edit(mine.name, OTHER))
 
 	def test_never_share_targets_and_duplicates(self):
+		"""F11: one sentence for every target that cannot be added, whatever the reason."""
 		doc = self.make()
-		for rows in (
-			[{"principal_type": "Role", "principal": "All"}],
-			[{"principal_type": "User", "principal": "Guest"}],
-			[{"principal_type": "User", "principal": OTHER}, {"principal_type": "User", "principal": OTHER}],
-			[{"principal_type": "Role", "principal": "No Such Role"}],
+		frappe.db.set_value("User", LEAVER, "enabled", 0)
+		for kind, name in (
+			("Role", "All"),
+			("Role", "Zz No Such Role"),
+			("Role", DISABLED_ROLE),
+			("User", "Guest"),
+			("User", "Administrator"),
+			("User", "zz-nobody@example.com"),
+			("User", LEAVER),  # disabled
+			("User", PLAIN),  # no Jarvis access
+			("User", WEB_USER),  # not a System User
 		):
-			with self.subTest(rows=rows):
-				self.refused(
-					lambda r=rows: self.share(doc.name, r), (frappe.ValidationError, frappe.PermissionError)
+			with self.subTest(principal=name):
+				message = self.refused(
+					lambda k=kind, n=name: self.share(doc.name, [{"principal_type": k, "principal": n}])
 				)
+				self.assertIn(sharing.TARGET_REFUSED, message)
+				self.assertNotIn(name, message)
+		twice = [
+			{"principal_type": "User", "principal": OTHER},
+			{"principal_type": "User", "principal": OTHER},
+		]
+		self.assertIn(
+			"is listed twice", self.refused(lambda: self.share(doc.name, twice), frappe.ValidationError)
+		)
+		self.assertEqual(frappe.db.count(ACCESS, {"parent": doc.name}), 0)
 
 	def test_query_conditions_match_has_permission(self):
 		private = self.make()
 		shared = self.make(template_name="Shared watch")
-		self.share(shared.name, [{"principal_type": "User", "principal": OTHER}])
-		names = (private.name, shared.name)
-		for user in (OWNER, OTHER, STRANGER, SM_USER, "Administrator"):
+		by_role = self.make(template_name="Role watch")
+		self.share(
+			shared.name,
+			[{"principal_type": "User", "principal": OTHER}, {"principal_type": "User", "principal": LEAVER}],
+		)
+		self.share(by_role.name, [{"principal_type": "Role", "principal": READER_ROLE}])
+		# A sharee who is switched off later reads nothing, on both paths.
+		frappe.db.set_value("User", LEAVER, "enabled", 0)
+		names = (private.name, shared.name, by_role.name)
+		self.assertTrue(sharing.may_read(by_role.name, ROLE_READER))  # the parity covers a role sharee
+		for user in (
+			OWNER,
+			OTHER,
+			STRANGER,
+			SM_USER,
+			ROLE_READER,
+			LEAVER,
+			WEB_USER,
+			"Guest",
+			"Administrator",
+		):
 			condition = sharing.query_conditions(user)
 			selected = set(
 				frappe.db.sql(f"select name from `tab{TEMPLATE}` where {condition or '1=1'}", pluck="name")
@@ -978,8 +1076,18 @@ class TestAccess(TemplateCase):
 		self.assertEqual(sharing.query_conditions("Administrator"), "")
 
 	def test_hooks_are_registered(self):
-		self.assertIn(TEMPLATE, frappe.get_hooks("has_permission"))
-		self.assertIn(TEMPLATE, frappe.get_hooks("permission_query_conditions"))
+		from jarvis.jarvis.doctype.jarvis_agent_template import jarvis_agent_template as controller
+
+		path = "jarvis.jarvis.doctype.jarvis_agent_template.jarvis_agent_template"
+		for hook, doctype, fn in (
+			("has_permission", TEMPLATE, controller.has_permission),
+			("permission_query_conditions", TEMPLATE, controller.get_permission_query_conditions),
+			("permission_query_conditions", ACCESS, controller.get_access_query_conditions),
+		):
+			with self.subTest(hook=hook, doctype=doctype):
+				registered = frappe.get_hooks(hook).get(doctype) or []
+				self.assertEqual(registered, [f"{path}.{fn.__name__}"])
+				self.assertIs(frappe.get_attr(registered[0]), fn)
 
 
 # --------------------------------------------------------------------------- #
@@ -1023,13 +1131,33 @@ class TestMadeAgents(TemplateCase):
 		template = self.make()
 		name = self.made(template)
 		before = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True)
+		skills_before = frappe.get_all(  # system context: a test reads the made agent's rows
+			"Jarvis User Agent Skill", filters={"parent": name}, fields=["skill_name", "body"]
+		)
 		with _as(OWNER):
-			store.save(OWNER, self._agent_of(template), template_name="X", routines=[], name=template.name)
+			store.save(
+				OWNER,
+				self._agent_of(template),
+				template_name="X",
+				summary="Changed.",
+				routines=[],
+				name=template.name,
+			)
+		# The change really happened (so the compare below can fail for its reason) ...
+		changed = frappe.db.get_value(TEMPLATE, template.name, ["version", "summary"], as_dict=True)
+		self.assertEqual((changed.version, changed.summary), (2, "Changed."))
+		self.assertEqual(frappe.db.get_value(DOCTYPE, name, "*", as_dict=True), before)
+		with _as(OWNER):
 			store.delete(OWNER, template.name)
 		self.assertFalse(frappe.db.exists(TEMPLATE, template.name))
-		after = frappe.db.get_value(DOCTYPE, name, "*", as_dict=True)
-		for field in ("instructions", "template_id", "template_version", "modified", "agent_name"):
-			self.assertEqual(after[field], before[field])
+		# ... and neither it nor the delete wrote to the made agent: every column is as it was.
+		self.assertEqual(frappe.db.get_value(DOCTYPE, name, "*", as_dict=True), before)
+		self.assertEqual(
+			frappe.get_all(
+				"Jarvis User Agent Skill", filters={"parent": name}, fields=["skill_name", "body"]
+			),
+			skills_before,
+		)
 
 	def _agent_of(self, template) -> str:
 		return frappe.db.get_value(DOCTYPE, {"agent_id": template.source_agent}, "name")
@@ -1074,7 +1202,17 @@ class TestApi(TemplateCase):
 		self.assertEqual(
 			set(got["data"]),
 			self.CARD
-			| {"agent", "skills", "routines", "questions", "stripped", "source_agent", "access", "findings"},
+			| {
+				"agent",
+				"skills",
+				"routines",
+				"questions",
+				"stripped",
+				"residual",
+				"source_agent",
+				"access",
+				"findings",
+			},
 		)
 
 	def test_set_access_and_delete_shapes(self):
@@ -1120,3 +1258,586 @@ class TestApi(TemplateCase):
 		self.flag(False)
 		with _as(OWNER):
 			self.assertEqual(api.list_templates(), {"ok": True, "data": []})
+
+
+# --------------------------------------------------------------------------- #
+# the review fixes (S1-template-storage-review.md)
+# --------------------------------------------------------------------------- #
+def _user(principal: str) -> list:
+	return [{"principal_type": "User", "principal": principal}]
+
+
+def _role(principal: str) -> list:
+	return [{"principal_type": "Role", "principal": principal}]
+
+
+def _ids(doc) -> list:
+	return frappe.get_all(ACCESS, filters={"parent": doc.name}, pluck="principal")  # system context: a test
+
+
+class TestCanonicalNames(TemplateCase):
+	"""F1: a principal is stored as its stored name; list and open use one rule."""
+
+	def test_role_variants_are_stored_as_the_role(self):
+		doc = self.make()
+		# The database matches case and accents (utf8mb4_unicode_ci); the stored name is kept.
+		for variant in (READER_ROLE.lower(), READER_ROLE.upper(), "Tpl Tést Readers"):
+			with self.subTest(variant=variant):
+				self.share(doc.name, _role(variant))
+				self.assertEqual(_ids(doc), [READER_ROLE])
+				with _as(ROLE_READER):
+					self.assertIn(doc.name, [c["name"] for c in api.list_templates()["data"]])
+					self.assertEqual(api.get_template(doc.name)["data"]["name"], doc.name)
+
+	def test_user_variants_are_stored_as_the_user(self):
+		doc = self.make()
+		for variant in (OTHER.upper(), OTHER.title()):
+			with self.subTest(variant=variant):
+				self.share(doc.name, _user(variant))
+				self.assertEqual(_ids(doc), [OTHER])
+				with _as(OTHER):
+					self.assertEqual([c["name"] for c in api.list_templates()["data"]], [doc.name])
+					self.assertEqual(api.get_template(doc.name)["data"]["name"], doc.name)
+		# The same person twice, in two cases, is a duplicate.
+		twice = _user(OTHER) + _user(OTHER.upper())
+		self.assertIn(
+			"is listed twice", self.refused(lambda: self.share(doc.name, twice), frappe.ValidationError)
+		)
+
+	def test_a_site_wide_role_in_another_case_still_needs_an_admin(self):
+		doc = self.make()
+		for variant in ("jarvis user", "JARVIS USER", "Jarvís User"):
+			with self.subTest(variant=variant):
+				self.assertIn(
+					sharing.SITE_WIDE_REFUSED, self.refused(lambda v=variant: self.share(doc.name, _role(v)))
+				)
+		self.assertEqual(_ids(doc), [])
+		with _as(STRANGER):
+			self.assertEqual(api.list_templates()["data"], [])
+
+	def test_list_and_open_agree_on_a_row_stored_in_another_case(self):
+		doc = self.make()
+		self.share(doc.name, _user(OTHER))
+		# A row written before this fix, or past the store, in another case: SQL matches it,
+		# the Python rule does not. The list must not show what the open refuses.
+		frappe.db.set_value(ACCESS, {"parent": doc.name}, "principal", OTHER.upper())
+		with _as(OTHER):
+			listed = doc.name in [c["name"] for c in api.list_templates()["data"]]
+			try:
+				api.get_template(doc.name)
+				opened = True
+			except frappe.PermissionError:
+				opened = False
+		self.assertEqual(listed, opened)
+
+
+class TestAccessRowsListedAlone(TemplateCase):
+	"""F2: ``Jarvis Agent Template Access`` asked for on its own, as another person."""
+
+	def test_another_person_lists_no_access_row(self):
+		doc = self.make()
+		self.share(doc.name, _user(OTHER) + _user(SM_USER))
+		with _as(OWNER):
+			# Control: the call reaches the rows (the owner's own template).
+			self.assertEqual(len(frappe.get_list(ACCESS, parent_doctype=TEMPLATE, fields=["name"])), 2)
+		with _as(OTHER):  # a Jarvis User sharee: an if_owner role on the parent
+			self.assertEqual(frappe.get_list(ACCESS, parent_doctype=TEMPLATE, fields=["name", "parent"]), [])
+			self.assertEqual(frappe.client.get_list(ACCESS, parent=TEMPLATE, fields=["name"]), [])
+		with _as(SM_USER):  # a System Manager sharee: no if_owner row, the parent's hook lets it in
+			rows = frappe.get_list(
+				ACCESS, parent_doctype=TEMPLATE, fields=["name", "parent", "principal_type", "principal"]
+			)
+			for row in rows:
+				self.assertNotIn("principal", row)
+				self.assertNotIn("principal_type", row)
+			# No probing by value either: the field cannot be filtered on.
+			self.refused(
+				lambda: frappe.get_list(
+					ACCESS, parent_doctype=TEMPLATE, filters={"principal": OTHER}, fields=["name"]
+				)
+			)
+
+	def test_the_child_hook_selects_only_the_owners_rows(self):
+		"""The hook the Frappe 15 list engine calls for the child table."""
+		doc = self.make()
+		self.share(doc.name, _user(OTHER))
+
+		def selected(user):
+			condition = sharing.access_query_conditions(user) or "1=1"
+			return frappe.db.sql(f"select name from `tab{ACCESS}` where {condition}", pluck="name")
+
+		self.assertEqual(len(selected(OWNER)), 1)
+		self.assertEqual(selected(OTHER), [])
+		self.assertEqual(sharing.access_query_conditions("Administrator"), "")
+
+	def test_access_and_owner_fields_are_out_of_desk_reach(self):
+		meta, child = frappe.get_meta(TEMPLATE), frappe.get_meta(ACCESS)
+		for fieldname in ("access", "source_agent", "lint_json"):
+			self.assertEqual(meta.get_field(fieldname).permlevel, 1, fieldname)
+		for fieldname in ("principal_type", "principal"):
+			self.assertEqual(child.get_field(fieldname).permlevel, 1, fieldname)
+		self.assertFalse([p for p in meta.permissions if p.permlevel])
+		# The store still writes and reads them (system context bypasses permlevels).
+		doc = self.make()
+		self.share(doc.name, _user(OTHER))
+		self.assertEqual(_ids(doc), [OTHER])
+		with _as(OWNER):
+			view = api.get_template(doc.name)["data"]
+		self.assertEqual(view["access"], _user(OTHER))
+		self.assertTrue(view["source_agent"])
+		# A System Manager sharee opening it in Desk does not get them.
+		with _as(SM_USER):
+			desk = frappe.get_doc(TEMPLATE, doc.name)  # to run the Desk read filter on it
+			desk.apply_fieldlevel_read_permissions()
+			for fieldname in ("access", "source_agent", "lint_json"):
+				self.assertFalse(desk.get(fieldname), fieldname)
+
+
+class TestShareLimits(TemplateCase):
+	"""F3: a row cap, and an audience rule for roles."""
+
+	def test_at_most_25_rows(self):
+		doc = self.make()
+		rows = [{"principal_type": "User", "principal": f"zz-{n}@example.com"} for n in range(26)]
+		message = self.refused(lambda: self.share(doc.name, rows), frappe.ValidationError)
+		self.assertIn("A template can be shared with at most 25 people and roles.", message)
+
+	def test_a_role_that_reaches_more_than_the_cap_needs_an_admin(self):
+		doc, mine = self.make(), self.make(ADMIN_OWNER)
+		with patch.object(sharing, "MAX_AUDIENCE", 0):
+			self.assertIn(
+				sharing.SITE_WIDE_REFUSED, self.refused(lambda: self.share(doc.name, _role(READER_ROLE)))
+			)
+			self.share(doc.name, _user(OTHER))  # named people never count
+			self.share(mine.name, _role(READER_ROLE), owner=ADMIN_OWNER)  # an admin may
+		self.assertEqual(_ids(doc), [OTHER])
+		self.assertEqual(_ids(mine), [READER_ROLE])
+
+	def test_both_numbers_decide(self):
+		with patch.object(sharing, "MAX_AUDIENCE", 10**6), patch.object(sharing, "MAX_AUDIENCE_SHARE", 0):
+			self.assertTrue(sharing.reaches_too_many([READER_ROLE]))  # 1 of N is more than 0 of N
+			self.assertFalse(sharing.reaches_too_many([EMPTY_ROLE]))  # nobody holds it
+		with patch.object(sharing, "MAX_AUDIENCE", 10**6), patch.object(sharing, "MAX_AUDIENCE_SHARE", 1):
+			self.assertFalse(sharing.reaches_too_many([READER_ROLE]))
+			self.assertTrue(sharing.reaches_too_many(["Jarvis User"]))  # a site-wide role always
+
+	def test_share_changes_are_rate_limited(self):
+		doc = self.make()
+		with patch.object(api, "SHARES_PER_MINUTE", 1), _as(OWNER):
+			api.set_template_access(doc.name, "Private", [])
+			message = self.refused(
+				lambda: api.set_template_access(doc.name, "Private", []), frappe.TooManyRequestsError
+			)
+		self.assertIn("Too many changes. Wait a minute and try again.", message)
+
+	def test_access_that_is_not_json_is_an_error(self):
+		doc = self.make()
+		self.share(doc.name, _user(OTHER))
+		with _as(OWNER):
+			for bad in ("not json", '{"principal": "x"}'):
+				with self.subTest(bad=bad):
+					message = self.refused(
+						lambda b=bad: api.set_template_access(doc.name, "Shared", b), frappe.ValidationError
+					)
+					self.assertIn("The people to share with must be a list.", message)
+		self.assertEqual(_ids(doc), [OTHER])  # never cleared
+
+
+class TestShapesAndKeys(TemplateCase):
+	"""F4: values the portable check skips are checked; keys are scanned."""
+
+	BASE = TestPortableCheck.BASE
+	found = TestPortableCheck.found
+
+	def save_with(self, change, questions=()):
+		# One agent for every case: an owner may have at most 5 agents.
+		if not getattr(self, "_source", None):
+			agent = self.make_agent()
+			self._source = (agent, self.routine(agent.name))
+		agent, routine = self._source
+
+		def fill(snapshot):
+			change(snapshot)
+			return snapshot
+
+		with _as(OWNER):
+			return self.refused(
+				lambda: store.save(
+					OWNER, agent.name, template_name="X", routines=[routine], fill=fill, questions=questions
+				),
+				frappe.ValidationError,
+			)
+
+	def test_bad_shapes_are_refused(self):
+		def ask(snapshot):
+			snapshot["routines"][0]["steps"][0]["params"]["template"] = "Over {{ask.q}}."
+
+		def question(**values):
+			return [{"key": "q", "text": "Which?", "type": "number", **values}]
+
+		cases = {
+			"The agent's look must be a shape and a hex color.": (
+				lambda s: s["agent"].update(avatar_color="Acme Traders"),
+				(),
+			),
+			"The agent's apps must be a list of plain keys.": (
+				lambda s: s["agent"].update(apps=["Acme Traders"]),
+				(),
+			),
+			"Every routine needs its own key, r1 to r5.": (lambda s: s["routines"][0].update(key="ravi"), ()),
+			"has a time zone that does not exist.": (
+				lambda s: s["routines"][0]["trigger"].update(
+					type="schedule", cron="0 9 * * 1", timezone="Ravi/Home"
+				),
+				(),
+			),
+			"starts on an event that does not exist.": (
+				lambda s: s["routines"][0]["trigger"].update(
+					type="document_event", event_doctype="ToDo", event="x"
+				),
+				(),
+			),
+			"A question's default must be an answer of its own type.": (ask, question(default="fifty")),
+			"Only a number question has a lowest and a highest value.": (
+				ask,
+				[{"key": "q", "text": "Which?", "type": "text", "min": 1}],
+			),
+			"A record question cannot": (
+				ask,
+				[{"key": "q", "text": "Who?", "type": "link", "doctype": "Zz Nothing"}],
+			),
+			"A question says where it is used as a short list of places.": (
+				ask,
+				question(used_in=["routines r1 Acme Traders"]),
+			),
+		}
+		for words, (change, questions) in cases.items():
+			with self.subTest(words=words):
+				message = self.save_with(change, questions)
+				if words == "A record question cannot":
+					self.assertIn("A record question needs a record type that exists on this site.", message)
+				else:
+					self.assertIn(words, message)
+		link_default = [
+			{"key": "q", "text": "Who?", "type": "link", "doctype": "User", "default": "x@example.com"}
+		]
+		self.assertIn(
+			"A question's default must be an answer of its own type.", self.save_with(ask, link_default)
+		)
+
+	def test_a_shape_key_is_skipped_only_at_its_own_place(self):
+		check = type(self).found
+
+		def deep(s):
+			params = s["routines"][0]["steps"][0]["params"]
+			params["filters"] = {"doctype": "Call +91 98765 43210", "fields": ["Acme Traders"]}
+
+		where = [f["where"] for f in check(self, deep, names=["Acme Traders"])]
+		self.assertIn("routines.r1.steps.1.params.filters.doctype", where)
+		self.assertIn("routines.r1.steps.1.params.filters.fields.1", where)
+
+		def wrong_shape(s):
+			s["routines"][0]["steps"][0]["params"]["fields"] = ["Acme Traders"]
+			s["questions"][0]["doctype"] = "Acme Traders"
+
+		where = [f["where"] for f in check(self, wrong_shape, names=["Acme Traders"])]
+		self.assertIn("routines.r1.steps.1.params.fields.1", where)
+		self.assertIn("questions.amount.doctype", where)
+
+	def test_dict_keys_are_scanned(self):
+		def key(s):
+			s["routines"][0]["steps"][0]["params"]["filters"] = {"ravi@example.com": 1}
+
+		found = self.found(key)
+		self.assertEqual([f["where"] for f in found], ["routines.r1.steps.1.params.filters.ravi@example.com"])
+
+
+class TestPortablePatterns(TemplateCase):
+	"""F5: each pattern added to L6 finds one case and leaves two ordinary ones alone. The same
+	patterns run in the stacks lint (``stacks/lint.py``)."""
+
+	CASES = {
+		"telegram bot token": (
+			"Bot 123456789:" + "AA" + "Hdqwerty1234567890asdfghjklzxcvbn",
+			("Call back at 10:30.", "Ratio 3:1 for each 2026:12 note."),
+		),
+		"stripe key": (
+			"Use " + "s" + "k_live_" + "abcdEFGH1234.",
+			("Keep the sk_ prefix list short.", "Set risk_level_high."),
+		),
+		"razorpay key": (
+			"Key " + "rz" + "p_live_" + "ABCD1234efgh.",
+			("Use Razorpay for refunds.", "rzp_ is a prefix."),
+		),
+		"google key": (
+			"AI" + "za" + "SyA1234567890abcdefghijklmnopqrstuv",
+			("AIza is a prefix.", "The Aizawl branch."),
+		),
+		"jwt": (
+			"ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+			("eyJ starts a token.", "Use eye.drops.today."),
+		),
+		"slack webhook": (
+			"https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXX",
+			("Post to Slack.", "Find hooks.slack.com/services/ in Settings."),
+		),
+		"key with a prefix": (
+			"client_secret=abc123def456",
+			("Ask for the password: never share it.", "Fill my_api_key: Settings later."),
+		),
+		"markdown key": (
+			"**password**: hunter2x9",
+			("**Password**: ask the owner.", "client_secret = make_hash(length=10)"),
+		),
+		"key in a web address": (
+			"https://x.example/api?token=ab12cd34ef",
+			("https://x.example/list?page=2", "https://x.example/?key=customer_name"),
+		),
+		"dotted phone": ("Call 555.123.4567.", ("Version 2026.12.06 is out.", "Pay 10.000.000 now.")),
+		"bracketed phone": ("Call (555) 123-4567.", ("Do (1) 100 steps.", "On (2) 2026-12-06.")),
+		"long number": ("Card 4111111111111111.", ("Total 1,000,000,000.", "Per ISO-8601 and SHA-256.")),
+		"group chat id": ("Group -1001234567890.", ("Owe -1000000000.", "Step -100 back.")),
+	}
+
+	def found(self, text, names=()):
+		return strip.portable_findings([("x", text)], list(names))
+
+	def test_each_new_pattern(self):
+		for what, (positive, negatives) in self.CASES.items():
+			with self.subTest(what=what):
+				self.assertTrue(self.found(positive), positive)
+				for negative in negatives:
+					self.assertEqual(self.found(negative), [], negative)
+
+	def test_hidden_and_wide_characters_do_not_hide_a_value(self):
+		for text in (
+			"Mail ravi​@example.com.",  # zero-width space
+			"Call ＋９１ ９８７６５ ４３２１０.",  # full width
+			"Chase Acme  Traders first.",  # no-break space and two spaces
+			"Chase Acme\nTraders first.",  # a line break
+		):
+			with self.subTest(text=text):
+				self.assertTrue(self.found(text, names=["Acme  Traders"]), text)
+
+	def test_literal_records_in_filters_and_defaults_are_problems(self):
+		def where(step, params):
+			snapshot = {
+				"routines": [{"key": "r1", "title": "T", "steps": [{"step": step, "params": params}]}]
+			}
+			return [p["where"] for p in strip.problems_of(snapshot)]
+
+		problems = {
+			"routines.r1.steps.1.filters.allocated_to": {"allocated_to": "zz@x.example"},
+			"routines.r1.steps.1.filters.owner": [["ToDo", "owner", "=", "zz@x.example"]],
+			"routines.r1.steps.1.filters.reference_type": {"reference_type": ["in", ["Customer"]]},
+		}
+		for expected, filters in problems.items():
+			with self.subTest(filters=filters):
+				self.assertEqual(where("erp.list", {"doctype": "ToDo", "filters": filters}), [expected])
+		for filters in (
+			{"allocated_to": "{{person.email}}"},
+			{"allocated_to": "{{ask.who}}"},
+			{"allocated_to": ["is", "set"]},
+			{"status": "Open", "date": [">", "2026-01-01"]},
+		):
+			with self.subTest(filters=filters):
+				self.assertEqual(where("erp.list", {"doctype": "ToDo", "filters": filters}), [])
+		nested = {"doctype": "User", "values_from": "x", "defaults": {"roles": [{"role": "Accounts User"}]}}
+		self.assertEqual(where("erp.create_draft", nested), ["routines.r1.steps.1.defaults.roles.1.role"])
+
+	def test_the_view_says_the_check_is_best_effort(self):
+		doc = self.make()
+		with _as(OWNER):
+			view = api.get_template(doc.name)["data"]
+		self.assertEqual(
+			view["residual"],
+			"Jarvis checks for names, numbers and secrets, but cannot catch everything. Read it before you share.",
+		)
+
+
+class TestDeleteLeavesNothing(TemplateCase):
+	"""F7: a deleted template leaves no copy; a saved one keeps no history."""
+
+	def test_delete_is_permanent(self):
+		agent = self.make_agent()
+		doc = self.make(agent=agent)
+		self.share(doc.name, _user(OTHER))
+		with _as(OWNER):
+			store.save(OWNER, agent.name, template_name="Again", routines=[], name=doc.name)
+		self.assertEqual(frappe.db.count("Version", {"ref_doctype": TEMPLATE, "docname": doc.name}), 0)
+		with _as(OWNER):
+			store.delete(OWNER, doc.name)
+		self.assertFalse(frappe.db.exists(TEMPLATE, doc.name))
+		self.assertFalse(frappe.db.exists(ACCESS, {"parent": doc.name}))
+		self.assertFalse(
+			frappe.db.exists("Deleted Document", {"deleted_doctype": TEMPLATE, "deleted_name": doc.name})
+		)
+		self.assertFalse(frappe.get_meta(TEMPLATE).track_changes)
+
+
+class TestConcurrency(TemplateCase):
+	"""F8, F9, F10: what one database connection can show."""
+
+	ID_RE = re.compile(r"^site\.[a-z0-9-]+-[0-9a-f]{4}$")
+
+	def test_id_format_and_no_other_template_is_read(self):
+		other = self.make(OTHER, template_name="Collections watch")
+		with patch.object(frappe, "get_all", wraps=frappe.get_all) as get_all:
+			mine = self.make(template_name="Collections watch")
+		self.assertRegex(mine.template_id, self.ID_RE)
+		self.assertTrue(mine.template_id.startswith("site.collections-watch-"))
+		self.assertNotEqual(mine.template_id, other.template_id)
+		self.assertFalse([c for c in get_all.call_args_list if c.args and c.args[0] == TEMPLATE])
+
+	def test_a_clash_tries_one_new_id(self):
+		with patch.object(store, "id_suffix", side_effect=["aaaa", "aaaa", "bbbb"]):
+			first = self.make()
+			second = self.make()
+		self.assertTrue(first.template_id.endswith("-aaaa"))
+		self.assertTrue(second.template_id.endswith("-bbbb"))
+		self.assertEqual(frappe.db.count(TEMPLATE, {"owner": OWNER}), 2)
+		with patch.object(store, "id_suffix", return_value="aaaa"):
+			message = self.refused(self.make, frappe.ValidationError)
+		self.assertIn(store.CHANGED, message)
+
+	def test_an_id_is_not_given_again_after_a_delete(self):
+		agent = self.make_agent()
+		first = self.make(agent=agent, routines=[])
+		with _as(OWNER):
+			store.delete(OWNER, first.name)
+		again = self.make(agent=agent, routines=[])
+		self.assertRegex(again.template_id, self.ID_RE)
+		self.assertNotEqual(again.template_id, first.template_id)
+
+	def test_writes_take_their_locks(self):
+		agent = self.make_agent()
+		with patch.object(store, "lock_owner", wraps=store.lock_owner) as owner_lock:
+			doc = self.make(agent=agent, routines=[])
+		owner_lock.assert_called_once_with(OWNER)
+		for call in (
+			lambda: store.set_access(OWNER, doc.name, sharing.PRIVATE, []),
+			lambda: store.save(OWNER, agent.name, template_name="X", routines=[], name=doc.name),
+		):
+			with patch.object(store, "lock_template", wraps=store.lock_template) as lock, _as(OWNER):
+				call()
+			lock.assert_called_once_with(doc.name)
+		with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as get_value:
+			store.lock_template(doc.name)
+			store.lock_owner(OWNER)
+		for call in get_value.call_args_list:
+			self.assertTrue(call.kwargs.get("for_update"))
+
+	def test_a_save_that_met_another_gets_one_sentence(self):
+		doc = self.make()
+		for error in (frappe.TimestampMismatchError, frappe.DuplicateEntryError):
+			with self.subTest(error=error.__name__):
+				with patch("frappe.model.document.Document.save", side_effect=error), _as(OWNER):
+					message = self.refused(
+						lambda: store.set_access(OWNER, doc.name, sharing.PRIVATE, []), frappe.ValidationError
+					)
+				self.assertIn("This template changed while you were saving. Try again.", message)
+
+
+class TestReview12(TemplateCase):
+	"""F12: takedown, DocPerm, escaped words, checksum, kept columns, size in bytes."""
+
+	def test_a_jarvis_admin_takes_a_template_down(self):
+		doc = self.make()
+		self.share(doc.name, _user(OTHER))
+		for user in (OWNER, OTHER, STRANGER):
+			with self.subTest(user=user), _as(user):
+				for name in (doc.name, "zz-no-such-template"):
+					message = self.refused(lambda n=name: api.remove_template(n))
+					self.assertIn("Only a Jarvis admin can take a template down.", message)
+		with _as(ADMIN_OWNER):
+			self.assertIn(sharing.NOT_FOUND, self.refused(lambda: api.remove_template("zz-no-such-template")))
+			self.assertEqual(api.remove_template(doc.name), {"ok": True, "data": {"name": doc.name}})
+		self.assertFalse(frappe.db.exists(TEMPLATE, doc.name))
+		self.assertFalse(frappe.db.exists(ACCESS, {"parent": doc.name}))
+		self.assertFalse(
+			frappe.db.exists("Deleted Document", {"deleted_doctype": TEMPLATE, "deleted_name": doc.name})
+		)
+
+	def test_a_disabled_owners_template_can_still_be_taken_down(self):
+		doc = self.make(LEAVER)
+		self.share(doc.name, _user(OTHER), owner=LEAVER)
+		frappe.db.set_value("User", LEAVER, "enabled", 0)
+		with _as(LEAVER):
+			self.assertIn(
+				sharing.NOT_FOUND, self.refused(lambda: store.set_access(LEAVER, doc.name, "Private", []))
+			)
+		self.assertTrue(sharing.may_read(doc.name, OTHER))  # still shared until taken down
+		with _as(SM_USER):
+			store.remove(SM_USER, doc.name)
+		self.assertFalse(frappe.db.exists(TEMPLATE, doc.name))
+
+	def test_system_manager_cannot_share_mail_or_print(self):
+		row = next(p for p in frappe.get_meta(TEMPLATE).permissions if p.role == "System Manager")
+		self.assertEqual((row.share, row.email, row.print), (0, 0, 0))
+
+	def test_words_in_refusals_are_escaped(self):
+		def bad(snapshot):
+			snapshot["routines"][0]["title"] = "<i>Digest</i>"
+			snapshot["routines"][0]["trigger"] = {"type": "webhook"}
+			return snapshot
+
+		agent = self.make_agent()
+		routine = self.routine(agent.name)
+		with _as(OWNER):
+			message = self.refused(
+				lambda: store.save(OWNER, agent.name, template_name="X", routines=[routine], fill=bad),
+				frappe.ValidationError,
+			)
+		self.assertIn("&lt;i&gt;Digest&lt;/i&gt;", message)
+		self.assertNotIn("<i>", message)
+
+	def test_a_changed_snapshot_is_damaged(self):
+		doc = self.make()
+		self.assertEqual(store.read_snapshot(doc.name)["format"], 1)
+		stored = json.loads(frappe.db.get_value(TEMPLATE, doc.name, "snapshot_json"))
+		stored["agent"]["instructions"] = "Something else."
+		frappe.db.set_value(TEMPLATE, doc.name, "snapshot_json", strip.canonical(stored))
+		self.assertIn(
+			"This template is damaged and cannot be used.",
+			self.refused(lambda: store.read_snapshot(doc.name), frappe.ValidationError),
+		)
+
+	def test_routines_are_read_with_kept_columns_only(self):
+		agent = self.make_agent()
+		name = self.routine(agent.name)
+		frappe.db.set_value(
+			ROUTINE,
+			name,
+			{
+				"webhook_secret_hash": "zz-secret-hash",
+				"golden_json": '{"zz": 1}',
+				"trigger_state": "zz-state",
+				"trigger_config": '{"app": "zz-app"}',
+			},
+		)
+		(row,) = strip.read_routines(agent.name, OWNER, [name])
+		for left_out in (
+			"webhook_secret_hash",
+			"golden_json",
+			"trigger_state",
+			"webhook_id",
+			"routine_owner",
+		):
+			self.assertNotIn(left_out, row)
+		self.assertEqual(row["trigger_config"], 1)  # only whether it is set, for the stripped line
+		self.assertNotIn("zz-", json.dumps(row, default=str))
+
+	def test_size_cap_counts_bytes(self):
+		def big(snapshot):
+			# 12 skills of 9,000 three-byte characters: 108,000 characters, 324,000 bytes.
+			snapshot["skills"] = [
+				{"name": f"s{n}", "description": "d", "body": "€" * 9000} for n in range(12)
+			]
+			return snapshot
+
+		agent = self.make_agent()
+		with _as(OWNER):
+			message = self.refused(
+				lambda: store.save(OWNER, agent.name, template_name="X", fill=big), frappe.ValidationError
+			)
+		self.assertIn("This template is too big: at most 200 KB", message)

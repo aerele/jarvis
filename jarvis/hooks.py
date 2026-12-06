@@ -1515,3 +1515,7 @@ has_permission.update(
 _TEMPLATE_DT = "jarvis.jarvis.doctype.jarvis_agent_template.jarvis_agent_template"
 permission_query_conditions["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.get_permission_query_conditions"
 has_permission["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.has_permission"
+# Site templates (TPL-2 review F2): an access list on its own is its owner's only. Frappe 16's
+# list engine applies the parent's rules to a child list; this hook is the guard for the
+# Frappe 15 engine, which keys the hook on the child doctype.
+permission_query_conditions["Jarvis Agent Template Access"] = f"{_TEMPLATE_DT}.get_access_query_conditions"

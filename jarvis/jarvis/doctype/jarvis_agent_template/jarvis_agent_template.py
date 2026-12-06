@@ -4,7 +4,9 @@ A frozen, stripped copy of an agent that people on the same site can make again 
 themselves. Written ONLY through ``jarvis.agents.site_templates.store`` as its owner
 (``flags.from_template_store``): a save from Desk, REST, a data import or a tool is refused,
 so the snapshot always passed the strip table, the allow-list and the strict portable check.
-The owner may delete it from Desk too; agents made from it are never touched (copy only).
+Deletes go through the store too, for good; agents made from it are never touched (copy only).
+``access``, ``source_agent`` and ``lint_json`` sit on permlevel 1, which no role reads: Desk and
+REST never show them (the store reads and writes them in system context, as their owner path).
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from frappe import _
 from frappe.model.document import Document
 
 from jarvis.agents.site_templates import sharing, store
-from jarvis.permissions import NotRenamable
+from jarvis.permissions import NotRenamable, has_jarvis_admin_access
 
 STORE_ONLY = "Templates can only be changed on the Agents page."
 
@@ -40,8 +42,17 @@ class JarvisAgentTemplate(NotRenamable, Document):
 		sharing.validate_access(self)
 
 	def on_trash(self):
+		"""Only ``store.delete`` (the owner) and ``store.remove`` (a Jarvis admin) delete a
+		template, and both delete it for good (F7). A Desk or REST delete would leave a
+		``Deleted Document`` copy of the snapshot and its sharing, so it is refused."""
 		store.refuse_tool_write()
-		if frappe.session.user not in (self.owner, "Administrator"):
+		if not self.flags.from_template_store:
+			frappe.throw(_(STORE_ONLY), frappe.PermissionError)
+		user = frappe.session.user
+		if self.flags.template_admin_removal:
+			if not has_jarvis_admin_access(user):
+				frappe.throw(_(store.REMOVE_REFUSED), frappe.PermissionError)
+		elif user != self.owner:
 			frappe.throw(_(sharing.NOT_FOUND), frappe.PermissionError)
 
 	def _validate_owner(self):
@@ -71,3 +82,7 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 
 def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:
 	return sharing.has_permission(doc, ptype, user)
+
+
+def get_access_query_conditions(user=None, doctype=None) -> str:
+	return sharing.access_query_conditions(user, doctype)

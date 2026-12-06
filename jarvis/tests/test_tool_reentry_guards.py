@@ -67,6 +67,7 @@ POST_ONLY = (
 	"jarvis.agents.site_templates.api.get_template",
 	"jarvis.agents.site_templates.api.set_template_access",
 	"jarvis.agents.site_templates.api.delete_template",
+	"jarvis.agents.site_templates.api.remove_template",
 	"jarvis.agents.site_templates.api.export_template",
 )
 
@@ -476,6 +477,7 @@ class TestTemplateEndpointsInsideATool(FrappeTestCase):
 		("get_template", {"name": "zz-no-template"}),
 		("set_template_access", {"name": "zz-no-template", "visibility": "Private", "access": []}),
 		("delete_template", {"name": "zz-no-template"}),
+		("remove_template", {"name": "zz-no-template"}),
 		("export_template", {"name": "zz-no-template"}),
 	)
 
@@ -489,6 +491,7 @@ class TestTemplateEndpointsInsideATool(FrappeTestCase):
 			patch("jarvis.tools.registry.in_tool_dispatch", return_value=True),
 			patch("jarvis.agents.site_templates.store.readable_row") as read,
 			patch("jarvis.agents.site_templates.store.owned_doc") as owned,
+			patch("jarvis.agents.site_templates.store.remove") as remove,
 			_as(OWNER),
 		):
 			for name, kwargs in self.ENDPOINTS:
@@ -497,6 +500,7 @@ class TestTemplateEndpointsInsideATool(FrappeTestCase):
 				self.assertIn("inside a tool", str(raised.exception))
 		read.assert_not_called()
 		owned.assert_not_called()
+		remove.assert_not_called()
 
 	def test_run_method_never_reaches_a_template_endpoint(self):
 		for name, kwargs in self.ENDPOINTS:

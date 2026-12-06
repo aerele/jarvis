@@ -77,6 +77,7 @@
   },
   {
    "fieldname": "source_agent",
+   "permlevel": 1,
    "fieldtype": "Data",
    "label": "Made from agent",
    "read_only": 1,
@@ -106,6 +107,7 @@
   },
   {
    "fieldname": "access",
+   "permlevel": 1,
    "fieldtype": "Table",
    "label": "Shared with",
    "options": "Jarvis Agent Template Access"
@@ -136,6 +138,7 @@
   },
   {
    "fieldname": "lint_json",
+   "permlevel": 1,
    "fieldtype": "JSON",
    "label": "Check results",
    "read_only": 1,
@@ -152,7 +155,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-07 10:00:00.000000",
+ "modified": "2026-12-08 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Agent Template",
@@ -162,13 +165,10 @@
   {
    "create": 1,
    "delete": 1,
-   "email": 1,
    "export": 1,
-   "print": 1,
    "read": 1,
    "report": 1,
    "role": "System Manager",
-   "share": 1,
    "write": 1
   },
   {
@@ -184,5 +184,5 @@
  "sort_order": "DESC",
  "states": [],
  "title_field": "template_name",
- "track_changes": 1
+ "track_changes": 0
 }
