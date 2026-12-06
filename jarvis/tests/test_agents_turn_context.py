@@ -16,9 +16,17 @@ AGENT_CONV = SimpleNamespace(user_agent="agent-u-0123456789ab")
 PLAIN_CONV = SimpleNamespace(user_agent=None)
 
 
-def clause(defaults, conv=AGENT_CONV, user="person@example.com"):
-	with patch("frappe.defaults.get_defaults", return_value=defaults) as spy:
-		out = turn_handler._person_defaults_clause(user, conv)
+PERMS = "frappe.core.doctype.user_permission.user_permission.get_user_permissions"
+
+
+def clause(defaults, conv=AGENT_CONV, user="person@example.com", origin="", permitted=None):
+	with (
+		patch("frappe.defaults.get_defaults", return_value=defaults) as spy,
+		patch(PERMS, return_value=permitted or {}) as perms,
+	):
+		out = turn_handler._person_defaults_clause(user, conv, origin)
+	if conv is AGENT_CONV:
+		perms.assert_called_once_with(user)
 	return out, spy
 
 
@@ -65,6 +73,28 @@ class TestPersonDefaultsClause(FrappeTestCase):
 		out, _spy = clause(long)
 		self.assertLessEqual(len(out), turn_handler._PERSON_DEFAULTS_CAP)
 		self.assertIn("company " + "v" * 40, out)
+
+	def test_a_person_limited_to_one_company_hears_that_company_not_the_global_one(self):
+		one = {"Company": [{"doc": "Branch Co", "is_default": 0}]}
+		out, _spy = clause({"company": "Head Office"}, permitted=one)
+		self.assertIn("company Branch Co", out)
+		self.assertNotIn("Head Office", out)
+
+	def test_the_permission_marked_default_wins_and_several_without_one_are_not_guessed(self):
+		marked = {"Company": [{"doc": "A Co", "is_default": 0}, {"doc": "B Co", "is_default": 1}]}
+		out, _spy = clause({"company": "A Co"}, permitted=marked)
+		self.assertIn("company B Co", out)
+		several = {"Company": [{"doc": "A Co"}, {"doc": "B Co"}]}
+		out, _spy = clause({"company": "Head Office"}, permitted=several)
+		self.assertNotIn("company", out)
+		out, _spy = clause({"company": "A Co"}, permitted=several)
+		self.assertIn("company A Co", out)
+
+	def test_a_routine_run_says_routine(self):
+		out, _spy = clause({"company": "Lotus"}, origin=turn_handler.ROUTINE_ORIGIN)
+		self.assertTrue(out.startswith("; channel: routine; my defaults: company Lotus"), out)
+		out, _spy = clause({"company": "Lotus"}, origin="chat")
+		self.assertTrue(out.startswith("; channel: web;"), out)
 
 	def test_a_failed_read_still_says_the_channel(self):
 		with patch("frappe.defaults.get_defaults", side_effect=RuntimeError("cache down")):

@@ -1149,15 +1149,18 @@ _PERSON_FLAGS: tuple[tuple[str, str], ...] = (
 )
 # The added part stays near 300 characters: a value that would pass it is left out.
 _PERSON_DEFAULTS_CAP = 300
+# The message origin of an agent's routine run (``user_agent_scheduler.start_run``).
+ROUTINE_ORIGIN = "macro"
 
 
-def _person_defaults_clause(chat_user: str, conv) -> str:
+def _person_defaults_clause(chat_user: str, conv, origin: str = "") -> str:
 	"""``; channel: web; my defaults: company X; currency INR; ...`` for a turn of a user
 	agent, "" for any other chat. Read for ``chat_user`` (the person chatting, never the session
 	user, which may be a worker), from the cached defaults; any failure is "" so the turn still
 	runs. Values are folded into the trusted bracket, so each is one short line with no bracket,
-	semicolon or backtick. Telegram and routine turns do not pass here (they get their context
-	elsewhere), so the channel word on this path is always ``web``."""
+	semicolon or backtick. The channel word: ``routine`` for a run the agent's schedule or Run now
+	sent (``user_agent_scheduler.start_run``, message origin ``macro``), else ``web``. Telegram
+	turns do not pass here: the runtime takes them itself."""
 	from jarvis.chat.user_agents import bound_agent
 
 	if not bound_agent(conv):
@@ -1166,7 +1169,14 @@ def _person_defaults_clause(chat_user: str, conv) -> str:
 		defaults = frappe.defaults.get_defaults(chat_user) or {}
 	except Exception:
 		defaults = {}
-	out = "; channel: web"
+	try:
+		from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+
+		permitted = get_user_permissions(chat_user) or {}
+	except Exception:
+		permitted = {}
+	defaults = _within_user_permissions(defaults, permitted)
+	out = "; channel: " + ("routine" if origin == ROUTINE_ORIGIN else "web")
 	items = []
 	for key, label in _PERSON_DEFAULTS:
 		value = _one_default(defaults, key)
@@ -1182,6 +1192,41 @@ def _person_defaults_clause(chat_user: str, conv) -> str:
 			break
 		added += piece
 	return out + added
+
+
+# The defaults that name a record a User Permission can limit, and that record's type.
+_PERMISSION_LINKS: dict[str, str] = {
+	"company": "Company",
+	"default_warehouse": "Warehouse",
+	"selling_price_list": "Price List",
+	"buying_price_list": "Price List",
+	"customer_group": "Customer Group",
+	"territory": "Territory",
+	"supplier_group": "Supplier Group",
+	"item_group": "Item Group",
+}
+
+
+def _within_user_permissions(defaults: dict, permitted: dict) -> dict:
+	"""``defaults`` as the person really works: a record type their User Permissions limit takes
+	the permission marked default, else their only permitted record, else the default when it is
+	one they may use; with several and no default, the key is left out (no guess). The global
+	default company of a person limited to another company is never said."""
+	out = dict(defaults)
+	for key, doctype in _PERMISSION_LINKS.items():
+		rows = permitted.get(doctype) or []
+		if not rows:
+			continue
+		docs = [r.get("doc") for r in rows if isinstance(r, dict) and r.get("doc")]
+		marked = [r.get("doc") for r in rows if isinstance(r, dict) and r.get("is_default") and r.get("doc")]
+		current = out.get(key)
+		if marked:
+			out[key] = marked[0]
+		elif len(set(docs)) == 1:
+			out[key] = docs[0]
+		elif not (isinstance(current, str) and current in docs):
+			out.pop(key, None)
+	return out
 
 
 def _one_default(defaults: dict, key: str) -> str:
@@ -1820,7 +1865,7 @@ def _assemble_prompt(
 	# app among the others - instead of guessing or naming the runtime beneath it.
 	versions_clause = _app_versions_clause()
 	# BASE-2: an agent's turn also says the channel and the person's own defaults.
-	person_clause = _person_defaults_clause(chat_user, conv)
+	person_clause = _person_defaults_clause(chat_user, conv, msg_row.get("origin") or "")
 	# Script Reports on/off (the safe_exec gate) for the report-drafting policy, only
 	# on report/script/console turns; rides with the org/site clauses below.
 	server_scripts_clause = _server_scripts_clause(user_message)
