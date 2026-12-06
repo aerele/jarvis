@@ -334,6 +334,12 @@ class TestOverCap(EngineCase):
 		super().setUp()
 		# Whether ERPNext is on the test site or not: ToDo has no amount, anything else here has.
 		self._start(patch.object(plan, "_has_money", side_effect=lambda doctype: doctype != "ToDo"))
+		# Finding 5: a type whose total is elsewhere (here "Journal Entry") is never priced.
+		self._start(
+			patch.object(
+				plan, "_known_total", side_effect=lambda doctype: doctype not in ("ToDo", "Journal Entry")
+			)
+		)
 
 	def entry(self, tool="create_doc", doctype="Sales Invoice", **args):
 		key = "values" if tool == "create_doc" else "changes"
@@ -421,6 +427,18 @@ class TestOverCap(EngineCase):
 		with patch.object(frappe, "get_cached_value", return_value="INR"):
 			self.assertEqual(plan._read_amount(paid), (None, None))
 
+	def test_a_submittable_type_with_another_total_asks_without_pricing(self):
+		"""Security review finding 5: Journal Entry (``total_debit``) and its kind ask first."""
+		with patch.object(plan, "amount_of", side_effect=AssertionError("never priced")):
+			(line,) = plan.over_cap([self.entry(doctype="Journal Entry", total_debit=10**9)], 1000)
+		self.assertIn("could not be worked out", line)
+
+	def test_a_currency_the_company_currency_cannot_be_told_for_asks(self):
+		"""A total in a named currency on a record with no company: not compared, it asks."""
+		doc = _PricedDoc("Sales Invoice", fields=("grand_total", "currency"))
+		doc.data.update({"grand_total": 50000.0, "currency": "USD"})
+		self.assertEqual(plan._read_amount(doc), (None, None))
+
 	def test_a_calculation_that_fails_gives_no_amount(self):
 		def broken(doctype):
 			doc = _PricedDoc(doctype)
@@ -443,6 +461,27 @@ class TestHasMoney(EngineCase):
 		for doctype in ("Sales Invoice", "Payment Entry"):
 			if frappe.db.exists("DocType", doctype):  # ERPNext on this site
 				self.assertTrue(plan._has_money(doctype), doctype)
+				self.assertTrue(plan._known_total(doctype), doctype)
+
+	def test_a_submittable_type_with_another_money_total_counts_as_unknown(self):
+		for doctype in ("Journal Entry", "Stock Entry"):
+			if frappe.db.exists("DocType", doctype):  # ERPNext on this site
+				self.assertTrue(plan._has_money(doctype), doctype)
+				self.assertFalse(plan._known_total(doctype), doctype)
+
+	def test_a_submittable_type_without_money_is_not_capped(self):
+		meta = frappe._dict(
+			is_submittable=1,
+			fields=[frappe._dict(fieldtype="Data")],
+			has_field=lambda field: False,
+		)
+		with (
+			patch.object(frappe.db, "exists", return_value=True),
+			patch.object(frappe, "get_meta", return_value=meta),
+		):
+			self.assertFalse(plan._has_money("Some Approval"))
+			meta.fields.append(frappe._dict(fieldtype="Currency"))
+			self.assertTrue(plan._has_money("Some Approval"))
 
 
 class TestMoneyCapInARun(EngineCase):
@@ -453,6 +492,7 @@ class TestMoneyCapInARun(EngineCase):
 		super().setUp()
 		self._start(patch.object(plan, "money_cap", return_value=1000.0))
 		self._start(patch.object(plan, "_has_money", return_value=True))
+		self._start(patch.object(plan, "_known_total", return_value=True))
 
 	def test_above_the_cap_a_run_by_itself_waits_for_an_answer(self):
 		routine = self.routine(self.list_step(), self.write_step())  # Run by itself

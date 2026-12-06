@@ -950,7 +950,9 @@ def over_cap(entries: list[dict], cap: float) -> list[str]:
 		doctype = (entry.get("args") or {}).get("doctype")
 		if entry.get("tool") not in ("create_doc", "update_doc") or not _has_money(doctype):
 			continue
-		amount, currency = amount_of(entry)
+		# A submittable record type that carries money in another total (Journal Entry,
+		# Stock Entry) is not priced: its amount is unknown, so it asks.
+		amount, currency = amount_of(entry) if _known_total(doctype) else (None, None)
 		if amount is None:
 			line = _(CAP_UNKNOWN).format(_money(cap, currency))
 		elif abs(amount) > cap:
@@ -962,8 +964,18 @@ def over_cap(entries: list[dict], cap: float) -> list[str]:
 
 
 def _has_money(doctype: str | None) -> bool:
+	"""True for a record type the cap looks at: one with a total in ``MONEY_FIELDS``, or a
+	submittable one with any Currency field (security review finding 5: its total is
+	elsewhere, so its amount counts as unknown and the change asks)."""
 	if not doctype or not frappe.db.exists("DocType", doctype):
 		return False
+	meta = frappe.get_meta(doctype)
+	if any(meta.has_field(f) for f in MONEY_FIELDS):
+		return True
+	return bool(meta.is_submittable) and any(df.fieldtype == "Currency" for df in meta.fields)
+
+
+def _known_total(doctype: str) -> bool:
 	meta = frappe.get_meta(doctype)
 	return any(meta.has_field(f) for f in MONEY_FIELDS)
 
@@ -1016,9 +1028,11 @@ def _priced_doc(tool: str, doctype: str, args: dict):
 
 def _read_amount(doc) -> tuple[float | None, str | None]:
 	"""The amount in company currency: the base total when the record has one and it is set,
-	else the plain total when the record's own currency is the company's (or not known). A
-	total in another currency with no base total is not compared: ``(None, None)``, so the
-	change asks (a foreign amount must never pass the cap by its smaller number)."""
+	else the plain total when the record's own currency is the company's (or the record names
+	no currency at all). A total in another currency with no base total, or in a currency
+	when the company's is not known, is not compared: ``(None, None)``, so the change asks (a
+	foreign amount must never pass the cap by its smaller number). The cap is a number in the
+	company's currency."""
 	meta = doc.meta
 	company = _company_currency(doc)
 	own = doc.get("currency") or doc.get("paid_from_account_currency")
@@ -1030,7 +1044,7 @@ def _read_amount(doc) -> tuple[float | None, str | None]:
 			return frappe.utils.flt(doc.get(base)), company
 		if doc.get(field) in (None, ""):
 			continue
-		if own and company and own != company:
+		if own and own != company:
 			return None, None
 		return frappe.utils.flt(doc.get(field)), company or own
 	return None, None

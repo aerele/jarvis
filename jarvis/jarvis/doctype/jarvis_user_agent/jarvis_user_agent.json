@@ -289,7 +289,7 @@
    "label": "Money cap",
    "default": "0",
    "non_negative": 1,
-   "description": "BASE-6: a change whose amount (grand total, else paid amount) is above this always waits for the owner's answer, even in a routine that runs by itself. 0 = off."
+   "description": "BASE-6: an amount in the company's currency. A change whose amount (grand total, else paid amount, in the company's currency) is above this always waits for the owner's answer, even in a routine that runs by itself. A change whose amount cannot be read that way (another currency with no company total, or a submittable record with a different total) also waits. 0 = off."
   },
   {
    "fieldname": "telegram_section",
@@ -542,7 +542,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 19:00:00.000000",
+ "modified": "2026-12-06 20:30:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",
