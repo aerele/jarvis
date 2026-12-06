@@ -1292,7 +1292,10 @@ def _agent_card(user: str, call: dict) -> dict:
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
 		# BLD-1: a draft (owner-only test) or live; ``goes_live`` when this save takes it live.
-		"draft": bool(cint(doc.is_draft)),
+		# Never the key ``draft``: on a card that key means a server draft card (a dict, see
+		# ``jarvis.chat.draft_card``), and every chat surface draws any card that has it as one,
+		# so a boolean there showed only "Couldn't show this draft" and a Cancel.
+		"is_draft": bool(cint(doc.is_draft)),
 		"goes_live": bool(stored is not None and cint(stored.is_draft) and not cint(doc.is_draft)),
 		"ability": after["ability"],
 		"ability_label": "Standard" if by_level else "Custom",

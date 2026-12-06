@@ -321,6 +321,15 @@ class TestWhoMay(SelfRoutineCase):
 		self.assertIsNone(token)
 		self.assertEqual(self.runs(), [])
 
+	def test_the_main_chat_refusal_says_how_to_add_a_routine_from_there(self):
+		# Break: the main chat's list call gets the agent-chat sentence, which a builder read as
+		# "no routine work from here" and stopped (e2e 2026-12-06) although a routine is built there.
+		_agent_run_ctx.clear_session_key()
+		with _as(OWNER), self.assertRaises(PermissionDeniedError) as caught:
+			builder.propose_routine(action="list")
+		self.assertEqual(str(caught.exception), self_routines.MAIN_CHAT)
+		self.assertIn("save_routine with no action", self_routines.MAIN_CHAT)
+
 	def test_an_unknown_action_is_refused(self):
 		conv = self.thread()
 		r, token, _c = self.call("save_routine", {"action": "approve", "routine": self.mine}, conv=conv)
