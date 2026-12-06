@@ -59,13 +59,7 @@ def _check(step_no: int, tool: str, args: dict, data) -> list[str]:
 	if not doctype or not isinstance(name, str) or not name or not isinstance(written, dict):
 		return []
 	meta = frappe.get_meta(doctype)
-	fields = {
-		k: (meta.get_field(k), v)
-		for k, v in written.items()
-		if meta.get_field(k)
-		and meta.get_field(k).fieldtype not in SKIP_TYPES
-		and not isinstance(v, list | dict)
-	}
+	fields = {k: (meta.get_field(k), v) for k, v in written.items() if _comparable(meta.get_field(k), v)}
 	try:
 		rows = frappe.get_list(doctype, filters={"name": name}, fields=["name", *fields], limit=1)
 	except frappe.PermissionError:
@@ -82,6 +76,16 @@ def _check(step_no: int, tool: str, args: dict, data) -> list[str]:
 				_(DIFFERS).format(step_no, doctype, name, df.label or key, _shown(have), _shown(want))
 			)
 	return lines
+
+
+def _comparable(df, value) -> bool:
+	"""A stored, plain field: not a row table, rich text, secret or computed (virtual) field."""
+	return (
+		bool(df)
+		and df.fieldtype not in SKIP_TYPES
+		and not df.is_virtual
+		and not isinstance(value, list | dict)
+	)
 
 
 def same(df, want, have) -> bool:
