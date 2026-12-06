@@ -88,6 +88,10 @@ export const retryRun = (name) => post(RT + "retry_run", { name });
 export const getRoutineStart = (name) => post(RT + "get_routine_start", { name });
 export const setRoutineStart = (name, kind, settings = {}) =>
 	post(RT + "set_routine_start", { name, kind, settings });
+// The simple start controls (SC1, SC7): the fields a condition may use on a record type, and the
+// connected apps with what each can watch.
+export const getStartFields = (name, doctype) => post(RT + "get_start_fields", { name, doctype });
+export const getStartApps = (name) => post(RT + "get_start_apps", { name });
 // -> {url, header, secret}: the secret is in this answer only
 export const makeRoutineSecret = (name) => post(RT + "make_routine_secret", { name });
 export const listSteps = () => post(RT + "list_steps");

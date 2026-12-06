@@ -21,13 +21,15 @@
 					/>
 				</div>
 
-				<template v-if="kind === 'schedule'">
-					<p data-start-schedule class="text-p-base text-ink-gray-9">
-						{{ data.kind === "schedule" ? data.schedule.text : "" }}
-					</p>
-				</template>
+				<StartSchedule
+					v-if="kind === 'schedule'"
+					:model="sched"
+					:custom="customSchedule"
+					:zone="zone"
+					@update:model="(m) => (sched = m)"
+				/>
 
-				<template v-if="kind === 'document_event' || kind === 'state_reached'">
+				<template v-if="isRecord">
 					<div>
 						<label class="mb-1.5 block text-xs text-ink-gray-5">Record type</label>
 						<Combobox
@@ -38,6 +40,7 @@
 							placeholder="Pick a record type"
 							open-on-focus
 							open-on-click
+							@focus="selectText"
 							@update:query="doctypeSearch.onQuery"
 							@update:modelValue="(v) => (doctype = v ? String(v) : '')"
 						/>
@@ -46,21 +49,29 @@
 						<label class="mb-1.5 block text-xs text-ink-gray-5">Event</label>
 						<Select data-start-event v-model="event" :options="EVENTS" />
 					</div>
-					<p
-						v-if="conditionText"
-						data-start-condition
-						class="text-p-base text-ink-gray-7"
-					>
-						Only when {{ conditionText }}
-					</p>
+					<div v-if="doctype">
+						<label class="mb-1.5 block text-xs text-ink-gray-5">Only when</label>
+						<StartConditionRows
+							:fields="fields"
+							:error="fieldsError"
+							:startKind="kind"
+							:rows="entry ? entry.rows : []"
+							:custom="entry ? entry.custom : null"
+							@update:rows="setRows"
+							@replace="replaceCondition"
+						/>
+					</div>
 				</template>
 
 				<template v-if="kind === 'app_event'">
-					<div v-if="stored.app_event">
-						<label class="mb-1.5 block text-xs text-ink-gray-5">App</label>
-						<Select data-start-app v-model="app" :options="appOptions" />
-					</div>
-					<div v-else-if="!apps.length" data-start-no-apps>
+					<StartApp
+						v-if="apps.length || appModel.app"
+						:model="appModel"
+						:apps="apps"
+						:everyMinutes="everyMinutes"
+						@update:model="(m) => (appModel = m)"
+					/>
+					<div v-if="!apps.length" data-start-no-apps>
 						<Button
 							variant="ghost"
 							label="Connect an app first."
@@ -152,18 +163,34 @@
 </template>
 
 <script setup>
-// "How this routine starts" (U11): one Select for the kind, then only that kind's fields. What
-// the SPA has no control for is shown, not edited: a schedule's words, a condition, the fields a
-// web call reads, an app's action. Those are kept as stored when the kind is unchanged, and a
-// line says to ask Jarvis. A save switches the routine off (the server does that). The secret of
-// a web address is held in this component only, shown once, and dropped on close.
+// "How this routine starts" (U11): one Select for the kind, then only that kind's controls. A
+// record start sets its condition as rows, a schedule is Repeat / Time, an app event is the app,
+// what to watch and its arguments. The server owns the rules (agents-framework-contract SC1 to
+// SC11); a value the controls cannot say is shown as the server's words and kept as stored. A
+// save switches the routine off (the server does that). The secret of a web address is held in
+// this component only, shown once, and dropped on close.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Button, Combobox, Dialog, ErrorMessage, Select, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import { searchLink } from "@/api";
 import { useLinkSearch } from "@/composables/useLinkSearch";
 import { errMessage } from "@/lib/errors";
+import {
+	APP_ADVANCED,
+	argsComplete,
+	argsFromServer,
+	argsToServer,
+	rowComplete,
+	rowFromServer,
+	rowsToServer,
+	scheduleComplete,
+	scheduleFromServer,
+	scheduleToServer,
+} from "@/lib/startControls";
 import { useShellStore } from "@/stores/shell";
+import StartApp from "./StartApp.vue";
+import StartConditionRows from "./StartConditionRows.vue";
+import StartSchedule from "./StartSchedule.vue";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -187,6 +214,7 @@ const EVENTS = [
 	{ value: "on_cancel", label: "Cancelled" },
 ];
 const SAVED = "Saved. It is switched off. Test it, then switch it on.";
+const RECORD = ["document_event", "state_reached"];
 
 const data = ref(null);
 const loadError = ref("");
@@ -198,7 +226,6 @@ const kind = ref("manual");
 const picked = ref({
 	document_event: { doctype: "", event: "after_insert" },
 	state_reached: { doctype: "" },
-	app_event: { app: "" },
 });
 const doctype = computed({
 	get: () => (picked.value[kind.value] || {}).doctype || "",
@@ -210,11 +237,16 @@ const event = computed({
 	get: () => picked.value.document_event.event,
 	set: (v) => (picked.value.document_event.event = v),
 });
-const app = computed({
-	get: () => picked.value.app_event.app,
-	set: (v) => (picked.value.app_event.app = v),
-});
+const isRecord = computed(() => RECORD.includes(kind.value));
+const sched = ref(scheduleFromServer(null));
+const appModel = ref({ app: "", action: "", args: {} });
 const apps = ref([]);
+const everyMinutes = ref(5);
+// Per record kind: {doctype, rows, custom}. The rows belong to one record type.
+const rowsFor = ref({});
+const fieldsBy = ref({});
+const fieldsErr = ref({});
+const baseline = ref({});
 const secret = ref("");
 const madeUrl = ref("");
 const askNew = ref(false);
@@ -227,6 +259,8 @@ const making = ref(false);
 const doctypeSearch = useLinkSearch((q) => searchLink("DocType", q, 20), {
 	mapper: (rows) => (rows || []).map((x) => ({ label: x.value, value: x.value })),
 });
+// Typing replaces what is there: the field selects its text when it gets focus.
+const selectText = (e) => e && e.target && e.target.select && e.target.select();
 
 // What the server holds for the kind the routine starts with now (empty for the others).
 const stored = computed(() => {
@@ -241,100 +275,114 @@ const stored = computed(() => {
 	};
 });
 
-const SCHEDULE_KEYS = ["cron", "timezone", "skip_holidays", "holiday_list"];
-const APP_KEYS = ["app", "action", "args", "since_arg", "items", "id", "time", "fields"];
-const pick = (from, keys) =>
-	Object.fromEntries(keys.filter((k) => from[k] != null).map((k) => [k, from[k]]));
+const entry = computed(() => {
+	const e = rowsFor.value[kind.value];
+	return e && e.doctype === doctype.value ? e : null;
+});
+const fields = computed(() => fieldsBy.value[doctype.value] || null);
+const fieldsError = computed(() => fieldsErr.value[doctype.value] || "");
+const customSchedule = computed(() => {
+	const s = stored.value.schedule;
+	return s && s.simple && s.simple.custom ? s.simple : null;
+});
+const zone = computed(() => {
+	const s = (data.value && data.value.schedule) || {};
+	return (stored.value.schedule && s.timezone) || s.site_timezone || "";
+});
 
-// The settings to send for the chosen kind, or null when the screen cannot make them.
+const pickKeys = (from, keys) =>
+	Object.fromEntries(keys.filter((k) => from[k] != null).map((k) => [k, from[k]]));
+const plainRows = (rows) =>
+	rows.map(({ field, op, value, values }) => ({ field, op, value, values }));
+
+// What the screen holds for a kind, as one string, so Save is open only when something changed.
+function snapshot(k) {
+	if (k === "schedule")
+		return JSON.stringify({
+			...sched.value,
+			touched: customSchedule.value ? sched.value.touched : 0,
+		});
+	if (k === "app_event") return JSON.stringify(appModel.value);
+	if (RECORD.includes(k)) {
+		const e = rowsFor.value[k];
+		return JSON.stringify({
+			doctype: picked.value[k].doctype,
+			event: k === "document_event" ? picked.value[k].event : "",
+			rows: !e ? null : e.custom ? "kept" : plainRows(e.rows),
+		});
+	}
+	return "";
+}
+
+const appAction = computed(() => {
+	const a = apps.value.find((x) => x.key === appModel.value.app);
+	return (a && a.actions.find((x) => x.id === appModel.value.action)) || null;
+});
+
+// Does the screen hold a complete value for this kind? Says what is missing, too.
+const missing = computed(() => {
+	const k = kind.value;
+	if (k === "schedule") {
+		const s = sched.value;
+		if (s.repeat === "weekly" && !s.days.length) return "Pick at least one day.";
+		return scheduleComplete(s) ? "" : "Pick a time.";
+	}
+	if (RECORD.includes(k)) {
+		if (!doctype.value) return "Pick a record type.";
+		const e = entry.value;
+		if (!e) return "Loading…";
+		if (e.custom) return "";
+		if (e.rows.some((r) => !rowComplete(r, fields.value))) return "Fill in every condition.";
+		if (k === "state_reached" && !e.rows.length) return "Add at least one condition.";
+		return "";
+	}
+	if (k === "app_event") {
+		if (!appModel.value.app || !appAction.value) return "Pick what to watch.";
+		return argsComplete(appAction.value, appModel.value.args)
+			? ""
+			: "Fill in the starred items.";
+	}
+	return "";
+});
+
+// The settings to send for the chosen kind, or null when the screen cannot make them yet.
 const settings = computed(() => {
 	const s = stored.value;
 	const k = kind.value;
 	if (k === "manual") return {};
-	if (k === "schedule") return s.schedule ? pick(s.schedule, SCHEDULE_KEYS) : null;
-	if (k === "document_event") {
-		if (!doctype.value || !event.value) return null;
-		const out = { doctype: doctype.value, event: event.value };
-		if (s.document_event && s.document_event.condition)
-			out.condition = s.document_event.condition;
+	if (k === "webhook") return { fields: s.webhook ? s.webhook.fields || [] : [] };
+	if (missing.value) return null;
+	if (k === "schedule") return scheduleToServer(sched.value, !!customSchedule.value);
+	if (RECORD.includes(k)) {
+		const out = { doctype: doctype.value };
+		if (k === "document_event") out.event = event.value;
+		const e = entry.value;
+		// A condition set another way is kept: the server keeps it when no rows are sent.
+		if (!e.custom) out.rows = rowsToServer(e.rows, fields.value);
 		return out;
 	}
-	if (k === "state_reached") {
-		const condition = s.state_reached && s.state_reached.condition;
-		return doctype.value && condition ? { doctype: doctype.value, condition } : null;
-	}
-	if (k === "webhook") return { fields: s.webhook ? s.webhook.fields || [] : [] };
-	if (!s.app_event || !app.value) return null;
-	return { ...pick(s.app_event, APP_KEYS), app: app.value };
+	const m = appModel.value;
+	const was = s.app_event || {};
+	const keep = was.app === m.app && was.action === m.action ? pickKeys(was, APP_ADVANCED) : {};
+	return { ...keep, app: m.app, action: m.action, args: argsToServer(appAction.value, m.args) };
 });
 
-// What is stored, in the same shape, so Save is open only when something changed.
 const same = computed(() => {
 	const d = data.value;
 	if (!d || kind.value !== d.kind) return false;
-	return JSON.stringify(settings.value) === JSON.stringify(storedSettings());
+	return baseline.value[kind.value] === snapshot(kind.value);
 });
-function storedSettings() {
-	const s = stored.value;
-	const k = kind.value;
-	if (k === "manual") return {};
-	if (k === "schedule") return s.schedule ? pick(s.schedule, SCHEDULE_KEYS) : null;
-	if (k === "document_event") {
-		const r = s.document_event || {};
-		return {
-			doctype: r.doctype,
-			event: r.event,
-			...(r.condition ? { condition: r.condition } : {}),
-		};
-	}
-	if (k === "state_reached") {
-		const r = s.state_reached || {};
-		return { doctype: r.doctype, condition: r.condition };
-	}
-	if (k === "webhook") return { fields: s.webhook ? s.webhook.fields || [] : [] };
-	return s.app_event ? pick(s.app_event, APP_KEYS) : null;
-}
 
 const busy = computed(() => !!(data.value && data.value.busy));
 const canSave = computed(
 	() => !!data.value && !busy.value && !same.value && settings.value !== null
 );
 
-// The one line under the fields: why Save is shut, or what the screen cannot edit.
+// The one line under the fields: why Save is shut.
 const note = computed(() => {
-	const d = data.value;
-	if (!d) return "";
+	if (!data.value) return "";
 	if (busy.value) return "A run is in progress.";
-	const k = kind.value;
-	if (k === "schedule") return "Ask Jarvis to change the schedule.";
-	if (k === "state_reached" && !stored.value.state_reached)
-		return "Ask Jarvis to set the condition.";
-	// With no app at all the line is the "Connect an app first." button, not this one.
-	if (k === "app_event" && !stored.value.app_event && apps.value.length)
-		return "Ask Jarvis to choose what to watch.";
-	return "";
-});
-
-const appOptions = computed(() => {
-	const rows = apps.value.map((a) => ({ value: a.key, label: a.label }));
-	if (app.value && !rows.some((r) => r.value === app.value))
-		rows.unshift({ value: app.value, label: app.value });
-	return rows;
-});
-
-const conditionText = computed(() => {
-	const s = stored.value;
-	const c =
-		kind.value === "document_event"
-			? s.document_event && s.document_event.condition
-			: s.state_reached && s.state_reached.condition;
-	if (!c) return "";
-	if (typeof c === "string") return c;
-	return Object.entries(c)
-		.map(([f, v]) =>
-			v && typeof v === "object" ? `${f} ${JSON.stringify(v)}` : `${f} is ${v}`
-		)
-		.join(" and ");
+	return missing.value === "Loading…" ? "" : missing.value;
 });
 
 const fieldsText = computed(() => {
@@ -352,8 +400,63 @@ function fill() {
 			event: (d.kind === "document_event" && d.record_event.event) || "after_insert",
 		},
 		state_reached: { doctype: (d.kind === "state_reached" && d.state.doctype) || "" },
-		app_event: { app: (d.kind === "app_event" && d.app_event.app) || "" },
 	};
+	sched.value = scheduleFromServer(d.schedule);
+	const ev = d.kind === "app_event" ? d.app_event : {};
+	const act = findAction(ev.app, ev.action);
+	appModel.value = {
+		app: ev.app || "",
+		action: ev.action || "",
+		args: act ? argsFromServer(act, ev.args) : {},
+	};
+	rowsFor.value = {};
+	baseline.value = {};
+	// the kinds whose screen is ready at once; a record kind is set when its fields arrive
+	if (!RECORD.includes(d.kind)) baseline.value[d.kind] = snapshot(d.kind);
+	syncRows();
+}
+
+function findAction(appKey, actionId) {
+	const a = apps.value.find((x) => x.key === appKey);
+	return (a && a.actions.find((x) => x.id === actionId)) || null;
+}
+
+async function loadFields(dt) {
+	if (fieldsBy.value[dt]) return;
+	try {
+		fieldsBy.value[dt] = await api.getStartFields(props.routine.name, dt);
+		delete fieldsErr.value[dt];
+	} catch (e) {
+		fieldsErr.value[dt] = errMessage(e);
+	}
+}
+
+// Load the fields of the chosen record type, then make its rows (the stored ones when this is the
+// stored record type, else none).
+async function syncRows() {
+	const k = kind.value;
+	const dt = doctype.value;
+	if (!RECORD.includes(k) || !dt || !data.value) return;
+	await loadFields(dt);
+	const f = fieldsBy.value[dt];
+	if (!f || kind.value !== k || doctype.value !== dt) return;
+	const have = rowsFor.value[k];
+	if (have && have.doctype === dt) return;
+	const st = stored.value[k];
+	const here = !!(st && st.doctype === dt);
+	const filter = here ? st.filter : null;
+	rowsFor.value[k] = {
+		doctype: dt,
+		custom: filter && filter.custom ? filter : null,
+		rows: filter && !filter.custom ? (filter.rows || []).map((r) => rowFromServer(r, f)) : [],
+	};
+	if (here) baseline.value[k] = snapshot(k);
+}
+
+const setRows = (rows) => (entry.value.rows = rows);
+function replaceCondition() {
+	entry.value.custom = null;
+	entry.value.rows = [];
 }
 
 function pickKind(v) {
@@ -367,6 +470,7 @@ function pickKind(v) {
 	saveError.value = "";
 	askNew.value = false;
 }
+watch([kind, doctype], syncRows);
 
 // The sibling way to connect more apps (AgentAppsSection): the Connectors pane of Settings.
 function connectApp() {
@@ -377,19 +481,23 @@ function connectApp() {
 async function load() {
 	loadError.value = "";
 	data.value = null;
+	fieldsBy.value = {};
+	fieldsErr.value = {};
 	try {
 		data.value = await api.getRoutineStart(props.routine.name);
-		fill();
 	} catch (e) {
 		loadError.value = errMessage(e);
 		return;
 	}
 	doctypeSearch.prime();
 	try {
-		apps.value = ((await api.listMyApps()) || {}).apps || [];
+		const res = (await api.getStartApps(props.routine.name)) || {};
+		apps.value = res.apps || [];
+		everyMinutes.value = res.every_minutes || 5;
 	} catch {
 		apps.value = [];
 	}
+	fill();
 }
 
 async function save() {
