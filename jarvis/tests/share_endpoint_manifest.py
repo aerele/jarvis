@@ -202,6 +202,14 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.suggestions",
+	"The session user's own Not now on one agent's suggestion (BASE-14), keyed by agent name and session user (never an argument), for an agent they may use; no conversation lookup.",
+	"""
+    not_now
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_web",
 	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
 	"""

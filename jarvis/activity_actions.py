@@ -140,6 +140,7 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.set_routine_enabled": ("LOGGED", "name", "action", "Jarvis Routine", 0),
 	"jarvis.agents.api_routines.stop_run": ("LOGGED", "name", "action", "Jarvis Routine Run", 0),
 	"jarvis.agents.api_web.list_web_activity": ("SKIPPED", "read"),
+	"jarvis.agents.suggestions.not_now": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
 	"jarvis.api.call_tool": ("SKIPPED", "auth"),
 	"jarvis.api.channel_allow": ("SKIPPED", "auth"),
 	"jarvis.api.channel_ask": ("SKIPPED", "auth"),

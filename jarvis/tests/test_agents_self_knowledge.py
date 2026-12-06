@@ -290,11 +290,12 @@ class TestPersonaComposer(AbilityCase):
 		self.assertNotIn("one to three short sentences", text)
 
 	def test_the_style_allows_blocks_in_the_jarvis_chat_and_keeps_groups_short(self):
-		# BASE-3: blocks are allowed (text first), a number names its source, a group gets 2 lines.
+		# BASE-3: blocks are allowed (text first), a group gets 2 lines. A number names its source
+		# through house rule HR-3 (every number comes from a record or report).
+		self.assertIn("Every number comes from a record or report", agent_persona.FACTS)
 		for must in (
-			"text comes first; add a table, chart, record cards or a question form only when it helps",
-			"Name the record or report behind each number.",
-			"in a group, at most 2 lines",
+			"In Jarvis chat, text first, then a table, chart, cards or questions only if it helps.",
+			"On Telegram plain text, 2 lines in a group.",
 		):
 			self.assertIn(must, agent_persona.STYLE)
 		self.assertNotIn("No headings or bold", agent_persona.STYLE)
