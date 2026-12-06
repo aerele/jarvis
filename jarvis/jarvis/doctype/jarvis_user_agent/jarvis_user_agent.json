@@ -13,6 +13,7 @@
   "allow_shell",
   "description",
   "instructions",
+  "company_notes",
   "ability_level",
   "tools_json",
   "look_section",
@@ -124,6 +125,12 @@
    "label": "Instructions",
    "reqd": 1,
    "description": "What the agent does, in the owner's words. At most 12,000 characters."
+  },
+  {
+   "fieldname": "company_notes",
+   "fieldtype": "Long Text",
+   "label": "Company notes",
+   "description": "The owner's facts and preferences for this agent, after its brief. At most 2,000 characters."
   },
   {
    "fieldname": "ability_level",

@@ -304,10 +304,7 @@ class TestPersonaPerLevel(CoreCase):
 	def test_an_agent_lists_the_six_changes_and_the_card_rule(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertIn("create, update, delete, submit and cancel records", body)
-		self.assertIn(
-			"Every change shows a card first: do it right away, never ask them to confirm in words.",
-			body,
-		)
+		self.assertIn(agent_persona.CARD_RULE, body)
 		self.assertNotIn("send email (with a card)", body)
 
 	def test_how_to_follows_the_changing_tools_short_and_free_of_tool_names(self):

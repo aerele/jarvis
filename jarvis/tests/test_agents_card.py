@@ -8,7 +8,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import api_agents, card
-from jarvis.chat import user_agent_sync, user_agents, user_agents_api
+from jarvis.chat import agent_persona, user_agent_sync, user_agents, user_agents_api
 from jarvis.connectors import broker
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tools import _agent_run_ctx
@@ -470,7 +470,7 @@ class TestAgentCard(AgentCardCase):
 			entry["skill_files"],
 			[{"slug": "own-gst-check", "description": "Checks a return.", "body": "Check it."}],
 		)
-		self.assertIn("To use a skill, open its SKILL.md with the `read` tool.", entry["body"])
+		self.assertIn(agent_persona.SKILLS_LINE, entry["body"])
 
 	def test_sync_entry_without_skills_has_no_skill_keys_or_line(self):
 		entry = self.entry(self.make_agent().name)

@@ -278,9 +278,11 @@ class TestAboutYouBlock(AbilityCase):
 		self.assertIn(agent_persona.HOW_TO, body)
 
 	def test_an_agent_acts_without_a_prose_confirm(self):
+		# HR-4 (owner 2026-12-04): the card comes first; the person may approve it in words.
 		text = agent_persona.CARD_RULE
 		self.assertIn("do it right away", text)
-		self.assertIn("never ask them to confirm in words", text)
+		self.assertIn('Never ask "shall I?" in place of a card.', text)
+		self.assertIn("button or in words", text)
 		self.assertIn("card", text)
 		self.assertNotIn("always ask", text)
 
@@ -288,11 +290,12 @@ class TestAboutYouBlock(AbilityCase):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)
 		self.assertNotIn("Ask before", body)
 
-	def test_a_custom_agent_with_a_changing_pick_hears_the_card_rule(self):
+	def test_every_agent_hears_the_card_rule_once(self):
+		# BASE-1: the card rule is house rule HR-4, the same for every agent.
 		body = self.body(tools_json='["get_list"]', ability_level=CUSTOM, enabled=1)
-		self.assertNotIn(agent_persona.CARD_RULE, body)
+		self.assertEqual(body.count(agent_persona.CARD_RULE), 1)
 		body = self.body(tools_json='["create_doc"]', ability_level=CUSTOM, enabled=1, agent_name="Writer")
-		self.assertIn(agent_persona.CARD_RULE, body)
+		self.assertEqual(body.count(agent_persona.CARD_RULE), 1)
 
 	def test_the_framework_is_short_plain_and_free_of_dashes(self):
 		body = self.body(tools_json="[]", ability_level=CHANGE, enabled=1)

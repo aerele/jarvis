@@ -82,6 +82,17 @@ class TestOwnSkillRules(UserAgentCase):
 		self.assertIn(agent_persona.SKILLS_LINE, with_skills)
 		self.assertNotIn("SKILL.md", user_agent_sync.body_for(row))
 
+	def test_the_read_line_names_the_exact_reader_and_the_relative_path(self):
+		# UX-1: on the Claude CLI runtime the model called a missing plain `read` twice before
+		# tool search gave it the real name. The line names both and the file's relative path.
+		line = agent_persona.SKILLS_LINE
+		self.assertIn("`read`", line)
+		self.assertIn("`mcp__openclaw__read`", line)
+		self.assertIn("tool search", line)
+		self.assertIn("skills/<name>/SKILL.md", line)
+		self.assertLessEqual(len(line), 160)
+		self.assertNotIn("\n", line)
+
 	def test_saving_changed_skills_marks_the_agent_pending_and_asks_for_a_push(self):
 		agent = self.make_agent(own_skills=[ROW])
 		self.sync.reset_mock()

@@ -122,7 +122,7 @@ class TestPersonaComposer(AbilityCase):
 		self.assertIn(
 			"You can: read records and run reports; create, update, delete, submit and cancel", text
 		)
-		self.assertIn("Every change shows a card first", text)
+		self.assertIn(agent_persona.CARD_RULE, text)
 		self.assertIn(agent_persona.JOBS_COMMENT, text)
 		self.assertIn("remember things", text)
 		self.assertIn("run and manage routines", text)
@@ -189,11 +189,13 @@ class TestPersonaComposer(AbilityCase):
 		self.assertNotIn(agent_persona.JOBS_METHODS, text)
 		self.assertIn(agent_persona.CARD_RULE, text)
 
-	def test_a_custom_agent_with_only_reads_has_no_card_rule_and_no_recipe(self):
+	def test_a_custom_agent_with_only_reads_has_the_house_card_rule_and_no_recipe(self):
+		# BASE-1: the card rule is house rule HR-4, the same for every agent; only the recipe
+		# of the everyday jobs follows the changing tools.
 		row = stand_in(ability_level=CUSTOM, tools_json='["get_list"]')
 		with SiteOffers(computer_on=False):
 			text = framework_of(row)
-		self.assertNotIn(agent_persona.CARD_RULE, text)
+		self.assertEqual(text.count(agent_persona.CARD_RULE), 1)
 		self.assertNotIn("Common jobs", text)
 
 	def test_the_recipe_is_the_old_one_for_the_full_set(self):
@@ -413,9 +415,13 @@ class TestPersonaComposer(AbilityCase):
 		for word in ("tool", "API", "Control UI", "scheduler", "cron", "doctype", "login id"):
 			self.assertIn(word, text)
 		self.assertIn("record type", text)
-		self.assertIn("square brackets", text)
 		self.assertIn("unless they ask how", text)
 		self.assertIn("If access to a record type is refused, say so in one line and go on.", text)
+		# The bracket line is house rule HR-12, with the rule on other agents.
+		self.assertIn("square brackets", agent_persona.BRACKET)
+		self.assertIn(
+			"12. " + agent_persona.NO_AGENTS + " " + agent_persona.BRACKET, agent_persona.HOUSE_RULES
+		)
 
 	def test_a_custom_refusal_names_no_tool(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
@@ -934,7 +940,8 @@ class TestTheEvidenceComment(AbilityCase):
 		with SiteOffers():
 			text = framework_of(row)
 		self.assertIn(agent_persona.JOBS_COMMENT, text)
-		self.assertIn("never ask them to confirm in words", text)
+		self.assertIn(agent_persona.CARD_RULE, text)
+		self.assertIn('Never ask "shall I?" in place of a card.', text)
 
 
 class TestEveryChangeAsksInAnAgentChat(AbilityCase):
@@ -1363,9 +1370,11 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 				row, tools=self.SETTINGS if tools is None else tools, computer=computer
 			)
 
-	def test_the_budget_decision_of_2026_12_01(self):
-		self.assertEqual(agent_persona.FRAMEWORK_BUDGET, 3000)
-		self.assertEqual(agent_persona.FRAMEWORK_CEILING, 3800)
+	def test_the_budget_decision_of_2026_12_06(self):
+		# BASE-1: the house rules raised the default agent; the ceiling is the base cap of the
+		# template design (TPLD 0a, inventory gap G8).
+		self.assertEqual(agent_persona.FRAMEWORK_BUDGET, 4500)
+		self.assertEqual(agent_persona.FRAMEWORK_CEILING, 6000)
 
 	def test_case_1_company_data_is_in_the_erp_and_the_outside_world_is_the_web(self):
 		text = self.text()
