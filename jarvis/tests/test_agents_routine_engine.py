@@ -1,4 +1,5 @@
-"""Routine engine, wave 1 (track B): switch off after failed runs (BASE-4).
+"""Routine engine, wave 1 (track B): switch off after failed runs (BASE-4), token use of
+think steps (BASE-5).
 
 Same set-up as ``test_agents_runner``: the job's commit, the enqueue and the backoff sleep
 are patched, so nothing here commits or waits."""
@@ -11,7 +12,10 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import door, routine_store, runner
+from jarvis.agents.steps import think
+from jarvis.chat import plugin_routes, usage
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase
+from jarvis.tests.test_agents_runner import MAIL, MODEL, OPPS, _mail, model_route
 
 RUN = "Jarvis Routine Run"
 ROUTINE = "Jarvis Routine"
@@ -167,3 +171,96 @@ class TestSwitchOffAfterFailures(EngineCase):
 			runner.execute(run)
 		self.assertEqual(self.run_row(run).status, "failed")
 		self.assertEqual(frappe.db.get_value(ROUTINE, name, "enabled"), 1)
+
+
+class TestRoutineTokenUsage(EngineCase):
+	"""BASE-5 (M-115 Q14): a think step's model calls count toward the person's token caps."""
+
+	def think_routine(self):
+		params = {
+			"prompt": "Write one short follow-up email per opportunity.",
+			"input_from": "context.opps",
+			"output_schema": MAIL,
+			"validators": ["names_and_numbers_from_input"],
+			"for_each": True,
+		}
+		return self.routine(("think.json", params, "mails"))
+
+	def totals(self):
+		usage.get_or_create_user_settings(OWNER)
+		total = frappe.db.get_value(usage.USER_SETTINGS, {"user": OWNER}, "total_tokens") or 0
+		per_model = frappe.db.sql(
+			"""SELECT COALESCE(SUM(month_input_tokens + month_output_tokens), 0) FROM `tabJarvis User Model Usage`
+			WHERE parent = %s AND model = %s AND month_key = %s""",
+			(
+				frappe.db.get_value(usage.USER_SETTINGS, {"user": OWNER}, "name"),
+				MODEL["model"],
+				usage.current_month_key(),
+			),
+		)[0][0]
+		return int(total), int(per_model or 0)
+
+	def test_a_think_step_counts_its_tokens(self):
+		before_total, before_model = self.totals()
+		reply = _mail(OPPS[0])
+		fake, calls = model_route(reply)
+		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
+			run = self.run_now(self.think_routine(), context={"opps": OPPS[:1]})
+		self.assertEqual(self.run_row(run).status, "completed")
+		args = calls[0]["args"]
+		sent = (
+			think._SYSTEM_CHARS
+			+ len(args["prompt"])
+			+ len(args["input"])
+			+ len(json.dumps(args["schema"], separators=(",", ":")))
+		)
+		expected = think._estimate(sent) + think._estimate(len(json.dumps(reply, separators=(",", ":"))))
+		after_total, after_model = self.totals()
+		self.assertGreater(expected, 0)
+		self.assertEqual(after_total - before_total, expected)
+		self.assertEqual(after_model - before_model, expected)
+
+	def test_counts_from_the_runtime_win_over_the_estimate(self):
+		before_total, _model = self.totals()
+
+		def fake(path, body, timeout):
+			if path == plugin_routes.LLM_TASK_MODELS_PATH:
+				return 200, json.dumps({"ok": True, "models": [MODEL]}).encode()
+			details = {"json": _mail(OPPS[0]), **MODEL, "usage": {"input": 1234, "output": 56}}
+			return 200, json.dumps({"ok": True, "result": {"content": [], "details": details}}).encode()
+
+		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
+			self.run_now(self.think_routine(), context={"opps": OPPS[:1]})
+		self.assertEqual(self.totals()[0] - before_total, 1290)
+
+	def test_a_bad_answer_still_counts(self):
+		before_total, _model = self.totals()
+		bad = (500, b'{"ok": false, "error": {"message": "LLM JSON did not match schema: x"}}')
+		fake, calls = model_route(bad, bad)
+		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
+			run = self.run_now(self.think_routine(), context={"opps": OPPS[:1]})
+		self.assertEqual(len(calls), 2)
+		self.assertEqual(self.run_row(run).status, "completed")  # the item went to the exceptions
+		self.assertGreater(self.totals()[0] - before_total, 0)
+
+	def test_no_answer_from_the_route_counts_nothing(self):
+		before_total, _model = self.totals()
+		fake, _calls = model_route((502, b'{"ok": false, "error": {"message": "gateway down"}}'))
+		with patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake):
+			self.run_now(self.think_routine(), context={"opps": OPPS[:1]})
+		self.assertEqual(self.totals()[0] - before_total, 0)
+
+	def test_an_accounting_error_never_fails_the_step(self):
+		fake, _calls = model_route(_mail(OPPS[0]))
+		with (
+			patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake),
+			patch("jarvis.chat.usage.record_routine_usage", side_effect=RuntimeError("db down")),
+		):
+			run = self.run_now(self.think_routine(), context={"opps": OPPS[:1]})
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(len(json.loads(row.state_json)["mails"]), 1)
+
+	def test_record_routine_usage_ignores_nothing_and_strangers(self):
+		self.assertFalse(usage.record_routine_usage(OWNER, 0, 0, MODEL["model"]))
+		self.assertFalse(usage.record_routine_usage("", 10, 10))

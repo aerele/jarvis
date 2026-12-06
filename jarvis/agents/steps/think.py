@@ -234,17 +234,22 @@ def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
 	try:
 		payload = json.loads(raw.decode("utf-8")) if raw else {}
 	except (UnicodeDecodeError, ValueError):
+		record_usage(ctx, args, None, raw)
 		raise _BadAnswer("the answer was not JSON") from None
 	if not isinstance(payload, dict):
+		record_usage(ctx, args, None, raw)
 		raise _BadAnswer("the answer was not a JSON object")
 	if status != 200 or not payload.get("ok"):
 		error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
 		message = str(error.get("message") or "")
 		if "schema" in message.lower() or "json" in message.lower():
+			# The model answered (badly): its call still counts.
+			record_usage(ctx, args, None, raw)
 			raise _BadAnswer(message[:200])
 		raise StepError("model_failed", NO_ANSWER)
 	result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
 	details = result.get("details") if isinstance(result.get("details"), dict) else {}
+	record_usage(ctx, args, details, raw)
 	if details.get("provider") and details.get("model"):
 		ctx.model_used = f"{details['provider']}/{details['model']}"
 	answer = details.get("json")
@@ -256,3 +261,70 @@ def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
 	if not isinstance(answer, dict):
 		raise _BadAnswer("the answer was not a JSON object")
 	return answer
+
+
+# Token use (BASE-5, M-115 Q14)
+
+# The llm-task route sends its own short system prompt around the prompt and input.
+_SYSTEM_CHARS = 200
+
+
+def record_usage(ctx: StepContext, args: dict, details: dict | None, raw: bytes | None) -> None:
+	"""Count one model call of a think step toward the run person's token caps
+	(``usage.record_routine_usage``), as a chat turn counts, so the per-user cap holds for
+	routines. The llm-task route returns no token counts today (openclaw 2026.11: only the
+	answer, provider and model), so the call is estimated from its characters, as chat does
+	for a claude-cli reply (4 characters per token). A ``usage`` block in the answer, when a
+	newer runtime sends one, is used instead. Never fails the step: an accounting error is
+	logged and the step goes on. The runner commits the count at once, so it stays counted
+	when the step fails later."""
+	from jarvis.agents import runner
+	from jarvis.chat import usage
+
+	savepoint = f"routine_usage_{frappe.generate_hash(length=8)}"
+	try:
+		frappe.db.savepoint(savepoint)
+		tokens_in, tokens_out = _tokens(args, details, raw)
+		model = details.get("model") if isinstance(details, dict) else None
+		model = model.strip() if isinstance(model, str) else ""
+		if usage.record_routine_usage(ctx.run_user, tokens_in, tokens_out, model):
+			runner._commit()
+	except Exception:
+		try:
+			frappe.db.rollback(save_point=savepoint)
+		except Exception:
+			pass
+		frappe.log_error(title=f"Routine model usage not recorded: {ctx.run}")
+
+
+def _tokens(args: dict, details: dict | None, raw: bytes | None) -> tuple[int, int]:
+	"""``(input, output)`` tokens of one call: the runtime's own counts when it sends them,
+	else an estimate from the characters sent and received."""
+	reported = details.get("usage") if isinstance(details, dict) else None
+	if isinstance(reported, dict):
+		tokens_in = _count(reported.get("input", reported.get("inputTokens")))
+		tokens_out = _count(reported.get("output", reported.get("outputTokens")))
+		if tokens_in is not None and tokens_out is not None:
+			return tokens_in, tokens_out
+	sent = _SYSTEM_CHARS + sum(
+		len(args.get(key) or "") if isinstance(args.get(key), str) else len(dumps(args.get(key)))
+		for key in ("prompt", "input", "schema")
+	)
+	if isinstance(details, dict) and details.get("json") is not None:
+		got = details["json"] if isinstance(details["json"], str) else dumps(details["json"])
+		received = len(got)
+	else:
+		received = len(raw or b"")
+	return _estimate(sent), _estimate(received)
+
+
+def _estimate(chars: int) -> int:
+	from jarvis.chat import usage
+
+	return -(-max(int(chars), 0) // usage._CHARS_PER_TOKEN)
+
+
+def _count(value) -> int | None:
+	if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+		return None
+	return int(value)
