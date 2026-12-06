@@ -106,10 +106,12 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertIs(card["was_on"], False)
 		self.assertIs(card["enabled"], False)
 		self.assertEqual(len(card["steps"]), 1)
-		self.assertIn(
-			"Change routine Quotation follow-up, renamed to Quotes, fixed with 1 steps",
-			builder.describe_save("save_routine", sealed),
-		)
+		# The summary is built in the person's own request (the park and the resync): only the
+		# routine's owner learns its stored title from its id, so read it as the owner.
+		with _as(OWNER):
+			line = builder.describe_save("save_routine", sealed)
+		self.assertIn("Change routine Quotation follow-up, renamed to Quotes, fixed with 1 steps", line)
+		self.assertNotIn("Quotation follow-up", builder.describe_save("save_routine", sealed))
 		# The sealed call is a fixed point while the routine is unchanged.
 		with _as(OWNER):
 			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
