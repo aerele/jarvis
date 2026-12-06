@@ -251,6 +251,32 @@ class TestDelivery(PinCase):
 		self.assertEqual((state.sync_status, state.sync_error), ("Synced", user_agent_sync.STACK_UNAVAILABLE))
 		self.assertTrue(state.sync_error_message.endswith("."))
 
+	def test_the_daily_job_pushes_every_pinned_agent_again(self):
+		"""Security review finding 11: a share lost without a stack change (a role taken from the
+		agent owner, a disabled user) is caught by the daily push."""
+		pinned, plain, stack = self.agent(), self.agent(), self.shared_stack()
+		self.add(pinned, stack)
+		for agent in (pinned, plain):
+			frappe.db.set_value(DOCTYPE, agent.name, "sync_status", "Synced")
+		self.sync.reset_mock()
+		with patch.object(frappe, "get_all", wraps=frappe.get_all) as reads:
+			pins.resync_pinned_daily()
+		self.assertEqual(reads.call_args_list[0].args[0], pins.PIN)  # one read of the pin table first
+		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, pinned.name, "sync_status"), "Pending")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, plain.name, "sync_status"), "Synced")
+
+	def test_the_daily_job_does_nothing_without_pins(self):
+		self.agent()
+		self.sync.reset_mock()
+		pins.resync_pinned_daily()
+		self.sync.assert_not_called()
+
+	def test_the_daily_job_is_registered(self):
+		from jarvis import hooks
+
+		self.assertIn("jarvis.agents.stacks.pins.resync_pinned_daily", hooks.scheduler_events["daily"])
+
 	def test_a_deleted_stack_is_taken_away_and_reported(self):
 		agent, stack = self.agent(synced=False), self.shared_stack()
 		self.add(agent, stack)

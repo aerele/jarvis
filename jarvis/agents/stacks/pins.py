@@ -19,7 +19,8 @@ ASSUMED (not owner-decided):
 - Pins are for SITE stacks only, at an exact version; there is no Aerele stack source on a site
   yet (STK-4), so the Aerele rule "minor and patch follow by themselves" (design 2e) is not built.
 - At most ``MAX_PINS`` stacks per agent (the design caps skills, not stacks).
-- A role taken away, or a disabled stack owner, is seen at the next push only (no hook fires).
+- A role taken away, or a disabled stack owner, is seen at the next push only (no hook fires);
+  ``resync_pinned_daily`` pushes every pinned agent once a day, so that is within a day.
 """
 
 from __future__ import annotations
@@ -411,6 +412,24 @@ def resync(agents: list[str]) -> None:
 		return
 	user_agent_sync._set(names, "Pending", "")
 	user_agent_sync.request_sync()
+
+
+def resync_pinned_daily() -> None:
+	"""Scheduler job, daily (security review finding 11): push again every enabled agent with a
+	switched-on pin. A stack shared through a role the agent owner lost, or with a user who was
+	disabled, starts no push by itself; ``delivery`` checks every pin again against the agent
+	owner on each push, so this takes such a stack away within a day. One query for the pinned
+	agents, then ``resync`` (one more read and one push of the site, which carries every agent)."""
+	if not table_ready():
+		return
+	# system context (scheduler): every owner's agents that pin a stack
+	agents = frappe.get_all(
+		PIN,
+		filters={"parenttype": AGENT, "parentfield": FIELD, "enabled": 1},
+		pluck="parent",
+		distinct=True,
+	)
+	resync(agents)
 
 
 def agents_pinning(stack: str) -> list[str]:
