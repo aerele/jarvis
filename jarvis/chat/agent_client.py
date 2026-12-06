@@ -841,7 +841,11 @@ class AgentSession:
 	# -- lifecycle --------------------------------------------------------
 
 	@classmethod
-	def connect(cls, gateway_url: str) -> AgentSession:
+	def connect(cls, gateway_url: str, *, deadline: float | None = None) -> AgentSession:
+		"""``deadline`` (a ``time.monotonic()`` value, optional): a quick read's bound on the WS
+		open and the handshake, with no pairing bootstrap and no stale-pairing repair inside it
+		(both take far longer); the error is the usual ``AgentUnreachableError``. None (every
+		caller but a quick read) keeps the full connect as it was."""
 		if not gateway_url:
 			raise AgentUnreachableError("agent_url not set on Jarvis Settings")
 		# One site per tenant: a copied site must not reach the agent.
@@ -856,7 +860,7 @@ class AgentSession:
 		from jarvis import connection_heal
 
 		try:
-			session = cls._attempt_connect(gateway_url, allow_repair=True)
+			session = cls._attempt_connect(gateway_url, allow_repair=deadline is None, deadline=deadline)
 		except Exception as e:
 			connection_heal.note_container_connect(False, e)  # for the site health report
 			raise
@@ -864,7 +868,9 @@ class AgentSession:
 		return session
 
 	@classmethod
-	def _attempt_connect(cls, gateway_url: str, *, allow_repair: bool) -> AgentSession:
+	def _attempt_connect(
+		cls, gateway_url: str, *, allow_repair: bool, deadline: float | None = None
+	) -> AgentSession:
 		# Timing breakdown logged so the connection pool's win is
 		# measurable in production. Three phases:
 		#   - ensure_paired (cache hit on a paired bench, real I/O on
@@ -884,13 +890,17 @@ class AgentSession:
 		# keypair (a wiped keypair mints a new deviceId every turn -> a pending the
 		# fleet-agent can never approve -> thrash, plan-check gap #3).
 		if creds.needs_bootstrap:
+			if deadline is not None:
+				raise AgentUnreachableError(
+					"device pairing does not fit a quick read", code="connect-deadline"
+				)
 			return cls._bootstrap_pair_connect(gateway_url, creds, t_pair_start=t_pair_start)
 
-		ws = cls._open_ws_with_retry(gateway_url)
+		ws = cls._open_ws_with_retry(gateway_url, deadline=deadline)
 		t_ws_done = time.monotonic()
 
 		try:
-			reissued_token = cls._handshake(ws, creds)
+			reissued_token = cls._handshake(ws, creds, deadline=deadline)
 		except AgentUnreachableError as e:
 			try:
 				ws.close()
@@ -1050,7 +1060,7 @@ class AgentSession:
 			return cls(ws, creds)
 
 	@classmethod
-	def _open_ws_with_retry(cls, gateway_url: str):
+	def _open_ws_with_retry(cls, gateway_url: str, *, deadline: float | None = None):
 		"""Open the gateway WebSocket, retrying network-level failures.
 
 		Only the WS OPEN phase (DNS + TCP + TLS + upgrade) is retried, and only
@@ -1060,15 +1070,29 @@ class AgentSession:
 		auth failures happen later and are NOT retried here. Retries stop once
 		CONNECT_OPEN_DEADLINE_SECONDS has elapsed; a warm gateway returns on the
 		first attempt.
+
+		``deadline`` (optional, monotonic): the caller's own bound, which also caps each
+		attempt's timeout.
 		"""
+		bound = deadline
 		deadline = time.monotonic() + CONNECT_OPEN_DEADLINE_SECONDS
+		if bound is not None:
+			deadline = min(deadline, bound)
 		attempt = 0
 		while True:
 			attempt += 1
+			timeout = CONNECT_TIMEOUT_SECONDS
+			if bound is not None:
+				left = bound - time.monotonic()
+				if left <= 0:
+					raise AgentUnreachableError(
+						"WS open did not fit the caller's time", code="connect-deadline"
+					)
+				timeout = max(min(CONNECT_TIMEOUT_SECONDS, left), 0.5)
 			try:
 				return websocket.create_connection(
 					gateway_url,
-					timeout=CONNECT_TIMEOUT_SECONDS,
+					timeout=timeout,
 					# Origin must be in agent's controlUi.allowedOrigins, which
 					# the LAN-bound gateway enforces + seeds (see _GATEWAY_ORIGIN).
 					origin=_GATEWAY_ORIGIN,
@@ -2101,7 +2125,9 @@ class AgentSession:
 	# -- internals --------------------------------------------------------
 
 	@classmethod
-	def _handshake(cls, ws: websocket.WebSocket, creds: ChatDeviceCredentials) -> str | None:
+	def _handshake(
+		cls, ws: websocket.WebSocket, creds: ChatDeviceCredentials, *, deadline: float | None = None
+	) -> str | None:
 		"""Receive connect.challenge → sign v3 payload → send connect → expect hello-ok.
 
 		Presents ``auth`` per connect mode and signs the v3 payload's token slot
@@ -2118,8 +2144,13 @@ class AgentSession:
 		how the newly-approved device token reaches the bench; in steady state it
 		is the gateway rotating the stored token. Either way the new token is
 		already durable gateway-side when hello-ok arrives, so the caller MUST
-		adopt it or every following connect fails with "device token mismatch"."""
+		adopt it or every following connect fails with "device token mismatch".
+
+		``deadline`` (optional, monotonic): the caller's own bound, if sooner."""
+		bound = deadline
 		deadline = time.monotonic() + CONNECT_TIMEOUT_SECONDS
+		if bound is not None:
+			deadline = min(deadline, bound)
 
 		# 1. Wait for the challenge event.
 		nonce: str | None = None

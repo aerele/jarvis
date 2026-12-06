@@ -9,6 +9,7 @@ mocked at ``agent_session_pool.checkout``, as the sibling chat tests do.
 from __future__ import annotations
 
 import re
+import time
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -552,13 +553,16 @@ class FakeGateway:
 	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded. ``fails``
 	(a number): the first so many reads raise ``error``; without it every read does."""
 
-	def __init__(self, row=None, error=None, fails=None):
+	def __init__(self, row=None, error=None, fails=None, pool_hit=True):
 		self.row = row
+		# A pooled session reused as it was (True), or a fresh connect (False).
+		self.pool_hit = pool_hit
 		self.error = error
 		self.fails = fails
 		self.described = []
 		self.cleared = []
 		self.waits = []
+		self.deadlines = []
 
 	def describe_session(self, key, *, timeout_s=5):
 		self.described.append((key, timeout_s))
@@ -571,8 +575,9 @@ class FakeGateway:
 		return {"status": "cleared"}
 
 	@contextmanager
-	def checkout(self, gateway_url, *, wait_s=None):
+	def checkout(self, gateway_url, *, wait_s=None, connect_deadline=None):
 		self.waits.append(wait_s)
+		self.deadlines.append(connect_deadline)
 		yield self
 
 
@@ -670,13 +675,46 @@ class TestChatGoalEndpoints(UserAgentCase):
 		self.assertEqual(self.read()["goal"]["status"], "active")
 		self.assertEqual(len(fake.described), 2)
 
-	def test_a_failed_read_is_not_kept_and_a_known_answer_is(self):
+	def test_a_connect_that_failed_is_not_tried_again_and_every_wait_shares_one_deadline(self):
+		# F5: the second try is only for a stale pooled session.
 		from jarvis.chat.agent_client import AgentUnreachableError
 
-		self.gateway(error=AgentUnreachableError("down"))
+		fake = self.gateway(error=AgentUnreachableError("WS open failed"), pool_hit=False)
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
+		self.assertEqual(len(fake.described), 1)
+		(deadline,) = fake.deadlines
+		self.assertIsNotNone(deadline)
+		self.assertLessEqual(deadline - time.monotonic(), user_agents_api.GOAL_READ_BUDGET_S)
+
+	def test_could_not_read_is_kept_a_few_seconds_and_no_goal_one(self):
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		cache_key = user_agents_api.GOAL_CACHE_KEY.format(self.conv)
+		ttl = lambda: frappe.cache.ttl(frappe.cache.make_key(cache_key))  # noqa: E731
+		fake = self.gateway(error=AgentUnreachableError("down"))
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
 		self.assertEqual(self.read(kept=True), {"goal": None, "unknown": True})
+		self.assertEqual(len(fake.described), 2, "the second read is served from the cache")
+		self.assertLessEqual(ttl(), user_agents_api.GOAL_UNKNOWN_CACHE_S)
+		self.gateway(row={"key": self.key})
+		self.assertEqual(self.read(), {"goal": None})
+		self.assertLessEqual(ttl(), user_agents_api.GOAL_EMPTY_CACHE_S)
+
+	def test_a_person_has_two_reads_at_once(self):
 		fake = self.gateway(row={"goal": GOAL})
-		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
+		busy = frappe.cache.make_key(user_agents_api.GOAL_BUSY_KEY.format(OWNER))
+		self.addCleanup(frappe.cache.delete, busy)
+		frappe.cache.set(busy, user_agents_api.GOAL_READS_AT_ONCE)
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
+		self.assertEqual(fake.described, [])
+		self.assertEqual(int(frappe.cache.get(busy)), user_agents_api.GOAL_READS_AT_ONCE)
+		frappe.cache.set(busy, 0)
+		self.assertEqual(self.read()["goal"]["status"], "active")
+		self.assertEqual(int(frappe.cache.get(busy)), 0, "the slot is given back")
+
+	def test_a_known_answer_is_kept(self):
+		fake = self.gateway(row={"goal": GOAL})
+		self.assertEqual(self.read()["goal"]["status"], "active")
 		self.assertEqual(len(fake.described), 1)
 		# Kept for a few seconds: the next read does not ask the gateway.
 		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
