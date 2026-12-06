@@ -13,6 +13,7 @@ from frappe.query_builder.functions import Count, Max
 from frappe.utils import cint
 
 from jarvis.agents import access, guided_test
+from jarvis.agents.stacks import pins as stack_pins
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -228,6 +229,7 @@ def _build(row, user: str, extras: dict) -> dict:
 			"tests": guided_test.stored(row.get("test_questions")) if is_owner else [],
 			# TPL-1: the owner's company notes, the owner's only ("" for anyone else).
 			"company_notes": (row.get("company_notes") or "") if is_owner else "",
+			"stacks": extras["stacks"].get(row.name, []) if is_owner else [],
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.
@@ -323,6 +325,7 @@ def _extras(rows: list, user: str) -> dict:
 		"access": _children(owned, ACCESS, "access", ["principal_type", "principal"], _access_item),
 		"actions": _children(names, CONNECTOR_ACTION, "connector_actions", ["connector", "action"], dict),
 		"skills": _children(names, OWN_SKILL, "own_skills", ["skill_name", "description"], _skill_item),
+		"stacks": stack_pins.views_by_agent(owned, user),
 		**_apps_of(names),
 		"routines": _routine_counts(names, user),
 		"linked": _linked(ids, user),
