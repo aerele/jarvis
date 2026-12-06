@@ -27,6 +27,7 @@
   "event",
   "event_condition",
   "next_run_at",
+  "trigger_state",
   "limits_section",
   "max_items",
   "max_model_calls",
@@ -116,7 +117,7 @@
    "fieldname": "trigger_type",
    "fieldtype": "Select",
    "label": "Starts",
-   "options": "manual\nschedule\ndocument_event",
+   "options": "manual\nschedule\ndocument_event\nstate_reached",
    "default": "manual"
   },
   {
@@ -155,7 +156,7 @@
    "fieldtype": "Link",
    "label": "Document type",
    "options": "DocType",
-   "depends_on": "eval:doc.trigger_type=='document_event'"
+   "depends_on": "eval:in_list(['document_event','state_reached'], doc.trigger_type)"
   },
   {
    "fieldname": "event",
@@ -169,7 +170,7 @@
    "fieldtype": "Code",
    "label": "Condition",
    "options": "JSON",
-   "depends_on": "eval:doc.trigger_type=='document_event'",
+   "depends_on": "eval:in_list(['document_event','state_reached'], doc.trigger_type)",
    "description": "A field filter as JSON, for example {\"status\": \"Open\"}. Never Python."
   },
   {
@@ -178,6 +179,15 @@
    "label": "Next run at",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "trigger_state",
+   "fieldtype": "Long Text",
+   "label": "Trigger state",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Server only: what a state or app-event start saw last (the names that matched, or the poll cursor)."
   },
   {
    "fieldname": "limits_section",
@@ -217,7 +227,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 14:00:00.000000",
+ "modified": "2026-12-06 14:10:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",

@@ -443,6 +443,9 @@ scheduler_events = {
 			# small table) when nothing is due.
 			"jarvis.chat.feedback_outbox.retry_due",
 			"jarvis.tools._export.jobs.reap",
+			# SLC-T2: sweep the "state reached" routines that are due (every 15 min each,
+			# bounded per tick; one indexed query when none are due).
+			"jarvis.agents.trigger_state.run_state_sweeps",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",

@@ -283,6 +283,11 @@ def note_skipped(routine: str, owner: str, reason: str) -> None:
 def refresh_schedule(doc) -> None:
 	"""Keep ``next_run_at`` right after a routine saves: set when a schedule routine is
 	on and was just enabled or its schedule changed, cleared otherwise. Server side only."""
+	if doc.trigger_type == "state_reached":
+		from jarvis.agents import trigger_state
+
+		trigger_state.refresh(doc)  # its sweep time and what it saw (SLC-T2)
+		return
 	on = cint(doc.enabled) and doc.trigger_type == "schedule" and doc.cron
 	before = doc.get_doc_before_save()
 	if not on:
