@@ -84,8 +84,9 @@ const ending = ref(false);
 let seq = 0;
 
 // Fire and forget: never awaited by the chat, and only the newest read may answer.
-// "Could not read" (`unknown`) is not "no goal": the pill keeps what it showed for this
-// chat, and the read is tried once more a few seconds later.
+// "Could not read" (`unknown`, or a read that threw: a 429, a 502, a timeout) is not "no
+// goal": the pill keeps what it showed for this chat, and the read is tried once more a few
+// seconds later.
 let shownFor = null;
 function read(again = true) {
 	const mine = ++seq;
@@ -101,7 +102,7 @@ function read(again = true) {
 		.then((res) => {
 			if (mine !== seq) return;
 			if (res?.unknown) {
-				if (again) setTimeout(() => mine === seq && read(false), 5000);
+				unknown(mine, again);
 				return;
 			}
 			const g = res?.goal;
@@ -109,8 +110,12 @@ function read(again = true) {
 				g && STATUS[g.status] && g.text ? { text: g.text, status: g.status } : null;
 		})
 		.catch(() => {
-			if (mine === seq) goal.value = null;
+			if (mine === seq) unknown(mine, again);
 		});
+}
+
+function unknown(mine, again) {
+	if (again) setTimeout(() => mine === seq && read(false), 5000);
 }
 
 async function end() {
