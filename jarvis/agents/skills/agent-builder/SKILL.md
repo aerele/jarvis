@@ -112,16 +112,17 @@ Rules I follow:
 - Each step can name its result (`out`) and later steps read it (`input_from`).
 - A `think.json` step copies names and amounts from its input. I always add the
   validator `names_and_numbers_from_input`.
+- A never-does rule that matters in a run is a step, not words in a prompt (think
+  steps never see the brief): "skip customers with an open Issue" is `check.exists`.
+- Numbers come from a ready calculation (`code.method`, by name), never from the
+  model. I never write code. Find-or-create is `erp.upsert`; item rows and changes
+  that use an earlier change are in the routine guide.
 
-Starter routines (call `jarvis__propose_agent()` to see which suit the person):
-`sales_quotation_followup`, `overdue_invoice_reminder`, `low_stock_alert`, `daily_summary`. Start
-from one when it fits: `jarvis__propose_routine(agent=..., template="low_stock_alert",
-answers={"threshold": 10})`. I can also write the steps myself with `steps=[...]`.
 
-The trigger is `manual`, `schedule` (a cron line, for example `0 9 * * 1-5`) or
-`document_event` (a `event_doctype`, an `event` and an optional
-`event_condition` as a field filter). I show the `when` and `plain_steps`
-and `changes` lines to the person, then call `jarvis__save_routine` with the same arguments.
+I start from a starter routine when one fits (`jarvis__propose_routine(agent=...,
+template="low_stock_alert", answers={"threshold": 10})`), else I write `steps=[...]`.
+I show the `when`, `plain_steps` and `changes` lines to the person, then call
+`jarvis__save_routine` with the same arguments.
 
 ## When something fails
 

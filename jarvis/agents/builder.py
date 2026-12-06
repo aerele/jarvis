@@ -31,6 +31,7 @@ from frappe.utils import cint, get_system_timezone, now_datetime
 from jarvis.agents import (
 	access,
 	api_agents,
+	calculations,
 	card,
 	guided_test,
 	own_skills,
@@ -42,6 +43,7 @@ from jarvis.agents import (
 	templates,
 	triggers,
 )
+from jarvis.agents.steps import placeholders
 from jarvis.chat import user_agents
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError
 
@@ -618,6 +620,28 @@ GUIDE_STEPS = (
 	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
 	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
 )
+# The step library after STEP-1, STEP-2 and STEP-4 (design 1d, 1e, 1i): plain, a few lines each.
+GUIDE_NEW_STEPS = (
+	"check.exists {input_from, doctype, match_from {record field: item key}, filters, when_found: "
+	"skip | keep} skips each item that has a matching record (or keeps only those), for example "
+	"customers with an open Issue; later steps read its out, not its input. code.method {method, "
+	"input_from, inputs {calculation input: item key}, settings {name: number}, keep} runs one of "
+	"the ready calculations and puts the answer under keep, a new key; no other code runs. "
+	"erp.upsert {doctype, values_from, key {record field: item key}, fields, defaults, when_found: "
+	"use | update} finds each record by key, else creates it; update only when the key comes from "
+	"records a step read. erp.create_draft and erp.upsert take rows {table, rows_from: an item key "
+	"that holds a list, fields} for item rows. A later change on the same items uses what an "
+	"earlier create, update or upsert made (its out): from_write {link field: 'out.name'}, or "
+	"name_from 'out.name' as the target. There is no submit step: drafts go to the person."
+)
+GUIDE_PLACEHOLDERS = (
+	"{{ask.key}} may stand anywhere and is filled from answers {key: value} when checked: use it "
+	"for each value the person chose. {{today}} and {{person.full_name}} (also first_name, email, "
+	"company, currency, country) are filled at each run, only in filter values, prompts, defaults, "
+	"notice words and calculation settings. A target (name_from, to_from, an upsert key that "
+	"updates, a lookup's input) comes from records a step read or a chained change, never from a "
+	"think step."
+)
 GUIDE_RULES = (
 	"A routine is saved switched off; switch it on with the on action when the person asks. Every "
 	"change comes after all reads and think steps. If a change is not clear (which record, which "
@@ -635,6 +659,9 @@ def routine_guide() -> dict:
 	return {
 		"trigger": GUIDE_TRIGGER,
 		"steps": GUIDE_STEPS,
+		"more_steps": GUIDE_NEW_STEPS,
+		"placeholders": GUIDE_PLACEHOLDERS,
+		"calculations": calculation_lines(),
 		"rules": GUIDE_RULES,
 		"templates": [
 			{
@@ -650,6 +677,26 @@ def routine_guide() -> dict:
 			"answers={doctype: 'Sales Order'}"
 		),
 	}
+
+
+def calculation_lines() -> list[str]:
+	"""The ready calculations (M-125) in one line each: name, inputs, number settings, what it
+	gives. A routine names one in a ``code.method`` step; nobody writes code."""
+	lines = []
+	for calc in calculations.describe():
+		settings = ", ".join(
+			f"{name} > {rule['above']}" + (f" (default {rule['default']})" if "default" in rule else "")
+			for name, rule in calc["settings"].items()
+		)
+		gives = {"number": "", "rows": " Gives new rows (key and keep)."}.get(
+			calc["returns"], f" Gives {calc['returns']}: a record the routine may link to."
+		)
+		lines.append(
+			f"{calc['name']} (inputs {', '.join(calc['inputs'])}"
+			+ (f"; settings {settings}" if settings else "")
+			+ f"): {calc['sentence']}{gives}"
+		)
+	return lines
 
 
 def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
@@ -747,6 +794,11 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 	if steps is not None and not isinstance(steps, list):
 		frappe.throw(_("The steps must be a list."))
 	steps = [_step(i, s) for i, s in enumerate(template["steps"] if steps is None else steps, start=1)]
+	if spec.get("steps") is not None:
+		# Steps the caller wrote: each {{ask.x}} takes the person's answer (design 1f), so the
+		# saved routine holds plain values. A question without an answer stays and is refused.
+		answers = _answers(spec.get("answers"))
+		steps = [{**s, "params": placeholders.fill_ask(s["params"], answers)} for s in steps]
 	trigger = _trigger_of(spec.get("trigger"), template["trigger"] if template else {})
 	title = spec.get("title")
 	if title is None or title == "":
@@ -760,6 +812,20 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 	if ask_first is not None and not isinstance(ask_first, bool | int):
 		frappe.throw(_("ask_first must be true or false."))
 	return steps, trigger, title, 1 if ask_first else 0
+
+
+def _answers(value) -> dict:
+	"""The person's answers for {{ask.x}}: an object of key and value (or none)."""
+	if value is None or value == "":
+		return {}
+	if isinstance(value, str):
+		try:
+			value = json.loads(value)
+		except ValueError:
+			value = None
+	if not isinstance(value, dict):
+		frappe.throw(_("The answers must be an object, like {0}.").format('{"threshold": 10}'))
+	return value
 
 
 def _step(n: int, item) -> dict:
