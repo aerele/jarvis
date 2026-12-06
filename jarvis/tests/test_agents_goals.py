@@ -469,8 +469,7 @@ class TestGoalSync(UserAgentCase):
 		self.assertIs(user_agent_sync.goals_sent(), True)
 
 	def test_the_sweep_asks_one_push_when_nobody_knows_what_went_out(self):
-		# F8: not known (redis lost, the first deploy) while the site gives the tools: one push,
-		# no row changes status. Not known while the site gives none: nothing.
+		# F8: not known (redis lost, the first deploy): one push, no row changes status.
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
@@ -481,10 +480,8 @@ class TestGoalSync(UserAgentCase):
 		)
 		self.sync.reset_mock()
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		# Not known is "tools may be live", whatever the site gives now: one push, no marks.
 		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
-			user_agent_sync.retry_pending()
-		self.sync.assert_not_called()
-		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
 			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
 		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Synced")

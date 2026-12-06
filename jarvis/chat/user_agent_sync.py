@@ -556,14 +556,14 @@ ASK = "ask"
 def _goals_drift() -> str:
 	"""``MARK`` when the last push admin took carried the goal tools and the site gives none
 	now, or the other way round: every agent waits for a push. ``ASK`` when it is not known
-	(redis lost, the first deploy) and the site gives the tools now: one push, no row marked
-	(F8: a Failed row keeps its sentence, a Synced row stays Synced). Not known while the site
-	gives none is no drift: a push that took the tools away (a pool change, the switch) is
-	marked in the database at that change, and a push records what it sent. "" otherwise."""
-	given = bool(user_agents.goals_on() and goals_verdict())
+	(redis lost, the first deploy): the runtime may hold goal tools whatever the site gives
+	now, so one push re-sends the current set and records what it sent; it marks no row (F8:
+	a Synced row stays Synced and usable, a Failed row keeps its sentence). Once per loss.
+	"" otherwise. A lost record always means "tools may be live": never skipped on a belief."""
 	sent = goals_sent()
 	if sent is None:
-		return ASK if given else ""
+		return ASK
+	given = bool(user_agents.goals_on() and goals_verdict())
 	return MARK if sent != given else ""
 
 
