@@ -509,6 +509,31 @@ class TestGoalSync(UserAgentCase):
 			set(user_agents.GOAL_TOOLS) & set(self.entry(agent, runtime_ok=False)["tools_allow"])
 		)
 
+	def test_the_push_really_goes_with_only_synced_and_failed_agents(self):
+		# Beyond the mocked request_sync: the job itself sends every enabled agent, Failed
+		# ones included, without the tools, and records what went out.
+		synced = self.make_agent()
+		failed = self.make_agent(agent_name="Refused")
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=False),
+			patch(
+				"jarvis.admin_client.post_push_user_agents",
+				return_value={"user_agents": [synced.agent_id, failed.agent_id]},
+			) as push,
+			patch.object(frappe.db, "commit"),
+		):
+			user_agent_sync.run_sync()
+		push.assert_called_once()
+		sent = push.call_args.kwargs["user_agents"]
+		self.assertEqual({e["id"] for e in sent} >= {synced.agent_id, failed.agent_id}, True)
+		for entry in sent:
+			self.assertFalse(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+		self.assertIs(user_agent_sync.goals_sent(), False)
+
 	def test_a_known_drift_asks_a_push_when_every_agent_is_failed(self):
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
