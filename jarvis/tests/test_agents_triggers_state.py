@@ -90,8 +90,8 @@ class TestStateReached(TriggerCase):
 		self.assertEqual(self.started(), [doc.name])
 		kwargs = self.start.call_args.kwargs
 		self.assertEqual(kwargs["run_user"], OWNER)
-		self.assertEqual(kwargs["trigger"], "document_event")
-		self.assertEqual(kwargs["context"]["start"], "state_reached")
+		self.assertEqual(kwargs["trigger"], "state_reached")  # its true kind, no stand-in
+		self.assertNotIn("start", kwargs["context"])
 		self.assertEqual(kwargs["context"]["event"], "state_reached")
 		self.start.reset_mock()
 		self.sweep(name)
@@ -174,9 +174,8 @@ REAL_START = runner.start
 
 
 class TestStateReachedRealRunner(TriggerCase):
-	"""The real ``runner.start`` takes a state start (no "Unknown trigger"): the run is a
-	``document_event`` run whose context says ``start: state_reached``. The job and the
-	commit are patched, so nothing runs or commits."""
+	"""The real ``runner.start`` takes a state start (no "Unknown trigger"): the run is stored
+	as a ``state_reached`` run. The job and the commit are patched, so nothing runs or commits."""
 
 	def setUp(self):
 		super().setUp()
@@ -187,7 +186,7 @@ class TestStateReachedRealRunner(TriggerCase):
 		frappe.cache.delete(key)
 		self.addCleanup(lambda: frappe.cache.delete(key))
 
-	def test_runner_queues_a_document_event_run_with_the_kind(self):
+	def test_runner_queues_a_run_of_its_true_kind(self):
 		step = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi {title}"}'}
 		name = self.routine(steps=[step])
 		key = f"{name}:st1"
@@ -198,6 +197,6 @@ class TestStateReachedRealRunner(TriggerCase):
 		run = frappe.db.get_value(
 			RUN, {"dedupe_key": key}, ["trigger", "run_user", "state_json"], as_dict=True
 		)
-		self.assertEqual(run.trigger, "document_event")
+		self.assertEqual(run.trigger, "state_reached")
 		self.assertEqual(run.run_user, OWNER)
-		self.assertEqual(json.loads(run.state_json)["context"]["start"], "state_reached")
+		self.assertEqual(json.loads(run.state_json)["__start__"], "state_reached")

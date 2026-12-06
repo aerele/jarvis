@@ -68,7 +68,10 @@ RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
 # "dry_run" is "Try it" (SLC-RC2, step library 1g): the run stops before its first write.
 DRY_RUN = "dry_run"
-TRIGGERS = ("manual", "schedule", "document_event", DRY_RUN)
+MANUAL = "manual"
+# How a routine starts by itself (the Run's ``trigger`` is the true kind, never a stand-in).
+AUTOMATIC = ("schedule", "document_event", "state_reached", "webhook", "app_event")
+TRIGGERS = (MANUAL, *AUTOMATIC, DRY_RUN)
 STUCK_MINUTES = 30
 EXPIRE_DAYS = 7
 REAP_LIMIT = 200
@@ -234,8 +237,9 @@ def start(
 	row = _routine_row(routine)
 	if not row or row.routine_owner != run_user:
 		frappe.throw(_(NOT_FOUND), frappe.PermissionError)  # the same words for missing and not yours
-	if trigger in ("schedule", "document_event") and not cint(row.enabled):
-		# read fresh: a trigger's cached list can be minutes old. "Run now" and a dry run stay open to the owner.
+	if trigger not in (MANUAL, DRY_RUN) and not cint(row.enabled):
+		# read fresh: a trigger's cached list can be minutes old, and a kept start can be hours
+		# old. "Run now" and a dry run stay open to the owner; every start by itself is refused.
 		frappe.throw(_("This routine is switched off."), frappe.PermissionError)
 	existing, waiting = _claim_start(routine, key)
 	if existing:
@@ -243,6 +247,7 @@ def start(
 	_keep_waiting(trigger, waiting)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
+	_check_web_call_steps(trigger, step_rows)
 	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
 	step_rows = placeholders.fill_run(step_rows, run_user)
 	step_registry.check_filled(step_rows)
@@ -255,6 +260,8 @@ def start(
 			"max_model_calls": cint(row.max_model_calls) or 60,
 		},
 		S.CONTEXT: context,
+		# What started the run; for a test run, what would start the routine for real.
+		S.START_KEY: (row.trigger_type or MANUAL) if trigger == DRY_RUN else trigger,
 	}
 	if chat:
 		state[S.CHAT_KEY] = chat
@@ -272,6 +279,17 @@ def start(
 		"current_step": cint(first[0]["step_no"]) if first else 0,
 	}
 	return _replace_waiting(waiting, _insert_run(values, state, key, receipt))
+
+
+def _check_web_call_steps(trigger: str, step_rows: list) -> None:
+	"""SQ14 again at the start of every web call run: such a run may only make new records and
+	find records (``trigger_webhook.steps_refusal``), whatever passed the receiver."""
+	if trigger != "webhook":
+		return
+	from jarvis.agents import trigger_webhook
+
+	if refusal := trigger_webhook.steps_refusal(step_rows):
+		frappe.throw(_(refusal), frappe.PermissionError)
 
 
 def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
@@ -781,6 +799,7 @@ def retry(run: str, by: str) -> str:
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
+	_check_web_call_steps(row.trigger, rows)
 	receipt = _admit_and_count(row.routine, routine.agent, by, row.trigger)
 	start_no = cint(row.current_step)
 	before = {
@@ -804,6 +823,7 @@ def retry(run: str, by: str) -> str:
 			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
 			# the drafts the committed writes made, for the owner's review (STEP-3)
 			S.DRAFTS_KEY: old.get(S.DRAFTS_KEY) or [],
+			S.START_KEY: old.get(S.START_KEY) or routine.trigger_type or MANUAL,
 		}
 	)
 	values = {
@@ -1135,7 +1155,17 @@ def _routine_row(routine: str):
 	row = frappe.db.get_value(
 		ROUTINE,
 		routine,
-		["name", "agent", "routine_owner", "title", "version", "max_items", "max_model_calls", "enabled"],
+		[
+			"name",
+			"agent",
+			"routine_owner",
+			"title",
+			"version",
+			"max_items",
+			"max_model_calls",
+			"enabled",
+			"trigger_type",
+		],
 		as_dict=True,
 	)
 	return row or None

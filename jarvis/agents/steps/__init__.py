@@ -45,6 +45,10 @@ CHAIN_KEY = "__chain__"
 # name}]``, for the owner to review and submit (``notify.owner`` with ``review_drafts``). A
 # routine never submits. Written with the committed key, kept by a retry.
 DRAFTS_KEY = "__drafts__"
+# What started the run (the Run's ``trigger``); for a test run ("Try it"), how the routine
+# starts for real (its ``trigger_type`` at the test's start), so the test can say what would
+# have started it. Kept by a retry.
+START_KEY = "__start__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
@@ -59,6 +63,7 @@ META_KEYS = (
 	TELEGRAM_KEY,
 	NOTES_KEY,
 	DRAFTS_KEY,
+	START_KEY,
 )
 CONTEXT = "context"
 # Waits before the second and third try of an ERP step that met a busy database.

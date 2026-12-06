@@ -143,6 +143,9 @@ ENDPOINTS = {
 		"list_steps",
 		"retry_run",
 		"list_agent_runs",
+		"get_routine_start",
+		"set_routine_start",
+		"make_routine_secret",
 	),
 	"api_channels": ("start_channel_link", "unlink_channel"),
 	"api_computer": (

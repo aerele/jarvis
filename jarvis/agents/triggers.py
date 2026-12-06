@@ -203,16 +203,6 @@ def _start_slot(row) -> None:
 	_start(row.name, "schedule", row.routine_owner, {"dedupe_key": key, "slot": str(slot)}, pending_id=key)
 
 
-def runner_trigger(kind: str) -> str:
-	"""The runner's trigger name for a kind of start. A kind the runner does not know yet
-	(``state_reached``, ``webhook``, ``app_event``) starts as ``document_event``, which the
-	runner also checks for ``enabled``; the kind itself goes into the run's context as
-	``start`` (ASSUMED until ``runner.TRIGGERS`` and the Run's options name them)."""
-	from jarvis.agents import runner
-
-	return kind if kind in runner.TRIGGERS else "document_event"
-
-
 def _start(
 	routine: str,
 	trigger: str,
@@ -235,15 +225,14 @@ def _start(
 	if triggers_off():
 		return REFUSED
 	context = dict(context or {})
-	run_as = runner_trigger(trigger)
-	if run_as != trigger:
-		context.setdefault("start", trigger)
 	pending_id = pending_id or str(context.get("dedupe_key") or "")
 	if hold and pending_id and trigger_pending.site_busy():
 		return HELD if trigger_pending.hold(routine, trigger, run_user, context, pending_id) else REFUSED
 	frappe.db.savepoint("agent_trigger_start")
 	try:
-		runner.start(routine, trigger=run_as, run_user=run_user, context=context)
+		# The run is stored with its true kind (``runner.TRIGGERS``); the runner refuses every
+		# kind but "Run now" and a dry run on a routine that is switched off.
+		runner.start(routine, trigger=trigger, run_user=run_user, context=context)
 		return STARTED
 	except runner.RoutineBusy:
 		frappe.db.rollback(save_point="agent_trigger_start")

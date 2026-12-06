@@ -50,7 +50,7 @@
    "fieldname": "trigger",
    "fieldtype": "Select",
    "label": "Started by",
-   "options": "manual\nschedule\ndocument_event\ndry_run",
+   "options": "manual\nschedule\ndocument_event\nstate_reached\nwebhook\napp_event\ndry_run",
    "default": "manual"
   },
   {
@@ -136,7 +136,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-28 09:00:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine Run",

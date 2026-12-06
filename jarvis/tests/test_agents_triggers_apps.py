@@ -81,8 +81,8 @@ class TestAppEvents(TriggerCase):
 		self.start.assert_called_once()
 		kwargs = self.start.call_args.kwargs
 		self.assertEqual(kwargs["run_user"], OWNER)
-		self.assertEqual(kwargs["trigger"], "document_event")
-		self.assertEqual(kwargs["context"]["start"], "app_event")
+		self.assertEqual(kwargs["trigger"], "app_event")  # its true kind, no stand-in
+		self.assertNotIn("start", kwargs["context"])
 		self.assertEqual(kwargs["context"]["app"], "gmail")
 		self.assertEqual(kwargs["context"]["data"], {"subject": "Order 7"})
 		self.assertEqual(source.cursors, [None, "2031-01-01T10:00:00Z"])  # the cursor moves on

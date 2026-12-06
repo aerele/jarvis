@@ -128,9 +128,16 @@ def steps_refusal(steps) -> str | None:
 def make_webhook_secret(routine: str) -> dict:
 	"""A new secret for the caller's own webhook routine (the old one stops working at
 	once) and its web address. ``data``: ``{url, header, secret}``; the secret is shown
-	only here."""
+	only here. The routine's screen uses ``api_routines.make_routine_secret``."""
 	refuse_in_tool_dispatch()
-	user = frappe.session.user
+	return {"ok": True, "data": rotate_secret(routine, frappe.session.user)}
+
+
+def rotate_secret(routine: str, user: str) -> dict:
+	"""Make or replace the secret of ``user``'s own webhook routine and return
+	``{url, header, secret}``. Only the secret's SHA-256 is kept (a 256-bit random secret
+	needs no salt: nobody can guess it to test a hash), so the secret is in this answer
+	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it."""
 	row = frappe.db.get_value(
 		DOCTYPE, routine, ["name", "routine_owner", "trigger_type", "webhook_id", "agent"], as_dict=True
 	)
@@ -148,8 +155,12 @@ def make_webhook_secret(routine: str) -> dict:
 	frappe.db.set_value(
 		DOCTYPE, row.name, {"webhook_id": hook, "webhook_secret_hash": _digest(secret)}, update_modified=False
 	)
-	url = frappe.utils.get_url(f"/api/method/jarvis.agents.trigger_webhook.receive?hook={hook}")
-	return {"ok": True, "data": {"url": url, "header": HEADER, "secret": secret}}
+	return {"url": hook_url(hook), "header": HEADER, "secret": secret}
+
+
+def hook_url(hook: str) -> str:
+	"""The full web address a caller POSTs to, from the site's own URL (``get_url``)."""
+	return frappe.utils.get_url(f"/api/method/jarvis.agents.trigger_webhook.receive?hook={hook}")
 
 
 def _digest(secret: str) -> str:
@@ -180,13 +191,7 @@ def receive(hook: str | None = None):
 		["name", "routine_owner", "enabled", "trigger_type", "webhook_secret_hash", "trigger_config"],
 		as_dict=True,
 	)
-	given = _header(HEADER)
-	if (
-		not row
-		or not row.webhook_secret_hash
-		or not given
-		or not hmac.compare_digest(_digest(given), row.webhook_secret_hash)
-	):
+	if not row or not _secret_matches(row.webhook_secret_hash):
 		return _wrong_credentials()
 	if not cint(row.enabled) or row.trigger_type != KIND:
 		return _refuse()  # the right secret for a routine that is off: the same answer, not counted
@@ -216,6 +221,19 @@ def receive(hook: str | None = None):
 		frappe.local.response["http_status_code"] = 202
 		return {"ok": True}
 	return _refuse(503)
+
+
+_NO_HASH = "0" * 64
+
+
+def _secret_matches(stored_hash) -> bool:
+	"""The caller's secret header against the kept hash, in constant time. The header is read
+	here and never held by ``receive``, so no frame that runs on (and could reach an Error Log
+	with its variables, as Frappe's log does in developer mode) holds the secret."""
+	given = _header(HEADER)
+	# The same work for an unknown address as for a known one: the time taken tells nothing.
+	same = hmac.compare_digest(_digest(given), str(stored_hash or _NO_HASH))
+	return bool(stored_hash and given and same)
 
 
 def pick(body: dict, fields: list) -> dict:

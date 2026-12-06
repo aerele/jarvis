@@ -443,14 +443,17 @@ class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
 			patch("jarvis.agents.runner.stop") as stop,
 			_as(OWNER),
 		):
-			for fn in (
-				api_routines.run_routine_now,
-				api_routines.try_routine,
-				api_routines.retry_run,
-				api_routines.stop_run,
+			for fn, extra in (
+				(api_routines.run_routine_now, {}),
+				(api_routines.try_routine, {}),
+				(api_routines.retry_run, {}),
+				(api_routines.stop_run, {}),
+				# the start screen's changes (U11): a person's own action, never a tool's
+				(api_routines.set_routine_start, {"kind": "manual"}),
+				(api_routines.make_routine_secret, {}),
 			):
 				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.PermissionError) as raised:
-					fn(name="zz-no-routine")
+					fn(name="zz-no-routine", **extra)
 				self.assertIn("inside a tool", str(raised.exception))
 		start.assert_not_called()
 		retry.assert_not_called()
