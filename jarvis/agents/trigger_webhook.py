@@ -137,25 +137,68 @@ def rotate_secret(routine: str, user: str) -> dict:
 	"""Make or replace the secret of ``user``'s own webhook routine and return
 	``{url, header, secret}``. Only the secret's SHA-256 is kept (a 256-bit random secret
 	needs no salt: nobody can guess it to test a hash), so the secret is in this answer
-	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it."""
-	row = frappe.db.get_value(
-		DOCTYPE, routine, ["name", "routine_owner", "trigger_type", "webhook_id", "agent"], as_dict=True
-	)
+	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it.
+
+	Security review finding 1: calls the old secret let in but that have not started yet
+	never start after this. In the same transaction as the new hash, with the routine row
+	locked (the lock every start takes first, ``runner._claim_start``), the starts kept for
+	the routine (``trigger_pending``) are dropped and a web call run that is still queued
+	(its job not begun, no answer of the owner on it) is stopped. A run already running or
+	waiting for the owner's answer is left: the owner sees it and can stop or reject it."""
+	row = frappe.db.get_value(DOCTYPE, routine, ["name", "routine_owner", "agent"], as_dict=True)
 	if not row or row.routine_owner != user:
 		frappe.throw(_(NOT_YOURS), frappe.PermissionError)
-	if row.trigger_type != KIND:
-		frappe.throw(_("This routine does not start from a web call."))
-	from jarvis.agents import access
+	from jarvis.agents import access, runner, trigger_pending
+	from jarvis.chat import txn
 
 	if not access.may_use(row.agent, user):
 		frappe.throw(_("You cannot use this agent any more."), frappe.PermissionError)
-	hook = row.webhook_id or frappe.generate_hash(length=32).lower()
-	secret = secrets.token_urlsafe(32)
-	# system context: the caller owns the routine (checked above); these are server fields
-	frappe.db.set_value(
-		DOCTYPE, row.name, {"webhook_id": hook, "webhook_secret_hash": _digest(secret)}, update_modified=False
-	)
+	with txn.current_reads():
+		runner._lock_routine(row.name)
+		# read again under the lock (a locking read sees the row as committed now)
+		fresh = frappe.db.get_value(
+			DOCTYPE, row.name, ["trigger_type", "webhook_id"], as_dict=True, for_update=True
+		)
+		if fresh.trigger_type != KIND:
+			frappe.throw(_("This routine does not start from a web call."))
+		hook = fresh.webhook_id or frappe.generate_hash(length=32).lower()
+		secret = secrets.token_urlsafe(32)
+		# system context: the caller owns the routine (checked above); these are server fields
+		frappe.db.set_value(
+			DOCTYPE,
+			row.name,
+			{"webhook_id": hook, "webhook_secret_hash": _digest(secret)},
+			update_modified=False,
+		)
+		trigger_pending.forget(row.name)
+		_stop_queued_calls(row.name, user)
 	return {"url": hook_url(hook), "header": HEADER, "secret": secret}
+
+
+def _stop_queued_calls(routine: str, owner: str) -> None:
+	"""Stop the web call runs of ``routine`` that are queued and not begun (at most one: a
+	routine runs one run at a time). A queued run with an approval request is an "Ask me
+	first" run the owner already approved: it is left. Locking read, inside the caller's
+	``txn.current_reads`` and routine lock, so a job that is claiming the run either got it
+	first (it is ``running`` here and left) or finds it stopped."""
+	from jarvis.agents import runner
+
+	Run = frappe.qb.DocType(runner.RUN)
+	queued = (
+		frappe.qb.from_(Run)
+		.force_index("routine")
+		.select(Run.name)
+		.where(
+			(Run.routine == routine)
+			& (Run.status == "queued")
+			& (Run.trigger == KIND)
+			& (Run.approval_request.isnull() | (Run.approval_request == ""))
+		)
+		.for_update()
+		.run(pluck=True)
+	)
+	for run in queued:
+		runner.stop(run, owner, commit=False)
 
 
 def hook_url(hook: str) -> str:
