@@ -2660,3 +2660,17 @@ Supersedes the gate part of Amendments 2, 7 and 19 ("writes always wait", "an ap
 | D15 | RUN STATUS: no new statuses. Rejected, expired and replaced runs are `stopped` with those words in `error` | ASSUMED (open: separate statuses) |
 | D16 | MIGRATION (`v2_36_routines_deterministic`, idempotent, no commit): a routine with a `gate.approval` row loses that row and gets `ask_first` = 1; every other step stays. A routine whose steps fail the new checks (the agent's tools are not checked) is switched off with `needs_fix` = the first question, shown in the routine listing ("Needs a clearer step: ...") and the API's RoutineDTO (`needs_fix`, `ask_first`); a save with clear steps clears it. A run still queued, running or waiting with an old approval step ends `stopped` ("Jarvis was updated and this run's approval step no longer exists..."), its pending request Dismissed | OWNER (M-104 "nothing starts writing unasked"), ASSUMED (the rest) |
 | D17 | PLUGIN: `save_routine` takes `ask_first` (boolean) and the actions `ask_first` and `by_itself`; `propose_routine` documents `ask` and `changes` | ASSUMED |
+
+## Amendments: skill sources and caps (contract 1.70, 2026-12-06, wave 1 track D)
+
+Replaces the "at most 20 distinct names" rule for sync `skills` above. Same rules in app
+(`jarvis/agents/contract.py`), admin (`_validate_user_agents_payload`) and fleet (`models.py`).
+
+| # | Rule | Who decided |
+|---|---|---|
+| S1 | `skills` and `skill_files` take three file prefixes: `own-<name>` (the agent's own), `base-<name>` (base skills) and `stk-<stack>-<name>` (a stack's). `<stack>` is ONE segment of lower-case letters and digits (`aerele.finance` maps to `finance`), so the stack of a name is never ambiguous. A name with a file prefix always needs its file; a name without one is a site skill and needs none | ASSUMED (stack key shape) |
+| S2 | `tpl-` is reserved for templates: refused on the wire for now | ASSUMED (M-145: templates later) |
+| S3 | Caps per agent: 32 names in total, at most 20 `own-`, at most 8 of one stack; 20,000 characters per skill body, 400,000 per agent over every source, 6,000,000 per push. The app keeps 200,000 for the own skills | OWNER (M-123 SQ5), ASSUMED (character caps) |
+| S4 | Prune rule: the push is each agent's FULL skill set, so fleet removes every `own-`, `base-`, `stk-` or `tpl-` folder in `workspace-<id>/skills/` that the push leaves out, and never touches a folder with no known prefix | ASSUMED |
+| S5 | Gate: fleet capability `user_agent_skill_prefixes`. Admin sends a `base-` or `stk-` skill, or more than 20 names, only to a host that reports it; else 409 `user_agent_skill_prefixes_unsupported` and nothing is sent | ASSUMED (code name) |
+| S6 | App: `user_agent_sync.merge_skill_files(keys, prefix, files)` appends one source's `{slug, description, body}` files after the own skills; `_extra_skill_sources(row)` is empty until the base and stack tracks fill it, so the push is unchanged until then | ASSUMED |
