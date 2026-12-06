@@ -192,8 +192,10 @@ class TestTryIt(EngineCase):
 		run = self.run_now(routine, trigger=runner.DRY_RUN)
 		row = self.run_row(run)
 		self.assertEqual(row.status, "completed")
-		self.assertTrue(row.error.startswith(runner.TEST_DONE), row.error)
-		self.assertIn("Will create 2 ToDo drafts.", row.error)
+		self.assertFalse(row.error, "a finished test stores no error text")
+		self.assertEqual(
+			runner.test_line(json.loads(row.state_json)), f"{runner.TEST_DONE} Will create 2 ToDo drafts."
+		)
 		self.assertFalse(row.approval_request, "a test never asks, even with Ask me first")
 		self.assertEqual(self.todos(), 2)
 		self.assertEqual(self.writes_of(run), 0)
@@ -214,7 +216,8 @@ class TestTryIt(EngineCase):
 		self.assertEqual(self.notices(), before)
 		notice = self.steps_of(run)[-1]
 		out = json.loads(notice.output_json)
-		self.assertEqual((out["sent_to"], out["test"], out["text"]), (None, True, "Found 2."))
+		self.assertEqual((out["would_notify"], out["test"], out["text"]), (OWNER, True, "Found 2."))
+		self.assertNotIn("sent_to", out)
 
 	def test_a_failed_dry_run_does_not_count_to_the_switch_off(self):
 		routine = self.routine(("erp.list", {"doctype": "Item Price", "fields": ["name"]}, "prices"))
@@ -272,7 +275,7 @@ class TestDraftAgentTry(EngineCase):
 		run = self.run_now(self.draft_routine, trigger=runner.DRY_RUN)
 		row = self.run_row(run)
 		self.assertEqual(row.status, "completed", row.error)
-		self.assertTrue(row.error.startswith(runner.TEST_DONE))
+		self.assertFalse(row.error)
 		self.assertEqual(self.todos(), 2)
 		self.assertEqual(door.runs_today(self.draft.name, OWNER), 1, "a try counts as a run")
 

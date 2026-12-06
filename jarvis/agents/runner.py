@@ -523,7 +523,9 @@ def _drive(run: str, token: str | None = None) -> None:
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
 			if test:
-				_finish(run, "completed", _with_notes(state, _test_line(state, summary_line)))
+				# A finished test is no error: its note ("This was a test...") is built from the
+				# run's `test` flag where it is shown (RunDTO `test`, ``run_reply``), never stored here.
+				_finish(run, "completed", None)
 				return
 			summary_line = _with_notes(state, summary_line)
 			_finish(run, "completed", summary_line)
@@ -533,13 +535,11 @@ def _drive(run: str, token: str | None = None) -> None:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
 
 
-def _test_line(state: dict, line: str | None) -> str:
-	"""How a dry run ends: it changed nothing, then each line of the plan it prepared (or the
-	run's own closing line when there was nothing to change)."""
+def test_line(state: dict) -> str:
+	"""What a finished test run tells the person in the chat: it changed nothing, then each line
+	of the plan it prepared."""
 	_no, snap = plan.snapshot(state)
 	will = [w for w in (snap or {}).get("will") or [] if isinstance(w, str)]
-	if not (snap or {}).get("items"):
-		will = [line] if line else []
 	return " ".join([_(TEST_DONE), *will])
 
 

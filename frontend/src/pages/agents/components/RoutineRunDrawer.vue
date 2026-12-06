@@ -25,7 +25,7 @@
 				</div>
 
 				<p
-					v-if="run.error"
+					v-if="run.error && !isFinishedTest"
 					class="mt-3 whitespace-pre-wrap rounded bg-surface-red-1 p-3 text-sm text-ink-red-4"
 				>
 					{{ run.error }}
@@ -216,6 +216,10 @@ const cut = computed(() => {
 	const t = props.run && props.run.test;
 	return !!t && (t.changes || []).length < (t.changes_total || 0);
 });
+// A test that ended well is no error, whatever an older run left in its error text.
+const isFinishedTest = computed(
+	() => !!props.run && props.run.trigger === "dry_run" && props.run.status === "completed"
+);
 const drafts = computed(() => (props.run && props.run.drafts) || []);
 
 async function reload() {

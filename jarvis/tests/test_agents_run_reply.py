@@ -60,6 +60,19 @@ class TestRunReply(_Runner):
 		self.assertIn("Found 2 to dos today.", msg.content)
 		self.assertNotIn("<b>", msg.content)
 
+	def test_a_finished_test_says_so_in_the_message_and_stores_no_error(self):
+		conv = self.chat()
+		run = runner.start(
+			self.routine(self.list_step()),
+			trigger=runner.DRY_RUN,
+			run_user=OWNER,
+			chat=conv,
+		)
+		runner.execute(run)
+		self.assertFalse(frappe.db.get_value(RUN, run, "error"))
+		(msg,) = self.said(conv)
+		self.assertIn(runner.TEST_DONE, msg.content)
+
 	def test_waiting_for_approval_posts_once_with_the_count(self):
 		conv = self.chat()
 		run = self.go(self.gated(), conv)

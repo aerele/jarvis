@@ -53,6 +53,11 @@ export function actField(meta, label) {
 // How long a build waits for the rule values before it shows the card with the defaults.
 export const RULE_VALUES_WAIT_MS = 1500;
 
+// Records the agent builder saves. A person never edits them in a form (they are changed through
+// the Agents page or by asking Jarvis), so their stored values are not read for a card: load_doc
+// would answer 403 for each of them, on every load of the chat.
+const BUILDER_DOCTYPES = new Set(["Jarvis User Agent", "Jarvis Routine"]);
+
 export function makeDraftModelBuilder({ getDoctypeFormMeta, loadDocForEdit, ruleValues }) {
 	const formMetaCache = {};
 
@@ -104,7 +109,9 @@ export function makeDraftModelBuilder({ getDoctypeFormMeta, loadDocForEdit, rule
 		} // no meta → no panel (old card still shows)
 		let base = { values: {}, tables: {} };
 		let storedUnavailable = false;
-		if (verb === "update" && a.name) {
+		if (verb === "update" && a.name && BUILDER_DOCTYPES.has(a.doctype)) {
+			storedUnavailable = !!a[FROM_CARD];
+		} else if (verb === "update" && a.name) {
 			try {
 				base = await loadDocForEdit(a.doctype, a.name);
 			} catch (e) {

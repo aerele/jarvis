@@ -169,7 +169,7 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 		text = "\n".join(part for part in (text, drafts_text(drafts)) if part)
 	if ctx.test:
 		# "Try it" sends nothing: the text shows in the run (and the chat that tried it) instead.
-		out = {"sent_to": None, "text": text[:MAX_NOTICE], "test": True}
+		out = {"would_notify": ctx.run_user, "text": text[:MAX_NOTICE], "test": True}
 		return {**out, "drafts": drafts} if drafts is not None else out
 	group = runner._notify(
 		ctx.run_user,

@@ -33,7 +33,7 @@ class TestBuilderTry(t.TryCase):
 		self.assertEqual(done["result"], runner.TEST_DONE)
 		self.assertIn("Will create 2 ToDo drafts.", done["will"])
 		self.assertEqual(done["changes_total"], 2)
-		self.assertTrue(done["summary"].startswith(runner.TEST_DONE))
+		self.assertEqual(done["summary"], "", "a finished test stores no error text")
 		self.assertEqual(self.todos(), 2, "the builder's try writes nothing")
 
 	def test_a_routine_is_found_by_its_exact_title(self):
