@@ -76,8 +76,9 @@ describe("RoutineStartDialog", () => {
 		expect(w.find("[data-start-doctype]").exists()).toBe(true);
 		expect(w.find("[data-start-event]").exists()).toBe(false);
 		await choose(w, "app_event");
-		// no app watched yet: no empty Select, the one line says to ask Jarvis
+		// an app, but none watched yet: no empty Select, the one line says to ask Jarvis
 		expect(w.find("[data-start-app]").exists()).toBe(false);
+		expect(w.find("[data-start-no-apps]").exists()).toBe(false);
 		expect(w.text()).toContain("Ask Jarvis to choose what to watch.");
 		expect(w.find("[data-start-doctype]").exists()).toBe(false);
 		await choose(w, "webhook");
@@ -258,7 +259,7 @@ describe("RoutineStartDialog: kept values, apps and the record search", () => {
 		await choose(w, "state_reached");
 		expect(w.find("[data-start-doctype]").exists()).toBe(true);
 		const ac = w.findComponent("[data-start-doctype]");
-		expect(ac.props("modelValue")).toEqual({ label: "Task", value: "Task" });
+		expect(ac.props("modelValue")).toBe("Task");
 	});
 
 	it("with no connected app it shows one line, not an empty Select", async () => {
@@ -267,6 +268,9 @@ describe("RoutineStartDialog: kept values, apps and the record search", () => {
 		await choose(w, "app_event");
 		expect(w.find("[data-start-app]").exists()).toBe(false);
 		expect(w.find("[data-start-no-apps]").text()).toBe("Connect an app first.");
+		// the one line is a button to Settings > Connectors, and the "Ask Jarvis" line stays away
+		expect(w.find("[data-start-no-apps] button").exists()).toBe(true);
+		expect(w.text()).not.toContain("Ask Jarvis to choose what to watch.");
 	});
 
 	it("a typed query reaches the search, asking for 20 rows", async () => {
@@ -274,7 +278,11 @@ describe("RoutineStartDialog: kept values, apps and the record search", () => {
 		try {
 			const w = await open(start("document_event"));
 			searchLink.mockClear();
-			w.findComponent("[data-start-doctype]").vm.$emit("update:query", "ToD");
+			// the field is the input of a Combobox (not an Autocomplete whose search box sits in
+			// a popover outside the Dialog's focus trap): type into that input
+			const input = w.find("[data-start-doctype] input");
+			expect(input.exists()).toBe(true);
+			await input.setValue("ToD");
 			await vi.advanceTimersByTimeAsync(400);
 			expect(searchLink).toHaveBeenCalledWith("DocType", "ToD", 20);
 		} finally {

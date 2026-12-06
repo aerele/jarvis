@@ -426,7 +426,9 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			expect(w.find("[data-test-cut]").exists()).toBe(false);
 			expect(w.find("[data-test-notes]").text()).toContain("One was refused.");
 			expect(w.find("[data-test-notices]").text()).toContain("Done, 2 drafts.");
-			expect(w.text()).toContain("Would notify");
+			// the text block is the message, so its header says so; "Would notify: <who>" is the step line
+			expect(w.text()).toContain("Would send");
+			expect(w.text()).not.toMatch(/Would notify(?!:)/);
 		});
 
 		it("shows what starts it for real as one plain line, not red", () => {

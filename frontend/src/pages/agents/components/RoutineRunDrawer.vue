@@ -92,7 +92,7 @@
 						<li v-for="(line, i) in run.test.notes" :key="i">{{ line }}</li>
 					</ul>
 					<template v-if="run.test.notices && run.test.notices.length">
-						<div class="mt-2 text-base font-medium text-ink-gray-8">Would notify</div>
+						<div class="mt-2 text-base font-medium text-ink-gray-8">Would send</div>
 						<ul data-test-notices class="mt-1 text-sm text-ink-gray-7">
 							<li
 								v-for="(line, i) in run.test.notices"
