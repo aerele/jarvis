@@ -33,6 +33,9 @@ TELEGRAM_KEY = "__telegram__"
 GATE_KEY = "__gate__"
 # Plain lines for the run result: changes refused or skipped (``steps.plan.note``).
 NOTES_KEY = "__notes__"
+# A finished test run's own closing line ("Nothing to change."), kept for its note
+# (``runner.test_line``): a test stores no error.
+CLOSING_KEY = "__closing__"
 # Lineage of derived outputs: ``{ref: [[[fetched ref, index], ...] per item]}``.
 SOURCES_KEY = "__sources__"
 # Records a lookup step read for each item (``code.method`` with ``records_of``):

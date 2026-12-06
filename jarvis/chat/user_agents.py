@@ -567,17 +567,23 @@ def goals_on() -> bool:
 	return value is None or str(value).strip().lower() not in ("0", "false", "no", "off")
 
 
-def goals_runtime_ok(settings=None) -> bool:
+def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
 	"""BASE-11 (wave 15): True only when EVERY enabled model of the workspace pool is a Claude
 	plan. A Claude plan always runs on the claude-cli runtime (fleet binds ``anthropic/*`` to
 	it), where a goal never continues by itself: each goal turn is a person's message through
 	the door (admission, usage count, Pause all agents). Any other leg (an API key, ChatGPT, a
 	failover leg of a mixed pool) runs on the built-in runtime, whose automatic goal turns go
 	through the runtime's own queue and skip all three, so then no agent gets goal tools. A
-	pool that cannot be read counts as not ok (fail closed)."""
+	pool that cannot be read counts as not ok (fail closed).
+
+	``fresh`` (the sync job): drop the cached settings first and read them from the database.
+	``get_cached_doc`` keeps its copy in ``frappe.local`` for the whole job, so without it a
+	push running while someone saves the pool would build on the pool it read at its start."""
 	from jarvis.jarvis.pool_serialize import _credential_type, _enabled_models, _subscription_upstream
 
 	try:
+		if settings is None and fresh:
+			frappe.clear_document_cache(SETTINGS, SETTINGS)
 		rows = _enabled_models(settings if settings is not None else frappe.get_cached_doc(SETTINGS))
 		return bool(rows) and all(
 			_credential_type(m) == "subscription" and _subscription_upstream(m) == CLAUDE_PLAN_PROVIDER
@@ -586,6 +592,39 @@ def goals_runtime_ok(settings=None) -> bool:
 	except Exception:
 		frappe.logger("jarvis.agents").warning("goal gate: model pool could not be read", exc_info=True)
 		return False
+
+
+# Whether the pool the runtime holds is all Claude plan (1 or 0), set by the pool apply's own
+# success stamps from the Jarvis Settings they pushed (``record_pool_applied``). Absent: not known.
+POOL_APPLIED_KEY = "jarvis:user_agents_sweep:pool_all_claude"
+
+
+def record_pool_applied(settings, *, may_raise: bool = True) -> None:
+	"""Called where a pool apply is stamped ok (``jarvis_settings._stamp_pool_applied_ok`` and
+	``_stamp_converged_ok``): remembers whether the runtime's pool is now all Claude plan.
+	``may_raise`` only where ``settings`` is the very doc the push was built from (the pool
+	worker); a stamp that reads settings later (a reconcile, a poller) may only lower the
+	record, never raise it, since a save after the push is not on the runtime yet. Never
+	raises into the stamp."""
+	try:
+		ok = goals_runtime_ok(settings)
+		if ok and not may_raise:
+			return
+		frappe.cache.set_value(POOL_APPLIED_KEY, int(ok))
+	except Exception:
+		frappe.logger("jarvis.agents").warning("goal gate: applied pool not recorded", exc_info=True)
+
+
+def forget_pool_applied() -> None:
+	"""A save that takes the pool off all Claude plan: until an apply says otherwise, the
+	runtime's pool is not known to be all Claude plan."""
+	frappe.cache.set_value(POOL_APPLIED_KEY, 0)
+
+
+def pool_applied_ok() -> bool:
+	"""The last pool apply stamped ok pushed an all Claude plan pool. Not known is False."""
+	got = frappe.cache.get_value(POOL_APPLIED_KEY, expires=True)
+	return got is not None and bool(cint(got))
 
 
 def goal_tools(row, others: list[str], *, runtime_ok: bool | None = None) -> list[str]:

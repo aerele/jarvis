@@ -20,6 +20,7 @@ has them as they were.
 from __future__ import annotations
 
 import re
+import time
 
 import frappe
 from frappe.utils import cint, now_datetime
@@ -30,6 +31,18 @@ from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
 JOB_ID = "jarvis_user_agents_sync"
+# The one follow-up push a job queues for rows marked while it ran (``run_sync``). Its own id:
+# a ``request_sync`` from inside the job is dropped, as the job is still running.
+JOB_ID_AGAIN = "jarvis_user_agents_sync_again"
+# The sweep's back-off (``retry_pending``); listed in ``persistent_cache_keys``. After a sweep
+# asks for a push, the next sweep may ask again only after these minutes (the last one repeats),
+# so a refusal that keeps coming (admin's 30 pushes an hour among them) costs at most one push
+# an hour. It starts over once nothing waits.
+SWEEP_KEY = "jarvis:user_agents_sweep:backoff"
+SWEEP_STEPS_MIN = (10, 20, 40, 60)
+# L1: whether the last push admin took carried the goal tools (1 or 0; absent: not known), for
+# ``goals_verdict`` and the sweep. Under the sweep's persistent prefix.
+GOALS_SENT_KEY = "jarvis:user_agents_sweep:goals_sent"
 _LOCK = "jarvis:user_agents_sync"
 TIMEOUT_S = 900
 _MAX_SENDS = 3
@@ -49,8 +62,14 @@ RETRYABLE = frozenset(
 		"FleetError",
 		"admin_unreachable",
 		"changed_during_sync",
+		"settings_changed",
 	}
 )
+# The code ``push_all_again`` marks rows with: a site change that every agent must get. The job
+# clears it from every row before each build (``_take_marks``), so a row that still carries it
+# when the outcome is written was marked after the job read what it sent: the outcome skips
+# that row (it stays Pending) and one more push follows (``run_sync``).
+PUSH_AGAIN = "settings_changed"
 # Failures on the workspace side that only support can fix. They, and any code this
 # bench does not know, get the support sentence with the code in it.
 NEEDS_SUPPORT = frozenset(
@@ -130,6 +149,7 @@ _SENTENCES = {
 	"admin_auth": "This site is not connected to Jarvis. Ask your Jarvis admin to reconnect it, then use Retry sync.",
 	"admin_outdated": "This workspace's control plane cannot apply custom agents yet. Ask support to update it, then use Retry sync.",
 	"changed_during_sync": "This agent changed while it was being applied. Use Retry sync to send the latest version.",
+	"settings_changed": "A workspace setting changed, so Jarvis is applying this agent again. This takes a minute.",
 	"telegram_guard_missing": "This workspace's runtime cannot check Telegram senders safely yet. Turn off Telegram for this agent, or ask support to update it.",
 	"telegram_policy_unreadable": "The saved Telegram settings on your workspace could not be read. Contact support.",
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
@@ -181,16 +201,80 @@ def on_goal_runtime_changed(before, after) -> None:
 	(``user_agents.goals_runtime_ok``). When a Jarvis Settings save flips that verdict, every
 	enabled agent waits for a push again and one push is queued, so an agent never keeps the
 	goal tools on a pool whose failover leg would continue a goal by itself."""
-	if user_agents.goals_runtime_ok(before) == user_agents.goals_runtime_ok(after):
+	# Only when the tools go away (L1): the pool is applied by its own job after this save, so a
+	# push now could hand out the tools before an all Claude pool is on the runtime. The other
+	# way, ``goals_verdict`` waits for the applied pool and the sweep sends them then.
+	if not user_agents.goals_runtime_ok(before) or user_agents.goals_runtime_ok(after):
 		return
-	if not user_agents.is_enabled() or not user_agents.goals_on():
+	# The runtime's pool is no longer known to be all Claude plan until its apply says so.
+	user_agents.forget_pool_applied()
+	if not user_agents.goals_on():
 		return
-	# System context: a settings change concerns every owner's agents.
+	push_all_again()
+
+
+def push_all_again() -> list[str]:
+	"""Mark every enabled agent Pending with ``PUSH_AGAIN`` (its sentence replaces any old one)
+	and queue one push, as a save of each would. Returns the names marked. Nothing while user
+	agents are off (the runtime then has none). Used by the hooks above that change what every
+	agent gets, the deploy patches and ``repush_all``."""
+	names = _mark_all()
+	if names:
+		request_sync()
+	return names
+
+
+def _mark_all() -> list[str]:
+	"""``push_all_again`` without the push (the sweep asks for it behind its back-off)."""
+	if not user_agents.is_enabled():
+		return []
+	# System context: a site change concerns every owner's agents.
 	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
-	if not names:
-		return
-	_set(names, "Pending", "")
-	request_sync()
+	_set(names, "Pending", PUSH_AGAIN)
+	return names
+
+
+def goals_verdict() -> bool:
+	"""The goal verdict a push is built with (``user_agents.goal_tools``' ``runtime_ok``): the
+	pool, read fresh, is all Claude plan (``goals_runtime_ok``) AND the last pool apply stamped
+	ok pushed an all Claude plan pool (``user_agents.pool_applied_ok``, recorded from the
+	settings that apply pushed, so an "ok" left by an older apply never counts for a newer
+	pool). Not known is no. So the tools never go out before an all Claude pool reaches the
+	runtime (a pool save is applied by a job of its own); an unrelated save that keeps the
+	pool all Claude plan does not take them back."""
+	return bool(user_agents.goals_runtime_ok(fresh=True) and user_agents.pool_applied_ok())
+
+
+def goals_sent() -> bool | None:
+	"""Whether the last push admin took carried the goal tools; None when not known (a caller
+	that would take tools away counts that as "may be on the runtime")."""
+	got = frappe.cache.get_value(GOALS_SENT_KEY, expires=True)
+	return None if got is None else bool(cint(got))
+
+
+def repush_all() -> int:
+	"""Bench helper: send every enabled agent to the runtime again, for a change that no save
+	triggers (the site config switch ``jarvis_agent_goals``, for one). Run it with
+	``bench --site <site> execute jarvis.chat.user_agent_sync.repush_all``; returns how many
+	agents wait for the push. ``bench execute`` commits, and the push runs after the commit."""
+	return len(push_all_again())
+
+
+def refresh_goal_gate() -> str:
+	"""Bench helper: the goal tools need a record that the runtime's pool is all Claude plan
+	(``user_agents.pool_applied_ok``), written only by a pool apply. After a deploy or a lost
+	redis there is none, so every agent is pushed without the goal tools until the next apply.
+	This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
+	an unchanged pool is a no-op apply) when the pool is all Claude plan and goals are on; its
+	stamp writes the record, and the sweep then pushes the agents with the tools. Run it with
+	``bench --site <site> execute jarvis.chat.user_agent_sync.refresh_goal_gate``; returns the
+	leg queued, or "" when nothing is asked."""
+	from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import request_resync
+
+	if not (user_agents.is_enabled() and user_agents.goals_on() and user_agents.goals_runtime_ok(fresh=True)):
+		return ""
+	# get_single to call request_resync, which calls the doc's own enqueue methods.
+	return request_resync(frappe.get_single(user_agents.SETTINGS))
 
 
 def on_connector_changed(doc, method=None) -> None:
@@ -237,6 +321,7 @@ def build_payload(
 	dropped_models: set | None = None,
 	left_out: dict | None = None,
 	stack_notes: dict | None = None,
+	seen: dict | None = None,
 ) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
@@ -247,7 +332,8 @@ def build_payload(
 	hold ``SKILL_SOURCES`` for an agent: it is then built without base and stack skills (body
 	line included). ``left_out`` (agent id to slugs): the base skills an agent had no room for.
 	``stack_notes`` (agent id to code): ``STACK_UNAVAILABLE`` for an agent with a pinned stack
-	that cannot go, else ``STACK_SKILLS_LEFT_OUT`` when some stack skills were left out."""
+	that cannot go, else ``STACK_SKILLS_LEFT_OUT`` when some stack skills were left out.
+	``seen["goals"]``: whether the goal tools went out (``goals_on`` and ``goals_verdict``)."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -291,8 +377,11 @@ def build_payload(
 		row[STACK_DELIVERY] = stacks.get(row.name) or pins.empty_delivery()
 		if SKILL_SOURCES in (strip or {}).get(row.agent_id, ()):
 			row[SKILL_SOURCES_OFF] = True
-	# BASE-11: one read of the pool for the whole push, not one per agent.
-	goals_ok = user_agents.goals_runtime_ok()
+	# BASE-11: one read of the pool for the whole push, not one per agent; fresh, never the copy
+	# this job cached at its start (a save of the pool may have landed since).
+	goals_ok = goals_verdict()
+	if seen is not None:
+		seen["goals"] = bool(goals_ok and user_agents.goals_on())
 	for row in rows:
 		row[GOALS_RUNTIME_OK] = goals_ok
 	gone = _unoffered_models(rows)
@@ -386,8 +475,10 @@ def body_for(
 	)
 
 
-def run_sync() -> None:
-	"""Background job: push the set, again while it changes, and record the outcome."""
+def run_sync(again: bool = False) -> None:
+	"""Background job: push the set, again while it changes, and record the outcome. Rows
+	marked ``PUSH_AGAIN`` while it ran stay Pending and get one follow-up job (``again``),
+	which queues none itself: the sweep (``retry_pending``) takes what is left."""
 	from jarvis._redis_lock import redis_lock
 
 	with redis_lock(_LOCK, timeout_s=TIMEOUT_S, blocking_timeout_s=60.0) as acquired:
@@ -395,13 +486,118 @@ def run_sync() -> None:
 			_record_failure("apply_in_progress")
 			return
 		try:
-			_record_success(*_send_until_settled())
+			sent = _send_until_settled()
+			# The guarded updates (``_set``) touch rows a save may have changed after this
+			# transaction's snapshot; with snapshot isolation that is a 1020, so the record
+			# starts on a fresh snapshot and is replayed once from a new one if it loses.
+			_replayed(lambda: _record_success(*sent), "user agents sync: record the push")
 		except Exception as exc:
 			frappe.db.rollback()
 			code = classify(exc)
 			if code == "unexpected":
 				frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
-			_record_failure(code)
+			_replayed(lambda: _record_failure(code), "user agents sync: record the failure")
+		# The outcome is committed before the check, so the check sees every mark committed since.
+		_commit()
+		marked = bool(frappe.db.exists(DOCTYPE, {"sync_status": "Pending", "sync_error": PUSH_AGAIN}))
+	if marked and not again:
+		_push_again()
+
+
+def retry_pending() -> None:
+	"""Scheduler, every 5 minutes: ask for one push while an agent waits for one that nobody
+	will send. A row is waiting when it is Pending with a retryable code, a site change mark
+	(``PUSH_AGAIN``) or no code, and is enabled or was on the runtime (to remove). That covers
+	a busy or unreachable control plane after a pool change, a mark left after the follow-up
+	job, and a push lost with its job. Nothing while a sync job is queued or running, and the
+	back-off (``SWEEP_STEPS_MIN``) bounds the asks; one small read when nothing waits."""
+	if not user_agents.is_enabled():
+		return
+	from frappe.utils.background_jobs import is_job_enqueued
+
+	if is_job_enqueued(JOB_ID) or is_job_enqueued(JOB_ID_AGAIN):
+		return
+	# System context: the sweep concerns every owner's agents.
+	rows = frappe.get_all(
+		DOCTYPE, filters={"sync_status": "Pending"}, fields=["enabled", "synced_at", "sync_error"]
+	)
+	waiting = [
+		r
+		for r in rows
+		if (cint(r.enabled) or r.synced_at) and (not r.sync_error or is_retryable(r.sync_error))
+	]
+	if not waiting and _goals_drift():
+		# L1 and L2: the tools on the runtime are not what the site gives now (an all Claude
+		# pool finished applying, or the goals switch went off): every agent waits for a push.
+		waiting = _mark_all()
+	if not waiting:
+		frappe.cache.delete_value(SWEEP_KEY)
+		return
+	if _sweep_due():
+		request_sync()
+
+
+def _goals_drift() -> bool:
+	"""The last push admin took carried the goal tools and the site gives none now, or the
+	other way round. Not known (no push recorded, or redis lost) is drift: the tools may be on
+	the runtime, so one push settles it (and records it)."""
+	sent = goals_sent()
+	return sent is None or sent != bool(user_agents.goals_on() and goals_verdict())
+
+
+def _sweep_due() -> bool:
+	"""True when the back-off lets this sweep ask for a push, and then moves it one step on."""
+	now = time.time()
+	got = frappe.cache.get_value(SWEEP_KEY, expires=True) or {}
+	if now < float(got.get("at") or 0):
+		return False
+	step = cint(got.get("step"))
+	wait_s = SWEEP_STEPS_MIN[min(step, len(SWEEP_STEPS_MIN) - 1)] * 60
+	# Kept a while past the longest wait, so a quiet site starts over.
+	frappe.cache.set_value(SWEEP_KEY, {"step": step + 1, "at": now + wait_s}, expires_in_sec=6 * 3600)
+	return True
+
+
+def _push_again() -> None:
+	"""Queue the follow-up job, after this job let go of the lock (inline in tests)."""
+	run_inline = bool(frappe.flags.in_test or frappe.flags.run_admin_sync_inline)
+	frappe.enqueue(
+		"jarvis.chat.user_agent_sync.run_sync",
+		queue="long",
+		timeout=TIMEOUT_S,
+		now=run_inline,
+		job_id=JOB_ID_AGAIN,
+		deduplicate=True,
+		again=True,
+	)
+
+
+def _replayed(fn, label: str) -> None:
+	from jarvis.chat import txn
+
+	txn.replay_on_conflict(fn, label=label, fresh=True)
+
+
+def _commit() -> None:
+	"""Commit inside the sync job: it releases the row locks of the last write and gives the
+	next read a new snapshot, so a build sees every save committed before it. Not in tests,
+	which run in one transaction they roll back. ``run_sync`` rolls back on any error."""
+	if not frappe.flags.in_test:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see the docstring
+
+
+def _take_marks() -> None:
+	"""Before a build: clear ``PUSH_AGAIN`` from every row that carries it (the build covers
+	what it was marked for), then commit. The update waits for a save that is still writing a
+	mark, and the commit makes the build read after it."""
+	table = frappe.qb.DocType(DOCTYPE)
+	(
+		frappe.qb.update(table)
+		.set(table.sync_error, "")
+		.set(table.sync_error_message, "")
+		.where(table.sync_error == PUSH_AGAIN)
+	).run()
+	_commit()
 
 
 def classify(exc: BaseException) -> str:
@@ -608,7 +804,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	A host that refuses ``model``, ``skills`` or ``telegram`` (a typed 409) refuses the
 	whole push, so every agent carrying that key is sent again without it and noted
 	(``notes``: agent id to code), and the rest go through. Such a retry is not a send of
-	a changed set."""
+	a changed set. Each send admin takes records at once whether it carried the goal tools
+	(``GOALS_SENT_KEY``), so a later error cannot leave a wrong belief."""
 	from jarvis import admin_client
 
 	strip: dict = {}
@@ -616,7 +813,9 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	gone: set = set()
 	left_out: dict = {}
 	stack_notes: dict = {}
-	payload = build_payload(strip, gone, left_out, stack_notes)
+	_take_marks()
+	seen: dict = {}
+	payload = build_payload(strip, gone, left_out, stack_notes, seen)
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -629,12 +828,17 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
 				raise
 			gone, left_out, stack_notes = set(), {}, {}
-			payload = build_payload(strip, gone, left_out, stack_notes)
+			_take_marks()
+			seen = {}
+			payload = build_payload(strip, gone, left_out, stack_notes, seen)
 			continue
 		sends += 1
+		frappe.cache.set_value(GOALS_SENT_KEY, int(bool(seen.get("goals"))))
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
 		gone, left_out, stack_notes = set(), {}, {}
-		current = build_payload(strip, gone, left_out, stack_notes)
+		_take_marks()
+		seen = {}
+		current = build_payload(strip, gone, left_out, stack_notes, seen)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
@@ -712,12 +916,14 @@ def _record_success(payload: list, result: dict, current: list, notes: dict | No
 			noted.setdefault(notes[row.agent_id], []).append(row.name)
 		else:
 			synced.append(row.name)
-	_set(changed, "Pending", "changed_during_sync")
-	_set(removed, "Synced", "")
-	_set(missing, "Failed", "runtime_missing")
-	_set(synced, "Synced", "", synced_at=now_datetime())
+	# A row marked PUSH_AGAIN after the last build keeps its mark (``_set`` with ``keep_marked``).
+	_set(changed, "Pending", "changed_during_sync", keep_marked=True)
+	_set(removed, "Synced", "", keep_marked=True)
+	_set(missing, "Failed", "runtime_missing", keep_marked=True)
+	_set(synced, "Synced", "", keep_marked=True, synced_at=now_datetime())
 	for code, names in noted.items():
-		_set(names, "Synced" if code in SYNCED_NOTES else "Failed", code, synced_at=now_datetime())
+		status = "Synced" if code in SYNCED_NOTES else "Failed"
+		_set(names, status, code, keep_marked=True, synced_at=now_datetime())
 
 
 def _record_failure(code: str) -> None:
@@ -730,10 +936,15 @@ def _record_failure(code: str) -> None:
 		DOCTYPE, filters={"sync_status": "Pending"}, fields=["name", "enabled", "synced_at"]
 	)
 	carried = [r.name for r in rows if cint(r.enabled) or r.synced_at]
-	_set(carried, "Pending" if is_retryable(code) else "Failed", code)
+	_set(carried, "Pending" if is_retryable(code) else "Failed", code, keep_marked=True)
 
 
-def _set(names: list, status: str, code: str, **extra) -> None:
+def _set(names: list, status: str, code: str, *, keep_marked: bool = False, **extra) -> None:
+	"""One grouped update. ``keep_marked``: leave a row that carries ``PUSH_AGAIN`` as it is
+	(a compare and set: the update reads the row as committed, so a mark that lands after the
+	job's last build is never overwritten). Where snapshot isolation is on, a row changed
+	after this transaction's snapshot makes the update fail with 1020 instead: the callers
+	run inside ``_replayed``, which starts again from a fresh snapshot."""
 	if not names:
 		return
 	table = frappe.qb.DocType(DOCTYPE)
@@ -745,4 +956,7 @@ def _set(names: list, status: str, code: str, **extra) -> None:
 	)
 	for field, value in extra.items():
 		query = query.set(getattr(table, field), value)
-	query.where(table.name.isin(names)).run()
+	query = query.where(table.name.isin(names))
+	if keep_marked:
+		query = query.where(table.sync_error.isnull() | (table.sync_error != PUSH_AGAIN))
+	query.run()

@@ -525,6 +525,10 @@ def _drive(run: str, token: str | None = None) -> None:
 			if test:
 				# A finished test is no error: its note ("This was a test...") is built from the
 				# run's `test` flag where it is shown (RunDTO `test`, ``run_reply``), never stored here.
+				# Its own closing line is kept in the state for that note (``test_line``).
+				if summary_line:
+					state[S.CLOSING_KEY] = summary_line
+					frappe.db.set_value(RUN, run, "state_json", S.dumps(state))
 				_finish(run, "completed", None)
 				return
 			summary_line = _with_notes(state, summary_line)
@@ -537,10 +541,14 @@ def _drive(run: str, token: str | None = None) -> None:
 
 def test_line(state: dict) -> str:
 	"""What a finished test run tells the person in the chat: it changed nothing, then each line
-	of the plan it prepared."""
+	of the plan it prepared, or the run's own closing line when it prepared nothing to change
+	(``S.CLOSING_KEY``), then the changes it refused or skipped (``_with_notes``)."""
 	_no, snap = plan.snapshot(state)
 	will = [w for w in (snap or {}).get("will") or [] if isinstance(w, str)]
-	return " ".join([_(TEST_DONE), *will])
+	if not (snap or {}).get("items"):
+		line = state.get(S.CLOSING_KEY)
+		will = [line] if isinstance(line, str) and line else []
+	return _with_notes(state, " ".join([_(TEST_DONE), *will]))
 
 
 def _paused(run: str) -> bool:

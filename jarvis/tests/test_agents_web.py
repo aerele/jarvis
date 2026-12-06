@@ -51,7 +51,8 @@ def no_conf():
 def framework(row, web_mode: str, computer: bool | None = None) -> str:
 	tools = user_agents.effective_tools(row)
 	on = COMPUTER_TOOLS <= set(tools) if computer is None else computer
-	return agent_persona.framework(row, tools=tools, computer=on, web=web_mode)
+	# The 13-rule block (goals): the size checks measure the longest house rules.
+	return agent_persona.framework(row, tools=tools, computer=on, web=web_mode, goals=True)
 
 
 class WebCase(SettingsCase):
@@ -86,7 +87,9 @@ class TestTheWebExtra(WebCase):
 			row = frappe.db.get_value(DOCTYPE, self.agent.name, "*", as_dict=True)
 			tools = user_agents.effective_tools(row)
 			computer = COMPUTER_TOOLS <= set(tools)
-			old_body = agent_persona.compose(row, tools=tools, computer=computer)
+			# Like with like: the house rules as the push gate gave them (goals or not).
+			goals = bool(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+			old_body = agent_persona.compose(row, tools=tools, computer=computer, goals=goals)
 		self.assertNotIn("web_fetch", entry["tools_allow"])
 		self.assertNotIn("web_search", entry["tools_allow"])
 		self.assertEqual(entry["body"], old_body)

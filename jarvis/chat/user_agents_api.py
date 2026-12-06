@@ -56,8 +56,11 @@ The ``Agent`` shape every write returns (and ``list_user_agents`` lists)::
 
 from __future__ import annotations
 
+import time
+
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, now_datetime
 
 from jarvis.agents import door
@@ -410,10 +413,18 @@ GOAL_STATUS = {
 GOAL_TEXT_MAX = 300
 GOAL_READ_TIMEOUT_S = 3.0
 GOAL_CLEAR_TIMEOUT_S = 5.0
+# The pill's read may try twice (a pooled connection the gateway closed while it sat idle
+# fails the first try and is dropped), within this total, the wait for a free connection
+# included. A cold connect has its own timeouts in ``AgentSession.connect``.
+GOAL_READ_BUDGET_S = 8.0
+# A known answer is kept this long per chat (``end_chat_goal`` drops it); a failed read is not.
+GOAL_CACHE_KEY = "jarvis:agent_chat_goal:{0}"
+GOAL_CACHE_S = 5
 
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+@rate_limit(key="conversation", limit=60, seconds=60)
 def get_chat_goal(conversation: str) -> dict:
 	"""The goal of an agent chat, for the pill above the composer. Read on chat open and when a
 	turn ends (a goal only moves during a turn or on Stop). Works while agents are paused.
@@ -422,15 +433,29 @@ def get_chat_goal(conversation: str) -> dict:
 	not-found error of a missing chat. A normal Jarvis chat, an unreachable agent and any
 	gateway error or timeout answer ``{"goal": None}``: the chat load never breaks.
 
-	Returns ``{"goal": None}`` or ``{"goal": {"text": str (at most 300 characters),
-	"status": "active" | "paused" | "blocked" | "complete"}}``."""
+	Returns ``{"goal": None}`` (the gateway said there is no goal, or this is no agent chat),
+	``{"goal": {"text": str (at most 300 characters), "status": "active" | "paused" | "blocked"
+	| "complete"}}``, or ``{"goal": None, "unknown": True}`` when the gateway could not be read
+	in ``GOAL_READ_BUDGET_S``: the chat keeps the pill it shows and reads again later.
+
+	At most 60 calls a minute per chat and caller address (``rate_limit`` keys on the request
+	IP and ``conversation``). A known answer is kept ``GOAL_CACHE_S`` per chat, after the
+	access check."""
 	refuse_in_tool_dispatch()
 	conv, _role = _readable_chat(conversation)
 	key = _agent_session_key(conv)
 	if not key:
 		return {"goal": None}
-	goal, _session_id = _read_goal(key)
-	return {"goal": _goal_view(goal)}
+	cache_key = GOAL_CACHE_KEY.format(conv.name)
+	kept = frappe.cache.get_value(cache_key, expires=True)
+	if isinstance(kept, dict):
+		return kept
+	goal, _session_id = _read_goal(key, quiet=False, budget_s=GOAL_READ_BUDGET_S)
+	if goal is False:
+		return {"goal": None, "unknown": True}
+	out = {"goal": _goal_view(goal)}
+	frappe.cache.set_value(cache_key, out, expires_in_sec=GOAL_CACHE_S)
+	return out
 
 
 @frappe.whitelist(methods=["POST"])
@@ -466,6 +491,8 @@ def end_chat_goal(conversation: str) -> dict:
 	except Exception:
 		frappe.log_error(title="Jarvis: agent chat goal could not be ended", message=frappe.get_traceback())
 		return {"ok": False, "reason": _goal_unreachable()}
+	# The pill's next read asks the gateway again (``get_chat_goal`` keeps an answer 5 s).
+	frappe.cache.delete_value(GOAL_CACHE_KEY.format(conv.name))
 	return {"ok": True}
 
 
@@ -513,22 +540,30 @@ def _gateway_url() -> str:
 	return (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 
 
-def _read_goal(key: str, *, quiet: bool = True):
+def _read_goal(key: str, *, quiet: bool = True, budget_s: float | None = None):
 	"""``(goal, session_id)`` from the gateway's ``sessions.describe`` row of ``key``. ``goal`` is
 	the raw goal dict or None (no goal, no session). A read that fails gives None when ``quiet``
-	(the pill just hides), else False, so ending a goal can say the agent was not reached."""
-	from jarvis.chat import agent_session_pool
+	(the pill just hides), else False ("could not read", never "no goal").
 
+	``budget_s``: a second try after a failed one while at least a second of it is left, each try
+	bounded by what is left (the wait for a free connection and the answer). Without it, one
+	try that waits for a connection as long as it takes. A failure is one debug line in the
+	app log."""
 	failed = None if quiet else False
 	gateway_url = _gateway_url()
 	if not gateway_url:
 		return failed, None
-	try:
-		with agent_session_pool.checkout(gateway_url) as sess:
-			row = sess.describe_session(key, timeout_s=GOAL_READ_TIMEOUT_S)
-	except Exception:
-		frappe.logger("jarvis.agents").warning("agent chat goal: gateway read failed", exc_info=True)
-		return failed, None
+	deadline = None if budget_s is None else time.monotonic() + budget_s
+	tries = 1 if deadline is None else 2
+	for attempt in range(tries):
+		try:
+			row = _describe(gateway_url, key, deadline)
+			break
+		except Exception:
+			if attempt + 1 < tries and deadline - time.monotonic() > 1.0:
+				continue
+			frappe.logger("jarvis.agents").debug("agent chat goal: gateway read failed", exc_info=True)
+			return failed, None
 	if not isinstance(row, dict):
 		return None, None
 	goal = row.get("goal")
@@ -541,6 +576,18 @@ def _read_goal(key: str, *, quiet: bool = True):
 	return (goal if isinstance(goal, dict) else None), (
 		session_id if isinstance(session_id, str) and session_id else None
 	)
+
+
+def _describe(gateway_url: str, key: str, deadline: float | None):
+	from jarvis.chat import agent_session_pool
+
+	if deadline is None:
+		with agent_session_pool.checkout(gateway_url) as sess:
+			return sess.describe_session(key, timeout_s=GOAL_READ_TIMEOUT_S)
+	left = deadline - time.monotonic()
+	with agent_session_pool.checkout(gateway_url, wait_s=max(left, 0.1)) as sess:
+		left = deadline - time.monotonic()
+		return sess.describe_session(key, timeout_s=max(min(GOAL_READ_TIMEOUT_S, left), 0.5))
 
 
 def _goal_view(goal) -> dict | None:

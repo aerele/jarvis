@@ -315,6 +315,9 @@ scheduler_events = {
 			"jarvis.intake.worker.pump",
 			# Agent routines: start the schedule routines that are due (bounded per tick).
 			"jarvis.agents.triggers.run_due_routines",
+			# User agents: ask for one push while an agent waits for one nobody will send (a
+			# busy or failed re-push after a pool change); backs off, one small read when none waits.
+			"jarvis.chat.user_agent_sync.retry_pending",
 			"jarvis.chat.stale_scan.scan_and_mark_errored",
 			# Phase-0 admission backstop (chat concurrency, WP-0): reclaim lost
 			# reservations, reconcile dispatching Turn rows against Message truth,
@@ -1442,6 +1445,7 @@ persistent_cache_keys = [
 	"jarvis:chlink_tries:",  # The Telegram link try limit (5 per sender per hour) must survive the 5-minute clear.
 	"jarvis:agent_routine_starts:",  # The hourly start cap per routine (agents.runner) must survive the clear.
 	"jarvis:agent_routine_touch:",  # Records a routine just wrote (agents.triggers) stay quiet for 120 s.
+	"jarvis:user_agents_sweep:",  # The agent push sweep's back-off (user_agent_sync.retry_pending).
 ]
 
 # Durable background export state is owner-scoped, including direct REST reads.

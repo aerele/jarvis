@@ -222,6 +222,26 @@ class TestChannelLink(UserAgentCase):
 		self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
 		self.assertIsNotNone(user_agents.tool_refusal(self.key, OTHER, "get_list"))
 
+	def test_an_agent_not_on_the_runtime_takes_no_message(self):
+		# M2: the web chat's check. A pool change that takes tools back marks the agent Pending;
+		# a re-push that failed leaves it Failed. Neither runs a Telegram turn, and no run counts.
+		self.link()
+		for status in ("Pending", "Failed"):
+			with self.subTest(status=status):
+				frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", status)
+				out = self.session()
+				self.assertEqual(
+					out,
+					{
+						"linked": False,
+						"hint": "This agent is not ready yet. Wait for its sync to finish, or use Retry sync.",
+					},
+				)
+				self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
+				self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Synced")
+		self.assertTrue(self.session()["linked"])
+
 	def test_agent_disable_stops_next_message(self):
 		self.link()
 		self.session()

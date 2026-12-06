@@ -1,4 +1,5 @@
-"""W14: a routine's ``version`` goes up by 1 when its steps, its start or ``ask_first`` change
+"""W14: a routine's ``version`` goes up by 1 when its steps, its start, ``ask_first``, its agent, its
+limits or the group it reports to change
 (``JarvisRoutine._bump_version``), and by nothing else: not on/off, a title, a save with the
 same content in another key order, a web call secret, or a run. A run records the version it
 started under. The fixtures come from ``test_agents_trigger_kinds``."""
@@ -8,6 +9,7 @@ from __future__ import annotations
 import frappe
 
 from jarvis.agents import api_routines, routine_store, runner
+from jarvis.jarvis.doctype.jarvis_routine.jarvis_routine import MAX_ITEMS, _behaviour_of
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_trigger_kinds import NOTIFY, KindsCase
 
@@ -83,6 +85,26 @@ class TestRoutineVersion(KindsCase):
 		name = self.routine(enabled=False, ask_first=0)
 		self.assertEqual(self.save(name, ask_first=1), 2)
 		self.assertEqual(self.save(name, ask_first=1), 2)
+
+	def test_the_limits_and_the_agent_bump(self):
+		# L5: they change what a run does.
+		name = self.routine(enabled=False)
+		self.assertEqual(self.save(name, max_items=10), 2)
+		self.assertEqual(self.save(name, max_items=10), 2)
+		self.assertEqual(self.save(name, max_model_calls=5), 3)
+		other = self.make_agent(agent_name="Second agent")
+		self.assertEqual(self.save(name, agent=other.name), 4)
+
+	def test_an_empty_limit_is_its_default(self):
+		name = self.routine(enabled=False)
+		self.assertEqual(self.save(name, max_items=0), 1)
+		self.assertEqual(self.save(name, max_items=MAX_ITEMS), 1)
+
+	def test_the_group_it_reports_to_counts(self):
+		base = frappe._dict(steps=[], max_items=0, max_model_calls=0, agent="A")
+		same = _behaviour_of(frappe._dict(base, deliver_to_group=""))
+		self.assertEqual(same, _behaviour_of(frappe._dict(base, deliver_to_group=None)))
+		self.assertNotEqual(same, _behaviour_of(frappe._dict(base, deliver_to_group="G-1")))
 
 	def test_on_off_and_title_stay(self):
 		name = self.routine(enabled=False)

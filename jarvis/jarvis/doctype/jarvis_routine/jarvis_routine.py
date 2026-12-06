@@ -298,6 +298,12 @@ def _behaviour_of(doc) -> dict:
 		],
 		"start": start,
 		"ask_first": cint(doc.get("ask_first")),
+		# Who runs it, how far it may go and where it reports: compared as stored (limits
+		# clamped as ``_clamp_limits`` will, so an empty limit and its default are the same).
+		"agent": (doc.get("agent") or "").strip(),
+		"max_items": _clamp(doc.get("max_items"), MAX_ITEMS),
+		"max_model_calls": _clamp(doc.get("max_model_calls"), MAX_MODEL_CALLS),
+		"deliver_to_group": (doc.get("deliver_to_group") or "").strip(),
 	}
 
 

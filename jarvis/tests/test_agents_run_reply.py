@@ -73,6 +73,48 @@ class TestRunReply(_Runner):
 		(msg,) = self.said(conv)
 		self.assertIn(runner.TEST_DONE, msg.content)
 
+	def test_a_test_that_prepared_nothing_carries_its_closing_line(self):
+		# The regression: the closing line rides in the state, never in the error column.
+		from jarvis.agents import run_reply
+
+		nothing = {S.GATE_KEY: {"2": {"items": [], "will": []}}, S.CLOSING_KEY: "Nothing to change."}
+		self.assertEqual(runner.test_line(nothing), f"{runner.TEST_DONE} Nothing to change.")
+		row = frappe._dict(trigger=runner.DRY_RUN, error=None)
+		self.assertIn("Nothing to change.", run_reply._closing(row, nothing, "completed"))
+		# With changes prepared, the plan's lines win; the notes always follow.
+		planned = {
+			S.GATE_KEY: {"2": {"items": [{"tool": "create_doc"}], "will": ["Create a ToDo."]}},
+			S.CLOSING_KEY: "Nothing to change.",
+			S.NOTES_KEY: ["Change 2 was skipped."],
+		}
+		self.assertEqual(
+			runner.test_line(planned), f"{runner.TEST_DONE} Create a ToDo. Change 2 was skipped."
+		)
+		# A find-only test has no plan: its closing line still shows.
+		self.assertEqual(
+			runner.test_line({S.CLOSING_KEY: "Found 2 to dos."}), f"{runner.TEST_DONE} Found 2 to dos."
+		)
+
+	def test_a_test_run_with_nothing_to_change_says_so_in_the_chat(self):
+		# The regression, end to end: _drive keeps the closing line in the state, run_reply reads it.
+		conv = self.chat()
+		routine = self.routine(
+			self.list_step(),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
+		)
+		run = runner.start(routine, trigger=runner.DRY_RUN, run_user=OWNER, chat=conv)
+		runner.execute(run)
+		row = frappe.db.get_value(RUN, run, ["status", "error", "state_json"], as_dict=True)
+		self.assertEqual((row.status, row.error), ("completed", None))
+		self.assertEqual(json.loads(row.state_json)[S.CLOSING_KEY], "Nothing to change.")
+		(msg,) = self.said(conv)
+		self.assertIn(runner.TEST_DONE, msg.content)
+		self.assertIn("Nothing to change.", msg.content)
+
 	def test_waiting_for_approval_posts_once_with_the_count(self):
 		conv = self.chat()
 		run = self.go(self.gated(), conv)

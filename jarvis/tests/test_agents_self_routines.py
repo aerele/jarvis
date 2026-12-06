@@ -11,6 +11,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis import api
 from jarvis.agents import builder, door, parity, routine_store, runner, self_routines
@@ -384,3 +385,25 @@ class TestPersonaSaysDoItYourself(SelfRoutineCase):
 		for text in (builder.GUIDE_RULES, builder.save_routine.__doc__ or ""):
 			self.assertNotIn("Agents page", text)
 		self.assertNotIn("Agents page", json.dumps(builder.routine_guide()))
+
+
+class TestCardWhenWords(FrappeTestCase):
+	"""L8: the card's "When" and "Now" rows say what the list says for a record event."""
+
+	def test_a_record_event_names_the_record_and_the_event(self):
+		row = frappe._dict(
+			trigger_type="document_event",
+			cron=None,
+			timezone=None,
+			event_doctype="ToDo",
+			event="after_insert",
+		)
+		self.assertEqual(self_routines._when_row(row), "When a ToDo is created")
+		self.assertEqual(
+			self_routines._when_row(row),
+			self_routines._when({"type": "document_event", "event_doctype": "ToDo", "event": "after_insert"}),
+		)
+
+	def test_a_row_without_its_record_keeps_the_generic_line(self):
+		row = frappe._dict(trigger_type="document_event", cron=None, timezone=None)
+		self.assertEqual(self_routines._when_row(row), "When a record changes")
