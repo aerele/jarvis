@@ -156,6 +156,49 @@ class TestOwnSkillsPatch(UserAgentCase):
 		patch_mod.execute()
 		self.assertEqual(frappe.db.get_value(CHILD, {"parent": agent.name}, "body"), "Edited by the owner.")
 
+	def test_copied_from_takes_the_name_find_skills_shows(self):
+		# find_skills and get_skill hand the model the skill_name, never the DocType name.
+		docname = self.skill("osp-tone")
+		with _as(OWNER):
+			rows = own_skills.rows_from([{"name": "tone", "copied_from": "osp-tone"}])
+		self.assertEqual(rows[0]["copied_from"], docname, "the stored link is the DocType name")
+		self.assertEqual(rows[0]["body"], "Steps of osp-tone")
+		with _as(OWNER):
+			self.assertEqual(own_skills.copy_of(docname=docname)["copied_from"], docname)
+			self.assertEqual(own_skills.copy_of(docname="OSP-Tone")["copied_from"], docname)
+
+	def test_missing_unreadable_and_held_skills_get_one_sentence(self):
+		self.skill("osp-theirs", owner=OTHER)
+		held = self.skill("osp-held")
+		frappe.db.set_value(SKILL, held, "admin_hold", 1)
+		for ref in ("osp-gone", "osp-theirs", "osp-held", held):
+			with self.subTest(ref=ref), _as(OWNER):
+				with self.assertRaises(frappe.ValidationError) as caught:
+					own_skills.copy_of(docname=ref)
+				self.assertIn(
+					f"The skill {ref} is not on this site, or you cannot read it.", str(caught.exception)
+				)
+
+	def test_the_persons_own_skill_wins_over_another_readable_one(self):
+		found = [
+			frappe._dict(name="SK-b", owner=OTHER, skill_name="osp-dup", description="b", instructions="B"),
+			frappe._dict(name="SK-a", owner=OWNER, skill_name="osp-dup", description="a", instructions="A"),
+		]
+		with (
+			_as(OWNER),
+			patch.object(own_skills.frappe, "get_list", return_value=found) as listed,
+			patch.object(own_skills.card, "held_skill_names", return_value=set()),
+		):
+			self.assertEqual(own_skills.copy_of(docname="osp-dup")["copied_from"], "SK-a")
+		# Read through the permission filter, in a stable order.
+		self.assertEqual(listed.call_args.kwargs["order_by"], "creation asc, name asc")
+		with (
+			_as(OWNER),
+			patch.object(own_skills.frappe, "get_list", return_value=found[:1]),
+			patch.object(own_skills.card, "held_skill_names", return_value=set()),
+		):
+			self.assertEqual(own_skills.copy_of(docname="osp-dup")["copied_from"], "SK-b")
+
 
 class TestFrontMatterAndSchema(UserAgentCase):
 	def test_a_leading_front_matter_block_is_stripped(self):

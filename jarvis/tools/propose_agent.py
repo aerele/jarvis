@@ -27,7 +27,7 @@ def propose_agent(
 	role_hint: str | None = None,
 ) -> dict:
 	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
-	To copy a Jarvis skill pass ``{name, copied_from}`` (the Jarvis skill's name) and no body:
+	To copy a Jarvis skill pass ``{name, copied_from}`` (the skill's name as ``find_skills`` shows it) and no body:
 	the text is copied once. A bare name string also copies that Jarvis skill.
 	``tests``: the guided test, a list of ``{question, expect}`` (at most 5) the owner asks
 	in the draft agent's chat and marks right or wrong.

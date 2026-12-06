@@ -101,9 +101,7 @@ def rows_from(value: list, kept: list | None = None) -> list[dict]:
 	name. An object that names ``copied_from`` and leaves out the text copies the text
 	from that Jarvis skill. Reading a Jarvis skill goes through ``frappe.get_list``, so
 	only skills the session user may read can be copied. ``kept``: the agent's rows now."""
-	have = {
-		r.get("skill_name"): (r.as_dict() if hasattr(r, "as_dict") else dict(r)) for r in kept or []
-	}
+	have = {r.get("skill_name"): (r.as_dict() if hasattr(r, "as_dict") else dict(r)) for r in kept or []}
 	rows = [clean_row(_row_for(item, have)) for item in value]
 	rows = _drop_exact_repeats(rows)
 	check_set(rows)
@@ -151,21 +149,51 @@ def _row_for(item, have: dict) -> dict:
 
 
 def copy_of(*, name: str | None = None, docname: str | None = None) -> dict:
-	"""A copy of the enabled Jarvis skill the session user may read (not one an admin holds)."""
-	filters = {"enabled": 1}
-	filters.update({"name": docname} if docname else {"skill_name": slugify(name)})
-	found = frappe.get_list(
-		SKILL, filters=filters, fields=["name", "skill_name", "description", "instructions"], limit_page_length=1
+	"""A copy of the enabled Jarvis skill the session user may read (not one an admin holds).
+
+	``docname``: the skill's DocType name, else its ``skill_name`` (``find_skills`` and
+	``get_skill`` show the model only that, so ``copied_from`` usually carries it). ``name``: a
+	``skill_name``. The stored ``copied_from`` is always the DocType name. Missing, unreadable
+	and held skills get the same sentence."""
+	skill = (_readable_skill({"name": docname}) if docname else None) or _readable_skill(
+		{"skill_name": slugify(name or docname)}
 	)
-	if not found or card.held_skill_names([found[0].skill_name]):
+	if not skill:
 		frappe.throw(_("The skill {0} is not on this site, or you cannot read it.").format(docname or name))
-	skill = found[0]
 	return {
 		"skill_name": skill.skill_name,
 		"description": " ".join((skill.description or "").split())[: contract.MAX_OWN_SKILL_DESCRIPTION],
 		"body": (skill.instructions or "").strip(),
 		"copied_from": skill.name,
 	}
+
+
+def _readable_skill(match: dict):
+	"""The enabled skill matching ``match`` that the session user may read (``get_list``),
+	or None; None too when an admin holds it.
+
+	By ``skill_name`` more than one can be readable (shared names are unique, but a person's own
+	skill may share its name with a shared one, and a System Manager reads everyone's): the
+	person's own comes first, then the oldest by ``creation`` and ``name``, a stable order, so
+	the same request always copies the same skill. The hold is checked on the skill picked
+	(``card.held_skill_names`` by its name, as everywhere a skill is offered): a held name is
+	refused, never swapped for another skill of that name."""
+	slug = match.get("skill_name")
+	if "skill_name" in match and not slug:
+		return None
+	found = frappe.get_list(
+		SKILL,
+		filters={"enabled": 1, **match},
+		fields=["name", "owner", "skill_name", "description", "instructions"],
+		order_by="creation asc, name asc",
+		limit_page_length=20,
+	)
+	if not found:
+		return None
+	skill = next((s for s in found if s.owner == frappe.session.user), found[0])
+	if card.held_skill_names([skill.skill_name]):
+		return None
+	return skill
 
 
 def validate_rows(doc) -> None:
