@@ -2,7 +2,8 @@
 
 Every web chat turn, routine run and channel message calls ``admit`` before any
 work (opening an empty chat calls ``check``, the same gates without a count). It
-refuses, in this order: the site switch off, the person's plan or subscription (the
+refuses, in this order: the site switch off, the site's "Pause all agents" switch on
+(BASE-7; an unreadable switch counts as on), the person's plan or subscription (the
 same gate a typed message passes), a person who may not use the agent
 (``access.may_use``), a routine or channel run of a draft agent (BLD-1: a draft runs
 only in its owner's web chat), and a person who has used their runs of the agent for today.
@@ -100,9 +101,9 @@ def admit(agent_name: str, user: str, *, kind: str, budget: dict | None = None) 
 	``agent_name`` as ``user``, or raise. Counts against ``user``'s budget on the agent.
 
 	``budget`` may set ``max_runs`` (runs per person per agent per day, default 200).
-	Raises ``frappe.PermissionError`` when the site switch is off or the person may
-	not use the agent, and ``frappe.ValidationError`` for the plan gate or a used-up
-	budget. It does not check the runtime sync: a caller that needs the agent on the
+	Raises ``frappe.PermissionError`` when the site switch is off, all agents are paused
+	(``user_agents.AgentsPausedError``) or the person may not use the agent, and
+	``frappe.ValidationError`` for the plan gate or a used-up budget. It does not check the runtime sync: a caller that needs the agent on the
 	runtime checks ``user_agents.refuse_unusable`` too."""
 	row = _gate(agent_name, user, kind)
 	key = budget_key(row.name, user)
@@ -154,10 +155,13 @@ def runs_today(agent_name: str, user: str) -> int:
 
 
 def _gate(agent_name: str, user: str, kind: str):
-	"""The site switch, the plan gate, then ``may_use``. Returns the agent row."""
+	"""The site switch, the pause switch, the plan gate, then ``may_use``. Returns the
+	agent row."""
 	if kind not in KINDS:
 		frappe.throw(_("Unknown run kind: {0}.").format(kind))
 	user_agents.require_enabled()
+	# BASE-7: every kind, before any count. Raises ``user_agents.AgentsPausedError``.
+	user_agents.require_not_paused()
 	code = user_agent_scheduler.entitlement_code(user)
 	if code:
 		frappe.throw(RUN_SENTENCES.get(code) or _("This agent cannot run right now. Try again later."))
