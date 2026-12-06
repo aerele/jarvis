@@ -56,6 +56,12 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		return _("Keep the items of {0} that pass the check {1}.").format(
 			_out(params.get("input_from"), before), params.get("rule") or ""
 		)
+	if step == "check.exists":
+		match = ", ".join(f"{field} = {key}" for field, key in (params.get("match_from") or {}).items())
+		verb = _("Keep only") if params.get("when_found") == "keep" else _("Skip")
+		return _("{0} the items of {1} that have a {2} with {3}.").format(
+			verb, _out(params.get("input_from"), before), doctype, match
+		)
 	if step == "erp.create_draft":
 		return _("Create a draft {0} for each item of {1}{2}.").format(
 			doctype, _out(params.get("values_from"), before), _sets(params)

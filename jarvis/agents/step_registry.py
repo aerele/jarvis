@@ -33,6 +33,7 @@ import frappe
 from frappe import _
 
 from jarvis.agents import checks
+from jarvis.agents.steps import placeholders
 
 MAX_STEPS = 30
 OUT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -47,6 +48,11 @@ ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
 ITEM_RULES = ("required_fields", "no_price_promises")
 # A think step whose output reaches a write step must carry this validator.
 NAMES_RULE = "names_and_numbers_from_input"
+# Check steps: their output is the items of their input that passed, one to one.
+CHECK_STEPS = ("check.rule", "check.exists")
+# check.exists: at most this many record field and item key pairs.
+MAX_MATCH_PAIRS = 3
+FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 _STR = {"type": "string"}
 _STRS = {"type": "array", "items": {"type": "string"}}
@@ -124,6 +130,22 @@ STEPS: dict[str, StepSpec] = {
 			"Check each item",
 			_params(("rule", "input_from"), rule=_STR, input_from=_STR, fields=_STRS),
 			"list",
+		),
+		StepSpec(
+			"check.exists",
+			"check",
+			"Skip items that have a record",
+			_params(
+				("input_from", "doctype", "match_from"),
+				input_from=_STR,
+				doctype=_STR,
+				filters={"type": ["object", "array"]},
+				match_from=_OBJ,
+				when_found={"type": "string", "enum": ["skip", "keep"]},
+			),
+			"list",
+			required_ptype="read",
+			tools=("get_list",),
 		),
 		StepSpec(
 			"erp.create_draft",
@@ -256,8 +278,11 @@ def check_shape(rows) -> None:
 		problems = checks.schema_errors(params, step.params_schema, "settings")
 		if problems:
 			frappe.throw(_("Step {0} has a wrong setting: {1}.").format(n, problems[0]))
+		placeholders.check(n, step.name, params)
 		_check_refs(n, params, outs, step)
 		_check_step_specifics(n, step, params)
+		if step.name == "check.exists":
+			_check_exists_keys(n, params, rows[: n - 1])
 		if wrote and step.kind in ("fetch", "think", "check"):
 			frappe.throw(_(WRITES_LAST).format(n))
 		if step.writes:
@@ -495,7 +520,7 @@ def item_source(rows_before: list, ref) -> dict:
 			return {"keys": None, "root": None, "label": label}
 		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
 		return {"keys": fields, "root": root, "label": label}
-	if step == "check.rule" and not key:
+	if step in CHECK_STEPS and not key:
 		return {**item_source(rows_before[: no - 1], params.get("input_from")), "label": label}
 	if step == "think.json":
 		return _think_source(rows_before, no, params, key, label)
@@ -663,6 +688,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		bad = [v for v in params.get("validators") or [] if not checks.rule_ok(v)]
 		if bad:
 			frappe.throw(_("Step {0} uses an unknown check: {1}.").format(n, bad[0]))
+	if step.name == "check.exists":
+		_check_exists(n, params)
 	if step.name == "check.rule":
 		rule = params.get("rule")
 		if not (rule in ITEM_RULES or (checks.rule_ok(rule) and rule.startswith("max_length:"))):
@@ -671,3 +698,44 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		value = params.get(key)
 		if value is not None and not REF_RE.match(value):
 			frappe.throw(_("Step {0} has a bad field name in {1}.").format(n, key))
+
+
+def _check_exists(n: int, params: dict) -> None:
+	"""``check.exists``: a record type that is not a table inside another record, and at most
+	``MAX_MATCH_PAIRS`` pairs of a field of that record type and a key of each item."""
+	doctype = params.get("doctype")
+	if frappe.get_meta(doctype).istable:
+		frappe.throw(
+			_("Step {0} cannot look up {1}: it is a table inside another record.").format(n, doctype)
+		)
+	pairs = params.get("match_from")
+	if not pairs or len(pairs) > MAX_MATCH_PAIRS:
+		frappe.throw(
+			_("Step {0} must match 1 to {1} fields of {2} with the items.").format(
+				n, MAX_MATCH_PAIRS, doctype
+			)
+		)
+	meta = frappe.get_meta(doctype)
+	for fieldname, key in pairs.items():
+		if not FIELD_RE.match(fieldname) or not (fieldname == "name" or meta.has_field(fieldname)):
+			frappe.throw(_("Step {0}: {1} has no field {2}.").format(n, doctype, fieldname))
+		if not isinstance(key, str) or not FIELD_RE.match(key):
+			frappe.throw(_("Step {0} has a bad item key for {1}.").format(n, fieldname))
+
+
+def _check_exists_keys(n: int, params: dict, before: list) -> None:
+	"""Each item key ``match_from`` reads must be one the items have, when that is known."""
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	for key in (params.get("match_from") or {}).values():
+		if keys is not None and key not in keys:
+			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+
+
+def check_filled(rows) -> None:
+	"""After the run-time placeholders are filled (``placeholders.fill_run``): every fixed
+	value a write step sets passes the save checks again (plain, no < or >, not too long)."""
+	for row in ordered(rows):
+		step = spec(row.get("step"))
+		if step is not None and step.writes and step.name != "erp.send_email":
+			_check_written_fields(int(row.get("step_no") or 0), params_of(row) or {})

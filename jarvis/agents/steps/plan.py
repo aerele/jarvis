@@ -535,7 +535,7 @@ def needed_fields(ctx: StepContext) -> list[str]:
 
 
 def _feeds(rows: list, ref, out: str, before: int) -> bool:
-	"""True when ``ref`` is ``out`` or comes from it through ``check.rule`` steps."""
+	"""True when ``ref`` is ``out`` or comes from it through check steps."""
 	for _hop in range(len(rows) + 1):
 		head = (ref or "").partition(".")[0]
 		if head == out:
@@ -544,7 +544,7 @@ def _feeds(rows: list, ref, out: str, before: int) -> bool:
 			(r for r in rows if (r.get("out") or "").strip() == head and int(r.get("step_no") or 0) < before),
 			None,
 		)
-		if not producer or producer.get("step") != "check.rule":
+		if not producer or producer.get("step") not in ("check.rule", "check.exists"):
 			return False
 		ref = _params(producer).get("input_from")
 	return False

@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import erp, flow, plan, think
+from jarvis.agents.steps import erp, flow, placeholders, plan, think
 from jarvis.chat import txn
 
 ROUTINE = "Jarvis Routine"
@@ -89,6 +89,7 @@ HANDLERS = {
 	"erp.get": erp.erp_get,
 	"think.json": think.think_json,
 	"check.rule": flow.check_rule,
+	"check.exists": flow.check_exists,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
@@ -225,6 +226,9 @@ def start(
 	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
+	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
+	step_rows = placeholders.fill_run(step_rows, run_user)
+	step_registry.check_filled(step_rows)
 	receipt = door.admit(row.agent, run_user, kind="routine")
 	state = {
 		S.STEPS_KEY: step_rows,
