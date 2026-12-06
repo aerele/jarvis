@@ -62,6 +62,22 @@ MAX_SETTING_CHARS = 140  # each text setting and each field name (security revie
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
 POLL_FAILED = "it could not read {0} for new events ({1})"
 NOT_READY = "it cannot use that app now"
+# "Check the watch" (wave 18 follow-up): one real read when the screen saves an app event and
+# when it is switched on, so a watch that can never start a run is caught while the person is
+# there. A person may ask for at most WATCH_CHECKS_PER_HOUR such reads (no poll budget existed).
+WATCH_CHECKS_PER_HOUR = 20
+WATCH_KEY = "jarvis:agent_app_watch_check:{owner}:{hour}"
+WATCH_TTL_SEC = 3600
+NO_LIST = "Jarvis could not find a list of items in what this app sends back. Pick another thing to watch."
+UNREACHABLE = "Jarvis could not reach {0} just now. Try again in a few minutes."
+TOO_OFTEN = "Jarvis checked your apps too often in the last hour. Try again later."
+SEES = "Jarvis can see {0} items there now. New ones will start this routine."
+SEES_ONE = "Jarvis can see 1 item there now. New ones will start this routine."
+SEES_NONE = "There is nothing there now. New items will start this routine."
+# A poll whose answer has no usable list any more (the app changed it): the owner is told once
+# after this many in a row; the routine stays on and keeps polling.
+BAD_POLLS_BEFORE_NOTE = 3
+CHANGED_ANSWER = "it can no longer find a list of items in what {0} sends back"
 
 
 class SourceError(Exception):
@@ -70,6 +86,13 @@ class SourceError(Exception):
 	def __init__(self, code: str):
 		super().__init__(code)
 		self.code = code
+
+
+class ShapeError(SourceError):
+	"""The app answered, but with no list of items that carry an id (``_verdict``)."""
+
+	def __init__(self):
+		super().__init__("no_list")
 
 
 class EventSource:
@@ -89,6 +112,15 @@ class ConnectorSource(EventSource):
 		self.owner, self.agent, self.config = owner, agent, config
 
 	def poll(self, cursor):
+		items, how = _locate(self.read(cursor), self.config.get("items"))
+		verdict = _verdict(items, how, self.config, strict=False)
+		if verdict == "bad":
+			raise ShapeError()
+		items = items if verdict == "ok" else []
+		return events_of(items, self.config), _next_cursor(items, self.config, cursor)
+
+	def read(self, cursor):
+		"""The app's answer as data (``_payload``). Raises ``SourceError`` when it did not work."""
 		from jarvis.connectors import broker
 
 		args = dict(self.config.get("args") or {})
@@ -106,10 +138,7 @@ class ConnectorSource(EventSource):
 			answer = broker.call(self.config["app"], self.config["action"], args)
 		if not answer.get("ok"):
 			raise SourceError(str((answer.get("error") or {}).get("code") or "failed")[:40])
-		payload = _payload(answer.get("result"))
-		path = self.config.get("items")
-		items = _at(payload, path) if path else _auto_items(payload)
-		return events_of(items, self.config), _next_cursor(items, self.config, cursor)
+		return _payload(answer.get("result"))
 
 
 @contextmanager
@@ -167,8 +196,42 @@ def _auto_items(payload):
 	lists = [v for v in payload.values() if isinstance(v, list) and v and all(isinstance(i, dict) for i in v)]
 	if len(lists) == 1:
 		return lists[0]
-	empty = [v for v in payload.values() if isinstance(v, list)]
-	return [] if not lists and empty else None
+	others = [v for v in payload.values() if isinstance(v, list)]
+	return [] if not lists and others and not any(others) else None
+
+
+def _locate(payload, path) -> tuple[list | None, str]:
+	"""``(items, how)``: ``how`` is ``list`` (found), ``missing`` (no list there and none
+	deeper: an app may leave out an empty list), ``hidden`` (a list is in the answer but not
+	where it can be used: deeper, more than one, or of plain values) or ``unreadable`` (not
+	data)."""
+	if not isinstance(payload, (dict, list)):
+		return None, "unreadable"
+	items = _at(payload, path) if path else _auto_items(payload)
+	if isinstance(items, list):
+		return items, "list"
+	return None, "hidden" if _has_list(payload) else "missing"
+
+
+def _has_list(value, depth: int = 0) -> bool:
+	if isinstance(value, list):
+		return bool(value)
+	if isinstance(value, dict) and depth < 3:
+		return any(_has_list(v, depth + 1) for v in value.values())
+	return False
+
+
+def _verdict(items, how: str, config: dict, *, strict: bool) -> str:
+	"""``ok`` (a list whose items carry an id), ``empty`` (a list with nothing in it) or
+	``bad``. ``strict`` (the check while the person is there) also calls an answer with no
+	list at all bad; a poll takes it as empty, since apps often leave out an empty list."""
+	if how == "list":
+		if not items:
+			return "empty"
+		return "ok" if events_of(items, config) else "bad"
+	if how == "missing" and not strict:
+		return "empty"
+	return "bad"
 
 
 def _payload(result):
@@ -238,6 +301,8 @@ def validate(doc) -> None:
 	_check_app(doc.agent, doc.routine_owner, config)
 	before = doc.get_doc_before_save()
 	if before and cint(before.enabled) and before.trigger_type == KIND:
+		if before.get("trigger_config") != doc.get("trigger_config") or before.agent != doc.agent:
+			_switch_on_watch(doc, config)  # a new watch while on: checked like a switch on
 		return
 	others = {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]}
 	if frappe.db.count(DOCTYPE, others) >= MAX_ENABLED_PER_SITE:
@@ -252,6 +317,89 @@ def validate(doc) -> None:
 				MAX_ENABLED_PER_OWNER
 			)
 		)
+	_switch_on_watch(doc, config)
+
+
+def _switch_on_watch(doc, config: dict) -> None:
+	"""Switching on: one real read (``check_watch``). Refused unless it found a list with ids
+	(or an empty list); what it saw is kept for ``refresh`` as the routine's first poll, and
+	the verdict for the switch-on answer (``take_watch``)."""
+	verdict = check_watch(doc.agent, doc.routine_owner, config)
+	if not verdict.get("ok"):
+		frappe.throw(verdict.get("text") or _(NO_LIST))
+	doc.flags.app_watch_state = verdict.get("state")
+	frappe.flags.setdefault("agent_app_watch", {})[doc.name] = public_watch(verdict)
+
+
+def check_watch(agent: str, owner: str, config: dict) -> dict:
+	"""One real read of the routine's action, as ``owner`` and as a routine of ``agent``,
+	through the same broker path as the poll (its gate and timeouts). Starts no run and writes
+	nothing. Returns ``{ok, code, count, text, state}``: ``code`` is ``ok`` (a list with ids;
+	``count`` of them), ``empty``, ``no_list`` (no usable list or no ids), ``unreachable``
+	(not connected, not a read, a failed or refused call) or ``too_often`` (over
+	``WATCH_CHECKS_PER_HOUR`` for this person). ``state`` is the poll state of what it saw
+	(``ok`` and ``empty`` only)."""
+	label = _app_label(config.get("app"))
+	if not _take_check(owner):
+		return {"ok": False, "code": "too_often", "count": None, "text": _(TOO_OFTEN), "state": None}
+	try:
+		with triggers._keep_messages():
+			payload = ConnectorSource(owner, agent, config).read(None)
+			items, how = _locate(payload, config.get("items"))
+	except Exception as e:
+		# A failed call, or anything else: the save must not fail on the check, and a
+		# switch on is refused with a sentence, never an error page.
+		if not isinstance(e, SourceError):
+			triggers._log_quietly("Routine app watch check failed", frappe.get_traceback())
+		return {
+			"ok": False,
+			"code": "unreachable",
+			"count": None,
+			"text": _(UNREACHABLE).format(label),
+			"state": None,
+		}
+	verdict = _verdict(items, how, config, strict=True)
+	if verdict == "bad":
+		return {"ok": False, "code": "no_list", "count": None, "text": _(NO_LIST), "state": None}
+	events = events_of(items, config) if verdict == "ok" else []
+	count = len(events)
+	text = _(SEES_NONE) if not count else _(SEES_ONE) if count == 1 else _(SEES).format(count)
+	state = {"cursor": _next_cursor(items, config, None), "seen": [e["id"] for e in events][-MAX_SEEN:]}
+	return {"ok": True, "code": "ok" if count else "empty", "count": count, "text": text, "state": state}
+
+
+def public_watch(verdict: dict | None) -> dict | None:
+	"""The verdict as the screen gets it: ``{ok, code, count, text}`` (never the state)."""
+	if not verdict:
+		return None
+	return {k: verdict.get(k) for k in ("ok", "code", "count", "text")}
+
+
+def take_watch(routine: str) -> dict | None:
+	"""The switch-on check of ``routine`` made in this request, once (``set_routine_enabled``)."""
+	return (frappe.flags.get("agent_app_watch") or {}).pop(routine, None)
+
+
+def _take_check(owner: str) -> bool:
+	"""Count one check for ``owner`` this hour; False when over the limit (fails open when the
+	cache cannot be reached: the broker's own limits still hold)."""
+	try:
+		key = frappe.cache.make_key(WATCH_KEY.format(owner=owner, hour=now_datetime().strftime("%Y%m%d%H")))
+		used = frappe.cache.incr(key)
+		if used == 1:
+			frappe.cache.expire(key, WATCH_TTL_SEC)
+		return used <= WATCH_CHECKS_PER_HOUR
+	except Exception:
+		return True
+
+
+def _app_label(key) -> str:
+	from jarvis.agents import agent_apps
+
+	try:
+		return agent_apps.labels([key]).get(key) or str(key or "the app")
+	except Exception:
+		return str(key or "the app")
 
 
 def _json_size(value) -> int:
@@ -288,12 +436,21 @@ def refresh(doc) -> None:
 	before = doc.get_doc_before_save()
 	fields = ("enabled", "trigger_type", "trigger_config", "agent")
 	changed = not before or any(before.get(f) != doc.get(f) for f in fields)
+	primed = doc.flags.get("app_watch_state")
 	if not on:
 		values = {"next_run_at": None, "trigger_state": None}
+	elif changed and primed:
+		# The switch-on check read the app just now: what it saw is old news, so the next poll
+		# starts runs only for newer items (no gap between switching on and the first poll).
+		values = {
+			"next_run_at": now_datetime() + timedelta(minutes=EVERY_MINUTES),
+			"trigger_state": json.dumps(primed),
+		}
 	elif changed:
 		values = {"next_run_at": now_datetime(), "trigger_state": None}
 	else:
 		return
+	doc.flags.app_watch_state = None
 	frappe.db.set_value(DOCTYPE, doc.name, values, update_modified=False)
 	doc.update(values)
 
@@ -347,12 +504,15 @@ def poll(row, source: EventSource | None = None) -> int:
 	state = _state(row.trigger_state)
 	try:
 		events, cursor = (source or source_for(row)).poll(state.get("cursor") if state else None)
+	except ShapeError:
+		_bad_answer(row, state, config)
+		return 0
 	except SourceError as e:
 		triggers.note_skipped(row.name, owner, POLL_FAILED.format(config.get("app") or "the app", e.code))
 		return 0
 	whole = len(events) <= MAX_EVENTS_PER_POLL
 	events = events[:MAX_EVENTS_PER_POLL]
-	if state is None:
+	if state is None or state.get("unprimed"):
 		_save(row.name, cursor, [e["id"] for e in events])
 		return 0  # first poll: what is there now is old news
 	seen = list(state.get("seen") or [])
@@ -379,6 +539,19 @@ def poll(row, source: EventSource | None = None) -> int:
 	finished = whole and len(done) == len(events)
 	_save(row.name, cursor if finished else _last_time(done, state), seen[-MAX_SEEN:])
 	return asked
+
+
+def _bad_answer(row, state: dict | None, config: dict) -> None:
+	"""A poll with no usable list: count it in the state (the cursor and seen ids stay as they
+	were, so no event is lost) and, from the ``BAD_POLLS_BEFORE_NOTE``-th in a row, tell the
+	owner (``note_skipped``: once a day at most, so a note taken by another skip that day is
+	sent on a later day). A good poll clears the count (``_save``). The routine stays on."""
+	kept = dict(state) if state else {"cursor": None, "seen": [], "unprimed": True}
+	kept["bad"] = cint(kept.get("bad")) + 1
+	frappe.db.set_value(DOCTYPE, row.name, "trigger_state", json.dumps(kept), update_modified=False)
+	if kept["bad"] >= BAD_POLLS_BEFORE_NOTE:
+		label = _app_label(config.get("app"))
+		triggers.note_skipped(row.name, row.routine_owner, CHANGED_ANSWER.format(label))
 
 
 def _last_time(events: list, state: dict | None):

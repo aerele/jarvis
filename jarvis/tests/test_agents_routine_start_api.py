@@ -123,6 +123,7 @@ class TestRoutineStartApi(KindsCase):
 		with (
 			patch("jarvis.agents.trigger_apps._check_app") as check,
 			patch("jarvis.agents.start_controls.check_app_args") as args,
+			patch("jarvis.agents.trigger_apps.check_watch", return_value={"ok": True, "code": "empty"}),
 		):
 			data = self.set(name, "app_event", APP)
 		check.assert_called_once()

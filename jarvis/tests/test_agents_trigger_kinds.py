@@ -155,7 +155,11 @@ class KindsCase(UserAgentCase):
 	def app_routine(self) -> str:
 		config = {"app": "gmail", "action": "search_threads", "items": "threads", "id": "id", "time": "date"}
 		config["fields"] = ["subject"]
-		with patch("jarvis.agents.trigger_apps._check_app"):
+		watch = {"ok": True, "code": "empty", "count": 0, "text": "", "state": None}
+		with (
+			patch("jarvis.agents.trigger_apps._check_app"),
+			patch("jarvis.agents.trigger_apps.check_watch", return_value=watch),
+		):
 			return self.routine(trigger_type="app_event", trigger_config=json.dumps(config))
 
 	def poll(self, name, source) -> int:
