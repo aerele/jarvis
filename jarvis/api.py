@@ -5303,6 +5303,12 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	if message := _own_records.refusal(tool, args):
 		_record_denied_call(tool, "PermissionDeniedError")
 		return _error("PermissionDeniedError", message)
+	# SEC-4 (M-041): nor sends mail by itself (``tools._agent_mail``); here so no card is parked.
+	from jarvis.tools import _agent_mail
+
+	if message := _agent_mail.refusal(tool, args):
+		_record_denied_call(tool, "PermissionDeniedError")
+		return _error("PermissionDeniedError", message)
 	if shared_permit:
 		from jarvis.chat.collaboration_tools import tool_kind, validate_targets
 

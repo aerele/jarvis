@@ -938,6 +938,33 @@ for _guard_handler, _guard_events in (
 	for _guard_event in _guard_events:
 		_merge_doc_event(_star_doc_events, _guard_event, _guard_handler, first=True)
 
+# SEC-4 (M-041, jarvis.tools._agent_mail): while a user agent's tool call runs, mail it would
+# send is refused at the mail layer itself, whatever method asked for it: every message Frappe
+# builds in the request, every Email Queue row, an outgoing Communication, and the records
+# that make the site send mail later. A no-op outside such a call; a customer's Notification
+# or document Server Script that fires on the agent's save stays free. before_validate also
+# runs under flags.ignore_validate.
+make_email_body_message = ["jarvis.tools._agent_mail.guard_mail_body"]
+for _mail_doctype, _mail_event in (
+	("Email Queue", "before_validate"),
+	("Communication", "before_insert"),
+	("Notification", "before_validate"),
+	("Auto Email Report", "before_validate"),
+	("Newsletter", "before_validate"),
+	("Email Template", "before_validate"),
+	("Email Account", "before_validate"),
+	("Email Domain", "before_validate"),
+	("Email Digest", "before_validate"),
+	("Process Statement Of Accounts", "before_validate"),
+	("Auto Repeat", "before_validate"),
+):
+	_merge_doc_event(
+		doc_events.setdefault(_mail_doctype, {}),
+		_mail_event,
+		"jarvis.tools._agent_mail.guard_mail_doc",
+		first=True,
+	)
+
 # Jarvis Trigger Activity is an append-only log; frappe's standard Log
 # Settings clearing reaps rows older than 90 days (the controller's
 # clear_old_logs mirrors core's WebhookRequestLog).

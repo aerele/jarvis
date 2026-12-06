@@ -22,7 +22,7 @@ from collections.abc import Callable
 import frappe
 
 from jarvis.exceptions import InvalidArgumentError, PermissionDeniedError, ToolNotFoundError
-from jarvis.tools import _own_records
+from jarvis.tools import _agent_mail, _own_records
 from jarvis.tools._doctype_name import canonical_doctype
 from jarvis.tools._write_risk import guard_scope
 
@@ -325,6 +325,11 @@ def dispatch(tool_name: str, args: dict):
 	# the root chat and every other session answer None).
 	if message := _own_records.refusal(tool_name, args):
 		raise PermissionDeniedError(message)
+	# SEC-4 (M-041): a user agent never sends mail by itself. The name layer answers first;
+	# the scope below lets the mail hooks refuse whatever the name layer missed.
+	agent = _own_records.in_agent()
+	if message := _agent_mail.refusal(tool_name, args, agent):
+		raise PermissionDeniedError(message)
 	# A doctype by its canonical name, so the hooks registered under it (a doctype's
 	# row scoping among them) apply to the tool's reads and writes.
 	for key in _DOCTYPE_ARGS.intersection(args):
@@ -344,7 +349,7 @@ def dispatch(tool_name: str, args: dict):
 	# open), so every tool body runs with the ORM guard on.
 	frappe.local.jarvis_dispatch_depth = getattr(frappe.local, "jarvis_dispatch_depth", 0) + 1
 	try:
-		with guard_scope():
+		with guard_scope(), _agent_mail.agent_scope(tool_name, agent):
 			return _own_records.scrub(tool_name, fn(**args))
 	finally:
 		frappe.local.jarvis_dispatch_depth -= 1
