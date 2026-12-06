@@ -194,6 +194,13 @@ const routes = [
 		beforeEnter: paymentCalendarGuard,
 	},
 	{
+		path: "/dashboards/payment-calendar-v2",
+		name: "PaymentCalendarV2",
+		component: () => import("@/pages/payment-calendar-v2/PaymentCalendarV2Page.vue"),
+		// The same feature permission as the v1 page: the backend still gates the data.
+		beforeEnter: paymentCalendarGuard,
+	},
+	{
 		path: "/dashboards/:id",
 		name: "DashboardView",
 		component: () => import("@/pages/dashboards/DashboardView.vue"),
