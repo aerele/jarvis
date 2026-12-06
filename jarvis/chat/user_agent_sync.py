@@ -214,14 +214,21 @@ def on_goal_runtime_changed(before, after) -> None:
 
 
 def push_all_again() -> list[str]:
-	"""Mark every enabled agent Pending with ``PUSH_AGAIN`` (its sentence replaces any old one)
-	and queue one push, as a save of each would. Returns the names marked. Nothing while user
-	agents are off (the runtime then has none). Used by the hooks above that change what every
-	agent gets, the deploy patches and ``repush_all``."""
+	"""Mark every enabled agent Pending with ``PUSH_AGAIN`` (its sentence replaces any old one;
+	a Failed row keeps its own) and queue one push, as a save of each would. Returns the names
+	marked. The push goes whenever any enabled agent exists, Failed ones included: the payload
+	carries every enabled agent, so a removal is never skipped because of a status. Nothing
+	while user agents are off (the runtime then has none). Used by the hooks above that change
+	what every agent gets, the deploy patches and ``repush_all``."""
 	names = _mark_all()
-	if names:
+	if _any_enabled():
 		request_sync()
 	return names
+
+
+def _any_enabled() -> bool:
+	"""Whether a push has anything to carry (every enabled agent, whatever its status)."""
+	return user_agents.is_enabled() and bool(frappe.db.exists(DOCTYPE, {"enabled": 1}))
 
 
 def _mark_all() -> list[str]:
@@ -538,7 +545,10 @@ def retry_pending() -> None:
 	if drift == MARK:
 		# L1 and L2: the tools on the runtime are not what the site gives now (an all Claude
 		# pool finished applying, or the goals switch went off): every agent waits for a push.
-		waiting = _mark_all()
+		# Which rows change status (not Failed ones) is not whether a push is needed: any
+		# enabled agent, Failed included, is carried by it.
+		_mark_all()
+		waiting = [MARK] if _any_enabled() else []
 	elif drift == ASK:
 		# F8: not known what went out: one push settles it, no row changes status.
 		waiting = [ASK]

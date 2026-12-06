@@ -490,6 +490,39 @@ class TestGoalSync(UserAgentCase):
 			("Failed", "model_refused"),
 		)
 
+	def test_a_pool_change_withdraws_the_tools_even_when_every_agent_is_failed(self):
+		# Review 2: a removal push is never skipped because of a status.
+		agent = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, agent.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		self.sync.reset_mock()
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		user_agent_sync.on_goal_runtime_changed(claude, mixed)
+		self.sync.assert_called_once()
+		self.assertEqual(
+			frappe.db.get_value(user_agents.DOCTYPE, agent.name, ["sync_status", "sync_error"]),
+			("Failed", "model_refused"),
+		)
+		self.assertFalse(
+			set(user_agents.GOAL_TOOLS) & set(self.entry(agent, runtime_ok=False)["tools_allow"])
+		)
+
+	def test_a_known_drift_asks_a_push_when_every_agent_is_failed(self):
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, agent.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		self.sync.reset_mock()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+
 	def test_a_known_drift_marks_every_agent_but_a_failed_one(self):
 		failed = self.make_agent(agent_name="Refused")
 		other = self.make_agent()
