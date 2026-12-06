@@ -613,7 +613,8 @@ class TestChatGoalEndpoints(UserAgentCase):
 			"Jarvis Conversation",
 			self.conv,
 			"session_key",
-			"agent:agent-u-0000000000:dashboard:x",
+			# Unique: session_key is unique, and a row another test committed may hold ":x".
+			f"agent:agent-u-0000000000:dashboard:{frappe.generate_hash(length=10)}",
 			update_modified=False,
 		)
 		self.assertEqual(self.read(), {"goal": None})
