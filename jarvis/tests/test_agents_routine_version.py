@@ -13,11 +13,11 @@ from jarvis.tests.test_agents_trigger_kinds import NOTIFY, KindsCase
 
 ROUTINE = "Jarvis Routine"
 RUN = "Jarvis Routine Run"
-TWO_KEYS = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi", "title": "T"}'}
+TWO_KEYS = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Hi", "review_drafts": false}'}
 TWO_KEYS_SWAPPED = {
 	"step_no": 1,
 	"step": "notify.owner",
-	"params_json": '{ "title": "T",   "template": "Hi" }',
+	"params_json": '{ "review_drafts": false,   "template": "Hi" }',
 }
 OTHER_TEXT = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Bye"}'}
 SCHEDULE = {"cron": "0 9 * * 1-5", "timezone": "Asia/Kolkata"}
@@ -114,6 +114,8 @@ class TestRoutineVersion(KindsCase):
 		name = self.routine(enabled=False)
 		first = runner.start(name, trigger="manual", run_user=OWNER)
 		self.assertEqual(frappe.db.get_value(RUN, first, "routine_version"), 1)
+		# The first run is over: one routine runs one run at a time.
+		frappe.db.set_value(RUN, first, "status", "completed")
 		self.save(name, steps=[dict(OTHER_TEXT)])
 		self.assertEqual(self.version(name), 2)
 		second = runner.start(name, trigger="manual", run_user=OWNER)

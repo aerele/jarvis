@@ -4009,5 +4009,7 @@ def _pause_value(field: str, value):
 	if field == "agents_paused":
 		return frappe.utils.cint(value)
 	if field == "agents_paused_at":
-		return str(frappe.utils.get_datetime(value)) if value else ""
+		# ``get_single_value`` casts an empty datetime to year 1: that is "not set" too.
+		when = frappe.utils.get_datetime(value) if value else None
+		return str(when) if when and when.year > 1 else ""
 	return str(value or "")
