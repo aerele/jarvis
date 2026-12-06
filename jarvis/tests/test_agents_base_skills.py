@@ -245,9 +245,12 @@ class BaseSkillCase(_card.AgentCardCase):
 		)
 
 	def run_sync(self, push):
+		# A refused push ends in ``frappe.db.rollback()``: unpatched, it would undo this test's
+		# agent row before the failure is recorded on it.
 		with (
 			patch("jarvis.admin_client.post_push_user_agents", side_effect=push),
 			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
 		):
 			user_agent_sync.run_sync()
 
