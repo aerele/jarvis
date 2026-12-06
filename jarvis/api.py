@@ -411,12 +411,13 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		if not plugin_user:
 			_record_foreign_session(session_key)
 			_record_auth_rejected("unknown_session")  # activity, plan 4.3(5)
-			# This site's own throwaway sessions (prewarm, titles, polish) have a claim
-			# but no chat row, and every run's memory warm-up lands here. That refusal
-			# is expected, so it is not an admin error. An unclaimed key still is.
+			# This site's own throwaway sessions (prewarm, titles, polish) never get a
+			# chat row, and every run's memory warm-up lands here. That refusal is
+			# expected, so it is not an admin error. Any other key, a real chat that
+			# lost its row or a copied site's, still is.
 			from jarvis.chat import session_claims
 
-			if session_claims.is_claimed(session_key):
+			if session_claims.is_throwaway(session_key):
 				frappe.local.jarvis_call_tool_expected_refusal = True
 			frappe.local.response.http_status_code = 400
 			return _error(

@@ -209,16 +209,21 @@ class TestCallToolWithSessionHeader(FrappeTestCase):
 		self.assertNotIn(unknown_session, str(recorded.call_args_list))
 
 	def test_own_throwaway_session_refused_but_not_reported(self):
-		"""This site's throwaway sessions (prewarm, titles) are claimed with no chat row,
-		and each run's memory warm-up is refused. That flooded the admin error feed, so a
-		claimed key is refused without a report. The unclaimed case above still reports."""
+		"""This site's throwaway sessions (prewarm, titles) never get a chat row, and each
+		run's memory warm-up is refused. That flooded the admin error feed, so a throwaway
+		key is refused without a report. A real chat's key is claimed too: when its row is
+		missing, that is a real fault and still reports."""
 		from jarvis.chat import session_claims
 
-		throwaway = "agent:main:dashboard:test-own-throwaway"
-		session_claims.claim(throwaway)
-		self.addCleanup(frappe.cache().delete_value, session_claims._cache_key(throwaway))
-		req = _FakeRequest(_plugin_headers(throwaway))
-		with _patch_request(req), patch("jarvis.api_errors.record_server_error") as recorded:
-			result = call_tool("recall", args={})
-		self.assertEqual(result["error"]["message"], "unknown session")
-		recorded.assert_not_called()
+		for key, throwaway, reported in (
+			("agent:main:dashboard:test-own-throwaway", True, False),
+			("agent:main:dashboard:test-chat-lost-row", False, True),
+		):
+			with self.subTest(throwaway=throwaway):
+				session_claims.claim(key, throwaway=throwaway)
+				self.addCleanup(frappe.cache().delete_value, session_claims._cache_key(key))
+				req = _FakeRequest(_plugin_headers(key))
+				with _patch_request(req), patch("jarvis.api_errors.record_server_error") as recorded:
+					result = call_tool("recall", args={})
+				self.assertEqual(result["error"]["message"], "unknown session")
+				self.assertEqual(recorded.called, reported)
