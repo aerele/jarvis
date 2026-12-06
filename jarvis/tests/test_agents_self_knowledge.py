@@ -1333,7 +1333,7 @@ class TestComputerOpensDirectly(ComputerCase):
 		row = frappe.db.get_value(DOCTYPE, self.agent().name, "*", as_dict=True)
 		text = framework_of(row)
 		for words in (
-			"open https://www.google.com/search?q=",
+			"open https://www.bing.com/search?q=",
 			"then open and read the best 3 to 5 results",
 			"Never invent a name, price or number",
 			"finds nothing twice",
@@ -1426,7 +1426,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 	def test_case_3_the_agent_opens_the_best_results_and_reports_where_it_found_each(self):
 		text = self.text()
 		self.assertIn(
-			"To research, open https://www.google.com/search?q=..., then open and read the best 3 to 5 results.",
+			"To research, open https://www.bing.com/search?q=..., then open and read the best 3 to 5 results.",
 			text,
 		)
 		self.assertIn("Report names with the site of each.", text)
@@ -1458,7 +1458,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 
 	def test_the_first_search_site_follows_the_server_setting(self):
 		for site, want in (
-			(None, "https://www.google.com/search?q="),
+			(None, "https://www.bing.com/search?q="),
 			("bing", "https://www.bing.com/search?q="),
 			("duckduckgo", "https://duckduckgo.com/?q="),
 		):
