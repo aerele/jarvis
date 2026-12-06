@@ -171,7 +171,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		sess = _fake_sess()
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 1)
-		sess.delete_session.assert_any_call("test-lc-dormant")
+		sess.delete_session.assert_any_call(
+			"test-lc-dormant", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		# The conversation stays Active and visible - only the session is freed.
 		self.assertEqual(self._get(name, "status"), "Active")
 		self.assertFalse(self._get(name, "session_key"))
@@ -185,7 +187,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		sess = _fake_sess()
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 1)
-		sess.delete_session.assert_any_call("test-lc-star")
+		sess.delete_session.assert_any_call(
+			"test-lc-star", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		self.assertEqual(self._get(name, "status"), "Active")
 		self.assertFalse(self._get(name, "session_key"))
 
@@ -381,7 +385,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 0)  # 10 days < 30-day session window
 		self.assertEqual(summary["empty_reaped"], 1)
-		sess.delete_session.assert_any_call("test-lc-stray")
+		sess.delete_session.assert_any_call(
+			"test-lc-stray", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		self.assertFalse(frappe.db.exists(CONV, name))
 		self.assertFalse(frappe.db.exists(CHAT_SESSION, {"session_key": "test-lc-stray"}))
 
@@ -452,7 +458,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		)
 		summary = self._run(sess)
 		self.assertEqual(summary["orphans_reaped"], 1)
-		sess.delete_session.assert_any_call("test-lc-orph:dashboard:o1")
+		sess.delete_session.assert_any_call(
+			"test-lc-orph:dashboard:o1", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 
 	def test_referenced_session_never_reaped(self):
 		self._conv(session_key="test-lc-ref:dashboard:live-1", idle_days=2, has_message=True)
@@ -516,7 +524,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		summary = self._run(sess)
 		self.assertEqual(summary["orphans_reaped"], 3)
 		for k in ("pw", "ti", "po"):
-			sess.delete_session.assert_any_call(f"test-lc-orph:dashboard:{k}")
+			sess.delete_session.assert_any_call(
+				f"test-lc-orph:dashboard:{k}", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+			)
 
 	def test_throwaway_inside_the_short_grace_skipped(self):
 		sess = _fake_sess(
