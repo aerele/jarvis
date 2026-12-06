@@ -979,6 +979,8 @@ def record_call_tool_failure(tool: str, result) -> None:
 			return
 		if capture_off() or getattr(frappe.local, "jarvis_tool_failure_recorded", False):
 			return
+		if getattr(frappe.local, "jarvis_call_tool_expected_refusal", False):
+			return
 		error = result.get("error") if isinstance(result.get("error"), dict) else {}
 		from jarvis.tools import _private_output
 
