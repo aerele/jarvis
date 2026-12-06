@@ -27,6 +27,7 @@ RUN_STEP = "Jarvis Routine Run Step"
 AGENT = "Jarvis User Agent"
 MAX_LIMIT = 200
 MAX_GATE_ITEMS = 50
+MAX_DRAFTS = 50
 APPROVAL_REQUEST = "Jarvis Approval Request"
 _ROUTINE_FIELDS = (
 	"name",
@@ -400,6 +401,7 @@ def _run_dtos(rows: list) -> list[dict]:
 				notices.setdefault(s.run, []).append(text)
 	gates = _gates(rows)
 	tries = _try_results(rows, notices)
+	drafts = _run_drafts(names)
 	return [
 		{
 			"name": r.name,
@@ -418,9 +420,40 @@ def _run_dtos(rows: list) -> list[dict]:
 			"approval": gates.get(r.name),
 			# SLC-RC2: the result of a test run ("Try it"), None for every other run.
 			"test": tries.get(r.name),
+			# STEP-3: the drafts this run made that are still drafts and that the caller may read.
+			"drafts": drafts.get(r.name, []),
 		}
 		for r in rows
 	]
+
+
+def _run_drafts(names: list) -> dict:
+	"""``{run name: [{doctype, name, url}]}`` for the runs of ``names`` that kept drafts (STEP-3):
+	only the ones still in draft that the session user may read (the same list the review notice
+	makes), at most ``MAX_DRAFTS`` per run. A run with none, or any error, gives no entry."""
+	if not names:
+		return {}
+	from jarvis.agents.steps import DRAFTS_KEY, flow
+
+	run = frappe.qb.DocType(RUN)
+	# system context: the state of the caller's own runs (names filtered by the caller); only
+	# runs that kept a draft are loaded
+	states = (
+		frappe.qb.from_(run)
+		.select(run.name, run.state_json)
+		.where(run.name.isin(names) & run.state_json.like(f"%{DRAFTS_KEY}%"))
+		.run(as_dict=True)
+	)
+	out: dict[str, list] = {}
+	for r in states:
+		try:
+			state = _loads(r.state_json)
+			ctx = frappe._dict(state=state if isinstance(state, dict) else {})
+			if found := flow.review_drafts(ctx)[:MAX_DRAFTS]:
+				out[r.name] = [{k: d[k] for k in ("doctype", "name", "url")} for d in found]
+		except Exception:
+			frappe.clear_last_message()
+	return out
 
 
 def _try_results(rows: list, notices: dict) -> dict:
