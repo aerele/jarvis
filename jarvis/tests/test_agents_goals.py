@@ -168,6 +168,10 @@ class TestGoalSync(UserAgentCase):
 		self.conf = self._start(patch.dict(frappe.conf, {}, clear=False))
 		frappe.conf.pop(user_agents.GOALS_CONF, None)
 		self._start(patch.object(user_agent_sync.card, "models_offered", return_value=[]))
+		# L1: the pool's own apply has finished, and no push is recorded yet.
+		frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (pool_update via admin)")
+		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.GOALS_SENT_KEY)
 
 	def entry(self, agent, runtime_ok=True) -> dict:
 		with patch.object(user_agents, "goals_runtime_ok", return_value=runtime_ok) as gate:
@@ -220,6 +224,88 @@ class TestGoalSync(UserAgentCase):
 		user_agent_sync.on_goal_runtime_changed(claude, mixed)
 		self.sync.assert_called_once()
 		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Pending")
+
+	def test_a_pool_change_that_gives_goals_back_pushes_nothing_now(self):
+		# L1: the new pool is applied by its own job after the save; the sweep sends the tools.
+		self.make_agent()
+		self.sync.reset_mock()
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		user_agent_sync.on_goal_runtime_changed(mixed, claude)
+		self.sync.assert_not_called()
+
+	def test_goals_wait_for_the_pool_apply_unless_already_out(self):
+		agent = self.make_agent()
+		frappe.db.set_single_value(
+			"Jarvis Settings", "last_sync_status", "pending: provisioning container (pool)"
+		)
+		self.assertFalse(set(user_agents.GOAL_TOOLS) & set(self.entry(agent)["tools_allow"]))
+		# Tools the runtime already has stay while an unrelated pool save is applied.
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		self.assertEqual(self.entry(agent)["tools_allow"][-3:], list(user_agents.GOAL_TOOLS))
+		# Never on a pool that is not all Claude plan, whatever went out before.
+		self.assertFalse(
+			set(user_agents.GOAL_TOOLS) & set(self.entry(agent, runtime_ok=False)["tools_allow"])
+		)
+
+	def test_a_push_records_whether_it_carried_the_tools(self):
+		agent = self.make_agent(synced=False)
+		for runtime_ok, carried in ((True, True), (False, False)):
+			with (
+				self.subTest(runtime_ok=runtime_ok),
+				patch.object(user_agents, "goals_runtime_ok", return_value=runtime_ok),
+				patch(
+					"jarvis.admin_client.post_push_user_agents",
+					return_value={"user_agents": [agent.agent_id]},
+				),
+				patch.object(frappe.db, "commit"),
+			):
+				user_agent_sync.run_sync()
+				self.assertIs(user_agent_sync.goals_sent(), carried)
+		with (
+			patch("jarvis.admin_client.post_push_user_agents", side_effect=RuntimeError("down")),
+			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
+			patch.object(user_agents, "goals_runtime_ok", return_value=True),
+		):
+			user_agent_sync.run_sync()
+		# A push admin did not take changes nothing on the runtime.
+		self.assertIs(user_agent_sync.goals_sent(), False)
+
+	def test_the_sweep_sends_the_tools_once_the_pool_is_applied(self):
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		self.sync.reset_mock()
+		state = lambda: frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status")  # noqa: E731
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			# No push recorded: nothing to compare.
+			user_agent_sync.retry_pending()
+			self.sync.assert_not_called()
+			frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+			frappe.db.set_single_value(
+				"Jarvis Settings", "last_sync_status", "pending: admin applying config"
+			)
+			user_agent_sync.retry_pending()
+			self.sync.assert_not_called()
+			frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (pool_update via admin)")
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+		self.assertEqual(state(), "Pending")
+
+	def test_the_sweep_takes_the_tools_back_after_the_switch_goes_off(self):
+		# L2 without the helper: the sweep sees the runtime holds tools the site no longer gives.
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		self.make_agent()
+		self.sync.reset_mock()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		frappe.conf[user_agents.GOALS_CONF] = "0"
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
 
 	def test_repush_all_marks_every_enabled_agent_and_queues_one_push(self):
 		# L2: the site switch is site config, so no save pushes when it changes; this helper does.

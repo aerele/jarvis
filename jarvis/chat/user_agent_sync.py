@@ -40,6 +40,9 @@ JOB_ID_AGAIN = "jarvis_user_agents_sync_again"
 # an hour. It starts over once nothing waits.
 SWEEP_KEY = "jarvis:user_agents_sweep:backoff"
 SWEEP_STEPS_MIN = (10, 20, 40, 60)
+# L1: whether the last push admin took carried the goal tools (1 or 0; absent: not known), for
+# ``goals_verdict`` and the sweep. Under the sweep's persistent prefix.
+GOALS_SENT_KEY = "jarvis:user_agents_sweep:goals_sent"
 _LOCK = "jarvis:user_agents_sync"
 TIMEOUT_S = 900
 _MAX_SENDS = 3
@@ -198,7 +201,10 @@ def on_goal_runtime_changed(before, after) -> None:
 	(``user_agents.goals_runtime_ok``). When a Jarvis Settings save flips that verdict, every
 	enabled agent waits for a push again and one push is queued, so an agent never keeps the
 	goal tools on a pool whose failover leg would continue a goal by itself."""
-	if user_agents.goals_runtime_ok(before) == user_agents.goals_runtime_ok(after):
+	# Only when the tools go away (L1): the pool is applied by its own job after this save, so a
+	# push now could hand out the tools before an all Claude pool is on the runtime. The other
+	# way, ``goals_verdict`` waits for the applied pool and the sweep sends them then.
+	if not user_agents.goals_runtime_ok(before) or user_agents.goals_runtime_ok(after):
 		return
 	if not user_agents.goals_on():
 		return
@@ -207,17 +213,44 @@ def on_goal_runtime_changed(before, after) -> None:
 
 def push_all_again() -> list[str]:
 	"""Mark every enabled agent Pending with ``PUSH_AGAIN`` (its sentence replaces any old one)
-	and queue one push, as a save of each would. Returns the names marked. Nothing while user agents are off (the
-	runtime then has none). Used by the hooks above that change what every agent gets, the
-	deploy patches and ``repush_all``."""
+	and queue one push, as a save of each would. Returns the names marked. Nothing while user
+	agents are off (the runtime then has none). Used by the hooks above that change what every
+	agent gets, the deploy patches and ``repush_all``."""
+	names = _mark_all()
+	if names:
+		request_sync()
+	return names
+
+
+def _mark_all() -> list[str]:
+	"""``push_all_again`` without the push (the sweep asks for it behind its back-off)."""
 	if not user_agents.is_enabled():
 		return []
 	# System context: a site change concerns every owner's agents.
 	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
-	if names:
-		_set(names, "Pending", PUSH_AGAIN)
-		request_sync()
+	_set(names, "Pending", PUSH_AGAIN)
 	return names
+
+
+def goals_verdict() -> bool:
+	"""The goal verdict a push is built with (``user_agents.goal_tools``' ``runtime_ok``): the
+	pool, read fresh, is all Claude plan (``goals_runtime_ok``), and either the last push
+	already carried the tools or the pool's own apply has finished (``last_sync_status`` starts
+	with "ok"). So the tools never go out before an all Claude pool reaches the runtime (a pool
+	save is applied by a job of its own), and tools already out are not taken back while an
+	unrelated pool save is being applied."""
+	if not user_agents.goals_runtime_ok(fresh=True):
+		return False
+	if goals_sent() is True:
+		return True
+	status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False) or ""
+	return status.strip().lower().startswith("ok")
+
+
+def goals_sent() -> bool | None:
+	"""Whether the last push admin took carried the goal tools; None when not known."""
+	got = frappe.cache.get_value(GOALS_SENT_KEY, expires=True)
+	return None if got is None else bool(cint(got))
 
 
 def repush_all() -> int:
@@ -272,6 +305,7 @@ def build_payload(
 	dropped_models: set | None = None,
 	left_out: dict | None = None,
 	stack_notes: dict | None = None,
+	seen: dict | None = None,
 ) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
@@ -282,7 +316,8 @@ def build_payload(
 	hold ``SKILL_SOURCES`` for an agent: it is then built without base and stack skills (body
 	line included). ``left_out`` (agent id to slugs): the base skills an agent had no room for.
 	``stack_notes`` (agent id to code): ``STACK_UNAVAILABLE`` for an agent with a pinned stack
-	that cannot go, else ``STACK_SKILLS_LEFT_OUT`` when some stack skills were left out."""
+	that cannot go, else ``STACK_SKILLS_LEFT_OUT`` when some stack skills were left out.
+	``seen["goals"]``: whether the goal tools went out (``goals_on`` and ``goals_verdict``)."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
@@ -328,7 +363,9 @@ def build_payload(
 			row[SKILL_SOURCES_OFF] = True
 	# BASE-11: one read of the pool for the whole push, not one per agent; fresh, never the copy
 	# this job cached at its start (a save of the pool may have landed since).
-	goals_ok = user_agents.goals_runtime_ok(fresh=True)
+	goals_ok = goals_verdict()
+	if seen is not None:
+		seen["goals"] = bool(goals_ok and user_agents.goals_on())
 	for row in rows:
 		row[GOALS_RUNTIME_OK] = goals_ok
 	gone = _unoffered_models(rows)
@@ -432,8 +469,11 @@ def run_sync(again: bool = False) -> None:
 		if not acquired:
 			_record_failure("apply_in_progress")
 			return
+		sent: dict = {}
 		try:
-			_record_success(*_send_until_settled())
+			_record_success(*_send_until_settled(sent))
+			if "goals" in sent:
+				frappe.cache.set_value(GOALS_SENT_KEY, int(sent["goals"]))
 		except Exception as exc:
 			frappe.db.rollback()
 			code = classify(exc)
@@ -469,11 +509,22 @@ def retry_pending() -> None:
 		for r in rows
 		if (cint(r.enabled) or r.synced_at) and (not r.sync_error or is_retryable(r.sync_error))
 	]
+	if not waiting and _goals_drift():
+		# L1 and L2: the tools on the runtime are not what the site gives now (an all Claude
+		# pool finished applying, or the goals switch went off): every agent waits for a push.
+		waiting = _mark_all()
 	if not waiting:
 		frappe.cache.delete_value(SWEEP_KEY)
 		return
 	if _sweep_due():
 		request_sync()
+
+
+def _goals_drift() -> bool:
+	"""The last push admin took carried the goal tools and the site gives none now, or the
+	other way round. Not known (no push recorded yet) is no drift."""
+	sent = goals_sent()
+	return sent is not None and sent != bool(user_agents.goals_on() and goals_verdict())
 
 
 def _sweep_due() -> bool:
@@ -720,7 +771,7 @@ def _check_skill_caps(skills: list[str], skill_files: list[dict]) -> None:
 		)
 
 
-def _send_until_settled() -> tuple[list, dict, list, dict]:
+def _send_until_settled(sent: dict | None = None) -> tuple[list, dict, list, dict]:
 	"""Send, and send again while the set changed during the send. At most
 	_MAX_SENDS sends of up to 180 s each, inside the job's TIMEOUT_S. Returns
 	``(last sent, admin's answer, the set as it stands after that send, notes)``; a set
@@ -729,7 +780,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	A host that refuses ``model``, ``skills`` or ``telegram`` (a typed 409) refuses the
 	whole push, so every agent carrying that key is sent again without it and noted
 	(``notes``: agent id to code), and the rest go through. Such a retry is not a send of
-	a changed set."""
+	a changed set. ``sent["goals"]``: whether the last payload admin took carried the goal tools."""
 	from jarvis import admin_client
 
 	strip: dict = {}
@@ -738,7 +789,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	left_out: dict = {}
 	stack_notes: dict = {}
 	_take_marks()
-	payload = build_payload(strip, gone, left_out, stack_notes)
+	seen: dict = {}
+	payload = build_payload(strip, gone, left_out, stack_notes, seen)
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -752,13 +804,17 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 				raise
 			gone, left_out, stack_notes = set(), {}, {}
 			_take_marks()
-			payload = build_payload(strip, gone, left_out, stack_notes)
+			seen = {}
+			payload = build_payload(strip, gone, left_out, stack_notes, seen)
 			continue
 		sends += 1
+		if sent is not None:
+			sent["goals"] = seen.get("goals", False)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
 		gone, left_out, stack_notes = set(), {}, {}
 		_take_marks()
-		current = build_payload(strip, gone, left_out, stack_notes)
+		seen = {}
+		current = build_payload(strip, gone, left_out, stack_notes, seen)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
