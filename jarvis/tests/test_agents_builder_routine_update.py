@@ -59,6 +59,16 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertEqual(sealed["routine"], self.name)
 		self.assertTrue(sealed["seen"])
 
+	def test_the_result_says_updated_with_the_title_for_the_receipt(self):
+		_card, sealed, _token = self.parked(
+			"save_routine",
+			{"agent": self.agent.name, "routine": self.name, "title": "Quotes, fixed", "steps": NOTE_STEPS},
+		)
+		out = self.tool("save_routine", **sealed)
+		self.assertEqual((out["updated"], out["title"], out["routine"]), (True, "Quotes, fixed", self.name))
+		new = self.tool("save_routine", agent=self.agent.name, title="Fresh", steps=NOTE_STEPS)
+		self.assertEqual((new["updated"], new["title"]), (False, "Fresh"))
+
 	def test_update_by_its_exact_title(self):
 		self.update(routine="Quotation follow-up", steps=NOTE_STEPS)
 		self.assertEqual(frappe.db.count(ROUTINE), 1)

@@ -64,6 +64,34 @@ describe("receipt of a saved agent or routine", () => {
 		expect(none.targets[0].label).toBe("Open the agent");
 	});
 
+	it("says Changed for a routine update, and Saved for a new one", () => {
+		const res = (extra) => ({
+			ok: true,
+			data: { doctype: "Jarvis Routine", name: "RT-0003", routine: "RT-0003", ...extra },
+		});
+		const changed = receiptView(
+			"save_routine",
+			{ agent: "UA-0007", routine: "RT-0003", title: "Morning check" },
+			res({ updated: true, title: "Morning check" }),
+			"confirmed"
+		);
+		expect(changed.title).toBe("Changed the routine Morning check");
+		const created = receiptView(
+			"save_routine",
+			{ agent: "UA-0007", title: "Morning check" },
+			res({ updated: false, title: "Morning check" }),
+			"confirmed"
+		);
+		expect(created.title).toBe("Saved the routine Morning check");
+		const declined = receiptView(
+			"save_routine",
+			{ routine: "RT-0003", title: "Morning check" },
+			{},
+			"discarded"
+		);
+		expect(declined.title).toBe("Discarded, did not save the routine Morning check");
+	});
+
 	it("offers no link when the save did not run", () => {
 		const v = receiptView("save_agent", {}, agentResult(), "discarded");
 		expect(v.targets).toEqual([]);

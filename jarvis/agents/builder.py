@@ -839,6 +839,7 @@ def save_routine(**spec) -> dict:
 		"name": name,
 		"routine": name,
 		"agent": draft["values"]["agent"],
+		"title": draft["values"]["title"],  # the receipt names it: "Changed the routine <title>"
 		"enabled": 0,
 		"updated": bool(target),
 		"spa_route": spa_route(draft["values"]["agent"]),
@@ -950,8 +951,8 @@ TRY_FAILED = (
 )
 TRY_NOT_STARTED = "The test did not start. Nothing was changed."
 MAX_TRY_CHANGES = 10
-# The run's own per-item errors (``exceptions_json``) for the model: a few short lines, the
-# error text only (never the item's values), the same text the run view shows its owner.
+# The run's own per-item errors (``exceptions_json``) for the model: a few short lines that carry
+# the error text only (the item's input is not added), which the owner already sees in the run view.
 MAX_TRY_REASONS = 5
 TRY_REASON = 200
 

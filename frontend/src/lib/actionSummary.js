@@ -597,7 +597,12 @@ function savedAgentLink(tool, args, data, doctype, names) {
 export function receiptView(tool, args, result, outcome) {
 	args = args || {};
 	const data = (result && typeof result === "object" && result.data) || {};
-	const verb = RECEIPT_VERB[tool] || { past: "Ran", present: "run" };
+	// A save_routine that changed an existing routine (its result says `updated`) reads
+	// "Changed the routine <title>", never "Saved", on every outcome that ran.
+	const verb =
+		tool === "save_routine" && data.updated === true
+			? { past: "Changed", present: "change" }
+			: RECEIPT_VERB[tool] || { past: "Ran", present: "run" };
 	const isEmail = tool === "send_email";
 	const names = receiptNames(tool, args, data, outcome);
 	const doctype =
