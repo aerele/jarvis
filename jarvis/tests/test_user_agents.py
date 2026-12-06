@@ -724,6 +724,8 @@ class TestSyncSweep(UserAgentCase):
 		self.running = self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		# The goal tool record agrees with the site here; test_agents_goals covers its drift.
 		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=""))
+		# F-A1's pool apply ask has its own tests there too.
+		self._start(patch.object(user_agent_sync, "_recover_goal_gate"))
 
 	def pending(self, code=""):
 		row = self.make_agent()

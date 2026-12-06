@@ -20,6 +20,10 @@ from jarvis.chat import agent_persona, user_agent_sync, user_agents, user_agents
 from jarvis.tests._user_agent_helpers import AGENT_URL, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_agents_self_knowledge import SiteOffers, stand_in
 
+# Taken at import, before any test patches the module's names.
+REAL_POOL_PUSH_IN_FLIGHT = user_agent_sync._pool_push_in_flight
+REAL_REFRESH_GOAL_GATE = user_agent_sync.refresh_goal_gate
+
 
 def row(**over) -> frappe._dict:
 	base = {
@@ -202,6 +206,12 @@ class TestGoalSync(UserAgentCase):
 		record_applied()
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.GOALS_SENT_KEY)
+		# F-A1's apply ask has its own tests (TestGoalGateRecovery); here it never asks one.
+		self._start(patch.object(user_agent_sync, "_recover_goal_gate"))
+		# F-A3: no pool push is in flight unless a test says so.
+		self.in_flight = self._start(
+			patch.object(user_agent_sync, "_pool_push_in_flight", return_value=False)
+		)
 
 	def entry(self, agent, runtime_ok=True) -> dict:
 		with patch.object(user_agents, "goals_runtime_ok", return_value=runtime_ok) as gate:
@@ -574,7 +584,84 @@ class TestGoalSync(UserAgentCase):
 			record_applied()
 			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
-		self.assertEqual(state(), "Pending")
+		# F-A3: an add marks no row; the agent stays usable while the tools come.
+		self.assertEqual(state(), "Synced")
+
+	def test_an_add_waits_for_a_pool_push_in_flight_then_goes_once(self):
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		self.sync.reset_mock()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			self.in_flight.return_value = True
+			user_agent_sync.retry_pending()
+			self.sync.assert_not_called()
+			self.in_flight.return_value = False
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Synced")
+
+	def test_a_removal_never_waits_for_a_pool_push(self):
+		# A change from one all Claude pool to another: the record no longer names the pool,
+		# so the tools go at once, pool push or not, and every agent waits for the push.
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		self.sync.reset_mock()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		self.in_flight.return_value = True
+		record_applied(False)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Pending")
+
+	def test_the_drift_truth_table(self):
+		D = user_agent_sync
+		cases = [
+			# sent, given, pool push in flight, result
+			(None, False, False, D.ASK),
+			(None, True, True, D.ASK),
+			(1, False, False, D.MARK),
+			(1, False, True, D.MARK),
+			(0, True, False, D.ADD),
+			(0, True, True, ""),
+			(1, True, True, ""),
+			(0, False, True, ""),
+		]
+		for sent, given, flight, result in cases:
+			with (
+				self.subTest(sent=sent, given=given, flight=flight),
+				patch.object(D, "goals_verdict", return_value=given),
+			):
+				if sent is None:
+					frappe.cache.delete_value(D.GOALS_SENT_KEY)
+				else:
+					frappe.cache.set_value(D.GOALS_SENT_KEY, sent)
+				self.in_flight.return_value = flight
+				self.assertEqual(D._goals_drift(), result)
+
+	def test_a_pool_push_is_in_flight_only_while_pending_and_recent(self):
+		from frappe.utils import add_to_date, now_datetime
+
+		check = REAL_POOL_PUSH_IN_FLIGHT  # setUp patched the module's own name
+		cases = [
+			("pending: provisioning container (pool)", now_datetime(), True),
+			("pending: provisioning container (pool)", add_to_date(now_datetime(), minutes=-31), False),
+			("pending: provisioning container (pool)", None, False),
+			("ok (pool_update via admin)", now_datetime(), False),
+		]
+		for status, asked, flight in cases:
+			with self.subTest(status=status, asked=asked):
+				frappe.db.set_single_value(
+					user_agents.SETTINGS,
+					{"last_sync_status": status, "last_sync_requested_at": asked},
+					update_modified=False,
+				)
+				self.assertIs(check(), flight)
 
 	def test_the_sweep_takes_the_tools_back_after_the_switch_goes_off(self):
 		# L2 without the helper: the sweep sees the runtime holds tools the site no longer gives.
@@ -625,6 +712,113 @@ class TestGoalSync(UserAgentCase):
 		self.assertEqual(state.sync_status, "Pending")
 		self.assertEqual(state.sync_error, user_agent_sync.PUSH_AGAIN)
 		self.assertEqual(state.sync_error_message, user_agent_sync.sentence_for(user_agent_sync.PUSH_AGAIN))
+		self.sync.assert_called_once()
+
+
+class TestGoalGateRecovery(UserAgentCase):
+	"""F-A1: the sweep asks for one pool apply when an applied all Claude pool has no goal gate
+	record (a POST admin applied but whose answer timed out, or user agents switched on after
+	the release patch), at most once per ``GATE_RECOVERY_S``."""
+
+	def setUp(self):
+		super().setUp()
+		self._start(patch.dict(frappe.conf, {}, clear=False))
+		frappe.conf.pop(user_agents.GOALS_CONF, None)
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		for key in (user_agent_sync.SWEEP_KEY, user_agent_sync.GATE_RECOVERY_KEY):
+			frappe.cache.delete_value(key)
+			self.addCleanup(frappe.cache.delete_value, key)
+		# The goal tool drift has its own tests (TestGoalSync).
+		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=""))
+		self.refresh = self._start(patch.object(user_agent_sync, "refresh_goal_gate", return_value="pool"))
+		self.all_claude = self._start(patch.object(user_agents, "goals_runtime_ok", return_value=True))
+		self.status("ok (converged via admin reconcile)")
+		record_applied(False)
+
+	def status(self, value: str) -> None:
+		frappe.db.set_single_value(user_agents.SETTINGS, "last_sync_status", value, update_modified=False)
+
+	def test_an_ok_all_claude_pool_without_a_record_asks_one_apply(self):
+		user_agent_sync.retry_pending()
+		self.refresh.assert_called_once()
+		# Its own back-off: the next sweeps ask nothing.
+		user_agent_sync.retry_pending()
+		user_agent_sync.retry_pending()
+		self.refresh.assert_called_once()
+		ttl = frappe.cache.ttl(frappe.cache.make_key(user_agent_sync.GATE_RECOVERY_KEY))
+		self.assertTrue(0 < ttl <= user_agent_sync.GATE_RECOVERY_S)
+		# A lost key costs one more ask, nothing else.
+		frappe.cache.delete_value(user_agent_sync.GATE_RECOVERY_KEY)
+		user_agent_sync.retry_pending()
+		self.assertEqual(self.refresh.call_count, 2)
+
+	def test_nothing_is_asked_when_the_gate_needs_no_help(self):
+		cases = {
+			"the record names the pool": lambda: record_applied(),
+			"a pool push is not finished": lambda: self.status("pending: provisioning container (pool)"),
+			"the last push failed": lambda: self.status("failed: validation: bad"),
+			"the pool is not all Claude plan": lambda: setattr(self.all_claude, "return_value", False),
+			"the goals switch is off": lambda: frappe.conf.update({user_agents.GOALS_CONF: "0"}),
+			"user agents are off": lambda: self.flag(False),
+		}
+		for label, arrange in cases.items():
+			with self.subTest(label):
+				self.reset_state()
+				arrange()
+				user_agent_sync.retry_pending()
+				self.refresh.assert_not_called()
+
+	def reset_state(self):
+		self.refresh.reset_mock()
+		frappe.cache.delete_value(user_agent_sync.GATE_RECOVERY_KEY)
+		self.flag(True)
+		frappe.conf.pop(user_agents.GOALS_CONF, None)
+		self.all_claude.return_value = True
+		self.status("ok (converged via admin reconcile)")
+		record_applied(False)
+
+	def test_the_ask_writes_no_record_itself(self):
+		# The record comes only from the apply's own stamp, once admin answered it: the ask
+		# goes through the Resync verb (a real pool push) and changes nothing else.
+		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
+
+		with (
+			patch.object(user_agent_sync, "refresh_goal_gate", wraps=REAL_REFRESH_GOAL_GATE) as real,
+			patch.object(js, "request_resync", return_value="pool") as resync,
+		):
+			user_agent_sync.retry_pending()
+		real.assert_called_once()
+		resync.assert_called_once()
+		self.assertEqual(stored(user_agents.APPLIED_FP), "")
+		self.assertFalse(user_agents.pool_applied_ok())
+
+	def test_a_site_switched_on_after_the_release_patch_gets_the_record(self):
+		# Item 6: user agents off at migrate, so the patch wrote nothing; once they are on, the
+		# first sweep asks for the apply whose stamp writes the record.
+		from jarvis.patches import v2_39_goal_pool_record as patch_module
+
+		self.flag(False)
+		frappe.db.set_single_value(
+			user_agents.SETTINGS, "llm_pool_synced_at", frappe.utils.now(), update_modified=False
+		)
+		frappe.clear_document_cache(user_agents.SETTINGS, user_agents.SETTINGS)
+		patch_module.execute()
+		self.assertEqual(stored(user_agents.APPLIED_FP), "")
+		user_agent_sync.retry_pending()
+		self.refresh.assert_not_called()
+		self.flag(True)
+		user_agent_sync.retry_pending()
+		self.refresh.assert_called_once()
+
+	def test_a_failed_ask_never_breaks_the_sweep(self):
+		agent = self.make_agent()
+		frappe.db.set_value(user_agents.DOCTYPE, agent.name, {"sync_status": "Pending", "sync_error": ""})
+		self.sync.reset_mock()
+		self.refresh.side_effect = RuntimeError("down")
+		with patch.object(frappe, "log_error") as logged:
+			user_agent_sync.retry_pending()
+		logged.assert_called_once()
+		# The waiting agent still gets its push.
 		self.sync.assert_called_once()
 
 
