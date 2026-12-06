@@ -30,6 +30,7 @@ from frappe.utils import cint, get_system_timezone, now_datetime
 
 from jarvis.agents import (
 	access,
+	agent_apps,
 	api_agents,
 	calculations,
 	card,
@@ -59,7 +60,97 @@ DRAFT_LINE = "Draft: only you can chat with it; its routines do not run"
 WORKSPACE_DEFAULT = "Workspace default"
 MAX_CHOICES = 40
 SKILL_LINE = 120  # a new or changed skill's description on the save card, one line
-CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
+# BLD-3 (M-131): every feature in its place. Sharing (``visibility``, ``access``) stays on the
+# Agents page (M-054, M-132: suggested later), so it is not a builder key.
+CARD_KEYS = (
+	"instructions",
+	"tools",
+	"connector_actions",
+	"skills",
+	"model_ref",
+	"memory_enabled",
+	"web_enabled",
+	"apps",
+	"avatar_shape",
+	"avatar_color",
+)
+SWITCH_KEYS = ("memory_enabled", "web_enabled")
+TEXT_KEYS = (
+	("instructions", "The instructions"),
+	("model_ref", "The model"),
+	("avatar_shape", "The avatar shape"),
+	("avatar_color", "The avatar color"),
+)
+# BLD-4 (M-131, U22): where the person connects an app (the connector catalogue in Settings),
+# as a link the chat can show. The SPA lives under /jarvis.
+CONNECT_LINK = "/jarvis" + api_agents.CATALOGUE_ROUTE
+NOT_READY_WORDS = {
+	"not_signed_in": "connected by the company; you have not signed in yet",
+	"not_tested": "added, but its connection test has not passed",
+	"no_allowed_actions": "added, but no action is allowed yet",
+}
+MAX_REUSE_SHARED = 10
+JOB_LINE = 160
+# BLD-3 (M-131, M-132, design 3b): what an agent can have, its default, where it is set and
+# the words that make the builder suggest it. Never a list of switches; the shell is never
+# suggested to a business user, so it is not here.
+FEATURES = (
+	{
+		"feature": "apps",
+		"default": "none",
+		"place": "this chat (apps=[key]); connect a new app with connect_link",
+		"suggest_when": "email customers, post to Slack, Shopify orders",
+	},
+	{
+		"feature": "routines",
+		"default": "on; each routine is saved off",
+		"place": "this chat (propose_routine)",
+		"suggest_when": "every Monday, each morning, when an order comes",
+	},
+	{
+		"feature": "memory",
+		"default": "on",
+		"place": "this chat (memory_enabled), or Settings",
+		"suggest_when": "remember how I like it",
+	},
+	{
+		"feature": "web search",
+		"default": "on",
+		"place": "this chat (web_enabled), or Settings",
+		"suggest_when": "check online, look up a rule",
+	},
+	{"feature": "files", "default": "always on", "place": "nothing to set", "suggest_when": ""},
+	{
+		"feature": "look",
+		"default": "circle, no colour",
+		"place": "this chat (avatar_shape, avatar_color), or Settings",
+		"suggest_when": "the person asks for a colour or shape",
+	},
+	{
+		"feature": "sharing",
+		"default": "private",
+		"place": "the Agents page, by the owner, after it goes live",
+		"suggest_when": "my team, my colleagues",
+	},
+	{
+		"feature": "telegram",
+		"default": "off",
+		"place": "the agent's Settings only (the bot token is a secret)",
+		"suggest_when": "on my phone, when I am out, field staff",
+	},
+	{
+		"feature": "browser",
+		"default": "off",
+		"place": "the agent's Settings only",
+		"suggest_when": "log in to a portal, fill a website",
+	},
+	{
+		"feature": "computer",
+		"default": "off",
+		"place": "the agent's Settings only",
+		"suggest_when": "download from a website, run a tool",
+	},
+)
 # BLD-5: the guided test questions. On the card and in the call only when they are given.
 TEST_KEY = "tests"
 SPEC_KEYS = (
@@ -217,6 +308,8 @@ def propose_agent(**spec) -> dict:
 	return {
 		"valid": not problems,
 		"problems": problems,
+		# BLD-4: apps on the draft the person has not connected yet, each with where to connect it.
+		"connect": _to_connect(doc, user) if doc is not None else [],
 		"preview": _agent_preview(doc) if doc is not None else [],
 		# BLD-5: the guided test with the owner's marks, so wrong answers get fixed.
 		"tests": guided_test.stored(doc.get("test_questions")) if doc is not None else [],
@@ -339,9 +432,12 @@ def _clean_agent_spec(spec: dict) -> dict:
 		frappe.throw(_("live must be true or false."))
 	if live and not spec["agent"]:
 		frappe.throw(_(NEW_IS_DRAFT))
-	for key, what in (("instructions", _("The instructions")), ("model_ref", _("The model"))):
+	for key, what in TEXT_KEYS:
 		if spec.get(key) is not None:
-			spec[key] = _text(spec[key], what)
+			spec[key] = _text(spec[key], _(what))
+	for key in SWITCH_KEYS:
+		if spec.get(key) is not None and not isinstance(spec[key], bool | int):
+			frappe.throw(_("{0} must be true or false.").format(key))
 	if spec.get("agent_name") is not None:
 		spec["agent_name"] = clean_label(spec["agent_name"], MAX_NAME, _("The agent name")) or None
 	return spec
@@ -359,8 +455,10 @@ def _stored_value(doc, key: str):
 		return [{"connector": r.connector, "action": r.action} for r in doc.connector_actions or []]
 	if key == TEST_KEY:
 		return guided_test.call_form(doc.get("test_questions"))
-	if key == "enabled":
-		return cint(doc.enabled)
+	if key == "apps":
+		return [r.app_key for r in doc.get("apps") or []]
+	if key in ("enabled", *SWITCH_KEYS):
+		return cint(doc.get(key))
 	return doc.get(key) or ""
 
 
@@ -438,7 +536,12 @@ def _agent_preview(doc) -> list[str]:
 		lines.append(f"Skills: {', '.join(skills)}")
 	if doc.model_ref:
 		lines.append(f"Model: {doc.model_ref}")
+	apps = [r.app_key for r in doc.get("apps") or []]
+	if apps:
+		labels = agent_apps.labels(apps)
+		lines.append(f"Apps: {', '.join(labels[k] for k in apps)}")
 	lines.append("Memory: on" if cint(doc.memory_enabled) else "Memory: off")
+	lines.append("Web search: on" if cint(doc.get("web_enabled")) else "Web search: off")
 	return lines
 
 
@@ -482,21 +585,113 @@ def _interview(user: str, role_hint) -> dict:
 		},
 		"connected_apps": apps,
 		"limits": {"owned": owned, "max_per_owner": user_agents.MAX_PER_OWNER},
-		"my_agents": [
-			{
-				"agent": r.name,
-				"agent_name": r.agent_name,
-				"enabled": cint(r.enabled),
-				"draft": cint(r.is_draft),
-			}
-			for r in frappe.get_list(
-				api_agents.DOCTYPE,
-				filters={"owner": user},
-				fields=["name", "agent_name", "enabled", "is_draft"],
-				order_by="creation asc",
-			)
-		],
+		"reuse": _reuse(user),
+		"apps": _app_choices(),
+		"features": [dict(f) for f in FEATURES],
 	}
+
+
+def _reuse(user: str) -> list[dict]:
+	"""BLD-3 (M-131 rung 1): the agents the person already has, their own first, then the ones
+	shared with them, each with its job in one line, its apps and the person's own routines on
+	it, so the builder can offer a routine on one that fits instead of a new agent. Only the
+	owner may change an agent (``mine``); a shared one names its owner."""
+	fields = ["name", "agent_name", "instructions", "enabled", "is_draft", "owner"]
+	rows = frappe.get_list(
+		api_agents.DOCTYPE, filters={"owner": user}, fields=fields, order_by="creation asc"
+	)
+	if access.person_ok(user):
+		# The same candidates as the Agents page list (``api_agents.list_agents``).
+		rows += api_agents._shared_candidates(user)[:MAX_REUSE_SHARED]
+	if not rows:
+		return []
+	names = [r.name for r in rows]
+	routines: dict[str, list[str]] = {}
+	for r in frappe.get_list(
+		ROUTINE,
+		filters={"agent": ["in", names], "routine_owner": user},
+		fields=["agent", "title"],
+		order_by="creation asc",
+	):
+		routines.setdefault(r.agent, []).append(r.title)
+	apps = agent_apps.keys_by_agent(names)
+	others = sorted({r.owner for r in rows if r.owner != user})
+	# System context: a shared person may not read the User list; only the owners' names
+	# of agents shared with them leave this read.
+	owners = (
+		dict(
+			frappe.get_all(
+				"User", filters={"name": ["in", others]}, fields=["name", "full_name"], as_list=True
+			)
+		)
+		if others
+		else {}
+	)
+	return [
+		{
+			"agent": r.name,
+			"agent_name": r.agent_name,
+			"job": _one_line(r.instructions, JOB_LINE),
+			"mine": r.owner == user,
+			"owner": "" if r.owner == user else (owners.get(r.owner) or r.owner),
+			"on": bool(cint(r.enabled)),
+			"draft": bool(cint(r.is_draft)),
+			"apps": apps.get(r.name, []),
+			"my_routines": routines.get(r.name, []),
+		}
+		for r in rows
+	]
+
+
+def _app_choices() -> dict:
+	"""BLD-4 (M-131, U22): the apps for this job. ``connected``: ready now, may go on the agent
+	(``apps=[key]``). ``not_ready``: visible to the person but not usable yet, with why.
+	``can_add``: catalogue apps nobody added yet. ``connect_link``: where the person connects
+	one (their own sign-in, never through the model, M-053). The interview still answers when
+	the connectors cannot be read."""
+	from jarvis.connectors import action_rows, catalog, readiness
+	from jarvis.tools.list_connector_actions import _resolve_connectors
+
+	out: dict = {"connected": [], "not_ready": [], "can_add": [], "connect_link": CONNECT_LINK}
+	try:
+		out["connected"] = [{"key": a["key"], "label": a["label"]} for a in agent_apps.connected_apps()]
+		rows = list(_resolve_connectors(None, extra_fields=readiness.ROW_FIELDS).values())
+		children = action_rows.by_parent([r["name"] for r in rows], list(readiness.ACTION_FIELDS))
+		why = readiness.reasons(rows, children)
+		ready = {a["key"] for a in out["connected"]}
+		out["not_ready"] = [
+			{
+				"key": r["key"],
+				"label": r.get("label") or r["key"],
+				"why": NOT_READY_WORDS.get(why[r["name"]], why[r["name"]]),
+			}
+			for r in rows
+			if why[r["name"]] is not None and r["key"] not in ready
+		][:MAX_CHOICES]
+		seen = {r["key"] for r in rows}
+		keys = catalog.keys()
+		out["can_add"] = [n for n in catalog.preset_names() if keys.get(n) not in seen][:MAX_CHOICES]
+	except Exception:
+		frappe.log_error(title="jarvis.builder.app_choices", message=frappe.get_traceback())
+	return out
+
+
+def _to_connect(doc, user: str) -> list[dict]:
+	"""The apps new on the draft that the person has not connected (signed in to) yet, each
+	with its label and ``CONNECT_LINK``. The save may still pass (a company app the person has
+	not signed in to is allowed on the list); the agent cannot use it until they connect."""
+	before = doc.get_doc_before_save() if not doc.is_new() else None
+	kept = {r.app_key for r in (before.get("apps") or [])} if before else set()
+	new = [r.app_key for r in doc.get("apps") or [] if r.app_key not in kept]
+	if not new:
+		return []
+	try:
+		ready = {a["key"] for a in agent_apps.connected_apps()}
+	except Exception:
+		frappe.log_error(title="jarvis.builder.to_connect", message=frappe.get_traceback())
+		ready = set()
+	labels = agent_apps.labels([k for k in new if k not in ready])
+	return [{"key": k, "label": labels[k], "link": CONNECT_LINK} for k in new if k not in ready]
 
 
 def _connected_app_labels() -> list[str]:
@@ -991,6 +1186,16 @@ def _agent_card(user: str, call: dict) -> dict:
 		"model": after["model_ref"] or WORKSPACE_DEFAULT,
 		"model_changed": changed("model_ref"),
 		"memory": bool(cint(doc.memory_enabled)),
+		# BLD-3: the other features the builder sets, each with whether this save changes it.
+		"memory_changed": changed("memory_enabled"),
+		"web": bool(after["web_enabled"]),
+		"web_changed": changed("web_enabled"),
+		"apps": _section(changed("apps"), len(after["apps"]), items=_labelled_apps(after["apps"])),
+		"avatar": {
+			"shape": after["avatar_shape"],
+			"color": after["avatar_color"],
+			"changed": changed("avatar_shape") or changed("avatar_color"),
+		},
 		"tools": _section(
 			changed("tools"),
 			len(tools),
@@ -1074,6 +1279,12 @@ def _changes_or_sends(tool: str) -> bool:
 	"""Whether a tool may change, send, delete, import or call out. Fails closed: only a
 	tool the catalogue lists as a read and no write set of the gate names is a read."""
 	return not user_agents.is_pure_read(tool)
+
+
+def _labelled_apps(keys: list[str]) -> list[dict]:
+	"""Each app of the list with its label, as the person sees it in their connectors."""
+	labels = agent_apps.labels(keys)
+	return [{"key": k, "label": labels.get(k) or k} for k in keys]
 
 
 def _labelled_actions(actions: list[dict]) -> list[dict]:
@@ -1213,6 +1424,11 @@ def describe_save(tool: str, args: dict) -> str:
 		picked = a.get("tools")
 		if isinstance(picked, list) and picked:
 			line += f" with {len(picked)} tools"
+		apps = a.get("apps")
+		if isinstance(apps, list) and apps:
+			# BLD-3: the apps the agent may use, by key, until the card shows them on its own.
+			names = [_shown(k.get("key") if isinstance(k, dict) else k, MAX_LABEL) for k in apps]
+			line += f", apps: {', '.join(n for n in names if n)}"
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"
 		if target and a.get("live") is True:
