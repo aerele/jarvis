@@ -299,8 +299,10 @@ def call_tool(tool: str, args: dict | str | None = None, result_mode: str | None
 	``_dispatch_and_wrap``, which records the tools that failed (the flag below
 	keeps those from being counted twice). A 401 from a caller nobody knows is
 	not recorded: it is an internet probe, or a plugin-auth rejection that is
-	already in the Error Log."""
+	already in the Error Log. Nor is this site's own throwaway session being refused
+	(see the unknown-session branch of ``_call_tool``)."""
 	frappe.local.jarvis_tool_failure_recorded = False
+	frappe.local.jarvis_call_tool_expected_refusal = False
 	frappe.local.jarvis_call_tool_user = None
 	# A stale-device refusal can happen before normal delegate dispatch.  Reset
 	# this request marker here so an outer failure reporter can still use the
@@ -409,6 +411,13 @@ def _call_tool(tool: str, args: dict | str | None = None, result_mode: str | Non
 		if not plugin_user:
 			_record_foreign_session(session_key)
 			_record_auth_rejected("unknown_session")  # activity, plan 4.3(5)
+			# This site's own throwaway sessions (prewarm, titles, polish) have a claim
+			# but no chat row, and every run's memory warm-up lands here. That refusal
+			# is expected, so it is not an admin error. An unclaimed key still is.
+			from jarvis.chat import session_claims
+
+			if session_claims.is_claimed(session_key):
+				frappe.local.jarvis_call_tool_expected_refusal = True
 			frappe.local.response.http_status_code = 400
 			return _error(
 				"InvalidArgumentError",
