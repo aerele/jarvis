@@ -55,9 +55,25 @@ def max_active_runs() -> int:
 
 
 def site_busy() -> bool:
-	"""True when the site already runs ``max_active_runs`` routine runs (queued or running)."""
+	"""True when the site already runs ``max_active_runs`` LIVE routine runs. A queued or
+	running row with no progress for ``runner.STUCK_MINUTES`` (the reaper's own measure:
+	``heartbeat_at``, else ``modified``) is not counted: a stuck or lost run must not hold
+	every trigger of the site back until the reaper gets to it."""
+	return live_runs() >= max_active_runs()
+
+
+def live_runs() -> int:
+	"""Queued or running routine runs with progress in the last ``runner.STUCK_MINUTES``."""
+	from frappe.query_builder.functions import Count
+
+	from jarvis.agents import runner
+
+	cutoff = now_datetime() - timedelta(minutes=runner.STUCK_MINUTES)
+	run = frappe.qb.DocType(RUN)
+	fresh = (run.heartbeat_at >= cutoff) | (run.heartbeat_at.isnull() & (run.modified >= cutoff))
 	# system context: a count over every person's runs; no row is returned
-	return frappe.db.count(RUN, {"status": ["in", list(ACTIVE)]}) >= max_active_runs()
+	rows = frappe.qb.from_(run).select(Count("*")).where(run.status.isin(list(ACTIVE)) & fresh).run()
+	return int(rows[0][0] or 0)
 
 
 def hold(routine: str, kind: str, owner: str, context: dict, pending_id: str) -> bool:

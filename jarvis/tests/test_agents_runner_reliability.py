@@ -8,11 +8,13 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import door, routine_store, runner, triggers
+from jarvis.agents import door, routine_store, runner, trigger_pending, triggers
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import APPROVAL, RUN
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Base
 
+# The real cap check: UserAgentCase patches ``trigger_pending.site_busy`` for every test.
+REAL_SITE_BUSY = trigger_pending.site_busy
 BUSY_MANUAL = "This routine is already running. Wait for it to finish, or stop it first."
 
 
@@ -81,6 +83,26 @@ class TestRunnerReliability(_Base):
 		note.assert_not_called()  # no notice to the person
 		log.assert_not_called()  # and no error log: a line in the site log only
 		self.assertEqual(frappe.db.count(RUN, {"routine": routine}), 1)
+
+	def test_a_stuck_run_does_not_hold_the_site_run_cap(self):
+		"""Coordinator item A: the site cap (R14) counts only live runs, so leftover queued or
+		running rows with no progress for ``STUCK_MINUTES`` never hold every trigger back."""
+		from datetime import timedelta
+
+		from frappe.utils import now_datetime
+
+		before = trigger_pending.live_runs()
+		run = runner.start(self.enabled_routine(), trigger="manual", run_user=OWNER)
+		self.assertEqual(trigger_pending.live_runs(), before + 1)
+		with patch.object(trigger_pending, "max_active_runs", return_value=before + 1):
+			self.assertTrue(REAL_SITE_BUSY())  # a fresh queued run counts
+			old = now_datetime() - timedelta(minutes=runner.STUCK_MINUTES + 5)
+			frappe.db.set_value(RUN, run, "modified", old, update_modified=False)
+			self.assertFalse(REAL_SITE_BUSY())  # queued with no progress for 35 minutes: not live
+			frappe.db.set_value(RUN, run, {"status": "running", "heartbeat_at": old}, update_modified=False)
+			self.assertFalse(REAL_SITE_BUSY())  # running with an old heartbeat: stuck, not live
+			frappe.db.set_value(RUN, run, "heartbeat_at", now_datetime(), update_modified=False)
+			self.assertTrue(REAL_SITE_BUSY())  # a fresh heartbeat counts again
 
 	def test_a_finished_run_lets_the_next_start_through(self):
 		routine = self.enabled_routine()

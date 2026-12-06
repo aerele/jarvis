@@ -39,6 +39,10 @@ class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 		self.deferred = self._start(
 			patch("jarvis.agents.triggers._defer_starts", side_effect=triggers.run_deferred_starts)
 		)
+		# The site run cap (R14) counts every live routine run on the site, and the shared test
+		# site keeps other tests' rows: a trigger start would be kept instead of started. Tests
+		# of the cap itself keep a reference taken at import (test_agents_runner_reliability).
+		self.site_busy = self._start(patch("jarvis.agents.trigger_pending.site_busy", return_value=False))
 
 	def _start(self, p):
 		mock = p.start()
