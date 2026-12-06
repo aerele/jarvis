@@ -191,13 +191,7 @@ def receive(hook: str | None = None):
 		["name", "routine_owner", "enabled", "trigger_type", "webhook_secret_hash", "trigger_config"],
 		as_dict=True,
 	)
-	given = _header(HEADER)
-	if (
-		not row
-		or not row.webhook_secret_hash
-		or not given
-		or not hmac.compare_digest(_digest(given), row.webhook_secret_hash)
-	):
+	if not row or not _secret_matches(row.webhook_secret_hash):
 		return _wrong_credentials()
 	if not cint(row.enabled) or row.trigger_type != KIND:
 		return _refuse()  # the right secret for a routine that is off: the same answer, not counted
@@ -227,6 +221,19 @@ def receive(hook: str | None = None):
 		frappe.local.response["http_status_code"] = 202
 		return {"ok": True}
 	return _refuse(503)
+
+
+_NO_HASH = "0" * 64
+
+
+def _secret_matches(stored_hash) -> bool:
+	"""The caller's secret header against the kept hash, in constant time. The header is read
+	here and never held by ``receive``, so no frame that runs on (and could reach an Error Log
+	with its variables, as Frappe's log does in developer mode) holds the secret."""
+	given = _header(HEADER)
+	# The same work for an unknown address as for a known one: the time taken tells nothing.
+	same = hmac.compare_digest(_digest(given), str(stored_hash or _NO_HASH))
+	return bool(stored_hash and given and same)
 
 
 def pick(body: dict, fields: list) -> dict:

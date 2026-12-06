@@ -358,3 +358,54 @@ class TestStoredRoutineWords(KindsCase):
 			self_routines.precheck("schedule", {"routine": name, "trigger": {"type": "manual"}})
 		self.assertIn("on its screen in Jarvis", str(raised.exception))
 		self.assertEqual(frappe.db.get_value(ROUTINE, name, "trigger_type"), "webhook")
+
+
+def _drop_request():
+	if getattr(frappe.local, "request", None) is not None:
+		del frappe.local.request
+
+
+class TestWebCallSecurity(KindsCase):
+	"""ITEM 4: what a web call can and cannot reach."""
+
+	def arm(self, body: dict) -> None:
+		"""The web call as a request on ``frappe.local``, built here so the test's own frame
+		never holds the secret (its variables are part of the traceback checked below)."""
+		hook = frappe.db.get_value(ROUTINE, self.hooked, "webhook_id")
+		env = EnvironBuilder(
+			path="/api/method/jarvis.agents.trigger_webhook.receive",
+			query_string={"hook": hook},
+			method="POST",
+			data=json.dumps(body).encode(),
+			headers={trigger_webhook.HEADER: self.kept_secret},
+			content_type="application/json",
+			environ_base={"REMOTE_ADDR": PEER},
+		)
+		frappe.local.request = Request(env.get_environ())
+		frappe.local.response = frappe._dict()
+		self.addCleanup(_drop_request)
+
+	def test_an_error_log_with_variables_never_holds_the_secret(self):
+		self.hooked, self.kept_secret = self.webhook_routine()
+		self.arm({"email": "a@b.c"})
+		with (
+			patch.dict(frappe.conf, {"developer_mode": 1}),  # Frappe's log then keeps every frame's variables
+			patch("jarvis.agents.trigger_webhook.pick", side_effect=RuntimeError("boom")),
+		):
+			try:
+				trigger_webhook.receive()
+			except RuntimeError:
+				logged = frappe.get_traceback(with_context=True)
+		self.assertIn("boom", logged)
+		self.assertNotIn(self.kept_secret, logged)
+
+	def test_the_call_reaches_the_steps_only_as_outside_data(self):
+		self.hooked, self.kept_secret = self.webhook_routine()
+		self.arm({"email": "a@b.c", "doctype": "User", "docname": "Administrator"})
+		trigger_webhook.receive()
+		run = self.runs(self.hooked)[0]
+		context = json.loads(run.state_json)[S.CONTEXT]
+		# A body's doctype and docname stay inside data: never the trusted record of the start.
+		self.assertNotIn("doctype", context)
+		self.assertNotIn("docname", context)
+		self.assertEqual(run.run_user, OWNER)  # runs as the routine owner, never as Guest
