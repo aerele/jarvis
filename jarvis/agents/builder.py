@@ -55,6 +55,8 @@ MAX_NAME = 140  # Jarvis User Agent.agent_name
 MAX_TITLE = 140  # Jarvis Routine.title
 MAX_LABEL = 140  # a routine step's label
 NOT_FOUND = "This agent was not found, or it is not shared with you."
+# The routine tools' agent miss: the same words for every miss, plus where the ids are.
+ROUTINE_AGENT_NOT_FOUND = NOT_FOUND + " propose_agent with no details lists the person's agents."
 OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
 NEW_IS_DRAFT = "A new agent starts as a draft. Save it first, test it, then take it live."
 DRAFT_LINE = "Draft: only you can chat with it; its routines do not run"
@@ -977,7 +979,13 @@ def _with_stored(spec: dict, target) -> dict:
 	stored_trigger, given = _stored_trigger(target), spec.get("trigger")
 	if given is None:
 		spec["trigger"] = stored_trigger
-	elif isinstance(given, dict) and given.get("type") in (None, "", stored_trigger["type"]):
+	elif (
+		spec.get("seen") is None
+		and isinstance(given, dict)
+		and given.get("type") in (None, "", stored_trigger["type"])
+	):
+		# Only the model's call is merged: a sealed call (``seen``) is already final, and a
+		# setting it cleared must not come back from the stored row at the card or at Confirm.
 		# The same kind of start: what the call leaves out (the timezone, the holidays) stays.
 		spec["trigger"] = {**stored_trigger, **given}
 	if spec.get("ask_first") is None:
@@ -1375,7 +1383,12 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	if target:
 		clash["name"] = ["!=", target.name]  # an update may keep its own title
 	if frappe.db.exists(ROUTINE, clash):
-		frappe.throw(_("You already have a routine with this title on this agent. Pick another title."))
+		frappe.throw(
+			_(
+				"You already have a routine with this title on this agent. Pick another title, or give "
+				"routine with this title to change that one."
+			)
+		)
 	if target:
 		# A copy of the stored routine with the new values, never saved: the save's own rules,
 		# the ones that compare with the stored row included. Saved off (``save_routine``).
@@ -1409,7 +1422,7 @@ def _require_agent(agent: str, user: str) -> str:
 		if access.may_use(named, user):
 			return named
 		frappe.throw(_("Switch this agent on first. A routine can only be added to an agent that is on."))
-	frappe.throw(_(NOT_FOUND), frappe.PermissionError)
+	frappe.throw(_(ROUTINE_AGENT_NOT_FOUND), frappe.PermissionError)
 
 
 def _own_agent_by_name(name: str, user: str) -> str:
@@ -1437,7 +1450,10 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 	)
 	steps = spec.get("steps")
 	if steps is None and template is None:
-		raise InvalidArgumentError("give a template, or the steps of the routine")
+		raise InvalidArgumentError(
+			"give a template, or the steps of the routine. To change a saved routine, give routine "
+			"(its id or exact title)."
+		)
 	if steps is not None and not isinstance(steps, list):
 		frappe.throw(_("The steps must be a list."))
 	steps = [_step(i, s) for i, s in enumerate(template["steps"] if steps is None else steps, start=1)]

@@ -149,7 +149,8 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			{"agent": self.agent.name, "routine": other, "title": "Quotation follow-up", "steps": NOTE_STEPS},
 		)
 		self.assertIn("already have a routine with this title", message)
-		self.update(routine=other, title="Second", steps=NOTE_STEPS)
+		# Something must change (a call that changes nothing parks no card); its own title is kept.
+		self.update(routine=other, title="Second", steps=NOTE_STEPS, ask_first=True)
 		self.assertEqual(frappe.db.get_value(ROUTINE, other, "title"), "Second")
 
 	def test_a_routine_of_another_agent_is_refused(self):
@@ -390,6 +391,16 @@ class TestPartialChangeFromTheMainChat(UpdateCase):
 			],
 		)
 
+	def test_a_setting_the_call_clears_is_cleared_at_confirm(self):
+		# The merge is for the model's call only: the sealed call is final, so a cleared timezone
+		# does not come back from the stored row at the card or at Confirm.
+		frappe.db.set_value(ROUTINE, self.name, "timezone", "Asia/Kolkata", update_modified=False)
+		card, sealed, _r = self.update(routine=self.name, trigger={"timezone": ""})
+		self.assertNotIn("timezone", sealed["trigger"])
+		self.assertTrue(card["diff"], "the card shows the change it makes")
+		self.assertFalse(self.stored().timezone)
+		self.assertEqual(self.stored().cron, "0 9 * * 1-5")
+
 	def test_a_trigger_without_its_type_keeps_the_stored_kind(self):
 		self.update(routine=self.name, trigger={"cron": "0 10 * * 1"})
 		self.assertEqual((self.stored().trigger_type, self.stored().cron), ("schedule", "0 10 * * 1"))
@@ -599,6 +610,13 @@ class TestMainChatRefusalsTeachTheRoute(UpdateCase):
 class TestWhereToSwitchOn(UpdateCase):
 	"""After a save the model offered "say the word and I'll switch it on" and then called the
 	own-chat ``on`` action from the main chat. The note now says where it is switched on."""
+
+	def setUp(self):
+		super().setUp()
+		from jarvis.tools import _own_records
+
+		# A mark left by an earlier test would read as an agent's chat.
+		frappe.flags.pop(_own_records.CONFIRM_FLAG, None)
 
 	def test_a_main_chat_save_says_the_person_switches_it_on_in_routines(self):
 		out = self.tool("save_routine", agent=self.agent.name, title="Fresh", steps=NOTE_STEPS)

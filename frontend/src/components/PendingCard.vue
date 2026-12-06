@@ -867,7 +867,8 @@ function tableNote(t) {
 			     no diff and shows the new title and what it was. -->
 			<template v-if="card.action === 'update' && card.diff?.length">
 				<div v-for="(d, i) in card.diff" :key="'rd' + i" class="jv-pcard-kv">
-					<span>{{ d.label }}</span><b>{{ d.from }} → {{ d.to }}</b>
+					<span>{{ d.label }}</span
+					><b>{{ d.from }} → {{ d.to }}</b>
 				</div>
 			</template>
 			<template v-else-if="card.action === 'update'">
