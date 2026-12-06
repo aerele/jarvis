@@ -33,6 +33,7 @@ _NOT_SETTABLE = (
 	"version",
 	"next_run_at",
 	"needs_fix",
+	"failed_runs",
 )
 
 
