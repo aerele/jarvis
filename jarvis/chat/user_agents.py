@@ -96,11 +96,12 @@ BUILDER_TOOLS = AGENT_BUILDER_TOOLS + ROUTINE_TOOLS
 # Amendments 24: every agent reads and changes its own settings from its own web chat. Never
 # picked, never stored in ``tools_json``; a reserved block like the memory pair.
 SETTINGS_TOOLS = ("my_settings",)
-# BASE-11 (M-120, base design 6b "Task goals"): the runtime's own goal tools, in the self group of
-# every agent. They are NOT Jarvis tools: never prefixed, never in ``effective_tools`` (so never in
-# ``tool_refusal`` or a routine), they ride beside the list like the web names (``goal_tools``).
-# House rule HR-13 (``agent_persona.GOALS``) says how to use them. The site config switch
-# ``jarvis_agent_goals`` turns them off without a deploy (default on).
+# BASE-11 (M-120, base design 6b "Task goals", wave 15): the runtime's own goal tools, in the self
+# group of an agent on the claude-cli runtime only (``goal_tools``, ``goals_runtime_ok``). They are
+# NOT Jarvis tools: never prefixed, never in ``effective_tools`` (so never in ``tool_refusal`` or a
+# routine), they ride beside the list like the web names. House rule HR-13
+# (``agent_persona.GOALS``) goes out with them. The site config switch ``jarvis_agent_goals``
+# turns them off at the next push (default on).
 GOAL_TOOLS = ("get_goal", "create_goal", "update_goal")
 GOALS_CONF = "jarvis_agent_goals"
 # Wave 15: goals ship on the claude-cli runtime only (``goals_runtime_ok``). A Claude plan row's

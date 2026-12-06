@@ -96,3 +96,4 @@ jarvis.patches.v2_35_agents_files_always_on
 jarvis.patches.v2_36_agents_app_list
 jarvis.patches.v2_36_routines_deterministic
 jarvis.patches.v2_37_agent_own_skills
+jarvis.patches.v2_38_agent_goal_tools
