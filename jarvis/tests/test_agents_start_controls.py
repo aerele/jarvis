@@ -324,6 +324,20 @@ class TestStartControls(KindsCase):
 		self.assertEqual(self.stored(name).cron, "30 18 15 * *")
 		self.assertEqual(data["schedule"]["simple"]["repeat"], "monthly")
 
+	def test_a_submit_or_cancel_event_needs_a_submittable_type(self):
+		name = self.routine(enabled=False)
+		for event in ("on_submit", "on_cancel"):
+			said = self.refused(lambda: self.set(name, "document_event", {"doctype": "ToDo", "event": event}))
+			self.assertIn("cannot be submitted", said)
+		self.set(name, "document_event", {"doctype": "Sales Invoice", "event": "on_submit"})
+
+	def test_a_list_of_week_days_reads_in_words_on_the_list_too(self):
+		name = self.routine(enabled=False)
+		data = self.set(
+			name, "schedule", {"repeat": "weekly", "time": "18:00", "days": ["Thursday", "Monday"]}
+		)
+		self.assertTrue(data["when"].startswith("Every Monday and Thursday at "))
+
 	def test_bad_schedules_are_refused(self):
 		name = self.routine(enabled=False)
 		cases = (

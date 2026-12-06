@@ -21,6 +21,7 @@ import frappe
 CUSTOM = "On a custom schedule"
 DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 _NUMBER = re.compile(r"\d{1,2}")
+_DAY_LIST = re.compile(r"[0-7](,[0-7])+")
 _STEP = re.compile(r"\*/(\d{1,2})")
 # Names that are the same clock under two spellings.
 _SAME_ZONE = {"Asia/Calcutta": "Asia/Kolkata"}
@@ -92,6 +93,10 @@ def _describe(f: list[str], hour12: bool) -> str | None:
 			return f"Every weekday at {at}"
 		if _in_range(dow, 7):
 			return f"Every {DAYS[int(dow) % 7]} at {at}"
+		if _DAY_LIST.fullmatch(dow):
+			names = [DAYS[int(d) % 7] for d in dow.split(",")]
+			if len(set(names)) == len(names):
+				return f"Every {', '.join(names[:-1])} and {names[-1]} at {at}"
 		return None
 	if dow == "*" and _in_range(dom, 31) and int(dom) >= 1:
 		return f"On the {_ordinal(int(dom))} of every month at {at}"

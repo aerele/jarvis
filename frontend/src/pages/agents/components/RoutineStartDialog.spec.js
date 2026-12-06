@@ -93,6 +93,16 @@ async function choose(w, value) {
 	await flushPromises();
 }
 const save = (w) => w.find("[data-save]");
+// The Field control is a Combobox: the option is pressed by its label.
+async function pickField(w, fieldname, at = 0) {
+	const label = FIELDS.fields.find((f) => f.fieldname === fieldname).label;
+	const box = w.findAll("[data-row-field]")[at];
+	await box
+		.findAll(".opt")
+		.find((o) => o.text() === label)
+		.trigger("click");
+	await flushPromises();
+}
 
 beforeEach(() => {
 	Object.values(api).forEach((f) => f.mockReset());
@@ -142,6 +152,7 @@ describe("RoutineStartDialog", () => {
 	});
 
 	it("saves a record change with the server's event name and no rows", async () => {
+		api.getStartFields.mockResolvedValue({ ...FIELDS, submittable: true });
 		const w = await open(start());
 		api.setRoutineStart.mockResolvedValue(start("document_event"));
 		await choose(w, "document_event");
@@ -213,6 +224,91 @@ describe("RoutineStartDialog", () => {
 		expect(w.find("[data-start-custom]").exists()).toBe(false);
 		expect(w.text()).toContain("Add at least one condition.");
 	});
+
+	it("a refused save that kept the condition says to set a new one; the words go on any change", async () => {
+		api.getStartFields.mockResolvedValue({ ...FIELDS, submittable: true });
+		const w = await open(
+			start("document_event", {
+				record_event: {
+					doctype: "Task",
+					event: "after_insert",
+					condition: {},
+					filter: { custom: true, text: "Odd condition" },
+				},
+			})
+		);
+		await w.find("[data-start-event]").setValue("on_update");
+		api.setRoutineStart.mockRejectedValue(new Error("The condition cannot be used."));
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(w.text()).toContain("The condition cannot be used.");
+		expect(w.find("[data-start-kept]").text()).toBe("Set a new condition to go on.");
+		await w.find("[data-replace-condition]").trigger("click");
+		await flushPromises();
+		expect(w.text()).not.toContain("The condition cannot be used.");
+		expect(w.find("[data-start-kept]").exists()).toBe(false);
+	});
+
+	it("offers Submitted and Cancelled only for a record type that can be submitted", async () => {
+		const w = await open(
+			start("document_event", {
+				record_event: {
+					doctype: "Task",
+					event: "after_insert",
+					condition: null,
+					filter: null,
+				},
+			})
+		);
+		const events = () =>
+			w
+				.find("[data-start-event]")
+				.findAll("option")
+				.map((o) => o.text());
+		expect(events()).toEqual(["Created", "Saved"]);
+		const kept = await open(
+			start("document_event", {
+				record_event: {
+					doctype: "Task",
+					event: "on_submit",
+					condition: null,
+					filter: null,
+				},
+			})
+		);
+		expect(
+			kept
+				.find("[data-start-event]")
+				.findAll("option")
+				.map((o) => o.text())
+		).toEqual(["Created", "Saved", "Submitted"]);
+		api.getStartFields.mockResolvedValue({ ...FIELDS, submittable: true });
+		const can = await open(
+			start("document_event", {
+				record_event: {
+					doctype: "Task",
+					event: "after_insert",
+					condition: null,
+					filter: null,
+				},
+			})
+		);
+		expect(can.find("[data-start-event]").findAll("option")).toHaveLength(4);
+	});
+
+	it("a state routine says how often Jarvis checks, from the server's number", async () => {
+		const w = await open(
+			start("state_reached", {
+				state: {
+					doctype: "Task",
+					condition: {},
+					filter: { custom: false, rows: [], text: "" },
+					every_minutes: 15,
+				},
+			})
+		);
+		expect(w.find("[data-state-every]").text()).toContain("Jarvis checks every 15 minutes.");
+	});
 });
 
 describe("RoutineStartDialog: condition rows", () => {
@@ -230,7 +326,7 @@ describe("RoutineStartDialog: condition rows", () => {
 		);
 		const rows = w.findAll("[data-start-row]");
 		expect(rows).toHaveLength(2);
-		expect(rows[0].find("[data-row-field]").element.value).toBe("status");
+		expect(rows[0].find("[data-row-field] input").element.value).toBe("status");
 		expect(rows[0].find("[data-row-one]").element.value).toBe("Overdue");
 		expect(rows[1].find("[data-row-op]").element.value).toBe("greater_than");
 		expect(rows[1].find("[data-row-one]").element.value).toBe("100");
@@ -285,16 +381,16 @@ describe("RoutineStartDialog: condition rows", () => {
 				.findAll("option")
 				.map((o) => o.text());
 		expect(labels()).toEqual(["is", "is not", "is one of", "is set", "changed"]);
-		await w.find("[data-row-field]").setValue("done");
+		await pickField(w, "done");
 		expect(labels()).toEqual(["is", "changed"]);
-		await w.find("[data-row-field]").setValue("total");
+		await pickField(w, "total");
 		expect(labels()).toEqual(["is", "is not", "is more than", "is set", "changed"]);
 		// "changed" is offered only on a record change
 		await choose(w, "state_reached");
 		await w.find("[data-start-doctype] .opt").trigger("click");
 		await flushPromises();
 		await w.find("[data-add-row]").trigger("click");
-		await w.find("[data-row-field]").setValue("subject");
+		await pickField(w, "subject");
 		expect(labels()).toEqual(["is", "is not", "is one of", "is set"]);
 	});
 
@@ -304,7 +400,7 @@ describe("RoutineStartDialog: condition rows", () => {
 		await w.find("[data-start-doctype] .opt").trigger("click");
 		await flushPromises();
 		await w.find("[data-add-row]").trigger("click");
-		await w.find("[data-row-field]").setValue("subject");
+		await pickField(w, "subject");
 		await w.find("[data-row-op]").setValue("is_set");
 		expect(w.find("[data-row-value]").exists()).toBe(false);
 		api.setRoutineStart.mockResolvedValue(start("document_event"));
@@ -323,7 +419,7 @@ describe("RoutineStartDialog: condition rows", () => {
 		await w.find("[data-start-doctype] .opt").trigger("click");
 		await flushPromises();
 		await w.find("[data-add-row]").trigger("click");
-		await w.find("[data-row-field]").setValue("subject");
+		await pickField(w, "subject");
 		await w.find("[data-row-op]").setValue("is_one_of");
 		await w.find("[data-row-list]").setValue("a, b ,, c");
 		api.setRoutineStart.mockResolvedValue(
@@ -342,7 +438,7 @@ describe("RoutineStartDialog: condition rows", () => {
 			{ field: "subject", op: "is_one_of", value: ["a", "b", "c"] },
 		]);
 		await w.find("[data-add-row]").trigger("click");
-		await w.find("[data-row-field]").setValue("status");
+		await pickField(w, "status");
 		await w.find("[data-row-op]").setValue("is_one_of");
 		expect(save(w).attributes("disabled")).toBeDefined();
 		await w.findAll("[data-row-choices] .check")[1].setValue(true);
@@ -426,7 +522,10 @@ describe("RoutineStartDialog: schedule", () => {
 		await w.find("[data-sched-repeat]").setValue("monthly");
 		await w.find("[data-sched-dom]").setValue("40");
 		expect(save(w).attributes("disabled")).toBeDefined();
+		await w.find("[data-sched-dom]").setValue("31");
+		expect(w.find("[data-sched-dom-note]").text()).toBe("Months with fewer days are skipped.");
 		await w.find("[data-sched-dom]").setValue("15");
+		expect(w.find("[data-sched-dom-note]").exists()).toBe(false);
 		api.setRoutineStart.mockResolvedValue(sched(daily));
 		await save(w).trigger("click");
 		await flushPromises();
@@ -472,11 +571,15 @@ describe("RoutineStartDialog: schedule", () => {
 		expect(save(w).attributes("disabled")).toBeDefined();
 		// only the holiday choice changes: the stored schedule is kept
 		await w.find("[data-sched-skip] .check").setValue(true);
+		expect(save(w).attributes("disabled")).toBeDefined();
+		expect(w.text()).toContain("Pick a holiday list.");
+		await w.find("[data-sched-holiday] .opt").trigger("click");
 		api.setRoutineStart.mockResolvedValue(sched(daily));
 		await save(w).trigger("click");
 		await flushPromises();
 		expect(api.setRoutineStart).toHaveBeenLastCalledWith("r1", "schedule", {
 			skip_holidays: 1,
+			holiday_list: "Task",
 		});
 		// a new Repeat replaces it
 		await w.find("[data-sched-repeat]").setValue("weekdays");
