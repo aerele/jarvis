@@ -446,6 +446,9 @@ scheduler_events = {
 			# SLC-T2: sweep the "state reached" routines that are due (every 15 min each,
 			# bounded per tick; one indexed query when none are due).
 			"jarvis.agents.trigger_state.run_state_sweeps",
+			# SLC-T4: poll the app-event routines that are due (every 5 min each, at most
+			# 10 per site; one indexed query when none are due).
+			"jarvis.agents.trigger_apps.poll_app_events",
 		],
 		"*/2 * * * *": [
 			"jarvis.chat.turn_recovery.recover_pending_turns",

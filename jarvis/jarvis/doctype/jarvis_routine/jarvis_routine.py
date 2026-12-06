@@ -22,7 +22,7 @@ DOCTYPE = "Jarvis Routine"
 AGENT = "Jarvis User Agent"
 MAX_ITEMS = 50
 MAX_MODEL_CALLS = 60
-TRIGGERS = ("manual", "schedule", "document_event", "state_reached", "webhook")
+TRIGGERS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
 EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # ``needs_fix``: the migration's note on a routine whose step is not clear (Amendments 35); it
 # clears itself when the steps pass the checks again. ``failed_runs``: failed runs in a row
@@ -148,7 +148,9 @@ class JarvisRoutine(NotRenamable, Document):
 		self.trigger_type = self.trigger_type or "manual"
 		if self.trigger_type not in TRIGGERS:
 			frappe.throw(
-				_("Pick how the routine starts: manual, schedule, document event, state reached or web call.")
+				_(
+					"Pick how the routine starts: manual, schedule, document event, state reached, web call or app event."
+				)
 			)
 		if self.trigger_type == "schedule":
 			self._validate_schedule()
@@ -162,6 +164,10 @@ class JarvisRoutine(NotRenamable, Document):
 			from jarvis.agents import trigger_webhook
 
 			trigger_webhook.validate(self)
+		if self.trigger_type == "app_event":
+			from jarvis.agents import trigger_apps
+
+			trigger_apps.validate(self)
 		if self.event_condition and str(self.event_condition).strip():
 			self._validate_condition_shape()
 

@@ -120,7 +120,7 @@
    "fieldname": "trigger_type",
    "fieldtype": "Select",
    "label": "Starts",
-   "options": "manual\nschedule\ndocument_event\nstate_reached\nwebhook",
+   "options": "manual\nschedule\ndocument_event\nstate_reached\nwebhook\napp_event",
    "default": "manual"
   },
   {
@@ -257,7 +257,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 14:20:00.000000",
+ "modified": "2026-12-06 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",

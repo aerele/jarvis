@@ -288,6 +288,11 @@ def refresh_schedule(doc) -> None:
 
 		trigger_state.refresh(doc)  # its sweep time and what it saw (SLC-T2)
 		return
+	if doc.trigger_type == "app_event":
+		from jarvis.agents import trigger_apps
+
+		trigger_apps.refresh(doc)  # its poll time, cursor and seen ids (SLC-T4)
+		return
 	on = cint(doc.enabled) and doc.trigger_type == "schedule" and doc.cron
 	before = doc.get_doc_before_save()
 	if not on:
