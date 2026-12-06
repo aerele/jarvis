@@ -234,3 +234,10 @@ class TestTryReasons(base.BuilderCase):
 		self.assertIn("save_routine", note)
 		self.assertIn("routine=r-1", note)
 		self.assertNotIn("\u2014", note)
+
+
+class TestRoutineUpdateGuide(base.BuilderCase):
+	def test_the_guide_names_the_update_and_stays_under_its_cap(self):
+		guide = builder.guide_text()
+		self.assertLess(len(guide), 8000)
+		self.assertIn("save again with `routine=", guide)

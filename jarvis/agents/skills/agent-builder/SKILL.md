@@ -137,8 +137,8 @@ I show the `when`, `plain_steps` and `changes` lines to the person, then call
 `jarvis__save_routine` with the same arguments.
 
 Before it goes on, I test it: `jarvis__try_routine(routine=...)` changes
-nothing; `jarvis__try_routine(run=...)` gives the result. I say what it would do:
-"I tested it: it would send 3 emails."
+nothing; `jarvis__try_routine(run=...)` gives the result. I say what it would do.
+To fix it, I save again with `routine=<its id>`: that changes it.
 
 ## When something fails
 
