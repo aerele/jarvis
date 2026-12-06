@@ -568,6 +568,20 @@ function tableNote(t) {
 			<div class="jv-pc-kv">
 				<span>Memory</span><b>{{ card.memory ? "On" : "Off" }}</b>
 			</div>
+			<div v-if="card.web !== undefined && (card.web_changed || card.action === 'create')" class="jv-pc-kv">
+				<span>Web search</span><b>{{ card.web ? "On" : "Off" }}</b>
+			</div>
+			<div v-if="card.avatar?.changed" class="jv-pc-kv">
+				<span>Avatar</span><b>{{ card.avatar.shape }}, {{ card.avatar.color }}</b>
+			</div>
+			<template v-if="card.apps?.changed && card.apps.count">
+				<div class="jv-pc-kv">
+					<span>Apps</span><b>{{ card.apps.count }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(a, i) in card.apps.items" :key="'p' + i">{{ a.label || a.key }}</li>
+				</ul>
+			</template>
 			<template v-if="card.tools.changed">
 				<!-- A level (Amendments 15): its label and plain lines, never tool names.
 				     The level fully determines the tools, and the call carries the level. -->
