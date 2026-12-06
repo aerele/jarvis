@@ -307,6 +307,34 @@ class TestGoalSync(UserAgentCase):
 		# A push admin did not take changes nothing on the runtime.
 		self.assertIs(user_agent_sync.goals_sent(), False)
 
+	def test_an_error_after_an_accepted_send_still_records_the_tools(self):
+		# Review point 2: the record is written at the send, not after the bookkeeping.
+		agent = self.make_agent(synced=False)
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=True),
+			patch(
+				"jarvis.admin_client.post_push_user_agents", return_value={"user_agents": [agent.agent_id]}
+			),
+			patch.object(user_agent_sync, "_record_success", side_effect=RuntimeError("late")),
+			patch.object(frappe.db, "commit"),
+			patch.object(frappe.db, "rollback"),
+		):
+			user_agent_sync.run_sync()
+		self.assertIs(user_agent_sync.goals_sent(), True)
+
+	def test_the_sweep_pushes_when_nobody_knows_what_went_out(self):
+		# Not known may mean tools on the runtime: one push settles it, whatever the site gives.
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		self.make_agent()
+		self.sync.reset_mock()
+		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+
 	def test_the_sweep_sends_the_tools_once_the_pool_is_applied(self):
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)

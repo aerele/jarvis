@@ -246,7 +246,8 @@ def goals_verdict() -> bool:
 
 
 def goals_sent() -> bool | None:
-	"""Whether the last push admin took carried the goal tools; None when not known."""
+	"""Whether the last push admin took carried the goal tools; None when not known (a caller
+	that would take tools away counts that as "may be on the runtime")."""
 	got = frappe.cache.get_value(GOALS_SENT_KEY, expires=True)
 	return None if got is None else bool(cint(got))
 
@@ -467,11 +468,8 @@ def run_sync(again: bool = False) -> None:
 		if not acquired:
 			_record_failure("apply_in_progress")
 			return
-		sent: dict = {}
 		try:
-			_record_success(*_send_until_settled(sent))
-			if "goals" in sent:
-				frappe.cache.set_value(GOALS_SENT_KEY, int(sent["goals"]))
+			_record_success(*_send_until_settled())
 		except Exception as exc:
 			frappe.db.rollback()
 			code = classify(exc)
@@ -520,9 +518,10 @@ def retry_pending() -> None:
 
 def _goals_drift() -> bool:
 	"""The last push admin took carried the goal tools and the site gives none now, or the
-	other way round. Not known (no push recorded yet) is no drift."""
+	other way round. Not known (no push recorded, or redis lost) is drift: the tools may be on
+	the runtime, so one push settles it (and records it)."""
 	sent = goals_sent()
-	return sent is not None and sent != bool(user_agents.goals_on() and goals_verdict())
+	return sent is None or sent != bool(user_agents.goals_on() and goals_verdict())
 
 
 def _sweep_due() -> bool:
@@ -769,7 +768,7 @@ def _check_skill_caps(skills: list[str], skill_files: list[dict]) -> None:
 		)
 
 
-def _send_until_settled(sent: dict | None = None) -> tuple[list, dict, list, dict]:
+def _send_until_settled() -> tuple[list, dict, list, dict]:
 	"""Send, and send again while the set changed during the send. At most
 	_MAX_SENDS sends of up to 180 s each, inside the job's TIMEOUT_S. Returns
 	``(last sent, admin's answer, the set as it stands after that send, notes)``; a set
@@ -778,7 +777,8 @@ def _send_until_settled(sent: dict | None = None) -> tuple[list, dict, list, dic
 	A host that refuses ``model``, ``skills`` or ``telegram`` (a typed 409) refuses the
 	whole push, so every agent carrying that key is sent again without it and noted
 	(``notes``: agent id to code), and the rest go through. Such a retry is not a send of
-	a changed set. ``sent["goals"]``: whether the last payload admin took carried the goal tools."""
+	a changed set. Each send admin takes records at once whether it carried the goal tools
+	(``GOALS_SENT_KEY``), so a later error cannot leave a wrong belief."""
 	from jarvis import admin_client
 
 	strip: dict = {}
@@ -806,8 +806,7 @@ def _send_until_settled(sent: dict | None = None) -> tuple[list, dict, list, dic
 			payload = build_payload(strip, gone, left_out, stack_notes, seen)
 			continue
 		sends += 1
-		if sent is not None:
-			sent["goals"] = seen.get("goals", False)
+		frappe.cache.set_value(GOALS_SENT_KEY, int(bool(seen.get("goals"))))
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
 		gone, left_out, stack_notes = set(), {}, {}
 		_take_marks()
