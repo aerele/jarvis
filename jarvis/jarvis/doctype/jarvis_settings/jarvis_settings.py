@@ -501,9 +501,9 @@ def _note_goal_push(settings, *, answered: bool) -> None:
 		if landed:
 			# In a worker: durable before the POST, so a reconcile running meanwhile reads it.
 			_commit_terminal_sync_status()
-	except Exception:
-		if _inside_a_save():
-			raise  # the save's own writes fail with it (see _write_settings_fields)
+	except Exception as e:
+		if _is_write_conflict(e) and _inside_a_save():
+			raise  # the transaction is gone: the save's own writes fail with it
 		landed = False
 	if not landed:
 		import frappe as _frappe
@@ -1357,10 +1357,14 @@ class JarvisSettings(Document):
 
 			try:
 				on_goal_runtime_changed(before, self)
-			except Exception:
-				# Never fails an LLM settings save. Safe: the gate compares the stored record
-				# with the current pool (user_agents.pool_applied_ok), so a pool change already
-				# reads "not applied"; the sweep pushes the agents.
+			except Exception as e:
+				# A write conflict (1020 / 1213) has aborted the whole transaction server-side:
+				# the save must fail with it, or it would report "saved" with its writes gone.
+				if _is_write_conflict(e):
+					raise
+				# Anything else never fails an LLM settings save. Safe: the gate compares the
+				# stored record with the current pool (user_agents.pool_applied_ok), so a pool
+				# change already reads "not applied"; the sweep pushes the agents.
 				frappe.log_error(title="Jarvis: goal gate step of a settings save failed")
 		# #731: runs BEFORE the unified-LLM early returns below so a settings save
 		# that both reconfigures the LLM and disables the wiki still scrubs.
@@ -1486,7 +1490,8 @@ class JarvisSettings(Document):
 
 		for field in user_agents.GOAL_POOL_FIELDS:
 			if self.meta.has_field(field):
-				self.set(field, frappe.db.get_single_value(self.doctype, field, cache=False) or "")
+				stored = frappe.db.get_single_value(self.doctype, field, cache=False)
+				self.set(field, stored if isinstance(stored, str) else "")
 
 	def _agent_min_model_flip(self) -> str | None:
 		"""``"on"`` / ``"off"`` when this save flips enforce_agent_min_model, else None."""

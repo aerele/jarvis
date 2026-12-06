@@ -672,9 +672,13 @@ def forget_pool_applied() -> None:
 	save, so a save that rolls back rolls this back. Never fails the save: the fingerprint
 	check in ``pool_applied_ok`` already refuses a record of another pool, so a failed write
 	here is logged, not unsafe."""
+	from jarvis.chat import txn
+
 	try:
 		frappe.db.set_single_value(SETTINGS, APPLIED_FP, "", update_modified=False)
-	except Exception:
+	except Exception as e:
+		if txn.is_write_conflict(e):
+			raise  # the save's transaction is gone: the save fails with it
 		frappe.log_error(title="Jarvis: goal gate record not lowered", message=frappe.get_traceback())
 
 
