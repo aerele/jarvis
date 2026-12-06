@@ -77,9 +77,7 @@ SEES_NONE = "There is nothing there now. New items will start this routine."
 # A poll whose answer has no usable list any more (the app changed it): the owner is told once
 # after this many in a row; the routine stays on and keeps polling.
 BAD_POLLS_BEFORE_NOTE = 3
-CHANGED_ANSWER = (
-	"it could not find a list of items in what {0} sends back any more. Pick another thing to watch"
-)
+CHANGED_ANSWER = "it can no longer find a list of items in what {0} sends back"
 
 
 class SourceError(Exception):
