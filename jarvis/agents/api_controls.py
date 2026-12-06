@@ -9,7 +9,8 @@ The switch lives in ``Jarvis Settings`` (``agents_paused``, ``agents_paused_by``
 ``agents_paused_at``). The admission door (``door._gate``) and the agent tool limiter
 (``user_agents.tool_refusal``) read it fresh on every call, so a pause applies to the
 next chat turn, routine start, channel message and tool call. A pause also stops every
-routine run still queued, running or waiting for an answer. Each change leaves an
+routine run still queued or running; a run waiting for an answer keeps waiting and its
+approval is refused until the agents are back on. Each change leaves an
 ``Info`` comment on Jarvis Settings: who, when, on or off, and the reason if given.
 
 The Activity list reads ``Jarvis Agent Write``: one metadata row per ERP write, stamped
@@ -35,6 +36,9 @@ MANAGER = "System Manager"
 MAX_REASON = 140
 RUN = "Jarvis Routine Run"
 PAUSED_RUN = "Stopped: all agents were paused on this site."
+# A run waiting for its owner's answer keeps waiting: its approval is refused while paused
+# (``routine_ask.decide``), and it can be approved once the agents are back on.
+STOP_STATUSES = ("queued", "running")
 REALTIME_EVENT = "jarvis_agents_paused"
 
 AGENT_WRITE = "Jarvis Agent Write"
@@ -136,13 +140,13 @@ def _field_present() -> bool:
 
 
 def _stop_active_runs() -> int:
-	"""Stop every routine run that is queued, running or waiting for an answer, as its
+	"""Stop every routine run that is queued or running, as its
 	own person (``runner.stop`` allows only the run person). A running job sees the new
 	status before its next step and stops there. Returns how many runs were stopped."""
 	from jarvis.agents import runner
 
 	# system context: an emergency stop of every person's runs by a System Manager
-	runs = frappe.get_all(RUN, filters={"status": ["in", list(runner.ACTIVE)]}, fields=["name", "run_user"])
+	runs = frappe.get_all(RUN, filters={"status": ["in", list(STOP_STATUSES)]}, fields=["name", "run_user"])
 	stopped = 0
 	for row in runs:
 		savepoint = f"agents_pause_{frappe.generate_hash(length=8)}"

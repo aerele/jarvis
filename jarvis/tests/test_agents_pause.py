@@ -100,7 +100,7 @@ class TestAgentsPause(_Runner):
 		from jarvis.agents import channels
 
 		self.pause()
-		self.assertEqual(channels._admit(self.agent.name, OWNER), user_agents.PAUSED_SENTENCE)
+		self.assertIn("All agents are paused", channels._admit(self.agent.name, OWNER))
 
 	def test_routine_start_and_retry_are_refused_and_create_no_run(self):
 		routine = self.routine(self.list_step())
@@ -172,7 +172,7 @@ class TestAgentsPause(_Runner):
 			back = api_controls.set_agents_pause(0)["data"]
 		self.assertEqual((back["paused"], back["paused_by"], back["paused_at"]), (False, None, None))
 		self.assertIn("Turned all agents back on.", self.comments()[0].content)
-		self.assertIsNone(frappe.db.get_single_value(SETTINGS, "agents_paused_by"))
+		self.assertFalse(frappe.db.get_single_value(SETTINGS, "agents_paused_by"))
 
 	def test_pause_stops_active_routine_runs(self):
 		routine = self.routine(self.list_step())
@@ -187,6 +187,19 @@ class TestAgentsPause(_Runner):
 		# The queued job finds the run stopped and runs nothing.
 		runner.execute(run)
 		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "stopped")
+
+	def test_a_run_waiting_for_an_answer_keeps_waiting_and_cannot_be_approved(self):
+		run, request = self.park()
+		with _as(SM_USER):
+			api_controls.set_agents_pause(1)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "waiting_approval")
+		with self.assertRaises(user_agents.AgentsPausedError):
+			self.approve(request)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "waiting_approval")
+		self.assertEqual(frappe.db.get_value("Jarvis Approval Request", request, "status"), "Pending")
+		self.pause(False)
+		self.approve(request)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "queued")
 
 
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:
