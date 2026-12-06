@@ -181,6 +181,13 @@ def self_card_text(card) -> str:
 		when = trigger.get("text") or ""
 		if when:
 			lines.append(f"When: {html.escape(str(when))}")
+		# Every trigger setting that changes when it runs, as on the web card.
+		if trigger.get("schedule_custom") and trigger.get("cron"):
+			lines.append(f"Schedule: {html.escape(str(trigger['cron']))}")
+		if trigger.get("holidays"):
+			lines.append(html.escape(str(trigger["holidays"])))
+		if trigger.get("condition"):
+			lines.append(f"Only if: {html.escape(str(trigger['condition']))}")
 		lines += [f"{i}. {html.escape(str(step))}" for i, step in enumerate(card.get("steps") or [], 1)]
 		lines += [html.escape(str(w)) for w in card.get("will") or []]
 		lines.append("Saved switched off.")

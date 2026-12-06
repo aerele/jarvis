@@ -889,6 +889,9 @@ function tableNote(t) {
 			<div v-if="card.trigger.condition" class="jv-pcard-kv">
 				<span>Only if</span><b>{{ card.trigger.condition }}</b>
 			</div>
+			<div v-if="card.trigger.holidays" class="jv-pcard-kv">
+				<span>Holidays</span><b>{{ card.trigger.holidays }}</b>
+			</div>
 			<div class="jv-pcard-kv"><span>Steps</span></div>
 			<ol class="jv-pcard-list">
 				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>

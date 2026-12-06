@@ -536,13 +536,25 @@ def _draft(name: str, values: dict) -> None:
 		doc.validate()
 
 
+# How a stored routine starts, for the kinds set on its own screen. Never "by hand" for a start
+# that is not by hand: a kind not named here gets an honest generic line.
+OTHER_STARTS = {
+	"state_reached": "When a record reaches the state set on its screen",
+	"webhook": "When its web address is called",
+	"app_event": "When a connected app sends the event set on its screen",
+}
+UNKNOWN_START = "Started another way. Open the routine to see how."
+
+
 def _when(trigger: dict) -> str:
 	kind = trigger.get("type") or "manual"
+	if kind == "manual":
+		return "Only when run by hand"
 	if kind == "schedule":
 		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
 	if kind == "document_event":
 		return "When a record changes"
-	return "Only when run by hand"
+	return OTHER_STARTS.get(kind, UNKNOWN_START)
 
 
 def _when_row(row) -> str:

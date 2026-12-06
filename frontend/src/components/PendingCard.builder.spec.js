@@ -283,6 +283,16 @@ describe.each([
 		expect(text).toContain('{"title": "Open"}');
 	});
 
+	it("says which holidays a schedule skips, and nothing when it skips none", () => {
+		const card = routineCard({
+			trigger: { ...routineCard().trigger, holidays: "Skips the holidays in Office 2026" },
+		});
+		expect(mount(Card, { props: { card } }).text()).toContain(
+			"Skips the holidays in Office 2026"
+		);
+		expect(mount(Card, { props: { card: routineCard() } }).text()).not.toContain("Holidays");
+	});
+
 	it("renders a step label as text, never as markup", () => {
 		const card = routineCard({ steps: ["<img src=x onerror=alert(1)>"] });
 		const w = mount(Card, { props: { card } });

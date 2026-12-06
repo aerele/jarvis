@@ -185,7 +185,26 @@ TRIGGER_KEYS = (
 )
 # Trigger settings that are text (a number or a list there is a plain refusal).
 TRIGGER_TEXT_KEYS = ("type", "cron", "timezone", "holiday_list", "event_doctype", "event")
-EVENT_WORDS = {"after_insert": "is created", "on_update": "is saved", "on_submit": "is submitted"}
+EVENT_WORDS = {
+	"after_insert": "is created",
+	"on_update": "is saved",
+	"on_submit": "is submitted",
+	"on_cancel": "is cancelled",
+}
+# The trigger kinds the builder writes and can describe on its card. A routine that starts by a
+# web call, a state or an app event is set up on its own screen, where its address is shown.
+BUILDER_TRIGGERS = ("manual", "schedule", "document_event")
+OTHER_TRIGGER_KIND = (
+	"The trigger type must be manual, schedule or document_event. A start by web call, by a "
+	"record reaching a state or by an app event is set on the routine's screen on the Agents page."
+)
+# The trigger settings each kind uses. A set value of another kind's setting is refused: it would
+# be saved but shown on no card.
+KIND_KEYS = {
+	"manual": (),
+	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list"),
+	"document_event": ("event_doctype", "event", "event_condition"),
+}
 # BLD-2 (M-130): the must-have facts before a draft. The builder reads the ERP first,
 # pre-picks what it can and asks only the missing ones, at most ``MAX_ASKED``, on one
 # ``jarvis-ask`` card. ``type`` is the card's question type; ``choices`` are starting
@@ -832,7 +851,7 @@ UPDATE_PROPOSED = (
 	"Nothing is saved. Saving changes the routine {0} (same id and run history) and switches it off."
 )
 # Triggers the builder makes and can describe; a routine started another way is not changed here.
-UPDATE_TRIGGERS = ("manual", "schedule", "document_event")
+UPDATE_TRIGGERS = BUILDER_TRIGGERS
 UPDATE_OTHER_TRIGGER = (
 	"The builder can change only a routine that runs by hand, on a schedule or when a record changes."
 )
@@ -899,7 +918,12 @@ def _with_stored(spec: dict, target) -> dict:
 			"event": target.event,
 			"event_condition": target.event_condition,
 		}
-		spec["trigger"] = {k: v for k, v in trigger.items() if v not in (None, "", 0)}
+		# Only the settings of the stored kind: a left-over setting of another kind does nothing
+		# and is not carried into the update.
+		kept = KIND_KEYS.get(trigger["type"], ())
+		spec["trigger"] = {
+			k: v for k, v in trigger.items() if (k == "type" or k in kept) and v not in (None, "", 0)
+		}
 	if spec.get("ask_first") is None:
 		spec["ask_first"] = cint(target.ask_first)
 	return spec
@@ -1192,6 +1216,7 @@ def _routine_draft(user: str, spec: dict) -> dict:
 			frappe.throw(_(self_routines.CHANGED))
 		spec = _with_stored(spec, target)
 	steps, trigger, title, ask_first = _plan(spec)
+	_check_kind(trigger.get("type") or "manual")  # the model's, a template's or the stored one
 	rows = [
 		{
 			"step_no": n,
@@ -1352,33 +1377,63 @@ def _trigger_of(given, base: dict) -> dict:
 	condition = given.get("event_condition")
 	if condition is not None and not isinstance(condition, str | dict):
 		frappe.throw(_('The condition must be a JSON object of field filters, like {"status": "Open"}.'))
+	kind = given.get("type") or "manual"
+	_check_kind(kind)
+	foreign = sorted(k for k, v in given.items() if k != "type" and k not in KIND_KEYS[kind] and v)
+	if foreign:
+		frappe.throw(
+			_("A {0} trigger does not take {1}. Remove them, or pick another trigger type.").format(
+				kind, ", ".join(foreign)
+			)
+		)
 	return dict(given)
 
 
+def _check_kind(kind) -> None:
+	"""Refuse a trigger kind the builder does not write (web call, state, app event, any other)."""
+	if kind not in BUILDER_TRIGGERS:
+		frappe.throw(_(OTHER_TRIGGER_KIND))
+
+
 def _trigger_values(trigger: dict) -> dict:
-	condition = trigger.get("event_condition")
+	"""The routine fields of ``trigger``: only the settings of its kind are kept."""
+	kind = trigger.get("type") or "manual"
+	kept = KIND_KEYS.get(kind, ())
+
+	def value(key):
+		return trigger.get(key) if key in kept else None
+
+	condition = value("event_condition")
 	if isinstance(condition, dict):
 		condition = json.dumps(condition, sort_keys=True)
 	return {
-		"trigger_type": trigger.get("type") or "manual",
-		"cron": trigger.get("cron"),
-		"timezone": trigger.get("timezone"),
-		"skip_holidays": cint(trigger.get("skip_holidays")),
-		"holiday_list": trigger.get("holiday_list"),
-		"event_doctype": trigger.get("event_doctype"),
-		"event": trigger.get("event"),
+		"trigger_type": kind,
+		"cron": value("cron"),
+		"timezone": value("timezone"),
+		"skip_holidays": cint(value("skip_holidays")),
+		"holiday_list": value("holiday_list"),
+		"event_doctype": value("event_doctype"),
+		"event": value("event"),
 		"event_condition": condition,
 	}
 
 
 def _when_words(values: dict) -> str:
+	"""When the routine starts, in plain words. Raises for a kind or event it cannot describe:
+	a card never falls back to "runs by hand" for a start it does not know."""
 	kind = values["trigger_type"]
+	if kind == "manual":
+		return "Only when the person runs it"
 	if kind == "schedule":
 		return schedule_text.plain(values["cron"], values.get("timezone"))[0]
 	if kind == "document_event":
-		happens = EVENT_WORDS.get(values["event"]) or f"is changed ({values['event']})"
+		happens = EVENT_WORDS.get(values.get("event"))
+		if not happens:
+			frappe.throw(
+				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
+			)
 		return f"When a {values['event_doctype']} {happens}"
-	return "Only when the person runs it"
+	frappe.throw(_(OTHER_TRIGGER_KIND))
 
 
 def _plain_steps(rows: list[dict]) -> list[str]:
@@ -1687,9 +1742,12 @@ def _trigger_card(values: dict) -> dict:
 		"doctype": "",
 		"event": "",
 		"condition": "",
+		"holidays": "",
 	}
 	if kind == "schedule":
 		out.update(cron=values["cron"], timezone=values.get("timezone") or get_system_timezone())
+		if cint(values.get("skip_holidays")) and values.get("holiday_list"):
+			out["holidays"] = f"Skips the holidays in {values['holiday_list']}"
 		out["schedule_text"], out["schedule_custom"] = schedule_text.plain(
 			values["cron"], values.get("timezone")
 		)
