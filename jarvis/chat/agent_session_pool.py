@@ -110,7 +110,7 @@ _POOL_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
-def checkout(gateway_url: str) -> Iterator[AgentSession]:
+def checkout(gateway_url: str, *, wait_s: float | None = None) -> Iterator[AgentSession]:
 	"""Acquire a healthy AgentSession for ``gateway_url``.
 
 	Hands out any free pooled session (healthchecked, reconnected in
@@ -120,6 +120,10 @@ def checkout(gateway_url: str) -> Iterator[AgentSession]:
 	context exits. On ``AgentUnreachableError`` inside the block the
 	entry is evicted (next checkout reconnects); other exceptions
 	return the entry to the pool intact.
+
+	``wait_s``: wait at most this long for a slot at the cap, then raise
+	``AgentUnreachableError`` (code ``pool-wait-timeout``). None (every
+	caller but a quick read) waits as long as it takes.
 	"""
 	# A pool hit never calls connect, so a copy restored under another site name on
 	# a shared bench would reuse the real site's sockets. One Single read per checkout.
@@ -127,7 +131,7 @@ def checkout(gateway_url: str) -> Iterator[AgentSession]:
 
 	site_pin.assert_not_copy()
 	group = _get_or_create_group(gateway_url)
-	entry = _acquire_entry(group)
+	entry = _acquire_entry(group, wait_s)
 	evict_on_exit = False
 	try:
 		yield entry.session
@@ -148,13 +152,14 @@ def checkout(gateway_url: str) -> Iterator[AgentSession]:
 			_close_quietly(entry.session)
 
 
-def _acquire_entry(group: _GatewayGroup) -> _PooledEntry:
+def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _PooledEntry:
 	"""Claim a free entry, create one below the cap, or wait for a slot.
 
 	Returns an entry already marked ``in_use`` whose session passed the
 	healthcheck (reconnected in place when stale). Raises
 	``AgentUnreachableError`` if a needed connect fails - after
-	releasing the reserved slot so waiters retry."""
+	releasing the reserved slot so waiters retry. ``wait_s``: see ``checkout``."""
+	deadline = None if wait_s is None else time.monotonic() + wait_s
 	while True:
 		create_new = False
 		with group.cond:
@@ -165,7 +170,13 @@ def _acquire_entry(group: _GatewayGroup) -> _PooledEntry:
 				group.connecting += 1
 				create_new = True
 			else:
-				group.cond.wait()
+				if deadline is None:
+					group.cond.wait()
+					continue
+				left = deadline - time.monotonic()
+				if left <= 0:
+					raise AgentUnreachableError("no agent session free in time", code="pool-wait-timeout")
+				group.cond.wait(timeout=left)
 				continue
 
 		if create_new:

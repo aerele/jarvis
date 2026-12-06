@@ -347,17 +347,20 @@ class TestGoalSync(UserAgentCase):
 
 
 class FakeGateway:
-	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded."""
+	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded. ``fails``
+	(a number): the first so many reads raise ``error``; without it every read does."""
 
-	def __init__(self, row=None, error=None):
+	def __init__(self, row=None, error=None, fails=None):
 		self.row = row
 		self.error = error
+		self.fails = fails
 		self.described = []
 		self.cleared = []
+		self.waits = []
 
 	def describe_session(self, key, *, timeout_s=5):
 		self.described.append((key, timeout_s))
-		if self.error:
+		if self.error and (self.fails is None or len(self.described) <= self.fails):
 			raise self.error
 		return self.row
 
@@ -366,7 +369,8 @@ class FakeGateway:
 		return {"status": "cleared"}
 
 	@contextmanager
-	def checkout(self, gateway_url):
+	def checkout(self, gateway_url, *, wait_s=None):
+		self.waits.append(wait_s)
 		yield self
 
 
@@ -395,7 +399,10 @@ class TestChatGoalEndpoints(UserAgentCase):
 		self._start(patch.object(user_agents_api, "_gateway_url", return_value=AGENT_URL))
 		return fake
 
-	def read(self, user=OWNER, conversation=None):
+	def read(self, user=OWNER, conversation=None, kept=False):
+		"""``kept``: let the 5 s answer cache serve; by default each read asks the gateway."""
+		if not kept:
+			frappe.cache.delete_value(user_agents_api.GOAL_CACHE_KEY.format(conversation or self.conv))
 		with _as(user):
 			return user_agents_api.get_chat_goal(conversation or self.conv)
 
@@ -443,8 +450,53 @@ class TestChatGoalEndpoints(UserAgentCase):
 
 		for error in (AgentUnreachableError("down"), TimeoutError("slow"), RuntimeError("boom")):
 			with self.subTest(error=type(error).__name__):
-				self.gateway(error=error)
-				self.assertEqual(self.read(), {"goal": None})
+				fake = self.gateway(error=error)
+				# "Could not read" is never "no goal": the chat keeps the pill it has.
+				self.assertEqual(self.read(), {"goal": None, "unknown": True})
+				# Tried twice within the budget, each wait for a connection bounded.
+				self.assertEqual(len(fake.described), 2)
+				self.assertTrue(
+					all(w is not None and w <= user_agents_api.GOAL_READ_BUDGET_S for w in fake.waits)
+				)
+
+	def test_a_stale_connection_is_retried_once(self):
+		# The live cold read: a pooled connection the gateway closed while idle fails the first
+		# try (and is dropped); the second try reads the goal.
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		fake = self.gateway(row={"goal": GOAL}, error=AgentUnreachableError("agent WS closed"), fails=1)
+		self.assertEqual(self.read()["goal"]["status"], "active")
+		self.assertEqual(len(fake.described), 2)
+
+	def test_a_failed_read_is_not_kept_and_a_known_answer_is(self):
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		self.gateway(error=AgentUnreachableError("down"))
+		self.assertEqual(self.read(kept=True), {"goal": None, "unknown": True})
+		fake = self.gateway(row={"goal": GOAL})
+		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
+		self.assertEqual(len(fake.described), 1)
+		# Kept for a few seconds: the next read does not ask the gateway.
+		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
+		self.assertEqual(len(fake.described), 1)
+		# Ending the goal drops what was kept.
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		fake.row = {"key": self.key}
+		self.assertEqual(self.read(kept=True), {"goal": None})
+
+	def test_the_pool_wait_is_bounded_when_asked(self):
+		from jarvis.chat import agent_session_pool as pool
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		group = pool._GatewayGroup(gateway_url="ws://full")
+		group.entries = [
+			pool._PooledEntry(session=None, last_used=0, gateway_url="ws://full", in_use=True)
+			for _ in range(pool.POOL_MAX_PER_GATEWAY)
+		]
+		with self.assertRaises(AgentUnreachableError) as raised:
+			pool._acquire_entry(group, 0.05)
+		self.assertEqual(raised.exception.code, "pool-wait-timeout")
 
 	def test_a_normal_chat_reads_null_without_a_gateway_call(self):
 		fake = self.gateway(row={"goal": GOAL})
