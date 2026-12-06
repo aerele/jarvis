@@ -657,7 +657,7 @@ class TestStartControls(KindsCase):
 		real = frappe.has_permission
 
 		def may(readable):
-			def check(doctype, *args, **kwargs):
+			def check(doctype=None, *args, **kwargs):
 				if doctype == "Holiday List":
 					return readable
 				return real(doctype, *args, **kwargs)
