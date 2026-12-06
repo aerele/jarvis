@@ -1510,3 +1510,8 @@ has_permission.update(
 		"Jarvis Agent Stack Version": f"{_STACK_VERSION_DT}.has_permission",
 	}
 )
+
+# Site templates (TPL-2 S1): the owner's own templates, plus templates shared with the person.
+_TEMPLATE_DT = "jarvis.jarvis.doctype.jarvis_agent_template.jarvis_agent_template"
+permission_query_conditions["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.get_permission_query_conditions"
+has_permission["Jarvis Agent Template"] = f"{_TEMPLATE_DT}.has_permission"

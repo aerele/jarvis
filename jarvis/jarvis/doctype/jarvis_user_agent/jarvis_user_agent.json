@@ -37,6 +37,8 @@
   "files_enabled",
   "web_enabled",
   "money_cap",
+  "template_id",
+  "template_version",
   "telegram_section",
   "telegram_enabled",
   "telegram_bot_token",
@@ -292,6 +294,22 @@
    "description": "BASE-6: an amount in the company's currency. A change whose amount (grand total, else paid amount, in the company's currency) is above this always waits for the owner's answer, even in a routine that runs by itself. A change whose amount cannot be read that way (another currency with no company total, or a submittable record with a different total) also waits. 0 = off."
   },
   {
+   "fieldname": "template_id",
+   "fieldtype": "Data",
+   "label": "Made from template",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The id of the site template this agent was made from. A display stamp only: a template change never changes this agent."
+  },
+  {
+   "fieldname": "template_version",
+   "fieldtype": "Int",
+   "label": "Template version",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The template's version when this agent was made. A display stamp only."
+  },
+  {
    "fieldname": "telegram_section",
    "fieldtype": "Section Break",
    "label": "Telegram"
@@ -542,7 +560,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 20:30:00.000000",
+ "modified": "2026-12-07 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

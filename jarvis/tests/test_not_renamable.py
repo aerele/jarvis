@@ -90,9 +90,11 @@ NOT_RENAMABLE = (
 	"Jarvis Computer Session",
 	"Jarvis Computer Action",
 	"Jarvis Web Action",
+	"Jarvis Agent Template",
 )
 
 NOT_RENAMABLE_CHILD = (
+	"Jarvis Agent Template Access",
 	"Jarvis Agent Allowed Role",
 	"Jarvis Agent Allowed User",
 	"Jarvis Connector Action",

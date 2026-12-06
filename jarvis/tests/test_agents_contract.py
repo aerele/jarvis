@@ -41,8 +41,27 @@ FIELDS = {
 		"computer_ask_first",
 		"computer_sites_mode",
 		"web_enabled",
+		"template_id",
+		"template_version",
 	),
 	"Jarvis User Agent Access": ("principal_type", "principal"),
+	"Jarvis Agent Template": (
+		"template_name",
+		"template_id",
+		"summary",
+		"origin",
+		"visibility",
+		"access",
+		"version",
+		"framework_version",
+		"source_agent",
+		"snapshot_json",
+		"stripped_json",
+		"lint_json",
+		"made_count",
+		"checksum",
+	),
+	"Jarvis Agent Template Access": ("principal_type", "principal"),
 	"Jarvis User Agent Connector Action": ("connector", "action"),
 	"Jarvis Agent Memory": ("agent", "user", "content", "version"),
 	"Jarvis Routine": (
@@ -167,6 +186,13 @@ ENDPOINTS = {
 		"confirm_site_login",
 	),
 	"api_web": ("list_web_activity",),
+	"site_templates.api": (
+		"list_templates",
+		"get_template",
+		"set_template_access",
+		"delete_template",
+		"export_template",
+	),
 }
 
 # (doctype, the field that names the person a row belongs to)

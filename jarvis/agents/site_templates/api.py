@@ -1,0 +1,160 @@
+"""Site templates API: the Agents page's Templates list and the template dialog (design 8, U8).
+
+Every endpoint is POST, returns ``{"ok": True, "data": ...}`` or throws, and refuses inside a
+tool call (design 7): a template holds another person's brief and skills, which reach a model
+only through the builder's fenced path (S3). A template the caller may not see, and one that
+does not exist, get the same words (``sharing.NOT_FOUND``) on every endpoint. Writes need the
+OWNER. "Save as template" and "Make from template" happen in the builder chat (S2, S3), not here.
+"""
+
+from __future__ import annotations
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import cint, get_fullname
+
+from jarvis.agents import access as agent_access
+from jarvis.agents.site_templates import sharing, store, strip
+from jarvis.chat import user_agents
+from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
+
+TEMPLATE = sharing.TEMPLATE
+_CARD_FIELDS = [
+	"name",
+	"owner",
+	"template_id",
+	"template_name",
+	"summary",
+	"origin",
+	"visibility",
+	"version",
+	"made_count",
+	"framework_version",
+	"snapshot_json",
+	"creation",
+]
+
+
+def _ok(data) -> dict:
+	return {"ok": True, "data": data}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def list_templates() -> dict:
+	"""``data``: [TemplateCard], the caller's own templates (oldest first), then the ones
+	shared with them. An empty list while custom agents are off."""
+	refuse_in_tool_dispatch()
+	if not user_agents.is_enabled():
+		return _ok([])
+	user = frappe.session.user
+	own = frappe.get_list(TEMPLATE, filters={"owner": user}, fields=_CARD_FIELDS, order_by="creation asc")
+	cards = [_card(row, mine=True) for row in own]
+	if agent_access.person_ok(user):
+		cards += [_card(row, mine=False) for row in sharing.shared_rows(user, _CARD_FIELDS)]
+	return _ok(cards)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_template(name: str) -> dict:
+	"""``data``: TemplateView, the template's card and what it holds. The owner also gets
+	``source_agent``, ``access`` and ``findings``."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	user = frappe.session.user
+	store.readable_row(name, user)
+	row = frappe.db.get_value(TEMPLATE, name, [*_CARD_FIELDS, "stripped_json"], as_dict=True)
+	mine = row.owner == user
+	view = {**_card(row, mine=mine), **_contents(_json(row.snapshot_json, {}))}
+	view["stripped"] = _json(row.stripped_json, [])
+	if mine:
+		doc = frappe.get_cached_doc(TEMPLATE, name)  # the owner's own row, with its access rows
+		view["source_agent"] = doc.source_agent or None
+		view["access"] = [
+			{"principal_type": r.principal_type, "principal": r.principal} for r in doc.get("access") or []
+		]
+		view["findings"] = _json(doc.lint_json, [])
+	return _ok(view)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def set_template_access(name: str, visibility: str, access: list | str | None = None) -> dict:
+	"""Private, or Shared with ``access`` = ``[{principal_type: User|Role, principal}]``. Owner
+	only. A role that reaches everyone on the site needs a Jarvis admin. ``data``:
+	TemplateView."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	rows = _json(access, []) if isinstance(access, str) else access or []
+	store.set_access(frappe.session.user, name, visibility, rows)
+	return get_template(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def delete_template(name: str) -> dict:
+	"""Delete the caller's template. Agents made from it stay as they are. ``data``: ``{name}``."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	store.delete(frappe.session.user, name)
+	return _ok({"name": name})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def export_template(name: str) -> dict:
+	"""``data``: the portable form (``store.export``): ``{format, template_id, template_name,
+	summary, version, framework_version, checksum, snapshot}``. System Manager, for a template
+	they can read."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	return _ok(store.export(frappe.session.user, name))
+
+
+# --------------------------------------------------------------------------- #
+# shapes
+# --------------------------------------------------------------------------- #
+def _card(row, *, mine: bool) -> dict:
+	snapshot = _json(row.snapshot_json, {})
+	return {
+		"name": row.name,
+		"template_id": row.template_id,
+		"template_name": row.template_name,
+		"summary": row.summary or "",
+		"origin": row.origin,
+		"visibility": row.visibility,
+		"version": cint(row.version),
+		"made_count": cint(row.made_count),
+		"framework_version": row.framework_version,
+		"mine": mine,
+		"owner": row.owner,
+		"by": get_fullname(row.owner),
+		"counts": {
+			"skills": len(snapshot.get("skills") or []),
+			"routines": len(snapshot.get("routines") or []),
+			"questions": len(snapshot.get("questions") or []),
+		},
+	}
+
+
+def _contents(snapshot: dict) -> dict:
+	snapshot = strip.clean(snapshot)
+	return {
+		"agent": snapshot["agent"],
+		"skills": snapshot["skills"],
+		"routines": snapshot["routines"],
+		"questions": snapshot["questions"],
+	}
+
+
+def _json(raw, default):
+	if not raw:
+		return default
+	try:
+		value = json.loads(raw) if isinstance(raw, str) else raw
+	except ValueError:
+		return default
+	return value if isinstance(value, type(default)) else default
