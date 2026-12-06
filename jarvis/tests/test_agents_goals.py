@@ -278,7 +278,7 @@ class TestGoalSync(UserAgentCase):
 		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
 		for stamp in (
 			lambda doc: js._stamp_pool_applied_ok(doc, {"status": "applied", "unchanged": True}),
-			lambda doc: js._stamp_converged_ok(doc, is_pool=True),
+			lambda doc: js._stamp_converged_ok(doc, is_pool=True, pushed=True),
 		):
 			with (
 				patch.object(js, "_write_settings_fields", return_value=True),
@@ -295,6 +295,35 @@ class TestGoalSync(UserAgentCase):
 				# A stamp that did not land records nothing.
 				self.assertFalse(stamp(mixed))
 				self.assertTrue(user_agents.pool_applied_ok())
+
+	def test_the_gate_refresh_asks_for_one_apply_only_on_an_all_claude_pool(self):
+		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
+
+		with patch.object(js, "request_resync", return_value="pool") as resync:
+			with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+				self.assertEqual(user_agent_sync.refresh_goal_gate(), "")
+			resync.assert_not_called()
+			with patch.object(user_agents, "goals_runtime_ok", return_value=True):
+				self.assertEqual(user_agent_sync.refresh_goal_gate(), "pool")
+			resync.assert_called_once()
+
+	def test_a_converge_stamp_without_the_pushed_doc_only_lowers(self):
+		# A reconcile or a poller reads settings that may be newer than the apply: it may say
+		# "not all Claude plan", never "all Claude plan".
+		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
+
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		with (
+			patch.object(js, "_write_settings_fields", return_value=True),
+			patch.object(js, "_commit_terminal_sync_status"),
+		):
+			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
+			self.assertTrue(js._stamp_converged_ok(claude, is_pool=True))
+			self.assertFalse(user_agents.pool_applied_ok())
+			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+			self.assertTrue(js._stamp_converged_ok(mixed, is_pool=True))
+			self.assertFalse(user_agents.pool_applied_ok())
 
 	def test_a_push_records_whether_it_carried_the_tools(self):
 		agent = self.make_agent(synced=False)

@@ -260,6 +260,23 @@ def repush_all() -> int:
 	return len(push_all_again())
 
 
+def refresh_goal_gate() -> str:
+	"""Bench helper: the goal tools need a record that the runtime's pool is all Claude plan
+	(``user_agents.pool_applied_ok``), written only by a pool apply. After a deploy or a lost
+	redis there is none, so every agent is pushed without the goal tools until the next apply.
+	This asks for that apply now (``jarvis_settings.request_resync``, the Resync button's verb;
+	an unchanged pool is a no-op apply) when the pool is all Claude plan and goals are on; its
+	stamp writes the record, and the sweep then pushes the agents with the tools. Run it with
+	``bench --site <site> execute jarvis.chat.user_agent_sync.refresh_goal_gate``; returns the
+	leg queued, or "" when nothing is asked."""
+	from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import request_resync
+
+	if not (user_agents.is_enabled() and user_agents.goals_on() and user_agents.goals_runtime_ok(fresh=True)):
+		return ""
+	# get_single to call request_resync, which calls the doc's own enqueue methods.
+	return request_resync(frappe.get_single(user_agents.SETTINGS))
+
+
 def on_connector_changed(doc, method=None) -> None:
 	"""A connector was added, removed or switched on or off. Whether a level agent has the
 	connected-app tools depends on the site having an enabled connector

@@ -599,12 +599,18 @@ def goals_runtime_ok(settings=None, *, fresh: bool = False) -> bool:
 POOL_APPLIED_KEY = "jarvis:user_agents_sweep:pool_all_claude"
 
 
-def record_pool_applied(settings) -> None:
+def record_pool_applied(settings, *, may_raise: bool = True) -> None:
 	"""Called where a pool apply is stamped ok (``jarvis_settings._stamp_pool_applied_ok`` and
-	``_stamp_converged_ok``), with the settings that apply pushed: remembers whether the
-	runtime's pool is now all Claude plan. Never raises into the stamp."""
+	``_stamp_converged_ok``): remembers whether the runtime's pool is now all Claude plan.
+	``may_raise`` only where ``settings`` is the very doc the push was built from (the pool
+	worker); a stamp that reads settings later (a reconcile, a poller) may only lower the
+	record, never raise it, since a save after the push is not on the runtime yet. Never
+	raises into the stamp."""
 	try:
-		frappe.cache.set_value(POOL_APPLIED_KEY, int(goals_runtime_ok(settings)))
+		ok = goals_runtime_ok(settings)
+		if ok and not may_raise:
+			return
+		frappe.cache.set_value(POOL_APPLIED_KEY, int(ok))
 	except Exception:
 		frappe.logger("jarvis.agents").warning("goal gate: applied pool not recorded", exc_info=True)
 

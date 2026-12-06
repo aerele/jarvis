@@ -436,7 +436,7 @@ def _write_settings_fields(settings, fields: dict) -> bool:
 	return False
 
 
-def _stamp_converged_ok(settings, *, is_pool: bool) -> bool:
+def _stamp_converged_ok(settings, *, is_pool: bool, pushed: bool = False) -> bool:
 	"""Record a converged apply as a terminal success. last_sync_status keeps the
 	literal "ok" prefix (the _pool_sync_is_redundant dedup gate + the onboarding
 	poller both key off it); the durable evidence-of-successful-apply marker
@@ -472,15 +472,17 @@ def _stamp_converged_ok(settings, *, is_pool: bool) -> bool:
 	if not _write_settings_fields(settings, fields):
 		return False
 	_commit_terminal_sync_status()
-	_record_goal_pool(settings)
+	# Goal gate: only a caller holding the settings it pushed (``pushed``) may say the pool
+	# is all Claude plan; the others read settings that may be newer than the apply.
+	_record_goal_pool(settings, may_raise=pushed)
 	return True
 
 
-def _record_goal_pool(settings) -> None:
+def _record_goal_pool(settings, *, may_raise: bool = True) -> None:
 	"""BASE-11 goal gate: the pool this apply pushed is the runtime's now (user_agents)."""
 	from jarvis.chat.user_agents import record_pool_applied
 
-	record_pool_applied(settings)
+	record_pool_applied(settings, may_raise=may_raise)
 
 
 def _converge_via_admin(
@@ -489,6 +491,7 @@ def _converge_via_admin(
 	is_pool: bool,
 	deadline_s: float = _POOL_CONVERGE_DEADLINE_S,
 	interval_s: float = _POOL_CONVERGE_INTERVAL_S,
+	pushed: bool = False,
 ) -> bool:
 	"""Poll admin get_connection until chat_readiness == "Ready" (bounded by
 	deadline_s). On Ready: stamp the terminal success markers and return True. On
@@ -513,7 +516,7 @@ def _converge_via_admin(
 		_refresh_db_snapshot()
 		state, _reason = _admin_chat_readiness()
 		if state == "Ready":
-			return _stamp_converged_ok(settings, is_pool=is_pool)
+			return _stamp_converged_ok(settings, is_pool=is_pool, pushed=pushed)
 		if _frappe.flags.in_test or _time.monotonic() + interval_s >= deadline:
 			return False
 		_time.sleep(interval_s)
@@ -2853,7 +2856,7 @@ def _enqueued_sync_via_admin_pool(
 					terminal_written = True  # preserve this status past the finally backstop
 					return
 				if _is_applying_result(result) or status != "applied":
-					if not _converge_via_admin(settings, is_pool=True):
+					if not _converge_via_admin(settings, is_pool=True, pushed=True):
 						_write_settings_fields(settings, {"last_sync_status": _PENDING_APPLYING_STATUS})
 						_commit_terminal_sync_status()
 					terminal_written = True
@@ -2940,7 +2943,7 @@ def _enqueued_sync_via_admin_pool(
 				# chat_readiness == "Ready" (stamps the success markers on a hit);
 				# otherwise record PENDING (not failed) and let the */5 reconcile
 				# finish it. Only genuine auth/validation/rate-limit stay terminal.
-				if not _converge_via_admin(settings, is_pool=True):
+				if not _converge_via_admin(settings, is_pool=True, pushed=True):
 					_write_settings_fields(
 						settings,
 						{
