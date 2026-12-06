@@ -35,6 +35,23 @@ class EngineCase(_Runner):
 			return None  # a bare rollback would end the test's own transaction
 
 		self._start(patch.object(frappe.db, "rollback", side_effect=rollback))
+		# Registered last, so it runs first: before the settings snapshot's restore commits.
+		self.addCleanup(self._wipe)
+
+	def _wipe(self):
+		"""What a commit in the code under test (or the settings restore) could keep."""
+		runs = frappe.get_all(RUN, filters={"run_user": OWNER}, pluck="name")
+		if runs:
+			frappe.db.delete(RUN_STEP, {"run": ["in", runs]})
+			frappe.db.delete("Jarvis Approval Request", {"routine_run": ["in", runs]})
+			frappe.db.delete("Jarvis Agent Write", {"provenance_name": ["in", runs]})
+			frappe.db.delete(RUN, {"name": ["in", runs]})
+		routines = frappe.get_all(ROUTINE, filters={"routine_owner": OWNER}, pluck="name")
+		if routines:
+			frappe.db.delete("Jarvis Routine Step", {"parent": ["in", routines]})
+			frappe.db.delete(ROUTINE, {"name": ["in", routines]})
+		frappe.db.delete("ToDo", {"description": ["like", f"{self.marker}%"]})
+		frappe.db.delete("Notification Log", {"for_user": OWNER, "subject": ["like", "%AF routine%"]})
 
 	def pause(self, on: bool = True):
 		frappe.db.set_single_value(SETTINGS, user_agents.PAUSE_FLAG, 1 if on else 0)
@@ -386,14 +403,23 @@ class TestOverCap(EngineCase):
 
 	def test_the_company_currency_total_is_compared_when_there_is_one(self):
 		doc = _PricedDoc("Sales Invoice")
-		doc.data.update({"grand_total": 100.0, "base_grand_total": 8300.0, "currency": "USD"})
+		doc.data.update(
+			{"company": "_Test Company", "grand_total": 100.0, "base_grand_total": 8300.0, "currency": "USD"}
+		)
 		with patch.object(frappe, "get_cached_value", return_value="INR"):
 			self.assertEqual(plan._read_amount(doc), (8300.0, "INR"))
-		doc.data["base_grand_total"] = 0
-		self.assertEqual(plan._read_amount(doc), (100.0, "USD"))
+			# No base total and a foreign total: not compared, so the change asks.
+			doc.data["base_grand_total"] = 0
+			self.assertEqual(plan._read_amount(doc), (None, None))
+			# No base total, the company's own currency: the plain total.
+			doc.data["currency"] = "INR"
+			self.assertEqual(plan._read_amount(doc), (100.0, "INR"))
 		paid = _PricedDoc("Payment Entry", fields=("paid_amount",))
 		paid.data["paid_amount"] = 700
 		self.assertEqual(plan._read_amount(paid), (700.0, None))
+		paid.data.update({"company": "_Test Company", "paid_from_account_currency": "USD"})
+		with patch.object(frappe, "get_cached_value", return_value="INR"):
+			self.assertEqual(plan._read_amount(paid), (None, None))
 
 	def test_a_calculation_that_fails_gives_no_amount(self):
 		def broken(doctype):

@@ -1015,16 +1015,24 @@ def _priced_doc(tool: str, doctype: str, args: dict):
 
 
 def _read_amount(doc) -> tuple[float | None, str | None]:
+	"""The amount in company currency: the base total when the record has one and it is set,
+	else the plain total when the record's own currency is the company's (or not known). A
+	total in another currency with no base total is not compared: ``(None, None)``, so the
+	change asks (a foreign amount must never pass the cap by its smaller number)."""
 	meta = doc.meta
 	company = _company_currency(doc)
+	own = doc.get("currency") or doc.get("paid_from_account_currency")
 	for field in MONEY_FIELDS:
 		if not meta.has_field(field):
 			continue
 		base = f"base_{field}"
 		if meta.has_field(base) and frappe.utils.flt(doc.get(base)):
-			return frappe.utils.flt(doc.get(base)), company or doc.get("currency")
-		if doc.get(field) not in (None, ""):
-			return frappe.utils.flt(doc.get(field)), doc.get("currency") or company
+			return frappe.utils.flt(doc.get(base)), company
+		if doc.get(field) in (None, ""):
+			continue
+		if own and company and own != company:
+			return None, None
+		return frappe.utils.flt(doc.get(field)), company or own
 	return None, None
 
 

@@ -22,7 +22,7 @@ from jarvis.chat.pending_actions import _execute
 from jarvis.tests._pending_action_helpers import OWNER, as_user, fake_dispatch
 from jarvis.tests.test_draft_card_edit import MARK, _DraftCase
 from jarvis.tests.test_filebox_held import PARTY
-from jarvis.tests.test_held_edit_create import _EditBase, _missing
+from jarvis.tests.test_held_edit_create import _EditBase
 from jarvis.tests.test_pending_confirm import _Base as _ConfirmBase
 
 AGENT = "stand-in-agent"
@@ -131,8 +131,7 @@ class TestLegacyConfirmPaused(_AgentCard, _ConfirmBase):
 
 class TestEditAndCreatePaused(_AgentCard, _EditBase):
 	def test_a_held_card_of_a_user_agent_is_not_claimed_while_paused(self):
-		name = self.park_args(_missing())
-		conv = frappe.db.get_value("Jarvis Pending Action", name, "conversation")
+		name, conv = self.held_missing()
 		self.agent_of(conv)
 		with self.paused():
 			res = self.edit(name, {"supplier_type": "Company"})
@@ -142,7 +141,7 @@ class TestEditAndCreatePaused(_AgentCard, _EditBase):
 		self.assertFalse(frappe.db.exists("Supplier", {"supplier_name": PARTY}))
 
 	def test_a_held_card_of_the_file_box_is_never_paused(self):
-		name = self.park_args(_missing())
+		name, _conv = self.held_missing()
 		seen = self.scopes()
 		with self.paused():
 			res = self.edit(name, {"supplier_type": "Company"})
