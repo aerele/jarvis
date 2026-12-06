@@ -429,11 +429,13 @@ GOAL_UNKNOWN_CACHE_S = 8
 # ``GOAL_END_READ_S`` of it, so the clear keeps time.
 GOAL_END_BUDGET_S = 10.0
 GOAL_END_READ_S = 5.0
-# At most this many goal reads and ends at once per person (each holds a web worker up to its
-# budget). The counter lives a little longer than the longest budget, so a worker killed in the
-# middle frees its slot.
+# At most this many goal reads at once per person, and this many ends (each holds a web worker
+# up to its budget). An end has its own counter, so slow reads never refuse it. Each counter
+# lives a little longer than the longest budget, so a worker killed in the middle frees its slot.
 GOAL_READS_AT_ONCE = 2
+GOAL_ENDS_AT_ONCE = 1
 GOAL_BUSY_KEY = "jarvis:agent_chat_goal_busy:{0}"
+GOAL_END_BUSY_KEY = "jarvis:agent_chat_goal_end_busy:{0}"
 GOAL_BUSY_TTL_S = int(max(GOAL_READ_BUDGET_S, GOAL_END_BUDGET_S)) + 5
 UNKNOWN_GOAL = {"goal": None, "unknown": True}
 
@@ -484,10 +486,10 @@ def get_chat_goal(conversation: str) -> dict:
 	return out
 
 
-def _take_read_slot(busy: str) -> bool:
-	"""One of the person's ``GOAL_READS_AT_ONCE`` slots (a counter with a TTL a little over the
-	longest budget, ``GOAL_BUSY_TTL_S``, so a worker killed mid-read frees its slot). Redis down:
-	no cap.
+def _take_read_slot(busy: str, cap: int = GOAL_READS_AT_ONCE) -> bool:
+	"""One of the person's ``cap`` slots of the counter ``busy`` (``GOAL_READS_AT_ONCE`` reads,
+	or ``GOAL_ENDS_AT_ONCE`` ends), a counter with a TTL a little over the longest budget,
+	``GOAL_BUSY_TTL_S``, so a worker killed mid-read frees its slot. Redis down: no cap.
 
 	F-A5: the TTL is set only when the counter is created, in the same MULTI as the count
 	(``SET NX EX`` then ``INCR``; any Redis version), so a refused try never renews a count that
@@ -503,7 +505,7 @@ def _take_read_slot(busy: str) -> bool:
 			frappe.cache.expire(busy, GOAL_BUSY_TTL_S)
 	except Exception:
 		return True
-	if taken > GOAL_READS_AT_ONCE:
+	if taken > cap:
 		_give_read_slot(busy)
 		return False
 	return True
@@ -531,7 +533,7 @@ def end_chat_goal(conversation: str) -> dict:
 
 	Returns ``{"ok": True}``, or ``{"ok": False, "reason": str}`` when the agent cannot be
 	reached in ``GOAL_END_BUDGET_S`` (the read and the clear together), or the person already
-	has ``GOAL_READS_AT_ONCE`` goal reads or ends running.
+	has ``GOAL_ENDS_AT_ONCE`` end running (its own counter: goal reads never refuse an end).
 
 	At most 20 calls a minute per chat and caller address (``rate_limit``, as ``get_chat_goal``;
 	only the owner may end, so per chat is per person)."""
@@ -543,8 +545,8 @@ def end_chat_goal(conversation: str) -> dict:
 	key = _agent_session_key(conv)
 	if not key:
 		return {"ok": True}
-	busy = frappe.cache.make_key(GOAL_BUSY_KEY.format(frappe.session.user))
-	if not _take_read_slot(busy):
+	busy = frappe.cache.make_key(GOAL_END_BUSY_KEY.format(frappe.session.user))
+	if not _take_read_slot(busy, GOAL_ENDS_AT_ONCE):
 		return {"ok": False, "reason": _goal_unreachable()}
 	try:
 		return _end_goal(conv, key, deadline)

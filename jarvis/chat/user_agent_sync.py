@@ -43,11 +43,29 @@ SWEEP_STEPS_MIN = (10, 20, 40, 60)
 # L1: whether the last push admin took carried the goal tools (1 or 0; absent: not known), for
 # ``goals_verdict`` and the sweep. Under the sweep's persistent prefix.
 GOALS_SENT_KEY = "jarvis:user_agents_sweep:goals_sent"
-# F-A1: the sweep's own back-off for asking a pool apply that writes the goal gate record
-# (``_recover_goal_gate``): at most one ask per this many seconds per site. Under the sweep's
-# persistent prefix; a lost key costs one extra ask, nothing more.
+# F-A1: the state of the sweep's asks for a pool apply that writes the goal gate record
+# (``_recover_goal_gate``), under the sweep's persistent prefix: ``{"tries": n, "at": t}``, the
+# asks made since the gate was last seen settled and the earliest time of the next one.
+# ``tries`` 0 is written whenever nothing needs help, so a missing key means a lost one (or the
+# deploy); it is then read as the late stage: one ask at once, then the slowest pace, so a lost
+# key costs one extra ask (and one more log line), nothing more.
 GATE_RECOVERY_KEY = "jarvis:user_agents_sweep:goal_gate_recovery"
-GATE_RECOVERY_S = 30 * 60
+# The wait after each ask: 30 minutes after the 1st, 2 hours after the 2nd, then 24 hours (the
+# last one repeats).
+GATE_RECOVERY_STEPS_S = (30 * 60, 2 * 3600, 24 * 3600)
+# After this many asks without a record, one Error Log line for the operator (``GATE_STUCK_TITLE``).
+GATE_RECOVERY_LOG_AFTER = 3
+# Kept well past the longest wait and renewed on each write.
+GATE_RECOVERY_KEEP_S = 7 * 24 * 3600
+GATE_STUCK_TITLE = "Jarvis: goal tools held back, pool apply not confirmed"
+GATE_STUCK_MESSAGE = (
+	"The agent sweep asked {tries} times for a pool apply that records that the runtime holds"
+	" this site's all Claude plan pool, and no apply confirmed it. User agents get no goal tools"
+	" until one does. Check: the pool sync status in Jarvis Settings (last_sync_status), the"
+	" admin push log of this site's pool (did admin apply it, did its answer come back), and"
+	" that admin answers pool pushes in time. Then run: bench --site <site> execute"
+	" jarvis.chat.user_agent_sync.refresh_goal_gate. The sweep keeps asking once every 24 hours."
+)
 # F-A3: an add of the goal tools waits while a pool push is in flight, at most this long after
 # it was asked (``last_sync_requested_at``); after that the add goes anyway.
 POOL_PUSH_WAIT_S = 30 * 60
@@ -538,6 +556,8 @@ def retry_pending() -> None:
 	settles the goal tools (``_goals_drift``) and asks for a pool apply when the goal gate has
 	no record of an applied all Claude pool (``_recover_goal_gate``, its own back-off)."""
 	if not user_agents.is_enabled():
+		# No agent on the runtime: no goal gate episode can be going on.
+		_gate_settled()
 		return
 	from frappe.utils.background_jobs import is_job_enqueued
 
@@ -573,13 +593,16 @@ def retry_pending() -> None:
 	if not waiting:
 		frappe.cache.delete_value(SWEEP_KEY)
 		return
-	if _sweep_due():
+	if _sweep_due(drift or ROWS):
 		request_sync()
 
 
 MARK = "mark"
 ASK = "ask"
 ADD = "add"
+# The sweep's reason when rows wait (no drift is read then), kept in ``SWEEP_KEY`` beside the
+# drift kinds.
+ROWS = "rows"
 
 
 def _goals_drift() -> str:
@@ -636,43 +659,90 @@ def _recover_goal_gate() -> None:
 	"""F-A1: a pool POST that admin applied but whose answer timed out converges to "ok"
 	without the goal gate record (the converge stamp may not record a pool admin never
 	answered for, security review F3), so the goal tools would stay off until the next pool
-	change. When goals are on, the pool is all Claude plan, its apply finished ("ok") and the
-	record does not name it, this asks for one pool apply (``refresh_goal_gate``), at most once
-	per ``GATE_RECOVERY_S``. It also covers a site whose user agents were off at the release
+	change. When goals are on, the pool is all Claude plan, its apply finished ("ok"), the
+	record does not name it and an enabled agent exists, this asks for one pool apply
+	(``refresh_goal_gate``). It also covers a site whose user agents were off at the release
 	patch (item 6): its first sweep after the switch-on asks.
+
+	The asks are capped (``GATE_RECOVERY_STEPS_S``): when every answer is lost (or the worker
+	is killed), the record can never be written, and each ask sets the pool status to pending,
+	re-syncs the custom and learned skills and, when admin refuses it, turns "ok" into
+	"failed". So: an ask at once, then after 30 minutes, after 2 hours, then once a day; after
+	the 3rd, one Error Log line (``GATE_STUCK_TITLE``). The count starts over once the gate
+	needs no help (``_gate_settled``): the record names the pool, the pool is not all Claude
+	plan, or goals are off.
 
 	Why this cannot record a pool the runtime does not hold: the asked apply is an ordinary
 	pool push. Its worker re-reads the current settings, blanks ``PUSHED_FP`` before the POST
 	(``goal_push_starting``), and writes ``APPLIED_FP`` only for the doc it pushed and only
 	once admin answered (``_stamp_pool_applied_ok`` / a converge with ``pushed=True``). A POST
-	that times out again leaves the record empty, and the next ask waits for the back-off.
+	that times out again leaves the record empty, and the next ask waits for its step.
 	It never takes tools away, so it never delays a removal. Never raises."""
 	try:
-		if not user_agents.goals_on():
+		if (
+			not user_agents.goals_on()
+			or user_agents.pool_applied_ok()
+			or not user_agents.goals_runtime_ok(fresh=True)
+		):
+			_gate_settled()
 			return
-		if frappe.cache.get_value(GATE_RECOVERY_KEY, expires=True):
+		got = _gate_state()
+		if got is not None and time.time() < float(got.get("at") or 0):
 			return
 		status = frappe.db.get_single_value(user_agents.SETTINGS, "last_sync_status", cache=False)
-		if not str(status or "").startswith("ok"):
+		if not str(status or "").startswith("ok") or not _any_enabled():
 			return
-		if user_agents.pool_applied_ok() or not user_agents.goals_runtime_ok(fresh=True):
-			return
-		frappe.cache.set_value(GATE_RECOVERY_KEY, 1, expires_in_sec=GATE_RECOVERY_S)
+		# A lost state (None) is read as the late stage: this ask counts as the one that logs.
+		tries = (GATE_RECOVERY_LOG_AFTER - 1 if got is None else cint(got.get("tries"))) + 1
+		wait_s = GATE_RECOVERY_STEPS_S[min(tries, len(GATE_RECOVERY_STEPS_S)) - 1]
+		_set_gate_state(tries, time.time() + wait_s)
+		if tries == GATE_RECOVERY_LOG_AFTER:
+			frappe.log_error(title=GATE_STUCK_TITLE, message=GATE_STUCK_MESSAGE.format(tries=tries))
 		refresh_goal_gate()
 	except Exception:
 		frappe.log_error(title="Jarvis: goal gate recovery failed")
 
 
-def _sweep_due() -> bool:
-	"""True when the back-off lets this sweep ask for a push, and then moves it one step on."""
+def _gate_state() -> dict | None:
+	"""The stored ``{"tries", "at"}``, or None when there is none (lost) or it has an older
+	shape (the plain 1 an earlier back-off wrote)."""
+	got = frappe.cache.get_value(GATE_RECOVERY_KEY, expires=True)
+	return got if isinstance(got, dict) else None
+
+
+def _set_gate_state(tries: int, at: float) -> None:
+	frappe.cache.set_value(GATE_RECOVERY_KEY, {"tries": tries, "at": at}, expires_in_sec=GATE_RECOVERY_KEEP_S)
+
+
+def _gate_settled() -> None:
+	"""The goal gate needs no help now: the count starts over (written only when it changes,
+	so a quiet site costs one read a sweep)."""
+	got = _gate_state()
+	if got is None or cint(got.get("tries")) or float(got.get("at") or 0):
+		_set_gate_state(0, 0)
+
+
+def _sweep_due(kind: str = ROWS) -> bool:
+	"""True when the back-off lets this sweep ask for a push, and then moves it one step on.
+
+	``kind``: why the sweep asks (``ROWS``, ``MARK``, ``ASK`` or ``ADD``), kept in the key. A
+	new kind starts the back-off over, so an add that follows a removal push (or the other
+	way) is not held 10 to 60 minutes behind the wait the other one left. No storm: the sweep
+	runs every 5 minutes, an add still waits for a pool push in flight (``_goals_drift``), and
+	a kind changes only when the state behind it does; a refusal that keeps coming keeps its
+	kind and climbs the steps. A key without a kind (older code) counts as ``ROWS``."""
 	now = time.time()
 	got = frappe.cache.get_value(SWEEP_KEY, expires=True) or {}
+	if (got.get("kind") or ROWS) != kind:
+		got = {}
 	if now < float(got.get("at") or 0):
 		return False
 	step = cint(got.get("step"))
 	wait_s = SWEEP_STEPS_MIN[min(step, len(SWEEP_STEPS_MIN) - 1)] * 60
 	# Kept a while past the longest wait, so a quiet site starts over.
-	frappe.cache.set_value(SWEEP_KEY, {"step": step + 1, "at": now + wait_s}, expires_in_sec=6 * 3600)
+	frappe.cache.set_value(
+		SWEEP_KEY, {"step": step + 1, "at": now + wait_s, "kind": kind}, expires_in_sec=6 * 3600
+	)
 	return True
 
 
@@ -923,7 +993,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	whole push, so every agent carrying that key is sent again without it and noted
 	(``notes``: agent id to code), and the rest go through. Such a retry is not a send of
 	a changed set. Each send admin takes records at once whether it carried the goal tools
-	(``GOALS_SENT_KEY``), so a later error cannot leave a wrong belief."""
+	(``GOALS_SENT_KEY``), so a later error cannot leave a wrong belief; a send with no answer
+	leaves it not known (``_goals_sent_unknown_unless``)."""
 	from jarvis import admin_client
 
 	strip: dict = {}
@@ -940,6 +1011,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	sends = attempts = 0
 	while sends < _MAX_SENDS:
 		attempts += 1
+		_goals_sent_unknown_unless(bool(seen.get("goals")))
 		try:
 			result = admin_client.post_push_user_agents(user_agents=payload) or {}
 		except Exception as exc:
@@ -975,6 +1047,28 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	for agent_id, code in stack_notes.items():
 		notes.setdefault(agent_id, code)
 	return payload, result, current, notes, stamps
+
+
+def _goals_sent_unknown_unless(carried: bool) -> None:
+	"""Before each POST: the record of what went out (``GOALS_SENT_KEY``) becomes not known
+	unless it already equals what this send carries (``carried``). Admin's answer writes it
+	again; an error, a timeout, an answer lost on the way or a worker killed mid-POST leaves it
+	not known, and the sweep then asks one push (``ASK``), since admin may have applied the
+	send. Done before the POST, not in the error branch, so a killed worker is covered too
+	(as ``goal_push_starting`` does for the pool).
+
+	=======  =======  ============================================================
+	record   carried  record while the POST has no answer
+	=======  =======  ============================================================
+	0        no       0: nothing with tools went out, the runtime had none
+	0        yes      not known: the tools may be on the runtime now
+	1        no       not known: the tools may or may not still be there
+	1        yes      1: tools on the runtime whether or not this send applied
+	unknown  any      not known
+	=======  =======  ============================================================
+	"""
+	if goals_sent() is not carried:
+		frappe.cache.delete_value(GOALS_SENT_KEY)
 
 
 def _row_stamps() -> dict:
