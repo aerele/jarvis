@@ -12,6 +12,7 @@
 			</div>
 		</template>
 		<template v-if="active" #agent-strip>
+			<AgentsPauseBar v-if="roster.loaded.value" />
 			<!-- The agents are not read yet: the strip's room is held, so nothing jumps. -->
 			<div v-if="!roster.loaded.value" data-strip-hold class="h-[45px] shrink-0 border-b" />
 			<div v-else class="flex shrink-0 items-center border-b">
@@ -146,6 +147,7 @@ import AgentAvatar from "./components/AgentAvatar.vue";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 // The Agents chrome stays out of the main chunk: it loads the first time an agent thread opens.
+const AgentsPauseBar = defineAsyncComponent(() => import("./components/AgentsPauseBar.vue"));
 const AgentStrip = defineAsyncComponent(() => import("./components/AgentStrip.vue"));
 const AgentPanel = defineAsyncComponent(() => import("./components/AgentPanel.vue"));
 const AgentCreateDialog = defineAsyncComponent(() => import("./components/AgentCreateDialog.vue"));

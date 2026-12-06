@@ -41,6 +41,10 @@ vi.mock("./components/AgentPanel.vue", () => ({
 			"<div class='panel' :data-agent='agent.name'><button class='ask' @click=\"$emit('ask', 'Help me add a routine to this agent.')\" /><button class='gone' @click=\"$emit('deleted', agent.name)\" /><button class='again' @click=\"$emit('restarted', { conversation: 'C-NEW', agent: agent.name })\" /></div>",
 	},
 }));
+vi.mock("./components/AgentsPauseBar.vue", () => ({
+	__esModule: true,
+	default: { name: "AgentsPauseBar", template: "<div />" },
+}));
 vi.mock("./components/AgentCreateDialog.vue", () => ({
 	__esModule: true,
 	default: {

@@ -104,6 +104,9 @@
 								@count="(n) => (libraryCount = n)"
 							/>
 						</div>
+						<div v-if="tab === 'changes'" data-view="changes">
+							<AgentChangesList :key="'changes-' + agent.name" :agent="agent.name" />
+						</div>
 					</template>
 				</AgentRunsSection>
 			</div>
@@ -158,6 +161,7 @@ import { useAgentRefresh } from "@/lib/agentRefresh";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentAppsSection from "./AgentAppsSection.vue";
 import AgentLibrarySection from "./AgentLibrarySection.vue";
+import AgentChangesList from "./AgentChangesList.vue";
 import AgentComputerSection from "./AgentComputerSection.vue";
 import AgentRoutinesSection from "./AgentRoutinesSection.vue";
 import AgentRunsSection from "./AgentRunsSection.vue";
@@ -195,6 +199,7 @@ const tabButtons = computed(() => [
 		value: "library",
 		class: "flex-1",
 	},
+	{ label: "Changes", value: "changes", class: "flex-1" },
 ]);
 
 const settingsOpen = ref(false);

@@ -266,6 +266,19 @@ describe("AgentSettingsDialog saving", () => {
 		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", { instructions: "Only the brief." });
 	});
 
+	it("Company notes is its own textarea and is sent as company_notes", async () => {
+		api.updateAgent.mockResolvedValue(agent());
+		const w = await mountDialog({ agent: agent({ company_notes: "We sell tiles." }) });
+		const box = w.find("textarea[data-label='Company notes']");
+		expect(box.element.value).toBe("We sell tiles.");
+		await box.setValue("We sell tiles and paint.");
+		await save(w).trigger("click");
+		await flushPromises();
+		expect(api.updateAgent).toHaveBeenCalledWith("UA-1", {
+			company_notes: "We sell tiles and paint.",
+		});
+	});
+
 	it("a flip of Enabled by the server keeps unsaved text in the brief", async () => {
 		const w = await mountDialog();
 		await w.find("textarea.fc").setValue("Half typed brief");
