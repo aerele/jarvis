@@ -555,7 +555,7 @@ function tableNote(t) {
 				/></b>
 			</div>
 			<!-- BLD-1: a new agent is its owner's draft until it goes live. -->
-			<div v-if="card.draft" class="jv-pc-kv">
+			<div v-if="card.is_draft" class="jv-pc-kv">
 				<span>Draft</span
 				><b><Badge label="Only you" theme="blue" variant="subtle" size="sm" /></b>
 			</div>
