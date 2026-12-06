@@ -101,14 +101,12 @@ def parse(text: str, folder: str) -> BaseSkill:
 @functools.cache
 def load() -> tuple[BaseSkill, ...]:
 	"""Every base skill, in ``ORDER``, read once per process. Raises ValueError when a file
-	breaks a rule or the folder and ``ORDER`` disagree."""
+	breaks a rule or the folder and ``ORDER`` disagree, OSError when a file cannot be read.
+	(That 20 own skills still leave room for all of them is a test, not a runtime check.)"""
 	folders = sorted(p.parent.name for p in DIR.glob("*/SKILL.md"))
 	if sorted(ORDER) != folders:
 		raise ValueError(f"base skills on disk {folders} do not match ORDER {sorted(ORDER)}")
-	skills = tuple(parse((DIR / name / "SKILL.md").read_text(encoding="utf-8"), name) for name in ORDER)
-	if len(skills) > contract.MAX_SKILLS - contract.MAX_OWN_SKILLS:
-		raise ValueError("too many base skills: an agent with 20 own skills would lose some")
-	return skills
+	return tuple(parse((DIR / name / "SKILL.md").read_text(encoding="utf-8"), name) for name in ORDER)
 
 
 def delivery_on() -> bool:

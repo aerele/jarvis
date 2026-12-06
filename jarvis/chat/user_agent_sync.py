@@ -420,7 +420,7 @@ def _extra_skill_sources(row) -> list[tuple[str, list[dict]]]:
 		return []
 	try:
 		files = base_skills.for_tools(user_agents.effective_tools(row))
-	except ValueError:
+	except (ValueError, OSError):
 		frappe.log_error(title="Jarvis: base skills unreadable", message=frappe.get_traceback())
 		return []
 	return [(contract.BASE_SKILL_PREFIX, files)] if files else []

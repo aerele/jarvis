@@ -1,7 +1,7 @@
 ---
 name: drafting
 description: Use before you create or change a record: get its shape first, fill only what was asked or required, check linked records exist, and send one complete change that the person approves on a card.
-tools: get_schema, get_list, get_doc, create_doc, update_doc
+tools: get_schema, get_list, get_doc, create_doc, update_doc, submit_doc, cancel_doc, delete_doc
 ---
 
 # Drafting a record
