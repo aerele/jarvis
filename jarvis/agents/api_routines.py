@@ -18,7 +18,7 @@ from frappe import _
 from frappe.utils import cint
 
 from jarvis.agents import access, routine_store, runner, schedule_text, step_registry
-from jarvis.permissions import require_jarvis_user
+from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
@@ -171,6 +171,7 @@ def delete_routine(name: str) -> dict:
 @require_jarvis_user
 def run_routine_now(name: str) -> dict:
 	"""Routine owner only. ``data``: RunDTO of the queued run."""
+	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	run = runner.start(name, trigger="manual", run_user=frappe.session.user)
 	return get_run(run)
 
@@ -183,6 +184,7 @@ def try_routine(name: str) -> dict:
 	budget. Routine owner only, like ``run_routine_now``; a draft agent's routine is open to its
 	owner only (the door's ``try`` kind). ``data``: RunDTO of the queued test run; follow it with
 	``get_run``: its ``test`` key carries the result once the run ends."""
+	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	run = runner.start(name, trigger=runner.DRY_RUN, run_user=frappe.session.user)
 	return get_run(run)
 
@@ -214,6 +216,7 @@ def get_run(name: str) -> dict:
 @require_jarvis_user
 def retry_run(name: str) -> dict:
 	"""A failed or stopped run starts again as a new run. ``data``: RunDTO of the new run."""
+	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	return get_run(runner.retry(name, frappe.session.user))
 
 
@@ -222,6 +225,7 @@ def retry_run(name: str) -> dict:
 def stop_run(name: str) -> dict:
 	"""The run person stops a queued, running or waiting run; a waiting gate request is
 	closed and no later step runs. ``data``: RunDTO."""
+	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	runner.stop(name, frappe.session.user)
 	return get_run(name)
 

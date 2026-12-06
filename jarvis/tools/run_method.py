@@ -79,6 +79,10 @@ _DENIED_PREFIXES = (
 	"jarvis.chat.app_learning_api.",
 	# Developer seeding: takes the user to write as.
 	"jarvis.chat.dev_seed.",
+	# User agents, routines and their runs (security review finding 9): a person starts,
+	# tries, retries or stops a run, switches agents on and pauses them from the app; the
+	# builder has its own tools. No tool call needs these endpoints.
+	"jarvis.agents.",
 )
 _DENIED = frozenset(
 	{

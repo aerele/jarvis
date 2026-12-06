@@ -327,6 +327,24 @@ class TestRunMethodDenylist(FrappeTestCase):
 						run_method(method, args)
 				call.assert_not_called()
 
+	def test_agent_and_routine_endpoints_are_refused_without_running(self):
+		"""Security review finding 9: no tool call starts, tries, retries or stops a routine run."""
+		from jarvis.agents import api_routines
+
+		names = sorted(
+			fn.__name__ for fn in frappe.whitelisted if getattr(fn, "__module__", "") == api_routines.__name__
+		)
+		self.assertIn("run_routine_now", names)
+		for method in [f"{api_routines.__name__}.{n}" for n in names] + [
+			"jarvis.agents.api_controls.set_agents_pause",
+			"jarvis.agents.trigger_webhook.make_webhook_secret",
+		]:
+			with self.subTest(method=method):
+				with patch("frappe.call") as call:
+					with self.assertRaises(PermissionDeniedError):
+						run_method(method, {"name": "zz"})
+				call.assert_not_called()
+
 	def test_human_decision_endpoints_are_refused_without_running(self):
 		for method, args in (
 			("jarvis.chat.custom_skills_api.decide_skill_promotion", {"request_name": "zz", "approve": 1}),
@@ -406,3 +424,34 @@ class TestRunMethodDenylist(FrappeTestCase):
 		self.assertTrue(_is_denied(fn))
 		fn.__module__, fn.__qualname__ = "jarvis.chat.pending_actions.execute", "run"
 		self.assertTrue(_is_denied(fn))
+
+
+class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
+	"""Security review finding 9: the endpoints that start or change a routine run refuse
+	inside a tool call, before they read anything, as the agent endpoints do."""
+
+	def test_run_endpoints_refuse_inside_a_tool(self):
+		from jarvis.agents import api_routines
+		from jarvis.tests._user_agent_helpers import OWNER, _as
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(OWNER, ["Jarvis User"])
+		with (
+			patch("jarvis.tools.registry.in_tool_dispatch", return_value=True),
+			patch("jarvis.agents.runner.start") as start,
+			patch("jarvis.agents.runner.retry") as retry,
+			patch("jarvis.agents.runner.stop") as stop,
+			_as(OWNER),
+		):
+			for fn in (
+				api_routines.run_routine_now,
+				api_routines.try_routine,
+				api_routines.retry_run,
+				api_routines.stop_run,
+			):
+				with self.subTest(fn=fn.__name__), self.assertRaises(frappe.PermissionError) as raised:
+					fn(name="zz-no-routine")
+				self.assertIn("inside a tool", str(raised.exception))
+		start.assert_not_called()
+		retry.assert_not_called()
+		stop.assert_not_called()
