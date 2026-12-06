@@ -37,6 +37,9 @@ SOURCES_KEY = "__sources__"
 # Records a lookup step read for each item (``code.method`` with ``records_of``):
 # ``{ref: [{doctype: [name, ...]} per item]}``. A write may link an item to them.
 READ_KEY = "__read__"
+# What each chainable write step made per item (1i-2): ``{out: {item index: {doctype, name,
+# made}}}``. Written with the committed key, kept by a retry, read by ``plan.fill_chain``.
+CHAIN_KEY = "__chain__"
 META_KEYS = (
 	STEPS_KEY,
 	COMMITTED_KEY,
@@ -46,6 +49,7 @@ META_KEYS = (
 	GATE_KEY,
 	SOURCES_KEY,
 	READ_KEY,
+	CHAIN_KEY,
 	CHAT_KEY,
 	TELEGRAM_KEY,
 	NOTES_KEY,
@@ -186,8 +190,16 @@ class StepContext:
 		key = f"{self.step_no}:{index}"
 		if key in self.state.setdefault(COMMITTED_KEY, []):
 			return None
+		entry, chained, missing = plan.fill_chain(self.state, row, index, entry)
+		if missing:
+			# The chain stopped for this item at an earlier write: nothing more for it (1i-2).
+			self.exceptions.append(
+				{"step_no": self.step_no, "item": index, "code": "chain_stopped", "errors": [plain(missing)]}
+			)
+			plan.note(self.state, plain(missing))
+			return None
 		tool, args = entry.get("tool"), entry.get("args") or {}
-		if problem := plan.match_saved(row, entry):
+		if problem := plan.match_saved(row, entry, chained):
 			self.refuse(index, entry, _differs(self.step_no, problem))
 			return None
 		writer = runner._check_writer(self)
@@ -203,10 +215,24 @@ class StepContext:
 				_rollback_to(savepoint)
 				raise
 			if envelope.get("ok") and _inner_ok(envelope):
-				_mark_touched(tool, args, envelope.get("data"))
+				data = envelope.get("data")
+				_mark_touched(tool, args, data)
 				self.state[COMMITTED_KEY].append(key)
+				made = (
+					(data.get("name") if isinstance(data, dict) else None)
+					if tool == "create_doc"
+					else args.get("name")
+				)
+				plan.record_made(
+					self.state,
+					row,
+					index,
+					args.get("doctype"),
+					made,
+					"new" if tool == "create_doc" else "updated",
+				)
 				runner._persist_committed(self)
-				return envelope.get("data")
+				return data
 			if _busy(envelope) and attempt < len(BACKOFF_S):
 				runner._reload_committed(self)
 				if key in self.state[COMMITTED_KEY]:
@@ -218,6 +244,20 @@ class StepContext:
 				self.skip(index, entry, _no_permission(tool, args))
 				return None
 			raise error
+
+	def keep_found(self, index: int, row: dict, doctype: str, name: str) -> None:
+		"""An upsert item that found its record and changes nothing (``use``): no write, but the
+		found record is kept for the chain and the item counts as done, once per run lineage."""
+		from jarvis.agents import runner
+		from jarvis.agents.steps import plan
+
+		key = f"{self.step_no}:{index}"
+		if key in self.state.setdefault(COMMITTED_KEY, []):
+			return
+		self.hold_run()
+		self.state[COMMITTED_KEY].append(key)
+		plan.record_made(self.state, row, index, doctype, name, "found")
+		runner._persist_committed(self)
 
 	def provenance(self) -> str:
 		"""``approval`` for a run the owner approved ("Ask me first"), else ``auto_apply``."""

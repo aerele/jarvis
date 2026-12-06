@@ -94,6 +94,7 @@ HANDLERS = {
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,
+	"erp.upsert": erp.upsert,
 	"notify.owner": flow.notify_owner,
 }
 NOT_APPROVER = "Only the routine owner can approve this run."
@@ -663,6 +664,8 @@ def _persist_committed(ctx: S.StepContext) -> None:
 def _reload_committed(ctx: S.StepContext) -> None:
 	stored = _loads(frappe.db.get_value(RUN, ctx.run, "state_json")) or {}
 	ctx.state[S.COMMITTED_KEY] = list(stored.get(S.COMMITTED_KEY) or [])
+	# What the stored writes made, with the keys (1i-2): never a record of a write that is gone.
+	ctx.state[S.CHAIN_KEY] = dict(stored.get(S.CHAIN_KEY) or {})
 
 
 # Retry
@@ -712,6 +715,8 @@ def retry(run: str, by: str) -> str:
 				k: v for k, v in (old.get(S.SOURCES_KEY) or {}).items() if k.split(".", 1)[0] in before
 			},
 			S.READ_KEY: {k: v for k, v in (old.get(S.READ_KEY) or {}).items() if k in before},
+			# what the committed writes made: a retry goes on with each item's chain (1i-2)
+			S.CHAIN_KEY: old.get(S.CHAIN_KEY) or {},
 		}
 	)
 	values = {

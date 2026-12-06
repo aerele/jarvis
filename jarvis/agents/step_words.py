@@ -77,6 +77,12 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 		return _("Create a draft {0} for each item of {1}{2}.").format(
 			doctype, _out(params.get("values_from"), before), _sets(params)
 		)
+	if step == "erp.upsert":
+		key = ", ".join(f"{field} = {k}" for field, k in (params.get("key") or {}).items())
+		then = _("update it") if params.get("when_found") == "update" else _("use it as it is")
+		return _("For each item of {0}, find the {1} with {2}: when found, {3}; else create it{4}.").format(
+			_out(params.get("values_from"), before), doctype, key, then, _sets(params)
+		)
 	if step == "erp.update":
 		target = (
 			_("the {0} {1}").format(doctype, params["name"])
@@ -123,6 +129,16 @@ def _sets(params: dict) -> str:
 		parts.append(_("sets {0} from the item").format(_list(fields)))
 	if fixed:
 		parts.append(_("sets {0}").format(", ".join(fixed)))
+	chained = [f"{k} = {v}" for k, v in (params.get("from_write") or {}).items()]
+	if chained:
+		parts.append(_("sets {0} from what an earlier change made").format(", ".join(chained)))
+	rows = params.get("rows") if isinstance(params.get("rows"), dict) else None
+	if rows:
+		parts.append(
+			_("adds rows to {0} from {1}: {2}").format(
+				rows.get("table") or "?", rows.get("rows_from") or "?", _list(rows.get("fields"))
+			)
+		)
 	return ": " + "; ".join(parts) if parts else ""
 
 

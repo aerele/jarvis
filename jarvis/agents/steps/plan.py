@@ -38,6 +38,7 @@ from frappe import _
 
 from jarvis.agents.steps import (
 	APPROVER_KEY,
+	CHAIN_KEY,
 	COMMITTED_KEY,
 	CONTEXT,
 	GATE_KEY,
@@ -66,7 +67,19 @@ LINK_TYPES = frozenset(("Link", "Dynamic Link"))
 SYSTEM_FIELDS = frozenset(
 	("name", "owner", "docstatus", "creation", "modified", "modified_by", "idx", "doctype")
 )
-WRITE_TOOLS = {"erp.create_draft": "create_doc", "erp.update": "update_doc", "erp.send_email": "send_email"}
+WRITE_TOOLS = {
+	"erp.create_draft": "create_doc",
+	"erp.update": "update_doc",
+	"erp.send_email": "send_email",
+	# find by key, then create_doc (none found) or update_doc (one, ``when_found: update``)
+	"erp.upsert": "create_doc",
+}
+# Write steps whose result (``{doctype, name, made}`` per item) a later write may use (1i-2).
+CHAIN_STEPS = ("erp.create_draft", "erp.update", "erp.upsert")
+# The most item rows one record may get (1i-3, SQ16).
+MAX_ROWS = 100
+# What a chained value is in a prepared change until it is filled, just before its write.
+SLOT = "from_write"
 FETCH_STEPS = ("erp.list", "erp.get")
 EMAIL_KEYS = frozenset(("recipients", "subject", "content", "doctype", "name"))
 NOT_PREPARED = "The changes of this run were not prepared, so nothing was written."
@@ -212,10 +225,25 @@ def _origin(ctx: StepContext, pointers: list, metas: dict) -> set:
 			)
 		meta = metas[ref]
 		for key, value in record.items():
+			df = meta.get_field(key) if meta else None
+			if isinstance(value, list) and df and df.fieldtype == "Table":
+				names |= _row_links(df.options, value)
+				continue
 			if not isinstance(value, str) or not value:
 				continue
-			df = meta.get_field(key) if meta else None
 			if key == "name" or (df and df.fieldtype in LINK_TYPES):
+				names.add(value)
+	return names
+
+
+def _row_links(child: str, rows: list) -> set:
+	"""The Link values in the rows of a child table of a fetched record: records it names."""
+	meta = frappe.get_meta(child) if child and frappe.db.exists("DocType", child) else None
+	names = set()
+	for row in rows:
+		for key, value in row.items() if isinstance(row, dict) and meta else ():
+			df = meta.get_field(key)
+			if isinstance(value, str) and value and df and df.fieldtype in LINK_TYPES:
 				names.add(value)
 	return names
 
@@ -272,6 +300,7 @@ def build(ctx: StepContext) -> list[dict]:
 	metas: dict = {}
 	entries: list[dict] = []
 	over = 0
+	chains = chain_outs(ctx.state)
 	for row in write_rows(ctx.state, ctx.step_no):
 		no, params = int(row["step_no"]), _params(row)
 		source = source_of(row)
@@ -282,6 +311,7 @@ def build(ctx: StepContext) -> list[dict]:
 				continue
 			pointers = src[i] if src and i < len(src) else []
 			plan = _Item(row["step"], no, params, item, _record_of(ctx, pointers), caps)
+			plan.chains = chains
 			plan.names = _origin(ctx, pointers, metas) | _read_of(ctx, source, i)
 			plan.source = _source_check(ctx, pointers, plan.record)
 			entry = plan.build()
@@ -345,6 +375,8 @@ class _Item:
 		self.source: dict | None = None
 		self.tool = WRITE_TOOLS[step]
 		self.args: dict = {}
+		# ``{out: doctype}`` of the write steps a value may be chained from (``chain_outs``).
+		self.chains: dict = {}
 
 	def build(self) -> dict | None:
 		if not isinstance(self.item, dict):
@@ -355,18 +387,28 @@ class _Item:
 		values = self._values()
 		if values is None:
 			return None
+		if self.step == "erp.upsert":
+			return self._upsert(values)
+		chained = self._chained()
 		if self.step == "erp.create_draft":
-			self.args = {"doctype": self.doctype, "values": values}
-			return self._entry(_("Create a {0}").format(self.doctype), values, None)
+			rows = self._rows()
+			if rows is None:
+				return None
+			self.args = {"doctype": self.doctype, "values": {**values, **rows, **chained}}
+			shown = {**values, **rows, **_chain_words(chained, self.chains)}
+			return self._entry(_("Create a {0}").format(self.doctype), shown, None)
 		target = self._target("name_from", "name")
 		if target is None:
 			return None
 		changes = {k: v for k, v in values.items() if k != self.params.get("name_from")}
-		if not changes:
+		if not changes and not chained:
 			self.errors.append(_("The item has nothing to change."))
 			return None
-		self.args = {"doctype": self.doctype, "name": target, "changes": changes}
-		return self._entry(_("Update {0} {1}").format(self.doctype, target), changes, target)
+		self.args = {"doctype": self.doctype, "name": target, "changes": {**changes, **chained}}
+		shown = {**changes, **_chain_words(chained, self.chains)}
+		return self._entry(
+			_("Update {0} {1}").format(self.doctype, _target_words(target, self.chains)), shown, target
+		)
 
 	def _values(self) -> dict | None:
 		key = self.params.get("name_from")
@@ -386,13 +428,126 @@ class _Item:
 		defaults = {k: v for k, v in (self.params.get("defaults") or {}).items() if not is_system_field(k)}
 		return None if self.errors else {**defaults, **values}
 
-	def _target(self, param: str, fixed: str) -> str | None:
+	def _chained(self) -> dict:
+		"""``{field: slot}`` for each ``from_write`` field: the record an earlier write step made
+		for this same item, filled just before the write (``fill_chain``)."""
+		return {field: {SLOT: ref} for field, ref in (self.params.get("from_write") or {}).items()}
+
+	def _rows(self) -> dict | None:
+		"""``{table: [row, ...]}`` from the item's list ``rows_from`` (1i-3): only the step's row
+		fields, plain values within the caps, every Link to a record this routine read, at most
+		``MAX_ROWS``. ``{}`` when the step sets no rows."""
+		spec = self.params.get("rows")
+		if not isinstance(spec, dict):
+			return {}
+		table, key, fields = spec.get("table"), spec.get("rows_from"), spec.get("fields") or []
+		given = self.item.get(key)
+		if not isinstance(given, list) or not given:
+			self.errors.append(_("The item has no rows in {0}.").format(key))
+			return None
+		if len(given) > MAX_ROWS:
+			self.errors.append(_("The item has more than {0} rows.").format(MAX_ROWS))
+			return None
+		child = frappe.get_meta(self.doctype).get_field(table).options
+		caps = _field_caps(child, fields)
+		rows = []
+		for n, row in enumerate(given, start=1):
+			if not isinstance(row, dict):
+				self.errors.append(_("Row {0} is not a record.").format(n))
+				return None
+			values = {f: row[f] for f in fields if f in row and not is_system_field(f)}
+			bad = [f for f, v in values.items() if not isinstance(v, _PLAIN)]
+			if bad:
+				self.errors.append(_("Row {0}: {1} is not plain text or a number.").format(n, bad[0]))
+				return None
+			for field, value in values.items():
+				self._cap(field, value, caps)
+			_check_links(child, values, self.names, self.errors, where=_("Row {0}: ").format(n))
+			rows.append(values)
+		return None if self.errors else {table: rows}
+
+	def _upsert(self, values: dict) -> dict | None:
+		"""Find the one record whose ``key`` fields have the item's values, as the run person
+		(1i-4): none, create it; one, use it as it is (``when_found: use``, or it is submitted)
+		or set only ``fields`` (``when_found: update``); two or more, the item is set aside."""
+		key = self._key_values()
+		if key is None:
+			return None
+		found = _find(self.doctype, key, self.errors)
+		if found is None:
+			return None
+		words = ", ".join(f"{k} {v}" for k, v in key.items())
+		if len(found) > 1:
+			self.errors.append(_("{0} {1} records have {2}.").format(len(found), self.doctype, words))
+			return None
+		chained = self._chained()
+		if not found:
+			rows = self._rows()
+			if rows is None:
+				return None
+			made = {**values, **key}
+			self.args = {"doctype": self.doctype, "values": {**made, **rows, **chained}}
+			shown = {**made, **rows, **_chain_words(chained, self.chains)}
+			entry = self._entry(_("Create a {0} ({1})").format(self.doctype, words), shown, None)
+			return {**entry, "action": "create", "key": key}
+		name, docstatus = found[0]["name"], found[0]["docstatus"]
+		if self.params.get("when_found") != "update" or docstatus:
+			self.tool = None
+			self.args = {"doctype": self.doctype, "name": name}
+			entry = self._entry(_("Use {0} {1} ({2})").format(self.doctype, name, words), {}, name)
+			return {**entry, "action": "use", "key": key}
+		changes = {k: v for k, v in values.items() if k not in key}
+		if not changes and not chained:
+			self.tool = None
+			self.args = {"doctype": self.doctype, "name": name}
+			entry = self._entry(_("Use {0} {1} ({2})").format(self.doctype, name, words), {}, name)
+			return {**entry, "action": "use", "key": key}
+		self.tool = "update_doc"
+		self.args = {"doctype": self.doctype, "name": name, "changes": {**changes, **chained}}
+		shown = {**changes, **_chain_words(chained, self.chains)}
+		entry = self._entry(_("Update {0} {1}").format(self.doctype, name), shown, name)
+		return {**entry, "action": "update", "key": key}
+
+	def _key_values(self) -> dict | None:
+		"""``{record field: value}`` of the upsert key. With ``when_found: update`` the values come
+		from the FETCHED record the item came from (a key that may pick a record to change must
+		not come from the model); else from the item."""
+		update = self.params.get("when_found") == "update"
+		out = {}
+		for field, item_key in (self.params.get("key") or {}).items():
+			if update:
+				if self.record is None:
+					self.errors.append(_("The item has no record it came from, so its key is not known."))
+					return None
+				value = self.record.get(item_key)
+				if item_key in self.item and self.item[item_key] != value:
+					self.refused.append(
+						_("Step {0}: the model gave {1} instead of {2}, so this change was refused.").format(
+							self.no, _short(self.item[item_key]), _short(value)
+						)
+					)
+					return None
+			else:
+				value = self.item.get(item_key)
+			if value in (None, "") or not isinstance(value, _PLAIN) or isinstance(value, bool):
+				self.errors.append(_("The item has no {0}.").format(item_key))
+				return None
+			self._cap(field, value)
+			out[field] = value
+		_check_links(self.doctype, out, self.names, self.errors)
+		return None if self.errors else out
+
+	def _target(self, param: str, fixed: str) -> str | dict | None:
 		"""The fixed record name, or the field ``param`` of the fetched record. A think answer
-		that carries the same key with another value is refused (``differs``)."""
+		that carries the same key with another value is refused (``differs``). ``param`` may name
+		an earlier write step's result (``so.name``): the record that step made for this item
+		(a slot, filled just before the write)."""
 		if isinstance(self.params.get(fixed), str) and self.params[fixed].strip():
 			target = self.params[fixed].strip()
 		else:
 			key = self.params.get(param)
+			if isinstance(key, str) and key.partition(".")[0] in self.chains:
+				return {SLOT: key}
 			if self.record is None:
 				self.errors.append(_("The item has no record it came from, so its target is not known."))
 				return None
@@ -414,7 +569,7 @@ class _Item:
 		to = self._target("to_from", "to")
 		if to is None:
 			return None
-		if not plain_address(to):
+		if isinstance(to, dict) or not plain_address(to):
 			self.errors.append(_("The address is not one plain email address."))
 			return None
 		about = self._target("name_from", "name")
@@ -436,11 +591,11 @@ class _Item:
 			"doctype": self.doctype,
 			"name": about,
 		}
-		head = _("Email {0} about {1} {2}").format(to, self.doctype, about)
+		head = _("Email {0} about {1} {2}").format(to, self.doctype, _target_words(about, self.chains))
 		return self._entry(head, {"subject": subject, "text": body}, about)
 
-	def _cap(self, field: str, value) -> None:
-		limit = self.caps.get(field, FIELD_MAX)
+	def _cap(self, field: str, value, caps: dict | None = None) -> None:
+		limit = (self.caps if caps is None else caps).get(field, FIELD_MAX)
 		if _length(value) > limit:
 			self.errors.append(_("{0} is too long: at most {1} characters.").format(field, limit))
 		elif not _showable(value):
@@ -450,10 +605,13 @@ class _Item:
 				)
 			)
 
-	def _entry(self, head: str, values: dict, target: str | None) -> dict:
+	def _entry(self, head: str, values: dict, target) -> dict:
 		# What the recheck compares: the target (update, the record an email is about), or for a
-		# draft the fetched record it is made from.
-		if target:
+		# draft the fetched record it is made from. A target an earlier write makes in this run
+		# does not exist yet: nothing to compare.
+		if isinstance(target, dict):
+			check = None
+		elif target:
 			check = {"doctype": self.doctype, "name": target, "modified": None}
 		else:
 			check = {**self.source, "modified": None} if self.source else None
@@ -464,6 +622,49 @@ class _Item:
 			"target": target,
 			"check": check,
 		}
+
+
+def chain_outs(state: dict) -> dict:
+	"""``{out: doctype}`` of the run's write steps whose result a later write may use."""
+	out = {}
+	for row in state.get(STEPS_KEY) or []:
+		name = (row.get("out") or "").strip()
+		if name and row.get("step") in CHAIN_STEPS:
+			out[name] = _params(row).get("doctype")
+	return out
+
+
+def _chain_words(chained: dict, chains: dict) -> dict:
+	return {field: _target_words(slot, chains) for field, slot in chained.items()}
+
+
+def _target_words(target, chains: dict) -> str:
+	"""A target as the card shows it: the record name, or "(the new Sales Order from so)"."""
+	if not isinstance(target, dict):
+		return target
+	out = str(target.get(SLOT) or "").partition(".")[0]
+	return _("(the {0} made for this item as {1})").format(chains.get(out) or _("record"), out)
+
+
+def _find(doctype: str, key: dict, errors: list) -> list | None:
+	"""The records of ``doctype`` whose fields equal ``key``, as the session user (at most 3)."""
+	try:
+		return frappe.get_list(
+			doctype, filters=key, fields=["name", "docstatus"], limit=3, order_by="name asc"
+		)
+	except frappe.PermissionError:
+		frappe.clear_last_message()
+		errors.append(_("You may not read {0} records, so the step cannot look one up.").format(doctype))
+		return None
+
+
+def _field_caps(doctype: str, fields) -> dict:
+	meta = frappe.get_meta(doctype)
+	caps = {}
+	for field in fields or []:
+		df = meta.get_field(field)
+		caps[field] = BODY_MAX if df and df.fieldtype in LONG_TEXT_TYPES else FIELD_MAX
+	return caps
 
 
 def _short(value) -> str:
@@ -477,7 +678,7 @@ def _audit_refused(ctx: StepContext, step: str, plan: _Item) -> None:
 
 	agent_audit.record_write(
 		actor=ctx.run_user,
-		tool=WRITE_TOOLS[step],
+		tool=plan.tool or WRITE_TOOLS[step],
 		args=plan.args or {"doctype": plan.doctype},
 		result=None,
 		outcome="refused",
@@ -523,21 +724,18 @@ def _caps(row: dict) -> dict:
 	params = _params(row)
 	if row["step"] == "erp.send_email":
 		return {params.get("subject_from"): SUBJECT_MAX, params.get("body_from"): BODY_MAX}
-	meta = frappe.get_meta(params["doctype"])
-	caps = {}
-	for field in params.get("fields") or []:
-		df = meta.get_field(field)
-		caps[field] = BODY_MAX if df and df.fieldtype in LONG_TEXT_TYPES else FIELD_MAX
-	return caps
+	return _field_caps(params["doctype"], [*(params.get("fields") or []), *(params.get("key") or {})])
 
 
-def _check_links(doctype: str, values: dict, names: set, errors: list) -> None:
+def _check_links(doctype: str, values: dict, names: set, errors: list, where: str = "") -> None:
 	"""A Link value an item writes must name a record this routine read."""
 	meta = frappe.get_meta(doctype)
 	for field, value in values.items():
 		df = meta.get_field(field)
 		if df and df.fieldtype in LINK_TYPES and value not in (None, "") and value not in names:
-			errors.append(_("{0} names {1}, which is not a record this routine read.").format(field, value))
+			errors.append(
+				where + _("{0} names {1}, which is not a record this routine read.").format(field, value)
+			)
 
 
 # Set aside before the model
@@ -664,6 +862,11 @@ def will_line(step: str, params: dict, count: int | None = None) -> str:
 			)
 		noun = _("email") if count == 1 else _("emails")
 		return _("Will send {0} {1} about {2} records.").format(count, noun, doctype)
+	if step == "erp.upsert":
+		key = ", ".join((params.get("key") or {}).keys())
+		if count is None:
+			return _("Will find each {0} by {1}, or create it.").format(doctype, key)
+		return _("Will find or create {0} {1} records by {2}.").format(count, doctype, key)
 	if step == "erp.update":
 		fields = [f for f in params.get("fields") or [] if f != params.get("name_from")]
 		what = ", ".join([*fields, *(params.get("defaults") or {})])
@@ -769,18 +972,31 @@ def planned(ctx: StepContext, step: str) -> list[dict]:
 	return entries
 
 
-def match_saved(row: dict, entry: dict) -> str | None:
+def match_saved(row: dict, entry: dict, chained: dict | None = None) -> str | None:
 	"""None when ``entry``'s call is exactly what the saved step ``row`` allows: its tool, its
-	record type, its target and only its fields. Else the plain reason it is refused."""
+	record type, its target and only its fields (item rows: only its table, at most ``MAX_ROWS``
+	rows, only its row fields, plain values). Else the plain reason it is refused. ``chained`` is
+	``{field or "__target__": name}``: what each chained value must be for this item (the record
+	the earlier write made), after ``fill_chain``; a value still unfilled is refused."""
 	params, step = _params(row), row.get("step")
 	tool, args = entry.get("tool"), entry.get("args") if isinstance(entry.get("args"), dict) else {}
-	if step not in WRITE_TOOLS or tool != WRITE_TOOLS[step]:
+	chained = chained or {}
+	if step not in WRITE_TOOLS or tool != _tool_of(step, entry):
 		return _("it is another action than the saved step")
 	if args.get("doctype") != params.get("doctype"):
 		return _("it changes another kind of record than the saved step")
+	if _has_slot(args):
+		return _("it has a value that was not filled")
+	name_from = params.get("name_from")
+	if isinstance(name_from, str) and "." in name_from and not params.get("name"):
+		# The target is the record an earlier write made for this item: required, and exact.
+		if "__target__" not in chained or args.get("name") != chained["__target__"]:
+			return _("it changes another record than the one the chain made")
+	key = params.get("key") or {}
 	allowed = {f for f in params.get("fields") or [] if f != params.get("name_from")} | set(
 		params.get("defaults") or {}
 	)
+	chain_fields = set(params.get("from_write") or {})
 	if step == "erp.send_email":
 		extra = set(args) - EMAIL_KEYS
 		if extra:
@@ -788,23 +1004,132 @@ def match_saved(row: dict, entry: dict) -> str | None:
 		if params.get("to") and args.get("recipients") != params["to"]:
 			return _("it sends to another address than the saved step")
 		return _target_problem(params, args, entry)
-	values = args.get("values") if step == "erp.create_draft" else args.get("changes")
+	creates = tool == "create_doc"
+	values = args.get("values") if creates else args.get("changes")
 	if not isinstance(values, dict):
 		return _("it has no values")
-	extra = sorted(set(values) - allowed)
+	table = (params.get("rows") or {}).get("table") if creates else None
+	extra = sorted(set(values) - allowed - chain_fields - (set(key) if creates else set()) - {table})
 	if extra:
 		return _("it sets {0}, which the saved step does not").format(extra[0])
+	for field in chain_fields & set(values):
+		if field not in chained or values[field] != chained[field]:
+			return _("it sets {0} to another record than the one the chain made").format(field)
+	if table and table in values and (problem := _rows_problem(params["rows"], values[table])):
+		return problem
+	if step == "erp.upsert":
+		return _upsert_problem(params, entry, values, key)
 	if step == "erp.update":
 		return _target_problem(params, args, entry)
 	return None
 
 
+def _tool_of(step: str, entry: dict) -> str | None:
+	"""The tool a prepared change of ``step`` may call: an upsert creates or updates."""
+	if step == "erp.upsert":
+		return {"create": "create_doc", "update": "update_doc"}.get(entry.get("action"))
+	return WRITE_TOOLS[step]
+
+
+def _upsert_problem(params: dict, entry: dict, values: dict, key: dict) -> str | None:
+	if entry.get("action") == "update":
+		if params.get("when_found") != "update":
+			return _("it changes a found record, which the saved step does not")
+		if set(values) & set(key):
+			return _("it changes the fields it finds the record by")
+		if entry.get("target") and (entry.get("args") or {}).get("name") != entry["target"]:
+			return _("it changes another record than the one prepared")
+		return None
+	recorded = entry.get("key") or {}
+	if set(recorded) != set(key) or any(values.get(f) != v for f, v in recorded.items()):
+		return _("it creates a record with other key values than the ones it looked for")
+	return None
+
+
+def _rows_problem(spec: dict, rows) -> str | None:
+	if not isinstance(rows, list) or not rows:
+		return _("its rows are not a list")
+	if len(rows) > MAX_ROWS:
+		return _("it has more than {0} rows").format(MAX_ROWS)
+	fields = set(spec.get("fields") or [])
+	for row in rows:
+		if not isinstance(row, dict):
+			return _("a row is not a record")
+		extra = sorted(set(row) - fields)
+		if extra:
+			return _("a row sets {0}, which the saved step does not").format(extra[0])
+		if any(not isinstance(v, _PLAIN) for v in row.values()):
+			return _("a row has a value that is not plain")
+	return None
+
+
+def _has_slot(node) -> bool:
+	if isinstance(node, dict):
+		return SLOT in node or any(_has_slot(v) for v in node.values())
+	if isinstance(node, list):
+		return any(_has_slot(v) for v in node)
+	return False
+
+
 def _target_problem(params: dict, args: dict, entry: dict) -> str | None:
 	if params.get("name") and args.get("name") != params["name"]:
 		return _("it changes another record than the saved step")
-	if entry.get("target") and args.get("name") != entry["target"]:
+	if isinstance(entry.get("target"), str) and entry["target"] and args.get("name") != entry["target"]:
 		return _("it changes another record than the one prepared")
 	return None
+
+
+# Chained writes (1i-2)
+
+
+def fill_chain(state: dict, row: dict, index: int, entry: dict) -> tuple[dict, dict, str | None]:
+	"""``(a filled copy of entry, the chained values, problem)``. Each slot becomes the name of
+	the record an earlier write step made for this same item (``CHAIN_KEY``). The stored plan is
+	never changed (the approval digest covers it as prepared). ``problem``: a plain line when an
+	earlier write made nothing for this item, so this change must not be written."""
+	params = _params(row)
+	refs = dict(params.get("from_write") or {})
+	if isinstance(params.get("name_from"), str) and isinstance(entry.get("target"), dict):
+		refs["__target__"] = params["name_from"]
+	if not refs:
+		return entry, {}, None
+	made = state.get(CHAIN_KEY) or {}
+	chained = {}
+	for field, ref in refs.items():
+		out = ref.partition(".")[0]
+		result = (made.get(out) or {}).get(str(index))
+		if not isinstance(result, dict) or not result.get("name"):
+			return (
+				entry,
+				{},
+				_(
+					"Step {0}: no record was made for this item by the step {1}, so this change was skipped."
+				).format(row.get("step_no"), out),
+			)
+		chained[field] = result["name"]
+	filled = json.loads(json.dumps(entry, default=str))
+	args = filled.get("args") or {}
+	if "__target__" in chained:
+		args["name"] = chained["__target__"]
+		filled["target"] = chained["__target__"]
+	values = args.get("values") if isinstance(args.get("values"), dict) else args.get("changes")
+	for field in params.get("from_write") or {}:
+		if isinstance(values, dict) and field in values:
+			values[field] = chained[field]
+	return filled, chained, None
+
+
+def record_made(state: dict, row: dict, index: int, doctype: str, name, made: str) -> None:
+	"""Keep what a write step made for item ``index`` (``{doctype, name, made}``) under its
+	``out``, for the chained writes after it. Stored with the committed key, in one commit."""
+	out = (row.get("out") or "").strip()
+	if not out or row.get("step") not in CHAIN_STEPS or not isinstance(name, str) or not name:
+		return
+	state.setdefault(CHAIN_KEY, {}).setdefault(out, {})[str(index)] = {
+		"doctype": doctype,
+		"name": name,
+		"made": made,
+	}
 
 
 def recheck(state: dict) -> list[str]:

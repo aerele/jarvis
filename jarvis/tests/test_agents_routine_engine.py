@@ -1,5 +1,6 @@
 """Routine engine, wave 1 (track B): switch off after failed runs (BASE-4), token use of
-think steps (BASE-5), placeholders and ``check.exists`` (STEP-1), ready calculations (STEP-4).
+think steps (BASE-5), placeholders and ``check.exists`` (STEP-1), ready calculations (STEP-4), action routine writes:
+chained writes, item rows and upsert (STEP-2).
 
 Same set-up as ``test_agents_runner``: the job's commit, the enqueue and the backoff sleep
 are patched, so nothing here commits or waits."""
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis.agents import calculations, door, routine_store, runner, step_registry, templates
-from jarvis.agents.steps import flow, placeholders, think
+from jarvis.agents.steps import flow, placeholders, plan, think
 from jarvis.chat import approvals_api, plugin_routes, usage
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_agents_runner import MAIL, MODEL, OPPS, _mail, model_route
@@ -813,3 +814,482 @@ class TestCodeMethodStep(EngineCase):
 			}
 		)
 		step_registry.check_steps(rows, agent=agent.name)  # a pure calculation calls no tool
+
+
+SM_USER = "af-engine-sm@example.com"
+
+
+class TestActionWrites(EngineCase):
+	"""STEP-2 (M-121, design 1i-2 to 1i-4): chained writes, item rows and upsert, with every
+	old guard still in place: the saved step, the Link check, "Ask me first", never twice."""
+
+	def setUp(self):
+		super().setUp()
+		with _as(OWNER):
+			self.sources = [
+				frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} source {n}"}).insert().name
+				for n in (1, 2)
+			]
+		self.writes = []
+		real = runner._write
+
+		def spy(tool, args, run, provenance="approval"):
+			self.writes.append((tool, args))
+			return real(tool, args, run, provenance)
+
+		self._start(patch("jarvis.agents.runner._write", side_effect=spy))
+
+	def todo_list(self):
+		return (
+			"erp.list",
+			{
+				"doctype": "ToDo",
+				"fields": ["name", "description"],
+				"filters": {"description": ["like", f"{self.marker} source%"]},
+			},
+			"todos",
+		)
+
+	def find(self, when_found="use", **over):
+		params = {"doctype": "ToDo", "values_from": "todos", "key": {"description": "description"}, **over}
+		if when_found:
+			params["when_found"] = when_found
+		return ("erp.upsert", params, "t")
+
+	def child_note(self, **over):
+		params = {
+			"doctype": "ToDo",
+			"values_from": "todos",
+			"defaults": {"description": f"{self.marker} child", "reference_type": "ToDo"},
+			"from_write": {"reference_name": "t.name"},
+			**over,
+		}
+		return ("erp.create_draft", params, "kids")
+
+	def children(self):
+		return frappe.get_all(
+			"ToDo",
+			filters={"description": f"{self.marker} child"},
+			fields=["name", "reference_name", "owner"],
+			order_by="reference_name asc",
+		)
+
+	def approve(self, run, user=OWNER):
+		request = self.run_row(run).approval_request
+		with _as(user):
+			return approvals_api.decide(request, "Approve", 1)
+
+	# upsert
+
+	def test_upsert_uses_a_found_record_and_changes_nothing(self):
+		row = self.run_row(self.run_now(self.routine(self.todo_list(), self.find())))
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(self.writes, [])
+		state = json.loads(row.state_json)
+		self.assertEqual({v["name"] for v in state["__chain__"]["t"].values()}, set(self.sources))
+		self.assertEqual({v["made"] for v in state["__chain__"]["t"].values()}, {"found"})
+
+	def test_upsert_creates_when_nothing_is_found(self):
+		name = self.routine(
+			self.todo_list(),
+			(
+				"erp.upsert",
+				{
+					"doctype": "ToDo",
+					"values_from": "context.items",
+					"key": {"description": "text"},
+					"when_found": "use",
+				},
+				"t",
+			),
+		)
+		row = self.run_row(self.run_now(name, context={"items": [{"text": f"{self.marker} new"}]}))
+		self.assertEqual(row.status, "completed")
+		(made,) = frappe.get_all("ToDo", filters={"description": f"{self.marker} new"}, pluck="name")
+		self.assertEqual(
+			json.loads(row.state_json)["__chain__"]["t"]["0"],
+			{"doctype": "ToDo", "name": made, "made": "new"},
+		)
+		# A second run finds it and creates nothing.
+		self.run_now(name, context={"items": [{"text": f"{self.marker} new"}]})
+		self.assertEqual(frappe.db.count("ToDo", {"description": f"{self.marker} new"}), 1)
+
+	def test_upsert_update_sets_only_its_fields(self):
+		name = self.routine(
+			self.todo_list(),
+			self.find(when_found="update", defaults={"status": "Closed"}),
+		)
+		row = self.run_row(self.run_now(name))
+		self.assertEqual(row.status, "completed")
+		self.assertEqual({t for t, _a in self.writes}, {"update_doc"})
+		self.assertEqual({frappe.db.get_value("ToDo", s, "status") for s in self.sources}, {"Closed"})
+
+	def test_two_found_records_set_the_item_aside(self):
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} source 1"}).insert()
+		row = self.run_row(self.run_now(self.routine(self.todo_list(), self.find())))
+		self.assertEqual(row.status, "completed")
+		self.assertIn("2 ToDo records have", row.exceptions_json)
+
+	def test_upsert_update_needs_a_key_the_routine_read(self):
+		step = (
+			"erp.upsert",
+			{
+				"doctype": "ToDo",
+				"values_from": "context.items",
+				"key": {"description": "text"},
+				"when_found": "update",
+				"defaults": {"status": "Closed"},
+			},
+			"t",
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "only when it finds it by fields"):
+			self.routine(step)
+
+	def test_a_create_is_refused_when_the_record_appeared_meanwhile(self):
+		name = self.routine(
+			(
+				"erp.upsert",
+				{"doctype": "ToDo", "values_from": "context.items", "key": {"description": "text"}},
+				"t",
+			),
+			ask_first=1,
+		)
+		text = f"{self.marker} raced"
+		run = self.run_now(name, context={"items": [{"text": text}]})
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": text}).insert()
+		self.approve(run)
+		runner.resume(run, OWNER)
+		self.assertEqual(frappe.db.count("ToDo", {"description": text}), 1)
+		self.assertIn("exists now", self.run_row(run).exceptions_json)
+		self.assertEqual(self.writes, [])
+
+	# chained writes
+
+	def test_a_chain_links_each_item_to_what_the_earlier_write_made(self):
+		run = self.run_now(self.routine(self.todo_list(), self.find(), self.child_note()))
+		self.assertEqual(self.run_row(run).status, "completed")
+		kids = self.children()
+		self.assertEqual(sorted(k.reference_name for k in kids), sorted(self.sources))
+		self.assertEqual({k.owner for k in kids}, {OWNER})
+
+	def test_ask_me_first_gates_the_whole_chain(self):
+		run = self.run_now(self.routine(self.todo_list(), self.find(), self.child_note(), ask_first=1))
+		row = self.run_row(run)
+		self.assertEqual(row.status, "waiting_approval")
+		self.assertEqual(self.writes, [])  # not one write before the answer
+		card = frappe.db.get_value("Jarvis Approval Request", row.approval_request, "context_md")
+		self.assertIn("the ToDo made for this item as t", card)
+		self.assertEqual(self.children(), [])
+		# Another person cannot answer it.
+		with self.assertRaises(frappe.PermissionError):
+			self.approve(run, user=OTHER)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		# A resume without an approved answer writes nothing.
+		runner.resume(run, OWNER)
+		self.assertEqual(self.writes, [])
+		self.approve(run)
+		runner.resume(run, OWNER)
+		self.assertEqual(self.run_row(run).status, "completed")
+		self.assertEqual(len(self.children()), 2)
+
+	def test_ask_me_first_gates_an_upsert_update(self):
+		run = self.run_now(
+			self.routine(
+				self.todo_list(), self.find(when_found="update", defaults={"status": "Closed"}), ask_first=1
+			)
+		)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		runner.resume(run, OWNER)
+		self.assertEqual(self.writes, [])
+		self.assertEqual({frappe.db.get_value("ToDo", s, "status") for s in self.sources}, {"Open"})
+		self.approve(run)
+		runner.resume(run, OWNER)
+		self.assertEqual(self.run_row(run).status, "completed")
+		self.assertEqual({frappe.db.get_value("ToDo", s, "status") for s in self.sources}, {"Closed"})
+
+	def test_ask_me_first_gates_item_rows(self):
+		agent = self.sm_agent()
+		name = self.rows_routine(agent)
+		frappe.db.set_value(ROUTINE, name, "ask_first", 1)
+		first = f"Af{frappe.generate_hash(length=6)}"
+		item = {"first_name": first, "emails": [{"email_id": f"{first}@example.com", "is_primary": 1}]}
+		run = runner.start(name, trigger="manual", run_user=SM_USER, context={"items": [item]})
+		runner.execute(run)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		self.assertEqual(self.writes, [])
+		self.assertFalse(frappe.db.exists("Contact", {"first_name": first}))
+
+	def test_a_target_from_a_used_upsert_is_refused(self):
+		update = (
+			"erp.update",
+			{
+				"doctype": "ToDo",
+				"values_from": "todos",
+				"name_from": "t.name",
+				"defaults": {"status": "Closed"},
+			},
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "values the routine did not read"):
+			self.routine(self.todo_list(), self.find(), update)
+		# With "update" the key is bound to the fetched record: allowed.
+		self.routine(self.todo_list(), self.find(when_found="update", defaults={"priority": "High"}), update)
+
+	def test_a_changed_plan_after_the_card_writes_nothing(self):
+		run = self.run_now(self.routine(self.todo_list(), self.find(), self.child_note(), ask_first=1))
+		state = json.loads(self.run_row(run).state_json)
+		snap = state["__gate__"][max(state["__gate__"], key=int)]
+		for entry in snap["items"]:
+			if entry["tool"] == "create_doc":
+				entry["args"]["values"]["reference_name"] = "SOMETHING-ELSE"
+		frappe.db.set_value("Jarvis Routine Run", run, "state_json", json.dumps(state))
+		self.approve(run)
+		runner.resume(run, OWNER)
+		self.assertEqual(self.run_row(run).status, "failed")
+		self.assertEqual(self.writes, [])
+		self.assertEqual(self.children(), [])
+
+	def test_a_chain_stops_for_an_item_its_earlier_write_did_not_make(self):
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} source 1"}).insert()
+		row = self.run_row(self.run_now(self.routine(self.todo_list(), self.find(), self.child_note())))
+		self.assertEqual(row.status, "completed")
+		# "source 1" matches 2 records: no chain for it, so no child for it.
+		kids = self.children()
+		self.assertEqual([k.reference_name for k in kids], [self.sources[1]])
+		self.assertIn("chain_stopped", row.exceptions_json)
+
+	def test_a_retry_goes_on_with_the_chain_and_writes_nothing_twice(self):
+		calls = {"n": 0}
+		real = runner._write
+
+		def fail_second_create(tool, args, run, provenance="approval"):
+			if tool == "create_doc":
+				calls["n"] += 1
+				if calls["n"] == 2:
+					raise RuntimeError("db hiccup")
+			return real(tool, args, run, provenance)
+
+		with patch("jarvis.agents.runner._write", side_effect=fail_second_create):
+			first = self.run_now(self.routine(self.todo_list(), self.find(), self.child_note()))
+		self.assertEqual(self.run_row(first).status, "failed")
+		self.assertEqual(len(self.children()), 1)
+		again = runner.retry(first, OWNER)
+		runner.execute(again)
+		self.assertEqual(self.run_row(again).status, "completed")
+		self.assertEqual(sorted(k.reference_name for k in self.children()), sorted(self.sources))
+
+	def test_chain_save_rules(self):
+		cases = [
+			# not an earlier write's record
+			(
+				(self.todo_list(), self.child_note(from_write={"reference_name": "todos.name"})),
+				"not a record an earlier change made",
+			),
+			# another set of items than the step that made it
+			(
+				(
+					self.todo_list(),
+					self.find(),
+					self.child_note(
+						values_from="context.items", defaults={"description": "x", "reference_type": "ToDo"}
+					),
+				),
+				"same items as step 2",
+			),
+			# a field that does not name that kind of record
+			(
+				(self.todo_list(), self.find(), self.child_note(from_write={"allocated_to": "t.name"})),
+				"does not name a ToDo",
+			),
+			# only the name of what it made
+			(
+				(self.todo_list(), self.find(), self.child_note(from_write={"reference_name": "t.doctype"})),
+				"not a record an earlier change made",
+			),
+		]
+		for steps, words in cases:
+			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
+				self.routine(*steps)
+
+	def test_a_record_found_by_model_values_is_never_a_target(self):
+		think = (
+			"think.json",
+			{
+				"prompt": "Name a task",
+				"input_from": "todos",
+				"output_schema": {
+					"type": "object",
+					"properties": {"description": {"type": "string"}, "name": {"type": "string"}},
+				},
+				"for_each": True,
+				"validators": ["names_and_numbers_from_input"],
+			},
+			"named",
+		)
+		upsert = (
+			"erp.upsert",
+			{"doctype": "ToDo", "values_from": "named", "key": {"description": "description"}},
+			"t",
+		)
+		update = (
+			"erp.update",
+			{
+				"doctype": "ToDo",
+				"values_from": "named",
+				"name_from": "t.name",
+				"defaults": {"status": "Closed"},
+			},
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "values the routine did not read"):
+			self.routine(self.todo_list(), think, upsert, update)
+
+	# item rows
+
+	def rows_routine(self, agent, **rows):
+		spec = {"table": "email_ids", "rows_from": "emails", "fields": ["email_id", "is_primary"], **rows}
+		return self.routine(
+			(
+				"erp.create_draft",
+				{
+					"doctype": "Contact",
+					"values_from": "context.items",
+					"fields": ["first_name"],
+					"rows": spec,
+				},
+			),
+			owner=SM_USER,
+			agent=agent,
+		)
+
+	def sm_agent(self):
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(SM_USER, ["Jarvis User", "System Manager"])
+		agent = self.make_agent(owner=SM_USER, tools_json=TOOLS, schedule_prompt="", agent_name="Rows")
+		keys = [door.budget_key(agent.name, SM_USER)]
+		self.addCleanup(lambda: frappe.cache.delete(*keys))
+		frappe.cache.delete(*keys)
+		return agent.name
+
+	def test_rows_go_into_the_table(self):
+		agent = self.sm_agent()
+		first = f"Af{frappe.generate_hash(length=6)}"
+		item = {
+			"first_name": first,
+			"emails": [{"email_id": f"{first}@example.com", "is_primary": 1, "extra": "x"}],
+		}
+		run = runner.start(
+			self.rows_routine(agent), trigger="manual", run_user=SM_USER, context={"items": [item]}
+		)
+		runner.execute(run)
+		self.assertEqual(self.run_row(run).status, "completed")
+		contact = frappe.db.get_value("Contact", {"first_name": first}, "name")
+		rows = frappe.get_all("Contact Email", filters={"parent": contact}, fields=["email_id", "is_primary"])
+		self.assertEqual([(r.email_id, r.is_primary) for r in rows], [(f"{first}@example.com", 1)])
+		((_tool, args),) = self.writes
+		self.assertEqual(args["values"]["email_ids"], [{"email_id": f"{first}@example.com", "is_primary": 1}])
+
+	def test_bad_rows_set_the_item_aside(self):
+		agent = self.sm_agent()
+		cases = {
+			"no rows": [],
+			"too many": [{"email_id": f"a{n}@example.com"} for n in range(101)],
+			"not plain": [{"email_id": {"x": 1}}],
+			"markup": [{"email_id": "<b>@example.com"}],
+		}
+		for label, emails in cases.items():
+			with self.subTest(label):
+				item = {"first_name": f"Af {label}", "emails": emails}
+				run = runner.start(
+					self.rows_routine(agent), trigger="manual", run_user=SM_USER, context={"items": [item]}
+				)
+				runner.execute(run)
+				row = self.run_row(run)
+				self.assertEqual(row.status, "completed")
+				self.assertTrue(json.loads(row.exceptions_json))
+		self.assertEqual(self.writes, [])
+
+	def test_row_save_rules(self):
+		agent = self.sm_agent()
+		cases = [
+			({"table": "no_table"}, "has no table"),
+			({"fields": ["no_field"]}, "has no field"),
+			({"fields": ["parent"]}, "has no field"),
+			({"rows_from": "bad key!"}, "rows_from"),
+			({"extra": 1}, "take only"),
+		]
+		for rows, words in cases:
+			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
+				self.rows_routine(agent, **rows)
+
+	# the check right before each write
+
+	def test_match_saved_checks_chains_rows_and_upserts(self):
+		row = {"step": "erp.create_draft", "params_json": json.dumps(self.child_note()[1])}
+		entry = {
+			"tool": "create_doc",
+			"args": {
+				"doctype": "ToDo",
+				"values": {
+					"description": "x",
+					"reference_type": "ToDo",
+					"reference_name": {"from_write": "t.name"},
+				},
+			},
+		}
+		self.assertIn("not filled", plan.match_saved(row, entry))
+		entry["args"]["values"]["reference_name"] = "TD-1"
+		self.assertIsNone(plan.match_saved(row, entry, {"reference_name": "TD-1"}))
+		self.assertIn("one the chain made", plan.match_saved(row, entry, {"reference_name": "TD-2"}))
+		self.assertIn("one the chain made", plan.match_saved(row, entry))
+		rows_row = {
+			"step": "erp.create_draft",
+			"params_json": json.dumps(
+				{
+					"doctype": "Contact",
+					"values_from": "x",
+					"fields": ["first_name"],
+					"rows": {"table": "email_ids", "rows_from": "e", "fields": ["email_id"]},
+				}
+			),
+		}
+		good = {
+			"tool": "create_doc",
+			"args": {
+				"doctype": "Contact",
+				"values": {"first_name": "A", "email_ids": [{"email_id": "a@x.com"}]},
+			},
+		}
+		self.assertIsNone(plan.match_saved(rows_row, good))
+		for rows, words in (
+			([{"email_id": "a@x.com", "is_primary": 1}], "a row sets is_primary"),
+			([{"email_id": "a@x.com"}] * 101, "more than 100 rows"),
+			([{"email_id": ["a"]}], "not plain"),
+		):
+			bad = json.loads(json.dumps(good))
+			bad["args"]["values"]["email_ids"] = rows
+			self.assertIn(words, plan.match_saved(rows_row, bad))
+		up_row = {
+			"step": "erp.upsert",
+			"params_json": json.dumps(self.find(defaults={"status": "Closed"})[1]),
+		}
+		create = {
+			"tool": "create_doc",
+			"action": "create",
+			"key": {"description": "A"},
+			"args": {"doctype": "ToDo", "values": {"description": "A"}},
+		}
+		self.assertIsNone(plan.match_saved(up_row, create))
+		create["args"]["values"]["description"] = "B"
+		self.assertIn("other key values", plan.match_saved(up_row, create))
+		update = {
+			"tool": "update_doc",
+			"action": "update",
+			"target": "TD-1",
+			"args": {"doctype": "ToDo", "name": "TD-1", "changes": {"status": "Closed"}},
+		}
+		self.assertIn("changes a found record", plan.match_saved(up_row, update))
+		self.assertIn("another action", plan.match_saved(up_row, {**update, "action": "use"}))
