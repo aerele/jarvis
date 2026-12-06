@@ -59,7 +59,7 @@ from frappe.utils import cint, now_datetime
 from jarvis.agents import access, door, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import code, erp, flow, placeholders, plan, think
-from jarvis.chat import txn
+from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
 ROUTINE_STEP = "Jarvis Routine Step"
@@ -373,6 +373,8 @@ def resume(run: str, decided_by: str | None = None) -> None:
 	if problem:
 		_finish(run, "failed", problem)
 		return
+	if _paused(run):
+		return
 	no = cint(row.current_step)
 	frappe.db.set_value(RUN_STEP, {"run": run, "step_no": no, "status": "waiting"}, "status", "ok")
 	state[S.APPROVER_KEY] = approver
@@ -427,6 +429,8 @@ def _drive(run: str, token: str | None = None) -> None:
 				# unshared, switched off or disabled since the last step: read nothing more
 				_finish(run, "failed", _(LOST_ACCESS))
 				return
+			if _paused(run):
+				return
 			spec = step_registry.STEPS[step_row["step"]]
 			todo = [(step_row, spec)]
 			if spec.kind == "commit" and plan.snapshot(state)[1] is None:
@@ -461,6 +465,17 @@ def _drive(run: str, token: str | None = None) -> None:
 				_notify_done(run, summary_line)
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
+
+
+def _paused(run: str) -> bool:
+	"""BASE-7: the site paused every agent since this run was admitted. The run ends
+	"stopped" (never "failed": a pause is no fault of the routine, so it does not count to
+	the switch-off after ``MAX_FAILED_RUNS``) with the pause sentence, before its next step.
+	``user_agents.is_paused`` fails closed: an unreadable switch stops the run too."""
+	if not user_agents.is_paused():
+		return False
+	_finish(run, "stopped", _(user_agents.PAUSED_SENTENCE))
+	return True
 
 
 def _with_notes(state: dict, line: str | None) -> str | None:
