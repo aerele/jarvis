@@ -500,8 +500,14 @@ def run_sync(again: bool = False) -> None:
 				frappe.log_error(title="Jarvis: user agents sync failed", message=frappe.get_traceback())
 			_replayed(lambda: _record_failure(code), "user agents sync: record the failure")
 		# The outcome is committed before the check, so the check sees every mark committed since.
+		# A row left changed (a save during the push, F9) gets the follow-up push too.
 		_commit()
-		marked = bool(frappe.db.exists(DOCTYPE, {"sync_status": "Pending", "sync_error": PUSH_AGAIN}))
+		marked = bool(
+			frappe.db.exists(
+				DOCTYPE,
+				{"sync_status": "Pending", "sync_error": ["in", (PUSH_AGAIN, "changed_during_sync")]},
+			)
+		)
 	if marked and not again:
 		_push_again()
 
@@ -814,7 +820,7 @@ def _check_skill_caps(skills: list[str], skill_files: list[dict]) -> None:
 def _send_until_settled() -> tuple[list, dict, list, dict]:
 	"""Send, and send again while the set changed during the send. At most
 	_MAX_SENDS sends of up to 180 s each, inside the job's TIMEOUT_S. Returns
-	``(last sent, admin's answer, the set as it stands after that send, notes)``; a set
+	``(last sent, admin's answer, the set as it stands after that send, notes, row stamps)``; a set
 	still changing after the last send is recorded per row (``_record_success``).
 
 	A host that refuses ``model``, ``skills`` or ``telegram`` (a typed 409) refuses the
@@ -832,6 +838,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	_take_marks()
 	seen: dict = {}
 	payload = build_payload(strip, gone, left_out, stack_notes, seen)
+	stamps = _row_stamps()
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -847,6 +854,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			_take_marks()
 			seen = {}
 			payload = build_payload(strip, gone, left_out, stack_notes, seen)
+			stamps = _row_stamps()
 			continue
 		sends += 1
 		frappe.cache.set_value(GOALS_SENT_KEY, int(bool(seen.get("goals"))))
@@ -855,6 +863,7 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 		_take_marks()
 		seen = {}
 		current = build_payload(strip, gone, left_out, stack_notes, seen)
+		stamps = _row_stamps()
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
@@ -869,7 +878,14 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 		notes.setdefault(agent_id, SKILLS_LEFT_OUT)
 	for agent_id, code in stack_notes.items():
 		notes.setdefault(agent_id, code)
-	return payload, result, current, notes
+	return payload, result, current, notes, stamps
+
+
+def _row_stamps() -> dict:
+	"""Each agent row's ``modified`` as the build just read it (same transaction, so the same
+	snapshot): the record compares against it (F9)."""
+	# System context: the sync covers every owner's agents.
+	return {r.name: str(r.modified) for r in frappe.get_all(DOCTYPE, fields=["name", "modified"])}
 
 
 def _strip_offenders(code: str, payload: list, strip: dict, notes: dict) -> bool:
@@ -906,9 +922,17 @@ def _has_skill_sources(entry: dict) -> bool:
 	return any(str(slug).startswith(other) for slug in entry.get("skills") or [])
 
 
-def _record_success(payload: list, result: dict, current: list, notes: dict | None = None) -> None:
+def _record_success(
+	payload: list, result: dict, current: list, notes: dict | None = None, stamps: dict | None = None
+) -> None:
 	"""Each row against what was SENT, not what it holds now: a row saved after the
 	last send is not on the runtime yet, so it stays Pending with a retryable code.
+
+	F9, a compare and set on content: the rows are read locked (the latest committed, and no
+	save can land before this write commits), and a row whose ``modified`` is not the one the
+	last build read (``stamps``, from ``_row_stamps``), or that did not exist then, counts as
+	changed. So a save between the last build and this record is never written Synced; the
+	follow-up job (``run_sync``) or the sweep pushes it.
 	One grouped update per outcome. ``notes`` (agent id to code): an agent sent without a
 	key its host refuses is Failed with that code's sentence (it runs without the key);
 	one with a ``SYNCED_NOTES`` code (a model no longer offered, base skills its host cannot
@@ -920,9 +944,17 @@ def _record_success(payload: list, result: dict, current: list, notes: dict | No
 	confirmed = set(confirmed) if isinstance(confirmed, list) else set(sent)
 	changed, removed, missing, synced = [], [], [], []
 	noted: dict[str, list] = {}
+	table = frappe.qb.DocType(DOCTYPE)
 	# System context: the outcome lands on every owner's rows.
-	for row in frappe.get_all(DOCTYPE, fields=["name", "agent_id"]):
-		if sent.get(row.agent_id) != now_held.get(row.agent_id):
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.name, table.agent_id, table.modified)
+		.for_update()
+		.run(as_dict=True)
+	)
+	for row in rows:
+		moved = stamps is not None and stamps.get(row.name) != str(row.modified)
+		if moved or sent.get(row.agent_id) != now_held.get(row.agent_id):
 			changed.append(row.name)
 		elif row.agent_id not in sent:
 			removed.append(row.name)
