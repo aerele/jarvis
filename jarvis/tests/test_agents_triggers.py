@@ -203,6 +203,38 @@ class TestRoutineTriggers(UserAgentCase):
 		self.todo(allocated_to=OTHER)
 		self.start.assert_not_called()
 
+	def test_an_unreadable_record_gives_no_notice_and_never_tests_the_condition(self):
+		"""Security review finding 3: matched or not, a record the owner cannot read gives the
+		same answer (nothing), so the daily notice cannot tell them such a record was saved."""
+		self.doc_routine('{"description": "first"}')
+		with (
+			patch("jarvis.agents.triggers.note_skipped") as note,
+			patch("jarvis.agents.triggers.condition_matches") as matches,
+		):
+			self.todo(allocated_to=OTHER)
+			self.todo(allocated_to=OTHER, description="no match")
+		note.assert_not_called()
+		matches.assert_not_called()
+		self.start.assert_not_called()
+
+	def test_losing_the_document_type_still_tells_the_owner(self):
+		name = self.doc_routine()
+		real = frappe.has_permission
+
+		def no_doctype(doctype, ptype="read", doc=None, user=None, **kw):
+			if doctype == "ToDo" and user == OWNER and doc is None:
+				return False
+			return real(doctype, ptype, doc=doc, user=user, **kw)
+
+		with (
+			patch("jarvis.agents.triggers.note_skipped") as note,
+			patch("frappe.has_permission", side_effect=no_doctype),
+		):
+			self.todo()
+		note.assert_called_once()
+		self.assertEqual(note.call_args.args[0], name)
+		self.start.assert_not_called()
+
 	def test_changed_operator(self):
 		self.doc_routine('{"description": {"changed": true}}')
 		doc = self.todo()

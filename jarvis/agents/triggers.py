@@ -549,10 +549,16 @@ def _fire_for_doc(name: str, owner: str, doc, method: str) -> dict | None:
 			or row.routine_owner != owner
 		):
 			return None
-		if not _condition_ok(name, owner, row.event_condition, doc):
+		# Read access BEFORE the condition (security review finding 3): a condition tested on a
+		# record the owner cannot read would tell them, through the notice, that such a record
+		# was saved. Losing the whole document type is told once a day; one record they may
+		# not read is skipped without a word.
+		if not frappe.has_permission(doc.doctype, "read", user=owner):
+			note_skipped(name, owner, "you can no longer read these records")
 			return None
 		if not frappe.has_permission(doc.doctype, "read", doc=doc, user=owner):
-			note_skipped(name, owner, "you can no longer read these records")
+			return None
+		if not _condition_ok(name, owner, row.event_condition, doc):
 			return None
 		context = {
 			"dedupe_key": event_key(name, doc.doctype, doc.name, method, doc.modified),
