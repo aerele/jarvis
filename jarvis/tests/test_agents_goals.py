@@ -221,6 +221,23 @@ class TestGoalSync(UserAgentCase):
 		self.sync.assert_called_once()
 		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Pending")
 
+	def test_repush_all_marks_every_enabled_agent_and_queues_one_push(self):
+		# L2: the site switch is site config, so no save pushes when it changes; this helper does.
+		on = self.make_agent()
+		off = self.make_agent(agent_name="Off", enabled=0)
+		self.sync.reset_mock()
+		self.assertEqual(user_agent_sync.repush_all(), 1)
+		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, on.name, "sync_status"), "Pending")
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, off.name, "sync_status"), "Synced")
+
+	def test_repush_all_does_nothing_while_user_agents_are_off(self):
+		self.make_agent()
+		self.flag(False)
+		self.sync.reset_mock()
+		self.assertEqual(user_agent_sync.repush_all(), 0)
+		self.sync.assert_not_called()
+
 
 class FakeGateway:
 	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded."""

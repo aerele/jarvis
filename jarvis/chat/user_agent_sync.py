@@ -183,14 +183,32 @@ def on_goal_runtime_changed(before, after) -> None:
 	goal tools on a pool whose failover leg would continue a goal by itself."""
 	if user_agents.goals_runtime_ok(before) == user_agents.goals_runtime_ok(after):
 		return
-	if not user_agents.is_enabled() or not user_agents.goals_on():
+	if not user_agents.goals_on():
 		return
-	# System context: a settings change concerns every owner's agents.
+	push_all_again()
+
+
+def push_all_again() -> list[str]:
+	"""Mark every enabled agent Pending (with no code or sentence) and queue one push, as a
+	save of each would. Returns the names marked. Nothing while user agents are off (the
+	runtime then has none). Used by the hooks above that change what every agent gets, the
+	deploy patches and ``repush_all``."""
+	if not user_agents.is_enabled():
+		return []
+	# System context: a site change concerns every owner's agents.
 	names = frappe.get_all(DOCTYPE, filters={"enabled": 1}, pluck="name")
-	if not names:
-		return
-	_set(names, "Pending", "")
-	request_sync()
+	if names:
+		_set(names, "Pending", "")
+		request_sync()
+	return names
+
+
+def repush_all() -> int:
+	"""Bench helper: send every enabled agent to the runtime again, for a change that no save
+	triggers (the site config switch ``jarvis_agent_goals``, for one). Run it with
+	``bench --site <site> execute jarvis.chat.user_agent_sync.repush_all``; returns how many
+	agents wait for the push. ``bench execute`` commits, and the push runs after the commit."""
+	return len(push_all_again())
 
 
 def on_connector_changed(doc, method=None) -> None:
