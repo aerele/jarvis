@@ -192,6 +192,22 @@ describe("AgentRoutinesSection", () => {
 		expect(api.setRoutineEnabled).toHaveBeenCalledWith("r1", true);
 	});
 
+	it("the Switch says Switched on. and Switched off.", async () => {
+		const ok = vi.spyOn(toast, "success");
+		api.setRoutineEnabled.mockResolvedValueOnce(routine("r1", { enabled: true }));
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await w.find("input.toggle").setValue(true);
+		await flushPromises();
+		expect(ok).toHaveBeenLastCalledWith("Switched on.");
+		api.setRoutineEnabled.mockResolvedValueOnce(routine("r1", { enabled: false }));
+		await w.find("input.toggle").setValue(false);
+		await flushPromises();
+		expect(ok).toHaveBeenLastCalledWith("Switched off.");
+	});
+
 	it("a template row has only Copy to my routines, which copies and reloads", async () => {
 		api.listRoutines.mockResolvedValue([
 			routine("t1", { is_owner: false, is_template: true }),

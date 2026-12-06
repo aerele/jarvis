@@ -197,6 +197,7 @@ async function toggle(r, on) {
 	try {
 		const res = await api.setRoutineEnabled(r.name, on);
 		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		toast.success(on ? "Switched on." : "Switched off.");
 	} catch (e) {
 		toast.error(errHtml(e));
 	} finally {
