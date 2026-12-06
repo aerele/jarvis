@@ -17,8 +17,13 @@ with the header ``X-Jarvis-Secret: <secret>``. ``receive``:
 * keeps only the top-level fields the routine named at save (``trigger_config.fields``),
   plain values only, each cut to ``MAX_VALUE_CHARS``; everything else is dropped;
 * starts at most ``MAX_CALLS_PER_HOUR`` runs per routine per hour, and never twice for
-  the same call: the key is the caller's request id header, else a hash of the body
-  (kept as the run's unique dedupe key, so a replay never starts a second run);
+  the same call within a window (security review finding 2): the key is the caller's
+  request id header (a replay within ``ID_WINDOW_HOURS`` is a duplicate), else a hash of
+  the body (a repeat within ``BODY_WINDOW_MINUTES`` is a duplicate, so a retry storm starts
+  one run and a daily identical call, a heartbeat or ``{}``, starts each day). The key is the
+  run's unique dedupe key, so two identical calls at the same moment still start one run
+  (``runner._claim_start``); once the window has passed, the old run's key is retired
+  (``_replayed``) so the next call can start;
 * starts the run AS THE OWNER through ``triggers._start`` (door, hourly cap, kept starts),
   with ``context = {"event": "webhook", "data": {named fields}}``.
 
@@ -37,6 +42,7 @@ import hmac
 import json
 import re
 import secrets
+from datetime import timedelta
 
 import frappe
 from frappe import _
@@ -53,6 +59,11 @@ MAX_BODY_BYTES = 64 * 1024
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
 MAX_CALLS_PER_HOUR = 60  # per routine (ASSUMED in apps design 7.3)
+# How long a call counts as a replay of an earlier one (by the earlier run's ``creation``, or
+# the kept start's ``event_at``): a caller's own id for a day; a call with no id, keyed on its
+# body, only for a few minutes (a retry storm, not a heartbeat or a daily identical call).
+ID_WINDOW_HOURS = 24
+BODY_WINDOW_MINUTES = 5
 IP_LIMIT_PER_MINUTE = 120  # calls with a wrong hook or secret, per caller address
 HOOK_RE = re.compile(r"^[a-z0-9]{16,40}$")
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -77,7 +88,7 @@ def config_of(raw) -> dict:
 		return {}
 	try:
 		value = json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
+	except (ValueError, RecursionError):
 		frappe.throw(_("The start settings must be JSON."))
 	if not isinstance(value, dict):
 		frappe.throw(_("The start settings must be a JSON object."))
@@ -137,25 +148,68 @@ def rotate_secret(routine: str, user: str) -> dict:
 	"""Make or replace the secret of ``user``'s own webhook routine and return
 	``{url, header, secret}``. Only the secret's SHA-256 is kept (a 256-bit random secret
 	needs no salt: nobody can guess it to test a hash), so the secret is in this answer
-	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it."""
-	row = frappe.db.get_value(
-		DOCTYPE, routine, ["name", "routine_owner", "trigger_type", "webhook_id", "agent"], as_dict=True
-	)
+	and nowhere else. The address (``webhook_id``) is kept, so a new secret does not move it.
+
+	Security review finding 1: calls the old secret let in but that have not started yet
+	never start after this. In the same transaction as the new hash, with the routine row
+	locked (the lock every start takes first, ``runner._claim_start``), the starts kept for
+	the routine (``trigger_pending``) are dropped and a web call run that is still queued
+	(its job not begun, no answer of the owner on it) is stopped. A run already running or
+	waiting for the owner's answer is left: the owner sees it and can stop or reject it."""
+	row = frappe.db.get_value(DOCTYPE, routine, ["name", "routine_owner", "agent"], as_dict=True)
 	if not row or row.routine_owner != user:
 		frappe.throw(_(NOT_YOURS), frappe.PermissionError)
-	if row.trigger_type != KIND:
-		frappe.throw(_("This routine does not start from a web call."))
-	from jarvis.agents import access
+	from jarvis.agents import access, runner, trigger_pending
+	from jarvis.chat import txn
 
 	if not access.may_use(row.agent, user):
 		frappe.throw(_("You cannot use this agent any more."), frappe.PermissionError)
-	hook = row.webhook_id or frappe.generate_hash(length=32).lower()
-	secret = secrets.token_urlsafe(32)
-	# system context: the caller owns the routine (checked above); these are server fields
-	frappe.db.set_value(
-		DOCTYPE, row.name, {"webhook_id": hook, "webhook_secret_hash": _digest(secret)}, update_modified=False
-	)
+	with txn.current_reads():
+		runner._lock_routine(row.name)
+		# read again under the lock (a locking read sees the row as committed now)
+		fresh = frappe.db.get_value(
+			DOCTYPE, row.name, ["trigger_type", "webhook_id"], as_dict=True, for_update=True
+		)
+		if fresh.trigger_type != KIND:
+			frappe.throw(_("This routine does not start from a web call."))
+		hook = fresh.webhook_id or frappe.generate_hash(length=32).lower()
+		secret = secrets.token_urlsafe(32)
+		# system context: the caller owns the routine (checked above); these are server fields
+		frappe.db.set_value(
+			DOCTYPE,
+			row.name,
+			{"webhook_id": hook, "webhook_secret_hash": _digest(secret)},
+			update_modified=False,
+		)
+		trigger_pending.forget(row.name)
+		_stop_queued_calls(row.name, user)
 	return {"url": hook_url(hook), "header": HEADER, "secret": secret}
+
+
+def _stop_queued_calls(routine: str, owner: str) -> None:
+	"""Stop the web call runs of ``routine`` that are queued and not begun (at most one: a
+	routine runs one run at a time). A queued run with an approval request is an "Ask me
+	first" run the owner already approved: it is left. Locking read, inside the caller's
+	``txn.current_reads`` and routine lock, so a job that is claiming the run either got it
+	first (it is ``running`` here and left) or finds it stopped."""
+	from jarvis.agents import runner
+
+	Run = frappe.qb.DocType(runner.RUN)
+	queued = (
+		frappe.qb.from_(Run)
+		.force_index("routine")
+		.select(Run.name)
+		.where(
+			(Run.routine == routine)
+			& (Run.status == "queued")
+			& (Run.trigger == KIND)
+			& (Run.approval_request.isnull() | (Run.approval_request == ""))
+		)
+		.for_update()
+		.run(pluck=True)
+	)
+	for run in queued:
+		runner.stop(run, owner, commit=False)
 
 
 def hook_url(hook: str) -> str:
@@ -195,15 +249,17 @@ def receive(hook: str | None = None):
 		return _wrong_credentials()
 	if not cint(row.enabled) or row.trigger_type != KIND:
 		return _refuse()  # the right secret for a routine that is off: the same answer, not counted
+	if status := _lock_current(row):
+		return _refuse(status)
 	try:
 		body = json.loads(raw or b"{}")
-	except ValueError:
+	except (ValueError, RecursionError):  # finding 3: a body nested too deep is a plain 400
 		return _refuse(400)
 	if not isinstance(body, dict):
 		return _refuse(400)
 	event_id = _event_id(raw)
 	key = f"{row.name}:wh:{hashlib.sha256(event_id.encode()).hexdigest()[:64]}"
-	if _seen(row.name, key, event_id):
+	if _replayed(row.name, key, event_id):
 		return {"ok": True, "duplicate": True}
 	if refusal := steps_refusal(_steps(row.name)):
 		triggers.note_skipped(row.name, row.routine_owner, refusal.rstrip("."))
@@ -224,6 +280,41 @@ def receive(hook: str | None = None):
 
 
 _NO_HASH = "0" * 64
+
+
+def _lock_current(row) -> int | None:
+	"""Hold the routine row, as every start does (``runner._claim_start``), and check that the
+	secret this call was checked against is still the routine's own, read as committed now.
+	None when it is; else the status to answer (403, the same as any refusal; 503 when the
+	row stays locked past the wait). Only a call with the right secret gets here.
+
+	A new secret (``rotate_secret``) takes the same lock: a call that passed the old secret
+	before the new one was written either finishes its start or keep first, and the rotation
+	then drops it (kept starts, a queued run), or sees the new hash here and starts nothing."""
+	from jarvis.agents import runner
+	from jarvis.chat import txn
+
+	try:
+		with txn.current_reads():
+			runner._lock_routine(row.name)
+			now = frappe.db.get_value(
+				DOCTYPE,
+				row.name,
+				["webhook_secret_hash", "enabled", "trigger_type"],
+				as_dict=True,
+				for_update=True,
+			)
+	except frappe.QueryTimeoutError:
+		return 503
+	if (
+		not now
+		or not now.webhook_secret_hash
+		or now.webhook_secret_hash != row.webhook_secret_hash
+		or not cint(now.enabled)
+		or now.trigger_type != KIND
+	):
+		return 403
+	return None
 
 
 def _secret_matches(stored_hash) -> bool:
@@ -254,7 +345,7 @@ def pick(body: dict, fields: list) -> dict:
 def _fields(raw) -> list:
 	try:
 		value = json.loads(raw) if isinstance(raw, str) and raw else {}
-	except ValueError:
+	except (ValueError, RecursionError):
 		return []
 	fields = value.get("fields") if isinstance(value, dict) else None
 	return (
@@ -274,17 +365,47 @@ def _steps(routine: str) -> list:
 	)
 
 
-def _seen(routine: str, key: str, event_id: str) -> bool:
-	"""A replay: a run with this key exists, or the call is already kept."""
-	from jarvis.agents import trigger_pending
+def _replayed(routine: str, key: str, event_id: str) -> bool:
+	"""A replay: a run with this key started within the call's window (``_window``), or the
+	call is kept and was kept within it.
 
-	if frappe.db.exists("Jarvis Routine Run", {"dedupe_key": key}):
+	A run with this key that is older than the window is no replay: its key is retired (the
+	run's own name added, so it stays unique and still tells which call started it), so the
+	unique key is free and ``runner._claim_start`` starts a new run with it. Two identical
+	calls at the same moment both retire the same old key and then share the new one, so
+	they still start one run. A call whose kept start is older than the window joins that
+	kept start (one row per routine and call: ``trigger_pending.hold``), which starts once."""
+	from jarvis.agents import runner, trigger_pending
+	from jarvis.chat import txn
+
+	cutoff = frappe.utils.now_datetime() - _window(event_id)
+	# system context: runs of the routine the secret opened, looked up by their unique key
+	old = frappe.db.get_value(runner.RUN, {"dedupe_key": key}, ["name", "creation"], as_dict=True)
+	if old and frappe.utils.get_datetime(old.creation) >= cutoff:
 		return True
+	if old:
+		# Locking write inside ``current_reads``: the old run may still be writing its heartbeat.
+		with txn.current_reads():
+			frappe.db.set_value(
+				runner.RUN, old.name, "dedupe_key", f"{key}:{old.name}"[:140], update_modified=False
+			)
 	return bool(
 		frappe.db.exists(
-			trigger_pending.PENDING, {"pending_key": trigger_pending.pending_key(routine, event_id)}
+			trigger_pending.PENDING,
+			{
+				"pending_key": trigger_pending.pending_key(routine, event_id),
+				"event_at": [">=", cutoff],
+			},
 		)
 	)
+
+
+def _window(event_id: str) -> timedelta:
+	"""How long a call is a replay of an earlier one: a day for the caller's own id, a few
+	minutes for a call keyed on its body."""
+	if event_id.startswith("id:"):
+		return timedelta(hours=ID_WINDOW_HOURS)
+	return timedelta(minutes=BODY_WINDOW_MINUTES)
 
 
 def _event_id(raw: bytes) -> str:

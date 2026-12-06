@@ -54,7 +54,8 @@ _ROUTINE_FIELDS = (
 	"event_doctype",
 	"event",
 	"event_condition",
-	# read for a copy only (an app event's settings); the RoutineDTO does not carry it
+	# read for the owner's own copy only (an app event's settings); the RoutineDTO does not
+	# carry it
 	"trigger_config",
 	"max_items",
 	"max_model_calls",
@@ -75,7 +76,7 @@ _COPY_FIELDS = (
 	"event",
 	"event_condition",
 	# An app event's or a web call's settings (never the web address or its secret: a copy
-	# makes its own).
+	# makes its own). Only the owner's own copy keeps the start (``copy_routine``).
 	"trigger_config",
 	"max_items",
 	"max_model_calls",
@@ -154,10 +155,19 @@ def get_routine(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def copy_routine(name: str) -> dict:
-	"""A shared user's own disabled copy. ``data``: RoutineDTO of the copy."""
+	"""A shared user's own disabled copy. ``data``: RoutineDTO of the copy.
+
+	Security review finding 6: a copy made by a person the agent is shared with starts by
+	hand and takes none of the template's start settings (an app event's ``args``,
+	``fields``, ``items`` and ``id``, a web call's ``fields``, a schedule, a record filter);
+	that person sets the start on their own copy. The owner's copy of their own routine keeps
+	its start settings (never the web address or its secret: a copy makes its own)."""
 	user = frappe.session.user
 	row = _readable_routine(name, user)
 	values = {field: row.get(field) for field in _COPY_FIELDS}
+	if row.routine_owner != user:
+		values.update(dict.fromkeys(_START_COLUMNS))
+		values.update({"trigger_type": "manual", "skip_holidays": 0})
 	values["steps"] = [
 		{k: step[k] for k in ("step_no", "step", "params_json", "out", "label")}
 		for step in _steps_of([name])[name]
@@ -252,8 +262,10 @@ def list_steps() -> dict:
 	return {"ok": True, "data": step_registry.describe()}
 
 
-# How a routine starts (its screen, U11). Owner only: a shared person sees a template's kind
-# in the RoutineDTO, never its web address or its start settings.
+# How a routine starts (its screen, U11). Owner only: a shared person sees a template's kind,
+# and for a schedule or a record start its cron and filter, in the RoutineDTO; never its web
+# address, its secret or its ``trigger_config`` (an app event's or a web call's settings), and
+# a copy they make starts by hand (``copy_routine``).
 
 START_KINDS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
 # The settings each kind takes in ``set_routine_start`` (and shows in ``get_routine_start``).
@@ -336,6 +348,11 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	with txn.current_reads():
 		runner._lock_routine(name)
 		busy = runner._active_run(name)
+		# Security review finding 9: compare against the row as committed now, under the lock,
+		# not the one read before it (a change saved in between would be missed).
+		row = frappe.db.get_value(ROUTINE, name, list(_START_ROW), as_dict=True, for_update=True)
+	if not row or row.routine_owner != user:
+		frappe.throw(_(runner.NOT_FOUND), frappe.PermissionError)  # deleted in between
 	if busy:
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
@@ -425,7 +442,7 @@ def _settings_of(raw) -> dict:
 		return {}
 	try:
 		value = json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
+	except (ValueError, RecursionError):  # finding 3: nested too deep is not JSON we take
 		frappe.throw(_("The start settings must be JSON."))
 	if not isinstance(value, dict):
 		frappe.throw(_("The start settings must be a JSON object."))
@@ -455,10 +472,19 @@ def _start_values(kind: str, settings: dict) -> dict:
 		if kind == "document_event":
 			values["event"] = _text(settings, "event")
 	elif kind == "webhook":
-		values["trigger_config"] = json.dumps({"fields": settings.get("fields") or []})
+		values["trigger_config"] = _settings_text({"fields": settings.get("fields") or []})
 	elif kind == "app_event":
-		values["trigger_config"] = json.dumps({k: v for k, v in settings.items() if v is not None})
+		values["trigger_config"] = _settings_text({k: v for k, v in settings.items() if v is not None})
 	return values
+
+
+def _settings_text(value: dict) -> str:
+	"""The start settings as stored JSON text; a value that cannot be written as JSON (one
+	nested too deep included) gets the usual sentence, never an error page."""
+	try:
+		return json.dumps(value)
+	except (TypeError, ValueError, RecursionError):
+		frappe.throw(_("The start settings must be JSON."))
 
 
 def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
@@ -494,7 +520,7 @@ def _condition_text(value) -> str | None:
 		return value.strip() or None
 	try:
 		return json.dumps(value)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		frappe.throw(_("The condition must be a JSON object of field filters."))
 
 
@@ -897,7 +923,7 @@ def _loads(raw):
 		return raw
 	try:
 		return json.loads(raw)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		return None
 
 

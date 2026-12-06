@@ -822,6 +822,21 @@ def own_write_loop(doctype: str, event: str, condition, steps) -> str | None:
 	return None
 
 
+def own_create_step(doctype: str, steps) -> int | None:
+	"""The number of the first step that makes a new record of ``doctype`` (``erp.create_draft``
+	or ``erp.upsert``), else None. A routine that starts when a ``doctype`` record reaches a
+	state would start again on such a record (``trigger_state.validate``)."""
+	from jarvis.agents import step_registry
+
+	if not doctype:
+		return None
+	for row in step_registry.ordered(steps or []):
+		params = step_registry.params_of(row) or {}
+		if row.get("step") in _CREATES and params.get("doctype") == doctype:
+			return row.get("step_no")
+	return None
+
+
 def _changed_fields(condition) -> set:
 	"""Fields the condition tests with ``{"changed": true}``."""
 	if not condition or not str(condition).strip():

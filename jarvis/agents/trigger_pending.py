@@ -113,7 +113,8 @@ def hold(routine: str, kind: str, owner: str, context: dict, pending_id: str) ->
 
 
 def forget(routine: str) -> None:
-	"""Drop every kept start of ``routine`` (it was deleted or switched off)."""
+	"""Drop every kept start of ``routine`` (it was deleted, switched off, its start changed,
+	or its web call secret was replaced)."""
 	frappe.db.delete(PENDING, {"routine": routine})
 
 
@@ -153,15 +154,25 @@ def drain() -> None:
 
 
 def _drain_one(routine: str) -> None:
-	from jarvis.agents import triggers
+	from jarvis.agents import runner, triggers
+	from jarvis.chat import txn
 
-	head = frappe.db.get_value(
-		PENDING,
-		{"routine": routine},
-		["name", "kind", "context_json", "pending_key"],
-		order_by="event_at asc, creation asc",
-		as_dict=True,
-	)
+	# The routine row first (the order of every start and of a new web call secret), then the
+	# oldest kept start, read as committed now: a start a new secret or a start change dropped
+	# a moment ago (``forget``, in that locked transaction) is gone here and never started.
+	try:
+		with txn.current_reads():
+			runner._lock_routine(routine)
+			head = frappe.db.get_value(
+				PENDING,
+				{"routine": routine},
+				["name", "kind", "context_json", "pending_key"],
+				order_by="event_at asc, creation asc",
+				as_dict=True,
+				for_update=True,
+			)
+	except frappe.QueryTimeoutError:
+		return  # a start or a change holds the routine: the next pass tries again
 	if not head:
 		return
 	row = frappe.db.get_value(ROUTINE, routine, ["routine_owner", "enabled", "trigger_type"], as_dict=True)

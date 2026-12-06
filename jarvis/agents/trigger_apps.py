@@ -19,7 +19,8 @@ push source can replace it later). Rules:
 * New activity only: the first poll records what is there and starts nothing.
 * Once per event: ids seen are kept (the last ``MAX_SEEN``) and each run has the event id
   in its unique dedupe key.
-* Bounded: at most ``MAX_ENABLED_PER_SITE`` such routines on a site (SQ15),
+* Bounded: at most ``MAX_ENABLED_PER_SITE`` such routines on a site (SQ15) and
+  ``MAX_ENABLED_PER_OWNER`` per person,
   ``MAX_EVENTS_PER_POLL`` events a poll, ``MAX_PER_TICK`` routines a tick. A failing
   poll tells the owner once a day, in plain words, with no app text.
 * Every start goes through ``triggers._start`` (door, hourly cap, kept starts) with
@@ -43,12 +44,14 @@ DOCTYPE = "Jarvis Routine"
 KIND = "app_event"
 EVERY_MINUTES = 5
 MAX_ENABLED_PER_SITE = 10
+MAX_ENABLED_PER_OWNER = 3  # security review finding 5: one person cannot take every slot
 MAX_PER_TICK = 10
 MAX_EVENTS_PER_POLL = 50
 MAX_SEEN = 500
 MAX_ARGS_BYTES = 2048
 MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
+MAX_SETTING_CHARS = 140  # each text setting and each field name (security review finding 8)
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
 POLL_FAILED = "it could not read {0} for new events ({1})"
 NOT_READY = "it cannot use that app now"
@@ -189,7 +192,7 @@ def validate(doc) -> None:
 		if config.get(key) is not None and not isinstance(config[key], str):
 			frappe.throw(_("The start setting {0} must be text.").format(key))
 	args = config.get("args") or {}
-	if not isinstance(args, dict) or len(json.dumps(args)) > MAX_ARGS_BYTES:
+	if not isinstance(args, dict) or _json_size(args) > MAX_ARGS_BYTES:
 		frappe.throw(_("The app event's arguments must be a JSON object of at most 2 KB."))
 	fields = config.get("fields") or []
 	if (
@@ -198,19 +201,41 @@ def validate(doc) -> None:
 		or not all(isinstance(f, str) for f in fields)
 	):
 		frappe.throw(_("Name at most {0} fields of each event, as a list.").format(MAX_FIELDS))
+	for key in ("app", "action", "items", "id", "since_arg", "time"):
+		if len(config.get(key) or "") > MAX_SETTING_CHARS:
+			frappe.throw(
+				_("The start setting {0} can be at most {1} characters.").format(key, MAX_SETTING_CHARS)
+			)
+	if any(len(f) > MAX_SETTING_CHARS for f in fields):
+		frappe.throw(_("Each field name can be at most {0} characters.").format(MAX_SETTING_CHARS))
 	if not cint(doc.enabled):
 		return
 	_check_app(doc.agent, doc.routine_owner, config)
 	before = doc.get_doc_before_save()
 	if before and cint(before.enabled) and before.trigger_type == KIND:
 		return
-	others = frappe.db.count(DOCTYPE, {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]})
-	if others >= MAX_ENABLED_PER_SITE:
+	others = {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]}
+	if frappe.db.count(DOCTYPE, others) >= MAX_ENABLED_PER_SITE:
 		frappe.throw(
 			_(
 				"This site already has {0} routines that check apps for new events. Switch one off first."
 			).format(MAX_ENABLED_PER_SITE)
 		)
+	if frappe.db.count(DOCTYPE, {**others, "routine_owner": doc.routine_owner}) >= MAX_ENABLED_PER_OWNER:
+		frappe.throw(
+			_("You can have {0} routines on that check apps for new events. Switch one off first.").format(
+				MAX_ENABLED_PER_OWNER
+			)
+		)
+
+
+def _json_size(value) -> int:
+	"""Characters of ``value`` as JSON; one more than any limit when it cannot be written as
+	JSON (nested too deep included), so it is refused with the size sentence."""
+	try:
+		return len(json.dumps(value))
+	except (TypeError, ValueError, RecursionError):
+		return MAX_ARGS_BYTES + 1
 
 
 def _check_app(agent: str, owner: str, config: dict) -> None:

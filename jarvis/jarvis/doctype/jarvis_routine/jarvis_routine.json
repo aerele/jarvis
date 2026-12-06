@@ -217,6 +217,7 @@
    "hidden": 1,
    "read_only": 1,
    "no_copy": 1,
+   "permlevel": 1,
    "description": "Server only: SHA-256 of the web call secret. The secret itself is never kept."
   },
   {
@@ -257,7 +258,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 14:30:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",
