@@ -669,7 +669,7 @@ class TestDailySummaryToMe(UserAgentCase):
 		frappe.set_user("Administrator")
 		super().tearDown()
 
-	def routine(self, *steps) -> str:
+	def routine(self, *steps, title="AF summary") -> str:
 		rows = [
 			{
 				"step_no": i + 1,
@@ -680,7 +680,7 @@ class TestDailySummaryToMe(UserAgentCase):
 			}
 			for i, s in enumerate(steps)
 		]
-		fields = {"agent": self.agent.name, "title": "AF summary", "steps": rows}
+		fields = {"agent": self.agent.name, "title": title, "steps": rows}
 		return routine_store.save_routine(fields, owner=OWNER)
 
 	def summary_steps(self):
@@ -694,15 +694,15 @@ class TestDailySummaryToMe(UserAgentCase):
 		)
 		return rendered["steps"]
 
-	def run_with(self, model_text, steps=None):
+	def run_with(self, model_text, steps=None, trigger="manual", title="AF summary"):
 		fake, calls = model_route({"text": model_text})
 		post = MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"ok": True}))
-		routine = self.routine(*(steps or self.summary_steps()))
+		routine = self.routine(*(steps or self.summary_steps()), title=title)
 		with (
 			patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake),
 			patch("jarvis.agents.channels.requests.post", post),
 		):
-			run = runner.start(routine, trigger="manual", run_user=OWNER)
+			run = runner.start(routine, trigger=trigger, run_user=OWNER)
 			runner.execute(run)
 		return run, post, calls
 
@@ -793,6 +793,138 @@ class TestDailySummaryToMe(UserAgentCase):
 			"Jarvis Routine Run Step", {"run": run, "step": "notify.owner"}, "error_message"
 		)
 		self.assertIn("did not give any text", message)
+
+	# The overdue routine the builder wrote on 2026-12-06 (routine iqu4j6bjdk, test run
+	# it6hrt868b): list, days overdue, a think step with the short schema {text: string} and
+	# the names check, then a notice of summary.text. The model was told "the form value", so
+	# it answered {value: ...}, and the names check refused it (a text shares no key with an
+	# invoice): the notice had no text. The save check now refuses each defect with its fix.
+
+	def overdue_steps(self, schema=None, validators=("required_fields",), body_from="summary.text"):
+		full = {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}
+		return [
+			{
+				"step": "erp.list",
+				"out": "invoices",
+				"params": {
+					"doctype": "ToDo",
+					"fields": ["name", "description", "date"],
+					"filters": {"description": ["like", f"{self.marker} overdue%"]},
+					"order_by": "date asc",
+					"limit": 50,
+				},
+			},
+			{
+				"step": "code.method",
+				"out": "aged",
+				"params": {
+					"method": "days_overdue",
+					"input_from": "invoices",
+					"inputs": {"due_date": "date"},
+					"keep": "days_overdue",
+				},
+			},
+			{
+				"step": "think.json",
+				"out": "summary",
+				"params": {
+					"prompt": "List each overdue task on its own line. Copy every name and number exactly.",
+					"input_from": "aged",
+					"output_schema": full if schema is None else schema,
+					"validators": list(validators),
+				},
+			},
+			{"step": "notify.owner", "params": {"body_from": body_from}},
+		]
+
+	def test_the_built_overdue_routine_is_refused_with_its_fix(self):
+		names = ["names_and_numbers_from_input"]
+		cases = (
+			# the stored shape, as the builder wrote it
+			(
+				self.overdue_steps({"text": "string"}, names),
+				r"short form\. .*required: \[text\], properties: \{text: \{type: string\}\}",
+			),
+			(self.overdue_steps({"text": "string"}), r"Step 3 has output_schema in short form"),
+			(self.overdue_steps({"description": "string"}), r"required: \[description\]"),
+			(
+				self.overdue_steps({"type": "object", "properties": {"text": "string"}}),
+				"Give each key a schema",
+			),
+			(self.overdue_steps({"type": "array"}), "must answer with an object"),
+			# a full schema, but a text can never match an input item
+			(
+				self.overdue_steps(validators=names),
+				r"Step 3 uses the check .*use the validator required_fields",
+			),
+			# a key the think step does not give
+			(
+				self.overdue_steps(body_from="summary.body"),
+				"Step 4 sends summary.body, but step 3 answers only with text",
+			),
+		)
+		for steps, words in cases:
+			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
+				self.routine(*steps)
+
+	def test_the_names_check_stays_allowed_where_it_can_match(self):
+		# records that repeat an input key, a bare object schema, and input keys nobody knows
+		names = ["names_and_numbers_from_input"]
+		rows = {
+			"type": "object",
+			"properties": {
+				"rows": {
+					"type": "array",
+					"items": {"type": "object", "properties": {"name": {"type": "string"}}},
+				}
+			},
+		}
+		self.routine(*self.overdue_steps(rows, names)[:3], title="AF records")
+		self.routine(*self.overdue_steps({"type": "object"}, names)[:3], title="AF bare")
+		dollar = {"$schema": "x", "type": "object", "properties": {"text": {"type": "string"}}}
+		self.routine(*self.overdue_steps(dollar), title="AF dollar")
+		context = self.overdue_steps(validators=names)[2:3]
+		context[0]["params"]["input_from"] = "context.rows"
+		self.routine(*context, title="AF context")
+
+	def test_the_fixed_overdue_routine_works_in_a_test_run_and_a_real_run(self):
+		today = frappe.utils.getdate(frappe.utils.today())
+		with _as(OWNER):
+			for days in (142, 30):
+				frappe.get_doc(
+					{
+						"doctype": "ToDo",
+						"description": f"{self.marker} overdue {days}",
+						"date": frappe.utils.add_days(today, -days),
+					}
+				).insert()
+		text = "2 tasks are overdue: 142 and 30 days."
+		for trigger in (runner.DRY_RUN, "manual"):
+			with self.subTest(trigger=trigger):
+				run, _post, calls = self.run_with(
+					text, self.overdue_steps(), trigger, f"AF overdue {trigger}"
+				)
+				row = frappe.db.get_value("Jarvis Routine Run", run, ["status", "error"], as_dict=True)
+				self.assertEqual(row.status, "completed", row.error)
+				sent = json.loads(
+					frappe.db.get_value(
+						"Jarvis Routine Run Step", {"run": run, "step": "notify.owner"}, "output_json"
+					)
+				)
+				self.assertEqual(sent["text"], text)
+				self.assertEqual(sent.get("test") is True, trigger == runner.DRY_RUN)
+				seen = json.loads(calls[0]["args"]["input"])
+				self.assertEqual(sorted(i["days_overdue"] for i in seen), [30, 142])
+				self.assertIn('"text": string', calls[0]["args"]["prompt"])
+
+	def test_a_routine_with_only_a_list_step_still_saves_and_runs(self):
+		steps = self.summary_steps()[:1]  # the two open tasks of setUp
+		for trigger in (runner.DRY_RUN, "manual"):
+			with self.subTest(trigger=trigger):
+				routine = self.routine(*steps, title=f"AF list {trigger}")
+				run = runner.start(routine, trigger=trigger, run_user=OWNER)
+				runner.execute(run)
+				self.assertEqual(frappe.db.get_value("Jarvis Routine Run", run, "status"), "completed")
 
 
 class TestPlainErrors(AbilityCase):

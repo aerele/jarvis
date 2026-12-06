@@ -122,8 +122,9 @@ Rules I follow:
 - A step may use only tools the agent has. A routine that sends email
   needs an agent that can send email.
 - Each step can name its result (`out`) and later steps read it (`input_from`).
-- A `think.json` step copies names and amounts from its input. I always add the
-  validator `names_and_numbers_from_input`.
+- A `think.json` step whose records feed a change gets the validator
+  `names_and_numbers_from_input`; a summary text gets `required_fields` (shape in
+  the routine guide).
 - A never-does rule that matters in a run is a step, not words in a prompt (think
   steps never see the brief): "skip customers with an open Issue" is `check.exists`.
 - Numbers come from a ready calculation (`code.method`, by name), never from the

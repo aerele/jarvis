@@ -919,8 +919,9 @@ GUIDE_TRIGGER = (
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
-	"from an earlier output (the model fills values only; always add the validator "
-	"names_and_numbers_from_input); check.rule {rule, input_from, fields} checks each item "
+	"from an earlier output (the model fills values only; output_schema is a full JSON Schema "
+	"of an object; add the validator names_and_numbers_from_input when its records feed a "
+	"change, each repeating an input key such as name); check.rule {rule, input_from, fields} checks each item "
 	"(rule: required_fields, no_price_promises or max_length:<n>). Changes, always explicit: "
 	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
 	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
@@ -959,8 +960,10 @@ GUIDE_RULES = (
 	"ask_first: true makes each run ask the person once before it changes anything; the default "
 	"runs by itself. Reading and telling the person never asks. To make one record per run: "
 	"erp.create_draft with values_from 'context' and the values in defaults. To send the person a summary: "
-	"erp.list, then think.json with output_schema {text: string}, then notify.owner with body_from "
-	"'summary.text' (the out of the think step is 'summary')."
+	"erp.list, then think.json with output_schema {type: object, required: [text], properties: "
+	"{text: {type: string}}} and validators [required_fields] (never names_and_numbers_from_input: "
+	"a text matches no input item), then notify.owner with body_from 'summary.text' (the out of "
+	"the think step is 'summary')."
 )
 
 
