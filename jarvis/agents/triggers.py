@@ -440,8 +440,8 @@ def _event_lasted(doctype, name, modified) -> bool:
 	"""True when the saved version the event came from is in the database now: the record
 	exists and its ``modified`` is that version or a later one. False for a record whose
 	save was rolled back (to a savepoint: a full rollback never enqueues the job)."""
-	if not isinstance(doctype, str) or not isinstance(name, str):
-		return False
+	if not isinstance(doctype, str) or not isinstance(name, str | int) or name in ("", None):
+		return False  # a name may be a number (autoincrement doctypes)
 	current = frappe.db.get_value(doctype, name, "modified")
 	if current is None:
 		return False
