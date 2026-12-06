@@ -191,7 +191,9 @@ class TestOwnerOnTelegram(TelegramSelfCase):
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.mine, "enabled"), 1)
 
 	def test_a_carded_change_in_the_group_asks_him_by_mention(self):
-		out = self.tcall("my_settings", {"action": "on", "what": "files"}, self.group_key())
+		# Files are always on, so the carded widening here is the memory switch.
+		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
+		out = self.tcall("my_settings", {"action": "on", "what": "memory"}, self.group_key())
 		self.assertEqual(out["data"]["status"], "pending_confirmation", out)
 		card = self.cards()[0]
 		self.assertEqual(card["chat_id"], CHAT)

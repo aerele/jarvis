@@ -153,14 +153,14 @@ class TestEndpoints(UserAgentCase):
 			made = user_agents_api.create_user_agent(
 				"Stock watcher", "Tell me which items are below reorder level.", tools=["get_list"]
 			)
-			self.assertEqual(made["tools"], ["get_list"])
+			self.assertEqual(made["tools"], ["get_list", "propose_routine", "save_routine"])
 			self.assertEqual(made["sync"]["status"], "Pending")
 			self.assertFalse(made["ready"])
 			listed = user_agents_api.list_user_agents()
 			self.assertEqual([a["name"] for a in listed["agents"]], [made["name"]])
 			self.assertEqual(listed["max_agents"], 5)
 			changed = user_agents_api.update_user_agent(made["name"], tools='["get_list", "get_doc"]')
-			self.assertEqual(changed["tools"], ["get_doc", "get_list"])
+			self.assertEqual(changed["tools"], ["get_doc", "get_list", "propose_routine", "save_routine"])
 			self.assertEqual(
 				user_agents_api.delete_user_agent(made["name"]), {"ok": True, "name": made["name"]}
 			)

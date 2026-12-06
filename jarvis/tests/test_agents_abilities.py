@@ -722,7 +722,7 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		r, card_, sealed, token = self.park_in(conv, "save_routine", SALES_ARGS)
 		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
 		self.assertEqual((card_["kind"], card_["agent"], card_["enabled"]), ("routine", agent.name, False))
-		self.assertEqual(len(card_["steps"]), 4)
+		self.assertEqual(len(card_["steps"]), 3)
 		self.assertEqual(sealed["agent"], agent.name)
 		self.assertEqual(self.routines(), 0)
 		# The confirm runs from the browser, with no agent session.
@@ -756,11 +756,15 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		self.assertEqual(self.agents(), 1)
 
 	def test_telegram_key_refused(self):
+		# A linked person's own private Telegram chat may use the routine tools (owner,
+		# 2026-12-02); an unlinked sender and an allowed-request grant key are still refused.
 		agent = self.agent()
 		key = TELEGRAM_KEY.format(agent.agent_id)
+		grant_key = f"agent:{agent.agent_id}:tgroup:-100123:g-abcdefghij"
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			for name in ("propose_routine", "save_routine"):
-				self.assertIsNotNone(user_agents.tool_refusal(key, OWNER, name), name)
+				self.assertIsNone(user_agents.tool_refusal(key, OWNER, name), name)
+				self.assertIsNotNone(user_agents.tool_refusal(grant_key, OWNER, name), name)
 		_agent_run_ctx.set_session_key(key)
 		for name in ("propose_routine", "save_routine"):
 			with self.assertRaises(PermissionDeniedError):

@@ -577,20 +577,25 @@ class TestRoutinesForEveryAgent(AbilityCase):
 		)
 		self.assertFalse(set(user_agents.ROUTINE_TOOLS) & tools)
 
-	def test_a_routine_tool_is_refused_on_telegram_and_when_switched_off(self):
+	def test_a_routine_tool_is_allowed_on_a_linked_telegram_chat_and_refused_when_switched_off(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)
+		tg_key = TELEGRAM_KEY.format(agent.agent_id)
 		with patch("jarvis.agents.channels.link_refusal", return_value=None):
 			for tool in user_agents.ROUTINE_TOOLS:
-				self.assertEqual(
-					user_agents.tool_refusal(TELEGRAM_KEY.format(agent.agent_id), OWNER, tool),
-					"An agent adds routines only in its own chat in Jarvis, not here.",
-				)
+				self.assertIsNone(user_agents.tool_refusal(tg_key, OWNER, tool))
 				self.assertIsNone(user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, tool))
+		# A sender with no active link is still refused (the real link check).
+		for tool in user_agents.ROUTINE_TOOLS:
+			self.assertEqual(user_agents.tool_refusal(tg_key, OWNER, tool), channels.NOT_LINKED)
 		frappe.db.set_value(DOCTYPE, agent.name, "routines_enabled", 0)
 		self.assertEqual(
 			user_agents.tool_refusal(WEB_KEY.format(agent.agent_id), OWNER, "save_routine"),
 			user_agents.ROUTINES_OFF,
 		)
+		with patch("jarvis.agents.channels.link_refusal", return_value=None):
+			self.assertEqual(
+				user_agents.tool_refusal(tg_key, OWNER, "save_routine"), user_agents.ROUTINES_OFF
+			)
 
 	def test_the_routine_tools_stay_out_of_a_routine_run(self):
 		agent = self.make_agent(tools_json='["get_list"]', enabled=1)

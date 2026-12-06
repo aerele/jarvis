@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from jarvis.agents import channels, telegram_buttons, telegram_cards, telegram_decide
+from jarvis.agents import channel_files, channels, telegram_buttons, telegram_cards, telegram_decide
 from jarvis.agents import telegram_groups as tg
 from jarvis.chat import session_claims, user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER
@@ -230,6 +230,7 @@ class TestGroupMessages(GroupCase):
 				"prompt": f"@{BOT} what are our sales?",
 				"kind": "linked",
 				"files": True,
+				"voice": channel_files.voice_ready(),
 			},
 		)
 		self.assertEqual(frappe.db.get_value(SESSION, {"session_key": key}, "user"), OWNER)

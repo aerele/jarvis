@@ -1626,10 +1626,8 @@ class TestSitesMode(ComputerCase):
 		anywhere = self.agent(agent_name="Anywhere", computer_sites="", computer_sites_mode="any")
 		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):
 			entries = {e["id"]: e["body"] for e in user_agent_sync.build_payload()}
-		self.assertIn("its allowed sites", entries[listed.agent_id])
-		self.assertNotIn("public websites", entries[listed.agent_id])
-		self.assertIn("public websites", entries[anywhere.agent_id])
-		self.assertNotIn("its allowed sites", entries[anywhere.agent_id])
+		self.assertIn("Only allowed sites open", entries[listed.agent_id])
+		self.assertNotIn("Only allowed sites open", entries[anywhere.agent_id])
 		for body in entries.values():
 			self.assertNotIn(chr(0x2014), body)
 
@@ -3004,7 +3002,7 @@ class TestBoxRoundThree(ComputerCase):
 	def test_the_persona_tells_the_model_how_to_attach_a_file(self):
 		line = agent_persona.computer_line(frappe._dict(computer_sites_mode="list"))
 		self.assertIn("/work/uploads", line)
-		self.assertIn("use the attach action; page file pickers do not open", line)
+		self.assertIn("Attach files from /work/uploads.", line)
 		for word in ("computer_", chr(0x2014), chr(0x2013)):
 			self.assertNotIn(word, line)
 
