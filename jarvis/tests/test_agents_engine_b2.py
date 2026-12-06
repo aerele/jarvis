@@ -527,7 +527,9 @@ class TestMoneyCapInARun(EngineCase):
 		row = self.run_row(run)
 		self.assertEqual(row.status, "completed")
 		self.assertFalse(row.approval_request)
-		self.assertIn("Above the money cap of", row.error)
+		# A finished test stores no error: the cap line is in the note built from its state.
+		self.assertFalse(row.error)
+		self.assertIn("Above the money cap of", runner.test_line(json.loads(row.state_json)))
 
 
 # SLC-RC2: the read-back after each write (R13)
