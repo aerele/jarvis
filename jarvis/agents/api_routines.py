@@ -455,7 +455,8 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 	from jarvis.agents import steps as S
 	from jarvis.agents.steps import plan
 
-	_no, snap = plan.snapshot(state if isinstance(state, dict) else {})
+	state = state if isinstance(state, dict) else {}
+	_no, snap = plan.snapshot(state)
 	snap = snap or {}
 	entries = [e for e in snap.get("items") or [] if isinstance(e, dict)]
 	shown = entries[:MAX_GATE_ITEMS]
@@ -466,7 +467,7 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 		"changes": [e.get("shown") or {} for e in shown],
 		"changes_total": len(entries),
 		"labels": plan.entry_labels(shown),
-		"notes": [n for n in (state or {}).get(S.NOTES_KEY) or [] if isinstance(n, str)],
+		"notes": [n for n in state.get(S.NOTES_KEY) or [] if isinstance(n, str)],
 		"notices": list(notices),
 	}
 
