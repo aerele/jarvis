@@ -160,7 +160,16 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 		self.assertEqual(card["trigger"]["holidays"], f"Skips the holidays in {HOLIDAYS}")
 		text = telegram_cards.self_card_text(card)
 		self.assertIn(f"Skips the holidays in {HOLIDAYS}", text)
-		self.assertIn("Schedule: 0 9 * * 1,3", text)
+		self.assertIn(f"Schedule: 0 9 * * 1,3 ({card['trigger']['timezone']})", text)
+		self.assertTrue(card["trigger"]["timezone"], "a schedule card always names its zone")
+
+	def test_an_update_from_a_schedule_to_manual_says_both_and_clears_the_schedule(self):
+		card, _sealed, _result = self.update(routine=self.name, steps=NOTE_STEPS, trigger={"type": "manual"})
+		self.assertEqual(card["before"], "3 steps, Every weekday at 9:00 AM")
+		self.assertEqual(card["trigger"]["text"], "Only when the person runs it")
+		row = frappe.db.get_value(ROUTINE, self.name, ["trigger_type", "cron"], as_dict=True)
+		self.assertEqual(row.trigger_type, "manual")
+		self.assertFalse(row.cron)
 
 	def test_an_update_keeps_only_the_stored_kinds_settings(self):
 		# A left-over setting of another kind on the stored row is not carried into the update.

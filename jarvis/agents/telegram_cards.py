@@ -183,7 +183,9 @@ def self_card_text(card) -> str:
 			lines.append(f"When: {html.escape(str(when))}")
 		# Every trigger setting that changes when it runs, as on the web card.
 		if trigger.get("schedule_custom") and trigger.get("cron"):
-			lines.append(f"Schedule: {html.escape(str(trigger['cron']))}")
+			# The custom words name no time zone, and there is no first-run line here: name it.
+			zone = f" ({trigger['timezone']})" if trigger.get("timezone") else ""
+			lines.append(f"Schedule: {html.escape(str(trigger['cron']) + zone)}")
 		if trigger.get("holidays"):
 			lines.append(html.escape(str(trigger["holidays"])))
 		if trigger.get("condition"):
