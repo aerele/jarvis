@@ -512,6 +512,8 @@ CLASSIFICATION = {
 	"jarvis.chat.triggers_api.update_trigger": ("LOGGED", "name", "action", "Jarvis Trigger", 0),
 	"jarvis.chat.user_agents_api.create_user_agent": ("LOGGED", None, "action", None, 0),
 	"jarvis.chat.user_agents_api.delete_user_agent": ("LOGGED", "name", "action", "Jarvis User Agent", 0),
+	"jarvis.chat.user_agents_api.end_chat_goal": ("SKIPPED", "chat"),
+	"jarvis.chat.user_agents_api.get_chat_goal": ("SKIPPED", "poll"),
 	"jarvis.chat.user_agents_api.get_user_agent": ("SKIPPED", "read"),
 	"jarvis.chat.user_agents_api.list_pickable_tools": ("SKIPPED", "read"),
 	"jarvis.chat.user_agents_api.list_user_agents": ("SKIPPED", "read"),

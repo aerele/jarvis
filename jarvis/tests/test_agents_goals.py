@@ -1,17 +1,23 @@
-"""BASE-11 (M-120): the runtime's own goal tools in every agent's self group, beside its Jarvis tools.
+"""BASE-11 (M-120, wave 15): the runtime's own goal tools, beside an agent's Jarvis tools.
 
-No database rows: the agent is a stand-in dict and the site switch is patched.
+Goals ship on the claude-cli runtime only: the three names (and house rule 13) go out only while
+the site switch is on and every model of the pool is a Claude plan. The chat reads its goal from
+the gateway (``get_chat_goal``) and its owner can end it (``end_chat_goal``). The gateway is
+mocked at ``agent_session_pool.checkout``, as the sibling chat tests do.
 """
 
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.chat import agent_persona, user_agents
+from jarvis.chat import agent_persona, user_agent_sync, user_agents, user_agents_api
+from jarvis.tests._user_agent_helpers import AGENT_URL, OTHER, OWNER, UserAgentCase, _as
+from jarvis.tests.test_agents_self_knowledge import SiteOffers, stand_in
 
 
 def row(**over) -> frappe._dict:
@@ -30,13 +36,25 @@ def row(**over) -> frappe._dict:
 	return frappe._dict({**base, **over})
 
 
+def model(provider="Anthropic", upstream="anthropic", kind="subscription", enabled=1) -> frappe._dict:
+	"""A stand-in models[] row of Jarvis Settings (a Claude plan by default)."""
+	accounts = [{"upstream": upstream}] if kind == "subscription" else []
+	return frappe._dict(
+		enabled=enabled, credential_type=kind, provider=provider, model="m", accounts=accounts
+	)
+
+
 class TestGoalTools(FrappeTestCase):
 	def setUp(self):
 		self.conf = patch.dict(frappe.conf, {}, clear=False)
 		self.conf.start()
 		frappe.conf.pop(user_agents.GOALS_CONF, None)
+		# An all Claude plan pool (claude-cli); the gate itself is tested in TestGoalRuntimeGate.
+		self.runtime = patch.object(user_agents, "goals_runtime_ok", return_value=True)
+		self.runtime.start()
 
 	def tearDown(self):
+		self.runtime.stop()
 		self.conf.stop()
 
 	def test_every_agent_gets_the_three_goal_tools_unprefixed(self):
@@ -79,3 +97,309 @@ class TestGoalTools(FrappeTestCase):
 		self.assertTrue(
 			re.search(r"^13\. Goals: start a goal only when the person asks", agent_persona.HOUSE_RULES, re.M)
 		)
+
+	def test_not_sent_when_the_runtime_is_not_claude_cli(self):
+		self.assertEqual(user_agents.goal_tools(row(), [], runtime_ok=False), [])
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			self.assertEqual(user_agents.goal_tools(row(), []), [])
+
+	def test_not_sent_to_an_agent_pinned_to_another_provider(self):
+		for ref in ("openai-codex/gpt-5.1", "anthropic-0/claude-sonnet-5", "openai/gpt-5"):
+			with self.subTest(ref=ref):
+				self.assertEqual(user_agents.goal_tools(row(model_ref=ref), []), [])
+		self.assertEqual(len(user_agents.goal_tools(row(model_ref="anthropic/claude-sonnet-5"), [])), 3)
+
+	def test_the_reworded_rule_says_the_order_and_no_auto_continue_within_the_old_length(self):
+		self.assertLessEqual(len(agent_persona.GOALS), 167)
+		self.assertIn("more than one message", agent_persona.GOALS)
+		self.assertIn("update_goal before your final answer", agent_persona.GOALS)
+		self.assertIn("they must write", agent_persona.GOALS)
+
+
+class TestGoalRuntimeGate(FrappeTestCase):
+	"""``goals_runtime_ok``: every enabled model of the pool is a Claude plan, else no goals."""
+
+	def ok(self, *models) -> bool:
+		return user_agents.goals_runtime_ok(frappe._dict(models=list(models)))
+
+	def test_an_all_claude_plan_pool_is_ok(self):
+		self.assertTrue(self.ok(model()))
+		self.assertTrue(self.ok(model(), model()))
+		# A switched off row of another kind does not run.
+		self.assertTrue(self.ok(model(), model(provider="OpenAI", upstream="openai", enabled=0)))
+
+	def test_any_other_leg_fails_closed(self):
+		chatgpt = model(provider="OpenAI", upstream="openai")
+		api_key = model(provider="Anthropic", kind="api_key")
+		for models in ((), (chatgpt,), (api_key,), (model(), chatgpt), (model(), api_key)):
+			with self.subTest(models=models):
+				self.assertFalse(self.ok(*models))
+
+	def test_an_unreadable_pool_fails_closed(self):
+		with patch("jarvis.jarvis.pool_serialize._enabled_models", side_effect=RuntimeError("boom")):
+			self.assertFalse(self.ok(model()))
+
+
+class TestHouseRuleFollowsTheTools(FrappeTestCase):
+	def test_rule_13_only_with_the_goal_tools(self):
+		self.assertEqual(agent_persona.house_rules(True), agent_persona.HOUSE_RULES)
+		without = agent_persona.house_rules(False)
+		self.assertNotIn(agent_persona.GOALS, without)
+		self.assertNotIn("\n13. ", without)
+		self.assertIn("\n12. ", without)
+		self.assertTrue(without.startswith(agent_persona.HOUSE_HEAD))
+		self.assertLess(len(without), len(agent_persona.HOUSE_RULES))
+		agent = stand_in()
+		tools = user_agents.effective_tools(agent)
+		with SiteOffers():
+			off = agent_persona.compose(agent, tools=tools, goals=False)
+			on = agent_persona.compose(agent, tools=tools, goals=True)
+		self.assertNotIn(agent_persona.GOALS, off)
+		self.assertEqual(off.split("\n\n")[1], agent_persona.HOUSE_RULES_NO_GOALS)
+		self.assertIn(agent_persona.GOALS, on)
+		self.assertLess(len(off), len(on))
+
+
+class TestGoalSync(UserAgentCase):
+	"""The push: the three names and HR-13 together, only through the gate."""
+
+	def setUp(self):
+		super().setUp()
+		self.conf = self._start(patch.dict(frappe.conf, {}, clear=False))
+		frappe.conf.pop(user_agents.GOALS_CONF, None)
+		self._start(patch.object(user_agent_sync.card, "models_offered", return_value=[]))
+
+	def entry(self, agent, runtime_ok=True) -> dict:
+		with patch.object(user_agents, "goals_runtime_ok", return_value=runtime_ok) as gate:
+			payload = user_agent_sync.build_payload()
+		# One pool read for the whole push, never one per agent.
+		self.assertEqual(gate.call_count, 1)
+		return next(e for e in payload if e["id"] == agent.agent_id)
+
+	def test_a_claude_agent_gets_the_tools_and_the_rule(self):
+		agent = self.make_agent()
+		entry = self.entry(agent)
+		self.assertEqual(entry["tools_allow"][-3:], list(user_agents.GOAL_TOOLS))
+		self.assertIn(agent_persona.GOALS, entry["body"])
+
+	def test_the_site_switch_off_sends_neither(self):
+		agent = self.make_agent()
+		frappe.conf[user_agents.GOALS_CONF] = "0"
+		entry = self.entry(agent)
+		self.assertFalse(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+		self.assertNotIn(agent_persona.GOALS, entry["body"])
+
+	def test_another_runtime_sends_neither(self):
+		agent = self.make_agent()
+		entry = self.entry(agent, runtime_ok=False)
+		self.assertFalse(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+		self.assertNotIn(agent_persona.GOALS, entry["body"])
+		self.assertIn(agent_persona.HOUSE_RULES_NO_GOALS, entry["body"])
+
+	def test_an_agent_pinned_to_a_non_claude_model_gets_neither(self):
+		agent = self.make_agent()
+		frappe.db.set_value(user_agents.DOCTYPE, agent.name, "model_ref", "openai-codex/gpt-5.1")
+		entry = self.entry(agent)
+		self.assertFalse(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+		self.assertNotIn(agent_persona.GOALS, entry["body"])
+
+	def test_a_draft_is_pushed_like_any_agent(self):
+		# BLD-1 / G5: a draft is on the runtime (its owner tests it in the web chat), so the
+		# gate does not look at the draft flag: the owner's test chat behaves as the live one.
+		agent = self.make_agent()
+		frappe.db.set_value(user_agents.DOCTYPE, agent.name, "is_draft", 1)
+		self.assertEqual(self.entry(agent)["tools_allow"][-3:], list(user_agents.GOAL_TOOLS))
+
+	def test_a_pool_change_that_flips_the_verdict_pushes_again(self):
+		agent = self.make_agent()
+		self.sync.reset_mock()  # the save itself asked for a push
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		user_agent_sync.on_goal_runtime_changed(claude, claude)
+		self.sync.assert_not_called()
+		user_agent_sync.on_goal_runtime_changed(claude, mixed)
+		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Pending")
+
+
+class FakeGateway:
+	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded."""
+
+	def __init__(self, row=None, error=None):
+		self.row = row
+		self.error = error
+		self.described = []
+		self.cleared = []
+
+	def describe_session(self, key, *, timeout_s=5):
+		self.described.append((key, timeout_s))
+		if self.error:
+			raise self.error
+		return self.row
+
+	def clear_session_goal(self, key, goal_id, *, session_id=None, timeout_s=5):
+		self.cleared.append((key, goal_id, session_id))
+		return {"status": "cleared"}
+
+	@contextmanager
+	def checkout(self, gateway_url):
+		yield self
+
+
+GOAL = {
+	"schemaVersion": 1,
+	"id": "goal-1",
+	"objective": "Write one line about each of the 5 newest invoices.",
+	"status": "active",
+	"tokensUsed": 10,
+	"continuationTurns": 0,
+	"lastStatusNote": "raw note",
+}
+
+
+class TestChatGoalEndpoints(UserAgentCase):
+	def setUp(self):
+		super().setUp()
+		self.agent = self.make_agent()
+		with _as(OWNER):
+			self.conv = user_agents.open_conversation(self.agent)
+		self.key = frappe.db.get_value("Jarvis Conversation", self.conv, "session_key")
+
+	def gateway(self, **kwargs) -> FakeGateway:
+		fake = FakeGateway(**kwargs)
+		self._start(patch("jarvis.chat.agent_session_pool.checkout", side_effect=fake.checkout))
+		self._start(patch.object(user_agents_api, "_gateway_url", return_value=AGENT_URL))
+		return fake
+
+	def read(self, user=OWNER, conversation=None):
+		with _as(user):
+			return user_agents_api.get_chat_goal(conversation or self.conv)
+
+	def test_no_goal_reads_null(self):
+		fake = self.gateway(row={"key": self.key})
+		self.assertEqual(self.read(), {"goal": None})
+		self.assertEqual(fake.described, [(self.key, user_agents_api.GOAL_READ_TIMEOUT_S)])
+		self.gateway(row=None)
+		self.assertEqual(self.read(), {"goal": None})
+
+	def test_the_goal_reads_as_text_and_status_only(self):
+		self.gateway(row={"key": self.key, "sessionId": "s-1", "goal": GOAL})
+		self.assertEqual(self.read(), {"goal": {"text": GOAL["objective"], "status": "active"}})
+
+	def test_the_gateway_words_map_and_unknown_hides(self):
+		words = {
+			"active": "active",
+			"paused": "paused",
+			"blocked": "blocked",
+			"complete": "complete",
+			"budget_limited": "paused",
+			"usage_limited": "paused",
+		}
+		for raw, shown in words.items():
+			with self.subTest(raw=raw):
+				self.gateway(row={"goal": {**GOAL, "status": raw}})
+				self.assertEqual(self.read()["goal"]["status"], shown)
+		for raw in ("someday", None, 3):
+			with self.subTest(raw=raw):
+				self.gateway(row={"goal": {**GOAL, "status": raw}})
+				self.assertEqual(self.read(), {"goal": None})
+
+	def test_a_goal_stored_as_json_text_reads_too(self):
+		self.gateway(row={"goal": frappe.as_json(GOAL)})
+		self.assertEqual(self.read()["goal"]["status"], "active")
+
+	def test_the_text_is_capped(self):
+		self.gateway(row={"goal": {**GOAL, "objective": "x" * 5000}})
+		text = self.read()["goal"]["text"]
+		self.assertEqual(len(text), user_agents_api.GOAL_TEXT_MAX)
+		self.assertTrue(text.endswith("..."))
+
+	def test_a_gateway_error_never_breaks_the_chat(self):
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		for error in (AgentUnreachableError("down"), TimeoutError("slow"), RuntimeError("boom")):
+			with self.subTest(error=type(error).__name__):
+				self.gateway(error=error)
+				self.assertEqual(self.read(), {"goal": None})
+
+	def test_a_normal_chat_reads_null_without_a_gateway_call(self):
+		fake = self.gateway(row={"goal": GOAL})
+		with _as(OWNER):
+			plain = frappe.get_doc({"doctype": "Jarvis Conversation", "title": "plain"}).insert(
+				ignore_permissions=True
+			)
+		self.assertEqual(self.read(conversation=plain.name), {"goal": None})
+		self.assertEqual(fake.described, [])
+
+	def test_a_key_of_another_agent_reads_null(self):
+		fake = self.gateway(row={"goal": GOAL})
+		frappe.db.set_value(
+			"Jarvis Conversation",
+			self.conv,
+			"session_key",
+			"agent:agent-u-0000000000:dashboard:x",
+			update_modified=False,
+		)
+		self.assertEqual(self.read(), {"goal": None})
+		self.assertEqual(fake.described, [])
+
+	def test_a_stranger_gets_the_not_found_of_a_missing_chat(self):
+		fake = self.gateway(row={"goal": GOAL})
+		with self.assertRaises(frappe.DoesNotExistError) as stranger:
+			self.read(user=OTHER)
+		with self.assertRaises(frappe.DoesNotExistError) as missing:
+			self.read(conversation="no-such-chat")
+		self.assertEqual(str(stranger.exception), str(missing.exception))
+		with _as(OTHER), self.assertRaises(frappe.DoesNotExistError):
+			user_agents_api.end_chat_goal(self.conv)
+		self.assertEqual((fake.described, fake.cleared), ([], []))
+
+	def test_a_person_the_chat_is_shared_with_reads_but_cannot_end(self):
+		from jarvis.chat import sharing
+
+		fake = self.gateway(row={"goal": GOAL})
+		doc = frappe.get_doc("Jarvis Conversation", self.conv)
+		with patch.object(sharing, "_visible_share", return_value=(doc, frappe._dict(name="share"), None)):
+			self.assertEqual(self.read(user=OTHER)["goal"]["status"], "active")
+			with _as(OTHER), self.assertRaises(frappe.PermissionError):
+				user_agents_api.end_chat_goal(self.conv)
+		self.assertEqual(fake.cleared, [])
+
+	def test_the_read_works_while_agents_are_paused(self):
+		self.gateway(row={"goal": {**GOAL, "status": "paused"}})
+		with patch.object(user_agents, "is_paused", return_value=True):
+			self.assertEqual(self.read()["goal"]["status"], "paused")
+
+	def test_the_owner_ends_the_goal_it_saw(self):
+		fake = self.gateway(row={"sessionId": "s-1", "goal": GOAL})
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		self.assertEqual(fake.cleared, [(self.key, "goal-1", "s-1")])
+
+	def test_ending_no_goal_is_fine_and_calls_no_clear(self):
+		fake = self.gateway(row={"key": self.key})
+		with _as(OWNER):
+			self.assertEqual(user_agents_api.end_chat_goal(self.conv), {"ok": True})
+		self.assertEqual(fake.cleared, [])
+
+	def test_an_unreachable_agent_says_so_on_end(self):
+		self.gateway(error=RuntimeError("down"))
+		with _as(OWNER):
+			out = user_agents_api.end_chat_goal(self.conv)
+		self.assertFalse(out["ok"])
+		self.assertIn("couldn't reach the agent", out["reason"])
+
+
+class TestPausedAgentsCannotMoveAGoal(UserAgentCase):
+	"""On claude-cli a goal moves only in an admitted turn; Pause all agents refuses every turn
+	at the door, so a goal cannot move while paused (no new behaviour, the door's own gate)."""
+
+	def test_the_door_refuses_a_chat_turn_while_paused(self):
+		from jarvis.agents import door
+
+		agent = self.make_agent()
+		with (
+			patch.object(user_agents, "is_paused", return_value=True),
+			self.assertRaises(user_agents.AgentsPausedError),
+		):
+			door.admit(agent.name, OWNER, kind="chat")

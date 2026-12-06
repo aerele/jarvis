@@ -1312,6 +1312,12 @@ class JarvisSettings(Document):
 			from jarvis.chat.user_agent_sync import on_computer_switch_changed
 
 			on_computer_switch_changed()
+		if before:
+			# BASE-11: agents get the goal tools only on an all Claude plan pool; a models change
+			# that flips that verdict pushes every agent again.
+			from jarvis.chat.user_agent_sync import on_goal_runtime_changed
+
+			on_goal_runtime_changed(before, self)
 		# #731: runs BEFORE the unified-LLM early returns below so a settings save
 		# that both reconfigures the LLM and disables the wiki still scrubs.
 		self._maybe_scrub_wiki_on_disable()
