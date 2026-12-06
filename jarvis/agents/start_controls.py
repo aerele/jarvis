@@ -31,7 +31,7 @@ from jarvis.agents import schedule_text, triggers
 # Record conditions
 
 MAX_ROWS = 5
-MAX_FIELDS = 60
+MAX_FIELDS = 200
 MAX_OPTIONS = 50
 MAX_LIST_VALUES = 20
 MAX_TEXT = 140
@@ -515,25 +515,11 @@ def simple_from_cron(cron) -> dict | None:
 
 def schedule_view(cron, tz) -> dict:
 	"""The stored schedule for the screen: the simple shape plus its words, or custom."""
-	text, custom = schedule_text.plain(cron, tz)
+	text, _custom = schedule_text.plain(cron, tz)
 	simple = simple_from_cron(cron)
 	if simple is None:
 		return {"custom": True, "text": text}
-	if custom and simple["repeat"] == "weekly":
-		text = _days_words(simple, tz)
 	return {"custom": False, **simple, "text": text}
-
-
-def _days_words(simple: dict, tz) -> str:
-	"""Chosen week days in words ("Every Monday, Wednesday and Friday at 7:00 AM").
-	``schedule_text`` does not say a day list yet: its table must stay equal to the SPA's
-	(``agentRoutineWhen.js``), so the routine list still says "On a custom schedule"."""
-	hour, minute = (int(x) for x in simple["time"].split(":"))
-	at = schedule_text.clock(hour, minute, schedule_text.hour12_for_site())
-	days = simple["days"]
-	text = f"Every {', '.join(days[:-1])} and {days[-1]} at {at}"
-	own = schedule_text.own_timezone()
-	return text + (f" ({tz})" if tz and not schedule_text.same_zone(tz, own) else "")
 
 
 # App events

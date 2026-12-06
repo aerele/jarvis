@@ -47,7 +47,7 @@
 					</div>
 					<div v-if="kind === 'document_event'">
 						<label class="mb-1.5 block text-xs text-ink-gray-5">Event</label>
-						<Select data-start-event v-model="event" :options="EVENTS" />
+						<Select data-start-event v-model="event" :options="eventOptions" />
 					</div>
 					<div v-if="doctype">
 						<label class="mb-1.5 block text-xs text-ink-gray-5">Only when</label>
@@ -60,6 +60,14 @@
 							@update:rows="setRows"
 							@replace="replaceCondition"
 						/>
+						<p
+							v-if="kind === 'state_reached' && stateEvery"
+							class="mt-2 text-p-sm text-ink-gray-5"
+							data-state-every
+						>
+							Jarvis checks every {{ stateEvery }} minutes. Records already in this
+							state when you switch it on do not count.
+						</p>
 					</div>
 				</template>
 
@@ -144,6 +152,9 @@
 
 				<p v-if="note" data-start-note class="text-p-base text-ink-gray-7">{{ note }}</p>
 				<ErrorMessage :message="saveError" />
+				<p v-if="keptRefused" data-start-kept class="text-p-sm text-ink-gray-5">
+					Set a new condition to go on.
+				</p>
 			</div>
 		</template>
 		<template #actions>
@@ -238,6 +249,17 @@ const event = computed({
 	set: (v) => (picked.value.document_event.event = v),
 });
 const isRecord = computed(() => RECORD.includes(kind.value));
+// Submitted and Cancelled only for a record type that can be submitted. A stored event that is no
+// longer offered stays in the list until it is changed.
+const eventOptions = computed(() => {
+	const can = !!(fields.value && fields.value.submittable);
+	return EVENTS.filter(
+		(o) => can || !["on_submit", "on_cancel"].includes(o.value) || o.value === event.value
+	);
+});
+const stateEvery = computed(
+	() => (data.value && data.value.state && data.value.state.every_minutes) || 0
+);
 const sched = ref(scheduleFromServer(null));
 const appModel = ref({ app: "", action: "", args: {} });
 const apps = ref([]);
@@ -325,6 +347,7 @@ const missing = computed(() => {
 	if (k === "schedule") {
 		const s = sched.value;
 		if (s.repeat === "weekly" && !s.days.length) return "Pick at least one day.";
+		if (s.skip && !s.holiday) return "Pick a holiday list.";
 		return scheduleComplete(s) ? "" : "Pick a time.";
 	}
 	if (RECORD.includes(k)) {
@@ -372,6 +395,11 @@ const same = computed(() => {
 	if (!d || kind.value !== d.kind) return false;
 	return baseline.value[kind.value] === snapshot(kind.value);
 });
+
+// A save that kept a condition set another way was refused: only a new condition goes on.
+const keptRefused = computed(
+	() => !!saveError.value && isRecord.value && !!(entry.value && entry.value.custom)
+);
 
 const busy = computed(() => !!(data.value && data.value.busy));
 const canSave = computed(
@@ -457,6 +485,7 @@ const setRows = (rows) => (entry.value.rows = rows);
 function replaceCondition() {
 	entry.value.custom = null;
 	entry.value.rows = [];
+	saveError.value = "";
 }
 
 function pickKind(v) {
@@ -471,6 +500,10 @@ function pickKind(v) {
 	askNew.value = false;
 }
 watch([kind, doctype], syncRows);
+// An old refusal goes when the person changes any control.
+watch([kind, doctype, event, sched, appModel, rowsFor], () => (saveError.value = ""), {
+	deep: true,
+});
 
 // The sibling way to connect more apps (AgentAppsSection): the Connectors pane of Settings.
 function connectApp() {

@@ -37,6 +37,13 @@
 				:modelValue="model.dom"
 				@update:modelValue="(v) => patch({ dom: v })"
 			/>
+			<p
+				v-if="Number(model.dom) >= 29"
+				class="mt-1.5 text-p-sm text-ink-gray-5"
+				data-sched-dom-note
+			>
+				Months with fewer days are skipped.
+			</p>
 		</div>
 		<div>
 			<label class="mb-1.5 block text-xs text-ink-gray-5">Time</label>
@@ -60,6 +67,7 @@
 					:loading="holidays.loading.value"
 					:modelValue="model.holiday || null"
 					placeholder="Pick a holiday list"
+					emptyText="No holiday lists yet."
 					open-on-focus
 					@focus="holidays.prime"
 					@update:query="holidays.onQuery"

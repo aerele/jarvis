@@ -532,7 +532,7 @@ def _start_dto(row) -> dict:
 	is never here. The screen's shapes (wave 18): ``schedule.simple`` and ``filter`` of
 	``record_event`` and ``state`` (``start_controls.schedule_view`` / ``condition_view``),
 	``schedule.site_timezone``."""
-	from jarvis.agents import trigger_webhook
+	from jarvis.agents import trigger_state, trigger_webhook
 
 	kind = row.trigger_type or "manual"
 	user = frappe.session.user
@@ -566,6 +566,7 @@ def _start_dto(row) -> dict:
 			"doctype": row.event_doctype if kind == "state_reached" else None,
 			"condition": condition if kind == "state_reached" else None,
 			"filter": _filter(row, kind, "state_reached", user),
+			"every_minutes": trigger_state.EVERY_MINUTES,
 		},
 		"app_event": {k: config.get(k) for k in START_SETTINGS["app_event"]} if kind == "app_event" else {},
 		"webhook": {
@@ -685,6 +686,16 @@ def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
 		from jarvis.agents import triggers
 
 		triggers.validate_condition(values["event_doctype"], values["event_condition"], user)
+		if (
+			kind == "document_event"
+			and values.get("event") in ("on_submit", "on_cancel")
+			and not cint(frappe.get_meta(values["event_doctype"]).is_submittable)
+		):
+			frappe.throw(
+				_("{0} records cannot be submitted, so pick another event.").format(
+					_(values["event_doctype"])
+				)
+			)
 	if kind == "schedule" and values["skip_holidays"] and values["holiday_list"]:
 		_check_holiday_list(values["holiday_list"], user)
 	if kind == "app_event":

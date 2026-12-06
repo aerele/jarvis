@@ -568,7 +568,7 @@ def _draft(name: str, values: dict) -> None:
 # How a stored routine starts, for the kinds set on its own screen. Never "by hand" for a start
 # that is not by hand: a kind not named here gets an honest generic line.
 OTHER_STARTS = {
-	"state_reached": "When a record reaches the state set on its screen",
+	"state_reached": "When a record reaches the state you set",
 	"webhook": "When its web address is called",
 	"app_event": "When a connected app sends the event set on its screen",
 }
@@ -583,11 +583,13 @@ def _when(trigger: dict) -> str:
 		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
 	if kind == "document_event":
 		return _record_event_words(trigger)
+	if kind == "state_reached" and trigger.get("event_doctype"):
+		return f"When a {trigger['event_doctype']} reaches the state you set"
 	return OTHER_STARTS.get(kind, UNKNOWN_START)
 
 
 def _record_event_words(trigger: dict) -> str:
-	""""When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
+	""" "When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
 	A row without its record type or a known event keeps the generic line."""
 	from jarvis.agents.builder import EVENT_WORDS
 

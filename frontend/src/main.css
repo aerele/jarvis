@@ -201,6 +201,14 @@ body {
 	z-index: 120;
 }
 
+/* frappe-ui's Dropdown (reka DropdownMenuContent) also portals into <body> and its content
+   carries the class `dropdown-content`, not `PopoverContent`, so it had no z-index and a menu
+   opened inside a Dialog (the agent panel on a phone) painted BEHIND the dialog overlay.
+   Same floor as the pickers above. */
+.dropdown-content {
+	z-index: 120;
+}
+
 /* jarvis#653: frappe-ui's FormControl type="select" (reka-ui's SelectContent
    under the hood) sets NO height cap on its popover. With few options that is
    invisible; the Schedule section's monthly Day control (1st..31st, 31 rows)

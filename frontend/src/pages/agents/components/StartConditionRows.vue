@@ -26,16 +26,22 @@
 				>
 					<div class="flex items-center gap-2">
 						<div class="min-w-0 flex-1">
-							<Select
+							<Combobox
 								data-row-field
-								:modelValue="row.field"
 								:options="fieldOptions"
-								@update:modelValue="(v) => pickField(row, v)"
+								:modelValue="row.field || null"
+								placeholder="Pick a field"
+								emptyText="No field matches"
+								open-on-focus
+								open-on-click
+								@focus="selectText"
+								@update:modelValue="(v) => v && pickField(row, String(v))"
 							/>
 						</div>
 						<Button
 							variant="ghost"
 							icon="x"
+							label="Remove this condition"
 							aria-label="Remove this condition"
 							data-remove-row
 							@click="remove(row)"
@@ -83,7 +89,7 @@
 // The condition of a record start as rows: Field, test, value. The rows live in the Dialog; this
 // shows them and sends the whole new list up. A condition the rows cannot say is shown read-only.
 import { computed } from "vue";
-import { Button, Select } from "frappe-ui";
+import { Button, Combobox, Select } from "frappe-ui";
 import StartRowValue from "./StartRowValue.vue";
 import { blankRow, fieldOf as lookup, opsFor, takes } from "@/lib/startControls";
 
@@ -102,6 +108,8 @@ const fieldOptions = computed(() =>
 		label: f.label,
 	}))
 );
+// Typing replaces what is there: the field selects its text when it gets focus.
+const selectText = (e) => e && e.target && e.target.select && e.target.select();
 const fieldOf = (row) => lookup(props.fields, row.field);
 const opOptions = (row) =>
 	opsFor(props.fields, row.field, props.startKind).map((o) => ({ value: o.op, label: o.label }));
