@@ -225,22 +225,56 @@ class TestChannelLink(UserAgentCase):
 	def test_an_agent_not_on_the_runtime_takes_no_message(self):
 		# M2: the web chat's check. A pool change that takes tools back marks the agent Pending;
 		# a re-push that failed leaves it Failed. Neither runs a Telegram turn, and no run counts.
+		# Round 2 words: Pending "updating" for anyone; Failed the web sentence for the owner.
 		self.link()
-		for status in ("Pending", "Failed"):
+		said = {
+			"Pending": channels.UPDATING,
+			"Failed": "This agent is not ready yet. Wait for its sync to finish, or use Retry sync.",
+		}
+		for status, hint in said.items():
 			with self.subTest(status=status):
+				frappe.cache.delete(frappe.cache.make_key(f"jarvis:tg_not_ready:{self.agent.name}:{SENDER}"))
 				frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", status)
 				out = self.session()
-				self.assertEqual(
-					out,
-					{
-						"linked": False,
-						"hint": "This agent is not ready yet. Wait for its sync to finish, or use Retry sync.",
-					},
-				)
+				self.assertEqual(out, {"linked": False, "hint": hint, "silent": False})
 				self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
 				self.assertEqual(door.runs_today(self.agent.name, OWNER), 0)
+				# Said once per chat per 10 minutes; the plugin keeps quiet when asked to.
+				self.assertTrue(self.session()["silent"])
 		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Synced")
 		self.assertTrue(self.session()["linked"])
+
+	def test_a_failed_agent_tells_someone_else_it_cannot_answer(self):
+		self.share_with(OTHER)
+		with patch.object(
+			user_agents, "refuse_unusable", side_effect=user_agents.UserAgentUnavailableError("x")
+		):
+			refusal = channels._admit(self.agent.name, OTHER)
+		self.assertTrue(refusal.not_ready)
+		self.assertEqual(str(refusal), channels.NOT_AVAILABLE)
+
+	def test_a_group_says_nothing_for_an_agent_not_on_the_runtime(self):
+		from jarvis.agents import telegram_groups
+
+		row = frappe.db.get_value(DOCTYPE, self.agent.name, ["name", "owner"], as_dict=True)
+		key = telegram_groups.person_key(self.account, "-100123", SENDER)
+		channels._write_row(key, OWNER)
+		with patch.object(channels, "_admit", return_value=channels._not_ready(channels.UPDATING)):
+			out = telegram_groups._admit_linked(row, self.account, "-100123", SENDER, OWNER, "hi")
+		self.assertEqual(out, {"action": "ignore"})
+		self.assertTrue(frappe.db.exists(SESSION, {"session_key": key}))
+
+	def test_a_not_ready_refusal_keeps_the_senders_row(self):
+		# F6: a turn of this sender may still be running on the row; only a real refusal drops it.
+		self.link()
+		self.assertTrue(self.session()["linked"])
+		self.assertTrue(frappe.db.exists(SESSION, {"session_key": self.key}))
+		frappe.db.set_value(DOCTYPE, self.agent.name, "sync_status", "Pending")
+		self.assertFalse(self.session()["linked"])
+		self.assertTrue(frappe.db.exists(SESSION, {"session_key": self.key}))
+		frappe.db.set_value(DOCTYPE, self.agent.name, "enabled", 0)
+		self.assertFalse(self.session()["linked"])
+		self.assertFalse(frappe.db.exists(SESSION, {"session_key": self.key}))
 
 	def test_a_read_error_after_admission_gives_the_run_back(self):
 		# F7: the counted run never leaks, whatever fails between admission and the answer.

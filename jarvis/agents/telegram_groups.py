@@ -363,9 +363,13 @@ def _group_command(row, account: str, chat: str, sender: str, command) -> dict:
 def _admit_linked(row, account: str, chat: str, sender: str, user: str, text: str) -> dict:
 	key = person_key(account, chat, sender)
 	refusal = channels._admit(row.name, user)
+	if refusal and refusal.not_ready:
+		# Not on the runtime now: nothing said in a group (no flood), and the person's row
+		# stays for a turn of theirs that may still run (F6).
+		return {"action": "ignore"}
 	if refusal:
 		channels._drop_rows([key])
-		return {"action": "reply", "text": refusal}
+		return {"action": "reply", "text": str(refusal)}
 	channels._write_row(key, user)
 	return {"action": "run", "session_key": key, "prompt": text, "kind": "linked"}
 
