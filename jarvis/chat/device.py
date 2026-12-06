@@ -524,7 +524,8 @@ def session_device_is_stale(row_device_id: str, current_device_id: str) -> bool:
 	    replay to the window before the next re-pair. That guard must
 	    NEVER auto-heal itself here - doing so would let a leaked session
 	    key survive a re-pair, defeating the whole point of the check.
-	  - ``jarvis.chat.turn_handler.handle_chat_send`` (the recovery): at
+	  - the turn-start recovery, ``conversation_session_is_stale`` below
+	    (``turn_handler.handle_chat_send`` and ``prepare.run_prepare``): at
 	    the START of a new turn, on the browser-authenticated path (not
 	    the plugin's replayable session key), a stale binding means the
 	    conversation's existing agent session was minted under a device
@@ -543,6 +544,34 @@ def session_device_is_stale(row_device_id: str, current_device_id: str) -> bool:
 	if not row or not current:
 		return False
 	return row != current
+
+
+def conversation_session_is_stale(session_key: str, current_device_id: str) -> bool:
+	"""True iff ``session_key``'s Jarvis Chat Session row was stamped under a device
+	pairing that is no longer the bench's current one (``session_device_is_stale``).
+
+	The turn-start recovery for BOTH transports: ``turn_handler.handle_chat_send``
+	(legacy) and ``prepare.run_prepare`` (the Relay Pump, the default). One helper so
+	the two paths cannot drift again: the pump path once shipped without it, and every
+	conversation started before a re-pair 401ed on every tool call (jarvis #712).
+
+	A read failure counts as "not stale", like the ``call_tool`` guard's tolerance for
+	a bench whose Jarvis Chat Session has no ``chat_device_id`` column yet (pre-migrate,
+	mid-deploy): a missed heal leaves today's 401, a raise would fail every chat turn."""
+	if not session_key or not (current_device_id or "").strip():
+		# No current pairing to compare against: never stale, so skip the read.
+		return False
+	try:
+		row_device = frappe.db.get_value(
+			"Jarvis Chat Session", {"session_key": session_key}, "chat_device_id"
+		)
+	except Exception:
+		# Logged without the key: a skipped heal leaves this conversation on the 401.
+		frappe.logger("jarvis.chat").warning(
+			"stale-session check skipped: chat session read failed", exc_info=True
+		)
+		row_device = ""
+	return session_device_is_stale(row_device or "", current_device_id or "")
 
 
 def update_device_token(new_token: str, *, device_id: str) -> bool:
