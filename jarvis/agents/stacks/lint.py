@@ -124,14 +124,14 @@ _PHONE_RE = re.compile(
 		(
 			r"(?<![\w.-])\+?\d(?:[ -]?\d){9,13}(?![\w-]|\.\d)",
 			# Added (TPL-2 F5): dotted (555.123.4567) and bracketed ((555) 123-4567) numbers.
-			r"(?<![\w.])\+?\d{2,4}\.\d{3,4}\.\d{4}(?![\w.])",
+			r"(?<![\w.])\+?\d{2,4}\.\d{3,4}\.\d{4}(?!\w|\.\d)",
 			r"\(\+?\d{1,4}\)[ .-]?\d{3,5}[ .-]?\d{3,5}(?!\w)",
 		)
 	)
 )
 # Added (TPL-2 F5): 15 or more digits in a row (a card or bank account) and a Telegram group
 # chat id (-100 and 9 or more digits).
-_ID_NUMBER_RE = re.compile(r"(?<![\w.-])\d{15,}(?![\w.])|(?<![\w-])-100\d{9,}(?!\w)")
+_ID_NUMBER_RE = re.compile(r"(?<![\w.-])\d{15,}(?!\w|\.\d)|(?<![\w-])-100\d{9,}(?!\w)")
 _HANDLE_RE = re.compile(
 	r"(?<![\w@\"'])@[A-Za-z][A-Za-z0-9_]{3,}\b|\bt\.me/[A-Za-z0-9_]+|(?<![\w#&])#[a-z][a-z0-9_-]{2,}\b"
 )

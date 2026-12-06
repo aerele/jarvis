@@ -243,33 +243,45 @@ def save(
 
 def _insert(doc):
 	"""Insert a new template; on a clash of the random id (the unique index), once more with
-	a new id (F10). A second clash is ``CHANGED``."""
-	values = doc.as_dict(no_default_fields=True)
-	frappe.db.savepoint("template_insert")
-	try:
-		doc.insert(ignore_permissions=True)
-		return doc
-	except frappe.UniqueValidationError:
-		frappe.db.rollback(save_point="template_insert")
-		_drop_framework_message()
-	again = frappe.new_doc(TEMPLATE)
-	again.update(
-		{k: v for k, v in values.items() if k not in ("name", "template_id") and not k.startswith("__")}
-	)
-	again.flags.from_template_store = True
-	with plain_conflicts():
-		again.insert(ignore_permissions=True)
-	return again
+	a new id (F10). A second clash is ``CHANGED``. Each try has its own savepoint, so a clash
+	never spoils the transaction."""
+	values = {
+		k: v
+		for k, v in doc.as_dict(no_default_fields=True).items()
+		if k not in ("name", "template_id") and not k.startswith("__")
+	}
+	for attempt in range(2):
+		if attempt:
+			doc = frappe.new_doc(TEMPLATE)
+			doc.update(values)
+			doc.flags.from_template_store = True
+		frappe.db.savepoint("template_insert")
+		try:
+			with plain_conflicts_but_unique():
+				doc.insert(ignore_permissions=True)
+			return doc
+		except frappe.UniqueValidationError:
+			frappe.db.rollback(save_point="template_insert")
+			_drop_framework_message()
+	frappe.throw(_(CHANGED))
+
+
+_CONFLICTS = (frappe.TimestampMismatchError, frappe.DuplicateEntryError, frappe.UniqueValidationError)
 
 
 @contextmanager
-def plain_conflicts():
+def plain_conflicts(kinds=_CONFLICTS):
 	"""Turn the framework's save conflicts (a stale copy, a duplicate) into ``CHANGED``."""
 	try:
 		yield
-	except (frappe.TimestampMismatchError, frappe.DuplicateEntryError, frappe.UniqueValidationError):
+	except kinds:
 		_drop_framework_message()
 		frappe.throw(_(CHANGED))
+
+
+def plain_conflicts_but_unique():
+	"""``plain_conflicts`` that lets the unique index clash through, for ``_insert`` to retry."""
+	return plain_conflicts((frappe.TimestampMismatchError, frappe.DuplicateEntryError))
 
 
 def _drop_framework_message() -> None:
