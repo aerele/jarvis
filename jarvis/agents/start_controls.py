@@ -261,7 +261,12 @@ def _row_test(row, fields: dict, doctype: str, start: str) -> tuple[str, str, ob
 	if not isinstance(field, str) or field not in fields:
 		frappe.throw(_(NOT_A_FIELD).format(str(field)[:MAX_LABEL], _(doctype)))
 	item = fields[field]
-	if op not in OPS or op not in KIND_OPS[item["kind"]] or (op == "changed" and start not in CHANGED_KINDS):
+	if (
+		not isinstance(op, str)
+		or op not in OPS
+		or op not in KIND_OPS[item["kind"]]
+		or (op == "changed" and start not in CHANGED_KINDS)
+	):
 		frappe.throw(_("{0} cannot use the test {1}.").format(item["label"], str(op)[:40]))
 	spec = OPS[op]
 	if spec["value"] == "none":
@@ -296,7 +301,7 @@ def _typed(item: dict, value):
 	if kind == "number":
 		try:
 			number = float(value if isinstance(value, (int, float)) else str(value).strip())
-		except ValueError:
+		except (ValueError, OverflowError):  # an int too big for a float: not a usable number
 			number = math.nan
 		if not math.isfinite(number):
 			frappe.throw(bad)
@@ -433,14 +438,16 @@ def same_condition(stored, new) -> bool:
 
 REPEATS = ("daily", "weekdays", "weekly", "monthly")
 SCHEDULE_KEYS = ("repeat", "time", "days", "day_of_month")
-_TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+_TIME = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+_DAY_OF_MONTH = re.compile(r"[0-9]{1,2}")
 _DAY_NUMBERS = {name: n for n, name in enumerate(schedule_text.DAYS)}
 
 
 def cron_from_simple(settings: dict) -> str:
-	"""The cron for ``{repeat, time, days, day_of_month}``. Raises ``frappe.ValidationError``."""
+	"""The cron for ``{repeat, time, days, day_of_month}``. Raises ``frappe.ValidationError``
+	with a plain sentence for any value, of any JSON type (never a TypeError)."""
 	repeat, at = settings.get("repeat"), settings.get("time")
-	if repeat not in REPEATS:
+	if not isinstance(repeat, str) or repeat not in REPEATS:
 		frappe.throw(_("Pick how often: every day, weekdays, chosen days or monthly."))
 	match = _TIME.fullmatch(at) if isinstance(at, str) else None
 	if not match:
@@ -452,7 +459,11 @@ def cron_from_simple(settings: dict) -> str:
 	if repeat != "monthly" and dom not in (None, ""):
 		frappe.throw(_("Pick a day of the month only for monthly."))
 	if repeat == "weekly":
-		if not isinstance(days, list) or not days or not all(d in _DAY_NUMBERS for d in days):
+		if (
+			not isinstance(days, list)
+			or not days
+			or not all(isinstance(d, str) and d in _DAY_NUMBERS for d in days)
+		):
 			frappe.throw(_("Pick one or more days, like Monday."))
 		numbers = sorted({_DAY_NUMBERS[d] for d in days})
 		if len(numbers) == 7:
@@ -462,7 +473,11 @@ def cron_from_simple(settings: dict) -> str:
 		else:
 			return f"{minute} {hour} * * {','.join(map(str, numbers))}"
 	if repeat == "monthly":
-		if isinstance(dom, bool) or not isinstance(dom, (int, str)) or not str(dom).isdigit():
+		# ASCII digits only, at most two: "²" and a string of thousands of digits pass isdigit
+		# and then fail int().
+		if isinstance(dom, bool) or not (
+			isinstance(dom, int) or (isinstance(dom, str) and _DAY_OF_MONTH.fullmatch(dom))
+		):
 			frappe.throw(_("Pick a day of the month from 1 to 31."))
 		if not 1 <= int(dom) <= 31:
 			frappe.throw(_("Pick a day of the month from 1 to 31."))
@@ -543,7 +558,8 @@ def apps_view(agent: str, user: str) -> dict:
 	apps = []
 	for app in listed:
 		row = rows.get(app["connector"]) or {}
-		actions = [a for a in (_action_view(row, c) for c in row.get("allowed_actions") or []) if a]
+		schemas = _schemas_of(row.get("tools_cache"))  # parsed once per app, not once per action
+		actions = [a for a in (_action_view(row, c, schemas) for c in row.get("allowed_actions") or []) if a]
 		if actions:
 			apps.append(
 				{
@@ -576,8 +592,26 @@ def _connector_rows(names: list[str]) -> dict[str, dict]:
 	return {n: {"allowed_actions": children.get(n, []), "tools_cache": cache_of.get(n)} for n in names}
 
 
-def _action_view(row, child) -> dict | None:
-	from jarvis.connectors import broker, policy
+def _schemas_of(cache) -> dict:
+	"""``{action: inputSchema}`` from a connector's tools cache (the ``tools_cache`` contract
+	``policy.input_schema`` reads: a list of tools, or ``{"tools": [...]}``; the first tool of a
+	name wins, as there). Empty when the cache is missing or does not parse."""
+	if not cache:
+		return {}
+	try:
+		data = json.loads(cache) if isinstance(cache, str) else cache
+	except (ValueError, TypeError, RecursionError):
+		return {}
+	tools = data.get("tools") if isinstance(data, dict) else data
+	schemas = {}
+	for tool in tools if isinstance(tools, list) else []:
+		if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+			schemas.setdefault(tool["name"], tool.get("inputSchema"))
+	return schemas
+
+
+def _action_view(row, child, schemas: dict) -> dict | None:
+	from jarvis.connectors import broker
 
 	action = child.get("action")
 	if (
@@ -587,7 +621,7 @@ def _action_view(row, child) -> dict | None:
 		or not broker.is_safe_read(row, action)
 	):
 		return None
-	args = args_of(policy.input_schema(row, action))
+	args = args_of(schemas.get(action))
 	if args is None:
 		return None
 	return {
@@ -686,7 +720,8 @@ def check_app_args(user: str, config: dict) -> None:
 		)
 	if isinstance(schema, dict) and isinstance(schema.get("properties"), dict):
 		names = {a["name"]: a for a in listed}
-		unknown = sorted(set(args) - set(names) - {config.get("since_arg")})
+		since = config.get("since_arg")
+		unknown = sorted(set(args) - set(names) - ({since} if isinstance(since, str) else set()))
 		if unknown:
 			frappe.throw(_("{0} does not take these settings: {1}.").format(action, ", ".join(unknown)[:200]))
 		for arg in listed:
@@ -713,10 +748,18 @@ def _check_arg_value(arg: dict, value) -> None:
 		if not isinstance(value, bool):
 			frappe.throw(bad)
 	elif kind == "number":
-		if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+		if isinstance(value, bool) or not isinstance(value, (int, float)) or not _finite(value):
 			frappe.throw(bad)
 	elif not isinstance(value, str) or len(value) > MAX_TEXT * 4:
 		frappe.throw(bad)
+
+
+def _finite(value) -> bool:
+	"""A finite number; an int too big for a float is not one (``math.isfinite`` raises)."""
+	try:
+		return math.isfinite(value)
+	except OverflowError:
+		return False
 
 
 def _short(text, limit: int) -> str:

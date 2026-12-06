@@ -179,14 +179,20 @@ def copy_routine(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
-	"""Routine owner only. ``data``: RoutineDTO."""
+	"""Routine owner only. ``data``: RoutineDTO plus ``watch``.
+
+	``watch``: an app event's switch-on read (``trigger_apps.check_watch``, made after the
+	save, ``trigger_apps.refresh``) as ``{ok, code, count, text}``, or None when no read ran
+	(switched off, another kind). A read that refused (``ok`` false) is NOT an error: the
+	routine stays off (``enabled`` 0 in the DTO), the request commits, so a sign-in token the
+	read renewed is kept, and the screen shows ``watch.text``. Refusals made before any read
+	(the app is not on the agent or not connected, the caps) still raise as before."""
 	from jarvis.agents import trigger_apps
 
 	routine_store.set_enabled(name, _truthy(enabled), owner=frappe.session.user)
+	watch = trigger_apps.take_watch(name)
 	out = get_routine(name)
-	# An app event's switch-on check (``trigger_apps.check_watch``): {ok, code, count, text}, or
-	# None when no check ran (switched off, or another kind).
-	out["data"]["watch"] = trigger_apps.take_watch(name)
+	out["data"]["watch"] = watch
 	return out
 
 
@@ -351,6 +357,7 @@ LOST_AGENT = "You cannot use this agent any more."
 BOTH_WHEN = "Send the schedule either as cron or as the simple schedule, not both."
 BOTH_CONDITION = "Send the condition either as rows or as condition, not both."
 NO_HOLIDAY_LIST = "The holiday list {0} was not found."
+MAX_ECHO = 140  # a name the person sent, said back in a refusal
 
 
 class _Keep:
@@ -380,7 +387,9 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	and the read and app checks of switching on run now too. A change saves the routine
 	SWITCHED OFF in the same locked save (as the builder's update does), so the person tries
 	it and switches it on again; the same settings again change nothing. Refused while a run
-	is queued, running or waiting. ``data``: StartDTO.
+	is queued, running or waiting. ``data``: StartDTO plus ``watch``, always None now: no app
+	is read here, under the routine's lock (F-B2); the screen calls ``check_routine_watch``
+	after the save.
 
 	Screen shapes (wave 18): a schedule as ``repeat, time, days, day_of_month`` (instead of
 	``cron``), a condition as ``rows`` ``[{field, op, value}]`` (instead of ``condition``),
@@ -414,7 +423,7 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	_settle(kind, values, row)
 	_check_start(kind, values, row.agent, user)
 	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
-		return _with_watch(get_routine_start(name), _watch(kind, values, row.agent, user))
+		return _with_watch(get_routine_start(name), None)
 	routine_store.save_routine(values, owner=user, name=name, switch_off=True)
 	if kind != "webhook" and row.webhook_secret_hash:
 		# A routine that no longer starts from a web call keeps no secret: a later switch back
@@ -424,18 +433,36 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	from jarvis.agents import trigger_pending
 
 	trigger_pending.forget(name)  # starts kept for the old way are not replayed
-	# After the save, so only settings that passed every save rule are read with.
-	return _with_watch(get_routine_start(name), _watch(kind, values, row.agent, user))
+	return _with_watch(get_routine_start(name), None)
 
 
-def _watch(kind: str, values: dict, agent: str, user: str) -> dict | None:
-	"""An app event's check (``trigger_apps.check_watch``): one real read, never a refusal
-	here (the routine is saved off; switching on refuses a bad one)."""
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def check_routine_watch(name: str) -> dict:
+	"""Check the watch of the caller's own app event routine as it is stored: ONE real read
+	(``trigger_apps.check_watch``), for its screen right after ``set_routine_start`` saved it.
+	``data``: ``{"watch": WatchDTO}``, ``watch`` None when the routine does not start from an
+	app event. A refused read is an answer, never an error.
+
+	Separate from the save on purpose (F-B1, F-B2): it takes no lock, so a start of the routine
+	never waits for the app (up to 20 s, and 10 s more to renew a sign-in), and nothing after
+	the read raises, so the request commits a sign-in token the read renewed and the read's
+	Connector Log row. Counts against the person's hourly checks (``WATCH_CHECKS_PER_HOUR``)."""
+	refuse_in_tool_dispatch()  # a person's own action, never a tool's
+	user = frappe.session.user
+	row = _own_start_row(name, user)
+	if not access.may_use(row.agent, user):
+		frappe.throw(_(LOST_AGENT), frappe.PermissionError)
+	return {"ok": True, "data": {"watch": _watch(row.trigger_type, row.trigger_config, row.agent, user)}}
+
+
+def _watch(kind: str, raw_config, agent: str, user: str) -> dict | None:
+	"""An app event's check (``trigger_apps.check_watch``): one real read, never a refusal."""
 	if kind != "app_event":
 		return None
 	from jarvis.agents import trigger_apps
 
-	config = trigger_apps.config_of(values["trigger_config"])
+	config = trigger_apps.config_of(raw_config)
 	if not all(isinstance(config.get(k), str) and config[k].strip() for k in ("app", "action")):
 		return None
 	return trigger_apps.public_watch(trigger_apps.check_watch(agent, user, config))
@@ -659,10 +686,7 @@ def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
 
 		triggers.validate_condition(values["event_doctype"], values["event_condition"], user)
 	if kind == "schedule" and values["skip_holidays"] and values["holiday_list"]:
-		# the engine reads the list's dates as the system; a name that is not there skips nothing
-		known = frappe.db.exists("DocType", "Holiday List")
-		if not (known and frappe.db.exists("Holiday List", values["holiday_list"])):
-			frappe.throw(_(NO_HOLIDAY_LIST).format(values["holiday_list"]))
+		_check_holiday_list(values["holiday_list"], user)
 	if kind == "app_event":
 		from jarvis.agents import trigger_apps
 
@@ -670,6 +694,15 @@ def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
 		if all(isinstance(config.get(k), str) and config[k].strip() for k in ("app", "action")):
 			trigger_apps._check_app(agent, user, config)
 			start_controls.check_app_args(user, config)
+
+
+def _check_holiday_list(holiday_list: str, user: str) -> None:
+	"""The list exists and ``user`` may read it. The engine reads its dates as the system,
+	so a list the person cannot open would show them its dates through when runs skip. A
+	missing list and an unreadable one get the same sentence, with the name cut short."""
+	known = frappe.db.exists("DocType", "Holiday List") and frappe.db.exists("Holiday List", holiday_list)
+	if not (known and frappe.has_permission("Holiday List", "read", doc=holiday_list, user=user)):
+		frappe.throw(_(NO_HOLIDAY_LIST).format(start_controls._short(holiday_list, MAX_ECHO)))
 
 
 def _text(settings: dict, key: str) -> str | None:

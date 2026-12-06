@@ -45,6 +45,7 @@ from frappe import _
 from frappe.utils import cint, now_datetime
 
 from jarvis.agents import triggers
+from jarvis.agents.trigger_webhook import MAX_BODY_BYTES
 
 DOCTYPE = "Jarvis Routine"
 KIND = "app_event"
@@ -59,6 +60,8 @@ MAX_FIELDS = 20
 MAX_VALUE_CHARS = 1000
 DEFAULT_ID = "id"
 MAX_SETTING_CHARS = 140  # each text setting and each field name (security review finding 8)
+MAX_TIME_CHARS = 200  # an event's time, as the app sent it
+MAX_EVENT_BYTES = MAX_BODY_BYTES  # an event's data, as JSON: in line with a web call's body
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
 POLL_FAILED = "it could not read {0} for new events ({1})"
 NOT_READY = "it cannot use that app now"
@@ -74,6 +77,8 @@ TOO_OFTEN = "Jarvis checked your apps too often in the last hour. Try again late
 SEES = "Jarvis can see {0} items there now. New ones will start this routine."
 SEES_ONE = "Jarvis can see 1 item there now. New ones will start this routine."
 SEES_NONE = "There is nothing there now. New items will start this routine."
+# A switch on that the read refused: the routine is left off and its caller says why.
+OFF_NOTE = "{0} The routine is off."
 # A poll whose answer has no usable list any more (the app changed it): the owner is told once
 # after this many in a row; the routine stays on and keeps polling.
 BAD_POLLS_BEFORE_NOTE = 3
@@ -158,7 +163,10 @@ def as_routine_of(agent: str, owner: str):
 
 def events_of(items, config: dict) -> list[dict]:
 	"""Items as events: the id field (required), the kept fields (plain values only), the
-	time field. Items without an id are skipped."""
+	time field. Items without an id are skipped. The app's answer is untrusted: without
+	``fields`` only text keys of at most ``MAX_SETTING_CHARS`` are kept, the time is cut to
+	``MAX_TIME_CHARS``, and an event's data stays under ``MAX_EVENT_BYTES`` (the web call's
+	body cap): fields past it are left out, the event itself is kept."""
 	out = []
 	id_field = config.get("id") or DEFAULT_ID
 	for item in items if isinstance(items, list) else []:
@@ -167,17 +175,41 @@ def events_of(items, config: dict) -> list[dict]:
 		ident = item.get(id_field)
 		if ident in (None, "") or isinstance(ident, (dict, list)):
 			continue
-		data = {}
-		kept = config["fields"] if "fields" in config else list(item)[:MAX_FIELDS]
-		for field in kept or []:
-			value = item.get(field)
-			if isinstance(value, str):
-				data[field] = value[:MAX_VALUE_CHARS]
-			elif isinstance(value, (bool, int, float)):
-				data[field] = value
+		if "fields" in config:
+			kept = config["fields"] or []
+		else:
+			kept = [k for k in item if isinstance(k, str) and len(k) <= MAX_SETTING_CHARS][:MAX_FIELDS]
 		time = item.get(config.get("time")) if config.get("time") else None
-		out.append({"id": str(ident)[:200], "data": data, "time": str(time) if time is not None else None})
+		out.append(
+			{
+				"id": str(ident)[:200],
+				"data": _event_data(item, kept),
+				"time": str(time)[:MAX_TIME_CHARS] if time is not None else None,
+			}
+		)
 	return out
+
+
+def _event_data(item: dict, kept: list) -> dict:
+	"""The plain values of ``kept`` fields, each text cut to ``MAX_VALUE_CHARS``, in all at
+	most ``MAX_EVENT_BYTES`` as JSON (a field that does not fit is left out)."""
+	data, size = {}, 2  # the braces of the whole
+	for field in kept:
+		value = item.get(field)
+		if isinstance(value, str):
+			value = value[:MAX_VALUE_CHARS]
+		elif not isinstance(value, (bool, int, float)):
+			continue
+		try:
+			# its own pair plus 2 bytes (the ", " between pairs), so the sum never falls short
+			piece = len(json.dumps({field: value}).encode())
+		except (TypeError, ValueError):
+			continue  # a float that JSON cannot hold
+		if size + piece > MAX_EVENT_BYTES:
+			continue
+		data[field] = value
+		size += piece
+	return data
 
 
 def _next_cursor(items, config: dict, cursor):
@@ -301,9 +333,7 @@ def validate(doc) -> None:
 	_check_app(doc.agent, doc.routine_owner, config)
 	before = doc.get_doc_before_save()
 	if before and cint(before.enabled) and before.trigger_type == KIND:
-		if before.get("trigger_config") != doc.get("trigger_config") or before.agent != doc.agent:
-			_switch_on_watch(doc, config)  # a new watch while on: checked like a switch on
-		return
+		return  # already on: a new watch is read after the save (``refresh``), like a switch on
 	others = {"enabled": 1, "trigger_type": KIND, "name": ["!=", doc.name or ""]}
 	if frappe.db.count(DOCTYPE, others) >= MAX_ENABLED_PER_SITE:
 		frappe.throw(
@@ -317,18 +347,7 @@ def validate(doc) -> None:
 				MAX_ENABLED_PER_OWNER
 			)
 		)
-	_switch_on_watch(doc, config)
-
-
-def _switch_on_watch(doc, config: dict) -> None:
-	"""Switching on: one real read (``check_watch``). Refused unless it found a list with ids
-	(or an empty list); what it saw is kept for ``refresh`` as the routine's first poll, and
-	the verdict for the switch-on answer (``take_watch``)."""
-	verdict = check_watch(doc.agent, doc.routine_owner, config)
-	if not verdict.get("ok"):
-		frappe.throw(verdict.get("text") or _(NO_LIST))
-	doc.flags.app_watch_state = verdict.get("state")
-	frappe.flags.setdefault("agent_app_watch", {})[doc.name] = public_watch(verdict)
+	# The real read of the app runs after the save (``refresh``), never here: see there.
 
 
 def check_watch(agent: str, owner: str, config: dict) -> dict:
@@ -430,29 +449,55 @@ def _check_app(agent: str, owner: str, config: dict) -> None:
 
 
 def refresh(doc) -> None:
-	"""After a save: switched on, or its settings changed: forget what it saw and poll soon
-	(to record what is there now); off or another kind: off the poll."""
+	"""After a save (``on_update``). Switched on, or a new watch or agent while on: the one real
+	read (``check_watch``) is made HERE, after every save rule passed, and nothing after it
+	raises. A refresh token the read rotated (``connectors.oauth._refresh_mcp_oauth_token``
+	saves it without a commit) and the read's Connector Log row so ride the request's commit;
+	a throw would roll both back and a rotating provider would need a new sign-in (F-B1).
+
+	* Read refused (``no_list``, ``unreachable``, ``too_often``): the routine is put back off
+	  in this same request, its failed run count as it was; the verdict is kept for the caller
+	  (``take_watch``), and a save from the desk shows the sentence (``OFF_NOTE``).
+	* Read good: what it saw becomes the first poll (no gap before it) and the next poll is in
+	  ``EVERY_MINUTES``.
+	* Off, or another kind: off the poll."""
 	on = cint(doc.enabled) and doc.trigger_type == KIND
 	before = doc.get_doc_before_save()
 	fields = ("enabled", "trigger_type", "trigger_config", "agent")
 	changed = not before or any(before.get(f) != doc.get(f) for f in fields)
-	primed = doc.flags.get("app_watch_state")
 	if not on:
 		values = {"next_run_at": None, "trigger_state": None}
-	elif changed and primed:
-		# The switch-on check read the app just now: what it saw is old news, so the next poll
-		# starts runs only for newer items (no gap between switching on and the first poll).
-		values = {
-			"next_run_at": now_datetime() + timedelta(minutes=EVERY_MINUTES),
-			"trigger_state": json.dumps(primed),
-		}
-	elif changed:
-		values = {"next_run_at": now_datetime(), "trigger_state": None}
-	else:
+	elif not changed:
 		return
-	doc.flags.app_watch_state = None
+	else:
+		verdict = check_watch(doc.agent, doc.routine_owner, config_of(doc.trigger_config))
+		frappe.flags.setdefault("agent_app_watch", {})[doc.name] = public_watch(verdict)
+		values = _after_check(doc, before, verdict)
 	frappe.db.set_value(DOCTYPE, doc.name, values, update_modified=False)
 	doc.update(values)
+
+
+def _after_check(doc, before, verdict: dict) -> dict:
+	"""The columns to write after the switch-on read (``refresh``)."""
+	if not verdict.get("ok"):
+		if not doc.flags.get("from_agents_api"):
+			# A save from the desk: the person sees why it is off. The API callers show the
+			# verdict themselves (``take_watch``), so it is not said twice.
+			frappe.msgprint(_(OFF_NOTE).format(verdict.get("text") or _(NO_LIST)))
+		return {
+			"enabled": 0,
+			"next_run_at": None,
+			"trigger_state": None,
+			"failed_runs": cint(before.get("failed_runs")) if before else 0,
+		}
+	if verdict.get("state"):
+		# The read just now: what it saw is old news, so the next poll starts runs only for
+		# newer items (no gap between switching on and the first poll).
+		return {
+			"next_run_at": now_datetime() + timedelta(minutes=EVERY_MINUTES),
+			"trigger_state": json.dumps(verdict["state"]),
+		}
+	return {"next_run_at": now_datetime(), "trigger_state": None}
 
 
 # The poll

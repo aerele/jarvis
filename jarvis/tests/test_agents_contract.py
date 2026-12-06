@@ -147,6 +147,7 @@ ENDPOINTS = {
 		"set_routine_start",
 		"get_start_fields",
 		"get_start_apps",
+		"check_routine_watch",
 		"make_routine_secret",
 	),
 	"api_channels": ("start_channel_link", "unlink_channel"),
