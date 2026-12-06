@@ -91,6 +91,18 @@ NOT_RENAMABLE = (
 	"Jarvis Computer Action",
 	"Jarvis Web Action",
 	"Jarvis Agent Template",
+	"Jarvis Agent Stack",
+	"Jarvis Agent Stack Version",
+	"Jarvis Channel Ask",
+	"Jarvis Channel Button",
+	"Jarvis Channel Card",
+	"Jarvis Channel File",
+	"Jarvis Channel Group",
+	"Jarvis Computer File",
+	"Jarvis Routine Pending",
+	"Jarvis Site Login",
+	"Jarvis Site Login Agent",
+	"Jarvis Site Login Limit",
 )
 
 NOT_RENAMABLE_CHILD = (
@@ -112,6 +124,12 @@ NOT_RENAMABLE_CHILD = (
 	"Jarvis Routine Step",
 	"Jarvis User Agent Access",
 	"Jarvis User Agent Connector Action",
+	"Jarvis Agent Stack Access",
+	"Jarvis Agent Stack Playbook",
+	"Jarvis Agent Stack Skill",
+	"Jarvis User Agent App",
+	"Jarvis User Agent Skill",
+	"Jarvis User Agent Stack Pin",
 )
 
 # Doctypes whose definition allows renaming (System Manager, from Desk). Kept.
