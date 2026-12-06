@@ -1,0 +1,960 @@
+# PLAN-QUESTION: The status shape has no heartbeat format. Use epoch seconds for
+# run heartbeats and keep the B14 ISO timestamp for queued_at.
+# PLAN-QUESTION: A restricted membership check must cover the whole side, even
+# for a one-day export. Check bounded batches of visible candidates only when a
+# membership field is masked. Refuse the export if a row gate fails.
+# PLAN-QUESTION: A poll still calls dispatch_next after an enqueue error, but
+# dispatch skips handouts for that turn. A later poll can retry the failed enqueue.
+
+"""R1b-AC49 background export queue, download, and retention tests."""
+
+import csv
+import json
+import os
+from datetime import timedelta
+from hashlib import md5
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import MagicMock, Mock, call, patch
+from uuid import uuid4
+
+import frappe
+from frappe import translate
+from frappe.core.doctype.file import file as file_controller
+from frappe.utils.response import download_private_file
+from rq.timeouts import JobTimeoutException
+from werkzeug.exceptions import Forbidden
+from werkzeug.test import EnvironBuilder
+
+from jarvis.payment_calendar import api_v2, pcal_gate
+from jarvis.payment_calendar.open_index import metrics, purge
+from jarvis.payment_calendar.v2 import (
+	constants,
+	csv_writer,
+	export,
+	export_job,
+	formats,
+	jobs,
+	keys,
+	lists,
+	masks,
+	open_reads,
+	restricted,
+	snapshot,
+	updating,
+)
+from jarvis.payment_calendar.v2.args import validate
+from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
+from jarvis.tests.pcal_v2_api_case import V2ApiCase
+from jarvis.tests.pcal_v2_majors import current_major
+from jarvis.tests.pcal_v2_open_fixtures import BUILD, CLOCK, TODAY, freeze_site_time
+from jarvis.tests.test_pcal_v2_export import GERMAN_CSV_TRANSLATIONS, JE, PI, SELECTED, _gate, _row
+
+
+class TestExportLanguage(TestCase):
+	def test_background_headers_use_owner_language_and_restore_worker_language(self):
+		worker = "Administrator"
+		owner = "_JPC2_export_owner"
+		job = frappe._dict(user=worker)
+		record = {"args": json.dumps({"company": "Fixture", **SELECTED}), "rows": "0", "expires_at": ""}
+		run = MagicMock(terminal=False)
+		run.claim.return_value = "started"
+		headers = []
+
+		def write(_args, _estimated):
+			headers.append(csv_writer.encode([csv_writer.HEADERS["due"]]))
+			return 0
+
+		run.write.side_effect = write
+		with (
+			patch.object(frappe, "local", SimpleNamespace(lang="en", job=job)),
+			patch.object(frappe, "session", SimpleNamespace(user=worker)),
+			patch.object(frappe, "set_user", side_effect=lambda user: setattr(frappe.session, "user", user)),
+			patch.object(frappe, "db", Mock()),
+			patch.object(export_job, "refresh_actor_access"),
+			patch.object(export_job, "_ExportRun", return_value=run),
+			patch.object(export_job, "_record", return_value=record),
+			patch.object(metrics, "flush_alerts"),
+			patch.object(translate, "get_user_lang", side_effect={worker: "en", owner: "fr"}.get),
+			patch.object(
+				translate,
+				"get_all_translations",
+				side_effect={"en": {}, "fr": {"Net Total": "Total net"}}.get,
+			),
+		):
+			export_job.run_export(owner, "pcx-0000000000000001", {}, 1)
+			self.assertIn(b'"Total net"', headers[0])
+			self.assertEqual(frappe.local.lang, "en")
+			self.assertEqual(frappe.session.user, worker)
+			self.assertNotIn("lang_resolved", job)
+
+	def test_failure_notice_uses_owner_language_under_janitor(self):
+		owner = "_JPC2_export_owner"
+		message = "Payment Calendar export failed. Please try again."
+		translated = "Échec de l’exportation. Réessayez."
+		with (
+			patch.object(frappe, "local", SimpleNamespace(lang="en")),
+			patch.object(export_job, "_notice") as notice,
+			patch.object(metrics, "queue_alert"),
+			patch.object(metrics, "flush_alerts"),
+			patch.object(translate, "get_user_lang", side_effect={owner: "fr"}.get),
+			patch.object(
+				translate, "get_all_translations", side_effect={"en": {}, "fr": {message: translated}}.get
+			),
+		):
+			export_job._failure_notice(owner, "", "internal_error")
+			notice.assert_called_once_with(owner, translated)
+			self.assertEqual(frappe.local.lang, "en")
+
+
+class _QueueCase(V2ApiCase):
+	def setUp(self):
+		require_calendar_test_site()
+		super().setUp()
+		self.enterContext(freeze_site_time(CLOCK))
+		self.user = "Administrator"
+		frappe.set_user(self.user)
+		self.addCleanup(self.assert_user_restored)
+		self.addCleanup(frappe.set_user, self._pcal_actor)
+		self.company = f"_JPC2_{uuid4().hex}"
+		self.args = {"company": self.company, **SELECTED}
+		self.cache = frappe.cache
+		self.slots = keys.export_site_slot_keys()
+		self.wait = keys.export_wait_key()
+		self.redis_keys = [*self.slots, self.wait]
+		self.cache.delete(*self.redis_keys)
+		self.addCleanup(lambda: self.cache.delete(*self.redis_keys))
+		self.clear_alert_windows(("export_failed",), self.company)
+		self.clear_alert_windows(("export_failed",), "")
+		self.rq_check = self.enterContext(patch.object(export_job, "is_job_enqueued", return_value=False))
+		self.real_enqueue = jobs.enqueue_export
+		self.enqueue = self.enterContext(patch.object(jobs, "enqueue_export", return_value=True))
+		self.real_notice = export_job._notice
+		self.notice = self.enterContext(patch.object(export_job, "_notice"))
+		self.alert = self.enterContext(patch.object(metrics, "queue_alert", wraps=metrics.queue_alert))
+		self.enterContext(patch.object(metrics, "flush_alerts"))
+
+	def record(self, *, user=None, age=0, attempt=0, state="queued"):
+		user = user or self.user
+		export_id = f"pcx-{uuid4().hex[:16]}"
+		status = keys.export_status_key(export_id)
+		user_key = keys.export_user_key(user)
+		self.redis_keys.extend((status, user_key))
+		self.cache.set(user_key, export_id, ex=constants.EXPORT_USER_TTL_S)
+		self.save(
+			export_id,
+			user=user,
+			owner=keys.user_hash(user),
+			args=json.dumps(self.args),
+			state=state,
+			rows=1,
+			queued_at=(CLOCK - timedelta(seconds=age)).isoformat(),
+			expires_at=(CLOCK + timedelta(hours=48)).isoformat(),
+			attempt=attempt,
+		)
+		self.cache.expire(status, 3600)
+		return export_id
+
+	def save(self, export_id, **fields):
+		pairs = [part for item in fields.items() for part in item]
+		self.cache.execute_command("HSET", keys.export_status_key(export_id), *pairs)
+
+	def read(self, export_id, field):
+		value = self.cache.execute_command("HGET", keys.export_status_key(export_id), field)
+		return value.decode() if value is not None else None
+
+	def waiting(self):
+		return [value.decode() for value in self.cache.execute_command("LRANGE", self.wait, 0, -1)]
+
+	def running(self, *, age=0):
+		export_id = self.record(attempt=1, state="running")
+		self.save(export_id, run="old-run", heartbeat=int(export_job.time()) - age)
+		self.cache.set(self.slots[0], export_id)
+		return export_id
+
+	def assert_failed(self, export_id, code="internal_error"):
+		self.assertEqual(self.read(export_id, "state"), "failed")
+		self.assertEqual(self.read(export_id, "code"), code)
+		self.notice.assert_called_once()
+		self.assertEqual([entry.args[0] for entry in self.alert.call_args_list], ["export_failed"])
+
+
+class TestExportQueue(_QueueCase, TestCase):
+	def test_release_hands_slot_to_wait_head(self):
+		first = self.record()
+		head = self.record()
+		self.cache.set(self.slots[0], first)
+		self.cache.set(self.slots[1], "held")
+		self.cache.execute_command("RPUSH", self.wait, head)
+		self.save(first, state="complete")
+		export_job.run_export(self.user, first, self.args, 0)
+		self.enqueue.assert_called_once_with(self.user, head, self.args, 1)
+		self.assertEqual(self.cache.get(self.slots[0]), head.encode())
+
+	def test_fifo_order_kept(self):
+		waiting = [self.record() for _ in range(3)]
+		self.cache.execute_command("RPUSH", self.wait, *waiting)
+		self.cache.set(self.slots[1], "held")
+		for export_id in waiting:
+			export_job.dispatch_next()
+			self.assertEqual(self.cache.get(self.slots[0]), export_id.encode())
+			self.cache.delete(self.slots[0])
+		self.assertEqual([item.args[1] for item in self.enqueue.call_args_list], waiting)
+
+	def test_wait_over_timeout_failed_alert(self):
+		expired = self.record(age=constants.EXPORT_WAIT_MAX_S + 1)
+		self.cache.execute_command("RPUSH", self.wait, expired)
+		export_job.dispatch_next()
+		self.assert_failed(expired)
+		self.assertEqual(self.waiting(), [])
+		self.assertIsNone(self.cache.get(keys.export_user_key(self.user)))
+		self.enqueue.assert_not_called()
+
+	def test_new_export_waits_behind_head_when_slot_becomes_free(self):
+		head = self.record(age=2)
+		new = self.record(user="_JPC2_new_export")
+		self.cache.execute_command("RPUSH", self.wait, head)
+		self.cache.set(self.slots[1], "held")
+		self.assertEqual(export_job.admit("_JPC2_new_export", new), ("waiting", None))
+		self.assertEqual(self.waiting(), [head, new])
+		export_job.dispatch_next()
+		self.enqueue.assert_called_once_with(self.user, head, self.args, 1)
+		self.assertEqual(self.waiting(), [new])
+
+	def test_stale_heartbeat_reports_failed(self):
+		expired = self.running(age=constants.EXPORT_STALE_S + 1)
+		response = export.export_status(expired)
+		self.assertEqual(response["state"], "failed")
+		self.assertEqual(response["code"], "internal_error")
+		self.assert_failed(expired)
+
+	def test_status_poll_kicks_orphan(self):
+		orphan = self.record()
+		response = api_v2.get_export_status(orphan)
+		self.assertTrue(response["ok"])
+		self.assertEqual(response["data"]["state"], "queued")
+		self.enqueue.assert_called_once_with(self.user, orphan, self.args, 1)
+
+	def test_status_rejects_other_owner_before_queue_changes(self):
+		export_id = self.record(user="_JPC2_other_owner")
+		with self.assertRaises(export.NotFoundOrExpired):
+			export.export_status(export_id)
+		self.rq_check.assert_not_called()
+		self.enqueue.assert_not_called()
+
+	def test_stale_running_handed_on(self):
+		expired = self.running(age=constants.EXPORT_STALE_S + 1)
+		head = self.record(user="_JPC2_waiter")
+		self.cache.set(self.slots[1], "held")
+		self.cache.execute_command("RPUSH", self.wait, head)
+		export_job.kick(expired)
+		self.assert_failed(expired)
+		self.enqueue.assert_called_once_with("_JPC2_waiter", head, self.args, 1)
+
+	def test_slot_renewed_by_heartbeat_released_by_token(self):
+		export_id = self.running()
+		self.cache.expire(self.slots[0], 10)
+		pulse = export_job._Heartbeat(export_id, "old-run")
+		pulse.check(2, 4)
+		self.assertGreater(self.cache.ttl(self.slots[0]), 10)
+		self.assertEqual(self.read(export_id, "progress"), "50")
+		self.cache.set(self.slots[0], "other")
+		export_job.run_export(self.user, export_id, self.args, 0)
+		self.assertEqual(self.cache.get(self.slots[0]), b"other")
+
+	def test_stale_run_wakes_and_stops_quietly(self):
+		export_id = self.running(age=constants.EXPORT_STALE_S + 1)
+		export_job.kick(export_id)
+		with self.assertRaises(export_job._StopRun):
+			export_job._Heartbeat(export_id, "old-run").check()
+		self.assert_failed(export_id)
+
+	def test_dispatch_and_admit_set_queue_wait_ttl(self):
+		first, second = self.record(), self.record()
+		self.assertEqual(export_job.admit(self.user, first), ("running", 1))
+		self.cache.execute_command("RPUSH", self.wait, second)
+		export_job.dispatch_next()
+		for key in self.slots:
+			self.assertGreater(self.cache.ttl(key), constants.EXPORT_SLOT_TTL_S)
+
+	def test_kick_treats_finished_rq_job_as_no_job(self):
+		export_id = self.record(attempt=7)
+		export_job.kick(export_id)
+		self.rq_check.assert_called_once_with(f"{export_id}:7")
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 8)
+
+	def test_kick_never_takes_second_slot(self):
+		export_id = self.record(attempt=1)
+		self.cache.set(self.slots[0], export_id)
+		export_job.kick(export_id)
+		self.assertIsNone(self.cache.get(self.slots[1]))
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+
+	def test_slot_freed_by_ttl_wakes_head_on_next_kick(self):
+		complete = self.record(state="complete")
+		head = self.record()
+		for slot in self.slots:
+			self.cache.set(slot, "held")
+		self.cache.execute_command("RPUSH", self.wait, head)
+		self.cache.delete(self.slots[0])
+		export_job.kick(complete)
+		self.enqueue.assert_called_once_with(self.user, head, self.args, 1)
+
+	def test_run_claim_quiet_end_releases_slot_unless_duplicate(self):
+		for state in ("complete", "failed", "missing", "running", "newer"):
+			with self.subTest(state=state):
+				export_id = self.record(attempt=2, state="queued" if state == "newer" else state)
+				self.save(export_id, run="live", heartbeat=int(export_job.time()))
+				if state == "missing":
+					self.cache.delete(keys.export_status_key(export_id))
+				self.cache.set(self.slots[0], export_id)
+				export_job.run_export(self.user, export_id, self.args, 1 if state == "newer" else 2)
+				expected = export_id.encode() if state in ("running", "newer") else None
+				self.assertEqual(self.cache.get(self.slots[0]), expected)
+		self.notice.assert_not_called()
+
+	def test_release_clears_all_slots_with_same_token(self):
+		export_id = self.record(state="complete")
+		for slot in self.slots:
+			self.cache.set(slot, export_id)
+		export_job.run_export(self.user, export_id, self.args, 0)
+		self.assertEqual(self.cache.mget(self.slots), [None, None])
+
+	def test_enqueue_none_is_not_enqueued_new_attempt_id(self):
+		export_id = self.record(attempt=1)
+		self.cache.set(self.slots[0], export_id)
+		with (
+			patch.object(jobs, "enqueue_export", self.real_enqueue),
+			patch.object(frappe, "enqueue", side_effect=[None, Mock()]) as rq_enqueue,
+		):
+			export_job.kick(export_id)
+			self.assertEqual(self.waiting(), [export_id])
+			self.assertEqual(self.read(export_id, "attempt"), "2")
+			self.assertEqual(self.read(export_id, "state"), "queued")
+			self.assertIsNone(self.cache.get(self.slots[0]))
+			export_job.kick(export_id)
+		self.assertEqual(
+			[entry.kwargs["job_id"] for entry in rq_enqueue.call_args_list],
+			[f"{export_id}:2", f"{export_id}:3"],
+		)
+
+	def test_outdated_enqueue_failure_keeps_newer_attempt_slot(self):
+		export_id = self.record(attempt=2)
+		self.cache.set(self.slots[0], export_id)
+		export_job.unhand(export_id, attempt=1)
+		self.assertEqual(self.cache.get(self.slots[0]), export_id.encode())
+		self.assertEqual(self.waiting(), [])
+
+	def test_dispatch_next_skips_running_head_after_raised_enqueue(self):
+		export_id = self.record()
+		next_id = self.record(user="_JPC2_next")
+		self.cache.execute_command("RPUSH", self.wait, export_id, next_id)
+		self.cache.set(self.slots[1], "held")
+
+		def started_then_raised(user, queued_id, args, attempt):
+			if queued_id == export_id:
+				self.save(export_id, state="running", run="live", heartbeat=int(export_job.time()))
+				raise RuntimeError
+
+		self.enqueue.side_effect = started_then_raised
+		export_job.dispatch_next()
+		self.assertEqual(self.waiting(), [next_id])
+		self.assertEqual(self.cache.get(self.slots[0]), export_id.encode())
+		self.cache.delete(self.slots[0])
+		self.cache.execute_command("LPUSH", self.wait, export_id)
+		self.enqueue.side_effect = None
+		export_job.dispatch_next()
+		self.assertEqual(self.cache.get(self.slots[0]), next_id.encode())
+		self.assertEqual(self.read(export_id, "attempt"), "1")
+		self.assertEqual(self.waiting(), [])
+
+	def test_newer_unlisted_orphan_joins_after_older_waiters(self):
+		waiting = [self.record(age=20), self.record(age=10)]
+		orphan = self.record()
+		self.cache.execute_command("RPUSH", self.wait, *waiting)
+		self.cache.set(self.slots[1], "held")
+		export_job.kick(orphan)
+		for _ in waiting:
+			self.cache.delete(self.slots[0])
+			export_job.dispatch_next()
+		self.assertEqual([entry.args[1] for entry in self.enqueue.call_args_list], [*waiting, orphan])
+
+	def test_janitor_scans_waiting_export_ids(self):
+		orphan = self.record()
+		with patch.object(
+			self.cache, "scan_iter", return_value=[keys.export_status_key(orphan).encode()]
+		) as scan:
+			export_job._kick_waiting()
+		scan.assert_called_once_with(match=f"{export_job._status_prefix()}pcx-*")
+		self.enqueue.assert_called_once_with(self.user, orphan, self.args, 1)
+
+	def test_concurrency_caps_per_user_and_site(self):
+		ids = [self.record(user=f"_JPC2_worker{number}") for number in range(3)]
+		for number, export_id in enumerate(ids):
+			self.assertEqual(
+				export_job.admit(f"_JPC2_worker{number}", export_id)[0],
+				"running" if number < 2 else "waiting",
+			)
+		self.assertEqual(self.waiting(), ids[2:])
+		with self.assertRaises(export.PcalExportRateLimited):
+			export._background("_JPC2_worker0", self.args, json.dumps(self.args), 1, CLOCK)
+
+
+class _FileCase(_QueueCase):
+	def setUp(self):
+		super().setUp()
+		self.temp_stage = Path(self.enterContext(TemporaryDirectory()))
+		self.real_stage = export_job.stage_dir
+		self.enterContext(patch.object(export_job, "stage_dir", return_value=self.temp_stage))
+		self.names = set()
+		self.created_files = set()
+		self.delete_later = []
+		self.folder = f"Home/{constants.EXPORT_FOLDER}"
+		self.had_folder = bool(frappe.db.exists("File", self.folder))
+		self.addCleanup(self.clean_files)
+		self.enterContext(patch.object(export_job, "token_hex", side_effect=self.next_token))
+
+	def next_token(self, length):
+		token = uuid4().hex[: length * 2]
+		if length == 8:
+			self.names.add(token)
+		return token
+
+	def clean_files(self):
+		frappe.db.rollback()
+		root = Path(frappe.get_site_path("private", "files"))
+		paths = self.created_files | {path for suffix in self.names for path in root.glob(f"*-{suffix}*.csv")}
+		for path in paths:
+			frappe.db.delete("File", {"file_name": path.name})
+			path.unlink(missing_ok=True)
+		if not self.had_folder and not frappe.db.exists("File", {"folder": self.folder}):
+			frappe.db.delete("File", {"name": self.folder})
+		frappe.db.commit()
+
+	def path_for(self, export_id):
+		path = Path(frappe.get_site_path("private", "files", self.read(export_id, "file_name")))
+		self.created_files.add(path)
+		return path
+
+
+class TestExportWorker(_FileCase, TestCase):
+	def setUp(self):
+		super().setUp()
+		self.gate = _gate(self.company)
+		self.entry = self.enterContext(patch.object(pcal_gate, "entry", return_value=self.gate))
+		self.route = self.enterContext(patch.object(pcal_gate, "unrestricted", return_value=(True, [])))
+		self.refresh = self.enterContext(patch.object(export_job, "refresh_actor_access"))
+		self.can_export = self.enterContext(patch.object(frappe.permissions, "can_export", return_value=True))
+		self.hidden = self.enterContext(patch.object(masks, "hidden_map", return_value={}))
+		self.candidates = self.enterContext(patch.object(masks, "candidates", return_value=frozenset({PI})))
+		self.stream = MagicMock()
+		self.control = self.stream.cursor.return_value.__enter__.return_value
+		self.enterContext(patch.object(frappe.db, "get_connection", return_value=self.stream))
+		self.stamp = self.enterContext(patch.object(snapshot, "stamp", return_value=(1, BUILD, CLOCK)))
+		self.snap = SimpleNamespace(
+			company=self.company,
+			build_version=BUILD,
+			today=TODAY,
+			open_state="ready",
+			updating=updating.UpdatingSet(frozenset(), frozenset(), None, False),
+		)
+		self.real_snapshot = open_reads.snapshot
+		self.open = self.enterContext(patch.object(open_reads, "snapshot", return_value=self.snap))
+		self.enterContext(patch.object(formats, "share_precision", return_value=2))
+		self.enterContext(patch.object(export, "_company_currency", return_value="INR"))
+		self.types = self.enterContext(
+			patch.object(snapshot, "select", return_value=[frappe._dict(voucher_type=PI)])
+		)
+		self.source = lists.ListSource("SELECT 1", (), "due", "SELECT 2")
+		self.enterContext(patch.object(lists, "list_source", return_value=self.source))
+		self.control.fetchmany.side_effect = self.one_chunk()
+		self.mail = self.enterContext(patch.object(frappe, "sendmail"))
+		self.muted = self.enterContext(patch.object(frappe, "are_emails_muted", return_value=False))
+		self.outgoing = self.enterContext(
+			patch.object(export.EmailAccount, "find_one_by_filters", return_value=object())
+		)
+
+	def one_chunk(self, *rows):
+		return [list(rows or (_row("PI-fixture"),)), []]
+
+	def run_export(self, export_id=None):
+		if export_id is None:
+			export_id = self.record()
+			export_job.admit(self.user, export_id)
+		export_job.run_export(self.user, export_id, self.args, int(self.read(export_id, "attempt")))
+		return export_id
+
+	def test_large_background_notification_always_email_when_configured(self):
+		notice = self.notice
+		notice.side_effect = self.real_notice
+		export_id = self.run_export()
+		url = self.read(export_id, "file_url")
+		self.addCleanup(self.clean_notice, url)
+		self.assertTrue(
+			frappe.db.exists("Notification Log", {"link": url, "for_user": self.user, "type": "Alert"})
+		)
+		notice.assert_called_once()
+		self.mail.assert_called_once()
+		self.assertTrue(self.mail.call_args.kwargs["now"])
+
+	def clean_notice(self, url):
+		if url:
+			frappe.db.delete("Notification Log", {"link": url, "for_user": self.user})
+			frappe.db.commit()
+
+	def test_email_skipped_when_muted(self):
+		self.muted.return_value = True
+		self.run_export()
+		self.notice.assert_called_once()
+		self.mail.assert_not_called()
+
+	def test_background_csv_translates_headers_and_preserves_party_name(self):
+		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-fixture", party_name="Cash"))
+		with (
+			patch.object(translate, "get_user_lang", return_value="de"),
+			patch.object(translate, "get_all_translations", side_effect={"de": GERMAN_CSV_TRANSLATIONS}.get),
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
+			header, row = csv.reader(exported)
+		self.assertEqual(header[5], "Nettosumme")
+		self.assertEqual(row[3], "Cash")
+
+	def test_job_rechecks_mask_at_run(self):
+		self.hidden.return_value = {"due_basis": [PI]}
+		export_id = self.run_export()
+		self.assert_failed(export_id, "export_not_permitted")
+
+	def test_file_private_no_attached_to_jarvis_folder(self):
+		export_id = self.run_export()
+		path = self.path_for(export_id)
+		row = frappe.get_doc("File", {"file_url": self.read(export_id, "file_url")})
+		self.assertEqual(
+			(row.is_private, row.folder, row.owner), (1, f"Home/{constants.EXPORT_FOLDER}", self.user)
+		)
+		self.assertEqual((row.attached_to_doctype, row.attached_to_name, row.attached_to_field), (None,) * 3)
+		self.assertEqual(row.content_hash, md5(path.read_bytes(), usedforsecurity=False).hexdigest())
+
+	def test_user_b_guest_system_manager_403_admin_200(self):
+		export_id = self.run_export()
+		url = self.read(export_id, "file_url")
+		with (
+			patch.object(
+				frappe.local,
+				"request",
+				EnvironBuilder(path=url, headers={"X-Use-X-Accel-Redirect": "1"}).get_request(),
+				create=True,
+			),
+			patch.object(frappe.local, "form_dict", frappe._dict(), create=True),
+			patch("frappe.utils.response.make_access_log"),
+		):
+			for user in ("_JPC2_other", "Guest", "_JPC2_system_manager", "Administrator"):
+				with (
+					self.subTest(user=user),
+					patch.dict(frappe.local.session, {"user": user}),
+					patch("frappe.share.get_shared", return_value=[]),
+					patch("frappe.get_roles", return_value=["System Manager"]),
+				):
+					if user == "Administrator":
+						self.assertEqual(download_private_file(url).status_code, 200)
+					else:
+						with self.assertRaises(Forbidden):
+							download_private_file(url)
+
+	def test_stream_uses_fetchmany_never_fetchall(self):
+		self.run_export()
+		self.assertEqual(self.control.fetchmany.call_args_list, [call(constants.EXPORT_CHUNK)] * 2)
+		self.control.fetchall.assert_not_called()
+		self.stream.close.assert_called_once()
+
+	def test_stream_snapshot_holds_build_and_updating(self):
+		self.open.side_effect = self.real_snapshot
+		with (
+			patch.object(snapshot, "index_state", return_value=(SimpleNamespace(build_version=BUILD), None)),
+			patch.object(snapshot, "system_date", return_value=TODAY),
+			patch.object(updating, "resolved", return_value=None) as resolved,
+			patch.object(updating, "inline", return_value=self.snap.updating) as inline,
+		):
+			order = Mock()
+			order.attach_mock(resolved, "resolved")
+			order.attach_mock(inline, "inline")
+			self.assertEqual(self.read(self.run_export(), "state"), "complete")
+		self.assertEqual(
+			self.stamp.call_args_list, [call(self.company), *([call(self.company, conn=self.stream)] * 3)]
+		)
+		self.open.assert_called_once_with(self.company, conn=self.stream)
+		self.assertEqual([entry[0] for entry in order.mock_calls], ["resolved", "inline"])
+		self.assertTrue(
+			all(entry.kwargs["conn"] is self.stream for entry in [resolved.call_args, inline.call_args])
+		)
+		self.control.execute.assert_any_call("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+		self.control.execute.assert_any_call(
+			"SET SESSION net_write_timeout = %s", (constants.EXPORT_TIMEOUT_S,)
+		)
+
+	def test_new_voucher_type_in_stream_checked_and_refused(self):
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-fixture", "Journal Entry"))
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		self.assert_failed(self.run_export(), "export_not_permitted")
+		self.can_export.assert_any_call("Journal Entry")
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_restricted_csv_omits_hidden_journal_without_export_permission(self):
+		self.route.return_value = False, ["row_scope"]
+		self.can_export.side_effect = lambda doctype: doctype == PI
+		for doctypes in ((PI, JE), (PI,)):
+			with self.subTest(doctypes=doctypes):
+				self.types.return_value = [frappe._dict(voucher_type=doctype) for doctype in doctypes]
+				self.control.fetchmany.side_effect = self.one_chunk(_row("PI-visible"), _row("JE-hidden", JE))
+				self.can_export.reset_mock()
+				with patch.object(
+					pcal_gate, "visible", side_effect=lambda _, names: (set(names) - {"JE-hidden"}, False)
+				):
+					export_id = self.run_export()
+				self.assertEqual(self.read(export_id, "state"), "complete")
+				self.assertEqual(self.read(export_id, "rows"), "1")
+				with self.path_for(export_id).open(encoding="utf-8-sig", newline="") as exported:
+					_, row = csv.reader(exported)
+				self.assertEqual(row[0], "PI-visible")
+				self.can_export.assert_called_once_with(PI)
+
+	def test_restricted_visible_journal_without_export_permission_fails(self):
+		self.route.return_value = False, ["row_scope"]
+		self.types.return_value = [frappe._dict(voucher_type=JE)]
+		self.can_export.side_effect = lambda doctype: doctype != JE
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-visible", JE))
+		with patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)) as visible:
+			export_id = self.run_export()
+		self.assert_failed(export_id, "export_not_permitted")
+		visible.assert_any_call(JE, {"JE-visible"})
+		self.can_export.assert_called_once_with(JE)
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_two_exports_same_slug_distinct_files(self):
+		first = self.path_for(self.run_export())
+		self.control.fetchmany.side_effect = self.one_chunk()
+		second = self.path_for(self.run_export())
+		self.assertNotEqual(first, second)
+		self.assertEqual(first.read_bytes(), second.read_bytes())
+
+	def test_deadlock_fails_once_never_reraised(self):
+		self.control.fetchmany.side_effect = [self.one_chunk()[0], frappe.QueryDeadlockError()]
+		export_id, next_id = self.record(), self.record(user="_JPC2_next")
+		export_job.admit(self.user, export_id)
+		self.cache.set(self.slots[1], "held")
+		self.cache.execute_command("RPUSH", self.wait, next_id)
+		self.run_export(export_id)
+		self.assert_failed(export_id)
+		self.assertEqual(self.cache.mget(self.slots), [next_id.encode(), b"held"])
+		self.enqueue.assert_called_once_with("_JPC2_next", next_id, self.args, 1)
+		export_job.run_export(self.user, export_id, self.args, 1)
+		self.notice.assert_called_once()
+
+	def test_rerun_by_kick_restarts_never_appends(self):
+		export_id = self.record(attempt=1)
+		old = self.temp_stage / "interrupted.csv.part"
+		old.write_bytes(b"unfinished data")
+		export_job.kick(export_id)
+		self.assertEqual(self.read(export_id, "attempt"), "2")
+		path = self.path_for(self.run_export(export_id))
+		self.assertNotIn(old.read_bytes(), path.read_bytes())
+		self.assertEqual(path.read_bytes().count(b"PI-fixture"), 1)
+
+	def test_failure_deletes_partial_and_notifies(self):
+		self.control.fetchmany.side_effect = [self.one_chunk()[0], JobTimeoutException()]
+		self.assert_failed(self.run_export())
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		self.stream.close.assert_called_once()
+
+	def test_job_refreshes_access_and_gates_before_read(self):
+		order = Mock()
+		for name, stub in (
+			("refresh", self.refresh),
+			("entry", self.entry),
+			("route", self.route),
+			("open", self.open),
+		):
+			order.attach_mock(stub, name)
+		self.run_export()
+		self.assertEqual([entry[0] for entry in order.mock_calls], ["refresh", "entry", "route", "open"])
+
+	def test_failure_rollback_before_file_row_check(self):
+		order = Mock()
+		with (
+			patch.object(frappe.db, "rollback", wraps=frappe.db.rollback) as rollback,
+			patch.object(export_job, "_discard_disk", wraps=export_job._discard_disk) as discard,
+			patch.object(file_controller.File, "after_insert", side_effect=RuntimeError),
+		):
+			order.attach_mock(rollback, "rollback")
+			order.attach_mock(discard, "discard")
+			self.assert_failed(self.run_export())
+		self.assertEqual([entry[0] for entry in order.mock_calls][:2], ["rollback", "discard"])
+
+	def test_slot_expired_in_queue_reclaimed_by_job(self):
+		export_id = self.record(attempt=1)
+		self.run_export(export_id)
+		self.assertTrue(self.path_for(export_id).is_file())
+
+	def test_slot_expired_and_taken_job_rejoins_head(self):
+		export_id = self.record(attempt=1)
+		for slot in self.slots:
+			self.cache.set(slot, "held")
+		later = self.record(user="_JPC2_later")
+		self.cache.execute_command("RPUSH", self.wait, later)
+		self.run_export(export_id)
+		self.assertEqual(self.waiting(), [export_id, later])
+		self.assertEqual(self.read(export_id, "state"), "queued")
+		self.notice.assert_not_called()
+		self.cache.delete(self.slots[0])
+		export_job.dispatch_next()
+		self.enqueue.assert_called_once_with(self.user, export_id, self.args, 2)
+
+	def test_export_updating_unknown_fails_retryable(self):
+		for value in (None, updating.TooLarge(None)):
+			with self.subTest(value=value):
+				self.snap.updating = value
+				self.notice.reset_mock()
+				self.alert.reset_mock()
+				self.assert_failed(self.run_export(), "temporarily_unavailable")
+		self.control.fetchmany.assert_not_called()
+
+	def test_export_file_url_not_own_path_fails_cleanly(self):
+		prior = self.path_for(self.run_export())
+		self.control.fetchmany.side_effect = self.one_chunk()
+		self.notice.reset_mock()
+		insert = file_controller.File.insert
+
+		def duplicate(doc, *args, **kwargs):
+			result = insert(doc, *args, **kwargs)
+			if not doc.is_folder:
+				frappe.db.set_value("File", doc.name, "file_url", f"/private/files/{prior.name}")
+			return result
+
+		before = self.names.copy()
+		with patch.object(file_controller.File, "insert", duplicate):
+			self.assert_failed(self.run_export())
+		for rand in self.names - before:
+			self.assertEqual(list(prior.parent.glob(f"*-{rand}*.csv")), [])
+		self.assertTrue(prior.is_file())
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+		self.assertEqual(frappe.db.count("File", {"file_url": f"/private/files/{prior.name}"}), 1)
+
+	def test_heartbeat_during_long_statement(self):
+		export_id = self.record()
+		export_job.admit(self.user, export_id)
+		start = int(export_job.time())
+		clock = Mock(return_value=start)
+
+		def slow_statement(*_args):
+			if self.control.fetchmany.call_count > 1:
+				return []
+			pulse = thread.call_args.kwargs["target"]
+
+			def ticks(_interval):
+				clock.return_value += constants.EXPORT_HEARTBEAT_S
+				# After more than one stale window, a status poll still sees a live run.
+				if clock.return_value - start > constants.EXPORT_STALE_S:
+					export_job.kick(export_id)
+					self.assertEqual(self.read(export_id, "state"), "running")
+					return True
+				return False
+
+			with patch.object(pulse.__self__.done, "wait", side_effect=ticks):
+				pulse()
+			return self.one_chunk()[0]
+
+		self.control.fetchmany.side_effect = slow_statement
+		with patch.object(export_job, "Thread") as thread, patch.object(export_job, "time", clock):
+			self.run_export(export_id)
+		self.assertEqual(self.read(export_id, "state"), "complete")
+
+	def test_exclusive_stage_create_leaves_existing_part(self):
+		rand = "1234567890abcdef"
+		request = validate("export_list", **self.args)
+		name = f"{csv_writer.file_slug(request, CLOCK)}-{rand}{export_job.file_mark(rand)}.csv.part"
+		existing = self.temp_stage / name
+		existing.write_bytes(b"existing file")
+		with patch.object(export_job, "token_hex", side_effect=lambda n: rand if n == 8 else "test-run"):
+			self.assert_failed(self.run_export())
+		self.assertEqual(existing.read_bytes(), b"existing file")
+
+	def test_restricted_export_checks_sales_scope_and_serializes_visible_rows(self):
+		self.args["side"] = "receivable"
+		self.route.return_value = (False, ["row_scope"])
+		scope = restricted.SalesPersonScope(frozenset({"visible"}), frozenset())
+		row = _row("SI-visible", "Sales Invoice", party="visible", party_type="Customer")
+		hidden_row = _row("SI-hidden", "Sales Invoice", party="hidden", party_type="Customer")
+		self.control.fetchmany.side_effect = self.one_chunk(row, hidden_row)
+		with (
+			patch.object(restricted, "sales_person_scope", return_value=scope) as sales_scope,
+			patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)),
+		):
+			path = self.path_for(self.run_export())
+		sales_scope.assert_called_once_with(self.user)
+		self.assertIn(b"SI-visible", path.read_bytes())
+		self.assertNotIn(b"SI-hidden", path.read_bytes())
+
+	def test_export_survives_company_purge(self):
+		export_id = self.run_export()
+		path = self.path_for(export_id)
+		purge.purge_redis(self.company)
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		self.assertTrue(path.is_file())
+
+
+class TestExportJanitor(_FileCase, TestCase):
+	def setUp(self):
+		super().setUp()
+		system_settings = frappe.get_system_settings
+		self.enterContext(
+			patch.object(
+				frappe,
+				"get_system_settings",
+				side_effect=lambda field: (
+					48 if field == "delete_background_exported_reports_after" else system_settings(field)
+				),
+			)
+		)
+		expired = export_job._expired_files
+		self.enterContext(
+			patch.object(
+				export_job,
+				"_expired_files",
+				side_effect=lambda: [row for row in expired() if row.name in self.delete_later],
+			)
+		)
+		self.enterContext(patch.object(export_job, "_kick_waiting"))
+		self.enterContext(patch.object(frappe, "enqueue"))
+
+	def file(self, *, marked=True, age=49, url=None, link=False, content=None, thumbnail=None):
+		content = content if content is not None else self.company.encode()
+		rand = self.next_token(8)
+		mark = export_job.file_mark(rand) if marked else "0" * 16
+		path = Path(frappe.get_site_path("private", "files", f"fixture-{rand}{mark}.csv"))
+		self.created_files.add(path)
+		if link:
+			target = self.temp_stage / "keep"
+			target.write_bytes(b"keep")
+			path.symlink_to(target)
+		else:
+			path.write_bytes(content)
+		doc = frappe.get_doc(
+			{
+				"doctype": "File",
+				"name": f"_JPC2_{uuid4().hex}",
+				"file_name": path.name,
+				"is_private": 1,
+				"is_folder": 0,
+				"folder": f"Home/{constants.EXPORT_FOLDER}",
+				"file_url": url or f"/private/files/{path.name}",
+				"thumbnail_url": thumbnail,
+				"content_hash": md5(content, usedforsecurity=False).hexdigest(),
+			}
+		)
+		doc.set_user_and_timestamp()
+		doc.creation = CLOCK - timedelta(hours=age)
+		doc.db_insert()
+		self.delete_later.append(doc.name)
+		frappe.db.commit()
+		return doc, path
+
+	def test_stage_directory_rejects_symlink(self):
+		link = self.temp_stage / "stage"
+		link.symlink_to(self.temp_stage, target_is_directory=True)
+		with patch.object(frappe, "get_site_path", return_value=str(link)), self.assertRaises(OSError):
+			self.real_stage()
+
+	def test_janitor_deletes_marked_file_and_path(self):
+		doc, path = self.file()
+		export_job.janitor()
+		self.assertFalse(frappe.db.exists("File", doc.name))
+		self.assertFalse(path.exists())
+
+	def test_janitor_keeps_user_upload_with_matching_prefix(self):
+		doc, path = self.file(marked=False)
+		export_job.janitor()
+		self.assertTrue(frappe.db.exists("File", doc.name))
+		self.assertTrue(path.exists())
+
+	def test_janitor_sweeps_old_part_files(self):
+		old, new = (self.temp_stage / name for name in ("old.csv.part", "new.csv.part"))
+		for item in (old, new):
+			item.touch()
+		now = export_job.time()
+		os.utime(old, (now - 8000, now - 8000))
+		os.utime(new, (now, now))
+		export_job.janitor()
+		self.assertFalse(old.exists())
+		self.assertTrue(new.exists())
+
+	def test_retention_default_48(self):
+		with patch.object(frappe, "get_system_settings", return_value=None):
+			self.assertEqual(export.retention(), timedelta(hours=48))
+
+	def test_janitor_keeps_path_shared_by_other_file_row(self):
+		self.test_janitor_shared_url_no_delete_doc_file_kept_after_commit()
+
+	def test_janitor_skips_bad_file_url_or_link_and_alerts(self):
+		for values in ({"url": "/private/files/unrelated.csv"}, {"link": True}):
+			with self.subTest(values=values):
+				doc, path = self.file(**values)
+				export_job.janitor()
+				self.assertTrue(frappe.db.exists("File", doc.name))
+				self.assertTrue(path.exists())
+				self.alert.assert_called_with("export_failed", "", "janitor_path")
+
+	def test_janitor_verifies_mark_with_fallback_secret(self):
+		with patch.dict(frappe.local.conf, {"encryption_key": None}):
+			doc, path = self.file()
+		with patch.dict(frappe.local.conf, {"encryption_key": "test-key-rotation"}):
+			export_job.janitor()
+		self.assertFalse(path.exists())
+		self.assertFalse(frappe.db.exists("File", doc.name))
+
+	def test_janitor_disk_state_after_commit(self):
+		doc, path = self.file()
+		with patch.object(frappe.db, "commit", side_effect=RuntimeError):
+			export_job.janitor()
+		frappe.db.rollback()
+		self.assertTrue(frappe.db.exists("File", doc.name))
+		self.assertEqual(path.exists(), current_major() == "16")
+		export_job.janitor()
+		self.assertFalse(frappe.db.exists("File", doc.name))
+		self.assertFalse(path.exists())
+
+	def test_janitor_shared_url_no_delete_doc_file_kept_after_commit(self):
+		doc, path = self.file()
+		other, _ = self.file(url=doc.file_url, content=b"different bytes", age=0)
+		with patch.object(frappe, "delete_doc", wraps=frappe.delete_doc) as delete:
+			export_job.janitor()
+		delete.assert_not_called()
+		self.assertTrue(path.exists())
+		self.assertTrue(all(frappe.db.exists("File", name) for name in (doc.name, other.name)))
+		self.alert.assert_called_once_with("export_failed", "", "janitor_shared_url")
+
+	def test_janitor_bad_path_no_delete_doc(self):
+		self.file(link=True)
+		with patch.object(frappe, "delete_doc", wraps=frappe.delete_doc) as delete:
+			export_job.janitor()
+		delete.assert_not_called()
+
+	def test_janitor_deletes_identical_exports_sharing_content_hash(self):
+		pairs = [self.file(), self.file()]
+		self.assertEqual(pairs[0][0].content_hash, pairs[1][0].content_hash)
+		export_job.janitor()
+		for doc, path in pairs:
+			self.assertFalse(frappe.db.exists("File", doc.name))
+			self.assertFalse(path.exists())
+		self.alert.assert_not_called()
+
+	def test_janitor_shared_hash_keeps_other_rows_file(self):
+		doc, path = self.file()
+		newer, other_path = self.file(age=0)
+		export_job.janitor()
+		self.assertFalse(frappe.db.exists("File", doc.name))
+		self.assertFalse(path.exists())
+		self.assertTrue(frappe.db.exists("File", newer.name))
+		self.assertTrue(other_path.is_file())

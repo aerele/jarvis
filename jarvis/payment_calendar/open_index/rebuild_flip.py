@@ -33,11 +33,12 @@ from frappe.utils import add_months, get_datetime, now_datetime
 from jarvis.payment_calendar.open_index import change_sources, jobs, state, writer
 from jarvis.payment_calendar.open_index import rebuild_reads as reads
 from jarvis.payment_calendar.open_index.constants import (
-	DOCTYPE_STATE,
+	INDEX_TABLES,
 	INVOICE_DOCTYPE,
 	OVERLAP,
 	REBUILD_SLICE_S,
 	SIDES,
+	STATE_TABLE,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
 from jarvis.payment_calendar.open_index.purge import delete_build_chunk
@@ -45,11 +46,9 @@ from jarvis.payment_calendar.open_index.voucher_build import BuildResult
 
 # Outcomes of a replay slice. Same values as the names in `rebuild.py`; CONTINUE and BUSY ask for a new slice.
 CONTINUE, BUSY, STALE, LOST, FLIPPED = "continue", "busy", "stale", "lost", "flipped"
-# `janitor_job` runs `janitor_company` and then `sweep_orphans`: two budgets under the 300 s job limit (RES-m4).
+# Two budgets and the retry delay fit within the 300 s janitor job limit (RES-m4).
 JANITOR_SLICE_S = 120
 CATCH_UP_ROUNDS = 3  # catch-up runs inside one lock tenure before the slice lets go and tries again
-STATE_TABLE = f"tab{DOCTYPE_STATE}"
-_INDEX_TABLES = (writer.ITEM_TABLE, writer.DAY_TABLE, writer.OUTLIER_TABLE)
 
 
 # -- public API -------------------------------------------------------------------------------
@@ -80,7 +79,7 @@ def janitor() -> int:
 	return sum(janitor_company(company) for company in companies) + sweep_orphans()
 
 
-def janitor_company(company: str) -> int:
+def janitor_company(company: str, *, requeue=jobs.enqueue_janitor_retry) -> int:
 	"""Delete the rows of the builds of `company` that are neither current nor building. Return the rows deleted.
 
 	Each batch runs under the writer lock after `begin_write` re-read the pointers: a build that became the
@@ -96,32 +95,36 @@ def janitor_company(company: str) -> int:
 	deleted = 0
 	for table, version in _versions_of(company, exclude=live):
 		while True:
-			count = _guarded_batch(company, table, version)
+			try:
+				count = _guarded_batch(company, table, version)
+			except WriterBusy:
+				frappe.db.rollback()
+				requeue(company)
+				return deleted
 			if not count:
 				break
 			deleted += count
 			if time.monotonic() >= deadline:
-				jobs.enqueue_janitor(company)  # what is left goes in the next run
+				requeue(company)
 				return deleted
 		if count is None:
 			return deleted
 	return deleted
 
 
-def sweep_orphans() -> int:
+def sweep_orphans(*, requeue=jobs.enqueue_janitor_retry) -> int:
 	"""Delete the index rows of companies with no Index State. Return the rows deleted.
 
 	Only the (company, build_version) pairs captured at the start are deleted (A6): a build written after the
 	start has another version and stays. Before each batch the state is read again; if it appeared, the
-	company is left alone. At the end of `JANITOR_SLICE_S` the janitor job is queued again (for the company at
-	hand: its own state is gone, so that run goes straight to this sweep) and the sweep stops (RES-m4).
+	company is left alone. At the end of `JANITOR_SLICE_S` the sweep requests a retry and stops (RES-m4).
 	"""
 	frappe.db.rollback()
 	pairs = _captured_pairs()
 	deadline = time.monotonic() + JANITOR_SLICE_S
 	deleted = 0
 	for company, version in sorted(pairs):
-		for table in _INDEX_TABLES:
+		for table in INDEX_TABLES:
 			while state.get(company) is None:
 				count = delete_build_chunk(table, company, version)
 				frappe.db.commit()
@@ -129,7 +132,7 @@ def sweep_orphans() -> int:
 					break
 				deleted += count
 				if time.monotonic() >= deadline:
-					jobs.enqueue_janitor(company)
+					requeue(company)
 					return deleted
 	return deleted
 
@@ -432,7 +435,7 @@ def _parse(value) -> datetime | None:
 def _guarded_batch(company: str, table: str, version: int) -> int | None:
 	"""One batch under the writer lock. 0: nothing left (or the version went live). None: stop this company.
 
-	A busy lock queues the janitor job again (RES-m4): the next run takes the batch up."""
+	The caller handles a busy lock and queues a retry."""
 	try:
 		with writer_lock(company) as lock:
 			row = state.begin_write(lock)
@@ -443,10 +446,6 @@ def _guarded_batch(company: str, table: str, version: int) -> int | None:
 			lock.assert_held()
 			frappe.db.commit()
 			return count
-	except WriterBusy:
-		frappe.db.rollback()
-		jobs.enqueue_janitor(company)
-		return None
 	except LockLost:
 		frappe.db.rollback()
 		return None
@@ -455,7 +454,7 @@ def _guarded_batch(company: str, table: str, version: int) -> int | None:
 def _versions_of(company: str, exclude: set) -> list[tuple[str, int]]:
 	"""(table, build_version) pairs of the company that are not in `exclude`, read now."""
 	pairs = []
-	for table in _INDEX_TABLES:
+	for table in INDEX_TABLES:
 		rows = frappe.db.sql(
 			f"SELECT DISTINCT build_version FROM `{table}` WHERE company = %s", (company,)
 		)  # nosemgrep: frappe-sql-format-injection -- constant table names
@@ -466,7 +465,7 @@ def _versions_of(company: str, exclude: set) -> list[tuple[str, int]]:
 def _captured_pairs() -> set[tuple[str, int]]:
 	"""(company, build_version) of every index row of a company that has no Index State, read now."""
 	pairs = set()
-	for table in _INDEX_TABLES:
+	for table in INDEX_TABLES:
 		pairs |= {
 			tuple(row) for row in frappe.db.sql(f"SELECT DISTINCT company, build_version FROM `{table}`")
 		}  # nosemgrep: frappe-sql-format-injection -- constant table names

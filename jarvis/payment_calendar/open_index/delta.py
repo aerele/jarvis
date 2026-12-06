@@ -55,6 +55,8 @@ from jarvis.payment_calendar.open_index.constants import (
 	SEEN_SET_MAX_BYTES,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
+from jarvis.payment_calendar.v2 import constants as v2_constants
+from jarvis.payment_calendar.v2 import jobs as v2_jobs
 
 PAGE_LIMIT = change_sources.PAGE_LIMIT
 DONE, CONTINUE, BUSY, NO_INDEX, REBUILD_STARTED = "done", "continue", "busy", "no_index", "rebuild_started"
@@ -462,6 +464,8 @@ class _Slice:
 		self._cursors(more, over)
 		self.pos.save(self.lock, self.row, self.ple, self.invoice, marks, self._seen(marks), more)
 		self.lock.assert_held()  # a lost lock stops here, before the commit
+		if self.months and v2_constants.TRIGGERS_ENABLED:
+			frappe.db.after_commit.add(v2_jobs.enqueue_warm)
 		if start and rebuild.start_rebuild(self.company, "side_first_invoice", lock=self.lock):
 			return REBUILD_STARTED  # the start committed this slice
 		frappe.db.commit()

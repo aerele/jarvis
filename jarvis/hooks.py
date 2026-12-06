@@ -677,6 +677,7 @@ after_request = ["jarvis.api_errors.capture_failed_request"]
 # back and commits its own row; both never raise.
 before_request = ["jarvis.activity_actions.capture_request"]
 after_request.append("jarvis.activity_actions.record_request")
+after_request.append("jarvis.payment_calendar.v2.http.after_request")
 
 # Org-scope wiki pages are mirrored as markdown into the tenant container
 # workspace; every page write/delete enqueues a debounced mirror sync (the

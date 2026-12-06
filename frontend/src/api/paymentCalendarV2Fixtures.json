@@ -1,0 +1,5563 @@
+{
+  "F01": {
+    "ok": true,
+    "data": {
+      "rows": [
+        {
+          "name": "Aerele Demo Pvt Ltd",
+          "currency": "INR"
+        },
+        {
+          "name": "Aerele Exports LLC",
+          "currency": "USD"
+        },
+        {
+          "name": "Big Manufacturing Ltd",
+          "currency": "INR"
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  "F02": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": {
+        "name": "Aerele Demo Pvt Ltd",
+        "currency": "INR"
+      },
+      "today": "2026-12-05",
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "can_export": {
+        "payable": true,
+        "receivable": true
+      },
+      "formats": {
+        "precision": 2,
+        "currency": {
+          "INR": {
+            "currency": "INR",
+            "symbol": "₹",
+            "symbol_on_right": false,
+            "show_symbol": true,
+            "number_format": "#,##,###.##",
+            "decimal_mark": ".",
+            "group_mark": ",",
+            "group_sizes": [
+              3,
+              2
+            ],
+            "decimals": 2,
+            "compact": "indian"
+          }
+        },
+        "date": {
+          "date_format": "dd-mm-yyyy",
+          "time_format": "HH:mm:ss",
+          "time_zone": "Asia/Kolkata",
+          "first_weekday": "Monday"
+        },
+        "language": {
+          "code": "en",
+          "intl_chain": [
+            "en"
+          ]
+        }
+      },
+      "nav": {
+        "min_ym": null,
+        "max_ym": null
+      }
+    }
+  },
+  "F03": {
+    "$base": "F02",
+    "$merge": {
+      "data": {
+        "access": {
+          "receivable": {
+            "status": "forbidden",
+            "masked": [],
+            "hidden": {}
+          }
+        },
+        "can_export": {
+          "receivable": false
+        }
+      }
+    }
+  },
+  "F04": {
+    "$base": "F02",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Purchase Invoice"
+              ]
+            }
+          },
+          "receivable": {
+            "masked": [
+              {
+                "doctype": "Sales Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Sales Invoice"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "F05": {
+    "ok": true,
+    "data": {
+      "formats": {
+        "currency": {
+          "EUR": {
+            "currency": "EUR",
+            "symbol": "€",
+            "symbol_on_right": true,
+            "show_symbol": true,
+            "number_format": "#.###,##",
+            "decimal_mark": ",",
+            "group_mark": ".",
+            "group_sizes": [
+              3
+            ],
+            "decimals": 2,
+            "compact": "international"
+          },
+          "CHF": {
+            "currency": "CHF",
+            "symbol": "CHF",
+            "symbol_on_right": false,
+            "show_symbol": true,
+            "number_format": "#'###.##",
+            "decimal_mark": ".",
+            "group_mark": "'",
+            "group_sizes": [
+              3
+            ],
+            "decimals": 2,
+            "compact": "international"
+          },
+          "JPY": {
+            "currency": "JPY",
+            "symbol": "¥",
+            "symbol_on_right": false,
+            "show_symbol": true,
+            "number_format": "#,###",
+            "decimal_mark": ".",
+            "group_mark": ",",
+            "group_sizes": [
+              3
+            ],
+            "decimals": 0,
+            "compact": "international"
+          },
+          "KWD": {
+            "currency": "KWD",
+            "symbol": "KD",
+            "symbol_on_right": false,
+            "show_symbol": true,
+            "number_format": "#,###.###",
+            "decimal_mark": ".",
+            "group_mark": ",",
+            "group_sizes": [
+              3
+            ],
+            "decimals": 3,
+            "compact": "international"
+          },
+          "USD": {
+            "currency": "USD",
+            "symbol": "$",
+            "symbol_on_right": false,
+            "show_symbol": false,
+            "number_format": "#,###.##",
+            "decimal_mark": ".",
+            "group_mark": ",",
+            "group_sizes": [
+              3
+            ],
+            "decimals": 2,
+            "compact": "international"
+          }
+        },
+        "date": {
+          "date_format": "mm/dd/yyyy",
+          "time_format": "HH:mm",
+          "time_zone": "America/New_York",
+          "first_weekday": "Sunday"
+        },
+        "language": {
+          "code": "zh-TW",
+          "intl_chain": [
+            "zh-TW",
+            "zh",
+            "en"
+          ]
+        }
+      }
+    }
+  },
+  "F06": {
+    "ok": true,
+    "data": {
+      "company": "Aerele Demo Pvt Ltd",
+      "view": "due",
+      "amount_basis": "grand",
+      "currency": "company"
+    }
+  },
+  "F07": {
+    "ok": true,
+    "data": null
+  },
+  "F08": {
+    "ok": true,
+    "data": {
+      "company": "Aerele Demo Pvt Ltd",
+      "view": "posting",
+      "amount_basis": "net",
+      "currency": "party"
+    }
+  },
+  "F10": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "today": "2026-12-05",
+      "currency": "INR",
+      "updating_count": 5,
+      "cards": {
+        "payable": {
+          "overdue": "440085.88",
+          "due_today": "104548.00",
+          "total": "544633.88"
+        },
+        "receivable": {
+          "overdue": "740321.50",
+          "due_today": "40029.80",
+          "total": "780351.30"
+        }
+      },
+      "outstanding": {
+        "payable": {
+          "overdue": {
+            "amount": "440085.88",
+            "count": 12,
+            "from": null,
+            "to": "2026-12-04"
+          },
+          "this_month": {
+            "amount": "1455109.59",
+            "count": 23,
+            "from": "2026-12-05",
+            "to": "2026-12-31"
+          },
+          "after_this_month": {
+            "amount": "243407.39",
+            "count": 3,
+            "from": "2027-01-01",
+            "to": null
+          },
+          "no_due_date": {
+            "amount": "0.00",
+            "count": 0,
+            "from": null,
+            "to": null
+          },
+          "total": {
+            "amount": "2138602.86",
+            "count": 38
+          },
+          "adjustments": {
+            "amount": "-251100.00",
+            "count": 2
+          }
+        },
+        "receivable": {
+          "overdue": {
+            "amount": "740321.50",
+            "count": 17,
+            "from": null,
+            "to": "2026-12-04"
+          },
+          "this_month": {
+            "amount": "1125424.96",
+            "count": 24,
+            "from": "2026-12-05",
+            "to": "2026-12-31"
+          },
+          "after_this_month": {
+            "amount": "354588.08",
+            "count": 6,
+            "from": "2027-01-01",
+            "to": null
+          },
+          "no_due_date": {
+            "amount": "42300.00",
+            "count": 1,
+            "from": null,
+            "to": null
+          },
+          "total": {
+            "amount": "2262634.54",
+            "count": 48
+          },
+          "adjustments": {
+            "amount": "-455680.26",
+            "count": 5
+          }
+        }
+      }
+    }
+  },
+  "F11": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "state": "preparing",
+        "job": {
+          "progress": 42,
+          "queued": false,
+          "retry_after_ms": 2000
+        },
+        "updating_count": null,
+        "cards": null,
+        "outstanding": null
+      }
+    }
+  },
+  "F12": {
+    "$base": "F11",
+    "$merge": {
+      "data": {
+        "job": {
+          "progress": null,
+          "queued": true,
+          "retry_after_ms": 5000
+        }
+      }
+    }
+  },
+  "F13": {
+    "$base": "F11",
+    "$merge": {
+      "data": {
+        "state": "calculating"
+      }
+    }
+  },
+  "F14": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "state": "refreshing",
+        "as_of": {
+          "at": "2026-12-05T12:41:00",
+          "is_today": true
+        }
+      }
+    }
+  },
+  "F15": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "access": {
+          "receivable": {
+            "status": "forbidden",
+            "masked": [],
+            "hidden": {}
+          }
+        },
+        "cards": {
+          "receivable": null
+        },
+        "outstanding": {
+          "receivable": null
+        }
+      }
+    }
+  },
+  "F16": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Purchase Invoice"
+              ]
+            }
+          },
+          "receivable": {
+            "masked": [
+              {
+                "doctype": "Sales Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Sales Invoice"
+              ]
+            }
+          }
+        },
+        "cards": {
+          "payable": {
+            "overdue": null,
+            "due_today": null,
+            "total": null
+          },
+          "receivable": {
+            "overdue": null,
+            "due_today": null,
+            "total": null
+          }
+        },
+        "outstanding": {
+          "payable": {
+            "overdue": {
+              "amount": null,
+              "count": null,
+              "from": null,
+              "to": "2026-12-04"
+            },
+            "this_month": {
+              "amount": null,
+              "count": null,
+              "from": "2026-12-05",
+              "to": "2026-12-31"
+            },
+            "after_this_month": {
+              "amount": null,
+              "count": null,
+              "from": "2027-01-01",
+              "to": null
+            },
+            "no_due_date": {
+              "amount": null,
+              "count": null,
+              "from": null,
+              "to": null
+            },
+            "total": {
+              "amount": null,
+              "count": null
+            }
+          },
+          "receivable": {
+            "overdue": {
+              "amount": null,
+              "count": null,
+              "from": null,
+              "to": "2026-12-04"
+            },
+            "this_month": {
+              "amount": null,
+              "count": null,
+              "from": "2026-12-05",
+              "to": "2026-12-31"
+            },
+            "after_this_month": {
+              "amount": null,
+              "count": null,
+              "from": "2027-01-01",
+              "to": null
+            },
+            "no_due_date": {
+              "amount": null,
+              "count": null,
+              "from": null,
+              "to": null
+            },
+            "total": {
+              "amount": null,
+              "count": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "F18": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "updating_count": null,
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "is_return",
+                "label": "Is Return (Debit Note)"
+              }
+            ],
+            "hidden": {
+              "is_return": [
+                "Purchase Invoice"
+              ],
+              "outstanding": [
+                "Purchase Invoice"
+              ]
+            }
+          }
+        },
+        "cards": {
+          "payable": {
+            "overdue": null,
+            "due_today": null,
+            "total": null
+          }
+        },
+        "outstanding": {
+          "payable": {
+            "overdue": {
+              "amount": null,
+              "count": null
+            },
+            "this_month": {
+              "amount": null,
+              "count": null
+            },
+            "after_this_month": {
+              "amount": null,
+              "count": null
+            },
+            "no_due_date": {
+              "amount": null,
+              "count": null
+            },
+            "total": {
+              "amount": null,
+              "count": null
+            },
+            "adjustments": {
+              "amount": null,
+              "count": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "F19": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Journal Entry",
+                "fieldname": "posting_date",
+                "label": "Posting Date"
+              }
+            ],
+            "hidden": {
+              "posting_basis": [
+                "Journal Entry"
+              ]
+            }
+          }
+        },
+        "cards": {
+          "payable": {
+            "overdue": null,
+            "due_today": null,
+            "total": null
+          }
+        },
+        "outstanding": {
+          "payable": {
+            "overdue": {
+              "amount": null,
+              "count": null
+            },
+            "this_month": {
+              "amount": null,
+              "count": null
+            },
+            "after_this_month": {
+              "amount": null,
+              "count": null
+            },
+            "no_due_date": {
+              "amount": null,
+              "count": null
+            },
+            "total": {
+              "amount": null,
+              "count": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "F17": {
+    "$base": "F10",
+    "$merge": {
+      "data": {
+        "access": {
+          "receivable": {
+            "status": "partial"
+          }
+        }
+      }
+    }
+  },
+  "F20": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "refreshing",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "view": "due",
+      "ym": "2026-12",
+      "period": {
+        "from": "2026-12-01",
+        "to": "2026-12-31"
+      },
+      "currency": "INR",
+      "open_state": "ready",
+      "is_empty": false,
+      "month": {
+        "payable": {
+          "count": 32,
+          "net": "2563625.70",
+          "tax": "447952.38",
+          "grand": "3011578.08",
+          "rounding": "41.38",
+          "total": "3011619.46",
+          "outstanding": "1485502.37",
+          "updating": 3
+        },
+        "receivable": {
+          "count": 33,
+          "net": "1818994.07",
+          "tax": "327418.31",
+          "grand": "2146412.38",
+          "rounding": "0.35",
+          "total": "2146412.73",
+          "outstanding": "1405067.94",
+          "updating": 2
+        },
+        "difference": {
+          "net": "-744631.63",
+          "grand": "-865165.70"
+        }
+      },
+      "days": [
+        {
+          "date": "2026-12-01",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "62017.17",
+            "tax": "11163.02",
+            "grand": "73180.19",
+            "rounding": "0.00",
+            "total": "73180.19",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "62017.17",
+            "grand": "73180.19"
+          }
+        },
+        {
+          "date": "2026-12-02",
+          "payable": {
+            "count": 1,
+            "net": "392265.47",
+            "tax": "70607.40",
+            "grand": "462872.87",
+            "rounding": "0.00",
+            "total": "462872.87",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 3,
+            "net": "173743.59",
+            "tax": "31273.85",
+            "grand": "205017.44",
+            "rounding": "0.14",
+            "total": "205017.58",
+            "outstanding": "154384.67",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-218521.88",
+            "grand": "-257855.43"
+          }
+        },
+        {
+          "date": "2026-12-03",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "88360.86",
+            "tax": "15904.95",
+            "grand": "104265.81",
+            "rounding": "0.00",
+            "total": "104265.81",
+            "outstanding": "104265.81",
+            "updating": 0
+          },
+          "difference": {
+            "net": "88360.86",
+            "grand": "104265.81"
+          }
+        },
+        {
+          "date": "2026-12-04",
+          "payable": {
+            "count": 2,
+            "net": "37796.82",
+            "tax": "6803.70",
+            "grand": "44600.52",
+            "rounding": "40.44",
+            "total": "44640.96",
+            "outstanding": "30392.78",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "17790.37",
+            "tax": "3202.27",
+            "grand": "20992.64",
+            "rounding": "-0.14",
+            "total": "20992.50",
+            "outstanding": "20992.50",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-20006.45",
+            "grand": "-23607.88"
+          }
+        },
+        {
+          "date": "2026-12-05",
+          "payable": {
+            "count": 3,
+            "net": "303669.31",
+            "tax": "54660.48",
+            "grand": "358329.79",
+            "rounding": "-0.07",
+            "total": "358329.72",
+            "outstanding": "104548.00",
+            "updating": 1
+          },
+          "receivable": {
+            "count": 2,
+            "net": "351924.06",
+            "tax": "63346.33",
+            "grand": "415270.39",
+            "rounding": "0.00",
+            "total": "415270.39",
+            "outstanding": "40029.80",
+            "updating": 1
+          },
+          "difference": {
+            "net": "48254.75",
+            "grand": "56940.60"
+          }
+        },
+        {
+          "date": "2026-12-06",
+          "payable": {
+            "count": 1,
+            "net": "12516.13",
+            "tax": "2252.83",
+            "grand": "14768.96",
+            "rounding": "0.00",
+            "total": "14768.96",
+            "outstanding": "14768.96",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-12516.13",
+            "grand": "-14768.96"
+          }
+        },
+        {
+          "date": "2026-12-07",
+          "payable": {
+            "count": 2,
+            "net": "130890.95",
+            "tax": "23560.37",
+            "grand": "154451.32",
+            "rounding": "0.45",
+            "total": "154451.77",
+            "outstanding": "146851.77",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "11754.72",
+            "tax": "2115.85",
+            "grand": "13870.57",
+            "rounding": "-0.07",
+            "total": "13870.50",
+            "outstanding": "13870.50",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-119136.23",
+            "grand": "-140580.75"
+          }
+        },
+        {
+          "date": "2026-12-08",
+          "payable": {
+            "count": 1,
+            "net": "59145.85",
+            "tax": "10646.25",
+            "grand": "69792.10",
+            "rounding": "-0.10",
+            "total": "69792.00",
+            "outstanding": "69792.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "11453.33",
+            "tax": "2061.60",
+            "grand": "13514.93",
+            "rounding": "0.07",
+            "total": "13515.00",
+            "outstanding": "13515.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-47692.52",
+            "grand": "-56277.17"
+          }
+        },
+        {
+          "date": "2026-12-09",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "89476.12",
+            "tax": "16105.71",
+            "grand": "105581.83",
+            "rounding": "-0.33",
+            "total": "105581.50",
+            "outstanding": "92986.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "89476.12",
+            "grand": "105581.83"
+          }
+        },
+        {
+          "date": "2026-12-10",
+          "payable": {
+            "count": 3,
+            "net": "148767.59",
+            "tax": "13278.16",
+            "grand": "162045.75",
+            "rounding": "0.35",
+            "total": "162046.10",
+            "outstanding": "162046.10",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "66428.38",
+            "tax": "11957.10",
+            "grand": "78385.48",
+            "rounding": "0.00",
+            "total": "78385.48",
+            "outstanding": "78385.48",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-82339.21",
+            "grand": "-83660.27"
+          }
+        },
+        {
+          "date": "2026-12-11",
+          "payable": {
+            "count": 2,
+            "net": "309062.65",
+            "tax": "55631.27",
+            "grand": "364693.92",
+            "rounding": "0.00",
+            "total": "364693.92",
+            "outstanding": "293204.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "123542.18",
+            "tax": "22237.53",
+            "grand": "145779.71",
+            "rounding": "0.00",
+            "total": "145779.71",
+            "outstanding": "43709.12",
+            "updating": 1
+          },
+          "difference": {
+            "net": "-185520.47",
+            "grand": "-218914.21"
+          }
+        },
+        {
+          "date": "2026-12-12",
+          "payable": {
+            "count": 1,
+            "net": "59606.54",
+            "tax": "10729.18",
+            "grand": "70335.72",
+            "rounding": "0.00",
+            "total": "70335.72",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "60065.02",
+            "tax": "10811.84",
+            "grand": "70876.86",
+            "rounding": "0.00",
+            "total": "70876.86",
+            "outstanding": "70876.86",
+            "updating": 0
+          },
+          "difference": {
+            "net": "458.48",
+            "grand": "541.14"
+          }
+        },
+        {
+          "date": "2026-12-13",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "60147.84",
+            "tax": "10826.61",
+            "grand": "70974.45",
+            "rounding": "0.05",
+            "total": "70974.50",
+            "outstanding": "70974.50",
+            "updating": 0
+          },
+          "difference": {
+            "net": "60147.84",
+            "grand": "70974.45"
+          }
+        },
+        {
+          "date": "2026-12-14",
+          "payable": {
+            "count": 2,
+            "net": "187030.87",
+            "tax": "33665.57",
+            "grand": "220696.44",
+            "rounding": "0.00",
+            "total": "220696.44",
+            "outstanding": "78506.14",
+            "updating": 1
+          },
+          "receivable": {
+            "count": 1,
+            "net": "23720.49",
+            "tax": "4269.68",
+            "grand": "27990.17",
+            "rounding": "-0.17",
+            "total": "27990.00",
+            "outstanding": "27990.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-163310.38",
+            "grand": "-192706.27"
+          }
+        },
+        {
+          "date": "2026-12-15",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "10637.24",
+            "tax": "1914.58",
+            "grand": "12551.82",
+            "rounding": "0.00",
+            "total": "12551.82",
+            "outstanding": "12551.82",
+            "updating": 0
+          },
+          "difference": {
+            "net": "10637.24",
+            "grand": "12551.82"
+          }
+        },
+        {
+          "date": "2026-12-16",
+          "payable": {
+            "count": 1,
+            "net": "21079.80",
+            "tax": "3794.37",
+            "grand": "24874.17",
+            "rounding": "0.00",
+            "total": "24874.17",
+            "outstanding": "24874.17",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-21079.80",
+            "grand": "-24874.17"
+          }
+        },
+        {
+          "date": "2026-12-17",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "157189.56",
+            "tax": "28293.70",
+            "grand": "185483.26",
+            "rounding": "0.00",
+            "total": "185483.26",
+            "outstanding": "135900.13",
+            "updating": 0
+          },
+          "difference": {
+            "net": "157189.56",
+            "grand": "185483.26"
+          }
+        },
+        {
+          "date": "2026-12-18",
+          "payable": {
+            "count": 2,
+            "net": "31790.55",
+            "tax": "5722.31",
+            "grand": "37512.86",
+            "rounding": "0.00",
+            "total": "37512.86",
+            "outstanding": "37512.86",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-31790.55",
+            "grand": "-37512.86"
+          }
+        },
+        {
+          "date": "2026-12-19",
+          "payable": {
+            "count": 2,
+            "net": "117401.47",
+            "tax": "21132.25",
+            "grand": "138533.72",
+            "rounding": "0.00",
+            "total": "138533.72",
+            "outstanding": "138533.72",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-117401.47",
+            "grand": "-138533.72"
+          }
+        },
+        {
+          "date": "2026-12-20",
+          "payable": {
+            "count": 1,
+            "net": "18469.49",
+            "tax": "3324.50",
+            "grand": "21793.99",
+            "rounding": "0.11",
+            "total": "21794.10",
+            "outstanding": "21794.10",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "69564.87",
+            "tax": "12521.68",
+            "grand": "82086.55",
+            "rounding": "0.45",
+            "total": "82087.00",
+            "outstanding": "82087.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "51095.38",
+            "grand": "60292.56"
+          }
+        },
+        {
+          "date": "2026-12-21",
+          "payable": {
+            "count": 1,
+            "net": "12516.13",
+            "tax": "2252.83",
+            "grand": "14768.96",
+            "rounding": "0.00",
+            "total": "14768.96",
+            "outstanding": "14768.96",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "49388.90",
+            "tax": "8889.94",
+            "grand": "58278.84",
+            "rounding": "0.00",
+            "total": "58278.84",
+            "outstanding": "58278.84",
+            "updating": 0
+          },
+          "difference": {
+            "net": "36872.77",
+            "grand": "43509.88"
+          }
+        },
+        {
+          "date": "2026-12-22",
+          "payable": {
+            "count": 2,
+            "net": "143850.60",
+            "tax": "25893.11",
+            "grand": "169743.71",
+            "rounding": "0.06",
+            "total": "169743.77",
+            "outstanding": "169743.77",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "130613.34",
+            "tax": "23510.39",
+            "grand": "154123.73",
+            "rounding": "0.20",
+            "total": "154123.93",
+            "outstanding": "76082.05",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-13237.26",
+            "grand": "-15619.98"
+          }
+        },
+        {
+          "date": "2026-12-23",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-12-24",
+          "payable": {
+            "count": 1,
+            "net": "306278.04",
+            "tax": "55130.05",
+            "grand": "361408.09",
+            "rounding": "0.00",
+            "total": "361408.09",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "103305.02",
+            "tax": "18594.90",
+            "grand": "121899.92",
+            "rounding": "0.08",
+            "total": "121900.00",
+            "outstanding": "121900.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-202973.02",
+            "grand": "-239508.17"
+          }
+        },
+        {
+          "date": "2026-12-25",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-12-26",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-12-27",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-12-28",
+          "payable": {
+            "count": 2,
+            "net": "188661.47",
+            "tax": "33959.06",
+            "grand": "222620.53",
+            "rounding": "0.00",
+            "total": "222620.53",
+            "outstanding": "80430.24",
+            "updating": 1
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-188661.47",
+            "grand": "-222620.53"
+          }
+        },
+        {
+          "date": "2026-12-29",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "84492.50",
+            "tax": "15208.65",
+            "grand": "99701.15",
+            "rounding": "0.00",
+            "total": "99701.15",
+            "outstanding": "99701.15",
+            "updating": 0
+          },
+          "difference": {
+            "net": "84492.50",
+            "grand": "99701.15"
+          }
+        },
+        {
+          "date": "2026-12-30",
+          "payable": {
+            "count": 1,
+            "net": "24625.97",
+            "tax": "4432.69",
+            "grand": "29058.66",
+            "rounding": "0.14",
+            "total": "29058.80",
+            "outstanding": "29058.80",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "61925.18",
+            "tax": "11146.53",
+            "grand": "73071.71",
+            "rounding": "0.00",
+            "total": "73071.71",
+            "outstanding": "73071.71",
+            "updating": 0
+          },
+          "difference": {
+            "net": "37299.21",
+            "grand": "44013.05"
+          }
+        },
+        {
+          "date": "2026-12-31",
+          "payable": {
+            "count": 1,
+            "net": "58200.00",
+            "tax": "10476.00",
+            "grand": "68676.00",
+            "rounding": "0.00",
+            "total": "68676.00",
+            "outstanding": "68676.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "11453.33",
+            "tax": "2061.60",
+            "grand": "13514.93",
+            "rounding": "0.07",
+            "total": "13515.00",
+            "outstanding": "13515.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-46746.67",
+            "grand": "-55161.07"
+          }
+        }
+      ]
+    }
+  },
+  "F21": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "view": "posting",
+      "ym": "2026-11",
+      "period": {
+        "from": "2026-11-01",
+        "to": "2026-11-30"
+      },
+      "currency": "INR",
+      "open_state": "ready",
+      "is_empty": false,
+      "month": {
+        "payable": {
+          "count": 18,
+          "net": "2115731.17",
+          "tax": "380831.93",
+          "grand": "2496563.10",
+          "rounding": "74.61",
+          "total": "2496637.71",
+          "outstanding": "1324145.45",
+          "updating": 0
+        },
+        "receivable": {
+          "count": 22,
+          "net": "1281686.50",
+          "tax": "230702.36",
+          "grand": "1512388.86",
+          "rounding": "0.39",
+          "total": "1512389.25",
+          "outstanding": "1412469.09",
+          "updating": 0
+        },
+        "difference": {
+          "net": "-834044.67",
+          "grand": "-984174.24"
+        }
+      },
+      "days": [
+        {
+          "date": "2026-11-01",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "payable": {
+            "count": 1,
+            "net": "47828.73",
+            "tax": "8609.50",
+            "grand": "56438.23",
+            "rounding": "0.00",
+            "total": "56438.23",
+            "outstanding": "56438.23",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "84039.56",
+            "tax": "15126.70",
+            "grand": "99166.26",
+            "rounding": "0.00",
+            "total": "99166.26",
+            "outstanding": "49583.13",
+            "updating": 0
+          },
+          "difference": {
+            "net": "36210.83",
+            "grand": "42728.03"
+          }
+        },
+        {
+          "date": "2026-11-03",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "97504.12",
+            "tax": "17550.74",
+            "grand": "115054.86",
+            "rounding": "0.00",
+            "total": "115054.86",
+            "outstanding": "208531.62",
+            "updating": 0
+          },
+          "difference": {
+            "net": "97504.12",
+            "grand": "115054.86"
+          }
+        },
+        {
+          "date": "2026-11-04",
+          "payable": {
+            "count": 2,
+            "net": "84754.08",
+            "tax": "15256.00",
+            "grand": "100010.08",
+            "rounding": "40.44",
+            "total": "100050.52",
+            "outstanding": "62055.38",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-84754.08",
+            "grand": "-100010.08"
+          }
+        },
+        {
+          "date": "2026-11-05",
+          "payable": {
+            "count": 1,
+            "net": "4246.02",
+            "tax": "764.28",
+            "grand": "5010.30",
+            "rounding": "0.00",
+            "total": "5010.30",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "35457.46",
+            "tax": "6381.93",
+            "grand": "41839.39",
+            "rounding": "0.00",
+            "total": "41839.39",
+            "outstanding": "22593.27",
+            "updating": 0
+          },
+          "difference": {
+            "net": "31211.44",
+            "grand": "36829.09"
+          }
+        },
+        {
+          "date": "2026-11-06",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-07",
+          "payable": {
+            "count": 1,
+            "net": "58121.94",
+            "tax": "10461.95",
+            "grand": "68583.89",
+            "rounding": "0.11",
+            "total": "68584.00",
+            "outstanding": "34292.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "23509.45",
+            "tax": "4231.70",
+            "grand": "27741.15",
+            "rounding": "-0.15",
+            "total": "27741.00",
+            "outstanding": "19418.70",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-34612.49",
+            "grand": "-40842.74"
+          }
+        },
+        {
+          "date": "2026-11-08",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-09",
+          "payable": {
+            "count": 1,
+            "net": "306278.04",
+            "tax": "55130.05",
+            "grand": "361408.09",
+            "rounding": "0.00",
+            "total": "361408.09",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "71685.75",
+            "tax": "12903.44",
+            "grand": "84589.19",
+            "rounding": "-0.19",
+            "total": "84589.00",
+            "outstanding": "84589.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-234592.29",
+            "grand": "-276818.90"
+          }
+        },
+        {
+          "date": "2026-11-10",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "123842.39",
+            "tax": "22291.63",
+            "grand": "146134.02",
+            "rounding": "0.17",
+            "total": "146134.19",
+            "outstanding": "146134.19",
+            "updating": 0
+          },
+          "difference": {
+            "net": "123842.39",
+            "grand": "146134.02"
+          }
+        },
+        {
+          "date": "2026-11-11",
+          "payable": {
+            "count": 1,
+            "net": "228283.07",
+            "tax": "41090.95",
+            "grand": "269374.02",
+            "rounding": "0.00",
+            "total": "269374.02",
+            "outstanding": "269374.02",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-228283.07",
+            "grand": "-269374.02"
+          }
+        },
+        {
+          "date": "2026-11-12",
+          "payable": {
+            "count": 1,
+            "net": "59606.54",
+            "tax": "10729.18",
+            "grand": "70335.72",
+            "rounding": "0.00",
+            "total": "70335.72",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "112180.32",
+            "tax": "20192.45",
+            "grand": "132372.77",
+            "rounding": "0.00",
+            "total": "132372.77",
+            "outstanding": "87336.38",
+            "updating": 0
+          },
+          "difference": {
+            "net": "52573.78",
+            "grand": "62037.05"
+          }
+        },
+        {
+          "date": "2026-11-13",
+          "payable": {
+            "count": 2,
+            "net": "120581.20",
+            "tax": "21704.62",
+            "grand": "142285.82",
+            "rounding": "0.00",
+            "total": "142285.82",
+            "outstanding": "129914.70",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-120581.20",
+            "grand": "-142285.82"
+          }
+        },
+        {
+          "date": "2026-11-14",
+          "payable": {
+            "count": 1,
+            "net": "181137.50",
+            "tax": "32604.75",
+            "grand": "213742.25",
+            "rounding": "0.00",
+            "total": "213742.25",
+            "outstanding": "106871.12",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-181137.50",
+            "grand": "-213742.25"
+          }
+        },
+        {
+          "date": "2026-11-15",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-16",
+          "payable": {
+            "count": 1,
+            "net": "42159.60",
+            "tax": "7588.73",
+            "grand": "49748.33",
+            "rounding": "0.00",
+            "total": "49748.33",
+            "outstanding": "49748.33",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "22906.66",
+            "tax": "4123.20",
+            "grand": "27029.86",
+            "rounding": "0.14",
+            "total": "27030.00",
+            "outstanding": "27030.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-19252.94",
+            "grand": "-22718.47"
+          }
+        },
+        {
+          "date": "2026-11-17",
+          "payable": {
+            "count": 1,
+            "net": "392265.47",
+            "tax": "70607.40",
+            "grand": "462872.87",
+            "rounding": "0.00",
+            "total": "462872.87",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-392265.47",
+            "grand": "-462872.87"
+          }
+        },
+        {
+          "date": "2026-11-18",
+          "payable": {
+            "count": 1,
+            "net": "176824.74",
+            "tax": "31828.81",
+            "grand": "208653.55",
+            "rounding": "33.70",
+            "total": "208687.25",
+            "outstanding": "208687.25",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-176824.74",
+            "grand": "-208653.55"
+          }
+        },
+        {
+          "date": "2026-11-19",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-20",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "69564.87",
+            "tax": "12521.68",
+            "grand": "82086.55",
+            "rounding": "0.45",
+            "total": "82087.00",
+            "outstanding": "82087.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "69564.87",
+            "grand": "82086.55"
+          }
+        },
+        {
+          "date": "2026-11-21",
+          "payable": {
+            "count": 1,
+            "net": "41720.44",
+            "tax": "7509.43",
+            "grand": "49229.87",
+            "rounding": "0.00",
+            "total": "49229.87",
+            "outstanding": "39383.90",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "123472.26",
+            "tax": "22224.82",
+            "grand": "145697.08",
+            "rounding": "0.00",
+            "total": "145697.08",
+            "outstanding": "101987.96",
+            "updating": 0
+          },
+          "difference": {
+            "net": "81751.82",
+            "grand": "96467.21"
+          }
+        },
+        {
+          "date": "2026-11-22",
+          "payable": {
+            "count": 1,
+            "net": "229579.27",
+            "tax": "41324.27",
+            "grand": "270903.54",
+            "rounding": "0.00",
+            "total": "270903.54",
+            "outstanding": "270903.54",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "122309.09",
+            "tax": "22015.64",
+            "grand": "144324.73",
+            "rounding": "0.00",
+            "total": "144324.73",
+            "outstanding": "72162.37",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-107270.18",
+            "grand": "-126578.81"
+          }
+        },
+        {
+          "date": "2026-11-23",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-24",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "136111.31",
+            "tax": "24500.03",
+            "grand": "160611.34",
+            "rounding": "0.16",
+            "total": "160611.50",
+            "outstanding": "160611.50",
+            "updating": 0
+          },
+          "difference": {
+            "net": "136111.31",
+            "grand": "160611.34"
+          }
+        },
+        {
+          "date": "2026-11-25",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "39983.12",
+            "tax": "7196.78",
+            "grand": "47179.90",
+            "rounding": "0.00",
+            "total": "47179.90",
+            "outstanding": "47179.90",
+            "updating": 0
+          },
+          "difference": {
+            "net": "39983.12",
+            "grand": "47179.90"
+          }
+        },
+        {
+          "date": "2026-11-26",
+          "payable": {
+            "count": 1,
+            "net": "80779.58",
+            "tax": "14540.32",
+            "grand": "95319.90",
+            "rounding": "0.00",
+            "total": "95319.90",
+            "outstanding": "23829.98",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-80779.58",
+            "grand": "-95319.90"
+          }
+        },
+        {
+          "date": "2026-11-27",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "-48523.95",
+            "tax": "-8734.31",
+            "grand": "-57258.26",
+            "rounding": "0.26",
+            "total": "-57258.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "-48523.95",
+            "grand": "-57258.26"
+          }
+        },
+        {
+          "date": "2026-11-28",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2026-11-29",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 2,
+            "net": "143793.73",
+            "tax": "25882.87",
+            "grand": "169676.60",
+            "rounding": "-0.45",
+            "total": "169676.15",
+            "outstanding": "157080.65",
+            "updating": 0
+          },
+          "difference": {
+            "net": "143793.73",
+            "grand": "169676.60"
+          }
+        },
+        {
+          "date": "2026-11-30",
+          "payable": {
+            "count": 1,
+            "net": "61564.95",
+            "tax": "11081.69",
+            "grand": "72646.64",
+            "rounding": "0.36",
+            "total": "72647.00",
+            "outstanding": "72647.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 1,
+            "net": "123850.36",
+            "tax": "22293.06",
+            "grand": "146143.42",
+            "rounding": "0.00",
+            "total": "146143.42",
+            "outstanding": "146143.42",
+            "updating": 0
+          },
+          "difference": {
+            "net": "62285.41",
+            "grand": "73496.78"
+          }
+        }
+      ]
+    }
+  },
+  "F22": {
+    "$base": "F21",
+    "$merge": {
+      "data": {
+        "state": "refreshing",
+        "as_of": {
+          "at": "2026-12-05T12:41:00",
+          "is_today": true
+        }
+      }
+    }
+  },
+  "F31": {
+    "$base": "F22",
+    "$merge": {
+      "data": {
+        "refresh_overdue": true,
+        "as_of": {
+          "at": "2026-12-05T12:20:00",
+          "is_today": true
+        }
+      }
+    }
+  },
+  "F32": {
+    "$base": "F21",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Journal Entry",
+                "fieldname": "posting_date",
+                "label": "Posting Date"
+              }
+            ],
+            "hidden": {
+              "posting_basis": [
+                "Journal Entry"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "F33": {
+    "$base": "F20",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Journal Entry",
+                "fieldname": "posting_date",
+                "label": "Posting Date"
+              }
+            ],
+            "hidden": {
+              "posting_basis": [
+                "Journal Entry"
+              ]
+            }
+          }
+        },
+        "is_empty": null,
+        "month": {
+          "payable": {
+            "count": null,
+            "net": null,
+            "tax": null,
+            "grand": null,
+            "rounding": null,
+            "total": null,
+            "outstanding": null,
+            "updating": null
+          },
+          "difference": {
+            "net": null,
+            "grand": null
+          }
+        }
+      }
+    },
+    "$map": {
+      "days": {
+        "payable": {
+          "count": null,
+          "net": null,
+          "tax": null,
+          "grand": null,
+          "rounding": null,
+          "total": null,
+          "outstanding": null,
+          "updating": null
+        },
+        "difference": {
+          "net": null,
+          "grand": null
+        }
+      }
+    }
+  },
+  "F23": {
+    "$base": "F20",
+    "$merge": {
+      "data": {
+        "state": "calculating",
+        "job": {
+          "progress": 42,
+          "queued": false,
+          "retry_after_ms": 2000
+        },
+        "is_empty": null,
+        "month": null,
+        "days": null
+      }
+    }
+  },
+  "F24": {
+    "$base": "F23",
+    "$merge": {
+      "data": {
+        "job": {
+          "progress": null,
+          "queued": true,
+          "retry_after_ms": 5000
+        }
+      }
+    }
+  },
+  "F25": {
+    "$base": "F20",
+    "$merge": {
+      "data": {
+        "state": "ready",
+        "open_state": "preparing",
+        "month": {
+          "payable": {
+            "outstanding": null,
+            "updating": null
+          },
+          "receivable": {
+            "outstanding": null,
+            "updating": null
+          }
+        }
+      }
+    },
+    "$map": {
+      "days": {
+        "payable": {
+          "outstanding": null,
+          "updating": null
+        },
+        "receivable": {
+          "outstanding": null,
+          "updating": null
+        }
+      }
+    }
+  },
+  "F26": {
+    "$base": "F20",
+    "$merge": {
+      "data": {
+        "access": {
+          "receivable": {
+            "status": "forbidden",
+            "masked": [],
+            "hidden": {}
+          }
+        },
+        "is_empty": false,
+        "month": {
+          "receivable": null,
+          "difference": {
+            "net": null,
+            "grand": null
+          }
+        }
+      }
+    },
+    "$map": {
+      "days": {
+        "receivable": null,
+        "difference": {
+          "net": null,
+          "grand": null
+        }
+      }
+    }
+  },
+  "F27": {
+    "$base": "F20",
+    "$merge": {
+      "data": {
+        "state": "ready",
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Purchase Invoice"
+              ]
+            }
+          },
+          "receivable": {
+            "masked": [
+              {
+                "doctype": "Sales Invoice",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              },
+              {
+                "doctype": "Payment Schedule",
+                "fieldname": "due_date",
+                "label": "Due Date"
+              }
+            ],
+            "hidden": {
+              "due_basis": [
+                "Sales Invoice"
+              ]
+            }
+          }
+        },
+        "is_empty": null,
+        "month": {
+          "payable": {
+            "count": null,
+            "net": null,
+            "tax": null,
+            "grand": null,
+            "rounding": null,
+            "total": null,
+            "outstanding": null,
+            "updating": null
+          },
+          "receivable": {
+            "count": null,
+            "net": null,
+            "tax": null,
+            "grand": null,
+            "rounding": null,
+            "total": null,
+            "outstanding": null,
+            "updating": null
+          },
+          "difference": {
+            "net": null,
+            "grand": null
+          }
+        }
+      }
+    },
+    "$map": {
+      "days": {
+        "payable": {
+          "count": null,
+          "net": null,
+          "tax": null,
+          "grand": null,
+          "rounding": null,
+          "total": null,
+          "outstanding": null,
+          "updating": null
+        },
+        "receivable": {
+          "count": null,
+          "net": null,
+          "tax": null,
+          "grand": null,
+          "rounding": null,
+          "total": null,
+          "outstanding": null,
+          "updating": null
+        },
+        "difference": {
+          "net": null,
+          "grand": null
+        }
+      }
+    }
+  },
+  "F28": {
+    "$base": "F21",
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "base_net_total",
+                "label": "Net Total"
+              }
+            ],
+            "hidden": {
+              "net": [
+                "Purchase Invoice"
+              ]
+            }
+          }
+        },
+        "month": {
+          "payable": {
+            "net": null,
+            "tax": null
+          },
+          "difference": {
+            "net": null
+          }
+        }
+      }
+    },
+    "$set": {
+      "data.days.1.payable.net": null,
+      "data.days.1.payable.tax": null,
+      "data.days.1.difference.net": null,
+      "data.days.3.payable.net": null,
+      "data.days.3.payable.tax": null,
+      "data.days.3.difference.net": null,
+      "data.days.4.payable.net": null,
+      "data.days.4.payable.tax": null,
+      "data.days.4.difference.net": null,
+      "data.days.6.payable.net": null,
+      "data.days.6.payable.tax": null,
+      "data.days.6.difference.net": null,
+      "data.days.8.payable.net": null,
+      "data.days.8.payable.tax": null,
+      "data.days.8.difference.net": null,
+      "data.days.10.payable.net": null,
+      "data.days.10.payable.tax": null,
+      "data.days.10.difference.net": null,
+      "data.days.11.payable.net": null,
+      "data.days.11.payable.tax": null,
+      "data.days.11.difference.net": null,
+      "data.days.12.payable.net": null,
+      "data.days.12.payable.tax": null,
+      "data.days.12.difference.net": null,
+      "data.days.13.payable.net": null,
+      "data.days.13.payable.tax": null,
+      "data.days.13.difference.net": null,
+      "data.days.15.payable.net": null,
+      "data.days.15.payable.tax": null,
+      "data.days.15.difference.net": null,
+      "data.days.16.payable.net": null,
+      "data.days.16.payable.tax": null,
+      "data.days.16.difference.net": null,
+      "data.days.17.payable.net": null,
+      "data.days.17.payable.tax": null,
+      "data.days.17.difference.net": null,
+      "data.days.20.payable.net": null,
+      "data.days.20.payable.tax": null,
+      "data.days.20.difference.net": null,
+      "data.days.21.payable.net": null,
+      "data.days.21.payable.tax": null,
+      "data.days.21.difference.net": null,
+      "data.days.25.payable.net": null,
+      "data.days.25.payable.tax": null,
+      "data.days.25.difference.net": null,
+      "data.days.29.payable.net": null,
+      "data.days.29.payable.tax": null,
+      "data.days.29.difference.net": null
+    }
+  },
+  "F29": {
+    "$base": "F21",
+    "$merge": {
+      "data": {
+        "access": {
+          "receivable": {
+            "status": "partial"
+          }
+        }
+      }
+    }
+  },
+  "F30": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "view": "due",
+      "ym": "2027-03",
+      "period": {
+        "from": "2027-03-01",
+        "to": "2027-03-31"
+      },
+      "currency": "INR",
+      "open_state": "ready",
+      "is_empty": true,
+      "month": {
+        "payable": {
+          "count": 0,
+          "net": "0.00",
+          "tax": "0.00",
+          "grand": "0.00",
+          "rounding": "0.00",
+          "total": "0.00",
+          "outstanding": "0.00",
+          "updating": 0
+        },
+        "receivable": {
+          "count": 0,
+          "net": "0.00",
+          "tax": "0.00",
+          "grand": "0.00",
+          "rounding": "0.00",
+          "total": "0.00",
+          "outstanding": "0.00",
+          "updating": 0
+        },
+        "difference": {
+          "net": "0.00",
+          "grand": "0.00"
+        }
+      },
+      "days": [
+        {
+          "date": "2027-03-01",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-02",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-03",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-04",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-05",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-06",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-07",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-08",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-09",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-10",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-11",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-12",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-13",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-14",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-15",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-16",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-17",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-18",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-19",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-20",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-21",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-22",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-23",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-24",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-25",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-26",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-27",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-28",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-29",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-30",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        },
+        {
+          "date": "2027-03-31",
+          "payable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "receivable": {
+            "count": 0,
+            "net": "0.00",
+            "tax": "0.00",
+            "grand": "0.00",
+            "rounding": "0.00",
+            "total": "0.00",
+            "outstanding": "0.00",
+            "updating": 0
+          },
+          "difference": {
+            "net": "0.00",
+            "grand": "0.00"
+          }
+        }
+      ]
+    }
+  },
+  "F40": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "kind": "day",
+      "view": "due",
+      "side": "payable",
+      "date": "2026-12-05",
+      "ym": null,
+      "bucket": null,
+      "sort": "outstanding",
+      "order": "desc",
+      "date_field": "due_date",
+      "currency": "INR",
+      "open_state": "ready",
+      "counts": {
+        "payable": 3,
+        "receivable": 2
+      },
+      "total": 3,
+      "page": 1,
+      "pages": 1,
+      "page_size": 25,
+      "prev_cursor": null,
+      "next_cursor": null,
+      "list_total": {
+        "net": "303669.31",
+        "tax": "54660.48",
+        "total": "358329.72",
+        "outstanding": "104548.00"
+      },
+      "formats": {
+        "USD": {
+          "currency": "USD",
+          "symbol": "$",
+          "symbol_on_right": false,
+          "show_symbol": true,
+          "number_format": "#,##,###.##",
+          "decimal_mark": ".",
+          "group_mark": ",",
+          "group_sizes": [
+            3,
+            2
+          ],
+          "decimals": 2,
+          "compact": "indian"
+        }
+      },
+      "rows": [
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04109",
+          "term": {
+            "idx": 2,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0004",
+          "party_name": "Lakshmi Steel Traders",
+          "posting_date": "2026-10-21",
+          "due_date": "2026-12-05",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "88600.06",
+            "tax": "15948.01",
+            "rounding": "-0.07",
+            "total": "104548.00",
+            "outstanding": "104548.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "88600.06",
+            "tax": "15948.01",
+            "rounding": "-0.07",
+            "total": "104548.00",
+            "outstanding": "104548.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04150",
+          "term": {
+            "idx": 1,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0003",
+          "party_name": "Kaveri Packaging LLP",
+          "posting_date": "2026-11-14",
+          "due_date": "2026-12-05",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "90568.75",
+            "tax": "16302.38",
+            "rounding": "0.00",
+            "total": "106871.13",
+            "outstanding": "0.00"
+          },
+          "party_currency": {
+            "currency": "USD",
+            "net": "1075.00",
+            "tax": "193.50",
+            "rounding": "0.00",
+            "total": "1268.50",
+            "outstanding": "0.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04190",
+          "term": null,
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0001",
+          "party_name": "Srivari Cables Private Limited",
+          "posting_date": "2026-12-05",
+          "due_date": "2026-12-05",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": true,
+          "company": {
+            "net": "124500.50",
+            "tax": "22410.09",
+            "rounding": "0.00",
+            "total": "146910.59",
+            "outstanding": null
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "124500.50",
+            "tax": "22410.09",
+            "rounding": "0.00",
+            "total": "146910.59",
+            "outstanding": null
+          }
+        }
+      ]
+    }
+  },
+  "F41": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "kind": "month",
+      "view": "posting",
+      "side": "receivable",
+      "date": null,
+      "ym": "2026-11",
+      "bucket": null,
+      "sort": "date",
+      "order": "asc",
+      "date_field": "posting_date",
+      "currency": "INR",
+      "open_state": "ready",
+      "counts": {
+        "payable": 18,
+        "receivable": 22
+      },
+      "total": 22,
+      "page": 2,
+      "pages": 5,
+      "page_size": 5,
+      "prev_cursor": "c2.bW9udGg6cG9zdGluZzpkYXRlOmFzYzpwMQ",
+      "next_cursor": "c2.bW9udGg6cG9zdGluZzpkYXRlOmFzYzpwMw",
+      "list_total": {
+        "net": "1281686.50",
+        "tax": "230702.36",
+        "total": "1512389.25",
+        "outstanding": "1412469.09"
+      },
+      "formats": {},
+      "rows": [
+        {
+          "row_kind": "invoice",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03823",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-11-09",
+          "due_date": "2026-12-09",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "71685.75",
+            "tax": "12903.44",
+            "rounding": "-0.19",
+            "total": "84589.00",
+            "outstanding": "84589.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "71685.75",
+            "tax": "12903.44",
+            "rounding": "-0.19",
+            "total": "84589.00",
+            "outstanding": "84589.00"
+          }
+        },
+        {
+          "row_kind": "invoice",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03824",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0002",
+          "party_name": "Kothari Textiles Limited",
+          "posting_date": "2026-11-10",
+          "due_date": "2026-12-10",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "62191.69",
+            "tax": "11194.50",
+            "rounding": "0.00",
+            "total": "73386.19",
+            "outstanding": "73386.19"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "62191.69",
+            "tax": "11194.50",
+            "rounding": "0.00",
+            "total": "73386.19",
+            "outstanding": "73386.19"
+          }
+        },
+        {
+          "row_kind": "invoice",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03825",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0002",
+          "party_name": "Kothari Textiles Limited",
+          "posting_date": "2026-11-10",
+          "due_date": "2026-11-25",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "61650.70",
+            "tax": "11097.13",
+            "rounding": "0.17",
+            "total": "72748.00",
+            "outstanding": "72748.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "61650.70",
+            "tax": "11097.13",
+            "rounding": "0.17",
+            "total": "72748.00",
+            "outstanding": "72748.00"
+          }
+        },
+        {
+          "row_kind": "invoice",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03826",
+          "term": null,
+          "term_count": 2,
+          "party_type": "Customer",
+          "party": "CUS-0002",
+          "party_name": "Kothari Textiles Limited",
+          "posting_date": "2026-11-12",
+          "due_date": "2026-12-12",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "76332.86",
+            "tax": "13739.91",
+            "rounding": "0.00",
+            "total": "90072.77",
+            "outstanding": "45036.38"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "76332.86",
+            "tax": "13739.91",
+            "rounding": "0.00",
+            "total": "90072.77",
+            "outstanding": "45036.38"
+          }
+        },
+        {
+          "row_kind": "invoice",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03871",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0006",
+          "party_name": "Ganga Logistics Traders",
+          "posting_date": "2026-11-12",
+          "due_date": null,
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "35847.46",
+            "tax": "6452.54",
+            "rounding": "0.00",
+            "total": "42300.00",
+            "outstanding": "42300.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "35847.46",
+            "tax": "6452.54",
+            "rounding": "0.00",
+            "total": "42300.00",
+            "outstanding": "42300.00"
+          }
+        }
+      ]
+    }
+  },
+  "F42": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "kind": "open_bucket",
+      "view": null,
+      "side": "payable",
+      "date": null,
+      "ym": null,
+      "bucket": "overdue",
+      "sort": "outstanding",
+      "order": "desc",
+      "date_field": "due_date",
+      "currency": "INR",
+      "open_state": "ready",
+      "counts": null,
+      "total": 12,
+      "page": 1,
+      "pages": 1,
+      "page_size": 25,
+      "prev_cursor": null,
+      "next_cursor": null,
+      "list_total": {
+        "net": "402888.36",
+        "tax": "72520.33",
+        "total": "475449.13",
+        "outstanding": "440085.88"
+      },
+      "formats": {
+        "EUR": {
+          "currency": "EUR",
+          "symbol": "€",
+          "symbol_on_right": false,
+          "show_symbol": true,
+          "number_format": "#,##,###.##",
+          "decimal_mark": ".",
+          "group_mark": ",",
+          "group_sizes": [
+            3,
+            2
+          ],
+          "decimals": 2,
+          "compact": "indian"
+        },
+        "USD": {
+          "currency": "USD",
+          "symbol": "$",
+          "symbol_on_right": false,
+          "show_symbol": true,
+          "number_format": "#,##,###.##",
+          "decimal_mark": ".",
+          "group_mark": ",",
+          "group_sizes": [
+            3,
+            2
+          ],
+          "decimals": 2,
+          "compact": "indian"
+        }
+      },
+      "rows": [
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04105",
+          "term": {
+            "idx": 3,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0006",
+          "party_name": "Balaji Fasteners & Sons",
+          "posting_date": "2026-10-12",
+          "due_date": "2026-11-11",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "96551.59",
+            "tax": "17379.29",
+            "rounding": "0.00",
+            "total": "113930.88",
+            "outstanding": "113930.88"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "96551.59",
+            "tax": "17379.29",
+            "rounding": "0.00",
+            "total": "113930.88",
+            "outstanding": "113930.88"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04105",
+          "term": {
+            "idx": 2,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0006",
+          "party_name": "Balaji Fasteners & Sons",
+          "posting_date": "2026-10-12",
+          "due_date": "2026-11-01",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "72413.69",
+            "tax": "13034.46",
+            "rounding": "0.00",
+            "total": "85448.15",
+            "outstanding": "85448.15"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "72413.69",
+            "tax": "13034.46",
+            "rounding": "0.00",
+            "total": "85448.15",
+            "outstanding": "85448.15"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04116",
+          "term": null,
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0003",
+          "party_name": "Kaveri Packaging LLP",
+          "posting_date": "2026-11-02",
+          "due_date": "2026-11-17",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "47828.73",
+            "tax": "8609.50",
+            "rounding": "0.00",
+            "total": "56438.23",
+            "outstanding": "56438.23"
+          },
+          "party_currency": {
+            "currency": "USD",
+            "net": "567.70",
+            "tax": "102.19",
+            "rounding": "0.00",
+            "total": "669.89",
+            "outstanding": "669.89"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04102",
+          "term": {
+            "idx": 2,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0005",
+          "party_name": "Chola Polymers Pvt Ltd",
+          "posting_date": "2026-10-07",
+          "due_date": "2026-10-22",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "41577.86",
+            "tax": "7483.83",
+            "rounding": "0.00",
+            "total": "49061.69",
+            "outstanding": "49061.69"
+          },
+          "party_currency": {
+            "currency": "EUR",
+            "net": "454.90",
+            "tax": "81.88",
+            "rounding": "0.00",
+            "total": "536.78",
+            "outstanding": "536.78"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04125",
+          "term": {
+            "idx": 2,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0001",
+          "party_name": "Srivari Cables Private Limited",
+          "posting_date": "2026-11-13",
+          "due_date": "2026-11-28",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "26209.99",
+            "tax": "4717.80",
+            "rounding": "0.00",
+            "total": "30927.79",
+            "outstanding": "30927.79"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "26209.99",
+            "tax": "4717.80",
+            "rounding": "0.00",
+            "total": "30927.79",
+            "outstanding": "30927.79"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04117",
+          "term": null,
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0003",
+          "party_name": "Kaveri Packaging LLP",
+          "posting_date": "2026-11-04",
+          "due_date": "2026-12-04",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "17672.28",
+            "tax": "3181.28",
+            "rounding": "40.44",
+            "total": "20894.00",
+            "outstanding": "20894.00"
+          },
+          "party_currency": {
+            "currency": "USD",
+            "net": "209.76",
+            "tax": "37.76",
+            "rounding": "0.48",
+            "total": "248.00",
+            "outstanding": "248.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04125",
+          "term": {
+            "idx": 1,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0001",
+          "party_name": "Srivari Cables Private Limited",
+          "posting_date": "2026-11-13",
+          "due_date": "2026-11-21",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "26209.99",
+            "tax": "4717.80",
+            "rounding": "0.00",
+            "total": "30927.79",
+            "outstanding": "18556.67"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "26209.99",
+            "tax": "4717.80",
+            "rounding": "0.00",
+            "total": "30927.79",
+            "outstanding": "18556.67"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04108",
+          "term": {
+            "idx": 1,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0001",
+          "party_name": "Srivari Cables Private Limited",
+          "posting_date": "2026-10-19",
+          "due_date": "2026-11-08",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "14482.36",
+            "tax": "2606.82",
+            "rounding": "0.00",
+            "total": "17089.18",
+            "outstanding": "17089.18"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "14482.36",
+            "tax": "2606.82",
+            "rounding": "0.00",
+            "total": "17089.18",
+            "outstanding": "17089.18"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04101",
+          "term": {
+            "idx": 1,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0002",
+          "party_name": "Rathinam Stainless Distributors",
+          "posting_date": "2026-10-02",
+          "due_date": "2026-10-07",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "13893.99",
+            "tax": "2500.91",
+            "rounding": "0.00",
+            "total": "16394.90",
+            "outstanding": "16394.90"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "13893.99",
+            "tax": "2500.91",
+            "rounding": "0.00",
+            "total": "16394.90",
+            "outstanding": "16394.90"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04101",
+          "term": {
+            "idx": 3,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0002",
+          "party_name": "Rathinam Stainless Distributors",
+          "posting_date": "2026-10-02",
+          "due_date": "2026-10-17",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "18525.31",
+            "tax": "3334.57",
+            "rounding": "0.00",
+            "total": "21859.88",
+            "outstanding": "13115.93"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "18525.31",
+            "tax": "3334.57",
+            "rounding": "0.00",
+            "total": "21859.88",
+            "outstanding": "13115.93"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04118",
+          "term": {
+            "idx": 2,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0002",
+          "party_name": "Rathinam Stainless Distributors",
+          "posting_date": "2026-11-04",
+          "due_date": "2026-12-04",
+          "is_return": false,
+          "on_hold": true,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "20124.54",
+            "tax": "3622.42",
+            "rounding": "0.00",
+            "total": "23746.96",
+            "outstanding": "9498.78"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "20124.54",
+            "tax": "3622.42",
+            "rounding": "0.00",
+            "total": "23746.96",
+            "outstanding": "9498.78"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Purchase Invoice",
+          "voucher_no": "PINV-26-04115",
+          "term": {
+            "idx": 1,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Supplier",
+          "party": "SUP-0001",
+          "party_name": "Srivari Cables Private Limited",
+          "posting_date": "2026-10-30",
+          "due_date": "2026-11-14",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "7398.03",
+            "tax": "1331.65",
+            "rounding": "0.00",
+            "total": "8729.68",
+            "outstanding": "8729.68"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "7398.03",
+            "tax": "1331.65",
+            "rounding": "0.00",
+            "total": "8729.68",
+            "outstanding": "8729.68"
+          }
+        }
+      ]
+    }
+  },
+  "F43": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "kind": "adjustments",
+      "view": null,
+      "side": "receivable",
+      "date": null,
+      "ym": null,
+      "bucket": null,
+      "sort": "outstanding",
+      "order": "desc",
+      "date_field": "posting_date",
+      "currency": "INR",
+      "open_state": "ready",
+      "counts": null,
+      "total": 5,
+      "page": 1,
+      "pages": 1,
+      "page_size": 25,
+      "prev_cursor": null,
+      "next_cursor": null,
+      "list_total": {
+        "net": null,
+        "tax": null,
+        "total": "-455680.26",
+        "outstanding": "-455680.26"
+      },
+      "formats": {
+        "USD": {
+          "currency": "USD",
+          "symbol": "$",
+          "symbol_on_right": false,
+          "show_symbol": true,
+          "number_format": "#,##,###.##",
+          "decimal_mark": ".",
+          "group_mark": ",",
+          "group_sizes": [
+            3,
+            2
+          ],
+          "decimals": 2,
+          "compact": "indian"
+        }
+      },
+      "rows": [
+        {
+          "row_kind": "adjustment",
+          "voucher_type": "Payment Entry",
+          "voucher_no": "ACC-PAY-2026-00312",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-11-03",
+          "due_date": null,
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": "advance",
+          "updating": false,
+          "company": {
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-200000.00",
+            "outstanding": "-200000.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-200000.00",
+            "outstanding": "-200000.00"
+          }
+        },
+        {
+          "row_kind": "adjustment",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-RET-26-03819",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0004",
+          "party_name": "Sundaram Electricals Limited",
+          "posting_date": "2026-11-03",
+          "due_date": null,
+          "is_return": true,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": "return",
+          "updating": false,
+          "company": {
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-93476.76",
+            "outstanding": "-93476.76"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-93476.76",
+            "outstanding": "-93476.76"
+          }
+        },
+        {
+          "row_kind": "adjustment",
+          "voucher_type": "Payment Entry",
+          "voucher_no": "ACC-PAY-2026-00314",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0003",
+          "party_name": "Murugan Engineering Works",
+          "posting_date": "2026-11-12",
+          "due_date": null,
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": "unallocated_payment",
+          "updating": false,
+          "company": {
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-71612.50",
+            "outstanding": "-71612.50"
+          },
+          "party_currency": {
+            "currency": "USD",
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-850.00",
+            "outstanding": "-850.00"
+          }
+        },
+        {
+          "row_kind": "adjustment",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-RET-26-03835",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0004",
+          "party_name": "Sundaram Electricals Limited",
+          "posting_date": "2026-11-27",
+          "due_date": null,
+          "is_return": true,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": "return",
+          "updating": false,
+          "company": {
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-57258.00",
+            "outstanding": "-57258.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-57258.00",
+            "outstanding": "-57258.00"
+          }
+        },
+        {
+          "row_kind": "adjustment",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-RET-26-03817",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-30",
+          "due_date": null,
+          "is_return": true,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": "return",
+          "updating": false,
+          "company": {
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-33333.00",
+            "outstanding": "-33333.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": null,
+            "tax": null,
+            "rounding": "0.00",
+            "total": "-33333.00",
+            "outstanding": "-33333.00"
+          }
+        }
+      ]
+    }
+  },
+  "F44": {
+    "ok": true,
+    "data": {
+      "schema": 2,
+      "company": "Aerele Demo Pvt Ltd",
+      "state": "ready",
+      "job": null,
+      "as_of": {
+        "at": "2026-12-05T13:08:00",
+        "is_today": true
+      },
+      "refresh_overdue": false,
+      "access": {
+        "payable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        },
+        "receivable": {
+          "status": "ok",
+          "masked": [],
+          "hidden": {}
+        }
+      },
+      "kind": "overdue_and_today",
+      "view": null,
+      "side": "receivable",
+      "date": null,
+      "ym": null,
+      "bucket": null,
+      "sort": "outstanding",
+      "order": "desc",
+      "date_field": "due_date",
+      "currency": "INR",
+      "open_state": "ready",
+      "counts": null,
+      "total": 18,
+      "page": 1,
+      "pages": 2,
+      "page_size": 10,
+      "prev_cursor": null,
+      "next_cursor": "c2.b3ZlcmR1ZTpyZWNlaXZhYmxlOnAy",
+      "list_total": {
+        "net": "823888.88",
+        "tax": "148300.00",
+        "total": "972188.90",
+        "outstanding": "780351.30"
+      },
+      "formats": {},
+      "rows": [
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-25-00912",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-03-31",
+          "due_date": "2026-12-02",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": true,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "96000.00",
+            "tax": "17280.00",
+            "rounding": "0.00",
+            "total": "113280.00",
+            "outstanding": "113280.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "96000.00",
+            "tax": "17280.00",
+            "rounding": "0.00",
+            "total": "113280.00",
+            "outstanding": "113280.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03820",
+          "term": {
+            "idx": 1,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-11-03",
+          "due_date": "2026-12-03",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "88360.86",
+            "tax": "15904.95",
+            "rounding": "0.00",
+            "total": "104265.81",
+            "outstanding": "104265.81"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "88360.86",
+            "tax": "15904.95",
+            "rounding": "0.00",
+            "total": "104265.81",
+            "outstanding": "104265.81"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03825",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0002",
+          "party_name": "Kothari Textiles Limited",
+          "posting_date": "2026-11-10",
+          "due_date": "2026-11-25",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "61650.70",
+            "tax": "11097.13",
+            "rounding": "0.17",
+            "total": "72748.00",
+            "outstanding": "72748.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "61650.70",
+            "tax": "11097.13",
+            "rounding": "0.17",
+            "total": "72748.00",
+            "outstanding": "72748.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03811",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-19",
+          "due_date": "2026-11-18",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "61428.92",
+            "tax": "11057.21",
+            "rounding": "-0.13",
+            "total": "72486.00",
+            "outstanding": "72486.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "61428.92",
+            "tax": "11057.21",
+            "rounding": "-0.13",
+            "total": "72486.00",
+            "outstanding": "72486.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03816",
+          "term": {
+            "idx": 1,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-29",
+          "due_date": "2026-11-08",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "56386.42",
+            "tax": "10149.55",
+            "rounding": "0.00",
+            "total": "66535.97",
+            "outstanding": "66535.97"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "56386.42",
+            "tax": "10149.55",
+            "rounding": "0.00",
+            "total": "66535.97",
+            "outstanding": "66535.97"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03806",
+          "term": {
+            "idx": 2,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0006",
+          "party_name": "Ganga Logistics Traders",
+          "posting_date": "2026-10-11",
+          "due_date": "2026-11-10",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "48684.59",
+            "tax": "8763.22",
+            "rounding": "0.00",
+            "total": "57447.81",
+            "outstanding": "57447.81"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "48684.59",
+            "tax": "8763.22",
+            "rounding": "0.00",
+            "total": "57447.81",
+            "outstanding": "57447.81"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03816",
+          "term": {
+            "idx": 3,
+            "count": 3
+          },
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-29",
+          "due_date": "2026-11-28",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "75181.89",
+            "tax": "13532.75",
+            "rounding": "0.00",
+            "total": "88714.64",
+            "outstanding": "53228.78"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "75181.89",
+            "tax": "13532.75",
+            "rounding": "0.00",
+            "total": "88714.64",
+            "outstanding": "53228.78"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03812",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-21",
+          "due_date": "2026-12-05",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "33923.56",
+            "tax": "6106.24",
+            "rounding": "0.00",
+            "total": "40029.80",
+            "outstanding": "40029.80"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "33923.56",
+            "tax": "6106.24",
+            "rounding": "0.00",
+            "total": "40029.80",
+            "outstanding": "40029.80"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03813",
+          "term": null,
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0001",
+          "party_name": "Annapurna Foods Private Limited",
+          "posting_date": "2026-10-22",
+          "due_date": "2026-11-21",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "29914.51",
+            "tax": "5384.61",
+            "rounding": "-0.12",
+            "total": "35299.00",
+            "outstanding": "35299.00"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "29914.51",
+            "tax": "5384.61",
+            "rounding": "-0.12",
+            "total": "35299.00",
+            "outstanding": "35299.00"
+          }
+        },
+        {
+          "row_kind": "term",
+          "voucher_type": "Sales Invoice",
+          "voucher_no": "SINV-26-03806",
+          "term": {
+            "idx": 1,
+            "count": 2
+          },
+          "term_count": null,
+          "party_type": "Customer",
+          "party": "CUS-0006",
+          "party_name": "Ganga Logistics Traders",
+          "posting_date": "2026-10-11",
+          "due_date": "2026-10-26",
+          "is_return": false,
+          "on_hold": false,
+          "is_opening": false,
+          "adjustment_kind": null,
+          "updating": false,
+          "company": {
+            "net": "48684.59",
+            "tax": "8763.23",
+            "rounding": "0.00",
+            "total": "57447.82",
+            "outstanding": "34468.69"
+          },
+          "party_currency": {
+            "currency": "INR",
+            "net": "48684.59",
+            "tax": "8763.23",
+            "rounding": "0.00",
+            "total": "57447.82",
+            "outstanding": "34468.69"
+          }
+        }
+      ]
+    }
+  },
+  "F45": {
+    "$base": "F40",
+    "$merge": {
+      "data": {
+        "state": "calculating",
+        "job": {
+          "progress": 42,
+          "queued": false,
+          "retry_after_ms": 2000
+        },
+        "counts": null,
+        "total": null,
+        "pages": null,
+        "prev_cursor": null,
+        "next_cursor": null,
+        "list_total": null,
+        "rows": null
+      }
+    },
+    "$set": {
+      "data.formats": {}
+    }
+  },
+  "F46": {
+    "$base": "F40",
+    "$merge": {
+      "data": {
+        "open_state": "preparing",
+        "list_total": {
+          "outstanding": null
+        }
+      }
+    },
+    "$map": {
+      "rows": {
+        "updating": null,
+        "company": {
+          "outstanding": null
+        },
+        "party_currency": {
+          "outstanding": null
+        }
+      }
+    }
+  },
+  "F47": {
+    "$base": "F40",
+    "$merge": {
+      "data": {
+        "sort": "date",
+        "order": "asc",
+        "list_total": {
+          "outstanding": null
+        },
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "outstanding_amount",
+                "label": "Outstanding Amount"
+              }
+            ],
+            "hidden": {
+              "outstanding": [
+                "Purchase Invoice"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "$map": {
+      "rows": {
+        "updating": null,
+        "company": {
+          "outstanding": null
+        },
+        "party_currency": {
+          "outstanding": null
+        }
+      }
+    }
+  },
+  "F48": {
+    "$base": "F40",
+    "$merge": {
+      "data": {
+        "date": "2026-12-06",
+        "counts": {
+          "payable": 0,
+          "receivable": 0
+        },
+        "total": 0,
+        "pages": 1,
+        "list_total": {
+          "net": "0.00",
+          "tax": "0.00",
+          "total": "0.00",
+          "outstanding": "0.00"
+        },
+        "rows": []
+      }
+    },
+    "$set": {
+      "data.formats": {}
+    }
+  },
+  "F49": {
+    "$base": "F42",
+    "$set": {
+      "data.formats": {}
+    },
+    "$merge": {
+      "data": {
+        "access": {
+          "payable": {
+            "masked": [
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "supplier",
+                "label": "Supplier"
+              },
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "supplier_name",
+                "label": "Supplier Name"
+              },
+              {
+                "doctype": "Purchase Invoice",
+                "fieldname": "party_account_currency",
+                "label": "Party Account Currency"
+              }
+            ],
+            "hidden": {
+              "party": [
+                "Purchase Invoice"
+              ],
+              "party_currency": [
+                "Purchase Invoice"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "$map": {
+      "rows": {
+        "party": null,
+        "party_name": null,
+        "party_currency": null
+      }
+    }
+  },
+  "F50": {
+    "ok": true,
+    "data": {
+      "mode": "file",
+      "filename": "due-on-2026-12-05-payable-20261205-1308.csv",
+      "csv": "﻿\"Voucher No\",\"Voucher Type\",\"Term\",\"Party\",\"Due Date\",\"Net Total\",\"Taxes and Charges\",\"Total Amount\",\"Outstanding Amount\",\"Currency\"\r\n\"PINV-26-04109\",\"Purchase Invoice\",\"Term 2 of 2\",\"Lakshmi Steel Traders\",\"2026-12-05\",88600.06,15948.01,104548.00,104548.00,\"INR\"\r\n\"PINV-26-04150\",\"Purchase Invoice\",\"Term 1 of 2\",\"Kaveri Packaging LLP\",\"2026-12-05\",90568.75,16302.38,106871.13,0.00,\"INR\"\r\n\"PINV-26-04190\",\"Purchase Invoice\",\"\",\"Srivari Cables Private Limited\",\"2026-12-05\",124500.50,22410.09,146910.59,\"updating\",\"INR\"\r\n"
+    }
+  },
+  "F57": {
+    "ok": true,
+    "data": {
+      "mode": "file",
+      "filename": "adjustments-receivable-20261205-1308.csv",
+      "csv": "﻿\"Voucher No\",\"Voucher Type\",\"Term\",\"Party\",\"Posting Date\",\"Net Total\",\"Taxes and Charges\",\"Total Amount\",\"Outstanding Amount\",\"Currency\"\r\n\"ACC-PAY-2026-00312\",\"Payment Entry\",\"Advance\",\"Annapurna Foods Private Limited\",\"2026-11-03\",,,-200000.00,-200000.00,\"INR\"\r\n\"SINV-RET-26-03819\",\"Sales Invoice\",\"Credit Note\",\"Sundaram Electricals Limited\",\"2026-11-03\",,,-93476.76,-93476.76,\"INR\"\r\n\"ACC-PAY-2026-00314\",\"Payment Entry\",\"Unallocated Payment\",\"Murugan Engineering Works\",\"2026-11-12\",,,-71612.50,-71612.50,\"INR\"\r\n\"SINV-RET-26-03835\",\"Sales Invoice\",\"Credit Note\",\"Sundaram Electricals Limited\",\"2026-11-27\",,,-57258.00,-57258.00,\"INR\"\r\n\"SINV-RET-26-03817\",\"Sales Invoice\",\"Credit Note\",\"Annapurna Foods Private Limited\",\"2026-10-30\",,,-33333.00,-33333.00,\"INR\"\r\n"
+    }
+  },
+  "F51": {
+    "ok": true,
+    "data": {
+      "mode": "background",
+      "export_id": "pcx-7f3a9c2e41d84b0f",
+      "rows": 48210,
+      "notify": {
+        "notification": true,
+        "email": true
+      }
+    }
+  },
+  "F58": {
+    "$base": "F51",
+    "$merge": {
+      "data": {
+        "notify": {
+          "email": false
+        }
+      }
+    }
+  },
+  "F52": {
+    "ok": true,
+    "data": {
+      "export_id": "pcx-7f3a9c2e41d84b0f",
+      "state": "queued",
+      "progress": null,
+      "rows": 48210,
+      "file_name": null,
+      "file_url": null,
+      "expires_at": null,
+      "code": null
+    }
+  },
+  "F53": {
+    "$base": "F52",
+    "$merge": {
+      "data": {
+        "state": "running",
+        "progress": 35
+      }
+    }
+  },
+  "F54": {
+    "$base": "F52",
+    "$merge": {
+      "data": {
+        "state": "complete",
+        "progress": 100,
+        "file_name": "outstanding-receivable-overdue-20261205-1308.csv",
+        "file_url": "/private/files/outstanding-receivable-overdue-20261205-1308-a81f.csv",
+        "expires_at": "2026-12-07T13:14:00"
+      }
+    }
+  },
+  "F55": {
+    "$base": "F52",
+    "$merge": {
+      "data": {
+        "state": "failed",
+        "code": "export_not_permitted"
+      }
+    }
+  },
+  "F56": {
+    "ok": false,
+    "state": "expired",
+    "code": "not_found_or_expired",
+    "retryable": false
+  },
+  "F60": {
+    "ok": false,
+    "state": "invalid",
+    "code": "invalid_request",
+    "retryable": false
+  },
+  "F61": {
+    "ok": false,
+    "state": "forbidden",
+    "code": "forbidden",
+    "retryable": false
+  },
+  "F62": {
+    "ok": false,
+    "state": "unavailable",
+    "code": "temporarily_unavailable",
+    "retryable": true
+  },
+  "F63": {
+    "ok": false,
+    "state": "invalid",
+    "code": "cursor_stale",
+    "retryable": true
+  },
+  "F64": {
+    "ok": false,
+    "state": "unavailable",
+    "code": "rate_limited",
+    "retryable": true
+  },
+  "F65": {
+    "ok": false,
+    "state": "reload",
+    "code": "page_updated",
+    "retryable": false
+  },
+  "F66": {
+    "ok": false,
+    "state": "failed",
+    "code": "internal_error",
+    "retryable": true
+  },
+  "F67": {
+    "ok": false,
+    "state": "forbidden",
+    "code": "export_not_permitted",
+    "retryable": false
+  },
+  "F68": {
+    "ok": false,
+    "state": "forbidden",
+    "code": "side_forbidden",
+    "retryable": false
+  },
+  "F69": {
+    "ok": false,
+    "state": "forbidden",
+    "code": "hidden_by_mask",
+    "retryable": false
+  }
+}
