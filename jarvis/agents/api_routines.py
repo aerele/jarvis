@@ -192,12 +192,40 @@ def delete_routine(name: str) -> dict:
 	return {"ok": True, "data": {"name": name}}
 
 
+# What a person reads when "Run now" or "Try it" meets steps that cannot work. The technical
+# sentence (which step, which setting) is for the model: it stays in the response as ``detail``.
+STEP_REFUSAL = "This routine has a step that cannot work. Ask Jarvis to fix it, then try again."
+
+
+def _start_for_person(name: str, trigger: str) -> str:
+	"""``runner.start`` for a person's own button. A step that fails the save checks is refused
+	with ``STEP_REFUSAL`` and the checker's sentence under ``detail`` in the response. The
+	builder tools call ``runner.start`` directly and keep the detailed sentence; a vague step
+	(``VagueSteps``, a plain question for the person) and every other refusal pass through."""
+	try:
+		return runner.start(name, trigger=trigger, run_user=frappe.session.user)
+	except step_registry.VagueSteps:
+		raise
+	except frappe.ValidationError as e:
+		try:
+			step_registry.check_shape(runner._routine_steps(name))
+		except step_registry.VagueSteps:
+			raise e
+		except frappe.ValidationError as shape:
+			detail = str(shape)
+		else:
+			raise e  # not a step-shape refusal (a tool the agent lacks, a budget, a busy start)
+		frappe.clear_messages()
+		frappe.local.response["detail"] = detail
+		frappe.throw(_(STEP_REFUSAL))
+
+
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def run_routine_now(name: str) -> dict:
 	"""Routine owner only. ``data``: RunDTO of the queued run."""
 	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
-	run = runner.start(name, trigger="manual", run_user=frappe.session.user)
+	run = _start_for_person(name, "manual")
 	return get_run(run)
 
 
@@ -210,7 +238,7 @@ def try_routine(name: str) -> dict:
 	owner only (the door's ``try`` kind). ``data``: RunDTO of the queued test run; follow it with
 	``get_run``: its ``test`` key carries the result once the run ends."""
 	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
-	run = runner.start(name, trigger=runner.DRY_RUN, run_user=frappe.session.user)
+	run = _start_for_person(name, runner.DRY_RUN)
 	return get_run(run)
 
 

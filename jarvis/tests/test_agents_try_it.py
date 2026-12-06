@@ -9,9 +9,11 @@ its fixtures twice)."""
 
 from __future__ import annotations
 
+from unittest import mock
+
 import frappe
 
-from jarvis.agents import api_routines, door, runner
+from jarvis.agents import api_routines, door, runner, step_registry
 from jarvis.agents import steps as S
 from jarvis.tests import test_agents_engine_b2 as b2
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, _as
@@ -188,3 +190,47 @@ class TestTryResult(TryCase):
 	def test_an_unreadable_state_gives_an_empty_result(self):
 		out = api_routines.try_result("completed", "not a dict", [])
 		self.assertEqual((out["changes"], out["notes"]), ([], []))
+
+
+# A step that fails the save checks: a person reads a plain sentence, the model keeps the detail
+
+TECHNICAL = "Step 3 has output_schema in short form. Write it in full, for example {type: object, ...}."
+
+
+class TestStepRefusalWords(TryCase):
+	def _bad_steps(self):
+		return mock.patch.object(step_registry, "check_shape", side_effect=frappe.ValidationError(TECHNICAL))
+
+	def test_try_it_and_run_now_say_it_plainly_and_keep_the_detail(self):
+		routine = self.writer()
+		for endpoint in (api_routines.try_routine, api_routines.run_routine_now):
+			with self.subTest(endpoint=endpoint.__name__):
+				frappe.local.response.pop("detail", None)
+				with _as(OWNER), self._bad_steps(), self.assertRaises(frappe.ValidationError) as raised:
+					endpoint(routine)
+				self.assertEqual(str(raised.exception), api_routines.STEP_REFUSAL)
+				self.assertEqual(frappe.local.response.get("detail"), TECHNICAL)
+				self.assertNotIn(TECHNICAL, frappe.as_json(frappe.local.message_log))
+		self.assertFalse(frappe.db.exists(RUN, {"routine": routine}))
+
+	def test_another_refusal_keeps_its_own_words(self):
+		routine = self.writer()
+		with (
+			_as(OWNER),
+			mock.patch.object(
+				runner, "_admit_and_count", side_effect=frappe.ValidationError("Over the budget.")
+			),
+			self.assertRaises(frappe.ValidationError) as raised,
+		):
+			api_routines.try_routine(routine)
+		self.assertEqual(str(raised.exception), "Over the budget.")
+
+	def test_the_model_path_keeps_the_detailed_sentence(self):
+		routine = self.writer()
+		with self._bad_steps():
+			out = self.tool(routine=routine)
+			with self.assertRaises(frappe.ValidationError) as raised:
+				runner.start(routine, trigger="manual", run_user=OWNER)
+		self.assertFalse(out["started"])
+		self.assertEqual(out["problems"], [TECHNICAL])
+		self.assertEqual(str(raised.exception), TECHNICAL)
