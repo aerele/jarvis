@@ -130,6 +130,8 @@ class StepContext:
 	out_read: list | None = None
 	# A plain line the run ends with (nothing to change, changes refused or skipped).
 	summary_line: str | None = None
+	# A dry run ("Try it", SLC-RC2): nothing is written and no notice is sent.
+	test: bool = False
 
 	# reading earlier outputs
 

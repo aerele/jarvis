@@ -164,6 +164,9 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 		if not body and not text:
 			raise StepError("invalid_input", _("The summary step did not give any text to send."))
 		text = f"{text}\n{body}".strip() if text and body else (body or text)
+	if ctx.test:
+		# "Try it" sends nothing: the text shows in the run (and the chat that tried it) instead.
+		return {"sent_to": None, "text": text[:MAX_NOTICE], "test": True}
 	group = runner._notify(
 		ctx.run_user,
 		ctx.agent,

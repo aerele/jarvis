@@ -66,7 +66,9 @@ ROUTINE_STEP = "Jarvis Routine Step"
 RUN = "Jarvis Routine Run"
 RUN_STEP = "Jarvis Routine Run Step"
 APPROVAL = "Jarvis Approval Request"
-TRIGGERS = ("manual", "schedule", "document_event", "dry_run")
+# "dry_run" is "Try it" (SLC-RC2, step library 1g): the run stops before its first write.
+DRY_RUN = "dry_run"
+TRIGGERS = ("manual", "schedule", "document_event", DRY_RUN)
 STUCK_MINUTES = 30
 EXPIRE_DAYS = 7
 REAP_LIMIT = 200
@@ -111,6 +113,10 @@ STUCK = "The run stopped responding."
 REJECTED = "The approval was rejected, so the run stopped."
 DISMISSED = "The approval was dismissed, so the run stopped."
 STOPPED = "You stopped this run."
+# SLC-RC2: how a dry run ends, then what it would have done.
+TEST_DONE = "This was a test. Nothing was changed."
+TEST_NOT_WRITTEN = "A test run never writes."
+WAITS_FOR_ANSWER = "This routine has a run waiting for your answer. Answer it first, then try it again."
 ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
@@ -166,6 +172,14 @@ def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]
 	if busy:
 		frappe.throw(_(BUSY), RoutineBusy)
 	return None, None
+
+
+def _keep_waiting(trigger: str, waiting: str | None) -> None:
+	"""A dry run never replaces a real run that waits for its owner's answer (M-104 ends the
+	waiting run when a new run starts): a test must not throw away real changes the owner has
+	yet to answer. Raises ``RoutineBusy``."""
+	if trigger == DRY_RUN and waiting:
+		frappe.throw(_(WAITS_FOR_ANSWER), RoutineBusy)
 
 
 def _replace_waiting(waiting: str | None, new_run: str) -> str:
@@ -225,6 +239,7 @@ def start(
 	existing, waiting = _claim_start(routine, key)
 	if existing:
 		return existing
+	_keep_waiting(trigger, waiting)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
 	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
@@ -291,12 +306,18 @@ def _starts_key(routine: str) -> str:
 	return frappe.cache.make_key(STARTS_KEY.format(routine=routine, hour=hour))
 
 
+def door_kind(trigger: str) -> str:
+	"""The door's kind of run for a trigger: a dry run is a ``try`` (BLD-1: the one routine run a
+	draft agent allows, its owner's test), every other trigger a ``routine``."""
+	return "try" if trigger == DRY_RUN else "routine"
+
+
 def _admit_and_count(routine: str, agent: str, run_user: str, trigger: str):
 	"""``door.admit``, then the hourly count. The door first, so a start the door refuses (agents
 	paused, access lost, a draft agent, the day's budget used) uses none of the routine's hourly
 	starts; a start the hourly count refuses gives its admission back (``_refund``), so it uses no
 	run of the day's budget either."""
-	receipt = door.admit(agent, run_user, kind="routine")
+	receipt = door.admit(agent, run_user, kind=door_kind(trigger))
 	try:
 		_count_start(routine)
 	except Exception:
@@ -426,6 +447,9 @@ def _drive(run: str, token: str | None = None) -> None:
 	model_calls = cint(row.model_calls)
 	exceptions = _loads(row.exceptions_json) or []
 	summary_line = None
+	# SLC-RC2 "Try it": reads and think steps run for real; the plan is prepared at the first
+	# write step and the run ends there. No write step runs, no notice is sent.
+	test = row.trigger == DRY_RUN
 	# The broker, the memory tools and the document triggers read both flags
 	# (``user_agents.agent_context``): this call is a routine step of this agent.
 	previous = (frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent)
@@ -446,7 +470,11 @@ def _drive(run: str, token: str | None = None) -> None:
 				return
 			spec = step_registry.STEPS[step_row["step"]]
 			todo = [(step_row, spec)]
-			if spec.kind == "commit" and plan.snapshot(state)[1] is None:
+			writes = spec.kind == "commit" or spec.writes
+			if test and writes:
+				# A test stops at its first write: only the plan, never the write itself.
+				todo = []
+			if writes and plan.snapshot(state)[1] is None:
 				# Before the first write: prepare every change once (and ask, when set).
 				todo.insert(0, ({"step_no": step_row.get("step_no"), "step": PREPARE}, PREPARE_SPEC))
 			for this_row, this_spec in todo:
@@ -464,20 +492,36 @@ def _drive(run: str, token: str | None = None) -> None:
 					model_calls=model_calls,
 					exceptions=exceptions,
 					job_token=token,
+					test=test,
 				)
 				outcome = _run_step(ctx, this_row, this_spec)
 				model_calls = ctx.model_calls
 				summary_line = ctx.summary_line or summary_line
 				if outcome != "ok":
 					return
+			if test and writes:
+				break
 		final = frappe.db.get_value(RUN, run, ["status", "job_token"], as_dict=True)
 		if final.status == "running" and final.job_token == token:
+			if test:
+				_finish(run, "completed", _with_notes(state, _test_line(state, summary_line)))
+				return
 			summary_line = _with_notes(state, summary_line)
 			_finish(run, "completed", summary_line)
 			if summary_line:
 				_notify_done(run, summary_line)
 	finally:
 		frappe.flags.in_agent_routine, frappe.flags.agent_routine_agent = previous
+
+
+def _test_line(state: dict, line: str | None) -> str:
+	"""How a dry run ends: it changed nothing, then each line of the plan it prepared (or the
+	run's own closing line when there was nothing to change)."""
+	_no, snap = plan.snapshot(state)
+	will = [w for w in (snap or {}).get("will") or [] if isinstance(w, str)]
+	if not (snap or {}).get("items"):
+		will = [line] if line else []
+	return " ".join([_(TEST_DONE), *will])
 
 
 def _paused(run: str) -> bool:
@@ -503,7 +547,8 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	"""Build every change the write steps from here on will make (``steps.plan.build``) and
 	keep it as the run's plan. "Ask me first" (read fresh) with changes: ask and park. No
 	change: the writes write nothing and the run ends "Nothing to change."."""
-	ask = bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
+	# A test run never asks: it ends right after this step (SLC-RC2).
+	ask = not ctx.test and bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
 	before = len(ctx.exceptions)
 	entries = plan.build(ctx)
 	snapshot = {
@@ -672,6 +717,10 @@ def decide_gate(request, decision: str, approve: bool) -> dict:
 def _check_writer(ctx: S.StepContext) -> str:
 	"""Who a write step writes as: the routine owner (who is the run person), who may still
 	use the agent; after "Ask me first", only once that owner approved the run."""
+	if ctx.test:
+		# Fail closed: the runner never runs a write step in a test; if one gets here anyway,
+		# nothing is written.
+		raise S.StepError("test_run", _(TEST_NOT_WRITTEN))
 	owner = frappe.db.get_value(ROUTINE, ctx.routine, "routine_owner")
 	if ctx.run_user != owner:
 		raise S.StepError("not_owner", _(NOT_OWNER))
@@ -720,6 +769,7 @@ def retry(run: str, by: str) -> str:
 	existing, waiting = _claim_start(row.routine, key)
 	if existing:
 		return existing
+	_keep_waiting(row.trigger, waiting)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
@@ -803,7 +853,12 @@ def _finish(
 	if ctx is not None:
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
-	switched_off = _count_failures(run, status)
+	count = True
+	if frappe.db.get_value(RUN, run, "trigger") == DRY_RUN:
+		# A test run neither counts to the switch-off nor resets it, and sends no notice: the
+		# person who tried it reads the result where they tried it (run view, chat).
+		count, notify = False, False
+	switched_off = count and _count_failures(run, status)
 	if switched_off:
 		# One notice on the third failure: the routine is off now (M-114).
 		_notify_switched_off(run, error)

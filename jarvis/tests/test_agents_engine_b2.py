@@ -157,6 +157,124 @@ class TestStartOrder(EngineCase):
 		self.assertEqual(self.starts_this_hour(), before)
 
 
+# Item 3 and SLC-RC2: "Try it" (a dry run) and the draft agent
+
+
+class TestTryIt(EngineCase):
+	def notices(self) -> int:
+		return frappe.db.count("Notification Log", {"for_user": OWNER})
+
+	def writes_of(self, run) -> int:
+		return frappe.db.count("Jarvis Agent Write", {"provenance_name": run})
+
+	def test_a_dry_run_prepares_the_plan_and_writes_nothing(self):
+		routine = self.routine(self.list_step(), self.write_step(), ask_first=1)
+		before = self.notices()
+		run = self.run_now(routine, trigger=runner.DRY_RUN)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertTrue(row.error.startswith(runner.TEST_DONE), row.error)
+		self.assertIn("Will create 2 ToDo drafts.", row.error)
+		self.assertFalse(row.approval_request, "a test never asks, even with Ask me first")
+		self.assertEqual(self.todos(), 2)
+		self.assertEqual(self.writes_of(run), 0)
+		self.assertEqual([s.step for s in self.steps_of(run)], ["erp.list", runner.PREPARE])
+		state = json.loads(row.state_json)
+		self.assertEqual(len(state[S.GATE_KEY]["2"]["items"]), 2)
+		self.assertEqual(state.get(S.COMMITTED_KEY), [])
+		self.assertEqual(self.notices(), before, "a test sends no notice")
+
+	def test_a_dry_run_never_sends_the_owner_notice(self):
+		routine = self.routine(
+			self.list_step(), ("notify.owner", {"template": "Found {count}.", "input_from": "todos"})
+		)
+		before = self.notices()
+		run = self.run_now(routine, trigger=runner.DRY_RUN)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(self.notices(), before)
+		notice = self.steps_of(run)[-1]
+		out = json.loads(notice.output_json)
+		self.assertEqual((out["sent_to"], out["test"], out["text"]), (None, True, "Found 2."))
+
+	def test_a_failed_dry_run_does_not_count_to_the_switch_off(self):
+		routine = self.routine(("erp.list", {"doctype": "Item Price", "fields": ["name"]}, "prices"))
+		before = self.notices()
+		run = self.run_now(routine, trigger=runner.DRY_RUN)
+		self.assertEqual(self.run_row(run).status, "failed")
+		self.assertEqual(self.failed_runs(routine), 0)
+		self.assertEqual(self.notices(), before)
+		# A real failure still counts.
+		self.run_now(routine)
+		self.assertEqual(self.failed_runs(routine), 1)
+
+	def test_a_dry_run_leaves_a_waiting_real_run_alone(self):
+		run, request = self.park()
+		routine = self.run_row(run).routine
+		with self.assertRaises(runner.RoutineBusy) as raised:
+			runner.start(routine, trigger=runner.DRY_RUN, run_user=OWNER)
+		self.assertEqual(str(raised.exception), runner.WAITS_FOR_ANSWER)
+		self.assertEqual(self.run_row(run).status, "waiting_approval")
+		self.assertEqual(frappe.db.get_value("Jarvis Approval Request", request, "status"), "Pending")
+
+	def test_a_write_in_a_test_run_is_refused_if_it_is_ever_reached(self):
+		ctx = S.StepContext(
+			run="x",
+			routine="x",
+			title="",
+			agent=self.agent.name,
+			run_user=OWNER,
+			step_no=2,
+			label="",
+			state={},
+			max_items=50,
+			max_model_calls=60,
+			model_calls=0,
+			test=True,
+		)
+		with self.assertRaises(S.StepError) as raised:
+			runner._check_writer(ctx)
+		self.assertEqual(raised.exception.code, "test_run")
+
+	def test_the_door_kind_of_each_trigger(self):
+		self.assertEqual(runner.door_kind(runner.DRY_RUN), "try")
+		for trigger in ("manual", "schedule", "document_event"):
+			self.assertEqual(runner.door_kind(trigger), "routine")
+
+
+class TestDraftAgentTry(EngineCase):
+	def setUp(self):
+		super().setUp()
+		self.draft = self.make_agent(agent_name="Draft bot", tools_json=self.agent.tools_json, is_draft=1)
+		self.forget_budget(self.draft.name)
+		self.draft_routine = self.routine(self.list_step(), self.write_step(), agent=self.draft.name)
+
+	def test_the_owner_may_try_a_routine_of_a_draft(self):
+		run = self.run_now(self.draft_routine, trigger=runner.DRY_RUN)
+		row = self.run_row(run)
+		self.assertEqual(row.status, "completed", row.error)
+		self.assertTrue(row.error.startswith(runner.TEST_DONE))
+		self.assertEqual(self.todos(), 2)
+		self.assertEqual(door.runs_today(self.draft.name, OWNER), 1, "a try counts as a run")
+
+	def test_a_real_run_of_a_draft_is_refused_and_counts_nothing(self):
+		for trigger in ("manual", "schedule", "document_event"):
+			with self.subTest(trigger=trigger), self.assertRaisesRegex(frappe.PermissionError, "draft"):
+				if trigger != "manual":
+					frappe.db.set_value(ROUTINE, self.draft_routine, "enabled", 1)
+				runner.start(self.draft_routine, trigger=trigger, run_user=OWNER)
+		self.assertFalse(frappe.db.exists(RUN, {"routine": self.draft_routine}))
+		self.assertEqual(door.runs_today(self.draft.name, OWNER), 0)
+
+	def test_a_retry_of_a_try_stays_a_try(self):
+		run = runner.start(self.draft_routine, trigger=runner.DRY_RUN, run_user=OWNER)
+		frappe.db.set_value(RUN, run, "status", "failed")
+		again = runner.retry(run, OWNER)
+		self.assertEqual(self.run_row(again).trigger, runner.DRY_RUN)
+		runner.execute(again)
+		self.assertEqual(self.todos(), 2)
+
+
 # The inherited runner tests run in their own module, not again here.
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:
 	setattr(EngineCase, _name, None)
