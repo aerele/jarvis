@@ -79,7 +79,10 @@ def stand_in(**over) -> frappe._dict:
 
 def framework_of(row, browser: bool = False) -> str:
 	tools = user_agents.effective_tools(row)
-	return agent_persona.framework(row, tools=tools, browser=browser, computer=COMPUTER_TOOLS <= set(tools))
+	# The 13-rule block (goals): the size checks measure the longest house rules.
+	return agent_persona.framework(
+		row, tools=tools, browser=browser, computer=COMPUTER_TOOLS <= set(tools), goals=True
+	)
 
 
 def scannable(text: str) -> str:
@@ -1515,7 +1518,7 @@ class TestWhereThingsAreAndResearch(AbilityCase):
 		conf = {} if search is None else {"computer_search": search}
 		with SiteOffers(computer_on=available), patch.dict(frappe.conf, conf):
 			return agent_persona.framework(
-				row, tools=self.SETTINGS if tools is None else tools, computer=computer
+				row, tools=self.SETTINGS if tools is None else tools, computer=computer, goals=True
 			)
 
 	def test_the_budget_decision_of_2026_12_06(self):

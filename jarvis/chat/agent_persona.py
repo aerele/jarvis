@@ -214,8 +214,9 @@ HOUSE_RULES = _numbered(HOUSE_RULE_LINES)
 HOUSE_RULES_NO_GOALS = _numbered(line for line in HOUSE_RULE_LINES if line != GOALS)
 
 
-def house_rules(goals: bool = True) -> str:
-	"""The house rules block: HR-13 (goals) only when the goal tools reach the agent."""
+def house_rules(goals: bool = False) -> str:
+	"""The house rules block: HR-13 (goals) only when the goal tools reach the agent. The default
+	is without (fail closed): only the push passes the real gate."""
 	return HOUSE_RULES if goals else HOUSE_RULES_NO_GOALS
 
 
@@ -314,7 +315,7 @@ def compose(
 	computer: bool = False,
 	web: str = "",
 	skills: bool = False,
-	goals: bool = True,
+	goals: bool = False,
 ) -> str:
 	"""The agent's whole body: the framework sections, then the owner's part (the brief and the
 	company notes, ``owner_text``). ``web``: ``search`` (search and the page reader), ``read``
@@ -422,7 +423,13 @@ def owner_part_problems(instructions: str, company_notes: str = "") -> list[str]
 
 
 def framework(
-	row, *, tools: list[str], browser: bool = False, computer: bool = False, web: str = "", goals: bool = True
+	row,
+	*,
+	tools: list[str],
+	browser: bool = False,
+	computer: bool = False,
+	web: str = "",
+	goals: bool = False,
 ) -> str:
 	"""The framework sections joined, in their fixed order, as one text ending in a newline.
 	``tools`` is the agent's effective tool list (``user_agents.effective_tools``)."""
@@ -437,7 +444,7 @@ def sections(
 	browser: bool = False,
 	computer: bool = False,
 	web: str = "",
-	goals: bool = True,
+	goals: bool = False,
 ) -> list[str]:
 	have = set(tools)
 	parts = [

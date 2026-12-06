@@ -30,7 +30,7 @@ Ask the reminder tone, then show this week's overdue list."""
 def body_of(row, skills: bool = False) -> str:
 	tools = user_agents.effective_tools(row)
 	computer = set(user_agents.COMPUTER_TOOLS) <= set(tools)
-	return agent_persona.compose(row, tools=tools, computer=computer, web="search", skills=skills)
+	return agent_persona.compose(row, tools=tools, computer=computer, web="search", skills=skills, goals=True)
 
 
 class TestBriefShape(FrappeTestCase):
@@ -88,7 +88,7 @@ class TestBriefShape(FrappeTestCase):
 			body = body_of(row, skills=True)
 			tools = user_agents.effective_tools(row)
 			computer = set(user_agents.COMPUTER_TOOLS) <= set(tools)
-			framework = agent_persona.framework(row, tools=tools, computer=computer, web="search")
+			framework = agent_persona.framework(row, tools=tools, computer=computer, web="search", goals=True)
 		self.assertTrue(body.startswith(framework))
 		order = [
 			body.index(agent_persona.HOUSE_RULES),

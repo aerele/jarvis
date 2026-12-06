@@ -159,6 +159,19 @@ class TestHouseRuleFollowsTheTools(FrappeTestCase):
 		self.assertIn(agent_persona.GOALS, on)
 		self.assertLess(len(off), len(on))
 
+	def test_the_defaults_leave_rule_13_out(self):
+		# L4: fail closed; only the push passes the real gate.
+		self.assertEqual(agent_persona.house_rules(), agent_persona.HOUSE_RULES_NO_GOALS)
+		agent = stand_in()
+		tools = user_agents.effective_tools(agent)
+		with SiteOffers():
+			self.assertEqual(
+				agent_persona.compose(agent, tools=tools),
+				agent_persona.compose(agent, tools=tools, goals=False),
+			)
+			self.assertNotIn(agent_persona.GOALS, agent_persona.framework(agent, tools=tools))
+			self.assertNotIn(agent_persona.GOALS, "\n".join(agent_persona.sections(agent, tools=tools)))
+
 
 class TestGoalSync(UserAgentCase):
 	"""The push: the three names and HR-13 together, only through the gate."""
