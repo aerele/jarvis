@@ -236,3 +236,37 @@ class TestRunMethod(FrappeTestCase):
 		# Fail-open: an empty blocklist blocks nothing.
 		_set_blocklist("")
 		self.assertEqual(run_method("frappe.ping"), "pong")
+
+
+class TestRunMethodEmailBlock(FrappeTestCase):
+	"""SEC-4 (M-041): a user agent never sends e-mail through run_method."""
+
+	def _as_agent(self, level="Custom"):
+		from unittest.mock import patch
+
+		return patch(
+			"jarvis.tools.run_method._level_methods.level_of_context", return_value=(True, level)
+		)
+
+	def test_an_agent_cannot_send_mail_by_dotted_path(self):
+		for path in (
+			"frappe.core.doctype.communication.email.make",
+			"frappe.email.doctype.email_queue.email_queue.send_now",
+			"frappe.email.queue.flush",
+		):
+			with self.subTest(path=path), self._as_agent(), self.assertRaises(PermissionDeniedError) as ctx:
+				run_method(path, {"recipients": "a@example.com"})
+			self.assertEqual(str(ctx.exception), "This agent cannot send e-mail.")
+
+	def test_an_agent_cannot_send_mail_by_document_method(self):
+		with self._as_agent(), self.assertRaises(PermissionDeniedError) as ctx:
+			run_method("send_emails", doctype="Newsletter", name="x")
+		self.assertEqual(str(ctx.exception), "This agent cannot send e-mail.")
+
+	def test_the_main_assistant_is_not_blocked_by_the_agent_rule(self):
+		from jarvis.tools import run_method as module
+
+		self.assertTrue(module._sends_email("frappe.core.doctype.communication.email.make", None))
+		with self.assertRaises(Exception) as ctx:
+			run_method("jarvis.no_such.method")
+		self.assertNotEqual(str(ctx.exception), module.EMAIL_REFUSED)
