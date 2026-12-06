@@ -544,6 +544,9 @@ class TestDeterministicRoutines(_Base):
 		)
 		from jarvis.agents import telegram_cards
 
+		# The shared test site can hold live chat cards other suites committed; the sweep would
+		# count them. Dropped inside this test's transaction, so only routine cards are left.
+		frappe.db.delete(CARD, {"routine_run": ["is", "not set"], "status": ["in", telegram_cards.LIVE]})
 		frappe.db.set_value(
 			CARD, {"routine_run": ["is", "set"]}, "expires_at", now_datetime() - timedelta(minutes=1)
 		)
