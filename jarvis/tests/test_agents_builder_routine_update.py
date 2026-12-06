@@ -2,7 +2,9 @@
 ``save_routine`` with new steps (or a template) AND ``routine`` (its id, or its exact title on
 that agent) update that routine instead of making a second one. Only the person's own routine
 on an agent they own; the same sealed confirm card as a create, saying it CHANGES the routine;
-the routine keeps its id, run history and web address, and is saved switched off."""
+the routine keeps its id, run history and web address, and is saved switched off.
+
+Also: a failed "Try it" gives the model the run's own per-item errors (``reasons``)."""
 
 from __future__ import annotations
 
@@ -198,3 +200,37 @@ class TestUpdateFromTheMainChat(UpdateCase):
 			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
 		)
 		self.assertEqual(message, routine_store.IN_PROGRESS)
+
+
+class TestTryReasons(base.BuilderCase):
+	def test_reasons_are_the_errors_only_short_and_at_most_five(self):
+		exceptions = [
+			{
+				"step_no": 2,
+				"item": 0,
+				"input": {"customer": "Secret Co"},
+				"errors": ["output does not match any input item"],
+			},
+			{
+				"step_no": 2,
+				"item": 1,
+				"input": {"customer": "Secret Co"},
+				"errors": ["output does not match any input item"],
+			},
+			{"step_no": 3, "item": 0, "errors": ["x" * 400]},
+			{"step_no": 4, "code": "changed", "errors": "one line"},
+			*({"step_no": 5, "errors": [f"e{i}"]} for i in range(6)),
+		]
+		lines = builder._try_reasons(exceptions)
+		self.assertEqual(len(lines), builder.MAX_TRY_REASONS)
+		self.assertEqual(lines[0], "Step 2: output does not match any input item", "the same line once")
+		self.assertLessEqual(max(len(line) for line in lines), builder.TRY_REASON)
+		self.assertEqual(lines[2], "Step 4: one line")
+		self.assertNotIn("Secret Co", json.dumps(lines), "never an item's values")
+		self.assertEqual(builder._try_reasons(None), [])
+
+	def test_the_failed_note_says_to_save_again_with_this_routine(self):
+		note = builder.TRY_FAILED.format("r-1")
+		self.assertIn("save_routine", note)
+		self.assertIn("routine=r-1", note)
+		self.assertNotIn("\u2014", note)

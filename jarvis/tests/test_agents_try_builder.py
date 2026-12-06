@@ -46,8 +46,11 @@ class TestBuilderTry(t.TryCase):
 		run = self.tool(routine=routine)["run"]
 		runner.execute(run)
 		out = self.tool(run=run)
-		self.assertEqual((out["status"], out["note"]), ("failed", builder.TRY_FAILED))
+		self.assertEqual((out["status"], out["note"]), ("failed", builder.TRY_FAILED.format(routine)))
 		self.assertTrue(out["error"])
+		# The run's own per-item errors ride along (none here: the step itself failed).
+		self.assertIsInstance(out["reasons"], list)
+		self.assertIn(f"routine={routine}", out["note"], "save again with this routine to change it")
 
 	def test_only_ever_a_dry_run(self):
 		routine = self.writer()

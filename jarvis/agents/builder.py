@@ -909,9 +909,16 @@ TRY_STARTED = (
 )
 TRY_RUNNING = "Still running. Call try_routine with this run again in a few seconds."
 TRY_DONE = "Tell the person in plain words what the routine would do. Nothing was changed."
-TRY_FAILED = "The test stopped. Fix the routine with the person, save it and try again."
+TRY_FAILED = (
+	"The test stopped. Fix the steps with the person (see error and reasons), then call save_routine "
+	"again with routine={0}: that changes this routine. Then try it again."
+)
 TRY_NOT_STARTED = "The test did not start. Nothing was changed."
 MAX_TRY_CHANGES = 10
+# The run's own per-item errors (``exceptions_json``) for the model: a few short lines, the
+# error text only (never the item's values), the same text the run view shows its owner.
+MAX_TRY_REASONS = 5
+TRY_REASON = 200
 
 
 def try_routine(routine=None, run=None) -> dict:
@@ -983,8 +990,16 @@ def _try_result(user: str, run: str) -> dict:
 	}
 	if not out["finished"]:
 		return {**out, "note": _(TRY_RUNNING)}
+	reasons = _try_reasons(dto.get("exceptions"))
 	if dto["status"] != "completed":
-		return {**out, "error": dto.get("error") or "", "note": _(TRY_FAILED)}
+		return {
+			**out,
+			"error": dto.get("error") or "",
+			"reasons": reasons,
+			"note": _(TRY_FAILED).format(dto["routine"]),
+		}
+	if reasons:
+		out["reasons"] = reasons  # items the test set aside, and why
 	return {
 		**out,
 		"result": test.get("sentence") or "",
@@ -996,6 +1011,23 @@ def _try_result(user: str, run: str) -> dict:
 		"summary": dto.get("error") or "",
 		"note": _(TRY_DONE),
 	}
+
+
+def _try_reasons(exceptions) -> list[str]:
+	"""Up to ``MAX_TRY_REASONS`` different lines, each "Step n: error" cut at ``TRY_REASON``."""
+	lines: list[str] = []
+	for entry in exceptions if isinstance(exceptions, list) else []:
+		if not isinstance(entry, dict):
+			continue
+		no = entry.get("step_no")
+		errors = entry.get("errors") or []
+		for error in [errors] if isinstance(errors, str) else errors:
+			line = _one_line(f"Step {no}: {error}" if no else error, TRY_REASON)
+			if line and line not in lines:
+				lines.append(line)
+			if len(lines) >= MAX_TRY_REASONS:
+				return lines
+	return lines
 
 
 _NOT_SAVED = "Nothing is saved."
