@@ -181,6 +181,11 @@ _THROWAWAY_LABEL_PREFIXES = (
 THROWAWAY_GRACE_HOURS = 1
 
 
+def is_throwaway_label(label) -> bool:
+	"""True for a session label one of the bench's throwaway minters uses."""
+	return isinstance(label, str) and label.startswith(_THROWAWAY_LABEL_PREFIXES)
+
+
 def rotate_dormant_sessions() -> dict:
 	"""Hourly cron: free idle conversations' agent sessions, reap abandoned
 	empty chats, and reap orphaned throwaway sessions. Returns a summary dict
@@ -236,16 +241,19 @@ def rotate_dormant_sessions() -> dict:
 
 
 def _report_unanswered_deletes(summary: dict) -> None:
-	"""One Error Log when deletes timed out and none succeeded in the whole run.
+	"""One Error Log when deletes timed out and the run got nowhere: none succeeded, or
+	the run hit its deadline (slow keys re-selected first every hour would starve it).
 
 	A timed-out delete usually still finishes in the agent, and the next run confirms
-	it as "not found", so a timeout alone is not logged per key. A run where nothing
-	got through is a real fault and is reported once."""
+	it as "not found", so a timeout alone is not logged per key."""
 	done = summary["sessions_freed"] + summary["empty_reaped"] + summary["orphans_reaped"]
-	if summary["timeouts"] and not done:
+	if summary["timeouts"] and (not done or summary.get("stopped") == "deadline"):
 		frappe.log_error(
 			title="session_lifecycle: sessions.delete timed out",
-			message=f"{summary['timeouts']} delete(s) timed out and none succeeded in this run.",
+			message=(
+				f"{summary['timeouts']} delete(s) timed out, {done} succeeded, "
+				f"run stopped: {summary.get('stopped') or 'no'}."
+			),
 		)
 
 
@@ -427,8 +435,7 @@ def _grace_ms(entry: dict) -> int:
 	conservative ORPHAN_GRACE_HOURS. See _THROWAWAY_LABEL_PREFIXES for why the
 	split is safe. An absent or non-string label falls through to the long
 	grace."""
-	label = entry.get("label") or ""
-	if isinstance(label, str) and label.startswith(_THROWAWAY_LABEL_PREFIXES):
+	if is_throwaway_label(entry.get("label")):
 		return THROWAWAY_GRACE_HOURS * 3600 * 1000
 	return ORPHAN_GRACE_HOURS * 3600 * 1000
 
@@ -528,16 +535,17 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 
 
 # Failures that repeat for every key: the site cannot reach the agent's route, or the
-# agent cannot reach its own gateway. A bare "refused (HTTP 401)." is the route itself
-# refusing (signature, auth, missing route); a per-key refusal carries the gateway's text.
+# agent cannot reach its own gateway. A bare 401 is the route refusing this site's
+# signature, a bare 404 or 405 a route the agent does not have. Any other refusal
+# (a 403 gate block, a 5xx) may be about one key, so it never stops the run.
 _UNREACHABLE_MARKERS = (
 	"gateway connect failed",
-	"gateway connect timed out",
+	"connect timed out",
 	"the agent route request failed",
 	"the agent is not configured",
 	"no plugin signing key",
 )
-_BARE_ROUTE_REFUSAL = re.compile(r"refused \(http \d{3}\)\.")
+_BARE_ROUTE_REFUSAL = re.compile(r"refused \(http (401|404|405)\)\.")
 
 
 def _delete_failure_kind(message: str) -> str:
