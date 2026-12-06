@@ -330,7 +330,7 @@ class TestScheduleWords(unittest.TestCase):
 		)
 		self.assertEqual(schedule_text.words("0 * * * *", tz="America/New_York", own_tz=own)[0], "Every hour")
 		self.assertEqual(
-			schedule_text.words("0 9 * * 1,3", tz="America/New_York", own_tz=own)[0],
+			schedule_text.words("0 9 * * 1-3", tz="America/New_York", own_tz=own)[0],
 			"On a custom schedule",
 		)
 
@@ -1232,14 +1232,14 @@ class TestRoutineSaveCard(CardCase):
 			"agent": self.agent.name,
 			"title": "Twice a week",
 			"steps": [{"step": "erp.list", "out": "n", "params": {"doctype": "Note", "fields": ["name"]}}],
-			"trigger": {"type": "schedule", "cron": "0 9 * * 1,3"},
+			"trigger": {"type": "schedule", "cron": "0 9 * * 1-3"},
 		}
 		card, _sealed, _token = self.parked("save_routine", args)
 		trigger = card["trigger"]
 		self.assertEqual(trigger["text"], "On a custom schedule")
 		self.assertEqual(trigger["schedule_text"], "On a custom schedule")
 		self.assertIs(trigger["schedule_custom"], True)
-		self.assertEqual(trigger["cron"], "0 9 * * 1,3", "the raw text stays beside it for the small line")
+		self.assertEqual(trigger["cron"], "0 9 * * 1-3", "the raw text stays beside it for the small line")
 
 	def test_a_time_zone_is_named_only_when_it_is_not_the_persons_own(self):
 		own = schedule_text.own_timezone()

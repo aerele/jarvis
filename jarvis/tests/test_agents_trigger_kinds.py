@@ -327,7 +327,7 @@ class TestStoredRoutineWords(KindsCase):
 		self.assertTrue(frappe.db.get_value(ROUTINE, state, "next_run_at"))  # its next check
 		with _as(OWNER):
 			dto = api_routines.get_routine(state)["data"]
-		self.assertEqual(dto["trigger"]["when"], self_routines.OTHER_STARTS["state_reached"])
+		self.assertEqual(dto["trigger"]["when"], "When a ToDo reaches the state you set")
 		self.assertIsNone(dto["next_run_at"])
 		scheduled = self.routine(trigger_type="schedule", cron="0 9 * * *", timezone="Asia/Kolkata")
 		with _as(OWNER):
@@ -340,7 +340,7 @@ class TestStoredRoutineWords(KindsCase):
 		with _as(OWNER):
 			items = self_routines.list_routines(self.agent.name, OWNER)
 		item = next(i for i in items if i["routine"] == state)
-		self.assertEqual((item["when"], item["next_run"]), (self_routines.OTHER_STARTS["state_reached"], ""))
+		self.assertEqual((item["when"], item["next_run"]), ("When a ToDo reaches the state you set", ""))
 
 	def test_switching_on_a_state_routine_from_chat_names_no_next_run(self):
 		name = self.state_routine()

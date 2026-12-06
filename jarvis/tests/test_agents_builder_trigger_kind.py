@@ -151,7 +151,7 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 			).insert(ignore_permissions=True)
 		self.addCleanup(frappe.db.delete, "Holiday List", {"name": HOLIDAYS})
 		self.addCleanup(frappe.db.delete, "Holiday", {"parent": HOLIDAYS})
-		trigger = {"type": "schedule", "cron": "0 9 * * 1,3", "skip_holidays": 1, "holiday_list": HOLIDAYS}
+		trigger = {"type": "schedule", "cron": "0 9 * * 1-3", "skip_holidays": 1, "holiday_list": HOLIDAYS}
 		card, _sealed, _token = self.parked(
 			"save_routine",
 			{"agent": self.agent.name, "title": "Twice", "steps": NOTE_STEPS, "trigger": trigger},
@@ -160,7 +160,7 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 		self.assertEqual(card["trigger"]["holidays"], f"Skips the holidays in {HOLIDAYS}")
 		text = telegram_cards.self_card_text(card)
 		self.assertIn(f"Skips the holidays in {HOLIDAYS}", text)
-		self.assertIn(f"Schedule: 0 9 * * 1,3 ({card['trigger']['timezone']})", text)
+		self.assertIn(f"Schedule: 0 9 * * 1-3 ({card['trigger']['timezone']})", text)
 		self.assertTrue(card["trigger"]["timezone"], "a schedule card always names its zone")
 
 	def test_an_update_from_a_schedule_to_manual_says_both_and_clears_the_schedule(self):

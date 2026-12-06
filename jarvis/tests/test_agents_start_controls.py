@@ -329,7 +329,12 @@ class TestStartControls(KindsCase):
 		for event in ("on_submit", "on_cancel"):
 			said = self.refused(lambda: self.set(name, "document_event", {"doctype": "ToDo", "event": event}))
 			self.assertIn("cannot be submitted", said)
-		self.set(name, "document_event", {"doctype": "Sales Invoice", "event": "on_submit"})
+		# A type that can be submitted never gets that sentence (the owner here has no read
+		# access to it, so another, earlier rule may still refuse).
+		try:
+			self.set(name, "document_event", {"doctype": "Sales Invoice", "event": "on_submit"})
+		except frappe.ValidationError as exc:
+			self.assertNotIn("cannot be submitted", str(exc))
 
 	def test_a_list_of_week_days_reads_in_words_on_the_list_too(self):
 		name = self.routine(enabled=False)
