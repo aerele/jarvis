@@ -956,7 +956,9 @@ for _mail_doctype, _mail_event in (
 	("Email Domain", "before_validate"),
 	("Email Digest", "before_validate"),
 	("Process Statement Of Accounts", "before_validate"),
+	("Email Campaign", "before_validate"),
 	("Auto Repeat", "before_validate"),
+	("Payment Request", "before_validate"),
 ):
 	_merge_doc_event(
 		doc_events.setdefault(_mail_doctype, {}),

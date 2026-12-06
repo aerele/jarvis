@@ -97,6 +97,29 @@ class TestAgentMailBackstop(FrappeTestCase):
 			_agent_mail.guard_mail_doc(frappe._dict(doctype="Auto Repeat", notify_by_email=0))
 			with self.assertRaises(PermissionDeniedError):
 				_agent_mail.guard_mail_doc(frappe._dict(doctype="Auto Repeat", notify_by_email=1))
+			with self.assertRaises(PermissionDeniedError):
+				_agent_mail.guard_mail_doc(frappe._dict(doctype="Email Campaign"))
+
+	def test_a_payment_request_that_mails_its_link_is_refused_at_submit(self):
+		# ERPNext queues frappe.sendmail itself as a job on submit: stopped at the submit.
+		def request(**values):
+			base = {
+				"doctype": "Payment Request",
+				"docstatus": 1,
+				"payment_request_type": "Inward",
+				"payment_channel": "Email",
+				"mute_email": 0,
+			}
+			return frappe._dict({**base, **values})
+
+		with _agent_scope():
+			with self.assertRaises(PermissionDeniedError):
+				_agent_mail.guard_mail_doc(request())
+			_agent_mail.guard_mail_doc(request(mute_email=1))  # muted: no mail
+			_agent_mail.guard_mail_doc(request(docstatus=0))  # a draft: no mail yet
+			_agent_mail.guard_mail_doc(request(payment_request_type="Outward"))
+			_agent_mail.guard_mail_doc(request(payment_channel="Phone"))
+		_agent_mail.guard_mail_doc(request())  # a person submits it from Desk
 
 	def test_the_hooks_do_nothing_outside_an_agent_call(self):
 		_agent_mail.guard_mail_body()
@@ -190,10 +213,37 @@ class TestAgentMailBackstop(FrappeTestCase):
 	def test_the_sanctioned_send_email_tool_is_not_judged(self):
 		seen = []
 		args = {"recipients": "someone@example.com", "subject": "s", "content": "c"}
-		with patch.dict(registry._TOOLS, {"send_email": self._spy(seen)}), _as_agent():
+		with (
+			patch.dict(registry._TOOLS, {"send_email": self._spy(seen)}),
+			patch.object(_agent_mail, "_agent_has", return_value=True),
+			_as_agent(),
+		):
 			registry.dispatch("send_email", args)
 		self.assertEqual(seen, [False])
-		self.assertIsNone(_agent_mail.refusal("send_email", args, True))
+
+	def test_send_email_needs_the_tool_on_the_agents_list(self):
+		from jarvis.chat import user_agents
+
+		args = {"recipients": "someone@example.com", "subject": "s", "content": "c"}
+		context = frappe._dict(agent="sec4-agent", routine=False, channel=False)
+		with patch.object(user_agents, "agent_context", return_value=context):
+			# The agent row is gone (or never had the tool): refused.
+			self.assertEqual(_agent_mail.refusal("send_email", args, True), REFUSED)
+			with (
+				patch.object(_agent_mail, "_agent_row", return_value=frappe._dict(name="sec4-agent")),
+				patch.object(user_agents, "effective_tools", return_value=["get_list"]),
+			):
+				self.assertEqual(_agent_mail.refusal("send_email", args, True), REFUSED)
+			with (
+				patch.object(_agent_mail, "_agent_row", return_value=frappe._dict(name="sec4-agent")),
+				patch.object(user_agents, "effective_tools", return_value=["send_email"]),
+			):
+				self.assertIsNone(_agent_mail.refusal("send_email", args, True))
+		# A confirmed card (no session key) was judged at park.
+		with patch.object(user_agents, "agent_context", return_value=None):
+			self.assertIsNone(_agent_mail.refusal("send_email", args, True))
+		# The main assistant is never judged.
+		self.assertIsNone(_agent_mail.refusal("send_email", args, False))
 
 	def test_a_routine_step_runs_in_the_scope(self):
 		seen = []

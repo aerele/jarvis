@@ -8,13 +8,17 @@ never judged here.
   and before a card is parked: a write tool that names a mail record type anywhere in its
   arguments, and a ``run_method`` call that reaches a mail method by any of its names
   (``run_method.agent_refusal``).
-* The backstop does not depend on names. ``tools.registry.dispatch`` (the one place every tool
-  body runs from: the model's call, a confirmed card, a routine step) opens ``agent_scope``
-  around a user agent's tool body. While it is open, the hooks in ``hooks.py`` refuse: every
-  message Frappe builds in this request (``make_email_body_message``, which ``frappe.sendmail``
-  runs before it queues anything, also for a send it hands to a background job), every
-  Email Queue row, an outgoing Communication, and a save of the records that make the site
-  send mail later (Notification, Auto Email Report, Newsletter, ...).
+* The backstop does not depend on the names the call used. ``tools.registry.dispatch`` (the
+  one place every tool body runs from: the model's call, a confirmed card, a routine step)
+  opens ``agent_scope`` around a user agent's tool body. While it is open, the hooks in
+  ``hooks.py`` refuse: every message Frappe builds in this request (``make_email_body_message``,
+  which ``frappe.sendmail`` runs before it queues anything, also for a send it hands to a
+  background job), every Email Queue row, an outgoing Communication, a save of the records that
+  make the site send mail later (Notification, Auto Email Report, Newsletter, ...), and the
+  submit of a Payment Request that would mail its payment link.
+  The scope is NOT carried into background jobs. A controller that queues ``frappe.sendmail``
+  itself as a job builds the message in the worker, out of sight: Payment Request is the one
+  ERPNext case, hence its own rule; any other such code is a known gap.
 
 Mail that is the SITE's own automation stays free: a Notification the customer set up, or a
 document Server Script, that fires on a record the agent saved for a good reason. The backstop
@@ -23,8 +27,11 @@ tells them apart by the call stack: Frappe's own ``evaluate_alert`` or
 Mail sent by any other code during the agent's call, an ERPNext controller included, is
 refused, and the whole call with it.
 
-``send_email`` is Jarvis's own mail tool, with its own card and per-agent switch (the e-mail
-extra, M-143 Q2) and the routine step ``erp.send_email``: it is not judged here.
+``send_email`` is Jarvis's own mail tool and the routine step ``erp.send_email``: always a
+confirm card in chat, the routine's own approval in a run. It runs outside the backstop. The
+name layer lets an agent call it only when the agent's tool list holds it
+(``user_agents.effective_tools``, read from the agent row, not from the runtime); a per-agent
+e-mail switch (PICK-2, M-058) is not built yet.
 """
 
 from __future__ import annotations
@@ -39,7 +46,7 @@ from frappe.utils import cint
 from jarvis.exceptions import PermissionDeniedError
 
 EMAIL_REFUSED = "This agent cannot send e-mail."
-# Jarvis's own mail tool: gated by its card and the agent's e-mail extra, not by this module.
+# Jarvis's own mail tool: gated by its card and the agent's tool list, outside the backstop.
 SANCTIONED_TOOLS = frozenset({"send_email"})
 # Record types that send or queue mail, or set up mail the site sends later. A type missing on
 # this site (an ERPNext one without ERPNext) is harmless here.
@@ -57,6 +64,7 @@ MAIL_DOCTYPES = frozenset(
 		"Email Domain",
 		"Email Digest",
 		"Process Statement Of Accounts",
+		"Email Campaign",
 	}
 )
 _MAIL_LOWER = frozenset(name.casefold() for name in MAIL_DOCTYPES)
@@ -70,10 +78,10 @@ _AUTOMATION_CODES = None
 def refusal(tool: str, args, agent: bool | None = None) -> str | None:
 	"""The sentence when a user agent's call would send mail by name, else None.
 	``agent`` is the caller's ``_own_records.in_agent()`` when it has it already."""
-	if tool in SANCTIONED_TOOLS or not isinstance(args, dict):
+	if not isinstance(args, dict) or not (agent if agent is not None else _in_agent()):
 		return None
-	if not (agent if agent is not None else _in_agent()):
-		return None
+	if tool in SANCTIONED_TOOLS:
+		return None if _agent_has(tool) else EMAIL_REFUSED
 	if tool == "run_method":
 		from jarvis.tools.run_method import agent_refusal
 
@@ -99,6 +107,24 @@ def is_mail_doctype(doctype) -> bool:
 	from jarvis.tools._doctype_name import canonical_doctype
 
 	return isinstance(doctype, str) and canonical_doctype(doctype).strip().casefold() in _MAIL_LOWER
+
+
+def _agent_has(tool: str) -> bool:
+	"""Whether the agent this call acts for has ``tool`` on its list. A confirmed card runs
+	with no session key: it was judged at park, where the key was there, so it passes."""
+	from jarvis.chat import user_agents
+
+	context = user_agents.agent_context()
+	if context is None:
+		return True
+	row = _agent_row(context.agent)
+	return bool(row) and tool in user_agents.effective_tools(row)
+
+
+def _agent_row(name):
+	from jarvis.chat import user_agents
+
+	return frappe.db.get_value(user_agents.DOCTYPE, name, "*", as_dict=True) if name else None
 
 
 def _in_agent() -> bool:
@@ -149,7 +175,21 @@ def guard_mail_doc(doc, method=None, *args, **kwargs) -> None:
 		return
 	if doc.doctype == "Auto Repeat" and not cint(doc.get("notify_by_email")):
 		return
+	if doc.doctype == "Payment Request" and not _mails_payment_link(doc):
+		return
 	raise PermissionDeniedError(EMAIL_REFUSED)
+
+
+def _mails_payment_link(doc) -> bool:
+	"""ERPNext mails an Inward Payment Request's link on submit, from a job it queues
+	(``frappe.sendmail`` itself is the job), so only the submit can be stopped here."""
+	flags = getattr(doc, "flags", None) or frappe._dict()
+	return (
+		cint(doc.get("docstatus")) == 1
+		and doc.get("payment_request_type") == "Inward"
+		and doc.get("payment_channel") != "Phone"
+		and not (cint(doc.get("mute_email")) or flags.get("mute_email"))
+	)
 
 
 def _outgoing(doc) -> bool:
