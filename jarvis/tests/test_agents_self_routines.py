@@ -330,6 +330,27 @@ class TestWhoMay(SelfRoutineCase):
 		self.assertEqual(str(caught.exception), self_routines.MAIN_CHAT)
 		self.assertIn("save_routine with no action", self_routines.MAIN_CHAT)
 
+	def test_the_main_chat_refusal_envelope_is_a_redirect_without_an_admin_hint(self):
+		# Break: kind not_fixable plus "ask your administrator" contradicted the how-to sentence.
+		_agent_run_ctx.clear_session_key()
+		with _as(OWNER):
+			result = api._dispatch_and_wrap("propose_routine", {"action": "list"}, False)
+		error = result["error"]
+		self.assertEqual(error["message"], self_routines.MAIN_CHAT)
+		self.assertEqual(error["kind"], "fixable")
+		self.assertNotIn("administrator", error.get("hint", "").lower())
+		self.assertEqual(error.get("hint", ""), "")
+
+	def test_other_permission_refusals_keep_their_kind_and_hint(self):
+		_agent_run_ctx.clear_session_key()
+		with (
+			_as(OWNER),
+			patch.object(self_routines, "person_scope", side_effect=PermissionDeniedError("nope")),
+		):
+			result = api._dispatch_and_wrap("propose_routine", {"action": "list"}, False)
+		self.assertEqual(result["error"]["kind"], "not_fixable")
+		self.assertIn("administrator", result["error"]["hint"])
+
 	def test_an_unknown_action_is_refused(self):
 		conv = self.thread()
 		r, token, _c = self.call("save_routine", {"action": "approve", "routine": self.mine}, conv=conv)

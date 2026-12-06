@@ -514,6 +514,16 @@ class RoutineNotReportError(InvalidArgumentError):
 	envelope_code = "InvalidArgumentError"
 
 
+class MainChatRoutineRefused(InvalidArgumentError, PermissionDeniedError):
+	"""A routine action that works only in an agent's own chat, called from the main chat.
+	The message says how to add a routine from there, so it is a redirect the model can
+	follow (``jarvis._failure_kind``: FIXABLE) with no "ask your administrator" hint. Still a
+	``PermissionDeniedError`` for callers that catch one; the wire code is
+	``InvalidArgumentError``."""
+
+	envelope_code = "InvalidArgumentError"
+
+
 class FefoScopeRefused(InvalidArgumentError):
 	"""``run_report`` refused the call at the FEFO scope gate. A subclass only so a snapshot
 	reload can tell a context refusal (keep the snapshot) from a definite one; the wire

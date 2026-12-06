@@ -36,7 +36,7 @@ from jarvis.agents import (
 	step_words,
 )
 from jarvis.chat import user_agents
-from jarvis.exceptions import PermissionDeniedError
+from jarvis.exceptions import MainChatRoutineRefused, PermissionDeniedError
 
 ROUTINE = "Jarvis Routine"
 READ_ACTIONS = ("list", "runs")
@@ -99,7 +99,7 @@ def person_scope(refusal: str = NOT_HERE) -> frappe._dict:
 
 	context = user_agents.agent_context()
 	if context is None and refusal == NOT_HERE:
-		raise PermissionDeniedError(MAIN_CHAT)
+		raise MainChatRoutineRefused(MAIN_CHAT)
 	if context is None or not context.agent or context.routine:
 		raise PermissionDeniedError(refusal)
 	if context.get("channel"):
