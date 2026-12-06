@@ -17,7 +17,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, routine_store, runner, schedule_text, step_registry
+from jarvis.agents import access, routine_store, runner, schedule_text, start_controls, step_registry
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 ROUTINE = "Jarvis Routine"
@@ -297,11 +297,13 @@ def list_steps() -> dict:
 
 START_KINDS = ("manual", "schedule", "document_event", "state_reached", "webhook", "app_event")
 # The settings each kind takes in ``set_routine_start`` (and shows in ``get_routine_start``).
+# ``repeat, time, days, day_of_month`` (a simple schedule) and ``rows`` (a simple condition)
+# are the screen's shapes (wave 18, ``start_controls``); ``cron`` and ``condition`` the raw ones.
 START_SETTINGS = {
 	"manual": (),
-	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list"),
-	"document_event": ("doctype", "event", "condition"),
-	"state_reached": ("doctype", "condition"),
+	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list", *start_controls.SCHEDULE_KEYS),
+	"document_event": ("doctype", "event", "condition", "rows"),
+	"state_reached": ("doctype", "condition", "rows"),
 	"webhook": ("fields",),
 	"app_event": (
 		"app",
@@ -340,6 +342,19 @@ NO_KIND = "Pick how the routine starts: {0}."
 NOT_A_SETTING = "These settings do not fit this start: {0}."
 NOT_TEXT = "The setting {0} must be text."
 LOST_AGENT = "You cannot use this agent any more."
+BOTH_WHEN = "Send the schedule either as cron or as the simple schedule, not both."
+BOTH_CONDITION = "Send the condition either as rows or as condition, not both."
+NO_HOLIDAY_LIST = "The holiday list {0} was not found."
+
+
+class _Keep:
+	"""A start column the save keeps as stored (filled in under the lock, ``_settle``)."""
+
+	def __repr__(self) -> str:
+		return "KEEP"
+
+
+KEEP = _Keep()
 
 
 @frappe.whitelist(methods=["POST"])
@@ -359,7 +374,15 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	and the read and app checks of switching on run now too. A change saves the routine
 	SWITCHED OFF in the same locked save (as the builder's update does), so the person tries
 	it and switches it on again; the same settings again change nothing. Refused while a run
-	is queued, running or waiting. ``data``: StartDTO."""
+	is queued, running or waiting. ``data``: StartDTO.
+
+	Screen shapes (wave 18): a schedule as ``repeat, time, days, day_of_month`` (instead of
+	``cron``), a condition as ``rows`` ``[{field, op, value}]`` (instead of ``condition``),
+	an app event as ``app, action, args``. A schedule with neither ``cron`` nor the simple
+	keys keeps its stored cron, and a record start with neither ``condition`` nor ``rows``
+	keeps its stored condition, when the routine already starts that way (the same record
+	type for a condition): so a custom value the screen cannot show survives a save of the
+	other settings. ``rows: []`` clears the condition."""
 	refuse_in_tool_dispatch()  # a person's own action, never a tool's
 	user = frappe.session.user
 	row = _own_start_row(name, user)
@@ -367,8 +390,7 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 		frappe.throw(_(LOST_AGENT), frappe.PermissionError)
 	if kind not in START_KINDS:
 		frappe.throw(_(NO_KIND).format(", ".join(START_KINDS)))
-	values = _start_values(kind, _settings_of(settings))
-	_check_start(kind, values, row.agent, user)
+	values = _start_values(kind, _settings_of(settings), user)
 	from jarvis.chat import txn
 
 	# The same order as a start (``runner._claim_start``): the routine row first, then its runs
@@ -383,6 +405,8 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 		frappe.throw(_(runner.NOT_FOUND), frappe.PermissionError)  # deleted in between
 	if busy:
 		frappe.throw(_(routine_store.IN_PROGRESS))
+	_settle(kind, values, row)
+	_check_start(kind, values, row.agent, user)
 	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
 		return get_routine_start(name)
 	routine_store.save_routine(values, owner=user, name=name, switch_off=True)
@@ -411,6 +435,34 @@ def make_routine_secret(name: str) -> dict:
 	return {"ok": True, "data": trigger_webhook.rotate_secret(name, user)}
 
 
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_start_fields(name: str, doctype: str) -> dict:
+	"""The fields of record type ``doctype`` a simple condition of the caller's own routine
+	may use: ``data``: ``{doctype, label, submittable, fields: [{fieldname, label, kind,
+	options?, link_doctype?}], operators: [{op, label, value, kinds, starts}], max_rows,
+	max_list_values, max_text}``. Only the shape, never a value of any record. A type the
+	caller cannot read, a missing one and one a routine may not start from get the same
+	words."""
+	user = frappe.session.user
+	_own_start_row(name, user)
+	return {"ok": True, "data": start_controls.fields_view(doctype, user)}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def get_start_apps(name: str) -> dict:
+	"""The apps that can start the caller's own routine: ``data``: ``{apps: [{key, label,
+	actions: [{id, label, description, args: [{name, label, kind, required, help,
+	options?}]}]}], every_minutes, max_on_per_person}``. The agent's apps the caller has
+	connected and ready, each with its safe read actions (``start_controls.apps_view``)."""
+	user = frappe.session.user
+	row = _own_start_row(name, user)
+	if not access.may_use(row.agent, user):
+		frappe.throw(_(LOST_AGENT), frappe.PermissionError)
+	return {"ok": True, "data": start_controls.apps_view(row.agent, user)}
+
+
 def _own_start_row(name: str, user: str):
 	"""The routine's start columns when ``user`` owns it. A missing routine and another
 	person's (a template shared with ``user`` included) get the same words."""
@@ -425,10 +477,13 @@ def _start_dto(row) -> dict:
 	"""StartDTO: ``{name, kind, enabled, when, busy, schedule, record_event, state, app_event,
 	webhook}``. Each section holds the stored values when the routine starts that way, else
 	empty values. ``webhook.url`` is the full address once a secret was made; the secret itself
-	is never here."""
+	is never here. The screen's shapes (wave 18): ``schedule.simple`` and ``filter`` of
+	``record_event`` and ``state`` (``start_controls.schedule_view`` / ``condition_view``),
+	``schedule.site_timezone``."""
 	from jarvis.agents import trigger_webhook
 
 	kind = row.trigger_type or "manual"
+	user = frappe.session.user
 	config = _config(row.trigger_config)
 	condition = _condition(row.event_condition)
 	schedule = kind == "schedule"
@@ -446,15 +501,19 @@ def _start_dto(row) -> dict:
 			"holiday_list": row.holiday_list if schedule else None,
 			"text": _schedule_words(row),
 			"next_run_at": row.next_run_at if schedule else None,
+			"simple": start_controls.schedule_view(row.cron, row.timezone) if schedule else None,
+			"site_timezone": schedule_text.own_timezone(),
 		},
 		"record_event": {
 			"doctype": row.event_doctype if kind == "document_event" else None,
 			"event": row.event if kind == "document_event" else None,
 			"condition": condition if kind == "document_event" else None,
+			"filter": _filter(row, kind, "document_event", user),
 		},
 		"state": {
 			"doctype": row.event_doctype if kind == "state_reached" else None,
 			"condition": condition if kind == "state_reached" else None,
+			"filter": _filter(row, kind, "state_reached", user),
 		},
 		"app_event": {k: config.get(k) for k in START_SETTINGS["app_event"]} if kind == "app_event" else {},
 		"webhook": {
@@ -464,6 +523,12 @@ def _start_dto(row) -> dict:
 			"fields": list(config.get("fields") or []) if kind == "webhook" else [],
 		},
 	}
+
+
+def _filter(row, kind: str, section: str, user: str) -> dict | None:
+	if kind != section:
+		return None
+	return start_controls.condition_view(row.event_doctype, row.event_condition, kind, user)
 
 
 def _settings_of(raw) -> dict:
@@ -478,26 +543,48 @@ def _settings_of(raw) -> dict:
 	return value
 
 
-def _start_values(kind: str, settings: dict) -> dict:
+def _start_values(kind: str, settings: dict, user: str) -> dict:
 	"""Every start column for ``kind``: its own from ``settings``, the rest cleared, so a
-	setting of the old kind never stays behind to trip the new kind's rules."""
+	setting of the old kind never stays behind to trip the new kind's rules. A column the
+	settings leave to keep is ``KEEP`` until ``_settle``."""
 	unknown = sorted(set(settings) - set(START_SETTINGS[kind]))
 	if unknown:
 		frappe.throw(_(NOT_A_SETTING).format(", ".join(unknown)))
 	values = dict.fromkeys(_START_COLUMNS)
 	values.update({"trigger_type": kind, "skip_holidays": 0})
 	if kind == "schedule":
+		simple = [k for k in start_controls.SCHEDULE_KEYS if k in settings]
+		if simple and "cron" in settings:
+			frappe.throw(_(BOTH_WHEN))
+		if simple:
+			cron = start_controls.cron_from_simple(settings)
+		else:
+			cron = _text(settings, "cron") if "cron" in settings else KEEP
+		raw_cron = "cron" in settings
 		values.update(
 			{
-				"cron": _text(settings, "cron"),
-				"timezone": _text(settings, "timezone"),
+				"cron": cron,
+				# The raw cron path stays as it was (no zone means the site's); the screen's
+				# paths keep the stored zone when none is sent.
+				"timezone": _text(settings, "timezone") if "timezone" in settings or raw_cron else KEEP,
 				"holiday_list": _text(settings, "holiday_list"),
 				"skip_holidays": 1 if _truthy(settings.get("skip_holidays") or 0) else 0,
 			}
 		)
 	elif kind in ("document_event", "state_reached"):
 		values["event_doctype"] = _text(settings, "doctype")
-		values["event_condition"] = _condition_text(settings.get("condition"))
+		if "rows" in settings and "condition" in settings:
+			frappe.throw(_(BOTH_CONDITION))
+		if "rows" in settings:
+			if settings["rows"] and not values["event_doctype"]:
+				frappe.throw(_("Pick the kind of record first."))
+			values["event_condition"] = start_controls.condition_from_rows(
+				values["event_doctype"], settings["rows"], kind, user
+			)
+		elif "condition" in settings:
+			values["event_condition"] = _condition_text(settings.get("condition"))
+		else:
+			values["event_condition"] = KEEP
 		if kind == "document_event":
 			values["event"] = _text(settings, "event")
 	elif kind == "webhook":
@@ -505,6 +592,28 @@ def _start_values(kind: str, settings: dict) -> dict:
 	elif kind == "app_event":
 		values["trigger_config"] = _settings_text({k: v for k, v in settings.items() if v is not None})
 	return values
+
+
+def _settle(kind: str, values: dict, row) -> None:
+	"""Fill the kept columns from ``row`` (the routine as committed, read under the lock), and
+	keep the stored text when the new value tests the same thing, so an unchanged save
+	changes nothing (no switch off, no new version)."""
+	same_kind = (row.trigger_type or "manual") == kind
+	if kind == "schedule":
+		if values["cron"] is KEEP:
+			if not (same_kind and row.cron):
+				frappe.throw(_("Pick when the routine runs."))
+			values["cron"] = row.cron
+		elif same_kind and row.cron and " ".join(str(row.cron).split()) == values["cron"]:
+			values["cron"] = row.cron
+		if values["timezone"] is KEEP:
+			values["timezone"] = row.timezone if same_kind else None
+	if kind in ("document_event", "state_reached"):
+		same_type = same_kind and row.event_doctype == values["event_doctype"]
+		if values["event_condition"] is KEEP:
+			values["event_condition"] = row.event_condition if same_type else None
+		elif same_type and start_controls.same_condition(row.event_condition, values["event_condition"]):
+			values["event_condition"] = row.event_condition
 
 
 def _settings_text(value: dict) -> str:
@@ -524,12 +633,18 @@ def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
 		from jarvis.agents import triggers
 
 		triggers.validate_condition(values["event_doctype"], values["event_condition"], user)
+	if kind == "schedule" and values["skip_holidays"] and values["holiday_list"]:
+		# the engine reads the list's dates as the system; a name that is not there skips nothing
+		known = frappe.db.exists("DocType", "Holiday List")
+		if not (known and frappe.db.exists("Holiday List", values["holiday_list"])):
+			frappe.throw(_(NO_HOLIDAY_LIST).format(values["holiday_list"]))
 	if kind == "app_event":
 		from jarvis.agents import trigger_apps
 
 		config = trigger_apps.config_of(values["trigger_config"])
 		if all(isinstance(config.get(k), str) and config[k].strip() for k in ("app", "action")):
 			trigger_apps._check_app(agent, user, config)
+			start_controls.check_app_args(user, config)
 
 
 def _text(settings: dict, key: str) -> str | None:

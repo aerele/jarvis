@@ -686,10 +686,21 @@ def _check_field(meta, field: str, owner: str) -> None:
 	if field in READABLE_SYSTEM_FIELDS:
 		return
 	df = meta.get_field(field)
-	if not df or df.fieldtype in UNTESTABLE_TYPES or df.hidden or field.startswith("_"):
+	# The active workflow's state field is hidden on the form (Frappe makes it so) but shown
+	# as the record's status, so it may be tested; its permlevel is still checked below.
+	hidden = df and df.hidden and field != workflow_state_field(meta.name)
+	if not df or df.fieldtype in UNTESTABLE_TYPES or hidden or field.startswith("_"):
 		raise ConditionError(f"Field not allowed: {field}")
 	if (df.permlevel or 0) not in meta.get_permlevel_access("read", user=owner):
 		raise ConditionError(f"Field not readable by the routine owner: {field}")
+
+
+def workflow_state_field(doctype: str | None) -> str | None:
+	"""The state field of ``doctype``'s active workflow, else None (Frappe's cached lookup)."""
+	from frappe.model.workflow import get_workflow_name, get_workflow_state_field
+
+	name = get_workflow_name(doctype) if doctype else None
+	return get_workflow_state_field(name) if name else None
 
 
 NUMBER_TYPES = frozenset(("Int", "Long Int", "Float", "Currency", "Percent", "Rating", "Duration", "Check"))

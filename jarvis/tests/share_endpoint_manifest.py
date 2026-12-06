@@ -280,6 +280,8 @@ _unrelated(
     list_steps
     get_routine_start
     set_routine_start
+    get_start_fields
+    get_start_apps
     make_routine_secret
     """,
 )
