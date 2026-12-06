@@ -225,13 +225,12 @@ def start(
 	existing, waiting = _claim_start(routine, key)
 	if existing:
 		return existing
-	_count_start(routine)
 	step_rows = _routine_steps(routine)
 	step_registry.check_steps(step_rows, agent=row.agent)
 	# {{today}} and {{person.x}} are filled once, into the run's own copy (design 1f).
 	step_rows = placeholders.fill_run(step_rows, run_user)
 	step_registry.check_filled(step_rows)
-	receipt = door.admit(row.agent, run_user, kind="routine")
+	receipt = _admit_and_count(routine, row.agent, run_user, trigger)
 	state = {
 		S.STEPS_KEY: step_rows,
 		S.COMMITTED_KEY: [],
@@ -292,9 +291,23 @@ def _starts_key(routine: str) -> str:
 	return frappe.cache.make_key(STARTS_KEY.format(routine=routine, hour=hour))
 
 
+def _admit_and_count(routine: str, agent: str, run_user: str, trigger: str):
+	"""``door.admit``, then the hourly count. The door first, so a start the door refuses (agents
+	paused, access lost, a draft agent, the day's budget used) uses none of the routine's hourly
+	starts; a start the hourly count refuses gives its admission back (``_refund``), so it uses no
+	run of the day's budget either."""
+	receipt = door.admit(agent, run_user, kind="routine")
+	try:
+		_count_start(routine)
+	except Exception:
+		_refund(receipt)
+		raise
+	return receipt
+
+
 def _count_start(routine: str) -> None:
-	"""At most ``MAX_STARTS_PER_HOUR`` starts per routine per clock hour. Counted before
-	``door.admit``, so a refused start uses no run of the budget. Fails closed."""
+	"""At most ``MAX_STARTS_PER_HOUR`` starts per routine per clock hour, counted after
+	``door.admit`` (``_admit_and_count``). Fails closed."""
 	from redis.exceptions import RedisError
 
 	key = _starts_key(routine)
@@ -707,11 +720,10 @@ def retry(run: str, by: str) -> str:
 	existing, waiting = _claim_start(row.routine, key)
 	if existing:
 		return existing
-	_count_start(row.routine)
 	old = _state(row)
 	rows = old.get(S.STEPS_KEY) or []
 	step_registry.check_steps(rows, agent=routine.agent)
-	receipt = door.admit(routine.agent, by, kind="routine")
+	receipt = _admit_and_count(row.routine, routine.agent, by, row.trigger)
 	start_no = cint(row.current_step)
 	before = {
 		(r.get("out") or "").strip()

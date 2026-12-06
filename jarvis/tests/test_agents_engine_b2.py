@@ -109,6 +109,54 @@ class TestPauseInsideARun(EngineCase):
 		self.assertEqual(self.todos(), 4)
 
 
+# Item 2: the door first, then the hourly count
+
+
+class TestStartOrder(EngineCase):
+	def setUp(self):
+		super().setUp()
+		self.routine_name = self.routine(self.list_step())
+		key = runner._starts_key(self.routine_name)
+		self.addCleanup(lambda: frappe.cache.delete(key))
+		frappe.cache.delete(key)
+
+	def starts_this_hour(self) -> int:
+		raw = frappe.cache.get(runner._starts_key(self.routine_name))
+		return int(raw.decode() if isinstance(raw, bytes) else raw or 0)
+
+	def test_a_start_the_door_refuses_uses_no_hourly_start(self):
+		self.pause()
+		for _i in range(3):
+			with self.assertRaises(user_agents.AgentsPausedError):
+				runner.start(self.routine_name, trigger="manual", run_user=OWNER)
+		self.assertEqual(self.starts_this_hour(), 0)
+		self.assertFalse(frappe.db.exists(RUN, {"routine": self.routine_name}))
+
+	def test_a_used_up_budget_uses_no_hourly_start(self):
+		with patch.object(door, "DEFAULT_MAX_RUNS", 0), self.assertRaises(door.RunBudgetUsedError):
+			runner.start(self.routine_name, trigger="manual", run_user=OWNER)
+		self.assertEqual(self.starts_this_hour(), 0)
+
+	def test_a_start_the_hourly_count_refuses_gives_its_run_back(self):
+		with patch.object(runner, "MAX_STARTS_PER_HOUR", 1):
+			first = runner.start(self.routine_name, trigger="manual", run_user=OWNER)
+			frappe.db.set_value(RUN, first, "status", "completed")  # one run at a time
+			with self.assertRaises(frappe.ValidationError) as raised:
+				runner.start(self.routine_name, trigger="manual", run_user=OWNER)
+		self.assertEqual(str(raised.exception), runner.TOO_OFTEN)
+		self.assertEqual(door.runs_today(self.agent.name, OWNER), 1)
+		self.assertEqual(self.starts_this_hour(), 2)
+
+	def test_a_retry_counts_in_the_same_order(self):
+		run = runner.start(self.routine_name, trigger="manual", run_user=OWNER)
+		frappe.db.set_value(RUN, run, "status", "failed")
+		before = self.starts_this_hour()
+		self.pause()
+		with self.assertRaises(user_agents.AgentsPausedError):
+			runner.retry(run, OWNER)
+		self.assertEqual(self.starts_this_hour(), before)
+
+
 # The inherited runner tests run in their own module, not again here.
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:
 	setattr(EngineCase, _name, None)
