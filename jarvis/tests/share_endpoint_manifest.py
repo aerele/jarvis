@@ -206,6 +206,18 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.site_templates.api",
+	"Site templates the caller owns or that are shared with them (TPL-2): keyed by template name and session user, owner-only for changes, the same not-found words for anyone else; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    list_templates
+    get_template
+    set_template_access
+    delete_template
+    export_template
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.stacks.api",
 	"Stacks the caller owns or that are shared with them, and the stacks one agent uses (M-126 pins): keyed by agent name, stack name and session user, owner-only for changes; no conversation lookup, so shared chat identifiers grant no authority.",
 	"""

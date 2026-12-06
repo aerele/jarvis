@@ -62,6 +62,12 @@ POST_ONLY = (
 	"jarvis.chat.pending_actions.operator_settle",
 	"jarvis.chat.custom_skills_api.create_custom_skill",
 	"jarvis.chat.custom_skills_api.update_custom_skill",
+	# site templates (TPL-2 S1): reads too, they hold another person's brief and skills
+	"jarvis.agents.site_templates.api.list_templates",
+	"jarvis.agents.site_templates.api.get_template",
+	"jarvis.agents.site_templates.api.set_template_access",
+	"jarvis.agents.site_templates.api.delete_template",
+	"jarvis.agents.site_templates.api.export_template",
 )
 
 # endpoint -> kwargs; each must refuse at dispatch depth > 0 before doing anything.
@@ -459,3 +465,43 @@ class TestRoutineRunEndpointsInsideATool(FrappeTestCase):
 		start.assert_not_called()
 		retry.assert_not_called()
 		stop.assert_not_called()
+
+
+class TestTemplateEndpointsInsideATool(FrappeTestCase):
+	"""Site templates (TPL-2 S1, design 7): every endpoint, reads included, refuses inside a
+	tool call before it reads anything, and ``run_method`` never reaches one."""
+
+	ENDPOINTS = (
+		("list_templates", {}),
+		("get_template", {"name": "zz-no-template"}),
+		("set_template_access", {"name": "zz-no-template", "visibility": "Private", "access": []}),
+		("delete_template", {"name": "zz-no-template"}),
+		("export_template", {"name": "zz-no-template"}),
+	)
+
+	def test_template_endpoints_refuse_inside_a_tool(self):
+		from jarvis.agents.site_templates import api as template_api
+		from jarvis.tests._user_agent_helpers import OWNER, _as
+		from jarvis.tests.test_part3_security import _ensure_user
+
+		_ensure_user(OWNER, ["Jarvis User"])
+		with (
+			patch("jarvis.tools.registry.in_tool_dispatch", return_value=True),
+			patch("jarvis.agents.site_templates.store.readable_row") as read,
+			patch("jarvis.agents.site_templates.store.owned_doc") as owned,
+			_as(OWNER),
+		):
+			for name, kwargs in self.ENDPOINTS:
+				with self.subTest(fn=name), self.assertRaises(frappe.PermissionError) as raised:
+					getattr(template_api, name)(**kwargs)
+				self.assertIn("inside a tool", str(raised.exception))
+		read.assert_not_called()
+		owned.assert_not_called()
+
+	def test_run_method_never_reaches_a_template_endpoint(self):
+		for name, kwargs in self.ENDPOINTS:
+			method = f"jarvis.agents.site_templates.api.{name}"
+			with self.subTest(method=method), patch("frappe.call") as call:
+				with self.assertRaises(PermissionDeniedError):
+					run_method(method, kwargs)
+				call.assert_not_called()

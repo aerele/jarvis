@@ -24,6 +24,9 @@ VISIBILITY_PRIVATE = "Private"
 VISIBILITY_SHARED = "Shared"
 # Never a share target: these reach every user, or no real person.
 _NEVER_SHARE = frozenset({"Guest", "All", "Administrator"})
+# The site template stamp (templates design 2c): a display stamp only, written once when the
+# builder makes the agent from a template (``flags.template_stamp`` on the insert), never after.
+TEMPLATE_STAMP_FIELDS = ("template_id", "template_version")
 
 # A change to one of these changes what the runtime holds, so it is pushed again.
 SYNC_FIELDS = (
@@ -581,6 +584,11 @@ class JarvisUserAgent(NotRenamable, Document):
 				self.set(field, before.get(field))
 			elif field != "agent_id":
 				self.set(field, "Pending" if field == "sync_status" else None)
+		for field in TEMPLATE_STAMP_FIELDS:
+			if before:
+				self.set(field, before.get(field))
+			elif not self.flags.template_stamp:
+				self.set(field, None)
 
 	def _mark_pending(self):
 		if not self.is_new() and self._sync_changed():
