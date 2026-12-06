@@ -111,7 +111,7 @@
 <script setup>
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
-// asks the panel for the runs Dialog. The row order is set on each read and stays put while one is switched. A row is a clock, its title, a muted line (Paused, or when
+// asks the panel for the runs Dialog. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Paused, or when
 // it runs), its Switch and a small menu with Run now, Try it, How it starts (a Dialog) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
@@ -164,9 +164,11 @@ const rank = (list) =>
 		.map((r, i) => ({ r, i }))
 		.sort((a, b) => paused(a.r) - paused(b.r) || nextAt(a.r) - nextAt(b.r) || a.i - b.i)
 		.map((x) => x.r.name);
-// The order is worked out when the list is read, not on every change: switching a routine on or
-// off keeps its row where it is, so a wrong click is easy to put right.
+// The order is worked out once, when this agent's routines first load, and kept for as long as the
+// page stays on that agent: a reload after a switch, a save or a run never moves a row, so a wrong
+// click is easy to put right. A routine that is new since then goes at the end.
 const order = ref([]);
+let orderedFor = null;
 const sorted = computed(() => {
 	const byName = new Map(routines.value.map((r) => [r.name, r]));
 	const known = order.value.filter((n) => byName.has(n));
@@ -178,7 +180,10 @@ const shown = computed(() => (expanded.value ? sorted.value : sorted.value.slice
 async function load() {
 	try {
 		setIfChanged(routines, (await api.listRoutines(props.agent.name)) || []);
-		order.value = rank(routines.value);
+		if (orderedFor !== props.agent.name) {
+			order.value = rank(routines.value);
+			orderedFor = props.agent.name;
+		}
 		error.value = "";
 	} catch (e) {
 		error.value = errMessage(e);

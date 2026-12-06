@@ -519,4 +519,28 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		// paused routines sort last on a read, but a toggle is not a read
 		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
 	});
+
+	it("a reload with a different server order leaves the rows where they were", async () => {
+		const w = await mountTwo();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		api.setRoutineEnabled.mockResolvedValue(
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: "2026-12-03 09:00:00" })
+		);
+		// the server now lists Beta first and Alpha paused, and has one new routine
+		api.listRoutines.mockResolvedValue([
+			routine("b", { title: "Beta", enabled: 1, next_run_at: "2026-12-04 09:00:00" }),
+			routine("n", { title: "Newest", enabled: 1, next_run_at: "2026-12-01 09:00:00" }),
+			routine("a", { title: "Alpha", enabled: 0, next_run_at: null }),
+		]);
+		await w.findAll("input.toggle")[0].setValue(false);
+		await w.setProps({ tick: 1 });
+		await flushPromises();
+		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);
+		await w.find("[data-view-all]").trigger("click");
+		const all = w
+			.findAll("[data-section='routines'] .truncate.text-base")
+			.map((n) => n.text())
+			.filter((t) => ["Alpha", "Beta", "Newest"].includes(t));
+		expect(all).toEqual(["Alpha", "Beta", "Newest"]);
+	});
 });
