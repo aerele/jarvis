@@ -2721,7 +2721,7 @@ Documents what the code does today (`builder.py`, `tools/try_routine.py`, `tools
 
 | # | Rule | Who decided |
 |---|---|---|
-| RV1 | `Jarvis Routine.version` goes up by 1 in the routine's own save (`JarvisRoutine._bump_version`, so under the lock and in the transaction of every write path: the page, the builder, `set_routine_start`) when its steps (by `step_no`: step id, parsed params, `out`), its start (`trigger_type`, `cron`, `timezone`, `skip_holidays`, `holiday_list`, `event_doctype`, `event`, `event_condition`, `trigger_config`; JSON compared by parsed value) or `ask_first` change. It does not move on on/off, a title, a step label, a save with the same content, a web call secret, or a run. A new routine and a copy are 1. A run records the version it started under (`routine_version`) | ASSUMED |
+| RV1 | `Jarvis Routine.version` goes up by 1 in the routine's own save (`JarvisRoutine._bump_version`, so under the lock and in the transaction of every write path: the page, the builder, `set_routine_start`) when its steps (by `step_no`: step id, parsed params, `out`), its start (`trigger_type`, `cron`, `timezone`, `skip_holidays`, `holiday_list`, `event_doctype`, `event`, `event_condition`, `trigger_config`; JSON compared by parsed value), `ask_first`, `agent`, `max_items` or `max_model_calls` (as clamped: empty is the default) or `deliver_to_group` change. It does not move on on/off, a title, a step label, a save with the same content, a web call secret, or a run. A new routine and a copy are 1. A run records the version it started under (`routine_version`) | ASSUMED |
 
 ## Amendments: task goals on the Claude runtime (2026-12-06, wave 15, BASE-11)
 
