@@ -110,7 +110,9 @@ _POOL_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
-def checkout(gateway_url: str, *, wait_s: float | None = None) -> Iterator[AgentSession]:
+def checkout(
+	gateway_url: str, *, wait_s: float | None = None, connect_deadline: float | None = None
+) -> Iterator[AgentSession]:
 	"""Acquire a healthy AgentSession for ``gateway_url``.
 
 	Hands out any free pooled session (healthchecked, reconnected in
@@ -124,6 +126,11 @@ def checkout(gateway_url: str, *, wait_s: float | None = None) -> Iterator[Agent
 	``wait_s``: wait at most this long for a slot at the cap, then raise
 	``AgentUnreachableError`` (code ``pool-wait-timeout``). None (every
 	caller but a quick read) waits as long as it takes.
+
+	``connect_deadline`` (a ``time.monotonic()`` value, quick reads only): a connect this
+	checkout opens must finish by then (``AgentSession.connect``'s ``deadline``). The yielded
+	session carries ``pool_hit``: True when it was a pooled session reused as it was (a stale
+	one may fail on first use; a fresh connect that fails is not worth a retry).
 	"""
 	# A pool hit never calls connect, so a copy restored under another site name on
 	# a shared bench would reuse the real site's sockets. One Single read per checkout.
@@ -131,7 +138,11 @@ def checkout(gateway_url: str, *, wait_s: float | None = None) -> Iterator[Agent
 
 	site_pin.assert_not_copy()
 	group = _get_or_create_group(gateway_url)
-	entry = _acquire_entry(group, wait_s)
+	entry, hit = _acquire_entry(group, wait_s, connect_deadline)
+	try:
+		entry.session.pool_hit = hit
+	except AttributeError:
+		pass  # a stand-in session that takes no attributes (tests)
 	evict_on_exit = False
 	try:
 		yield entry.session
@@ -152,13 +163,16 @@ def checkout(gateway_url: str, *, wait_s: float | None = None) -> Iterator[Agent
 			_close_quietly(entry.session)
 
 
-def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _PooledEntry:
+def _acquire_entry(
+	group: _GatewayGroup, wait_s: float | None = None, connect_deadline: float | None = None
+) -> tuple[_PooledEntry, bool]:
 	"""Claim a free entry, create one below the cap, or wait for a slot.
 
 	Returns an entry already marked ``in_use`` whose session passed the
 	healthcheck (reconnected in place when stale). Raises
 	``AgentUnreachableError`` if a needed connect fails - after
-	releasing the reserved slot so waiters retry. ``wait_s``: see ``checkout``."""
+	releasing the reserved slot so waiters retry. ``wait_s`` and ``connect_deadline``: see
+	``checkout``. Returns ``(entry, pool_hit)``."""
 	deadline = None if wait_s is None else time.monotonic() + wait_s
 	while True:
 		create_new = False
@@ -181,7 +195,7 @@ def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _Pooled
 
 		if create_new:
 			try:
-				sess = _do_connect(group.gateway_url)
+				sess = _do_connect(group.gateway_url, connect_deadline)
 			except BaseException:
 				with group.cond:
 					group.connecting -= 1
@@ -196,7 +210,7 @@ def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _Pooled
 			with group.cond:
 				group.connecting -= 1
 				group.entries.append(new_entry)
-			return new_entry
+			return new_entry, False
 
 		# Healthcheck the claimed entry OUTSIDE the Condition - we own it
 		# (in_use=True), so the slow reconnect never blocks other slots.
@@ -210,7 +224,7 @@ def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _Pooled
 				group.gateway_url,
 				time.monotonic() - entry.last_used,
 			)
-			return entry
+			return entry, True
 		logger.info(
 			"agent_session_pool: stale entry, reconnecting gateway=%s idle_s=%.1f connected=%s",
 			group.gateway_url,
@@ -223,7 +237,7 @@ def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _Pooled
 			# this slot forever: in_use stays True with no notify), so the
 			# close sits INSIDE the same guard as the reconnect.
 			_close_quietly(entry.session)
-			entry.session = _do_connect(group.gateway_url)
+			entry.session = _do_connect(group.gateway_url, connect_deadline)
 		except BaseException:
 			# Reconnect failed: drop the dead entry entirely and free the
 			# slot so a waiter (or retry) can attempt its own connect.
@@ -231,7 +245,7 @@ def _acquire_entry(group: _GatewayGroup, wait_s: float | None = None) -> _Pooled
 				_remove_entry(group, entry)
 				group.cond.notify()
 			raise
-		return entry
+		return entry, False
 
 
 def _get_or_create_group(gateway_url: str) -> _GatewayGroup:
@@ -255,13 +269,18 @@ def _remove_entry(group: _GatewayGroup, entry: _PooledEntry) -> None:
 		pass
 
 
-def _do_connect(gateway_url: str) -> AgentSession:
+def _do_connect(gateway_url: str, deadline: float | None = None) -> AgentSession:
 	"""Open a fresh WS + handshake. Wraps ``AgentSession.connect``
 	for timing visibility - the actual connect logic stays in the
 	client. Phase-level breakdown is logged inside ``_attempt_connect``
 	itself; this just captures the total."""
 	t0 = time.monotonic()
-	sess = AgentSession.connect(gateway_url)
+	# Without a deadline the call is exactly as before (callers and tests rely on it).
+	sess = (
+		AgentSession.connect(gateway_url)
+		if deadline is None
+		else AgentSession.connect(gateway_url, deadline=deadline)
+	)
 	elapsed_ms = int((time.monotonic() - t0) * 1000)
 	logger.info(
 		"agent_session_pool: pool-miss connect gateway=%s total_ms=%d",

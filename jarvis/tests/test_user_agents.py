@@ -597,6 +597,31 @@ class TestSyncMarks(UserAgentCase):
 		self.assertEqual(self.state(row), ("Pending", user_agent_sync.PUSH_AGAIN))
 		again.assert_called_once()
 
+	def test_a_save_after_the_last_build_stays_pending_and_is_pushed_again(self):
+		# F9: the person saves between the last build and the record; their request_sync was
+		# dropped (the job runs). The record must not write Synced on content it never sent.
+		row = self.make_agent(synced=False)
+		real = user_agent_sync._row_stamps
+		calls = []
+
+		def stamps():
+			out = real()
+			calls.append(1)
+			if len(calls) == 2:  # the build after the accepted send: the save lands now
+				frappe.db.set_value(DOCTYPE, row.name, "description", "Saved during the push")
+			return out
+
+		with (
+			self.push() as push,
+			patch.object(user_agent_sync, "_row_stamps", side_effect=stamps),
+			patch.object(frappe.db, "commit"),
+			patch.object(user_agent_sync, "_push_again") as again,
+		):
+			user_agent_sync.run_sync()
+		push.assert_called_once()
+		self.assertEqual(self.state(row), ("Pending", "changed_during_sync"))
+		again.assert_called_once()
+
 	def test_the_record_replays_once_after_a_snapshot_conflict(self):
 		# A save that lands after the record's snapshot makes the guarded update fail (1020,
 		# folded into QueryDeadlockError); the record runs again from a fresh snapshot.
@@ -698,7 +723,7 @@ class TestSyncSweep(UserAgentCase):
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
 		self.running = self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		# The goal tool record agrees with the site here; test_agents_goals covers its drift.
-		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=False))
+		self._start(patch.object(user_agent_sync, "_goals_drift", return_value=""))
 
 	def pending(self, code=""):
 		row = self.make_agent()

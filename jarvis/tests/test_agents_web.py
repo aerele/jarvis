@@ -888,7 +888,8 @@ class TestSearchHardening(WebCase):
 		self.backdate_all(120)
 		self.search(conv, fake)
 		self.assertEqual(self.alerts(), 0)
-		stats = web.web_stats(1)["total"]["searches"]
+		# Two days: the first row is moved 2 hours back, which is yesterday before 02:00.
+		stats = web.web_stats(2)["total"]["searches"]
 		self.assertEqual((stats["busy"], stats["service_down"], stats["refused"]), (2, 0, 2))
 		self.assertEqual(web._used_today(self.agent.name, web.SEARCH), 0)
 

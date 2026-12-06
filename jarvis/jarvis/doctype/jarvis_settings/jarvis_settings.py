@@ -469,20 +469,46 @@ def _stamp_converged_ok(settings, *, is_pool: bool, pushed: bool = False) -> boo
 		fields["llm_pool_synced_at"] = now
 	else:
 		fields["llm_direct_synced_at"] = now
+	# Goal gate, in the same write: only a caller holding the settings it pushed (``pushed``)
+	# records them as applied outright; the others read settings that may be newer than the
+	# apply, so they need the pool admin last accepted (user_agents.goal_pool_fields).
+	fields.update(_goal_pool_fields(settings, pushed=pushed))
 	if not _write_settings_fields(settings, fields):
 		return False
 	_commit_terminal_sync_status()
-	# Goal gate: only a caller holding the settings it pushed (``pushed``) may say the pool
-	# is all Claude plan; the others read settings that may be newer than the apply.
-	_record_goal_pool(settings, may_raise=pushed)
 	return True
 
 
-def _record_goal_pool(settings, *, may_raise: bool = True) -> None:
-	"""BASE-11 goal gate: the pool this apply pushed is the runtime's now (user_agents)."""
-	from jarvis.chat.user_agents import record_pool_applied
+def _goal_pool_fields(settings, *, pushed: bool) -> dict:
+	"""BASE-11 goal gate fields for a stamp (``user_agents.goal_pool_fields``); never raises."""
+	from jarvis.chat import user_agents
 
-	record_pool_applied(settings, may_raise=may_raise)
+	return user_agents.goal_pool_fields(settings, pushed=pushed)
+
+
+def _note_goal_push(settings, *, answered: bool) -> None:
+	"""BASE-11 goal gate around a pool POST: before it, nothing is accepted and a runtime
+	about to change pool no longer holds the recorded one; once admin answered, this pool is
+	the accepted one. Never fails the sync; a write that did not land is logged, since a
+	record left too high before a pool change is the one unsafe outcome."""
+	from jarvis.chat import user_agents
+
+	try:
+		fields = (
+			user_agents.goal_push_answered(settings) if answered else user_agents.goal_push_starting(settings)
+		)
+		landed = _write_settings_fields(settings, fields)
+		if landed:
+			# In a worker: durable before the POST, so a reconcile running meanwhile reads it.
+			_commit_terminal_sync_status()
+	except Exception as e:
+		if _is_write_conflict(e) and _inside_a_save():
+			raise  # the transaction is gone: the save's own writes fail with it
+		landed = False
+	if not landed:
+		import frappe as _frappe
+
+		_frappe.log_error(title="Jarvis: goal gate record not written around a pool push")
 
 
 def _converge_via_admin(
@@ -949,6 +975,7 @@ class JarvisSettings(Document):
 		self._preserve_agent_catalog_state()
 		self._guard_admin_only_fields()
 		self._guard_pause_fields()
+		self._keep_goal_pool_fields()
 		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
@@ -1328,7 +1355,17 @@ class JarvisSettings(Document):
 			# that flips that verdict pushes every agent again.
 			from jarvis.chat.user_agent_sync import on_goal_runtime_changed
 
-			on_goal_runtime_changed(before, self)
+			try:
+				on_goal_runtime_changed(before, self)
+			except Exception as e:
+				# A write conflict (1020 / 1213) has aborted the whole transaction server-side:
+				# the save must fail with it, or it would report "saved" with its writes gone.
+				if _is_write_conflict(e):
+					raise
+				# Anything else never fails an LLM settings save. Safe: the gate compares the
+				# stored record with the current pool (user_agents.pool_applied_ok), so a pool
+				# change already reads "not applied"; the sweep pushes the agents.
+				frappe.log_error(title="Jarvis: goal gate step of a settings save failed")
 		# #731: runs BEFORE the unified-LLM early returns below so a settings save
 		# that both reconfigures the LLM and disables the wiki still scrubs.
 		self._maybe_scrub_wiki_on_disable()
@@ -1441,6 +1478,20 @@ class JarvisSettings(Document):
 					"Only a System Manager can pause or resume agents, with Pause all agents.",
 					frappe.PermissionError,
 				)
+
+	def _keep_goal_pool_fields(self):
+		"""The BASE-11 goal gate fields are written only by the pool stamps and pushes
+		(``user_agents.GOAL_POOL_FIELDS``, with ``frappe.db.set_single_value``), never by a
+		save: a save (REST, Desk, ``frappe.client.set_value``, a server ``doc.save()`` of a doc
+		loaded before a stamp) keeps what is stored. Silent on purpose, unlike the pause
+		guard: a Desk form opened before a stamp sends the old value back, and that save must
+		still work."""
+		from jarvis.chat import user_agents
+
+		for field in user_agents.GOAL_POOL_FIELDS:
+			if self.meta.has_field(field):
+				stored = frappe.db.get_single_value(self.doctype, field, cache=False)
+				self.set(field, stored if isinstance(stored, str) else "")
 
 	def _agent_min_model_flip(self) -> str | None:
 		"""``"on"`` / ``"off"`` when this save flips enforce_agent_min_model, else None."""
@@ -2641,6 +2692,8 @@ def _stamp_pool_applied_ok(settings, result: dict) -> bool:
 		# synchronous sync_pool_now path suppresses that enqueue, so this is
 		# the only clear that covers it (#846 review).
 		"llm_last_apply_fingerprint": "",
+		# BASE-11 goal gate: the runtime holds the pool built from this doc.
+		**_goal_pool_fields(settings, pushed=True),
 	}
 	if not result.get("unchanged"):
 		_synced["last_subscription_status"] = str(result.get("subscription_status") or "")
@@ -2654,7 +2707,6 @@ def _stamp_pool_applied_ok(settings, result: dict) -> bool:
 	# JobTimeoutException can't roll the terminal status back to "pending:", and so
 	# llm_pool_synced_at is durable.
 	_commit_terminal_sync_status()
-	_record_goal_pool(settings)
 	return True
 
 
@@ -2823,6 +2875,7 @@ def _enqueued_sync_via_admin_pool(
 				return
 
 			spec, api_keys, oauth_blobs = build_pool_payload(settings)
+			_note_goal_push(settings, answered=False)
 
 			terminal_written = False
 			try:
@@ -2847,6 +2900,8 @@ def _enqueued_sync_via_admin_pool(
 				# for the */5 reconcile to finish. A missing status (an admin too old
 				# to thread it) defaults to "applied" — its own contract predates this.
 				status = result.get("status") or "applied"
+				if status != "blocked":
+					_note_goal_push(settings, answered=True)
 				if status == "blocked":
 					_write_settings_fields(
 						settings,
@@ -2943,7 +2998,9 @@ def _enqueued_sync_via_admin_pool(
 				# chat_readiness == "Ready" (stamps the success markers on a hit);
 				# otherwise record PENDING (not failed) and let the */5 reconcile
 				# finish it. Only genuine auth/validation/rate-limit stay terminal.
-				if not _converge_via_admin(settings, is_pool=True, pushed=True):
+				# Not pushed=True: the POST may never have reached admin, whose Ready would then
+				# be the OLD pool's (security review F3). The fingerprint rule decides instead.
+				if not _converge_via_admin(settings, is_pool=True):
 					_write_settings_fields(
 						settings,
 						{
@@ -3131,6 +3188,7 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 				handoff = False
 			else:
 				spec, api_keys, oauth_blobs = build_pool_payload(settings)
+				_note_goal_push(settings, answered=False)
 				try:
 					result = (
 						admin_client.post_update_llm_pool(
@@ -3211,6 +3269,8 @@ def sync_pool_now(idempotency_key: str | None = None, force_probe: bool = False)
 					legacy = op is None
 					status = result.get("status") or "applied"
 					outcome = {"apply_operation": op, "resumable": False, "legacy_capability": legacy}
+					if status != "blocked":
+						_note_goal_push(settings, answered=True)
 					if status == "blocked":
 						_write_settings_fields(
 							settings,

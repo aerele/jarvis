@@ -9,6 +9,7 @@ mocked at ``agent_session_pool.checkout``, as the sibling chat tests do.
 from __future__ import annotations
 
 import re
+import time
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -42,6 +43,21 @@ def model(provider="Anthropic", upstream="anthropic", kind="subscription", enabl
 	return frappe._dict(
 		enabled=enabled, credential_type=kind, provider=provider, model="m", accounts=accounts
 	)
+
+
+def record_applied(on: bool = True, settings=None) -> str:
+	"""The goal gate's stored record (Jarvis Settings, F1): the runtime holds ``settings`` (the
+	site's own when None) and it is all Claude plan, or nothing known. Returns the stored value."""
+	if settings is None:
+		frappe.clear_document_cache(user_agents.SETTINGS, user_agents.SETTINGS)
+		settings = frappe.get_cached_doc(user_agents.SETTINGS)
+	value = user_agents.pool_fp(settings) if on else ""
+	frappe.db.set_single_value(user_agents.SETTINGS, user_agents.APPLIED_FP, value, update_modified=False)
+	return value
+
+
+def stored(field: str) -> str:
+	return frappe.db.get_single_value(user_agents.SETTINGS, field, cache=False) or ""
 
 
 class TestGoalTools(FrappeTestCase):
@@ -181,9 +197,9 @@ class TestGoalSync(UserAgentCase):
 		self.conf = self._start(patch.dict(frappe.conf, {}, clear=False))
 		frappe.conf.pop(user_agents.GOALS_CONF, None)
 		self._start(patch.object(user_agent_sync.card, "models_offered", return_value=[]))
-		# L1: the pool's own apply has finished, and no push is recorded yet.
-		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
-		self.addCleanup(frappe.cache.delete_value, user_agents.POOL_APPLIED_KEY)
+		# L1: the pool's own apply has finished (the record names the current pool), and no
+		# push is recorded yet. The test transaction rolls the record back.
+		record_applied()
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.GOALS_SENT_KEY)
 
@@ -253,6 +269,7 @@ class TestGoalSync(UserAgentCase):
 		claude = frappe._dict(models=[model()])
 		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
 		user_agent_sync.on_goal_runtime_changed(claude, mixed)
+		self.assertEqual(stored(user_agents.APPLIED_FP), "")
 		self.assertFalse(user_agents.pool_applied_ok())
 
 	def test_goals_go_out_only_when_the_applied_pool_is_all_claude(self):
@@ -263,12 +280,14 @@ class TestGoalSync(UserAgentCase):
 		# whatever went out before and whatever ``last_sync_status`` says.
 		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
 		frappe.db.set_single_value("Jarvis Settings", "last_sync_status", "ok (old apply)")
-		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
+		record_applied(False)
 		self.assertFalse(has())
-		frappe.cache.delete_value(user_agents.POOL_APPLIED_KEY)
+		# A record of another pool (an older apply, F4) counts as nothing.
+		other = frappe._dict(models=[model(), model(provider="Anthropic", upstream="anthropic")])
+		record_applied(settings=other)
 		self.assertFalse(has())
 		# Never on a pool that is not all Claude plan now, whatever was applied.
-		frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+		record_applied()
 		self.assertFalse(has(runtime_ok=False))
 
 	def test_the_pool_stamps_record_what_their_apply_pushed(self):
@@ -276,25 +295,25 @@ class TestGoalSync(UserAgentCase):
 
 		claude = frappe._dict(models=[model()])
 		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		fp = user_agents.pool_fp(claude)
 		for stamp in (
 			lambda doc: js._stamp_pool_applied_ok(doc, {"status": "applied", "unchanged": True}),
 			lambda doc: js._stamp_converged_ok(doc, is_pool=True, pushed=True),
 		):
+			written = []
 			with (
-				patch.object(js, "_write_settings_fields", return_value=True),
+				patch.object(
+					js, "_write_settings_fields", side_effect=lambda d, f: written.append(f) or True
+				),
 				patch.object(js, "_commit_terminal_sync_status"),
 			):
 				self.assertTrue(stamp(mixed))
-				self.assertFalse(user_agents.pool_applied_ok())
 				self.assertTrue(stamp(claude))
-				self.assertTrue(user_agents.pool_applied_ok())
-			with (
-				patch.object(js, "_write_settings_fields", return_value=False),
-				patch.object(js, "_commit_terminal_sync_status"),
-			):
-				# A stamp that did not land records nothing.
-				self.assertFalse(stamp(mixed))
-				self.assertTrue(user_agents.pool_applied_ok())
+			# In the stamp's own write (one transaction): lowered for mixed, this pool for Claude.
+			self.assertEqual(written[0][user_agents.APPLIED_FP], "")
+			self.assertEqual(written[1][user_agents.APPLIED_FP], fp)
+			self.assertEqual(written[1][user_agents.PUSHED_FP], fp)
+			self.assertIn("last_sync_status", written[1])
 
 	def test_the_gate_refresh_asks_for_one_apply_only_on_an_all_claude_pool(self):
 		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
@@ -314,16 +333,100 @@ class TestGoalSync(UserAgentCase):
 
 		claude = frappe._dict(models=[model()])
 		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		fp = user_agents.pool_fp(claude)
+		written = []
 		with (
-			patch.object(js, "_write_settings_fields", return_value=True),
+			patch.object(js, "_write_settings_fields", side_effect=lambda d, f: written.append(f) or True),
 			patch.object(js, "_commit_terminal_sync_status"),
 		):
-			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
+			# Admin has not accepted this pool from a push: no promotion.
+			frappe.db.set_single_value(user_agents.SETTINGS, user_agents.PUSHED_FP, "", update_modified=False)
 			self.assertTrue(js._stamp_converged_ok(claude, is_pool=True))
-			self.assertFalse(user_agents.pool_applied_ok())
-			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+			# It has (the reconcile finishes a push the worker gave up converging, F1): promoted.
+			frappe.db.set_single_value(user_agents.SETTINGS, user_agents.PUSHED_FP, fp, update_modified=False)
+			self.assertTrue(js._stamp_converged_ok(claude, is_pool=True))
+			# Not all Claude plan: always lowered.
 			self.assertTrue(js._stamp_converged_ok(mixed, is_pool=True))
-			self.assertFalse(user_agents.pool_applied_ok())
+		self.assertNotIn(user_agents.APPLIED_FP, written[0])
+		self.assertEqual(written[1][user_agents.APPLIED_FP], fp)
+		self.assertEqual(written[2][user_agents.APPLIED_FP], "")
+
+	def test_a_late_stamp_of_an_older_pool_never_counts_for_a_new_one(self):
+		# F4: the worker of pool A stamps after a save took the pool to B (mixed, lowered); then
+		# C (all Claude) is saved. The record names A, so C has no goal tools until C applies.
+		a = frappe._dict(models=[model()])
+		c = frappe._dict(models=[model(), model(provider="Anthropic", upstream="anthropic")])
+		record_applied(settings=a)
+		self.assertTrue(user_agents.pool_applied_ok(a))
+		self.assertFalse(user_agents.pool_applied_ok(c))
+
+	def test_a_push_of_another_pool_first_takes_the_record_back(self):
+		# Before the POST: nothing accepted yet, and the runtime is about to change pool.
+		a = frappe._dict(models=[model()])
+		b = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		record_applied(settings=a)
+		self.assertEqual(
+			user_agents.goal_push_starting(b), {user_agents.PUSHED_FP: "", user_agents.APPLIED_FP: ""}
+		)
+		# The same pool again (an unchanged re-push) keeps it.
+		self.assertEqual(user_agents.goal_push_starting(a), {user_agents.PUSHED_FP: ""})
+		self.assertEqual(user_agents.goal_push_answered(b), {user_agents.PUSHED_FP: user_agents.pool_fp(b)})
+
+	def test_a_post_that_never_reached_admin_promotes_nothing(self):
+		# F3: the POST failed as unreachable, so nothing was answered and PUSHED_FP stays empty;
+		# admin's Ready may be the OLD pool's, and the converge stamp must not record this one.
+		from jarvis.jarvis.doctype.jarvis_settings import jarvis_settings as js
+
+		new = frappe._dict(models=[model()])
+		fields = user_agents.goal_push_starting(new)
+		frappe.db.set_single_value(user_agents.SETTINGS, fields, update_modified=False)
+		written = []
+		with (
+			patch.object(js, "_write_settings_fields", side_effect=lambda d, f: written.append(f) or True),
+			patch.object(js, "_commit_terminal_sync_status"),
+		):
+			self.assertTrue(js._stamp_converged_ok(new, is_pool=True))
+		self.assertNotIn(user_agents.APPLIED_FP, written[0])
+
+	def test_a_save_never_writes_the_gate_fields(self):
+		stored_now = record_applied()
+		doc = frappe.get_doc(user_agents.SETTINGS)  # to call the controller's own method
+		doc.set(user_agents.APPLIED_FP, "v1:forged")
+		doc.set(user_agents.PUSHED_FP, "v1:forged")
+		doc._keep_goal_pool_fields()
+		self.assertEqual(doc.get(user_agents.APPLIED_FP), stored_now)
+		self.assertEqual(doc.get(user_agents.PUSHED_FP), stored(user_agents.PUSHED_FP))
+
+	def test_the_release_patch_records_an_applied_all_claude_pool_once(self):
+		from jarvis.patches import v2_39_goal_pool_record as patch_module
+
+		record_applied(False)
+		frappe.db.set_single_value(
+			user_agents.SETTINGS,
+			{"last_sync_status": "pending: applying", "llm_pool_synced_at": frappe.utils.now()},
+			update_modified=False,
+		)
+		frappe.clear_document_cache(user_agents.SETTINGS, user_agents.SETTINGS)
+		with (
+			patch.object(user_agents, "is_enabled", return_value=True),
+			patch.object(user_agents, "goals_runtime_ok", return_value=True),
+		):
+			patch_module.execute()
+			self.assertEqual(stored(user_agents.APPLIED_FP), "", "a pending apply is no proof")
+			frappe.db.set_single_value(
+				user_agents.SETTINGS, "last_sync_status", "ok (pool_update via admin)", update_modified=False
+			)
+			frappe.clear_document_cache(user_agents.SETTINGS, user_agents.SETTINGS)
+			patch_module.execute()
+		self.assertTrue(stored(user_agents.APPLIED_FP))
+		self.assertEqual(stored(user_agents.APPLIED_FP), stored(user_agents.PUSHED_FP))
+		self.assertTrue(user_agents.pool_applied_ok())
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			record_applied(False)
+			frappe.clear_document_cache(user_agents.SETTINGS, user_agents.SETTINGS)
+			with patch.object(user_agents, "is_enabled", return_value=True):
+				patch_module.execute()
+		self.assertEqual(stored(user_agents.APPLIED_FP), "", "not all Claude plan: nothing")
 
 	def test_a_push_records_whether_it_carried_the_tools(self):
 		agent = self.make_agent(synced=False)
@@ -365,17 +468,96 @@ class TestGoalSync(UserAgentCase):
 			user_agent_sync.run_sync()
 		self.assertIs(user_agent_sync.goals_sent(), True)
 
-	def test_the_sweep_pushes_when_nobody_knows_what_went_out(self):
-		# Not known may mean tools on the runtime: one push settles it, whatever the site gives.
+	def test_the_sweep_asks_one_push_when_nobody_knows_what_went_out(self):
+		# F8: not known (redis lost, the first deploy): one push, no row changes status.
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
 		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
 		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
-		self.make_agent()
+		agent = self.make_agent()
+		failed = self.make_agent(agent_name="Refused")
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
 		self.sync.reset_mock()
 		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		# Not known is "tools may be live", whatever the site gives now: one push, no marks.
 		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
 			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status"), "Synced")
+		self.assertEqual(
+			frappe.db.get_value(user_agents.DOCTYPE, failed.name, ["sync_status", "sync_error"]),
+			("Failed", "model_refused"),
+		)
+
+	def test_a_pool_change_withdraws_the_tools_even_when_every_agent_is_failed(self):
+		# Review 2: a removal push is never skipped because of a status.
+		agent = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, agent.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		self.sync.reset_mock()
+		claude = frappe._dict(models=[model()])
+		mixed = frappe._dict(models=[model(), model(provider="OpenAI", upstream="openai")])
+		user_agent_sync.on_goal_runtime_changed(claude, mixed)
+		self.sync.assert_called_once()
+		self.assertEqual(
+			frappe.db.get_value(user_agents.DOCTYPE, agent.name, ["sync_status", "sync_error"]),
+			("Failed", "model_refused"),
+		)
+		self.assertFalse(
+			set(user_agents.GOAL_TOOLS) & set(self.entry(agent, runtime_ok=False)["tools_allow"])
+		)
+
+	def test_the_push_really_goes_with_only_synced_and_failed_agents(self):
+		# Beyond the mocked request_sync: the job itself sends every enabled agent, Failed
+		# ones included, without the tools, and records what went out.
+		synced = self.make_agent()
+		failed = self.make_agent(agent_name="Refused")
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		frappe.cache.delete_value(user_agent_sync.GOALS_SENT_KEY)
+		with (
+			patch.object(user_agents, "goals_runtime_ok", return_value=False),
+			patch(
+				"jarvis.admin_client.post_push_user_agents",
+				return_value={"user_agents": [synced.agent_id, failed.agent_id]},
+			) as push,
+			patch.object(frappe.db, "commit"),
+		):
+			user_agent_sync.run_sync()
+		push.assert_called_once()
+		sent = push.call_args.kwargs["user_agents"]
+		self.assertEqual({e["id"] for e in sent} >= {synced.agent_id, failed.agent_id}, True)
+		for entry in sent:
+			self.assertFalse(set(user_agents.GOAL_TOOLS) & set(entry["tools_allow"]))
+		self.assertIs(user_agent_sync.goals_sent(), False)
+
+	def test_a_known_drift_asks_a_push_when_every_agent_is_failed(self):
+		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
+		frappe.cache.delete_value(user_agent_sync.SWEEP_KEY)
+		self.addCleanup(frappe.cache.delete_value, user_agent_sync.SWEEP_KEY)
+		agent = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, agent.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		self.sync.reset_mock()
+		frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 1)
+		with patch.object(user_agents, "goals_runtime_ok", return_value=False):
+			user_agent_sync.retry_pending()
+		self.sync.assert_called_once()
+
+	def test_a_known_drift_marks_every_agent_but_a_failed_one(self):
+		failed = self.make_agent(agent_name="Refused")
+		other = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE, failed.name, {"sync_status": "Failed", "sync_error": "model_refused"}
+		)
+		names = user_agent_sync._mark_all()
+		self.assertIn(other.name, names)
+		self.assertNotIn(failed.name, names)
+		self.assertEqual(frappe.db.get_value(user_agents.DOCTYPE, failed.name, "sync_error"), "model_refused")
 
 	def test_the_sweep_sends_the_tools_once_the_pool_is_applied(self):
 		self._start(patch("frappe.utils.background_jobs.is_job_enqueued", return_value=False))
@@ -386,10 +568,10 @@ class TestGoalSync(UserAgentCase):
 		state = lambda: frappe.db.get_value(user_agents.DOCTYPE, agent.name, "sync_status")  # noqa: E731
 		with patch.object(user_agents, "goals_runtime_ok", return_value=True):
 			frappe.cache.set_value(user_agent_sync.GOALS_SENT_KEY, 0)
-			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 0)
+			record_applied(False)
 			user_agent_sync.retry_pending()
 			self.sync.assert_not_called()
-			frappe.cache.set_value(user_agents.POOL_APPLIED_KEY, 1)
+			record_applied()
 			user_agent_sync.retry_pending()
 		self.sync.assert_called_once()
 		self.assertEqual(state(), "Pending")
@@ -450,13 +632,16 @@ class FakeGateway:
 	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded. ``fails``
 	(a number): the first so many reads raise ``error``; without it every read does."""
 
-	def __init__(self, row=None, error=None, fails=None):
+	def __init__(self, row=None, error=None, fails=None, pool_hit=True):
 		self.row = row
+		# A pooled session reused as it was (True), or a fresh connect (False).
+		self.pool_hit = pool_hit
 		self.error = error
 		self.fails = fails
 		self.described = []
 		self.cleared = []
 		self.waits = []
+		self.deadlines = []
 
 	def describe_session(self, key, *, timeout_s=5):
 		self.described.append((key, timeout_s))
@@ -469,8 +654,9 @@ class FakeGateway:
 		return {"status": "cleared"}
 
 	@contextmanager
-	def checkout(self, gateway_url, *, wait_s=None):
+	def checkout(self, gateway_url, *, wait_s=None, connect_deadline=None):
 		self.waits.append(wait_s)
+		self.deadlines.append(connect_deadline)
 		yield self
 
 
@@ -568,13 +754,46 @@ class TestChatGoalEndpoints(UserAgentCase):
 		self.assertEqual(self.read()["goal"]["status"], "active")
 		self.assertEqual(len(fake.described), 2)
 
-	def test_a_failed_read_is_not_kept_and_a_known_answer_is(self):
+	def test_a_connect_that_failed_is_not_tried_again_and_every_wait_shares_one_deadline(self):
+		# F5: the second try is only for a stale pooled session.
 		from jarvis.chat.agent_client import AgentUnreachableError
 
-		self.gateway(error=AgentUnreachableError("down"))
+		fake = self.gateway(error=AgentUnreachableError("WS open failed"), pool_hit=False)
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
+		self.assertEqual(len(fake.described), 1)
+		(deadline,) = fake.deadlines
+		self.assertIsNotNone(deadline)
+		self.assertLessEqual(deadline - time.monotonic(), user_agents_api.GOAL_READ_BUDGET_S)
+
+	def test_could_not_read_is_kept_a_few_seconds_and_no_goal_one(self):
+		from jarvis.chat.agent_client import AgentUnreachableError
+
+		cache_key = user_agents_api.GOAL_CACHE_KEY.format(self.conv)
+		ttl = lambda: frappe.cache.ttl(frappe.cache.make_key(cache_key))  # noqa: E731
+		fake = self.gateway(error=AgentUnreachableError("down"))
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
 		self.assertEqual(self.read(kept=True), {"goal": None, "unknown": True})
+		self.assertEqual(len(fake.described), 2, "the second read is served from the cache")
+		self.assertLessEqual(ttl(), user_agents_api.GOAL_UNKNOWN_CACHE_S)
+		self.gateway(row={"key": self.key})
+		self.assertEqual(self.read(), {"goal": None})
+		self.assertLessEqual(ttl(), user_agents_api.GOAL_EMPTY_CACHE_S)
+
+	def test_a_person_has_two_reads_at_once(self):
 		fake = self.gateway(row={"goal": GOAL})
-		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
+		busy = frappe.cache.make_key(user_agents_api.GOAL_BUSY_KEY.format(OWNER))
+		self.addCleanup(frappe.cache.delete, busy)
+		frappe.cache.set(busy, user_agents_api.GOAL_READS_AT_ONCE)
+		self.assertEqual(self.read(), {"goal": None, "unknown": True})
+		self.assertEqual(fake.described, [])
+		self.assertEqual(int(frappe.cache.get(busy)), user_agents_api.GOAL_READS_AT_ONCE)
+		frappe.cache.set(busy, 0)
+		self.assertEqual(self.read()["goal"]["status"], "active")
+		self.assertEqual(int(frappe.cache.get(busy)), 0, "the slot is given back")
+
+	def test_a_known_answer_is_kept(self):
+		fake = self.gateway(row={"goal": GOAL})
+		self.assertEqual(self.read()["goal"]["status"], "active")
 		self.assertEqual(len(fake.described), 1)
 		# Kept for a few seconds: the next read does not ask the gateway.
 		self.assertEqual(self.read(kept=True)["goal"]["status"], "active")
@@ -613,7 +832,8 @@ class TestChatGoalEndpoints(UserAgentCase):
 			"Jarvis Conversation",
 			self.conv,
 			"session_key",
-			"agent:agent-u-0000000000:dashboard:x",
+			# Unique: session_key is unique, and a row another test committed may hold ":x".
+			f"agent:agent-u-0000000000:dashboard:{frappe.generate_hash(length=10)}",
 			update_modified=False,
 		)
 		self.assertEqual(self.read(), {"goal": None})

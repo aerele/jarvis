@@ -413,13 +413,22 @@ GOAL_STATUS = {
 GOAL_TEXT_MAX = 300
 GOAL_READ_TIMEOUT_S = 3.0
 GOAL_CLEAR_TIMEOUT_S = 5.0
-# The pill's read may try twice (a pooled connection the gateway closed while it sat idle
-# fails the first try and is dropped), within this total, the wait for a free connection
-# included. A cold connect has its own timeouts in ``AgentSession.connect``.
+# ONE deadline for the whole read: the wait for a free connection, a connect it opens
+# (``AgentSession.connect``'s ``deadline``) and the answer. A second try only after a pooled
+# connection failed on use (the gateway closed it while it sat idle: it is dropped); never
+# after a connect that failed.
 GOAL_READ_BUDGET_S = 8.0
-# A known answer is kept this long per chat (``end_chat_goal`` drops it); a failed read is not.
+# Per chat: a goal is kept 5 s (``end_chat_goal`` drops it); "no goal" only 1 s, since a turn
+# that ends just after the read may have made one; "could not read" 8 s, so a gateway that is
+# down is not asked by every open tab and loop.
 GOAL_CACHE_KEY = "jarvis:agent_chat_goal:{0}"
 GOAL_CACHE_S = 5
+GOAL_EMPTY_CACHE_S = 1
+GOAL_UNKNOWN_CACHE_S = 8
+# At most this many reads at once per person (each holds a web worker up to the budget).
+GOAL_READS_AT_ONCE = 2
+GOAL_BUSY_KEY = "jarvis:agent_chat_goal_busy:{0}"
+UNKNOWN_GOAL = {"goal": None, "unknown": True}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -439,9 +448,11 @@ def get_chat_goal(conversation: str) -> dict:
 	in ``GOAL_READ_BUDGET_S``: the chat keeps the pill it shows and reads again later.
 
 	At most 60 calls a minute per chat and caller address (``rate_limit`` keys on the request
-	IP and ``conversation``). A known answer is kept ``GOAL_CACHE_S`` per chat, after the
-	access check."""
+	IP and ``conversation``), and ``GOAL_READS_AT_ONCE`` reads at once per person (more answer
+	"unknown" at once). Answers are kept per chat after the access check: a goal
+	``GOAL_CACHE_S``, no goal ``GOAL_EMPTY_CACHE_S``, could not read ``GOAL_UNKNOWN_CACHE_S``."""
 	refuse_in_tool_dispatch()
+	deadline = time.monotonic() + GOAL_READ_BUDGET_S
 	conv, _role = _readable_chat(conversation)
 	key = _agent_session_key(conv)
 	if not key:
@@ -450,12 +461,43 @@ def get_chat_goal(conversation: str) -> dict:
 	kept = frappe.cache.get_value(cache_key, expires=True)
 	if isinstance(kept, dict):
 		return kept
-	goal, _session_id = _read_goal(key, quiet=False, budget_s=GOAL_READ_BUDGET_S)
+	busy = frappe.cache.make_key(GOAL_BUSY_KEY.format(frappe.session.user))
+	if not _take_read_slot(busy):
+		return dict(UNKNOWN_GOAL)
+	try:
+		goal, _session_id = _read_goal(key, quiet=False, deadline=deadline)
+	finally:
+		_give_read_slot(busy)
 	if goal is False:
-		return {"goal": None, "unknown": True}
+		frappe.cache.set_value(cache_key, UNKNOWN_GOAL, expires_in_sec=GOAL_UNKNOWN_CACHE_S)
+		return dict(UNKNOWN_GOAL)
 	out = {"goal": _goal_view(goal)}
-	frappe.cache.set_value(cache_key, out, expires_in_sec=GOAL_CACHE_S)
+	keep = GOAL_CACHE_S if out["goal"] else GOAL_EMPTY_CACHE_S
+	frappe.cache.set_value(cache_key, out, expires_in_sec=keep)
 	return out
+
+
+def _take_read_slot(busy: str) -> bool:
+	"""One of the person's ``GOAL_READS_AT_ONCE`` read slots (a counter with a TTL a little
+	over the budget, so a worker killed mid-read frees its slot). Redis down: no cap."""
+	try:
+		taken = frappe.cache.incr(busy)
+		frappe.cache.expire(busy, int(GOAL_READ_BUDGET_S) + 5)
+	except Exception:
+		return True
+	if taken > GOAL_READS_AT_ONCE:
+		_give_read_slot(busy)
+		return False
+	return True
+
+
+def _give_read_slot(busy: str) -> None:
+	try:
+		if frappe.cache.decr(busy) < 0:
+			# The TTL lapsed under a long read: never below 0 (that would raise the cap).
+			frappe.cache.delete(busy)
+	except Exception:
+		pass
 
 
 @frappe.whitelist(methods=["POST"])
@@ -480,6 +522,8 @@ def end_chat_goal(conversation: str) -> dict:
 	goal, session_id = _read_goal(key, quiet=False)
 	if goal is False:
 		return {"ok": False, "reason": _goal_unreachable()}
+	# Whatever was kept (a goal, "no goal" or "could not read") is old after an end.
+	frappe.cache.delete_value(GOAL_CACHE_KEY.format(conv.name))
 	goal_id = goal.get("id") if isinstance(goal, dict) else None
 	if not isinstance(goal_id, str) or not goal_id:
 		return {"ok": True}
@@ -540,27 +584,28 @@ def _gateway_url() -> str:
 	return (settings.agent_url or "").replace("http://", "ws://").replace("https://", "wss://")
 
 
-def _read_goal(key: str, *, quiet: bool = True, budget_s: float | None = None):
+def _read_goal(key: str, *, quiet: bool = True, deadline: float | None = None):
 	"""``(goal, session_id)`` from the gateway's ``sessions.describe`` row of ``key``. ``goal`` is
 	the raw goal dict or None (no goal, no session). A read that fails gives None when ``quiet``
 	(the pill just hides), else False ("could not read", never "no goal").
 
-	``budget_s``: a second try after a failed one while at least a second of it is left, each try
-	bounded by what is left (the wait for a free connection and the answer). Without it, one
-	try that waits for a connection as long as it takes. A failure is one debug line in the
-	app log."""
+	``deadline`` (``time.monotonic()``): everything (the wait for a connection, a connect, the
+	answer) ends by then, and a second try is made only after a pooled connection failed on
+	use (stale: it is dropped) with at least a second left; never after a connect that failed.
+	Without it, one try that waits for a connection as long as it takes. A failure is one
+	debug line in the app log."""
 	failed = None if quiet else False
 	gateway_url = _gateway_url()
 	if not gateway_url:
 		return failed, None
-	deadline = None if budget_s is None else time.monotonic() + budget_s
 	tries = 1 if deadline is None else 2
 	for attempt in range(tries):
 		try:
 			row = _describe(gateway_url, key, deadline)
 			break
-		except Exception:
-			if attempt + 1 < tries and deadline - time.monotonic() > 1.0:
+		except Exception as exc:
+			stale = bool(getattr(exc, "jarvis_stale_session", False))
+			if stale and attempt + 1 < tries and deadline - time.monotonic() > 1.0:
 				continue
 			frappe.logger("jarvis.agents").debug("agent chat goal: gateway read failed", exc_info=True)
 			return failed, None
@@ -585,9 +630,17 @@ def _describe(gateway_url: str, key: str, deadline: float | None):
 		with agent_session_pool.checkout(gateway_url) as sess:
 			return sess.describe_session(key, timeout_s=GOAL_READ_TIMEOUT_S)
 	left = deadline - time.monotonic()
-	with agent_session_pool.checkout(gateway_url, wait_s=max(left, 0.1)) as sess:
+	if left <= 0:
+		raise TimeoutError("goal read out of time")
+	with agent_session_pool.checkout(gateway_url, wait_s=left, connect_deadline=deadline) as sess:
 		left = deadline - time.monotonic()
-		return sess.describe_session(key, timeout_s=max(min(GOAL_READ_TIMEOUT_S, left), 0.5))
+		try:
+			return sess.describe_session(key, timeout_s=max(min(GOAL_READ_TIMEOUT_S, left), 0.5))
+		except Exception as exc:
+			# The same exception goes on (the pool drops a session that failed this way); a
+			# pooled one reused as it was may only have gone stale, so it is worth one retry.
+			exc.jarvis_stale_session = getattr(sess, "pool_hit", False) is True
+			raise
 
 
 def _goal_view(goal) -> dict | None:
