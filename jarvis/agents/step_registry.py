@@ -320,6 +320,10 @@ def check_shape(rows) -> None:
 		_check_step_specifics(n, step, params)
 		if step.name == "check.exists":
 			_check_exists_keys(n, params, rows[: n - 1])
+		if step.name == "think.json":
+			_check_think(n, params, rows[: n - 1])
+		if step.name == "notify.owner":
+			_check_notice_key(n, params, rows[: n - 1])
 		if step.name == "code.method":
 			_check_calculation(n, params, rows[: n - 1])
 		if step.writes:
@@ -807,6 +811,95 @@ def _check_exists_keys(n: int, params: dict, before: list) -> None:
 	for key in (params.get("match_from") or {}).values():
 		if keys is not None and key not in keys:
 			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
+
+
+# The JSON Schema words a think step's ``output_schema`` may use at its top level
+# (``checks.schema_errors`` reads these; the rest only describe).
+SCHEMA_WORDS = frozenset(
+	(
+		"type",
+		"properties",
+		"required",
+		"additionalProperties",
+		"items",
+		"minItems",
+		"maxItems",
+		"maxLength",
+		"enum",
+		"description",
+		"title",
+	)
+)
+
+
+def _check_think(n: int, params: dict, before: list) -> None:
+	"""``think.json``: ``output_schema`` is the full JSON Schema of an object (a short form such
+	as ``{text: string}`` shows the model no keys and checks nothing, so ``summary.text`` is
+	empty), and the names check is used only on an answer that repeats a key of its input
+	(``checks._names_and_numbers`` matches each record to an input item by a shared key: with
+	none it fails on every run)."""
+	schema = params.get("output_schema") or {}
+	short = [k for k in schema if k not in SCHEMA_WORDS]
+	if short:
+		key = short[0]
+		full = f"{{type: object, required: [{key}], properties: {{{key}: {{type: string}}}}}}"
+		frappe.throw(
+			_(
+				"Step {0} has output_schema in short form (key {1}). Write it in full, for example {2}."
+			).format(n, key, full)
+		)
+	kind = schema.get("type")
+	if kind is not None and "object" not in (kind if isinstance(kind, list) else [kind]):
+		frappe.throw(_("Step {0} must answer with an object: give output_schema type object.").format(n))
+	props = schema.get("properties")
+	if props is not None and (
+		not isinstance(props, dict) or not all(isinstance(v, dict) for v in props.values())
+	):
+		frappe.throw(
+			_(
+				"Step {0} has output_schema properties in short form. Give each key a schema, such as {1}."
+			).format(n, "{type: string}")
+		)
+	if NAMES_RULE in (params.get("validators") or []) and props:
+		_check_names_rule(n, params, props, before)
+
+
+def _check_names_rule(n: int, params: dict, props: dict, before: list) -> None:
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	if not keys or not all(isinstance(k, str) and FIELD_RE.match(k) for k in keys):
+		return  # unknown input keys (or a field list with aliases): nothing certain to say
+	answers = [set(props)]
+	for sub in props.values():
+		items = sub.get("items") if isinstance(sub.get("items"), dict) else {}
+		if isinstance(items.get("properties"), dict):
+			answers.append(set(items["properties"]))
+	if any(answer & keys for answer in answers):
+		return
+	frappe.throw(
+		_(
+			"Step {0} uses the check {1}, but its answer ({2}) has no key of the items of {3}, so "
+			"the check fails on every run. For a text the person reads, use the validator "
+			"required_fields instead. To keep {1}, answer with records that repeat a key such as name."
+		).format(n, NAMES_RULE, ", ".join(sorted(props)), found.get("label") or _("an earlier step"))
+	)
+
+
+def _check_notice_key(n: int, params: dict, before: list) -> None:
+	"""``notify.owner`` with ``body_from`` ``out.key`` on a think step: the key is one that step's
+	schema gives (its closed schema lets the model give no other)."""
+	head, _sep, key = (params.get("body_from") or "").partition(".")
+	found = _producer_row(before, head)
+	if not key or found is None or found[1].get("step") != "think.json":
+		return
+	schema = (params_of(found[1]) or {}).get("output_schema")
+	props = schema.get("properties") if isinstance(schema, dict) else None
+	if isinstance(props, dict) and props and key not in props:
+		frappe.throw(
+			_("Step {0} sends {1}, but step {2} answers only with {3}. Use one of those keys.").format(
+				n, params.get("body_from"), found[0], ", ".join(sorted(props))
+			)
+		)
 
 
 def check_filled(rows) -> None:
