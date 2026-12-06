@@ -85,9 +85,10 @@ let seq = 0;
 
 // Fire and forget: never awaited by the chat, and only the newest read may answer.
 // "Could not read" (`unknown`, or a read that threw: a 429, a 502, a timeout) is not "no
-// goal": the pill keeps what it showed for this chat, and the read is tried once more a few
-// seconds later.
+// goal": the pill keeps what it showed for this chat, and the read is tried once more after
+// the site's own "could not read" answer has expired (it keeps one 8 s per chat).
 let shownFor = null;
+const RETRY_MS = 10000;
 function read(again = true) {
 	const mine = ++seq;
 	const id = props.conversation;
@@ -115,7 +116,7 @@ function read(again = true) {
 }
 
 function unknown(mine, again) {
-	if (again) setTimeout(() => mine === seq && read(false), 5000);
+	if (again) setTimeout(() => mine === seq && read(false), RETRY_MS);
 }
 
 async function end() {

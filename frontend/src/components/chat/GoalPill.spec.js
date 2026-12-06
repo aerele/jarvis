@@ -126,7 +126,7 @@ describe("GoalPill", () => {
 		await flushPromises();
 		expect(w.find("[data-goal-badge]").text()).toBe("Goal: in progress");
 		api.getChatGoal.mockResolvedValue(goalOf("paused"));
-		vi.advanceTimersByTime(5000);
+		vi.advanceTimersByTime(10000);
 		await flushPromises();
 		expect(api.getChatGoal).toHaveBeenCalledTimes(3);
 		expect(w.find("[data-goal-badge]").text()).toBe("Goal: paused");
@@ -143,7 +143,7 @@ describe("GoalPill", () => {
 		expect(w.find("[data-goal-badge]").text()).toBe("Goal: in progress");
 		expect(toasts.error).not.toHaveBeenCalled();
 		api.getChatGoal.mockResolvedValue(goalOf("paused"));
-		vi.advanceTimersByTime(5000);
+		vi.advanceTimersByTime(10000);
 		await flushPromises();
 		expect(api.getChatGoal).toHaveBeenCalledTimes(3);
 		expect(w.find("[data-goal-badge]").text()).toBe("Goal: paused");
