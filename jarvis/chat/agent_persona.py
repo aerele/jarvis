@@ -236,8 +236,13 @@ def compose(
 	return (head + owner_text(row))[:MAX_BODY]
 
 
-# One line, only for an agent that has skills of its own (it opens the file with ``read``).
-SKILLS_LINE = "To use a skill, open its SKILL.md with the `read` tool."
+# One line, only for an agent that has skills of its own. It names the exact file reader: on the
+# Claude CLI runtime the plain name is not loaded, and the model first called a missing ``read``
+# twice before it found the real one in tool search (user flow test 2026-12-06).
+SKILLS_LINE = (
+	"To use a skill, open skills/<name>/SKILL.md with the `read` tool "
+	"(in tool search it is `mcp__openclaw__read`)."
+)
 
 
 def owner_text(row) -> str:
