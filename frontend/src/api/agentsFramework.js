@@ -8,6 +8,7 @@ const AG = "jarvis.agents.api_agents.";
 const ME = "jarvis.agents.api_memory.";
 const RT = "jarvis.agents.api_routines.";
 const CH = "jarvis.agents.api_channels.";
+const CT = "jarvis.agents.api_controls.";
 
 function unwrap(res) {
 	return res && typeof res === "object" && res.data !== undefined ? res.data : res;
@@ -149,3 +150,13 @@ export const confirmSiteLogin = ({ card, conversation = "", remember = false }) 
 		remember: remember ? 1 : 0,
 	});
 export const deleteSiteLogin = (name) => post(CP + "delete_site_login", { name });
+
+// ── owner controls ────────────────────────────────────────────────────────────
+// BASE-7: the site's "Pause all agents" switch. -> {paused, paused_by, paused_by_name, paused_at, can_change}
+export const getAgentsPause = () => post(CT + "get_agents_pause");
+// Same, plus {changed, runs_stopped}. System Managers only.
+export const setAgentsPause = (paused, reason = "") =>
+	post(CT + "set_agents_pause", { paused: paused ? 1 : 0, ...(reason ? { reason } : {}) });
+// BASE-8: the changes an agent made. -> {rows, has_more, scope: "all" | "mine"}
+export const listAgentActivity = (agent, start = 0, page_length = 20) =>
+	post(CT + "list_agent_activity", { agent, start, page_length });

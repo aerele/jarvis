@@ -84,6 +84,21 @@
 							</p>
 						</div>
 						<FormControl
+							v-if="editable"
+							type="textarea"
+							label="Company notes"
+							description="Facts about your company the agent should always know."
+							:rows="4"
+							:modelValue="draft.company_notes"
+							@update:modelValue="(v) => (draft.company_notes = v)"
+						/>
+						<div v-else-if="agent.company_notes" class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Company notes</span>
+							<p data-company-notes class="whitespace-pre-wrap text-p-base text-ink-gray-9">
+								{{ agent.company_notes }}
+							</p>
+						</div>
+						<FormControl
 							v-if="models.length > 1 && editable"
 							type="select"
 							label="Model"
@@ -697,6 +712,7 @@ const DEFAULT_MODEL = { label: "Workspace default", value: "" };
 const FIELDS = [
 	"agent_name",
 	"instructions",
+	"company_notes",
 	"avatar_shape",
 	"avatar_color",
 	"model_ref",
@@ -751,6 +767,7 @@ function fromAgent(a) {
 	return {
 		agent_name: a.agent_name || "",
 		instructions: a.instructions || "",
+		company_notes: a.company_notes || "",
 		avatar_shape: (a.avatar && a.avatar.shape) || AVATAR_SHAPES[0].value,
 		avatar_color: (a.avatar && a.avatar.color) || AVATAR_COLORS[0].value,
 		model_ref: a.model_ref || "",
