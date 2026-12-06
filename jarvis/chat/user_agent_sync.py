@@ -25,6 +25,7 @@ import frappe
 from frappe.utils import cint, now_datetime
 
 from jarvis.agents import base_skills, card, contract, own_skills
+from jarvis.agents.stacks import pins
 from jarvis.chat import user_agents
 
 DOCTYPE = user_agents.DOCTYPE
@@ -91,8 +92,18 @@ SKILL_SOURCES_OFF = "_skill_sources_off"  # the row flag ``build_payload`` sets 
 SKILL_SOURCES_DROPPED = "user_agent_skill_prefixes_unsupported"
 # An agent whose own skills leave no room for every base skill (the wire caps): own skills win.
 SKILLS_LEFT_OUT = "base_skills_left_out"
+# STK-3: a pinned stack that cannot go (deleted, no longer shared, its version gone), and stack
+# skills with no room or that break the wire rules. Own and base skills win over stack skills.
+STACK_UNAVAILABLE = "stack_unavailable"
+STACK_SKILLS_LEFT_OUT = "stack_skills_left_out"
+# Row keys ``build_payload`` sets: the agent's stack delivery (``pins.delivery``), and the stack
+# skills ``_framework_keys`` had no room for.
+STACK_DELIVERY = "_stack_delivery"
+STACK_LEFT_OUT = "_stack_skills_left_out"
 # Notes after which the agent still runs as sent: Synced with the sentence, never Failed.
-SYNCED_NOTES = frozenset({"model_not_offered", SKILL_SOURCES_DROPPED, SKILLS_LEFT_OUT})
+SYNCED_NOTES = frozenset(
+	{"model_not_offered", SKILL_SOURCES_DROPPED, SKILLS_LEFT_OUT, STACK_UNAVAILABLE, STACK_SKILLS_LEFT_OUT}
+)
 _MAX_ATTEMPTS = 6
 _CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _SENTENCES = {
@@ -121,6 +132,8 @@ _SENTENCES = {
 	"user_agent_telegram_unsupported": "This workspace's server cannot run Telegram bots for agents yet. Turn off Telegram for this agent, or ask support to update the server.",
 	"user_agent_skill_prefixes_unsupported": "This workspace's server cannot load Jarvis's built-in skills yet, so this agent runs without them. Ask support to update it, then use Retry sync.",
 	"base_skills_left_out": "This agent has too many skills of its own to also get all of Jarvis's built-in skills, so some were left out. Remove a skill to make room.",
+	"stack_unavailable": "A stack this agent uses was deleted or is no longer shared with you, so the agent runs without it. See the agent's Abilities tab.",
+	"stack_skills_left_out": "Some skills of this agent's stacks did not fit, so they were left out. Remove a skill or a stack to make room.",
 	"model_not_offered": "The model this agent was set to is no longer offered on this workspace, so it uses the workspace default. Pick a model again on the agent.",
 	"runtime_missing": "The runtime did not confirm this agent. Use Retry sync, and contact support if it keeps failing.",
 	"unexpected": "Something went wrong while applying this agent. Use Retry sync, and contact support if it keeps failing.",
@@ -200,7 +213,10 @@ def request_sync() -> None:
 
 
 def build_payload(
-	strip: dict | None = None, dropped_models: set | None = None, left_out: dict | None = None
+	strip: dict | None = None,
+	dropped_models: set | None = None,
+	left_out: dict | None = None,
+	stack_notes: dict | None = None,
 ) -> list[dict]:
 	"""The fleet ``user_agents`` list: every enabled agent of the site. An agent's
 	``browser`` key is present only while the site's browser switch is on and the
@@ -209,13 +225,16 @@ def build_payload(
 	refused them). A ``model`` the pool no longer offers is always left out, and its
 	agent id is added to ``dropped_models`` when the caller passes a set. ``strip`` may also
 	hold ``SKILL_SOURCES`` for an agent: it is then built without base and stack skills (body
-	line included). ``left_out`` (agent id to slugs): the base skills an agent had no room for."""
+	line included). ``left_out`` (agent id to slugs): the base skills an agent had no room for.
+	``stack_notes`` (agent id to code): ``STACK_UNAVAILABLE`` for an agent with a pinned stack
+	that cannot go, else ``STACK_SKILLS_LEFT_OUT`` when some stack skills were left out."""
 	# System context: the sync covers every owner's agents, not the caller's.
 	rows = frappe.get_all(
 		DOCTYPE,
 		filters={"enabled": 1},
 		fields=[
 			"name",
+			"owner",
 			"agent_id",
 			"agent_name",
 			"description",
@@ -246,8 +265,10 @@ def build_payload(
 	browser_on = user_agents.browser_switch_on()
 	rows = [row for row in rows if user_agents.ID_RE.match(row.agent_id or "")]
 	own = own_skills.files_by_agent([row.name for row in rows])
+	stacks = _stack_deliveries(rows)
 	for row in rows:
 		row["own_skills"] = own.get(row.name, [])
+		row[STACK_DELIVERY] = stacks.get(row.name) or pins.empty_delivery()
 		if SKILL_SOURCES in (strip or {}).get(row.agent_id, ()):
 			row[SKILL_SOURCES_OFF] = True
 	gone = _unoffered_models(rows)
@@ -260,8 +281,46 @@ def build_payload(
 			entry.pop(key, None)
 		if left_out is not None and row.get(SKILLS_LEFT_OUT):
 			left_out[row.agent_id] = list(row[SKILLS_LEFT_OUT])
+		if stack_notes is not None:
+			code = _stack_note(row)
+			if code:
+				stack_notes[row.agent_id] = code
 		entries.append(entry)
 	return entries
+
+
+def _stack_deliveries(rows: list) -> dict:
+	"""``pins.delivery`` for the rows; a failure to read the pins fails no push: it is logged
+	and every agent goes without stacks."""
+	try:
+		return pins.delivery(rows)
+	except Exception:
+		frappe.log_error(title="Jarvis: agent stacks unreadable", message=frappe.get_traceback())
+		return {}
+
+
+def _stack_note(row) -> str:
+	"""The stack code to record for an agent after ``_entry`` built it, or ""."""
+	if row.get(SKILL_SOURCES_OFF):
+		return ""
+	if (row.get(STACK_DELIVERY) or {}).get("unavailable"):
+		return STACK_UNAVAILABLE
+	return STACK_SKILLS_LEFT_OUT if row.get(STACK_LEFT_OUT) else ""
+
+
+def stack_delivery(row) -> dict:
+	"""The agent's stack delivery (``pins.delivery``): the one ``build_payload`` stored on the
+	row, else read now for a row with a ``name`` (and stored on it when it is a dict)."""
+	got = row.get(STACK_DELIVERY)
+	if got is not None:
+		return got
+	got = pins.empty_delivery()
+	if row.get("name"):
+		owner = row.get("owner") or frappe.db.get_value(DOCTYPE, row.get("name"), "owner")
+		got = _stack_deliveries([frappe._dict(name=row.get("name"), owner=owner)]).get(row.get("name")) or got
+	if isinstance(row, dict):
+		row[STACK_DELIVERY] = got
+	return got
 
 
 def _web_field() -> list[str]:
@@ -396,27 +455,47 @@ def _framework_keys(row, drop_model: bool = False) -> dict:
 	telegram: dict | None = channels.telegram_payload(row)
 	skill_keys = own_skills.push_keys(row)
 	left_out: list[str] = []
+	stack_left_out: list[str] = []
+	if not row.get(SKILL_SOURCES_OFF):
+		stack_left_out += list(stack_delivery(row).get("left_out") or [])
 	for prefix, files in _extra_skill_sources(row):
 		# The carried skills win: what has no room is left out and noted, never a refused push.
 		files, dropped = base_skills.fit(skill_keys, files)
-		left_out += dropped
-		skill_keys = merge_skill_files(skill_keys, prefix, files)
+		is_stack = prefix.startswith(contract.STACK_SKILL_PREFIX)
+		(stack_left_out if is_stack else left_out).extend(dropped)
+		if not is_stack:
+			skill_keys = merge_skill_files(skill_keys, prefix, files)
+			continue
+		try:
+			skill_keys = merge_skill_files(skill_keys, prefix, files)
+		except ValueError:
+			# ``pins.delivery`` checked each file; a stack that still breaks a wire rule is left
+			# out whole, never a refused push for every agent of the site.
+			frappe.log_error(title="Jarvis: stack skills left out", message=frappe.get_traceback())
+			stack_left_out += [f["slug"] for f in files]
 	if isinstance(row, dict):
 		row[SKILLS_LEFT_OUT] = left_out  # read by build_payload; a fresh list on every build
+		row[STACK_LEFT_OUT] = stack_left_out
 	keys = {"model": model, **skill_keys, "telegram": telegram}
 	return {key: value for key, value in keys.items() if value}
 
 
 def _extra_skill_sources(row) -> list[tuple[str, list[dict]]]:
 	"""``[(prefix, [{slug, description, body}])]``: the skills of other sources that this agent
-	gets beside its own, in push order. Today the base skills (BASE-9): each one whose tools
-	the agent has (``base_skills.for_tools``). None while the site switch
-	``jarvis_agent_base_skills`` is off, or for an agent whose host refused other sources
-	(``SKILL_SOURCES_OFF``). Stacks add their own sources here later.
+	gets beside its own, in push order: the base skills, then each pinned stack's. None for an
+	agent whose host refused other sources (``SKILL_SOURCES_OFF``)."""
+	if row.get(SKILL_SOURCES_OFF):
+		return []
+	return _base_skill_sources(row) + list(stack_delivery(row).get("sources") or [])
+
+
+def _base_skill_sources(row) -> list[tuple[str, list[dict]]]:
+	"""The base skills (BASE-9): each one whose tools the agent has (``base_skills.for_tools``).
+	None while the site switch ``jarvis_agent_base_skills`` is off.
 
 	A base skill file that cannot be read fails no push: it is logged and the agent goes
 	without base skills."""
-	if row.get(SKILL_SOURCES_OFF) or not base_skills.delivery_on():
+	if not base_skills.delivery_on():
 		return []
 	try:
 		files = base_skills.for_tools(user_agents.effective_tools(row))
@@ -502,7 +581,8 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 	notes: dict = {}
 	gone: set = set()
 	left_out: dict = {}
-	payload = build_payload(strip, gone, left_out)
+	stack_notes: dict = {}
+	payload = build_payload(strip, gone, left_out, stack_notes)
 	result: dict = {}
 	current = payload
 	sends = attempts = 0
@@ -514,20 +594,27 @@ def _send_until_settled() -> tuple[list, dict, list, dict]:
 			code = classify(exc)
 			if attempts >= _MAX_ATTEMPTS or not _strip_offenders(code, payload, strip, notes):
 				raise
-			gone, left_out = set(), {}
-			payload = build_payload(strip, gone, left_out)
+			gone, left_out, stack_notes = set(), {}, {}
+			payload = build_payload(strip, gone, left_out, stack_notes)
 			continue
 		sends += 1
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- see rows saved during the send
-		gone, left_out = set(), {}
-		current = build_payload(strip, gone, left_out)
+		gone, left_out, stack_notes = set(), {}, {}
+		current = build_payload(strip, gone, left_out, stack_notes)
 		if current == payload or sends == _MAX_SENDS:
 			break
 		payload = current
+	# One note per agent, the first that applies: a dropped model, a stack that cannot go,
+	# base skills with no room, then stack skills with no room.
 	for agent_id in gone:
 		notes.setdefault(agent_id, "model_not_offered")
+	for agent_id, code in stack_notes.items():
+		if code == STACK_UNAVAILABLE:
+			notes.setdefault(agent_id, code)
 	for agent_id in left_out:
 		notes.setdefault(agent_id, SKILLS_LEFT_OUT)
+	for agent_id, code in stack_notes.items():
+		notes.setdefault(agent_id, code)
 	return payload, result, current, notes
 
 
