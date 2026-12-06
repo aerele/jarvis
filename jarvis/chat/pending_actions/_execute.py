@@ -88,6 +88,11 @@ _IDENTITY = (
 	"identity_refused",
 	"This action can no longer run as the user it was proposed for. Nothing ran.",
 )
+# BASE-7: "busy" keeps the card waiting in the SPA (no new reason code).
+_PAUSED = (
+	"busy",
+	"All agents are paused on this site. Ask your Jarvis admin to turn them back on, then confirm again.",
+)
 _SAFETY_UPDATE = (
 	"safety_update",
 	"This confirmation was cancelled during an agent safety update. Submit the action again if it is still needed.",
@@ -641,8 +646,14 @@ def _execute_locked(
 				# What the save would do to the form is no longer what the card says
 				# (another workflow was activated since): never run it.
 				return _fail_unrun(row, approver, "stale", **unrun)
+		agent = _write_agent(row)
+		if agent and _agents_paused():
+			# BASE-7: no agent card runs while the site has paused every agent. Nothing is
+			# claimed, so the same card can be confirmed once the agents are back on.
+			frappe.db.rollback()
+			return _refusal(*_PAUSED)
 		# BASE-8: every audit row of this confirm names the user agent of the card.
-		held.enter_context(agent_audit.agent_scope(_write_agent(row)))
+		held.enter_context(agent_audit.agent_scope(agent))
 		return _claim_and_run(
 			row,
 			call,
@@ -653,6 +664,12 @@ def _execute_locked(
 			batch_id=batch_id,
 			arm=arm,
 		)
+
+
+def _agents_paused() -> bool:
+	from jarvis.chat import user_agents
+
+	return user_agents.is_paused()
 
 
 def _write_agent(row) -> str | None:

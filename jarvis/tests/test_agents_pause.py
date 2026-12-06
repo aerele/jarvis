@@ -17,6 +17,7 @@ from jarvis.chat import user_agent_scheduler, user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import RUN, SM_USER
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Runner
+from jarvis.tests.test_agents_self_routines import SelfRoutineCase
 
 SETTINGS = "Jarvis Settings"
 
@@ -190,3 +191,27 @@ class TestAgentsPause(_Runner):
 
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:
 	setattr(TestAgentsPause, _name, None) if _name not in TestAgentsPause.__dict__ else None
+
+
+class TestPausedCards(SelfRoutineCase):
+	"""A card the agent parked before the pause waits; it runs once the agents are back on.
+	The confirm path carries no agent session, so the door is ``pending_actions._execute``."""
+
+	def test_an_agent_card_waits_while_paused_and_then_runs_with_its_agent_stamped(self):
+		conv = self.thread()
+		r, token, _card = self.call("save_routine", {"action": "on", "routine": self.mine}, conv=conv)
+		self.assertEqual(r["data"]["status"], "pending_confirmation", r)
+		frappe.db.set_single_value(SETTINGS, user_agents.PAUSE_FLAG, 1)
+		refused = self.confirm(token)
+		self.assertFalse(refused["ok"], refused)
+		self.assertEqual(refused["reason_code"], "busy")
+		self.assertIn("paused", refused["error"]["message"])
+		self.assertEqual(self.enabled(), 0, "nothing ran")
+		frappe.db.set_single_value(SETTINGS, user_agents.PAUSE_FLAG, 0)
+		done = self.confirm(token)
+		self.assertTrue(done["ok"], done)
+		self.assertEqual(self.enabled(), 1)
+		# BASE-8: the confirm's audit row names the agent.
+		self.assertTrue(
+			frappe.db.exists("Jarvis Agent Write", {"tool": "save_routine", "agent": self.agent.name})
+		)
