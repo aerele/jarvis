@@ -171,7 +171,7 @@ class TestPinActions(PinCase):
 		second = self.shared_stack(stack_name="Second")
 		# A clash can only come from a row written past ``new_stack_id`` (an Aerele copy later).
 		frappe.db.set_value(
-			sharing.STACK, second.name, "stack_id", "site.collections-tone", update_modified=False
+			sharing.STACK, second.name, "stack_id", first.stack_id.replace("-", ""), update_modified=False
 		)
 		with self.assertRaises(frappe.ValidationError):
 			self.add(agent, second)
@@ -208,7 +208,10 @@ class TestPinActions(PinCase):
 		self.add(agent, first)
 		self.add(agent, second)
 		# Written past ``add`` (an older id from before the one-segment key).
-		frappe.db.set_value(sharing.STACK, second.name, "stack_id", first.stack_id, update_modified=False)
+		# A different id with the same one-segment key (ids are unique, keys drop hyphens).
+		clash = first.stack_id.replace("-", "")
+		self.assertNotEqual(clash, first.stack_id)
+		frappe.db.set_value(sharing.STACK, second.name, "stack_id", clash, update_modified=False)
 		views = pins.view(agent.name, OWNER)
 		self.assertEqual([v["problem"] for v in views], [None, pins.STACK_NAME_CLASH])
 		self.assertEqual(self.entry(agent)["skills"], [SLUG])
