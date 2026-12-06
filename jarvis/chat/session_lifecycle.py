@@ -497,7 +497,7 @@ def _reap_orphans(sess, budget: int, summary: dict, deadline: float) -> None:
 			summary["errors"] += 1
 
 
-def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: float) -> bool:
+def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: float | None = None) -> bool:
 	"""Best-effort sessions.delete. False on failure so the caller leaves the bench
 	pointers intact for a retry next run.
 
@@ -507,12 +507,12 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 	  every other key would fail the same way.
 	- Anything else (the refusal to delete the main session): one Error Log for the key.
 
-	Raises ``_SweepStopped`` past the run's deadline, before starting the delete."""
+	Raises ``_SweepStopped`` past the run's ``deadline`` (if given), before starting the delete."""
 	from jarvis.chat.collaboration import is_collaborative_session
 
 	if is_collaborative_session(session_key):
 		return False
-	if time.monotonic() >= deadline:
+	if deadline is not None and time.monotonic() >= deadline:
 		raise _SweepStopped("deadline")
 	try:
 		sess.delete_session(session_key, timeout_s=SWEEP_DELETE_TIMEOUT_S)
