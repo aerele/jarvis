@@ -112,6 +112,43 @@ describe.each([
 		expect(text).toContain("gst-check");
 	});
 
+	it("shows the apps, web search and avatar the person approves (BLD-3)", () => {
+		const card = agentCard({
+			apps: {
+				changed: true,
+				count: 2,
+				items: [
+					{ key: "gh", label: "GitHub" },
+					{ key: "gm", label: "Gmail" },
+				],
+			},
+			web: true,
+			web_changed: true,
+			avatar: { shape: "star", color: "blue", changed: true },
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("GitHub");
+		expect(text).toContain("Gmail");
+		expect(text).toContain("Web search");
+		expect(text).toContain("Avatar");
+		expect(text).toContain("star, blue");
+	});
+
+	it("shows nothing extra for an update with no apps, web or avatar change", () => {
+		const card = agentCard({
+			action: "update",
+			current_name: "Helper",
+			apps: { changed: false, count: 1, items: [] },
+			web: true,
+			web_changed: false,
+			avatar: { shape: "star", color: "blue", changed: false },
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).not.toContain("Apps");
+		expect(text).not.toContain("Web search");
+		expect(text).not.toContain("Avatar");
+	});
+
 	it("says a new agent is a draft only the owner sees (BLD-1)", () => {
 		const w = mount(Card, { props: { card: agentCard({ draft: true }) } });
 		expect(w.text()).toContain("Draft");

@@ -94,7 +94,10 @@
 						/>
 						<div v-else-if="agent.company_notes" class="flex flex-col gap-1.5">
 							<span class="text-xs text-ink-gray-7">Company notes</span>
-							<p data-company-notes class="whitespace-pre-wrap text-p-base text-ink-gray-9">
+							<p
+								data-company-notes
+								class="whitespace-pre-wrap text-p-base text-ink-gray-9"
+							>
 								{{ agent.company_notes }}
 							</p>
 						</div>
@@ -342,6 +345,7 @@
 								</div>
 							</div>
 						</div>
+						<AgentStacksSection :key="agent.name" :agent="agent" />
 						<ErrorMessage :message="errors.abilities" />
 					</div>
 
@@ -696,6 +700,7 @@ import ConnectorLogo from "@/components/settings/ConnectorLogo.vue";
 import AgentAvatar from "./AgentAvatar.vue";
 import AgentLookFields from "./AgentLookFields.vue";
 import AgentMemorySection from "./AgentMemorySection.vue";
+import AgentStacksSection from "./AgentStacksSection.vue";
 import SavedLoginsList from "./SavedLoginsList.vue";
 
 const props = defineProps({
@@ -820,14 +825,14 @@ function openFresh() {
 watch(
 	// one string, not an array: an array is a new value on every run and would reset the draft
 	() => `${props.agent.name}|${props.modelValue}`,
-	() => props.modelValue && openFresh()
+	() => props.modelValue && openFresh(),
 );
 // A fresher agent from the server (after a save elsewhere) replaces only the clean fields.
 watch(
 	() => fromAgent(props.agent),
 	(fresh, old) => {
 		for (const k of FIELDS) if (same(draft[k], old[k])) draft[k] = fresh[k];
-	}
+	},
 );
 
 // The apps list is an array: compared by value and in any order, never by identity.
@@ -888,8 +893,8 @@ if (props.modelValue) {
 const CUSTOM_EXTRAS = ["routines_enabled", "web_enabled"];
 const extras = computed(() =>
 	EXTRAS.filter((x) => !x.needs || props.agent[x.needs]).filter(
-		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key)
-	)
+		(x) => props.agent.ability !== "custom" || CUSTOM_EXTRAS.includes(x.key),
+	),
 );
 
 const tokenSet = computed(() => !!(props.agent.telegram && props.agent.telegram.token_set));
@@ -902,13 +907,13 @@ const botNameLine = computed(() => {
 // Telegram groups (Amendments 29): offered only while the site switch is on; the owner sees the
 // registered groups by title and can remove one at once (as /group off there).
 const groupsOffered = computed(
-	() => !!(props.agent.telegram && props.agent.telegram.groups_offered)
+	() => !!(props.agent.telegram && props.agent.telegram.groups_offered),
 );
 const removed = ref([]);
 const groupRows = computed(() =>
 	((props.agent.telegram && props.agent.telegram.groups) || []).filter(
-		(g) => !removed.value.includes(g.name)
-	)
+		(g) => !removed.value.includes(g.name),
+	),
 );
 const removing = ref("");
 // The form the runtime lets through in a group: the command WITH the bot's mention (live,
@@ -963,14 +968,14 @@ const tabButtons = computed(() =>
 		"data-tab": t.key,
 		class: "flex-1",
 		...(t.problem ? { iconRight: ProblemDot } : {}),
-	}))
+	})),
 );
 const selectTab = (key) => (activeKey.value = key || "about");
 // Logins and Memory save per person with their own buttons; the rest ride the one Save.
 const SAVED_TABS = ["about", "abilities", "computer", "telegram"];
 const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKey.value));
 const modelLabel = computed(
-	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || ""
+	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || "",
 );
 // Discard: the draft goes back to the stored agent.
 function discard() {
