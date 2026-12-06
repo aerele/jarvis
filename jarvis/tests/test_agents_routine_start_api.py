@@ -95,12 +95,19 @@ class TestRoutineStartApi(KindsCase):
 		data = self.set(
 			name, "document_event", {"doctype": "ToDo", "event": "on_update", "condition": {"status": "Open"}}
 		)
+		raw = ("doctype", "event", "condition")
 		self.assertEqual(
-			data["record_event"], {"doctype": "ToDo", "event": "on_update", "condition": {"status": "Open"}}
+			{k: data["record_event"][k] for k in raw},
+			{"doctype": "ToDo", "event": "on_update", "condition": {"status": "Open"}},
 		)
 		data = self.set(name, "state_reached", {"doctype": "ToDo", "condition": '{"status": "Open"}'})
-		self.assertEqual(data["state"], {"doctype": "ToDo", "condition": {"status": "Open"}})
-		self.assertEqual(data["record_event"], {"doctype": None, "event": None, "condition": None})
+		self.assertEqual(
+			{k: data["state"][k] for k in ("doctype", "condition")},
+			{"doctype": "ToDo", "condition": {"status": "Open"}},
+		)
+		self.assertEqual(
+			data["record_event"], {"doctype": None, "event": None, "condition": None, "filter": None}
+		)
 		self.assertFalse(self.stored(name).event)
 		data = self.set(name, "schedule", SCHEDULE)
 		self.assertEqual(
@@ -113,9 +120,13 @@ class TestRoutineStartApi(KindsCase):
 		self.assertEqual(data["webhook"]["fields"], ["email"])
 		self.assertEqual((data["webhook"]["url"], data["webhook"]["has_secret"]), (None, 0))
 		self.assertFalse(self.stored(name).cron)
-		with patch("jarvis.agents.trigger_apps._check_app") as check:
+		with (
+			patch("jarvis.agents.trigger_apps._check_app") as check,
+			patch("jarvis.agents.start_controls.check_app_args") as args,
+		):
 			data = self.set(name, "app_event", APP)
 		check.assert_called_once()
+		args.assert_called_once()
 		self.assertEqual(data["app_event"]["app"], "gmail")
 		self.assertEqual(data["app_event"]["fields"], ["subject"])
 		data = self.set(name, "manual")
