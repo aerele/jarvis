@@ -200,9 +200,13 @@ class TestAgentMemory(UserAgentCase):
 		# the owner's pick, the two routine tools (the routines switch is on by default,
 		# Amendments 21), then the memory pair
 		routines = ["jarvis__propose_routine", "jarvis__save_routine"]
-		self.assertEqual(tools(), ["jarvis__get_list", *routines, "jarvis__recall", "jarvis__remember"])
+		# my_settings is on every agent (Amendments 24), before the memory pair
+		settings = "jarvis__my_settings"
+		self.assertEqual(
+			tools(), ["jarvis__get_list", *routines, settings, "jarvis__recall", "jarvis__remember"]
+		)
 		frappe.db.set_value(DOCTYPE, self.agent.name, "memory_enabled", 0)
-		self.assertEqual(tools(), ["jarvis__get_list", *routines])
+		self.assertEqual(tools(), ["jarvis__get_list", *routines, settings])
 		# Never stored in the owner's picks.
 		self.assertEqual(frappe.db.get_value(DOCTYPE, self.agent.name, "tools_json"), '["get_list"]')
 
