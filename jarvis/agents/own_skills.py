@@ -78,13 +78,13 @@ def clean_row(item: dict) -> dict:
 
 
 def check_set(rows: list[dict]) -> None:
-	"""The rules on the whole list: no duplicate, at most 20, a bounded total."""
+	"""The rules on the whole list: no duplicate, at most 20 (``MAX_OWN_SKILLS``), a bounded total."""
 	names = [r["skill_name"] for r in rows]
 	dupes = sorted({n for n in names if names.count(n) > 1})
 	if dupes:
 		frappe.throw(_("Two skills are named {0}. Give each skill its own name.").format(", ".join(dupes)))
-	if len(rows) > contract.MAX_SKILLS:
-		frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_SKILLS))
+	if len(rows) > contract.MAX_OWN_SKILLS:
+		frappe.throw(_("An agent can have at most {0} skills.").format(contract.MAX_OWN_SKILLS))
 	if sum(len(r["body"]) for r in rows) > contract.MAX_OWN_SKILLS_BODY_TOTAL:
 		frappe.throw(
 			_("The skills of one agent can hold at most {0} characters in all.").format(

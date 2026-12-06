@@ -5,7 +5,11 @@ throwaway test site, never on jarvis.localhost, agents.localhost or an admin sit
 
 from __future__ import annotations
 
+import json
+from unittest.mock import patch
+
 import frappe
+from frappe.tests.utils import FrappeTestCase
 
 from jarvis.agents import contract, own_skills
 from jarvis.chat import agent_persona, user_agent_sync
@@ -37,11 +41,19 @@ class TestOwnSkillRules(UserAgentCase):
 			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError):
 				own_skills.clean_row(bad)
 
+	def test_the_caps_match_admin_and_fleet(self):
+		# contract 1.70 (SKW-3): 32 names per agent, 20 own, 8 per stack, 400,000 characters
+		self.assertEqual(
+			(contract.MAX_SKILLS, contract.MAX_OWN_SKILLS, contract.MAX_STACK_SKILLS),
+			(32, 20, 8),
+		)
+		self.assertEqual(contract.MAX_SKILLS_BODY_TOTAL, 400000)
+
 	def test_the_set_is_checked_as_a_whole(self):
 		one = own_skills.clean_row(ROW)
 		with self.assertRaises(frappe.ValidationError):
 			own_skills.check_set([one, one])
-		many = [{**one, "skill_name": f"s{n}"} for n in range(contract.MAX_SKILLS + 1)]
+		many = [{**one, "skill_name": f"s{n}"} for n in range(contract.MAX_OWN_SKILLS + 1)]
 		with self.assertRaises(frappe.ValidationError):
 			own_skills.check_set(many)
 		big = [{**one, "skill_name": f"s{n}", "body": "b" * 20000} for n in range(11)]
@@ -154,3 +166,71 @@ class TestFrontMatterAndSchema(UserAgentCase):
 			self.assertIn("copied_from", tool.__doc__)
 		self.assertIn("copied_from", builder.guide_text())
 		self.assertLess(len(builder.guide_text()), 8000)
+
+
+def _src(slug, **over):
+	return {"slug": slug, "description": "About " + slug, "body": "Steps of " + slug, **over}
+
+
+class TestSkillSources(FrappeTestCase):
+	"""Contract 1.70: other skill sources (base-, stk-<stack>-) merged into the push keys."""
+
+	def test_the_push_is_byte_identical_without_other_sources(self):
+		row = frappe._dict(enabled=1, model_ref="openai/gpt-5.1", own_skills=[ROW])
+		self.assertEqual(user_agent_sync._extra_skill_sources(row), [])
+		before = {"model": "openai/gpt-5.1", **own_skills.push_keys(row)}
+		self.assertEqual(json.dumps(user_agent_sync._framework_keys(row)), json.dumps(before))
+		bare = frappe._dict(enabled=1, own_skills=[])
+		self.assertEqual(user_agent_sync._framework_keys(bare), {})
+		keys = own_skills.push_keys(row)
+		self.assertIs(user_agent_sync.merge_skill_files(keys, "base-", []), keys)
+
+	def test_other_sources_are_appended_after_the_own_skills(self):
+		keys = own_skills.push_keys(frappe._dict(own_skills=[ROW]))
+		merged = user_agent_sync.merge_skill_files(keys, "base-", [_src("base-find-erp-data")])
+		merged = user_agent_sync.merge_skill_files(
+			merged, contract.stack_skill_prefix("finance"), [_src("stk-finance-gst-check")]
+		)
+		self.assertEqual(merged["skills"], ["own-late-fee", "base-find-erp-data", "stk-finance-gst-check"])
+		self.assertEqual([f["slug"] for f in merged["skill_files"]], merged["skills"])
+		self.assertEqual(merged["skill_files"][1], _src("base-find-erp-data"))
+		# an agent with no own skills still gets the keys, in the usual order
+		only = user_agent_sync.merge_skill_files({}, "base-", [_src("base-core")])
+		self.assertEqual(list(only), ["skills", "skill_files"])
+
+	def test_a_base_only_agent_gets_the_keys(self):
+		row = frappe._dict(enabled=1, own_skills=[])
+		with patch.object(user_agent_sync, "_extra_skill_sources", return_value=[("base-", [_src("base-core")])]):
+			keys = user_agent_sync._framework_keys(row)
+		self.assertEqual(keys["skills"], ["base-core"])
+
+	def test_a_file_that_breaks_the_wire_rules_is_refused(self):
+		bad = {
+			"own- is not another source": ("own-", [_src("own-x")]),
+			"tpl- is reserved": ("tpl-", [_src("tpl-x")]),
+			"a stack prefix needs a one-segment key": ("stk-a-b-", [_src("stk-a-b-x")]),
+			"slug without the prefix": ("base-", [_src("x")]),
+			"slug that is only the prefix": ("base-", [_src("base-")]),
+			"upper case": ("base-", [_src("base-X")]),
+			"repeat": ("base-", [_src("base-x"), _src("base-x")]),
+			"two-line description": ("base-", [_src("base-x", description="a\nb")]),
+			"empty body": ("base-", [_src("base-x", body=" ")]),
+			"body too long": ("base-", [_src("base-x", body="b" * (contract.MAX_OWN_SKILL_BODY + 1))]),
+			"9 of one stack": ("stk-finance-", [_src(f"stk-finance-s{n}") for n in range(9)]),
+			"over 32 names": ("base-", [_src(f"base-s{n}") for n in range(33)]),
+		}
+		for name, (prefix, files) in bad.items():
+			with self.subTest(name), self.assertRaises(ValueError):
+				user_agent_sync.merge_skill_files({}, prefix, files)
+		with self.assertRaises(ValueError):
+			contract.stack_skill_prefix("aerele.finance")
+		self.assertEqual(contract.stack_skill_prefix("finance"), "stk-finance-")
+
+	def test_the_text_cap_counts_every_source(self):
+		own = {
+			"skills": [f"own-s{n}" for n in range(20)],
+			"skill_files": [{"slug": f"own-s{n}", "description": "d", "body": "b" * 20000} for n in range(20)],
+		}
+		with self.assertRaises(ValueError):
+			user_agent_sync.merge_skill_files(own, "base-", [_src("base-x")])
+
