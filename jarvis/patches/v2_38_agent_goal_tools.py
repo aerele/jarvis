@@ -13,13 +13,10 @@ AGENT = "Jarvis User Agent"
 
 
 def execute():
-	from jarvis.chat import user_agent_sync, user_agents
+	from jarvis.chat import user_agent_sync
 
-	if not frappe.db.table_exists(AGENT) or not user_agents.is_enabled():
+	if not frappe.db.table_exists(AGENT):
 		return
-	agent = frappe.qb.DocType(AGENT)
-	names = frappe.qb.from_(agent).select(agent.name).where(agent.enabled == 1).run(pluck=True)
-	if not names:
-		return
-	(frappe.qb.update(agent).set(agent.sync_status, "Pending").where(agent.name.isin(names))).run()
-	user_agent_sync.request_sync()
+	# The hook's step: Pending with the old code and sentence cleared, then one push (nothing
+	# while user agents are off).
+	user_agent_sync.push_all_again()

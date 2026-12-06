@@ -238,6 +238,26 @@ class TestGoalSync(UserAgentCase):
 		self.assertEqual(user_agent_sync.repush_all(), 0)
 		self.sync.assert_not_called()
 
+	def test_the_deploy_patch_clears_the_old_code_and_sentence(self):
+		# L6: as the hook does, so an agent Failed before the deploy does not keep its old words.
+		from jarvis.patches import v2_38_agent_goal_tools
+
+		agent = self.make_agent()
+		frappe.db.set_value(
+			user_agents.DOCTYPE,
+			agent.name,
+			{"sync_status": "Failed", "sync_error": "runtime_missing", "sync_error_message": "Old words."},
+		)
+		self.sync.reset_mock()
+		v2_38_agent_goal_tools.execute()
+		state = frappe.db.get_value(
+			user_agents.DOCTYPE, agent.name, ["sync_status", "sync_error", "sync_error_message"], as_dict=True
+		)
+		self.assertEqual(state.sync_status, "Pending")
+		self.assertFalse(state.sync_error)
+		self.assertFalse(state.sync_error_message)
+		self.sync.assert_called_once()
+
 
 class FakeGateway:
 	"""The pooled session: ``sessions.describe`` answers ``row``; clears are recorded."""
