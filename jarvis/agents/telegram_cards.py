@@ -170,7 +170,15 @@ def self_card_text(card) -> str:
 		else ""
 	)
 	lines = [f"<b>{html.escape(str(head))}</b>"] if head else []
-	if update:
+	diff = [d for d in card.get("diff") or [] if isinstance(d, dict)] if update else []
+	if diff:
+		# What the update changes, before and after, as the web card shows it.
+		lines += [
+			f"{html.escape(str(d.get('label') or ''))}: {html.escape(str(d.get('from') or ''))}"
+			f" → {html.escape(str(d.get('to') or ''))}"
+			for d in diff
+		]
+	elif update:
 		# A main-chat update changes an existing routine (same id and runs): what it was, a new title.
 		if card.get("title") != card.get("current_title"):
 			lines.append(f"New title: {html.escape(str(card.get('title') or ''))}")

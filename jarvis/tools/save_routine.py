@@ -1,6 +1,9 @@
 """Save a routine, switched off, owned by the caller. Always asks the person first.
 
 Writes only through ``routine_store.save_routine`` after the step and trigger checks.
+With no ``action`` and ``routine`` (id or exact title) it changes that routine on a card, in the
+main chat too: what the call leaves out (steps, title, trigger settings, ``ask_first``) is kept
+from the stored routine, and the changed routine is saved switched off.
 Main chat, or an agent's own web chat for a routine on that same agent (``agent`` may
 then be left out). Telegram sessions and routine runs are refused.
 

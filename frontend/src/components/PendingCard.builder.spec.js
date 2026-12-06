@@ -298,4 +298,27 @@ describe.each([
 		const w = mount(Card, { props: { card } });
 		expect(w.find("img").exists()).toBe(false);
 	});
+
+	it("shows an update's changes before and after, and the old lines when there is no diff", () => {
+		const update = {
+			action: "update",
+			routine: "r1",
+			current_title: "Quotation follow-up",
+			before: "3 steps, Every Monday at 9:00 AM",
+		};
+		const card = routineCard({
+			...update,
+			diff: [
+				{ label: "When", from: "Every Monday at 9:00 AM", to: "Every Monday at 10:00 AM" },
+				{ label: "Changes", from: "Runs by itself", to: "Asks you first" },
+			],
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Change routine");
+		expect(text).toContain("Every Monday at 9:00 AM → Every Monday at 10:00 AM");
+		expect(text).toContain("Runs by itself → Asks you first");
+		expect(text).not.toContain("3 steps, Every Monday at 9:00 AM");
+		const old = mount(Card, { props: { card: routineCard(update) } }).text();
+		expect(old).toContain("3 steps, Every Monday at 9:00 AM");
+	});
 });
