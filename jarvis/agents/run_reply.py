@@ -162,28 +162,34 @@ def report_lines(run: str, summary: str) -> list[str]:
 
 
 # BASE-3 (base design section 4 "Run report", Q6, Q6b): what a write step did, counted by the app
-# from the run's own records, never by the model. ``(one, many)`` per write step.
-DONE_WORDS = {
-	"erp.send_email": ("{0} email sent", "{0} emails sent"),
-	"erp.create_draft": ("{0} draft made", "{0} drafts made"),
-	"erp.update": ("{0} record updated", "{0} records updated"),
-	"erp.upsert": ("{0} record saved", "{0} records saved"),
-}
+# from the run's own records, never by the model.
+DONE_KINDS = ("erp.send_email", "erp.create_draft", "erp.update", "erp.upsert")
+
+
+def _done_words(kind: str, n: int) -> str:
+	if kind == "erp.send_email":
+		return _("1 email sent") if n == 1 else _("{0} emails sent").format(n)
+	if kind == "erp.create_draft":
+		return _("1 draft made") if n == 1 else _("{0} drafts made").format(n)
+	if kind == "erp.update":
+		return _("1 record updated") if n == 1 else _("{0} records updated").format(n)
+	return _("1 record saved") if n == 1 else _("{0} records saved").format(n)
 
 
 def count_lines(run: str) -> list[str]:
 	"""The count lines of a run report: "Done: 12 emails sent, 1 draft made" and "Skipped: 3",
 	each left out when it is empty. Done counts the changes the run (or an earlier try of the
 	same run) really committed (``steps.COMMITTED_KEY``, one key per step and item), by the kind
-	of the step that made them; Skipped counts the changes the run refused or skipped (the run
-	notes, ``steps.plan.note``). "Needs you" is the waiting message (``_waiting``): a finished run
+	of the saved write step that made them (``plan.write_rows``: the run's own copy of its steps,
+	so the ``prepare`` record on the same step number never hides it); Skipped counts the run
+	notes (``steps.plan.note``: one line per refused or skipped change, one line for the changes
+	left for the next run). "Needs you" is the waiting message (``_waiting``): a finished run
 	waits for nothing. Never raises: a report without counts is still a report."""
+	from jarvis.agents.steps import plan
+
 	try:
 		state = _state(frappe.db.get_value(RUN, run, "state_json"))
-		kinds = {
-			cint(r.step_no): r.step
-			for r in frappe.get_all(RUN_STEP, filters={"run": run}, fields=["step_no", "step"])
-		}
+		kinds = {cint(r.get("step_no")): r.get("step") for r in plan.write_rows(state)}
 	except Exception:
 		return []
 	return counts_of(state.get(S.COMMITTED_KEY) or [], kinds, state.get(S.NOTES_KEY) or [])
@@ -200,9 +206,9 @@ def counts_of(committed: list, kinds: dict, notes: list) -> list[str]:
 	totals: dict[str, int] = {}
 	for no in sorted(per_step):
 		kind = kinds.get(no)
-		if kind in DONE_WORDS:
+		if kind in DONE_KINDS:
 			totals[kind] = totals.get(kind, 0) + len(per_step[no])
-	done = [_(DONE_WORDS[kind][0 if n == 1 else 1]).format(n) for kind, n in totals.items() if n]
+	done = [_done_words(kind, n) for kind, n in totals.items() if n]
 	lines = [_("Done: {0}").format(", ".join(done))] if done else []
 	skipped = len([n for n in notes if isinstance(n, str) and n.strip()])
 	if skipped:

@@ -69,9 +69,12 @@ def quiet_features(agent_id: str, user: str, today=None) -> list[str]:
 	return out
 
 
-def note(agent_id: str, user: str) -> str:
-	"""The part of the who-is-chatting note about suggestions: "" when nothing is quiet."""
+def note(agent_id: str, user: str, shared: bool = False) -> str:
+	"""The part of the who-is-chatting note about suggestions: "" when nothing is quiet. A shared
+	agent is never offered sharing (the persona body does not know its visibility)."""
 	quiet = quiet_features(agent_id, user)
+	if shared and "sharing" not in quiet:
+		quiet.append("sharing")
 	if not quiet:
 		return ""
 	return "do not suggest " + ", ".join(FEATURES[f] for f in quiet) + " to them for now"

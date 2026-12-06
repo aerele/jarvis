@@ -135,7 +135,6 @@ SUGGEST_LEAD = "Offer what you lack only on a cue, once a chat: "
 SUGGEST_TELEGRAM = "Telegram (on my phone)"
 SUGGEST_COMPUTER = "the computer (a portal login)"
 SUGGEST_SHARING = "sharing (my team)"
-SUGGEST_GOAL = "a goal (keep at it)"
 
 # --------------------------------------------------------------------------- #
 # the house rules (BASE-1, base design section 2, M-115, M-120): one numbered block, first after
@@ -561,8 +560,10 @@ def suggest_line(row, have: set, computer: bool) -> str:
 	"""BASE-14: the features the agent may offer later, each with its cue, only those it lacks
 	and the site offers (the computer). Whether this person may get a settings link (the owner
 	only; anyone else is told the owner can) and what they turned down is in the per-turn note
-	(``who_is_chatting``). Routines are not offered here: an agent with the routine tools already
-	makes one when asked ("every Monday" is its own cue), and the budget is tight."""
+	(``who_is_chatting``), and so is "already shared" (visibility is not a pushed field, so the
+	body would go stale). Routines are not offered here: an agent with the routine tools already
+	makes one when asked ("every Monday" is its own cue), and the budget is tight. Goals are not
+	offered until their tools reach the runtime (BASE-11 wire, OPEN)."""
 	from jarvis.agents import computer as computer_module
 
 	offers = []
@@ -570,9 +571,7 @@ def suggest_line(row, have: set, computer: bool) -> str:
 		offers.append(SUGGEST_TELEGRAM)
 	if not computer and computer_module.available():
 		offers.append(SUGGEST_COMPUTER)
-	if (row.get("visibility") or "Private") != "Shared":
-		offers.append(SUGGEST_SHARING)
-	offers.append(SUGGEST_GOAL)
+	offers.append(SUGGEST_SHARING)
 	return SUGGEST_LEAD + _join(offers) + "."
 
 
@@ -776,16 +775,17 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 	elif user_agents.ROUTINE_TOOLS[0] in user_agents.effective_tools(row):
 		sentence = ARRIVES_OFF_OWNER if row.owner == person else ARRIVES_OFF_SHARED
 		linked = f"; Telegram is off for this agent. Where a routine's message arrives, say: {sentence}"
-	return who + linked + _suggest_note(agent_id, person)
+	return who + linked + _suggest_note(agent_id, person, (row.visibility or "") == "Shared")
 
 
-def _suggest_note(agent_id: str, person: str) -> str:
+def _suggest_note(agent_id: str, person: str, shared: bool = False) -> str:
 	"""BASE-14: "; do not suggest Telegram to them for now" for the suggestions this person
-	turned down in the last 30 days, "" when none (or on any failure: the turn still runs)."""
+	turned down in the last 30 days, and sharing for an agent that is already ``shared``; ""
+	when none (or on any failure: the turn still runs)."""
 	try:
 		from jarvis.agents import suggestions
 
-		text = suggestions.note(agent_id, person)
+		text = suggestions.note(agent_id, person, shared=shared)
 	except Exception:
 		return ""
 	return f"; {text}" if text else ""

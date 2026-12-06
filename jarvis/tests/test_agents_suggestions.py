@@ -59,6 +59,13 @@ class TestQuietRule(FrappeTestCase):
 			)
 		with patch.object(suggestions, "quiet_features", return_value=[]):
 			self.assertEqual(suggestions.note("a1", OWNER), "")
+			self.assertEqual(
+				suggestions.note("a1", OWNER, shared=True), "do not suggest sharing to them for now"
+			)
+		with patch.object(suggestions, "quiet_features", return_value=["sharing"]):
+			self.assertEqual(
+				suggestions.note("a1", OWNER, shared=True), "do not suggest sharing to them for now"
+			)
 
 
 class TestSuggestLine(FrappeTestCase):
@@ -73,14 +80,15 @@ class TestSuggestLine(FrappeTestCase):
 			agent_persona.SUGGEST_TELEGRAM,
 			agent_persona.SUGGEST_COMPUTER,
 			agent_persona.SUGGEST_SHARING,
-			agent_persona.SUGGEST_GOAL,
 		):
 			self.assertIn(part, text)
-		full = self.line(computer=True, telegram_enabled=1, visibility="Shared")
+		full = self.line(computer=True, telegram_enabled=1)
 		self.assertNotIn(agent_persona.SUGGEST_TELEGRAM, full)
 		self.assertNotIn(agent_persona.SUGGEST_COMPUTER, full)
-		self.assertNotIn(agent_persona.SUGGEST_SHARING, full)
-		self.assertIn(agent_persona.SUGGEST_GOAL, full)
+		# Sharing stays in the shared body; an agent that is shared hears it in the per-turn note.
+		self.assertIn(agent_persona.SUGGEST_SHARING, full)
+		# Goals are not offered until their tools reach the runtime (BASE-11 wire, OPEN).
+		self.assertNotIn("goal", text)
 
 	def test_the_computer_is_not_offered_where_the_site_has_none(self):
 		self.assertNotIn(agent_persona.SUGGEST_COMPUTER, self.line(available=False))
@@ -125,6 +133,17 @@ class TestNotNow(UserAgentCase):
 		text = agent_persona.who_is_chatting(self.agent.agent_id, OWNER)
 		self.assertIn("you are talking to your owner", text)
 		self.assertTrue(text.endswith("; do not suggest the computer to them for now"))
+
+	def test_a_shared_agent_is_never_offered_sharing(self):
+		self.share()
+		text = agent_persona.who_is_chatting(self.agent.agent_id, OWNER)
+		self.assertTrue(text.endswith("; do not suggest sharing to them for now"), text)
+
+	def share(self):
+		from jarvis.agents import api_agents
+
+		with _as(OWNER):
+			api_agents.set_access(self.agent.name, "Shared", [{"type": "User", "principal": OTHER}])
 
 	def test_a_broken_store_never_breaks_the_note(self):
 		with patch.object(suggestions, "note", side_effect=RuntimeError("boom")):

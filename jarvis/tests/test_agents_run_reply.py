@@ -198,6 +198,24 @@ class TestRunReply(_Runner):
 		self.assertLessEqual(len(msg.content), 4000)
 		self.assertTrue(msg.content.endswith("Open the run for the rest."))
 
+	def test_a_run_that_writes_reports_true_counts(self):
+		# BASE-3: counted from the run's committed changes, by the saved write step (the prepare
+		# record on the same step number does not hide it). "Run by itself": no card.
+		conv = self.chat()
+		routine = self.routine(
+			self.list_step(),
+			(
+				"erp.create_draft",
+				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
+				"made",
+			),
+			title="Copy to dos",
+		)
+		run = self.go(routine, conv)
+		self.assertEqual(frappe.db.get_value(RUN, run, "status"), "completed")
+		(msg,) = self.said(conv)
+		self.assertTrue(msg.content.startswith("Copy to dos finished.\nDone: 2 drafts made"), msg.content)
+
 	def test_the_note_for_the_next_turn_has_no_text_from_the_run(self):
 		from jarvis.chat import agent_notes
 
