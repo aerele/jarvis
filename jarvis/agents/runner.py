@@ -154,7 +154,8 @@ def _claim_start(routine: str, key: str | None) -> tuple[str | None, str | None]
 	reads its old snapshot with a plain read, so it would miss the run the start before
 	it just committed and queue a second one. The reads here lock (``for_update``) inside
 	``txn.current_reads``, so they see that run and never fail with 1020, which would
-	drop the caller's whole transaction (a document event runs inside the user's save).
+	drop the caller's whole transaction (a webhook or a kept start runs inside a request
+	or job that has other work in it; a document event starts after the saver's commit).
 	The run row's status is the claim: every end of a run (completed, failed, stopped,
 	expired, rejected, ``reap_stuck_runs`` after a crash) moves it out of ``ACTIVE``."""
 	try:
