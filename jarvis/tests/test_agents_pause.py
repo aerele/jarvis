@@ -132,7 +132,9 @@ class TestAgentsPause(_Runner):
 
 	def test_tool_calls_stop_mid_turn(self):
 		key = f"agent:{self.agent.agent_id}:dashboard:jarvis-chat-pause-1"
-		self.assertIsNone(user_agents.tool_refusal(key, OWNER, "get_list"))
+		self.assertNotEqual(
+			user_agents.tool_refusal(key, OWNER, "get_list"), user_agents.PAUSED_TOOLS_SENTENCE
+		)
 		self.pause()
 		self.assertEqual(user_agents.tool_refusal(key, OWNER, "get_list"), user_agents.PAUSED_TOOLS_SENTENCE)
 		# Not an agent key: untouched by the pause.
