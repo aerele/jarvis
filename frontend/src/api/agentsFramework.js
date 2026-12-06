@@ -75,6 +75,7 @@ export const setRoutineEnabled = (name, enabled) =>
 	post(RT + "set_routine_enabled", { name, enabled: enabled ? 1 : 0 });
 export const deleteRoutine = (name) => post(RT + "delete_routine", { name });
 export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
+export const tryRoutine = (name) => post(RT + "try_routine", { name });
 export const listRuns = (routine, limit = 20) => post(RT + "list_runs", { routine, limit });
 export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs", { agent, limit });
 export const getRun = (name) => post(RT + "get_run", { name });

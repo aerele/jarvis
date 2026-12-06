@@ -48,29 +48,62 @@
 					>
 						<li v-for="(line, i) in gate.will" :key="i">{{ line }}</li>
 					</ul>
+					<RunChangeList data-gate-items :items="gate.items" :labels="gate.labels" />
+				</div>
+
+				<div v-if="tried" data-test-result class="mt-4 rounded-lg border p-3">
+					<p v-if="run.test.sentence" data-test-sentence class="text-base text-ink-gray-8">
+						{{ run.test.sentence }}
+					</p>
+					<template v-if="run.test.will && run.test.will.length">
+						<div class="mt-2 text-base font-medium text-ink-gray-8">Would do</div>
+						<ul data-test-will class="mt-1 text-sm text-ink-gray-7">
+							<li v-for="(line, i) in run.test.will" :key="i">{{ line }}</li>
+						</ul>
+					</template>
+					<RunChangeList
+						v-if="run.test.changes && run.test.changes.length"
+						data-test-changes
+						class="mt-2"
+						:items="run.test.changes"
+						:labels="run.test.labels"
+					/>
+					<p v-if="cut" data-test-cut class="mt-1 text-sm text-ink-gray-5">
+						Showing {{ run.test.changes.length }} of {{ run.test.changes_total }}
+					</p>
 					<ul
-						data-gate-items
-						class="mt-2 max-h-80 divide-y overflow-y-auto text-sm text-ink-gray-7"
+						v-if="run.test.notes && run.test.notes.length"
+						data-test-notes
+						class="mt-2 text-sm text-ink-gray-7"
 					>
-						<li
-							v-for="(item, i) in gate.items"
-							:key="i"
-							class="flex flex-col gap-1 py-2"
-							data-gate-item
-						>
-							<div
-								v-for="(value, field) in item"
-								:key="field"
-								:data-gate-field="field"
+						<li v-for="(line, i) in run.test.notes" :key="i">{{ line }}</li>
+					</ul>
+					<template v-if="run.test.notices && run.test.notices.length">
+						<div class="mt-2 text-base font-medium text-ink-gray-8">Would notify</div>
+						<ul data-test-notices class="mt-1 text-sm text-ink-gray-7">
+							<li
+								v-for="(line, i) in run.test.notices"
+								:key="i"
+								class="whitespace-pre-wrap"
 							>
-								<div class="text-xs text-ink-gray-5">{{ labelOf(field) }}</div>
-								<div
-									data-gate-value
-									class="whitespace-pre-wrap break-words text-ink-gray-8"
-								>
-									{{ shown(value) }}
-								</div>
-							</div>
+								{{ line }}
+							</li>
+						</ul>
+					</template>
+				</div>
+
+				<div v-if="drafts.length" data-drafts class="mt-4 rounded-lg border p-3">
+					<div class="text-base font-medium text-ink-gray-8">Drafts to review</div>
+					<ul class="mt-1 text-sm text-ink-gray-7">
+						<li v-for="d in drafts" :key="d.doctype + d.name">
+							<a
+								data-draft-link
+								class="underline"
+								:href="d.url"
+								target="_blank"
+								rel="noopener"
+								>{{ d.doctype }} {{ d.name }}</a
+							>
 						</li>
 					</ul>
 				</div>
@@ -141,6 +174,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Badge, Button, Dialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
+import RunChangeList from "./RunChangeList.vue";
 import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
 import {
@@ -176,18 +210,13 @@ const hasActions = computed(
 	() => !!(props.run && (gate.value || canStop.value || props.run.status === "failed"))
 );
 
-// A text shows as it is; a number, yes/no, list or empty value shows as JSON text.
-function shown(value) {
-	return typeof value === "string" ? value : JSON.stringify(value);
-}
-
-// The DocType's field label from the server; without one, the key made readable.
-function labelOf(field) {
-	const label = gate.value && gate.value.labels && gate.value.labels[field];
-	if (label) return label;
-	const text = String(field).replace(/_/g, " ").trim();
-	return text.charAt(0).toUpperCase() + text.slice(1);
-}
+// The result of a finished test run (U5); a run still going shows its status and Stop.
+const tried = computed(() => !!(props.run && props.run.test && props.run.test.finished));
+const cut = computed(() => {
+	const t = props.run && props.run.test;
+	return !!t && (t.changes || []).length < (t.changes_total || 0);
+});
+const drafts = computed(() => (props.run && props.run.drafts) || []);
 
 async function reload() {
 	emit("changed", await api.getRun(props.run.name));

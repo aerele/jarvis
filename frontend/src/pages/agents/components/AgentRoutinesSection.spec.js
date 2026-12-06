@@ -5,6 +5,7 @@ const api = vi.hoisted(() => ({
 	listRoutines: vi.fn(),
 	setRoutineEnabled: vi.fn(),
 	runRoutineNow: vi.fn(),
+	tryRoutine: vi.fn(),
 	getRun: vi.fn(),
 	copyRoutine: vi.fn(),
 	deleteRoutine: vi.fn(),
@@ -58,6 +59,7 @@ const menu = async (w, row = 0) => {
 	await w.findAll(".dropdown-trigger")[row].trigger("click");
 	return {
 		runNow: () => w.find("[data-option='Run now']"),
+		tryIt: () => w.find("[data-option='Try it']"),
 		del: () => w.find("[data-option='Delete']"),
 	};
 };
@@ -227,6 +229,31 @@ describe("AgentRoutinesSection", () => {
 		await (await menu(w)).runNow().trigger("click");
 		await flushPromises();
 		expect(api.runRoutineNow).toHaveBeenCalledWith("r1");
+	});
+
+	it("Try it calls try_routine and opens the run", async () => {
+		api.tryRoutine.mockResolvedValue({ name: "run7", status: "queued", trigger: "dry_run", steps: [] });
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await (await menu(w)).tryIt().trigger("click");
+		await flushPromises();
+		expect(api.tryRoutine).toHaveBeenCalledWith("r1");
+		expect(w.find(".drawer").attributes("data-run")).toBe("run7");
+	});
+
+	it("an error from Try it shows like Run now's", async () => {
+		api.tryRoutine.mockRejectedValue(new Error("nope"));
+		const spy = vi.spyOn(toast, "error");
+		const w = mount(AgentRoutinesSection, {
+			props: { agent: { name: "a1", can_edit: true } },
+		});
+		await flushPromises();
+		await (await menu(w)).tryIt().trigger("click");
+		await flushPromises();
+		expect(spy).toHaveBeenCalled();
+		expect(w.find(".drawer").exists()).toBe(false);
 	});
 
 	it("shows an empty state with no routines", async () => {

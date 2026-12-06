@@ -4,6 +4,9 @@
 			<Badge data-draft-badge variant="subtle" theme="orange" label="Draft, only you" />
 			<Button data-go-live label="Go live" variant="solid" @click="confirmOpen = true" />
 		</div>
+		<div data-try-hint class="text-center text-sm text-ink-gray-6">
+			Try a routine first: open its menu and choose Try it.
+		</div>
 		<div v-if="tests.length" data-tests class="flex flex-col gap-2">
 			<div class="text-center text-sm text-ink-gray-7" data-test-marks>{{ marks }}</div>
 			<div v-for="(t, i) in tests" :key="i" class="flex flex-wrap items-center gap-2">

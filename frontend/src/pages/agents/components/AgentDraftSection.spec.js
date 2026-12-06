@@ -31,6 +31,10 @@ describe("AgentDraftSection", () => {
 		expect(w.find("[data-test-marks]").text()).toBe("1 of 3 right");
 	});
 
+	it("points the owner at Try it", () => {
+		expect(mountIt().find("[data-try-hint]").text()).toContain("Try it");
+	});
+
 	it("renders nothing for a live agent or a non-owner", () => {
 		expect(mountIt(agent({ draft: false })).find("[data-section=draft]").exists()).toBe(false);
 		expect(mountIt(agent({ is_owner: false })).find("[data-section=draft]").exists()).toBe(false);
