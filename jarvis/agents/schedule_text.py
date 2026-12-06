@@ -2,8 +2,9 @@
 
 One helper: ``words(cron, tz, own_tz, hour12)`` gives ``(text, custom)``. ``custom`` is True
 when the text could not be said, and then ``text`` is "On a custom schedule" (the raw cron text
-belongs on a smaller second line). The frontend has the same table in
-``frontend/src/lib/agentRoutineWhen.js``; keep them equal.
+belongs on a smaller second line). This is the only copy of the words: the server sends them
+with every routine (``trigger.when``) and the frontend shows them as they are
+(``frontend/src/lib/agentRoutineWhen.js`` keeps no table of its own).
 
 The time zone is named only when it is not the person's own. The clock is 12-hour unless the
 site's time format is the short 24-hour one ("HH:mm"); Frappe's default "HH:mm:ss" is a default
