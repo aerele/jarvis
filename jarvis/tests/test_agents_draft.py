@@ -24,6 +24,8 @@ class DraftCase(UserAgentCase):
 	def setUp(self):
 		super().setUp()
 		self._start(patch("jarvis.chat.user_agent_scheduler.entitlement_code", return_value=None))
+		# No model pool read over the network: nothing offered, the workspace default is used.
+		self._start(patch("jarvis.triggers.llm_task_client.pool_model_refs", return_value=[]))
 		frappe.db.delete(ROUTINE)
 		self.addCleanup(frappe.set_user, "Administrator")
 		self.draft = self.make_agent(agent_name="Draft bot", enabled=1, is_draft=1)

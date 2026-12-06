@@ -66,9 +66,10 @@ def is_draft(row) -> bool:
 	with an older field list never lets a shared person into a draft."""
 	if not row:
 		return False
-	if "is_draft" in row:
-		return bool(cint(row.get("is_draft")))
-	return bool(cint(frappe.db.get_value(DOCTYPE, row.get("name"), "is_draft"))) if row.get("name") else False
+	value = row.get("is_draft")
+	if value is None and row.get("name"):
+		value = frappe.db.get_value(DOCTYPE, row.get("name"), "is_draft")
+	return bool(cint(value))
 
 
 def person_ok(user) -> bool:

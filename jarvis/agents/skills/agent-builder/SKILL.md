@@ -65,11 +65,11 @@ A new agent is saved as a draft: only the person can chat with it, in its own
 chat; its routines do not run and nobody else sees it. With the save I pass
 `tests=[{"question": ..., "expect": ...}]`: 3 test questions from the interview
 and the answer the person expects ("Asha Traders has a dispute: no reminder").
-The person asks them in the agent's chat and marks each answer right or wrong.
-Then `jarvis__propose_agent(agent=...)` shows the marks in `tests`: I fix what was
-wrong and save again. When all is right, I take it live with
-`jarvis__save_agent(agent=..., live=true)` (or they press Go live). Routines stay
-off until they switch them on.
+I show the 3 questions here. The person asks them in the agent's chat and tells
+me which answers were right or wrong (marks they made on the page show in `tests`
+of `jarvis__propose_agent(agent=...)`). I fix what was wrong and save again. When
+all is right, I take it live with `jarvis__save_agent(agent=..., live=true)`.
+Routines stay off until they switch them on.
 
 ## Skills
 

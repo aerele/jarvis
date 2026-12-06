@@ -609,7 +609,7 @@ GUIDE_STEPS = (
 	"think.json {prompt, input_from, output_schema, validators, for_each} writes text or values "
 	"from an earlier output (the model fills values only; always add the validator "
 	"names_and_numbers_from_input); check.rule {rule, input_from, fields} checks each item "
-	"(rule: required_fields or no_price_promises). Changes, always explicit: "
+	"(rule: required_fields, no_price_promises or max_length:<n>). Changes, always explicit: "
 	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
 	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
 	"name or name_from, subject_from, body_from}. values_from/input_from is the step whose items it "
