@@ -71,6 +71,51 @@ class TestNewSecretDropsWaitingCalls(KindsCase):
 		self.assertEqual(frappe.db.get_value(RUN, other_queued, "status"), "queued")
 
 
+class TestRotationRace(KindsCase):
+	"""Finding 1, the race: a call checked against the old secret, with the new secret written
+	before it starts, starts nothing, directly or kept. The rotation is made to land between the
+	secret check and the start by running it inside the check."""
+
+	def rotate_after_the_check(self, name):
+		real = trigger_webhook._secret_matches
+
+		def check(stored_hash):
+			matched = real(stored_hash)
+			trigger_webhook.rotate_secret(name, OWNER)  # the owner makes a new secret right now
+			return matched
+
+		return patch.object(trigger_webhook, "_secret_matches", side_effect=check)
+
+	def test_a_call_checked_against_the_old_secret_does_not_start(self):
+		name, old = self.webhook_routine()
+		with self.rotate_after_the_check(name):
+			self.assertEqual(self.call(name, old, {"email": "late@x.y"}), ({"ok": False}, 403))
+		self.assertEqual(self.runs(name), [])
+
+	def test_a_call_checked_against_the_old_secret_is_not_kept(self):
+		name, old = self.webhook_routine()
+		self.assertEqual(self.call(name, old, {"email": "first@x.y"})[1], 202)  # queued: busy now
+		with self.rotate_after_the_check(name):
+			self.assertEqual(self.call(name, old, {"email": "late@x.y"}), ({"ok": False}, 403))
+		self.assertEqual(trigger_pending.count(name), 0)
+		trigger_pending.drain()
+		self.assertEqual([r.status for r in self.runs(name)], ["stopped"])
+
+	def test_a_call_with_the_current_secret_starts(self):
+		name, _old = self.webhook_routine()
+		with _as(OWNER):
+			new = trigger_webhook.make_webhook_secret(name)["data"]["secret"]
+		self.assertEqual(self.call(name, new, {"email": "now@x.y"}), ({"ok": True}, 202))
+		self.assertEqual([r.status for r in self.runs(name)], ["queued"])
+
+	def test_a_routine_with_no_secret_refuses_every_call(self):
+		name, secret = self.webhook_routine()
+		frappe.db.set_value(ROUTINE, name, "webhook_secret_hash", None, update_modified=False)
+		self.assertEqual(self.call(name, secret), ({"ok": False}, 403))
+		self.assertEqual(self.call(name, ""), ({"ok": False}, 403))
+		self.assertEqual(self.runs(name), [])
+
+
 class TestReplayWindows(KindsCase):
 	"""Finding 2: a replay is a replay only within its window: a day for the caller's own id,
 	a few minutes for a call keyed on its body. Real Run rows, backdated by ``creation``."""

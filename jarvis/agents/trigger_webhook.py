@@ -249,6 +249,8 @@ def receive(hook: str | None = None):
 		return _wrong_credentials()
 	if not cint(row.enabled) or row.trigger_type != KIND:
 		return _refuse()  # the right secret for a routine that is off: the same answer, not counted
+	if status := _lock_current(row):
+		return _refuse(status)
 	try:
 		body = json.loads(raw or b"{}")
 	except (ValueError, RecursionError):  # finding 3: a body nested too deep is a plain 400
@@ -278,6 +280,41 @@ def receive(hook: str | None = None):
 
 
 _NO_HASH = "0" * 64
+
+
+def _lock_current(row) -> int | None:
+	"""Hold the routine row, as every start does (``runner._claim_start``), and check that the
+	secret this call was checked against is still the routine's own, read as committed now.
+	None when it is; else the status to answer (403, the same as any refusal; 503 when the
+	row stays locked past the wait). Only a call with the right secret gets here.
+
+	A new secret (``rotate_secret``) takes the same lock: a call that passed the old secret
+	before the new one was written either finishes its start or keep first, and the rotation
+	then drops it (kept starts, a queued run), or sees the new hash here and starts nothing."""
+	from jarvis.agents import runner
+	from jarvis.chat import txn
+
+	try:
+		with txn.current_reads():
+			runner._lock_routine(row.name)
+			now = frappe.db.get_value(
+				DOCTYPE,
+				row.name,
+				["webhook_secret_hash", "enabled", "trigger_type"],
+				as_dict=True,
+				for_update=True,
+			)
+	except frappe.QueryTimeoutError:
+		return 503
+	if (
+		not now
+		or not now.webhook_secret_hash
+		or now.webhook_secret_hash != row.webhook_secret_hash
+		or not cint(now.enabled)
+		or now.trigger_type != KIND
+	):
+		return 403
+	return None
 
 
 def _secret_matches(stored_hash) -> bool:
