@@ -100,14 +100,22 @@ def set_agents_pause(paused: int | str, reason: str | None = None) -> dict:
 		return _ok({**pause_state(), "changed": False, "runs_stopped": 0})
 	user = frappe.session.user
 	at = now_datetime()
-	frappe.db.set_single_value(
-		SETTINGS,
-		{
-			user_agents.PAUSE_FLAG: 1 if want else 0,
-			"agents_paused_by": user if want else None,
-			"agents_paused_at": at if want else None,
-		},
-	)
+	from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import JarvisSettings
+
+	# The only path allowed to change the pause fields (``JarvisSettings._guard_pause_fields``
+	# refuses any save without this request-local flag).
+	frappe.flags[JarvisSettings.PAUSE_API_FLAG] = True
+	try:
+		frappe.db.set_single_value(
+			SETTINGS,
+			{
+				user_agents.PAUSE_FLAG: 1 if want else 0,
+				"agents_paused_by": user if want else None,
+				"agents_paused_at": at if want else None,
+			},
+		)
+	finally:
+		frappe.flags[JarvisSettings.PAUSE_API_FLAG] = False
 	stopped = _stop_active_runs() if want else 0
 	_audit(user, want, reason, stopped)
 	frappe.publish_realtime(REALTIME_EVENT, {"paused": want}, after_commit=True)
