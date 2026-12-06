@@ -11,13 +11,15 @@ Run ONLY on the test site:
 """
 
 import json
+import re
+from unittest import TestCase
 from unittest.mock import patch
 
 import frappe
 import frappe.handler
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.payment_calendar.open_index import constants
+from jarvis.payment_calendar.open_index import constants, state
 
 PREFIX = "Jarvis Payment Calendar "
 OPEN_ITEM = PREFIX + "Open Item"
@@ -56,6 +58,45 @@ DATETIME = ("datetime", 6)
 MONEY = ("decimal", "21,9")
 CHECK = ("tinyint", 4)
 LONGTEXT = ("longtext", None)
+
+DUCK_COLUMNS = {
+	"duck_pair_status": _data(16),
+	"duck_reason": _data(32),
+	"duck_active": _data(1),
+	"duck_file_a": _data(80),
+	"duck_file_b": _data(80),
+	"duck_wm_a": DATETIME,
+	"duck_wm_b": DATETIME,
+	"duck_nonce_a": _data(32),
+	"duck_nonce_b": _data(32),
+	"duck_pair_id": _data(32),
+	"duck_format": _data(32),
+	"duck_token": _data(32),
+	"duck_settings_fp": _data(40),
+	"duck_p": INT,
+	"duck_caught_up_at": DATETIME,
+	"duck_bytes": BIGINT,
+	"duck_published_bytes": BIGINT,
+	"duck_build_status": _data(16),
+	"duck_build_file": _data(80),
+	"duck_build_file2": _data(80),
+	"duck_build_id": _data(32),
+	"duck_build_nonce": _data(32),
+	"duck_build_wm": DATETIME,
+	"duck_build_format": _data(32),
+	"duck_build_token": _data(32),
+	"duck_build_settings_fp": _data(40),
+	"duck_build_p": INT,
+	"duck_build_heartbeat": DATETIME,
+	"duck_build_recoveries": INT,
+	"duck_build_progress": None,
+	"duck_build_failed_at": DATETIME,
+	"duck_rebuild_fp": _data(40),
+	"duck_restore_nonce": _data(32),
+	"duck_auto_day": DATE,
+	"duck_auto_count": INT,
+	"duck_parity_at": DATETIME,
+}
 
 # Plan section 1.2, written independently of the DocType JSON: column -> (db type, size).
 EXPECTED = {
@@ -146,6 +187,7 @@ EXPECTED = {
 		"reconcile_mark": None,
 		"last_opened": DATETIME,
 		"error_code": _data(64),
+		**DUCK_COLUMNS,
 	},
 	BOOK_MONTH: {
 		"company": _data(),
@@ -156,7 +198,14 @@ EXPECTED = {
 	},
 }
 JSON_COLUMNS = {
-	STATE: ("rebuild_start", "rebuild_checkpoint", "ple_cursor", "invoice_cursor", "reconcile_mark"),
+	STATE: (
+		"rebuild_start",
+		"rebuild_checkpoint",
+		"ple_cursor",
+		"invoice_cursor",
+		"reconcile_mark",
+		"duck_build_progress",
+	),
 }
 REQUIRED = {
 	OPEN_ITEM: ("company", "build_version", "side"),
@@ -390,6 +439,55 @@ class TestSchema(Pcal2DoctypeCase):
 				if df.fieldname.startswith(("amount_", "open_")):
 					self.assertEqual(df.fieldtype, "Currency", (doctype, df.fieldname))
 			self.assertEqual(frappe.get_meta(doctype).get_field("company").fieldtype, "Data", doctype)
+
+
+class TestDuckStateColumns(TestCase):
+	def setUp(self):
+		frappe.db.savepoint(SAVEPOINT)
+		self.addCleanup(frappe.db.rollback, save_point=SAVEPOINT)
+		self.name = "_JPC2_duck_state"
+		frappe.db.sql(
+			"INSERT INTO `tabJarvis Payment Calendar Index State` (name, company, build_version) "
+			"VALUES (%s, %s, %s)",
+			(self.name, self.name, 1),
+		)
+
+	def test_columns_added_named_reads(self):
+		with patch.object(frappe.db, "sql", wraps=frappe.db.sql) as sql:
+			row = state.get(self.name)
+		query, parameters = sql.call_args.args
+		fields = re.search(r"SELECT (.+?) FROM ", query, re.IGNORECASE).group(1).replace("`", "")
+		selected = {field.strip() for field in fields.split(",")}
+		self.assertEqual(parameters, (self.name,))
+		self.assertNotIn("*", selected)
+		self.assertNotIn("seen_set", selected)
+		self.assertEqual({name for name in selected if name.startswith("duck_")}, DUCK_COLUMNS.keys())
+		self.assertEqual(row.build_version, 1)
+
+	def test_null_duck_columns_read_as_none(self):
+		frappe.db.sql(
+			"UPDATE `tabJarvis Payment Calendar Index State` "
+			"SET duck_pair_status = %s, duck_build_status = %s WHERE name = %s",
+			(None, None, self.name),
+		)
+		row = state.get(self.name)
+		self.assertIsNone(row.duck_pair_status)
+		self.assertIsNone(row.duck_build_status)
+		self.assertIsNone(row.duck_file_a)
+		self.assertIsNone(row.duck_build_progress)
+		self.assertEqual(row.build_version, 1)
+
+	def test_duck_p_zero_is_a_valid_p(self):
+		frappe.db.sql(
+			"UPDATE `tabJarvis Payment Calendar Index State` "
+			"SET duck_pair_status = %s, duck_p = %s, duck_build_status = %s, "
+			"duck_build_p = %s, duck_build_progress = %s WHERE name = %s",
+			("ready", 0, "building", 0, '{"months": 1}', self.name),
+		)
+		row = state.get(self.name)
+		self.assertEqual((row.duck_pair_status, row.duck_p), ("ready", 0))
+		self.assertEqual((row.duck_build_status, row.duck_build_p), ("building", 0))
+		self.assertEqual(row.duck_build_progress, {"months": 1})
 
 
 class TestNoCoreIndexAdded(Pcal2DoctypeCase):

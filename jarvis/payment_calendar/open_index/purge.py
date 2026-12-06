@@ -6,7 +6,8 @@ Record). It locks the Index State row first (`SELECT ... FOR UPDATE`, the order 
 Book Month, so a delta that holds the row and has bumped a book makes the purge wait, never deadlock), deletes the
 Index State row and the company's Book Month rows, and captures the build versions the company has. After the
 commit it queues `purge_rows_job` for those versions, always (the job also clears the company's Redis keys, so no
-Redis scan runs in a request). A database error propagates, so the caller fails as one unit and nothing is queued.
+Redis scan runs in a request). The commit also removes the captured DuckDB file families under their file locks.
+A database error in the transaction propagates, so the caller fails as one unit and nothing is queued.
 
 The rows of the three big tables go in the job, by (company, build_version in the captured versions) and never by
 company alone: a company created again before the job runs has a new build version, and that build stays (A6).
@@ -36,6 +37,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	INDEX_TABLES,
 	STATE_TABLE,
 )
+from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy
 
 MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
 SCAN_COUNT = 500
@@ -49,8 +51,8 @@ def purge_in_transaction(company: str) -> list[int] | None:
 	"""Delete the Index State row and the Book Month rows of `company` in the caller's transaction.
 
 	Return None when there is nothing to purge (no state table, no company, no state row): no write, no job.
-	Otherwise return the sorted build versions of the company and queue, after the commit, the row job (which also
-	clears Redis). A rollback queues nothing.
+	Otherwise return the sorted build versions. After commit, queue the row and Redis purge and delete the
+	captured DuckDB files. A rollback queues nothing and keeps the files.
 	"""
 	if not company or not frappe.db.table_exists(DOCTYPE_STATE):
 		return None
@@ -59,19 +61,22 @@ def purge_in_transaction(company: str) -> list[int] | None:
 	):  # nosemgrep: frappe-sql-format-injection -- constant table name
 		return None
 	locked = frappe.db.sql(
-		f"SELECT build_version, building_version FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",  # nosemgrep: frappe-sql-format-injection -- constant table name
+		f"SELECT build_version, building_version, duck_file_a, duck_file_b, "  # nosemgrep: frappe-sql-format-injection -- constant table name
+		f"duck_build_file, duck_build_file2 FROM `{STATE_TABLE}` WHERE name = %s FOR UPDATE",
 		(company,),
 	)
 	if not locked:
 		return None  # gone between the read and the lock: another purge won
-	versions = _versions(company, locked[0])
+	build_version, building_version, *duck_files = locked[0]
+	versions = _versions(company, (build_version, building_version))
+	names = tuple(name for name in duck_files if name)
 	frappe.db.sql(
 		f"DELETE FROM `{MONTH_TABLE}` WHERE company = %s", (company,)
 	)  # nosemgrep: frappe-sql-format-injection -- constant table name
 	frappe.db.sql(
 		f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,)
 	)  # nosemgrep: frappe-sql-format-injection -- constant table name
-	frappe.db.after_commit.add(lambda: _after_commit(company, versions))
+	frappe.db.after_commit.add(lambda: _after_commit(company, versions, names))
 	return versions
 
 
@@ -224,12 +229,31 @@ def _versions(company: str, pointers) -> list[int]:
 	return sorted(versions)
 
 
-def _after_commit(company: str, versions: list[int]) -> None:
-	"""Queue the purge job once, always: it deletes the rows and clears Redis. A refusal is an alert, not an error."""
+def _after_commit(company: str, versions: list[int], names: tuple[str, ...]) -> None:
+	"""Queue the row and Redis purge, then delete any files the removed state named."""
 	jobs.enqueue_purge_rows(
 		company, versions
 	)  # an enqueue error is logged by class and alerted inside `jobs`
+	if names:
+		_delete_duck_files(names)
 	metrics.flush_alerts()
+
+
+def _delete_duck_files(names: tuple[str, ...]) -> None:
+	"""Remove committed purge files even when DuckDB totals are disabled."""
+	from jarvis.payment_calendar.duck import files
+	from jarvis.payment_calendar.duck.lock import duck_lock
+
+	for name in names:
+		try:
+			with duck_lock(name):
+				files.delete_family(name)
+		except WriterBusy:
+			continue  # The janitor can retry now that Index State no longer names the file.
+		except TIMEOUTS:
+			raise
+		except (LockLost, OSError, files.UnsafePath) as exc:
+			frappe.logger("payment_calendar").warning("pcal2_purge_duck failed class=%s", type(exc).__name__)
 
 
 def delete_build_chunk(table: str, company: str, version: int) -> int:

@@ -99,6 +99,18 @@ def export_wait_key() -> str:
 	return _site_key("export-wait")
 
 
+def duck_reader_lease_keys(host: str) -> list[str]:
+	from jarvis.payment_calendar.duck.read import reader_keys
+
+	return reader_keys(host)
+
+
+def duck_host_split_key(host: str) -> bytes:
+	from jarvis.payment_calendar.duck.gate import host_split_key
+
+	return host_split_key(host)
+
+
 NON_COMPANY_KEYS = (
 	("restricted-index", restricted_index_key),
 	("restricted-slot", restricted_slot_keys),
@@ -108,6 +120,8 @@ NON_COMPANY_KEYS = (
 	("export-user", export_user_key),
 	("export-site-slot", export_site_slot_keys),
 	("export-wait", export_wait_key),
+	("duck_reader_lease", duck_reader_lease_keys),
+	("duck_host_split", duck_host_split_key),
 )
 
 

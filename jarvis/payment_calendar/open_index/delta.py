@@ -169,6 +169,14 @@ def _late_change(company: str) -> bool:
 	return False
 
 
+def _enqueue_duck_turn(company: str) -> None:
+	from jarvis.payment_calendar.duck import gate
+	from jarvis.payment_calendar.duck.jobs import enqueue_turn
+
+	if not gate.stopped():
+		enqueue_turn(company)
+
+
 def _emit(company: str, outcome: str, started: float, target: int | None, **fields) -> None:
 	"""The metrics line of a run (OPS-M4): one on every way out of a delta."""
 	metrics.metrics_line(
@@ -464,8 +472,11 @@ class _Slice:
 		self._cursors(more, over)
 		self.pos.save(self.lock, self.row, self.ple, self.invoice, marks, self._seen(marks), more)
 		self.lock.assert_held()  # a lost lock stops here, before the commit
-		if self.months and v2_constants.TRIGGERS_ENABLED:
-			frappe.db.after_commit.add(v2_jobs.enqueue_warm)
+		if v2_constants.TRIGGERS_ENABLED:
+			if self.months:
+				frappe.db.after_commit.add(v2_jobs.enqueue_warm)
+			if self.target is None:
+				frappe.db.after_commit.add(lambda: _enqueue_duck_turn(self.company))
 		if start and rebuild.start_rebuild(self.company, "side_first_invoice", lock=self.lock):
 			return REBUILD_STARTED  # the start committed this slice
 		frappe.db.commit()

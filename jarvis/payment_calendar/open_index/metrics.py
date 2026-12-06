@@ -43,6 +43,19 @@ ALERT_KINDS = (
 	"precision_excess",
 	"isolation_not_rr",
 	"config_missing",
+	"duck_unusable",
+	"duck_flip_stalled",
+	"duck_low_disk",
+	"duck_parity",
+	"duck_restore_rebuild",
+	"duck_replace_cap",
+	"duck_stale",
+	"duck_build_failed",
+	"duck_host_split",
+	"duck_rebuild_cap",
+	"duck_lease_full",
+	"duck_lock_error",
+	"duck_read_error",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.

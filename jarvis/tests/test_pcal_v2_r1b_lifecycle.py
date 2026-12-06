@@ -35,14 +35,18 @@ class TestR1bLifecycle(TestCase):
 		self.user = f"{uuid4().hex}@example.test"
 		self.export_id = f"pcx-{uuid4().hex[:16]}"
 		self.cache = frappe.cache
-		# Give the site-wide leases and queue a namespace unique to this test.
+		# Give site-scoped and shared keys a namespace unique to this test.
 		namespace = f"{REDIS_PREFIX}test-{uuid4().hex}:"
 		make_key = self.cache.make_key
 		self.namespace_pattern = make_key(namespace) + b"*"
+		self.shared_namespace_pattern = namespace + "*"
 
 		def namespaced_key(key, *args, **kwargs):
-			if isinstance(key, str) and key.startswith(REDIS_PREFIX):
-				key = namespace + key[len(REDIS_PREFIX) :]
+			if isinstance(key, str):
+				for prefix in (REDIS_PREFIX, "jpcal2:"):
+					if key.startswith(prefix):
+						key = namespace + key[len(prefix) :]
+						break
 			return make_key(key, *args, **kwargs)
 
 		self.enterContext(patch.object(self.cache, "make_key", side_effect=namespaced_key))
@@ -55,14 +59,14 @@ class TestR1bLifecycle(TestCase):
 		written, allowed = self._write_key_kinds(self.company)
 		found = self._scan_company(self.company)
 		self.assertEqual(written - found, allowed)
-		self.assertEqual(self._scan(self.namespace_pattern), written)
+		self.assertEqual(self._scan_namespace(), written)
 
 	def test_company_purge_removes_every_company_key(self):
 		written, allowed = self._write_key_kinds(self.company)
 		other = self._write_company_keys(self.other_company)
 		self._purge_company()
 		self.assertFalse(self.cache.execute_command("EXISTS", *(written - allowed)))
-		self.assertEqual(self._scan(self.namespace_pattern), other | allowed)
+		self.assertEqual(self._scan_namespace(), other | allowed)
 
 	def test_company_purge_keeps_export_status_and_file(self):
 		file, path = self._export_file()
@@ -141,6 +145,9 @@ class TestR1bLifecycle(TestCase):
 	def _scan(self, pattern):
 		return {key.decode() for key in self.cache.scan_iter(match=pattern)}
 
+	def _scan_namespace(self):
+		return self._scan(self.namespace_pattern) | self._scan(self.shared_namespace_pattern)
+
 	def _scan_company(self, company):
 		return self._scan(index_keys.company_prefix(company) + ":*")
 
@@ -192,8 +199,11 @@ class TestR1bLifecycle(TestCase):
 			"args_digest": "args",
 			"tz_date": CLOCK.date().isoformat(),
 			"export_id": self.export_id,
+			"host": "reader.example.test",
 		}
 		built = builder(**{name: parts[name] for name in signature(builder).parameters})
+		if isinstance(built, bytes):
+			return (built.decode(),)
 		return (built,) if isinstance(built, str) else built
 
 	def _write_auxiliary_keys(self, company):
@@ -218,7 +228,7 @@ class TestR1bLifecycle(TestCase):
 		return written
 
 	def _clean_redis(self):
-		remaining = self.redis_keys | self._scan(self.namespace_pattern)
+		remaining = self.redis_keys | self._scan_namespace()
 		if remaining:
 			self.cache.delete(*remaining)
 

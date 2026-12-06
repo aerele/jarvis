@@ -119,7 +119,9 @@ def store(company, snap, ym, basis, generation, sums, computed_at):
 
 
 def _duck(company, side, basis, months, snap, budget):
-	return {}
+	from jarvis.payment_calendar.duck import read
+
+	return read.month_sums(company, side, basis, months, snap, budget)
 
 
 def _cache(company, side, basis, ym, snap, budget):

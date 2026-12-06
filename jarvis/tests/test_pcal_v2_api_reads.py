@@ -30,6 +30,7 @@ from jarvis.payment_calendar.open_index.constants import (
 	SIDES,
 )
 from jarvis.payment_calendar.open_index.keys import company_prefix
+from jarvis.payment_calendar.open_index.state import IndexState
 from jarvis.payment_calendar.v2 import (
 	book_cache,
 	book_sources,
@@ -64,7 +65,9 @@ class TestBookSources(TestCase):
 	def setUp(self):
 		self.company = f"_JPC2_{uuid4().hex[:10]}"
 		self.snap = SimpleNamespace(
-			company=self.company, build_version=BUILD, state=SimpleNamespace(cache_token="token")
+			company=self.company,
+			build_version=BUILD,
+			state=IndexState(company=self.company, build_version=BUILD, cache_token="token"),
 		)
 		self.cache = self.enterContext(patch.object(frappe, "cache", Mock()))
 		self.cache.get.return_value = None
@@ -135,10 +138,14 @@ class TestBookSources(TestCase):
 		except ConnectionError:
 			raise TemporarilyUnavailable from None
 
-	def test_chain_duck_slot_none_in_r1b_and_spends_no_budget(self):
-		self.assertEqual(book_sources._duck(self.company, RECEIVABLE, BASIS, [YM], self.snap, 20), {})
+	def test_chain_without_duck_file_spends_no_duck_budget(self):
 		hit = book_sources.BookAnswer("duck", {}, "ready")
 		step = Mock(return_value=book_sources.BookAnswer("live", {}, "ready"))
+		with patch.object(book_sources, "MONTH_CHAIN", (step,)):
+			answers = self.months()
+		self.assertEqual(answers[YM], book_sources.BookAnswer("live", {}, "ready", duck_miss="not_built"))
+		step.assert_called_once_with(self.company, RECEIVABLE, BASIS, YM, self.snap, 20)
+		step.reset_mock()
 		with (
 			patch.object(book_sources, "_duck", return_value={YM: hit}),
 			patch.object(book_sources, "MONTH_CHAIN", (step,)),
@@ -222,7 +229,10 @@ class TestBookSources(TestCase):
 		self.assertEqual(book_sources.call_sources({(RECEIVABLE, BASIS): {YM: cache}}), {"source": "cache"})
 
 	def test_r1b_never_writes_duck_fields(self):
-		self.assertEqual(book_sources.call_sources({(RECEIVABLE, BASIS): self.months()}), {"source": "live"})
+		with patch.object(book_sources, "_duck", return_value={}):
+			self.assertEqual(
+				book_sources.call_sources({(RECEIVABLE, BASIS): self.months()}), {"source": "live"}
+			)
 
 
 class TestReadRouting(V2ApiCase, TestCase):
