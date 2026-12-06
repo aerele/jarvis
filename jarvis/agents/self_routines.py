@@ -323,7 +323,14 @@ def apply(call: dict) -> dict:
 	row = _sealed_row(call, user)
 	with write_scope():
 		if action == "on":
+			from jarvis.agents import trigger_apps
+
 			routine_store.set_enabled(row.name, True, owner=user)
+			watch = trigger_apps.take_watch(row.name)
+			if watch and not watch.get("ok"):
+				# An app event whose switch-on read refused: it stays off and the read's sign-in
+				# renewal is kept, so this returns (a raise would roll the tool's savepoint back).
+				return {"name": row.name, "enabled": 0, "note": trigger_apps.OFF_NOTE.format(watch["text"])}
 			# Only a schedule has a next run: a state or app event routine's next_run_at is its
 			# next check, which starts nothing unless something new is there.
 			when = (

@@ -282,6 +282,7 @@ _unrelated(
     set_routine_start
     get_start_fields
     get_start_apps
+    check_routine_watch
     make_routine_secret
     """,
 )

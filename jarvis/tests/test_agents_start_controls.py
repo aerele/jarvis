@@ -509,3 +509,185 @@ class TestStartControls(KindsCase):
 			routine_store.set_enabled(name, True, owner=OWNER)
 		routine_store.set_enabled(name, True, owner=OWNER)
 		self.assertEqual(self.stored(name).enabled, 1)
+
+	# review fixes F-B3 to F-B5
+
+	def masked(self, meta, *, right: bool):
+		"""``priority`` of ToDo masked (Frappe v16 ``mask``); ``right``: the owner holds the mask
+		right at its permlevel. Answers by permission type, read as Frappe answers it."""
+		real = meta.get_permlevel_access
+
+		def access(permission_type="read", parenttype=None, *, user=None):
+			if permission_type == "mask":
+				return [0] if right else []
+			return real(permission_type, parenttype, user=user)
+
+		real_meta = frappe.get_meta
+		return (
+			patch.object(meta.get_field("priority"), "mask", 1, create=True),
+			patch.object(meta, "get_permlevel_access", side_effect=access),
+			patch(
+				"frappe.get_meta",
+				side_effect=lambda dt, *a, **k: meta if dt == "ToDo" else real_meta(dt, *a, **k),
+			),
+		)
+
+	def test_a_masked_field_is_left_out_and_refused_without_the_mask_right(self):
+		meta = frappe.get_meta("ToDo")
+		condition = {"priority": "High"}
+		record = frappe._dict(doctype="ToDo", priority="High", status="Open")
+		one, two, three = self.masked(meta, right=False)
+		with one, two, three:
+			with _as(OWNER):
+				fields = start_controls.fields_of(meta, OWNER)
+			self.assertNotIn("priority", fields)  # not offered on the screen
+			self.assertIn("status", fields)
+			with self.assertRaises(frappe.ValidationError) as raised:  # at save and at switch on
+				triggers.validate_condition("ToDo", json.dumps(condition), OWNER)
+			self.assertIn("Field not readable by the routine owner: priority", str(raised.exception))
+			with self.assertRaises(triggers.ConditionError):  # on each event
+				triggers.condition_matches(condition, record, OWNER)
+			name = self.routine(enabled=False)
+			rows = [{"field": "priority", "op": "is", "value": "High"}]
+			self.refused(lambda: self.set(name, "state_reached", {"doctype": "ToDo", "rows": rows}))
+		one, two, three = self.masked(meta, right=True)
+		with one, two, three:
+			with _as(OWNER):
+				self.assertIn("priority", start_controls.fields_of(meta, OWNER))
+			triggers.validate_condition("ToDo", json.dumps(condition), OWNER)
+			self.assertTrue(triggers.condition_matches(condition, record, OWNER))
+
+	def test_an_app_event_keeps_short_text_keys_a_short_time_and_a_bounded_size(self):
+		config = {"app": "gmail", "action": "search_threads", "time": "at"}
+		item = {"id": "t1", 7: "number key", "k" * 141: "long key", "k" * 140: "ok", "at": "x" * 500}
+		event = trigger_apps.events_of([item], config)[0]
+		self.assertNotIn(7, event["data"])
+		self.assertNotIn("k" * 141, event["data"])
+		self.assertEqual(event["data"]["k" * 140], "ok")
+		self.assertEqual(len(event["time"]), trigger_apps.MAX_TIME_CHARS)
+		self.assertEqual(trigger_apps.MAX_EVENT_BYTES, 64 * 1024)  # the web call's body cap
+		# 20 fields of 1000 wide characters: more than the cap as JSON. Fields past it are left
+		# out; the event and its id stay.
+		big = {"id": "t2", **{f"f{i:02d}": "\U0001f600" * 1000 for i in range(20)}}
+		event = trigger_apps.events_of([big], {"app": "gmail", "action": "search_threads"})[0]
+		self.assertEqual(event["id"], "t2")
+		self.assertLessEqual(len(json.dumps(event["data"]).encode()), trigger_apps.MAX_EVENT_BYTES)
+		self.assertLess(len(event["data"]), 21)
+		self.assertIn("id", event["data"])
+		with patch.object(trigger_apps, "MAX_EVENT_BYTES", 60):
+			small = trigger_apps.events_of(
+				[{"id": "t3", "a": "x" * 30, "b": "y" * 30}], {"app": "gmail", "action": "search_threads"}
+			)[0]
+		self.assertEqual(small["data"], {"id": "t3", "a": "x" * 30})
+
+	def test_wrong_typed_schedule_and_row_values_get_a_sentence_never_a_type_error(self):
+		name = self.routine(enabled=False)
+		schedules = (
+			{"repeat": "weekly", "time": "09:00", "days": [[]]},
+			{"repeat": "weekly", "time": "09:00", "days": [{}]},
+			{"repeat": "weekly", "time": "09:00", "days": [1]},
+			{"repeat": "weekly", "time": "09:00", "days": "Monday"},
+			{"repeat": ["daily"], "time": "09:00"},
+			{"repeat": {"a": 1}, "time": "09:00"},
+			{"repeat": "daily", "time": ["09:00"]},
+			{"repeat": "daily", "time": "0٩:00"},  # an Arabic-Indic digit
+			{"repeat": "monthly", "time": "09:00", "day_of_month": "²"},
+			{"repeat": "monthly", "time": "09:00", "day_of_month": "9" * 5000},
+			{"repeat": "monthly", "time": "09:00", "day_of_month": []},
+			{"repeat": "monthly", "time": "09:00", "day_of_month": True},
+			{"repeat": "monthly", "time": "09:00", "day_of_month": 1.5},
+		)
+		for settings in schedules:
+			with self.subTest(settings=str(settings)[:80]):
+				self.refused(lambda settings=settings: self.set(name, "schedule", settings))
+		self.assertEqual(
+			start_controls.cron_from_simple({"repeat": "monthly", "time": "09:00", "day_of_month": "07"}),
+			"0 9 7 * *",
+		)
+		rows = (
+			[{"field": "status", "op": []}],
+			[{"field": "status", "op": {"a": 1}}],
+			[{"field": ["status"], "op": "is", "value": "Open"}],
+			[{"field": "status", "op": "is", "value": {"a": 1}}],
+		)
+		for bad in rows:
+			with self.subTest(rows=bad):
+				self.refused(
+					lambda bad=bad: self.set(name, "state_reached", {"doctype": "ToDo", "rows": bad})
+				)
+		number = {"kind": "number", "label": "Total"}
+		with self.assertRaises(frappe.ValidationError):
+			start_controls._typed(number, 10**400)  # too big for a float
+		with self.assertRaises(frappe.ValidationError):
+			start_controls._check_arg_value({"kind": "number", "label": "Max"}, 10**400)
+		self.assertEqual(self.stored(name).trigger_type, "manual")
+
+	def test_an_app_event_with_a_wrong_typed_since_arg_gets_a_sentence(self):
+		name = self.routine(enabled=False)
+		self.fake_app()
+		for since in (["after"], {"a": 1}):
+			settings = {
+				"app": "gmail",
+				"action": "search_threads",
+				"args": {"query": "x"},
+				"since_arg": since,
+			}
+			with self.subTest(since=since):
+				self.refused(lambda settings=settings: self.set(name, "app_event", settings))
+
+	def holiday_list(self) -> str:
+		name = "AF Start Holidays"
+		if not frappe.db.exists("DocType", "Holiday List"):
+			self.skipTest("no Holiday List on this site")
+		if not frappe.db.exists("Holiday List", name):
+			frappe.get_doc(
+				{
+					"doctype": "Holiday List",
+					"holiday_list_name": name,
+					"from_date": "2031-01-01",
+					"to_date": "2031-12-31",
+					"holidays": [{"holiday_date": "2031-03-10", "description": "Closed"}],
+				}
+			).insert(ignore_permissions=True)
+		return name
+
+	def test_a_holiday_list_the_person_cannot_read_reads_as_missing_and_a_name_is_cut(self):
+		name = self.routine(enabled=False)
+		holidays = self.holiday_list()
+		real = frappe.has_permission
+
+		def may(readable):
+			def check(doctype=None, *args, **kwargs):
+				if doctype == "Holiday List":
+					return readable
+				return real(doctype, *args, **kwargs)
+
+			return patch("frappe.has_permission", side_effect=check)
+
+		settings = {"repeat": "daily", "time": "09:00", "skip_holidays": 1}
+		with may(False):
+			hidden = self.refused(lambda: self.set(name, "schedule", {**settings, "holiday_list": holidays}))
+		missing = self.refused(
+			lambda: self.set(name, "schedule", {**settings, "holiday_list": "No Such List"})
+		)
+		self.assertEqual(hidden, api_routines.NO_HOLIDAY_LIST.format(holidays))
+		self.assertEqual(missing, api_routines.NO_HOLIDAY_LIST.format("No Such List"))
+		long_name = self.refused(lambda: self.set(name, "schedule", {**settings, "holiday_list": "x" * 5000}))
+		self.assertLessEqual(len(long_name), len(api_routines.NO_HOLIDAY_LIST) + api_routines.MAX_ECHO)
+		with may(True):
+			self.set(name, "schedule", {**settings, "holiday_list": holidays})
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "holiday_list"), holidays)
+
+	def test_the_apps_list_reads_the_tools_cache_once_per_app(self):
+		name = self.routine(enabled=False)
+		self.fake_app()
+		real = json.loads
+		with (
+			patch("jarvis.connectors.policy.input_schema") as per_action,
+			patch("json.loads", side_effect=real) as loads,
+		):
+			data = self.api(api_routines.get_start_apps, name)
+		per_action.assert_not_called()
+		parsed = [c for c in loads.call_args_list if c.args and c.args[0] == APP_ROW["tools_cache"]]
+		self.assertEqual(len(parsed), 1)
+		self.assertEqual([a["id"] for a in data["apps"][0]["actions"]], ["search_threads"])
