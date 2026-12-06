@@ -53,7 +53,7 @@ def execute():
 
 def _copies(row) -> list[dict]:
 	"""The checked copies for one agent, read as its owner; skipped names are logged."""
-	names = card.skill_list(row.skills_json)[: contract.MAX_SKILLS]
+	names = card.skill_list(row.skills_json)[: contract.MAX_OWN_SKILLS]
 	out: list[dict] = []
 	total = 0
 	for name in dict.fromkeys(names):

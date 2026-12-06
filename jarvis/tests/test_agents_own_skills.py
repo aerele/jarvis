@@ -37,11 +37,19 @@ class TestOwnSkillRules(UserAgentCase):
 			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError):
 				own_skills.clean_row(bad)
 
+	def test_the_caps_match_admin_and_fleet(self):
+		# contract 1.70 (SKW-3): 32 names per agent, 20 own, 8 per stack, 400,000 characters
+		self.assertEqual(
+			(contract.MAX_SKILLS, contract.MAX_OWN_SKILLS, contract.MAX_STACK_SKILLS),
+			(32, 20, 8),
+		)
+		self.assertEqual(contract.MAX_SKILLS_BODY_TOTAL, 400000)
+
 	def test_the_set_is_checked_as_a_whole(self):
 		one = own_skills.clean_row(ROW)
 		with self.assertRaises(frappe.ValidationError):
 			own_skills.check_set([one, one])
-		many = [{**one, "skill_name": f"s{n}"} for n in range(contract.MAX_SKILLS + 1)]
+		many = [{**one, "skill_name": f"s{n}"} for n in range(contract.MAX_OWN_SKILLS + 1)]
 		with self.assertRaises(frappe.ValidationError):
 			own_skills.check_set(many)
 		big = [{**one, "skill_name": f"s{n}", "body": "b" * 20000} for n in range(11)]
