@@ -222,17 +222,23 @@ def _deliver(group: list, stacks: dict, versions: dict, owner: str) -> dict:
 		good = good[: contract.MAX_STACK_SKILLS]
 		if good:
 			got["sources"].append((contract.stack_skill_prefix(key), good))
-		got["stacks"].append(
-			{"name": stack_row.stack_name or stack_row.stack_id, "version": version_row.version}
-		)
+		# The name the pinned version was published with, never the live one: the stack's owner
+		# can rename it without publishing, and a rename must not reach AGENTS.md past Accept.
+		pinned_name = _pinned_name(snapshot) or stack_row.stack_id
+		got["stacks"].append({"name": pinned_name, "version": version_row.version})
 		rules = model.principles_of(snapshot)
 		if rules and len(rules) <= MAX_PRINCIPLES and principles_used + len(rules) <= MAX_PRINCIPLES_TOTAL:
-			got["principles"].append((stack_row.stack_name or stack_row.stack_id, rules))
+			got["principles"].append((pinned_name, rules))
 			principles_used += len(rules)
 		for tool in model.card_of(snapshot).get("tools") or []:
 			if isinstance(tool, str) and tool not in got["tools"]:
 				got["tools"].append(tool)
 	return got
+
+
+def _pinned_name(snapshot: dict) -> str:
+	name = model.card_of(snapshot).get("name")
+	return " ".join(name.split()) if isinstance(name, str) else ""
 
 
 def _file(stack_id: str, skill: dict) -> dict:
@@ -263,7 +269,8 @@ def file_ok(f: dict) -> bool:
 
 def persona_part(got: dict | None) -> str:
 	"""The AGENTS.md part for the delivered stacks: one stack line, then each stack's rules
-	under its name. "" with none. For ``agent_persona.compose`` (track A hooks it in)."""
+	under its name (the name of the PINNED version, from its snapshot: ``_deliver``). "" with
+	none. For ``agent_persona.compose`` (track A hooks it in)."""
 	got = got or {}
 	names = [f"{s['name']} ({s['version']})" for s in got.get("stacks") or []]
 	if not names:
