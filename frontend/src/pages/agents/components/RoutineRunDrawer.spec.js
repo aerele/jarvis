@@ -429,6 +429,18 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			expect(w.text()).toContain("Would notify");
 		});
 
+		it("shows what starts it for real as one plain line, not red", () => {
+			const words = "For real, a call to its web address starts it.";
+			const w = open(
+				run("completed", { trigger: "dry_run", test: test({ start: "webhook", start_words: words }) })
+			);
+			const line = w.find("[data-test-start]");
+			expect(line.text()).toBe(words);
+			expect(line.classes().join(" ")).not.toContain("red");
+			const none = open(run("completed", { trigger: "dry_run", test: test({ start_words: "" }) }));
+			expect(none.find("[data-test-start]").exists()).toBe(false);
+		});
+
 		it("says how many are shown when the changes are cut", () => {
 			const w = open(run("completed", { trigger: "dry_run", test: test({ changes_total: 80 }) }));
 			expect(w.find("[data-test-cut]").text()).toBe("Showing 1 of 80");
@@ -454,6 +466,25 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			// a test that failed still shows its error
 			const failed = open(run("failed", { trigger: "dry_run", error: "The ERP refused." }));
 			expect(failed.text()).toContain("The ERP refused.");
+		});
+	});
+
+	describe("how a run started", () => {
+		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		it("shows plain words, never the raw kind", () => {
+			const cases = {
+				manual: "Run by hand",
+				schedule: "On a schedule",
+				document_event: "When a record changed",
+				state_reached: "When a record reached a state",
+				app_event: "When a connected app sent something",
+				webhook: "When its web address was called",
+				brand_new: "Started another way",
+			};
+			for (const [kind, words] of Object.entries(cases)) {
+				const w = open(run("completed", { trigger: kind }));
+				expect(w.find("[data-run-start]").text()).toBe(words);
+			}
 		});
 	});
 

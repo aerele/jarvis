@@ -20,7 +20,9 @@
 						theme="blue"
 						label="Test"
 					/>
-					<span v-else class="text-sm text-ink-gray-6">{{ run.trigger }}</span>
+					<span v-else data-run-start class="text-sm text-ink-gray-6">{{
+						runStartLabel(run.trigger)
+					}}</span>
 					<span v-if="duration" class="text-sm text-ink-gray-5">{{ duration }}</span>
 				</div>
 
@@ -54,6 +56,13 @@
 				<div v-if="tried" data-test-result class="mt-4 rounded-lg border p-3">
 					<p v-if="run.test.sentence" data-test-sentence class="text-base text-ink-gray-8">
 						{{ run.test.sentence }}
+					</p>
+					<p
+						v-if="run.test.start_words"
+						data-test-start
+						class="mt-2 text-sm text-ink-gray-7"
+					>
+						{{ run.test.start_words }}
 					</p>
 					<template v-if="run.test.will && run.test.will.length">
 						<div class="mt-2 text-base font-medium text-ink-gray-8">Would do</div>
@@ -180,6 +189,7 @@ import { errHtml } from "@/lib/errors";
 import {
 	runDuration,
 	runStatusLabel,
+	runStartLabel,
 	runStatusTheme,
 	stepDuration,
 	stepStatusTheme,

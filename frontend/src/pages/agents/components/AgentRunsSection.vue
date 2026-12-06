@@ -93,7 +93,7 @@
 									data-test-badge
 									variant="subtle"
 									theme="blue"
-									label="Test"
+									:label="runStartLabel('dry_run')"
 								/>
 							</span>
 							<span v-else-if="column.key === 'started_at'" class="text-ink-gray-7">
@@ -139,7 +139,7 @@ import {
 import * as api from "@/api/agentsFramework";
 import { setIfChanged } from "@/lib/sameData";
 import { errHtml } from "@/lib/errors";
-import { runDuration, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
+import { runDuration, runStartLabel, runStatusLabel, runStatusTheme } from "@/lib/agentRuns";
 import { formatDate, timeAgo } from "@/utils/datetime";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
