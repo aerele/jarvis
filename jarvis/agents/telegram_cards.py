@@ -161,10 +161,21 @@ def self_card_text(card) -> str:
 
 	if not isinstance(card, dict):
 		return ""
+	update = card.get("kind") == "routine" and card.get("action") == "update"
 	head = card.get("headline") or (
-		f"New routine {card.get('title')}" if card.get("kind") == "routine" else ""
+		f"Change routine {card.get('current_title')}"
+		if update
+		else f"New routine {card.get('title')}"
+		if card.get("kind") == "routine"
+		else ""
 	)
 	lines = [f"<b>{html.escape(str(head))}</b>"] if head else []
+	if update:
+		# A main-chat update changes an existing routine (same id and runs): what it was, a new title.
+		if card.get("title") != card.get("current_title"):
+			lines.append(f"New title: {html.escape(str(card.get('title') or ''))}")
+		if card.get("before"):
+			lines.append(f"Now: {html.escape(str(card['before']))}")
 	if card.get("kind") == "routine":
 		trigger = card.get("trigger") or {}
 		when = trigger.get("text") or ""
@@ -173,6 +184,8 @@ def self_card_text(card) -> str:
 		lines += [f"{i}. {html.escape(str(step))}" for i, step in enumerate(card.get("steps") or [], 1)]
 		lines += [html.escape(str(w)) for w in card.get("will") or []]
 		lines.append("Saved switched off.")
+		if update and card.get("was_on"):
+			lines.append("It is on now. Test it again, then switch it on.")
 	for row in card.get("rows") or []:
 		if isinstance(row, dict):
 			lines.append(

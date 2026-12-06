@@ -705,7 +705,19 @@ function tableNote(t) {
 		<!-- save_routine (Amendments 9): the agent, when it runs, every step, what
 		     approving its writes will do, the caps. Always saved switched off. -->
 		<template v-else-if="card.kind === 'routine'">
-			<div class="jv-pc-head">Save routine · {{ card.title }}</div>
+			<div class="jv-pc-head">
+				{{ card.action === "update" ? "Change routine" : "Save routine" }} ·
+				{{ card.action === "update" ? card.current_title : card.title }}
+			</div>
+			<div
+				v-if="card.action === 'update' && card.title !== card.current_title"
+				class="jv-pc-kv"
+			>
+				<span>New title</span><b>{{ card.title }}</b>
+			</div>
+			<div v-if="card.action === 'update'" class="jv-pc-kv">
+				<span>Now</span><b>{{ card.before }}</b>
+			</div>
 			<div class="jv-pc-kv">
 				<span>Agent</span><b>{{ card.agent_name }}</b>
 			</div>
@@ -742,6 +754,9 @@ function tableNote(t) {
 			<div class="jv-pc-kv">
 				<span>Saved switched off</span>
 				<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+			</div>
+			<div v-if="card.was_on" class="jv-pc-warn">
+				It is on now. Test it again, then switch it on.
 			</div>
 		</template>
 

@@ -302,3 +302,52 @@ class TestRunResultInTheGroup(TelegramSelfCase):
 			run_reply.tell(run, "completed")
 		msgs = [b for m, b in self.sent if m == "sendMessage"]
 		self.assertEqual(msgs[0]["chat_id"], OWNER_SENDER)
+
+
+class TestRoutineCardTextOnTelegram(TelegramSelfCase):
+	"""``self_card_text`` of a builder routine card: a new routine and an update (wave 8) read
+	truthfully, an update never as a new routine."""
+
+	ROUTINE_CARD = {
+		"kind": "routine",
+		"action": "create",
+		"routine": "",
+		"current_title": "",
+		"before": "",
+		"was_on": False,
+		"title": "Weekly overdue invoices",
+		"trigger": {"text": "Every Monday at 9:00 AM"},
+		"steps": ["List overdue sales invoices"],
+		"will": [],
+		"enabled": False,
+	}
+
+	def test_a_new_routine_reads_as_new(self):
+		text = telegram_cards.self_card_text(self.ROUTINE_CARD)
+		self.assertTrue(text.startswith("<b>New routine Weekly overdue invoices</b>"), text)
+		self.assertIn("Saved switched off.", text)
+		self.assertNotIn("Change routine", text)
+
+	def test_an_update_says_it_changes_the_routine_what_it_was_and_that_it_goes_off(self):
+		card = {
+			**self.ROUTINE_CARD,
+			"action": "update",
+			"routine": "r-1",
+			"current_title": "Weekly overdue invoices",
+			"title": "Overdue <fixed>",
+			"before": "2 steps, Every Monday at 9:00 AM",
+			"was_on": True,
+		}
+		text = telegram_cards.self_card_text(card)
+		self.assertTrue(text.startswith("<b>Change routine Weekly overdue invoices</b>"), text)
+		self.assertNotIn("New routine", text)
+		self.assertIn("New title: Overdue &lt;fixed&gt;", text)
+		self.assertIn("Now: 2 steps, Every Monday at 9:00 AM", text)
+		self.assertIn("Saved switched off.", text)
+		self.assertIn("It is on now. Test it again, then switch it on.", text)
+
+	def test_an_update_keeping_its_title_shows_no_new_title(self):
+		card = {**self.ROUTINE_CARD, "action": "update", "current_title": "Weekly overdue invoices"}
+		text = telegram_cards.self_card_text(card)
+		self.assertNotIn("New title", text)
+		self.assertNotIn("It is on now", text)
