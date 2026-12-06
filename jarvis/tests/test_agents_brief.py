@@ -137,6 +137,18 @@ class TestBriefOnTheAgent(UserAgentCase):
 		# Free text keeps the old instructions cap.
 		self.make_agent(instructions="x" * 5000)
 
+	def test_an_older_long_brief_still_saves_its_other_settings(self):
+		agent = self.make_agent(agent_name="Old brief")
+		long_brief = "## Job\n" + "x" * agent_persona.BRIEF_CAP
+		frappe.db.set_value(DOCTYPE, agent.name, "instructions", long_brief)
+		with _as(OWNER):
+			doc = frappe.get_doc(DOCTYPE, agent.name)
+			doc.memory_enabled = 0
+			doc.save()
+			doc.instructions = long_brief + " more"
+			with self.assertRaises(frappe.ValidationError):
+				doc.save()
+
 	def test_the_notes_reach_the_pushed_body_and_a_change_asks_for_a_push(self):
 		agent = self.make_agent(instructions=BRIEF, company_notes="We sell in INR only.", enabled=1)
 		with patch.object(user_agent_sync.card, "models_offered", return_value=[]):

@@ -216,11 +216,14 @@ class JarvisUserAgent(NotRenamable, Document):
 				frappe.throw(
 					_("{0} can be at most {1} characters. Shorten it and save again.").format(label, limit)
 				)
-		# TPL-1: the brief in its four headings and the company notes keep their TPLD 0a caps.
-		from jarvis.chat import agent_persona
+		# TPL-1: the brief in its four headings and the company notes keep their TPLD 0a caps,
+		# checked when either changes, so an older agent still saves its other settings.
+		if self._changed("instructions") or self._changed("company_notes"):
+			from jarvis.chat import agent_persona
 
-		for problem in agent_persona.owner_part_problems(self.instructions, self.get("company_notes") or ""):
-			frappe.throw(_("{0} Shorten it and save again.").format(problem))
+			notes = self.get("company_notes") or ""
+			for problem in agent_persona.owner_part_problems(self.instructions, notes):
+				frappe.throw(_("{0} Shorten it and save again.").format(problem))
 
 	def _validate_tools(self):
 		if not self._changed("tools_json"):
