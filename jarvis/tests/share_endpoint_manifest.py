@@ -262,6 +262,7 @@ _unrelated(
     set_routine_enabled
     delete_routine
     run_routine_now
+    try_routine
     list_runs
     list_agent_runs
     get_run
