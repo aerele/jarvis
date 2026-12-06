@@ -201,6 +201,12 @@ def decide(run: str, user: str, approve: bool, *, decision: str = "", via: str =
 	with nothing written. The other place's card is closed too. Commits nothing itself."""
 	from jarvis.agents import runner
 
+	if approve:
+		# BASE-7: an approval queues the run again; nothing resumes while agents are paused.
+		# The run keeps waiting, so the owner can approve once the agents are back on.
+		from jarvis.chat import user_agents
+
+		user_agents.require_not_paused()
 	row = frappe.db.get_value(RUN, run, ["name", "run_user", "routine", "approval_request"], as_dict=True)
 	if not row or not row.approval_request:
 		frappe.throw(_(NOT_WAITING))
@@ -242,8 +248,14 @@ def decide_telegram(card, user: str, approve: bool) -> dict:
 		expire(card.routine_run)
 		return {"ok": True, "action": "edit", "text": _(EXPIRED).format(expire_hours())}
 	# ``decide`` checks everything before its first write, so a refusal leaves nothing to undo.
+	from jarvis.chat import user_agents
+
 	try:
 		decide(card.routine_run, user, approve, via="telegram")
+	except user_agents.AgentsPausedError:
+		# BASE-7: the card stays live, so it can be approved once the agents are back on.
+		frappe.db.set_value(CARD, card.name, "status", "Pending")
+		return {"ok": False, "action": "reply", "text": user_agents.PAUSED_SENTENCE}
 	except frappe.PermissionError:
 		frappe.db.set_value(CARD, card.name, "status", "Pending")
 		return {"ok": False, "action": "reply", "text": NOT_APPROVER}

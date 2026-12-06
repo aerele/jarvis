@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import frappe
 
+from jarvis import agent_audit
 from jarvis._commit_watch import CommitWatch
 from jarvis._session import authenticated_user, impersonate
 from jarvis.chat.pending_actions import _seal
@@ -86,6 +87,11 @@ _ARMED = ("armed_run", "This macro run is stopping; that confirmation was withdr
 _IDENTITY = (
 	"identity_refused",
 	"This action can no longer run as the user it was proposed for. Nothing ran.",
+)
+# BASE-7: "busy" keeps the card waiting in the SPA (no new reason code).
+_PAUSED = (
+	"busy",
+	"All agents are paused on this site. Ask your Jarvis admin to turn them back on, then confirm again.",
 )
 _SAFETY_UPDATE = (
 	"safety_update",
@@ -640,6 +646,14 @@ def _execute_locked(
 				# What the save would do to the form is no longer what the card says
 				# (another workflow was activated since): never run it.
 				return _fail_unrun(row, approver, "stale", **unrun)
+		agent = _write_agent(row)
+		if agent and _agents_paused():
+			# BASE-7: no agent card runs while the site has paused every agent. Nothing is
+			# claimed, so the same card can be confirmed once the agents are back on.
+			frappe.db.rollback()
+			return _refusal(*_PAUSED)
+		# BASE-8: every audit row of this confirm names the user agent of the card.
+		held.enter_context(agent_audit.agent_scope(agent))
 		return _claim_and_run(
 			row,
 			call,
@@ -650,6 +664,39 @@ def _execute_locked(
 			batch_id=batch_id,
 			arm=arm,
 		)
+
+
+def _agents_paused() -> bool:
+	from jarvis.chat import user_agents
+
+	return user_agents.is_paused()
+
+
+def _write_agent(row) -> str | None:
+	"""BASE-8: the user agent (row name) a card was made by, or None: the agent its
+	conversation is bound to, or the agent of its Telegram card. One read per confirm;
+	a failed read only leaves the audit row without an agent."""
+	from jarvis.chat import user_agents
+
+	try:
+		if row.get("conversation"):
+			conv = frappe.qb.DocType("Jarvis Conversation")
+			agent = frappe.qb.DocType(user_agents.DOCTYPE)
+			hit = (
+				frappe.qb.from_(conv)
+				.join(agent)
+				.on(agent.agent_id == conv.user_agent)
+				.select(agent.name)
+				.where(conv.name == row.conversation)
+				.limit(1)
+				.run()
+			)
+			return hit[0][0] if hit else None
+		if row.get("kind") == "telegram":
+			return frappe.db.get_value("Jarvis Channel Card", {"pending_action": row.name}, "agent") or None
+	except Exception:
+		frappe.logger("jarvis.agent_audit").warning(f"no agent for card {row.name}", exc_info=True)
+	return None
 
 
 def _claim_and_run(

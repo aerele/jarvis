@@ -68,6 +68,7 @@ _SENTENCES = {
 	"maintenance": "Scheduled run skipped: this workspace is being upgraded." + _NEXT,
 	"site_is_copy": "Scheduled run skipped: this site is a restored copy and cannot reach Jarvis." + _NEXT,
 	"overloaded": "Scheduled run skipped: Jarvis was too busy to start it." + _NEXT,
+	"agents_paused": "Scheduled run skipped: all agents are paused on this site." + _NEXT,
 	"budget_used": "Scheduled run skipped: this agent has used all its runs for today." + _NEXT,
 	"dispatch_failed": "Scheduled run could not be started." + _NEXT,
 }
@@ -189,6 +190,12 @@ def _admit_run(row, now):
 	try:
 		with impersonate(row.owner):
 			return door.admit(row.name, row.owner, kind="routine")
+	except user_agents.AgentsPausedError:
+		# BASE-7: the admin paused every agent on purpose; the owner is not paged per slot.
+		frappe.db.rollback()
+		frappe.clear_messages()
+		frappe.logger("jarvis.agents").info(f"Scheduled run of {row.name} skipped: all agents are paused")
+		_record(row, now, "agents_paused", notify=False)
 	except frappe.ValidationError:
 		frappe.db.rollback()
 		frappe.clear_messages()

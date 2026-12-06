@@ -22,6 +22,9 @@
   "macro_step_budget_monthly",
   "enable_user_agents",
   "enable_user_agent_browser",
+  "agents_paused",
+  "agents_paused_by",
+  "agents_paused_at",
   "enforce_agent_min_model",
   "intake_daily_cap_per_user",
   "branding_section",
@@ -316,6 +319,29 @@
    "fieldname": "enable_user_agent_browser",
    "fieldtype": "Check",
    "label": "Enable a web browser for user agents"
+  },
+  {
+   "default": "0",
+   "description": "Pause all agents (BASE-7): while on, no agent chat turn, routine or channel (Telegram) run starts, and running agents cannot use tools. Set it from the Agents page (System Managers only) so who paused and when are kept.",
+   "fieldname": "agents_paused",
+   "fieldtype": "Check",
+   "label": "Pause all agents",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.agents_paused",
+   "fieldname": "agents_paused_by",
+   "fieldtype": "Link",
+   "label": "Agents paused by",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.agents_paused",
+   "fieldname": "agents_paused_at",
+   "fieldtype": "Datetime",
+   "label": "Agents paused at",
+   "read_only": 1
   },
   {
    "default": "0",
@@ -1683,5 +1709,5 @@
    "write": 1
   }
  ],
- "modified": "2026-12-05 14:10:00.000000"
+ "modified": "2026-12-06 12:00:00.000000"
 }

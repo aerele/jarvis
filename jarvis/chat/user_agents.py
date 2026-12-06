@@ -35,6 +35,11 @@ CHAT_SESSION = "Jarvis Chat Session"
 SETTINGS = "Jarvis Settings"
 FLAG = "enable_user_agents"
 BROWSER_FLAG = "enable_user_agent_browser"
+# BASE-7: "Pause all agents" for the site. Unlike FLAG it removes nothing from the
+# runtime: every run is refused at the door and every agent tool call is refused.
+PAUSE_FLAG = "agents_paused"
+PAUSED_SENTENCE = "All agents are paused on this site. Ask your Jarvis admin to turn them back on."
+PAUSED_TOOLS_SENTENCE = "All agents are paused on this site, so this agent cannot use tools now."
 
 ID_PREFIX = "agent-u-"
 # ``\Z``, not ``$``: ``$`` accepts a trailing newline, also for callers that use ``match``.
@@ -208,6 +213,10 @@ class UserAgentsSwitchedOffError(frappe.PermissionError):
 	"""The site's custom agents switch is off."""
 
 
+class AgentsPausedError(frappe.PermissionError):
+	"""The site's "Pause all agents" switch is on (BASE-7)."""
+
+
 def is_enabled() -> bool:
 	"""The site flag, read fresh (a switch-off applies to the next call). False on
 	any read failure (a site that has not migrated yet)."""
@@ -215,6 +224,29 @@ def is_enabled() -> bool:
 		return bool(cint(frappe.db.get_single_value(SETTINGS, FLAG, cache=False)))
 	except Exception:
 		return False
+
+
+def is_paused() -> bool:
+	"""BASE-7: the site's "Pause all agents" switch, read fresh (a pause applies to the
+	next call). Fails CLOSED: a site whose schema lacks the field (code before migrate)
+	or any read error counts as paused, with a log line, so no run starts on a guess."""
+	try:
+		if not frappe.get_meta(SETTINGS).has_field(PAUSE_FLAG):
+			frappe.logger("jarvis.agents").error(
+				"agents pause switch missing (migrate pending): every agent run is refused"
+			)
+			return True
+		return bool(cint(frappe.db.get_single_value(SETTINGS, PAUSE_FLAG, cache=False)))
+	except Exception:
+		frappe.logger("jarvis.agents").error(
+			"agents pause switch unreadable: every agent run is refused", exc_info=True
+		)
+		return True
+
+
+def require_not_paused() -> None:
+	if is_paused():
+		frappe.throw(_(PAUSED_SENTENCE), AgentsPausedError)
 
 
 def browser_switch_on() -> bool:
@@ -858,6 +890,9 @@ def tool_refusal(session_key: str | None, user: str, tool: str) -> str | None:
 		return "This agent session is not valid. Start a new chat with the agent."
 	if not is_enabled():
 		return "Custom agents are turned off on this site, so this agent cannot use tools."
+	if is_paused():
+		# BASE-7: the brake also cuts in mid-turn and at a Telegram card press.
+		return PAUSED_TOOLS_SENTENCE
 	if group and (refusal := telegram_groups.tool_refusal(key, user, normalize_tool(tool))):
 		# Amendments 29: what never runs in a group, and an allowed request's limits.
 		return refusal

@@ -20,6 +20,7 @@ _META_ONLY = {
 	"ref_doctype",
 	"ref_name",
 	"bulk_count",
+	"agent",  # BASE-8: the user agent row name, an id (no content)
 }
 _FORBIDDEN = {"tool_args", "tool_result", "content", "error"}
 

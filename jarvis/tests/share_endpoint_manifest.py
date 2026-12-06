@@ -192,6 +192,16 @@ _unrelated(
 )
 
 _unrelated(
+	"jarvis.agents.api_controls",
+	"The site's Pause all agents switch (System Manager to change) and one agent's Activity list (owner, Jarvis admin, or a shared person's own rows), keyed by agent name and session user; no conversation lookup, so shared chat identifiers grant no authority.",
+	"""
+    get_agents_pause
+    set_agents_pause
+    list_agent_activity
+    """,
+)
+
+_unrelated(
 	"jarvis.agents.api_web",
 	"The caller's own web searches and page reads with an agent they may use, keyed by agent name and session user (never an argument); no conversation lookup.",
 	"""
