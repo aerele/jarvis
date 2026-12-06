@@ -11,6 +11,7 @@ vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api", () => ({ searchLink: vi.fn().mockResolvedValue([{ value: "Task" }]) }));
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 import { toast } from "frappe-ui";
+import { searchLink } from "@/api";
 
 import RoutineStartDialog from "./RoutineStartDialog.vue";
 
@@ -75,7 +76,9 @@ describe("RoutineStartDialog", () => {
 		expect(w.find("[data-start-doctype]").exists()).toBe(true);
 		expect(w.find("[data-start-event]").exists()).toBe(false);
 		await choose(w, "app_event");
-		expect(w.find("[data-start-app]").exists()).toBe(true);
+		// no app watched yet: no empty Select, the one line says to ask Jarvis
+		expect(w.find("[data-start-app]").exists()).toBe(false);
+		expect(w.text()).toContain("Ask Jarvis to choose what to watch.");
 		expect(w.find("[data-start-doctype]").exists()).toBe(false);
 		await choose(w, "webhook");
 		expect(w.text()).toContain("Save first. Then you can make a secret.");
@@ -99,6 +102,8 @@ describe("RoutineStartDialog", () => {
 		expect(toast.success).toHaveBeenCalledWith(
 			"Saved. It is switched off. Test it, then switch it on."
 		);
+		// one call only: a second copy in the page is the toast library's hidden screen-reader line
+		expect(toast.success).toHaveBeenCalledTimes(1);
 		expect(w.emitted("saved")).toHaveLength(1);
 	});
 
@@ -238,5 +243,42 @@ describe("RoutineStartDialog", () => {
 		await flushPromises();
 		expect(api.makeRoutineSecret).toHaveBeenCalledWith("r1");
 		expect(w.find("[data-start-secret]").text()).toContain("new");
+	});
+});
+
+describe("RoutineStartDialog: kept values, apps and the record search", () => {
+	it("keeps the record type of a kind while the dialog is open", async () => {
+		const w = await open(start("manual"));
+		await choose(w, "document_event");
+		await w.find("[data-start-doctype] .opt").trigger("click");
+		await choose(w, "manual");
+		await choose(w, "document_event");
+		expect(save(w).attributes("disabled")).toBeUndefined();
+		// the other record kind starts from the record type already picked
+		await choose(w, "state_reached");
+		expect(w.find("[data-start-doctype]").exists()).toBe(true);
+		const ac = w.findComponent("[data-start-doctype]");
+		expect(ac.props("modelValue")).toEqual({ label: "Task", value: "Task" });
+	});
+
+	it("with no connected app it shows one line, not an empty Select", async () => {
+		api.listMyApps.mockResolvedValue({ apps: [] });
+		const w = await open(start("manual"));
+		await choose(w, "app_event");
+		expect(w.find("[data-start-app]").exists()).toBe(false);
+		expect(w.find("[data-start-no-apps]").text()).toBe("Connect an app first.");
+	});
+
+	it("a typed query reaches the search, asking for 20 rows", async () => {
+		vi.useFakeTimers();
+		try {
+			const w = await open(start("document_event"));
+			searchLink.mockClear();
+			w.findComponent("[data-start-doctype]").vm.$emit("update:query", "ToD");
+			await vi.advanceTimersByTimeAsync(400);
+			expect(searchLink).toHaveBeenCalledWith("DocType", "ToD", 20);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

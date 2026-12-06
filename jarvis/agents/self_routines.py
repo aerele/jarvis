@@ -571,8 +571,20 @@ def _when(trigger: dict) -> str:
 	if kind == "schedule":
 		return schedule_text.plain(trigger.get("cron"), trigger.get("timezone"))[0]
 	if kind == "document_event":
-		return "When a record changes"
+		return _record_event_words(trigger)
 	return OTHER_STARTS.get(kind, UNKNOWN_START)
+
+
+def _record_event_words(trigger: dict) -> str:
+	""""When a ToDo is created": the same sentence the builder's card shows (``EVENT_WORDS``).
+	A row without its record type or a known event keeps the generic line."""
+	from jarvis.agents.builder import EVENT_WORDS
+
+	happens = EVENT_WORDS.get(trigger.get("event"))
+	doctype = trigger.get("event_doctype")
+	if not (doctype and happens):
+		return "When a record changes"
+	return f"When a {doctype} {happens}"
 
 
 def _when_row(row) -> str:

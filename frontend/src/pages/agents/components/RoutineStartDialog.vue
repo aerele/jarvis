@@ -56,13 +56,15 @@
 				</template>
 
 				<template v-if="kind === 'app_event'">
-					<div>
+					<div v-if="stored.app_event">
 						<label class="mb-1.5 block text-xs text-ink-gray-5">App</label>
-						<Select
-							data-start-app
-							v-model="app"
-							:options="appOptions"
-							:disabled="!stored.app_event"
+						<Select data-start-app v-model="app" :options="appOptions" />
+					</div>
+					<div v-else-if="!apps.length" data-start-no-apps>
+						<Button
+							variant="ghost"
+							label="Connect an app first."
+							@click="connectApp"
 						/>
 					</div>
 				</template>
@@ -159,6 +161,7 @@ import * as api from "@/api/agentsFramework";
 import { searchLink } from "@/api";
 import { useLinkSearch } from "@/composables/useLinkSearch";
 import { errMessage } from "@/lib/errors";
+import { useShellStore } from "@/stores/shell";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -188,16 +191,35 @@ const loadError = ref("");
 const saveError = ref("");
 const saving = ref(false);
 const kind = ref("manual");
-const doctype = ref("");
-const event = ref("after_insert");
-const app = ref("");
+// What the person picked for each kind, kept while the dialog is open: switching the Starts
+// choice away and back finds the values again.
+const picked = ref({
+	document_event: { doctype: "", event: "after_insert" },
+	state_reached: { doctype: "" },
+	app_event: { app: "" },
+});
+const doctype = computed({
+	get: () => (picked.value[kind.value] || {}).doctype || "",
+	set: (v) => {
+		if (picked.value[kind.value]) picked.value[kind.value].doctype = v;
+	},
+});
+const event = computed({
+	get: () => picked.value.document_event.event,
+	set: (v) => (picked.value.document_event.event = v),
+});
+const app = computed({
+	get: () => picked.value.app_event.app,
+	set: (v) => (picked.value.app_event.app = v),
+});
 const apps = ref([]);
 const secret = ref("");
 const madeUrl = ref("");
 const askNew = ref(false);
 const making = ref(false);
 
-const doctypeSearch = useLinkSearch((q) => searchLink("DocType", q), {
+// 20 rows, not the 8 of a bare search: the list scrolls, and a short list hides most record types.
+const doctypeSearch = useLinkSearch((q) => searchLink("DocType", q, 20), {
 	mapper: (rows) => (rows || []).map((x) => ({ label: x.value, value: x.value })),
 });
 
@@ -317,15 +339,32 @@ const address = computed(() => madeUrl.value || (data.value && data.value.webhoo
 function fill() {
 	const d = data.value;
 	kind.value = d.kind;
-	doctype.value = (d.kind === "document_event" ? d.record_event.doctype : d.state.doctype) || "";
-	event.value = (d.kind === "document_event" && d.record_event.event) || "after_insert";
-	app.value = (d.kind === "app_event" && d.app_event.app) || "";
+	picked.value = {
+		document_event: {
+			doctype: (d.kind === "document_event" && d.record_event.doctype) || "",
+			event: (d.kind === "document_event" && d.record_event.event) || "after_insert",
+		},
+		state_reached: { doctype: (d.kind === "state_reached" && d.state.doctype) || "" },
+		app_event: { app: (d.kind === "app_event" && d.app_event.app) || "" },
+	};
 }
 
 function pickKind(v) {
+	// A record kind nobody has filled in yet starts from the record type of the other one.
+	const rec = picked.value;
+	if (v === "document_event" && !rec.document_event.doctype)
+		rec.document_event.doctype = rec.state_reached.doctype;
+	if (v === "state_reached" && !rec.state_reached.doctype)
+		rec.state_reached.doctype = rec.document_event.doctype;
 	kind.value = v;
 	saveError.value = "";
 	askNew.value = false;
+}
+
+// The sibling way to connect more apps (AgentAppsSection): the Connectors pane of Settings.
+function connectApp() {
+	emit("update:modelValue", false);
+	useShellStore().openSettings("connectors", { browse: true });
 }
 
 async function load() {

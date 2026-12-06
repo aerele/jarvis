@@ -389,6 +389,7 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	if kind != "webhook" and row.webhook_secret_hash:
 		# A routine that no longer starts from a web call keeps no secret: a later switch back
 		# needs a new one, so an old secret never opens it again.
+		# webhook_id stays on purpose: the web address is the same if the routine comes back.
 		frappe.db.set_value(ROUTINE, name, "webhook_secret_hash", None, update_modified=False)
 	from jarvis.agents import trigger_pending
 
@@ -608,7 +609,13 @@ def _when_words(row) -> str:
 	from jarvis.agents import self_routines
 
 	return self_routines._when(
-		{"type": row.trigger_type or "manual", "cron": row.cron, "timezone": row.timezone}
+		{
+			"type": row.trigger_type or "manual",
+			"cron": row.cron,
+			"timezone": row.timezone,
+			"event_doctype": row.event_doctype,
+			"event": row.event,
+		}
 	)
 
 
