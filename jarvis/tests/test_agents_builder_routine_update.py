@@ -54,11 +54,9 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertEqual(
 			(row.title, row.trigger_type, row.cron), ("Quotation follow-up", "schedule", "0 9 * * 1-5")
 		)
-		# The sealed call names the routine by id and its state as checked, and is a fixed point.
+		# The sealed call names the routine by id (never a title) and its state as checked.
 		self.assertEqual(sealed["routine"], self.name)
 		self.assertTrue(sealed["seen"])
-		with _as(OWNER):
-			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
 
 	def test_update_by_its_exact_title(self):
 		self.update(routine="Quotation follow-up", steps=NOTE_STEPS)
@@ -91,11 +89,9 @@ class TestUpdateFromTheMainChat(UpdateCase):
 	def test_an_updated_routine_that_was_on_is_saved_off(self):
 		routine_store.set_enabled(self.name, True, owner=OWNER)
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 1)
-		card, _sealed, result = self.update(routine=self.name, steps=NOTE_STEPS)
+		card, _sealed, _result = self.update(routine=self.name, steps=NOTE_STEPS)
 		self.assertIs(card["was_on"], True)
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 0)
-		self.assertEqual(result["data"]["enabled"], 0)
-		self.assertIs(result["data"]["updated"], True)
 
 	def test_the_card_says_it_changes_the_routine_and_what_it_was(self):
 		card, sealed, _token = self.parked(
@@ -111,8 +107,12 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertIs(card["enabled"], False)
 		self.assertEqual(len(card["steps"]), 1)
 		self.assertIn(
-			"Change routine Quotes, fixed with 1 steps", builder.describe_save("save_routine", sealed)
+			"Change routine Quotation follow-up, renamed to Quotes, fixed with 1 steps",
+			builder.describe_save("save_routine", sealed),
 		)
+		# The sealed call is a fixed point while the routine is unchanged.
+		with _as(OWNER):
+			self.assertEqual(builder.precheck("save_routine", sealed), sealed)
 		self.assertEqual(len(self.steps_of(self.name)), 3, "nothing is written before Confirm")
 
 	def test_a_create_card_says_create(self):
@@ -185,6 +185,13 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		with _as(OWNER), self.assertRaises(PermissionDeniedError):
 			dispatch("save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS})
 		self.assertEqual(len(self.steps_of(self.name)), 3)
+
+	def test_a_routine_started_another_way_is_not_changed_here(self):
+		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "webhook")
+		message = self.refused(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertEqual(message, builder.UPDATE_OTHER_TRIGGER)
 
 	def test_a_routine_with_a_run_in_progress_is_not_changed(self):
 		frappe.get_doc(

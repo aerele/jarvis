@@ -831,6 +831,11 @@ ROUTINE_NOT_FOUND = "This routine was not found on this agent, or it is not your
 UPDATE_PROPOSED = (
 	"Nothing is saved. Saving changes the routine {0} (same id and run history) and switches it off."
 )
+# Triggers the builder makes and can describe; a routine started another way is not changed here.
+UPDATE_TRIGGERS = ("manual", "schedule", "document_event")
+UPDATE_OTHER_TRIGGER = (
+	"The builder can change only a routine that runs by hand, on a schedule or when a record changes."
+)
 UPDATED = "Changed and switched off. Try it again with try_routine before it is switched on."
 # What an update keeps unless the call names it again.
 _UPDATE_FIELDS = [
@@ -870,6 +875,8 @@ def _update_target(user: str, agent: str, ref):
 		row = found[0] if len(found) == 1 else None
 	if not row:
 		frappe.throw(_(ROUTINE_NOT_FOUND), frappe.PermissionError)
+	if (row.trigger_type or "manual") not in UPDATE_TRIGGERS:
+		frappe.throw(_(UPDATE_OTHER_TRIGGER))
 	if routine_store.run_in_progress([row.name]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	return row
@@ -1760,9 +1767,13 @@ def describe_save(tool: str, args: dict) -> str:
 	)
 	asks = ", asks you before changes" if a.get("ask_first") else ""
 	if isinstance(a.get("routine"), str) and a["routine"].strip():
-		# An update: the title the call gives, else the reference it was given (the model's own words).
-		title = _shown(a.get("title") or a["routine"], MAX_TITLE)
-		return f"Change routine {title}{extra}{asks}, switched off".strip()
+		# An update. Only the routine's owner learns its stored title from its id.
+		ref = a["routine"].strip()
+		stored = frappe.db.get_value(ROUTINE, {"name": ref, "routine_owner": frappe.session.user}, "title")
+		current = _shown(stored or a.get("title") or ref, MAX_TITLE)
+		new = _shown(a.get("title"), MAX_TITLE)
+		renamed = f", renamed to {new}" if new and new != current else ""
+		return f"Change routine {current}{renamed}{extra}{asks}, switched off".strip()
 	title = _shown(a.get("title") or a.get("template"), MAX_TITLE)
 	return f"Save routine {title}{extra}{asks}, switched off".strip()
 
