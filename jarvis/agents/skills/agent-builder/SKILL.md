@@ -59,7 +59,9 @@ one of the agent's own copies, up to 20 per agent. To add one, pass
 saying what it is for and when to use it, and the steps in plain Markdown. To copy a
 skill the person already has in Jarvis, pass `{"name": ..., "copied_from": <that skill's name>}`
 with no body: its text is copied once, and later edits in Jarvis do not change the
-agent. `skills` replaces the whole list, so repeat the skills to keep.
+agent. `skills` replaces the whole list, so repeat the skills to keep. Before I
+propose a skill, I check it against the agent's other skills: if two would clash (for
+example both say how to start or end a message), I point it out and ask which wins.
 
 ## Routines
 

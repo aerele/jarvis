@@ -86,6 +86,12 @@ const warning = computed(() => cardWarningOf(props.card));
 // " · ". unknown_columns MUST surface - the server counts keys it dropped rather
 // than rendering them (they are not real child fields, so the save discards
 // them), and a count nobody sees makes a silent drop silent again.
+// UX-2: a new or changed skill's one-line description, shown under its name.
+function skillNote(name) {
+	const note = (props.card.skills?.notes || []).find((n) => n && n.name === name);
+	return note?.description || "";
+}
+
 function tableNote(t) {
 	const parts = [];
 	if (t.extra > 0) parts.push(`+${t.extra} more rows`);
@@ -795,7 +801,10 @@ function tableNote(t) {
 					<span>Skills</span><b>{{ card.skills.count }}</b>
 				</div>
 				<ul class="jv-pcard-list">
-					<li v-for="s in card.skills.items" :key="'s' + s">{{ s }}</li>
+					<li v-for="s in card.skills.items" :key="'s' + s">
+						{{ s }}
+						<div v-if="skillNote(s)" class="jv-pcard-sub">{{ skillNote(s) }}</div>
+					</li>
 				</ul>
 			</template>
 			<div v-else-if="!card.skills.changed" class="jv-pcard-kv">

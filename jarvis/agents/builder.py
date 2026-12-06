@@ -53,6 +53,7 @@ NOT_FOUND = "This agent was not found, or it is not shared with you."
 OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
 WORKSPACE_DEFAULT = "Workspace default"
 MAX_CHOICES = 40
+SKILL_LINE = 120  # a new or changed skill's description on the save card, one line
 CARD_KEYS = ("instructions", "tools", "connector_actions", "skills", "model_ref")
 SPEC_KEYS = (
 	*CARD_KEYS,
@@ -850,7 +851,10 @@ def _agent_card(user: str, call: dict) -> dict:
 			items=_labelled_actions(after["connector_actions"]),
 		),
 		"skills": _section(
-			changed("skills"), len(after["skills"]), items=[s["name"] for s in after["skills"]]
+			changed("skills"),
+			len(after["skills"]),
+			items=[s["name"] for s in after["skills"]],
+			notes=_skill_notes(after["skills"], before["skills"] if before else []),
 		),
 		"instructions": {
 			"changed": changed("instructions"),
@@ -866,6 +870,32 @@ def _section(is_changed: bool, count: int, **lists) -> dict:
 		"count": count,
 		**{k: (v if is_changed else []) for k, v in lists.items()},
 	}
+
+
+def _skill_notes(after: list[dict], before: list[dict]) -> list[dict]:
+	"""Each new or changed skill with its description on one line (cut at ``SKILL_LINE``),
+	so the person reads what a skill is for, not only its name. A skill that stays as it is
+	gets no note."""
+	kept = {s["name"]: s for s in before}
+	notes = []
+	for skill in after:
+		prev = kept.get(skill["name"])
+		if prev == skill:
+			continue
+		notes.append(
+			{
+				"name": skill["name"],
+				"description": _one_line(skill.get("description"), SKILL_LINE),
+				"change": "new" if prev is None else "changed",
+			}
+		)
+	return notes
+
+
+def _one_line(text, limit: int) -> str:
+	"""``text`` on one line, cut at ``limit`` characters with "..." when longer."""
+	line = " ".join(str(text or "").split())
+	return line if len(line) <= limit else line[: limit - 3].rstrip() + "..."
 
 
 def _tool_groups(tools: list[str]) -> dict[str, list[str]]:

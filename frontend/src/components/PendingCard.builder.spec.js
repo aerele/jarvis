@@ -89,6 +89,29 @@ describe.each([
 		expect(badges).toContain("Can change or send");
 	});
 
+	it("shows a new or changed skill's one line under its name (UX-2)", () => {
+		const card = agentCard({
+			skills: {
+				changed: true,
+				count: 2,
+				items: ["gst-check", "late-fee"],
+				notes: [
+					{ name: "late-fee", description: "Adds the late fee line.", change: "new" },
+				],
+			},
+		});
+		const items = mount(Card, { props: { card } })
+			.findAll("li")
+			.map((li) => li.text());
+		expect(items).toContain("gst-check");
+		expect(items.find((t) => t.startsWith("late-fee"))).toContain("Adds the late fee line.");
+	});
+
+	it("shows skill names alone on a card from before notes", () => {
+		const text = mount(Card, { props: { card: agentCard() } }).text();
+		expect(text).toContain("gst-check");
+	});
+
 	it("shows the full instructions as text in a scrolling block", () => {
 		const w = mount(Card, { props: { card: agentCard() } });
 		const pre = w.find("pre");

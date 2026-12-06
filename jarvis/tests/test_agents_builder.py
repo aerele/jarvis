@@ -953,6 +953,44 @@ class TestAgentSaveCard(CardCase):
 		self.assertEqual(plain["model"], "Workspace default")
 		self.assertEqual(plain["instructions"]["text"], api_agents.DEFAULT_BRIEF.format(name="Plain"))
 
+	def test_card_shows_each_new_or_changed_skill_with_one_line(self):
+		"""UX-2: the person reads what a skill is for, not only its name; a kept skill
+		gets no note, a long description is cut to one short line."""
+		tone = {"name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."}
+		greet = {
+			"name": "greeting-style",
+			"description": "Start with the name.",
+			"body": "Say hi, then the name.",
+		}
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent_name": "Skilled", "tools": ["get_list"], "skills": [tone, greet]}
+		)
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		self.assertEqual(
+			card["skills"]["notes"],
+			[
+				{"name": "reminder-tone", "description": "Polite tone.", "change": "new"},
+				{"name": "greeting-style", "description": "Start with the name.", "change": "new"},
+			],
+		)
+		target = self.make_agent(
+			agent_name="Skilled agent",
+			enabled=1,
+			own_skills=[
+				{"skill_name": "reminder-tone", "description": "Polite tone.", "body": "Be polite."},
+				{"skill_name": "greeting-style", "description": "Old.", "body": "Hi."},
+			],
+		)
+		long_line = "Say hello first. " * 15  # 255 characters: under the 300 cap, over one line
+		changed = {"name": "greeting-style", "description": long_line, "body": "Say hi, then the name."}
+		card, _sealed, _token = self.parked("save_agent", {"agent": target.name, "skills": [tone, changed]})
+		self.assertEqual(card["skills"]["items"], ["reminder-tone", "greeting-style"])
+		[note] = card["skills"]["notes"]
+		self.assertEqual((note["name"], note["change"]), ("greeting-style", "changed"))
+		self.assertLessEqual(len(note["description"]), builder.SKILL_LINE)
+		self.assertTrue(note["description"].endswith("..."))
+		self.assertNotIn("\n", note["description"])
+
 	def test_card_says_on_or_off(self):
 		on, sealed, _token = self.parked("save_agent", {"agent_name": "On by default", "tools": ["get_list"]})
 		self.assertIs(on["enabled"], True)
@@ -988,7 +1026,7 @@ class TestAgentSaveCard(CardCase):
 		# Only what changes, plus counts for the rest.
 		self.assertFalse(card["instructions"]["changed"])
 		self.assertEqual(card["instructions"]["text"], "")
-		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": []})
+		self.assertEqual(card["skills"], {"changed": False, "count": 0, "items": [], "notes": []})
 		self.assertEqual(sealed["agent"], target.name)
 		self.assertNotIn("instructions", sealed)
 		with _as(OWNER):
