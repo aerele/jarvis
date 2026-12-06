@@ -243,6 +243,16 @@
 								/>
 							</div>
 						</div>
+						<FormControl
+							v-if="agent.is_owner"
+							type="number"
+							label="Money cap"
+							data-money-cap
+							description="A routine asks you first when a change is above this amount. 0 means no cap."
+							:modelValue="draft.money_cap"
+							:disabled="!editable"
+							@update:modelValue="(v) => (draft.money_cap = Number(v) || 0)"
+						/>
 						<!-- Apps: one tick per app; a legacy custom agent keeps its own picks -->
 						<div v-if="!isCustom" data-section="apps" class="flex flex-col gap-2">
 							<div class="flex items-center justify-between px-1">
@@ -730,6 +740,7 @@ const FIELDS = [
 	"telegram_bot_token",
 	"telegram_groups",
 	"apps",
+	"money_cap",
 	...EXTRAS.map((x) => x.key),
 ];
 // What the runtime says when it cannot run an agent's Telegram bot (the sentence comes from the server).
@@ -758,6 +769,7 @@ const TAB_OF = {
 	telegram_bot_token: "telegram",
 	telegram_groups: "telegram",
 	apps: "abilities",
+	money_cap: "abilities",
 	...Object.fromEntries(EXTRAS.map((x) => [x.key, "abilities"])),
 };
 const REFUSAL_ORDER = ["computer", "telegram", "abilities", "about"];
@@ -788,6 +800,7 @@ function fromAgent(a) {
 		telegram_groups: a.telegram && a.telegram.groups_enabled ? 1 : 0,
 		// the keys of the apps on the agent's list, in its order
 		apps: (a.apps || []).map((x) => x.key),
+		money_cap: Number(a.money_cap) || 0,
 		// a stored agent without the key (an older server) shows the defaults
 		...Object.fromEntries(EXTRAS.map((x) => [x.key, Number(a[x.key] ?? x.on)])),
 	};
@@ -999,6 +1012,8 @@ const changed = computed(() => {
 		if (k === "telegram_bot_token")
 			return !!draft.telegram_enabled && !!draft.telegram_bot_token.trim();
 		if (k === "agent_name") return draft.agent_name.trim() !== base.agent_name;
+		// only the owner sees the field; a shared person's draft never carries it
+		if (k === "money_cap" && !props.agent.is_owner) return false;
 		return !same(draft[k], base[k]);
 	});
 });
