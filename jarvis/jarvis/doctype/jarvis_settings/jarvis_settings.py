@@ -1412,12 +1412,14 @@ class JarvisSettings(Document):
 		if frappe.flags.get(self.PAUSE_API_FLAG):
 			return
 		before = self.get_doc_before_save()
-		if before is None:
-			return
 		for field in self._PAUSE_FIELDS:
-			if self.meta.has_field(field) and _pause_value(field, before.get(field)) != _pause_value(
-				field, self.get(field)
-			):
+			if not self.meta.has_field(field):
+				continue
+			# No copy from before the save (a first save of the Single): the stored value.
+			stored = (
+				before.get(field) if before is not None else frappe.db.get_single_value(self.doctype, field)
+			)
+			if _pause_value(field, stored) != _pause_value(field, self.get(field)):
 				frappe.throw(
 					"Only a System Manager can pause or resume agents, with Pause all agents.",
 					frappe.PermissionError,
