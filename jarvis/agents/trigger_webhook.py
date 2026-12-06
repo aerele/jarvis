@@ -88,7 +88,7 @@ def config_of(raw) -> dict:
 		return {}
 	try:
 		value = json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
+	except (ValueError, RecursionError):
 		frappe.throw(_("The start settings must be JSON."))
 	if not isinstance(value, dict):
 		frappe.throw(_("The start settings must be a JSON object."))
@@ -251,7 +251,7 @@ def receive(hook: str | None = None):
 		return _refuse()  # the right secret for a routine that is off: the same answer, not counted
 	try:
 		body = json.loads(raw or b"{}")
-	except ValueError:
+	except (ValueError, RecursionError):  # finding 3: a body nested too deep is a plain 400
 		return _refuse(400)
 	if not isinstance(body, dict):
 		return _refuse(400)
@@ -308,7 +308,7 @@ def pick(body: dict, fields: list) -> dict:
 def _fields(raw) -> list:
 	try:
 		value = json.loads(raw) if isinstance(raw, str) and raw else {}
-	except ValueError:
+	except (ValueError, RecursionError):
 		return []
 	fields = value.get("fields") if isinstance(value, dict) else None
 	return (

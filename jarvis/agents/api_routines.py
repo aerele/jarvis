@@ -425,7 +425,7 @@ def _settings_of(raw) -> dict:
 		return {}
 	try:
 		value = json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
+	except (ValueError, RecursionError):  # finding 3: nested too deep is not JSON we take
 		frappe.throw(_("The start settings must be JSON."))
 	if not isinstance(value, dict):
 		frappe.throw(_("The start settings must be a JSON object."))
@@ -455,10 +455,19 @@ def _start_values(kind: str, settings: dict) -> dict:
 		if kind == "document_event":
 			values["event"] = _text(settings, "event")
 	elif kind == "webhook":
-		values["trigger_config"] = json.dumps({"fields": settings.get("fields") or []})
+		values["trigger_config"] = _settings_text({"fields": settings.get("fields") or []})
 	elif kind == "app_event":
-		values["trigger_config"] = json.dumps({k: v for k, v in settings.items() if v is not None})
+		values["trigger_config"] = _settings_text({k: v for k, v in settings.items() if v is not None})
 	return values
+
+
+def _settings_text(value: dict) -> str:
+	"""The start settings as stored JSON text; a value that cannot be written as JSON (one
+	nested too deep included) gets the usual sentence, never an error page."""
+	try:
+		return json.dumps(value)
+	except (TypeError, ValueError, RecursionError):
+		frappe.throw(_("The start settings must be JSON."))
 
 
 def _check_start(kind: str, values: dict, agent: str, user: str) -> None:
@@ -494,7 +503,7 @@ def _condition_text(value) -> str | None:
 		return value.strip() or None
 	try:
 		return json.dumps(value)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		frappe.throw(_("The condition must be a JSON object of field filters."))
 
 
@@ -897,7 +906,7 @@ def _loads(raw):
 		return raw
 	try:
 		return json.loads(raw)
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, RecursionError):
 		return None
 
 

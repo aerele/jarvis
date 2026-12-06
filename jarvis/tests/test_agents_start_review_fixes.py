@@ -8,19 +8,33 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import now_datetime
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
-from jarvis.agents import api_routines, trigger_pending, trigger_webhook
+from jarvis.agents import api_routines, trigger_apps, trigger_pending, trigger_webhook
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_trigger_kinds import PEER, KindsCase
 
 ROUTINE = "Jarvis Routine"
 RUN = "Jarvis Routine Run"
 PENDING = "Jarvis Routine Pending"
+# Deep enough that ``json.loads`` and ``json.dumps`` raise RecursionError on Python 3.12 and 3.14.
+DEEP = 100_000
+
+
+def deep_dict() -> dict:
+	value: dict = {}
+	for _ in range(DEEP):
+		value = {"a": value}
+	return value
+
+
+def deep_text() -> str:
+	return '{"a":' * DEEP + "1" + "}" * DEEP
 
 
 class TestNewSecretDropsWaitingCalls(KindsCase):
@@ -135,3 +149,69 @@ class TestReplayWindows(KindsCase):
 		self.age(first, minutes=trigger_webhook.BODY_WINDOW_MINUTES + 1)
 		self.assertEqual(self.send({"email": "a"})[1], 202)
 		self.assertEqual(len(self.runs(self.name)), 2)
+
+
+class TestTooDeep(KindsCase):
+	"""Finding 3: a value nested too deep gets the plain refusal, never an error page."""
+
+	def setUp(self):
+		super().setUp()
+		self.name = self.routine(enabled=False)
+
+	def refused(self, kind, settings) -> str:
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			api_routines.set_routine_start(self.name, kind, settings)
+		return str(raised.exception)
+
+	def test_start_settings_text_nested_too_deep(self):
+		self.assertEqual(self.refused("webhook", deep_text()), "The start settings must be JSON.")
+
+	def test_a_condition_nested_too_deep(self):
+		said = self.refused("state_reached", {"doctype": "ToDo", "condition": deep_dict()})
+		self.assertEqual(said, "The condition must be a JSON object of field filters.")
+
+	def test_web_call_fields_nested_too_deep(self):
+		self.assertEqual(
+			self.refused("webhook", {"fields": [deep_dict()]}), "The start settings must be JSON."
+		)
+
+	def test_app_event_args_nested_too_deep(self):
+		config = {"app": "gmail", "action": "search_threads", "items": "t", "id": "id", "args": deep_dict()}
+		doc = frappe._dict(trigger_config=config, enabled=0)
+		with self.assertRaises(frappe.ValidationError) as raised:
+			trigger_apps.validate(doc)
+		self.assertEqual(
+			str(raised.exception), "The app event's arguments must be a JSON object of at most 2 KB."
+		)
+
+	def test_the_receiver_answers_400(self):
+		"""After the secret check, a body the parser cannot take (Python 3.14 parses the 30,000
+		levels a 64 KB body holds; a smaller stack does not) is a plain 400."""
+		name, secret = self.webhook_routine()
+		raw = b"[" * 30_000 + b"]" * 30_000
+		real = json.loads
+
+		def loads(value, *args, **kwargs):
+			if value == raw:
+				raise RecursionError("maximum recursion depth exceeded")
+			return real(value, *args, **kwargs)
+
+		hook = frappe.db.get_value(ROUTINE, name, "webhook_id")
+		env = EnvironBuilder(
+			path="/api/method/jarvis.agents.trigger_webhook.receive",
+			query_string={"hook": hook},
+			method="POST",
+			data=raw,
+			headers={trigger_webhook.HEADER: secret},
+			content_type="text/plain",
+			environ_base={"REMOTE_ADDR": PEER},
+		)
+		frappe.local.request = Request(env.get_environ())
+		frappe.local.response = frappe._dict()
+		try:
+			with patch.object(trigger_webhook.json, "loads", side_effect=loads):
+				out = trigger_webhook.receive()
+		finally:
+			del frappe.local.request
+		self.assertEqual((out, frappe.local.response.get("http_status_code")), ({"ok": False}, 400))
+		self.assertEqual(self.runs(name), [])

@@ -189,7 +189,7 @@ def validate(doc) -> None:
 		if config.get(key) is not None and not isinstance(config[key], str):
 			frappe.throw(_("The start setting {0} must be text.").format(key))
 	args = config.get("args") or {}
-	if not isinstance(args, dict) or len(json.dumps(args)) > MAX_ARGS_BYTES:
+	if not isinstance(args, dict) or _json_size(args) > MAX_ARGS_BYTES:
 		frappe.throw(_("The app event's arguments must be a JSON object of at most 2 KB."))
 	fields = config.get("fields") or []
 	if (
@@ -211,6 +211,15 @@ def validate(doc) -> None:
 				"This site already has {0} routines that check apps for new events. Switch one off first."
 			).format(MAX_ENABLED_PER_SITE)
 		)
+
+
+def _json_size(value) -> int:
+	"""Characters of ``value`` as JSON; one more than any limit when it cannot be written as
+	JSON (nested too deep included), so it is refused with the size sentence."""
+	try:
+		return len(json.dumps(value))
+	except (TypeError, ValueError, RecursionError):
+		return MAX_ARGS_BYTES + 1
 
 
 def _check_app(agent: str, owner: str, config: dict) -> None:
