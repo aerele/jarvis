@@ -11,6 +11,7 @@ import hashlib
 from unittest.mock import MagicMock, patch
 
 import frappe
+from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from jarvis import api
@@ -674,3 +675,62 @@ class TestTelegramUpdateCard(TelegramApproveCase):
 		with _as(OWNER):
 			view = t.record_view("ToDo", self.todo)
 		self.assertEqual(view["old"]["priority"], "Low")
+
+
+class TestApprovedCardText(FrappeTestCase):
+	"""The text of an approved card: a change of the agent's own shows its result's ``note``; a
+	routine switch-on that ran but left the routine off never says "Done" (the routine check
+	of an app event refused it, ``self_routines.apply`` action "on")."""
+
+	def setUp(self):
+		super().setUp()
+		self.edited = []
+		for p in (
+			patch.object(telegram_cards, "_set"),
+			patch.object(telegram_cards, "edit_message", side_effect=self._edit),
+		):
+			p.start()
+			self.addCleanup(p.stop)
+
+	def _edit(self, agent, chat_id, message_id, text, link=None):
+		self.edited.append(text)
+		return True
+
+	def card(self, tool="save_routine"):
+		return frappe._dict(
+			name="CARD-x",
+			tool=tool,
+			pending_action="PA-not-there",
+			agent="UA-x",
+			chat_id=SENDER,
+			message_id=str(MESSAGE_ID),
+		)
+
+	def approved(self, data, tool="save_routine") -> str:
+		out = telegram_decide._approved(self.card(tool), {"ok": True, "data": data})
+		self.assertEqual(out["action"], "done")
+		self.assertEqual(self.edited[-1], out["text"])
+		return out["text"]
+
+	def test_a_switch_on_that_left_the_routine_off_shows_why(self):
+		note = "Gmail needs a new sign-in. The routine is off."
+		text = self.approved({"name": "RT-1", "enabled": 0, "note": note})
+		self.assertEqual(text, telegram_decide.APPROVED_STAYED_OFF.format(note))
+		self.assertNotIn("Done", text)
+
+	def test_a_switch_on_that_worked_shows_its_note(self):
+		text = self.approved({"name": "RT-1", "enabled": 1, "note": "Switched on. Next run today."})
+		self.assertEqual(text, "Approved. Switched on. Next run today.")
+
+	def test_the_note_goes_as_plain_text_on_one_line_and_capped(self):
+		note = "Sign in to <Gmail> & try\nagain. " + "x" * 5000
+		text = self.approved({"enabled": 0, "note": note})
+		self.assertIn("<Gmail> & try again.", text)
+		self.assertNotIn("\n", text)
+		self.assertLessEqual(len(text), len(telegram_decide.APPROVED_STAYED_OFF) + telegram_decide.MAX_NOTE)
+
+	def test_without_a_note_or_for_an_erp_tool_the_receipt_stays(self):
+		self.assertEqual(self.approved({"name": "RT-1"}), "Approved. Done: Updated.")
+		self.assertEqual(
+			self.approved({"note": "not ours", "enabled": 0}, tool="update_doc"), "Approved. Done: Updated."
+		)

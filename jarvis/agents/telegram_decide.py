@@ -36,6 +36,14 @@ HANDLED = "This card was already answered."
 CANNOT_NOW = "This agent cannot make this change now. Nothing was changed."
 REJECTED = "Rejected."
 APPROVED = "Approved. Done: {0}"
+# A change of the agent's own (``telegram_cards.SELF_TOOLS``) whose result carries a sentence
+# (``note``): the card shows it instead of the generic receipt.
+APPROVED_NOTE = "Approved. {0}"
+# A routine switch-on that ran but left the routine off (``self_routines.apply``, action "on":
+# an app check refused); its note says why and ends "The routine is off."
+APPROVED_STAYED_OFF = "Approved, but the routine was not switched on. {0}"
+# Telegram's message limit is 4096; the note may carry an app's own words.
+MAX_NOTE = 1000
 STALE = "This card is out of date. Nothing was changed. Ask again for a new card."
 TOO_LONG = "This change is too long to approve here. Nothing was changed. Open Jarvis to see it."
 FAILED = "Approved, but the change could not be saved. Nothing was changed. Open Jarvis to see why."
@@ -165,7 +173,7 @@ def _approve(card, user: str) -> dict:
 def _approved(card, out: dict) -> dict:
 	code = out.get("reason_code") if isinstance(out, dict) else None
 	if isinstance(out, dict) and out.get("ok") and not code:
-		return _done(card)
+		return _done(card, out.get("data"))
 	if code == "busy":
 		telegram_cards._set(card.name, status="Pending")
 		return _reply(TRY_AGAIN)
@@ -283,17 +291,21 @@ def _agent_refusal(card, user: str, tool: str | None = None) -> str | None:
 	return user_agents.tool_refusal(key, user, tool or card.tool)
 
 
-def _done(card) -> dict:
+def _done(card, data=None) -> dict:
 	"""The approved card: the receipt and one "Open record" URL button to the record in
 	Desk, edited by the site itself (the plugin's edit takes callback buttons only). A site
 	without a public https URL gets the Desk path in the text instead (Telegram refuses
-	other URLs). When the site's edit fails, the plugin edits the text."""
+	other URLs). When the site's edit fails, the plugin edits the text. ``data``: the tool's
+	result; a change of the agent's own with a ``note`` shows that note (``_noted``)."""
 	from urllib.parse import urlparse
 
 	from frappe.utils import get_url_to_form
 
-	receipt = _receipt(card)
-	text = APPROVED.format(receipt)
+	text = _noted(card, data)
+	receipt = text
+	if not text:
+		receipt = _receipt(card)
+		text = APPROVED.format(receipt)
 	ref = frappe.db.get_value(
 		"Jarvis Pending Action", card.pending_action, ["result_doctype", "result_name"], as_dict=True
 	)
@@ -308,6 +320,21 @@ def _done(card) -> dict:
 	if telegram_cards.edit_message(card.agent, card.chat_id, card.message_id, text, link):
 		return {"ok": True, "action": "done", "text": text}
 	return _edit(text)
+
+
+def _noted(card, data) -> str:
+	"""The card text for a change of the agent's own whose result carries a ``note``, else "".
+	A routine switch-on that ran but left the routine off (``enabled`` falsy) says so first,
+	never "Done". The edit is plain text (``telegram_cards.edit_message`` sends no parse mode),
+	so the note goes as it is, on one line and capped; no markup escaping applies."""
+	if card.get("tool") not in telegram_cards.SELF_TOOLS or not isinstance(data, dict):
+		return ""
+	note = " ".join(str(data.get("note") or "").split())[:MAX_NOTE]
+	if not note:
+		return ""
+	if card.get("tool") == "save_routine" and "enabled" in data and not cint(data.get("enabled")):
+		return APPROVED_STAYED_OFF.format(note)
+	return APPROVED_NOTE.format(note)
 
 
 def _receipt(card) -> str:
