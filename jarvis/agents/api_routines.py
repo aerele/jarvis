@@ -348,6 +348,11 @@ def set_routine_start(name: str, kind: str, settings: dict | str | None = None) 
 	with txn.current_reads():
 		runner._lock_routine(name)
 		busy = runner._active_run(name)
+		# Security review finding 9: compare against the row as committed now, under the lock,
+		# not the one read before it (a change saved in between would be missed).
+		row = frappe.db.get_value(ROUTINE, name, list(_START_ROW), as_dict=True, for_update=True)
+	if not row or row.routine_owner != user:
+		frappe.throw(_(runner.NOT_FOUND), frappe.PermissionError)  # deleted in between
 	if busy:
 		frappe.throw(_(routine_store.IN_PROGRESS))
 	if all(_same(row.get(column), values[column]) for column in _START_COLUMNS):
