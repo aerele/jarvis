@@ -493,7 +493,9 @@ def _take_read_slot(busy: str) -> bool:
 
 def _give_read_slot(busy: str) -> None:
 	try:
-		frappe.cache.decr(busy)
+		if frappe.cache.decr(busy) < 0:
+			# The TTL lapsed under a long read: never below 0 (that would raise the cap).
+			frappe.cache.delete(busy)
 	except Exception:
 		pass
 
