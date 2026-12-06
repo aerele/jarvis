@@ -10,7 +10,7 @@ from __future__ import annotations
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Count, Max
-from frappe.utils import cint
+from frappe.utils import cint, flt
 
 from jarvis.agents import access, guided_test
 from jarvis.agents.stacks import pins as stack_pins
@@ -245,6 +245,7 @@ def _build(row, user: str, extras: dict) -> dict:
 			# Step 1 of the web: the agent's own switch (on by default), whether the site offers
 			# the web, and whether this agent can also search (else it only reads pages).
 			"web_enabled": _web_switch(row),
+			"money_cap": flt(row.get("money_cap")) if is_owner else 0,
 			"web_available": extras["web"]["available"],
 			"web_search_available": extras["web"]["available"] and _web_search_for(row),
 			# The caller's own thread with the agent and when it last replied (Amendments 14).

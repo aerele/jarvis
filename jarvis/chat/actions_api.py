@@ -18,7 +18,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime
 
-from jarvis import audit
+from jarvis import agent_audit, audit
 from jarvis._commit_watch import CommitWatch
 from jarvis._session import impersonate
 from jarvis.chat.api import _NON_EDIT_FIELDTYPES, _next_seq, enqueue_continuation
@@ -1584,7 +1584,8 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 	exec_user = record.get("exec_user") or record.get("owner") or frappe.session.user
 	watch = CommitWatch().arm(savepoint=True)
 	try:
-		with impersonate(exec_user):
+		# BASE-8: every audit row of this confirm names the user agent of the card.
+		with agent_audit.agent_scope(_legacy_agent(record)), impersonate(exec_user):
 			# Same envelope + audit as an inline write - dispatch_confirmed bypasses
 			# the gate so the stored call actually executes instead of parking again.
 			# allow_risky: the human confirmed this card, so the write-risk guard
@@ -1621,6 +1622,27 @@ def _dispatch_call(record: dict, token: str, guard_conv, crash_title: str) -> di
 
 		result = mark_partial(dict(result) if isinstance(result, dict) else {"ok": False})
 	return result
+
+
+def _legacy_agent(record: dict) -> str | None:
+	"""The user agent whose chat parked this LEGACY card (its conversation's agent), or None.
+	A failed read leaves only the audit row without an agent (as ``_execute._write_agent``)."""
+	from jarvis.chat.pending_actions import _execute
+
+	try:
+		return _execute.conversation_agent(record.get("conversation"))
+	except Exception:
+		frappe.logger("jarvis.agent_audit").warning("no agent for a legacy card", exc_info=True)
+		return None
+
+
+def _legacy_agent_paused(record: dict) -> dict | None:
+	"""BASE-7 for a LEGACY card (minted when pending-action cards are off for its chat): the
+	``busy`` refusal while the site has paused every agent, checked BEFORE the token is consumed
+	so the card stays and can be confirmed once the agents are back on. None otherwise."""
+	from jarvis.chat.pending_actions import _execute
+
+	return _execute.agent_paused_refusal(_legacy_agent(record))
 
 
 def _legacy_chip(tool: str, result) -> str:
@@ -1738,6 +1760,9 @@ def approve_and_run(token: str, conversation: str | None = None) -> dict:
 				claimed=lambda row: _clear_stale_halt(row.conversation),
 			)
 			return _run_pending_action(token, passed_conv, arm=arm)
+		refused = _legacy_agent_paused(record)
+		if refused:
+			return refused  # nothing consumed: the same card works once the agents are back on
 
 		# Owner-bound, single-use consume. The OWNER is the real authorization
 		# boundary; the conversation is only a SECONDARY replay guard, so NEVER trust
@@ -1897,6 +1922,9 @@ def _confirm_core(
 		token_conv = record.get("conversation")
 		if token_conv and frappe.db.get_value("Jarvis Conversation", token_conv, "skip_confirmation"):
 			return _ARMED_RUN_CONFIRM_WITHDRAWN
+		refused = _legacy_agent_paused(record)
+		if refused:
+			return refused  # nothing consumed: the same card works once the agents are back on
 
 		# Real conversation guard (#11): if the caller passed the conversation the
 		# click came from, enforce it; otherwise fall back to the record's own

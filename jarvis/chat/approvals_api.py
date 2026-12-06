@@ -2816,11 +2816,11 @@ def _edit_failed(
 
 
 def _edit_create_locked(row, approver: str, patches: list[dict]) -> dict:
-	from jarvis import api
+	from jarvis import agent_audit
 	from jarvis.chat import held_edit, held_parties
 	from jarvis.chat.pending_actions import _seal
-	from jarvis.chat.pending_actions._execute import _discard_failed_dispatch, _dispatch
-	from jarvis.chat.pending_actions._store import PENDING, claim, get_row
+	from jarvis.chat.pending_actions._execute import _PAUSED, _write_agent, agent_paused_refusal
+	from jarvis.chat.pending_actions._store import PENDING
 
 	if row.tool not in held_edit.EDIT_TOOLS:
 		return _held_refusal("edit_unavailable", "Edit & create works for new records only.")
@@ -2835,6 +2835,13 @@ def _edit_create_locked(row, approver: str, patches: list[dict]) -> dict:
 	if refused:
 		frappe.db.rollback()
 		return refused
+	# BASE-7 / BASE-8, as on Confirm (``_execute._execute_locked``). A held row is parked only by
+	# ``held_writes`` in a File Box chat, which no user agent has, so this is None today; the
+	# check stays so a held card of a user agent can never run while agents are paused.
+	agent = _write_agent(locked)
+	if agent_paused_refusal(agent):
+		frappe.db.rollback()
+		return _held_refusal("busy", _PAUSED[1])
 	try:
 		args = _seal.unseal_call(locked).get("args") or {}
 	except _seal.SealError as e:
@@ -2854,6 +2861,16 @@ def _edit_create_locked(row, approver: str, patches: list[dict]) -> dict:
 	if refused:
 		frappe.db.rollback()
 		return refused
+	with agent_audit.agent_scope(agent):
+		return _edit_create_run(locked, approver, edited, merged)
+
+
+def _edit_create_run(locked, approver: str, edited: dict, merged) -> dict:
+	"""Edit & create after every check: claim, create as the approver, then end the row."""
+	from jarvis import api
+	from jarvis.chat import held_edit
+	from jarvis.chat.pending_actions._execute import _discard_failed_dispatch, _dispatch
+	from jarvis.chat.pending_actions._store import claim, get_row
 
 	# Claim + insert + the exec_user read check commit together (or not at all).
 	if not claim(locked.name, approver, edited=True):

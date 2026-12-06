@@ -29,6 +29,7 @@ its saved step once more (``match_saved``) right before it writes.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -915,6 +916,138 @@ def _md(text) -> str:
 	angle quotes, so the HTML filter leaves the card as built. Labels are never written."""
 	value = " ".join(str(text or "").split()).replace("<", "‹").replace(">", "›")
 	return re.sub(r"([\\`*_\[\]()!|~#])", r"\\\1", value)
+
+
+# The money cap (BASE-6)
+
+# The amount of a record, in order (G11): its grand total, else its paid amount. Each is read in
+# company currency first (``base_<field>``) when the record type has that field and it is set.
+MONEY_FIELDS = ("grand_total", "paid_amount")
+AGENT = "Jarvis User Agent"
+CAP_FIELD = "money_cap"
+OVER_CAP = "Above the money cap of {0} for this agent: {1}."
+CAP_UNKNOWN = "The amount could not be worked out, so this change needs your answer (money cap {0})."
+
+
+def money_cap(agent: str | None) -> float:
+	"""The agent's money cap; 0 (off) when not set, not positive, or the field does not exist
+	yet (code before migrate: nobody could have set one)."""
+	if not agent or not frappe.get_meta(AGENT).has_field(CAP_FIELD):
+		return 0.0
+	cap = frappe.utils.flt(frappe.db.get_value(AGENT, agent, CAP_FIELD))
+	return cap if cap > 0 else 0.0
+
+
+def over_cap(entries: list[dict], cap: float) -> list[str]:
+	"""One plain line per prepared change whose amount is above ``cap`` (or cannot be worked
+	out, for a record type that carries an amount): such a change waits for the owner's answer,
+	even in a routine set to "Run by itself". ``[]`` when the cap is off or nothing is over it.
+	Run as the run person (each amount is read with their permissions); nothing is saved."""
+	if not cap or cap <= 0:
+		return []
+	lines = []
+	for n, entry in enumerate(entries, start=1):
+		doctype = (entry.get("args") or {}).get("doctype")
+		if entry.get("tool") not in ("create_doc", "update_doc") or not _has_money(doctype):
+			continue
+		amount, currency = amount_of(entry)
+		if amount is None:
+			line = _(CAP_UNKNOWN).format(_money(cap, currency))
+		elif abs(amount) > cap:
+			line = _(OVER_CAP).format(_money(cap, currency), _money(abs(amount), currency))
+		else:
+			continue
+		lines.append(_("Change {0}: {1}").format(n, line))
+	return lines
+
+
+def _has_money(doctype: str | None) -> bool:
+	if not doctype or not frappe.db.exists("DocType", doctype):
+		return False
+	meta = frappe.get_meta(doctype)
+	return any(meta.has_field(f) for f in MONEY_FIELDS)
+
+
+def amount_of(entry: dict) -> tuple[float | None, str | None]:
+	"""``(amount, currency)`` of one prepared create or update, worked out WITHOUT saving: a new
+	record (``frappe.new_doc``) or the stored one with the change applied, then the record type's
+	own ``set_missing_values`` and ``calculate_taxes_and_totals`` when it has them. In company
+	currency when the record has a base total. ``(None, None)`` when it cannot be worked out (a
+	read the run person may not make, a calculation that fails)."""
+	args = entry.get("args") or {}
+	doctype = args.get("doctype")
+	savepoint = f"money_cap_{frappe.generate_hash(length=8)}"
+	frappe.db.savepoint(savepoint)
+	try:
+		doc = _priced_doc(entry.get("tool"), doctype, args)
+		return (None, None) if doc is None else _read_amount(doc)
+	except Exception:
+		frappe.clear_last_message()
+		frappe.logger("jarvis.agents").info(f"money cap: no amount for a {doctype}", exc_info=True)
+		return None, None
+	finally:
+		try:
+			frappe.db.rollback(save_point=savepoint)
+		except Exception:
+			pass  # the savepoint is gone only when the database ended the transaction
+
+
+def _priced_doc(tool: str, doctype: str, args: dict):
+	# A copy: Frappe adds keys (``doctype``) to the child rows it is given, and the plan must
+	# stay exactly as prepared (it is the card and its digest).
+	if tool == "create_doc":
+		values = _without_slots(copy.deepcopy(args.get("values") or {}))
+		doc = frappe.new_doc(doctype)
+	else:
+		values = _without_slots(copy.deepcopy(args.get("changes") or {}))
+		if not frappe.db.exists(doctype, args.get("name")):
+			return None
+		# A Document, not a read: the totals are its own methods (``calculate_taxes_and_totals``).
+		doc = frappe.get_doc(doctype, args.get("name"))
+		if not frappe.has_permission(doctype, "read", doc=doc):
+			return None
+	doc.update(values)
+	if hasattr(doc, "set_missing_values"):
+		doc.set_missing_values()
+	if hasattr(doc, "calculate_taxes_and_totals"):
+		doc.calculate_taxes_and_totals()
+	return doc
+
+
+def _read_amount(doc) -> tuple[float | None, str | None]:
+	"""The amount in company currency: the base total when the record has one and it is set,
+	else the plain total when the record's own currency is the company's (or not known). A
+	total in another currency with no base total is not compared: ``(None, None)``, so the
+	change asks (a foreign amount must never pass the cap by its smaller number)."""
+	meta = doc.meta
+	company = _company_currency(doc)
+	own = doc.get("currency") or doc.get("paid_from_account_currency")
+	for field in MONEY_FIELDS:
+		if not meta.has_field(field):
+			continue
+		base = f"base_{field}"
+		if meta.has_field(base) and frappe.utils.flt(doc.get(base)):
+			return frappe.utils.flt(doc.get(base)), company
+		if doc.get(field) in (None, ""):
+			continue
+		if own and company and own != company:
+			return None, None
+		return frappe.utils.flt(doc.get(field)), company or own
+	return None, None
+
+
+def _company_currency(doc) -> str | None:
+	company = doc.get("company")
+	return frappe.get_cached_value("Company", company, "default_currency") if company else None
+
+
+def _without_slots(values: dict) -> dict:
+	"""A chained value (``{from_write: ...}``) is not filled before the plan: it is left out."""
+	return {k: v for k, v in values.items() if not _has_slot(v)}
+
+
+def _money(value: float, currency: str | None) -> str:
+	return frappe.utils.fmt_money(value, currency=currency)
 
 
 # Binding and replay

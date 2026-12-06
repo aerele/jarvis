@@ -55,6 +55,7 @@ UPDATE_KEYS = frozenset(
 		"apps_enabled",
 		"files_enabled",
 		"web_enabled",
+		"money_cap",
 		"telegram_enabled",
 		"telegram_bot_token",
 		"telegram_groups",
@@ -528,6 +529,9 @@ def _apply(doc, key: str, value) -> None:
 		doc.test_questions = json.dumps(guided_test.clean(value, doc.get("test_questions")))
 	elif key == "company_notes":
 		doc.company_notes = _company_notes(value)
+	elif key == "money_cap":
+		# BASE-6: 0 switches the cap off; a negative or non-number value is refused.
+		doc.money_cap = _money_cap(value)
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
@@ -549,6 +553,17 @@ def _apply(doc, key: str, value) -> None:
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)
+
+
+def _money_cap(value) -> float:
+	"""The money cap as saved: a number, 0 (off) or above."""
+	try:
+		cap = float(value or 0)
+	except (TypeError, ValueError):
+		cap = -1
+	if isinstance(value, bool) or cap < 0 or cap != cap or cap == float("inf"):
+		frappe.throw(_("Money cap must be a number, 0 or above."), frappe.ValidationError)
+	return cap
 
 
 def _company_notes(value) -> str:
