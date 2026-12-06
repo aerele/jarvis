@@ -21,9 +21,16 @@ def _cache_key(session_key: str) -> str:
 	return _PREFIX + digest
 
 
-def claim(session_key: str) -> None:
+_THROWAWAY = "throwaway"
+
+
+def claim(session_key: str, *, throwaway: bool = False) -> None:
+	"""``throwaway`` marks a one-shot session (prewarm, title, polish) that never gets a
+	chat row, so ``call_tool`` can tell its expected refusal from a real chat's."""
 	try:
-		frappe.cache().set_value(_cache_key(session_key), 1, expires_in_sec=_TTL_SECONDS)
+		frappe.cache().set_value(
+			_cache_key(session_key), _THROWAWAY if throwaway else 1, expires_in_sec=_TTL_SECONDS
+		)
 	except Exception:
 		frappe.logger("jarvis.session_claims").warning("session claim failed", exc_info=True)
 
@@ -31,6 +38,15 @@ def claim(session_key: str) -> None:
 def is_claimed(session_key: str) -> bool:
 	try:
 		return bool(frappe.cache().exists(_cache_key(session_key)))
+	except Exception:
+		frappe.logger("jarvis.session_claims").warning("session claim lookup failed", exc_info=True)
+		return False
+
+
+def is_throwaway(session_key: str) -> bool:
+	"""True only for a key this site claimed as a throwaway. A cache error reads False."""
+	try:
+		return frappe.cache().get_value(_cache_key(session_key)) == _THROWAWAY
 	except Exception:
 		frappe.logger("jarvis.session_claims").warning("session claim lookup failed", exc_info=True)
 		return False
