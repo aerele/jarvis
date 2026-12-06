@@ -1468,3 +1468,19 @@ pcal_cache_status_sections = []
 # Uninstall: delete this site's `jarvis:pcal:cache:*` keys (never the bench-wide slot keys) and tell the purge
 # hooks. The tables go with the app's DocTypes.
 before_uninstall = ["jarvis.payment_calendar.lifecycle.before_uninstall"]
+
+# Site stacks (STK-1): the owner's own stacks, plus published stacks shared with the person.
+_STACK_DT = "jarvis.jarvis.doctype.jarvis_agent_stack.jarvis_agent_stack"
+_STACK_VERSION_DT = "jarvis.jarvis.doctype.jarvis_agent_stack_version.jarvis_agent_stack_version"
+permission_query_conditions.update(
+	{
+		"Jarvis Agent Stack": f"{_STACK_DT}.get_permission_query_conditions",
+		"Jarvis Agent Stack Version": f"{_STACK_VERSION_DT}.get_permission_query_conditions",
+	}
+)
+has_permission.update(
+	{
+		"Jarvis Agent Stack": f"{_STACK_DT}.has_permission",
+		"Jarvis Agent Stack Version": f"{_STACK_VERSION_DT}.has_permission",
+	}
+)
