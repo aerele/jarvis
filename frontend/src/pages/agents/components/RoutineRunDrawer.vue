@@ -13,7 +13,14 @@
 						:theme="runStatusTheme(run.status)"
 						:label="runStatusLabel(run.status)"
 					/>
-					<span class="text-sm text-ink-gray-6">{{ run.trigger }}</span>
+					<Badge
+						v-if="run.trigger === 'dry_run'"
+						data-test-badge
+						variant="subtle"
+						theme="blue"
+						label="Test"
+					/>
+					<span v-else class="text-sm text-ink-gray-6">{{ run.trigger }}</span>
 					<span v-if="duration" class="text-sm text-ink-gray-5">{{ duration }}</span>
 				</div>
 
@@ -23,6 +30,14 @@
 				>
 					{{ run.error }}
 				</p>
+
+				<ul
+					v-if="exceptionLines.length"
+					data-exceptions
+					class="mt-3 list-inside list-disc text-sm text-ink-red-4"
+				>
+					<li v-for="(line, i) in exceptionLines" :key="i">{{ line }}</li>
+				</ul>
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
@@ -149,6 +164,10 @@ const gate = computed(() => {
 	const a = props.run && props.run.approval;
 	return props.run && props.run.status === "waiting_approval" && a && a.can_act ? a : null;
 });
+// Each exception's own message lines (every code, readback included), from the run.
+const exceptionLines = computed(() =>
+	((props.run && props.run.exceptions) || []).flatMap((x) => x.errors || [])
+);
 const canStop = computed(
 	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
 );
