@@ -21,6 +21,14 @@ from jarvis.chat import user_agents
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 TEMPLATE = sharing.TEMPLATE
+# Shown on every TemplateView (F5): the portable check is best effort.
+RESIDUAL = (
+	"Jarvis checks for names, numbers and secrets, but cannot catch everything. Read it before you share."
+)
+# F11: at most this many share changes per person per minute (the style of
+# ``api_agents._rate_limit``: per person, in the cache, Redis trouble never locks anyone out).
+SHARES_PER_MINUTE = 20
+_SHARE_KEY = "jarvis:template_share:{user}:{minute}"
 _CARD_FIELDS = [
 	"name",
 	"owner",
@@ -53,7 +61,13 @@ def list_templates() -> dict:
 	own = frappe.get_list(TEMPLATE, filters={"owner": user}, fields=_CARD_FIELDS, order_by="creation asc")
 	cards = [_card(row, mine=True) for row in own]
 	if agent_access.person_ok(user):
-		cards += [_card(row, mine=False) for row in sharing.shared_rows(user, _CARD_FIELDS)]
+		# The query finds candidates; ``row_allows``, the rule ``get_template`` uses, decides
+		# each one, so the list and the open never disagree (F1).
+		cards += [
+			_card(row, mine=False)
+			for row in sharing.shared_rows(user, _CARD_FIELDS)
+			if sharing.row_allows(row, user)
+		]
 	return _ok(cards)
 
 
@@ -70,6 +84,7 @@ def get_template(name: str) -> dict:
 	mine = row.owner == user
 	view = {**_card(row, mine=mine), **_contents(_json(row.snapshot_json, {}))}
 	view["stripped"] = _json(row.stripped_json, [])
+	view["residual"] = _(RESIDUAL)
 	if mine:
 		doc = frappe.get_cached_doc(TEMPLATE, name)  # the owner's own row, with its access rows
 		view["source_agent"] = doc.source_agent or None
@@ -88,7 +103,15 @@ def set_template_access(name: str, visibility: str, access: list | str | None = 
 	TemplateView."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	rows = _json(access, []) if isinstance(access, str) else access or []
+	_rate_limit(frappe.session.user)
+	rows = access or []
+	if isinstance(access, str):
+		try:
+			rows = json.loads(access)
+		except ValueError:
+			rows = None
+	if not isinstance(rows, list):
+		frappe.throw(_("The people to share with must be a list."))
 	store.set_access(frappe.session.user, name, visibility, rows)
 	return get_template(name)
 
@@ -100,6 +123,17 @@ def delete_template(name: str) -> dict:
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	store.delete(frappe.session.user, name)
+	return _ok({"name": name})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def remove_template(name: str) -> dict:
+	"""A Jarvis admin (System Manager or Jarvis Admin) takes a template down: unshared and
+	deleted for good. Works while custom agents are off (a takedown must not wait). The owner
+	is not told who. ``data``: ``{name}``."""
+	refuse_in_tool_dispatch()
+	store.remove(frappe.session.user, name)
 	return _ok({"name": name})
 
 
@@ -148,6 +182,25 @@ def _contents(snapshot: dict) -> dict:
 		"routines": snapshot["routines"],
 		"questions": snapshot["questions"],
 	}
+
+
+def _rate_limit(user: str) -> None:
+	"""At most ``SHARES_PER_MINUTE`` share changes per person per minute (F11: the share
+	answer is one sentence, and this keeps anyone from asking it many times)."""
+	key = _SHARE_KEY.format(user=user, minute=_minute())
+	try:
+		count = cint(frappe.cache.get_value(key, expires=True)) + 1
+		frappe.cache.set_value(key, count, expires_in_sec=120)
+	except Exception:
+		return  # Redis trouble must not lock people out of sharing
+	if count > SHARES_PER_MINUTE:
+		frappe.throw(_("Too many changes. Wait a minute and try again."), frappe.TooManyRequestsError)
+
+
+def _minute() -> int:
+	import time
+
+	return int(time.time() // 60)
 
 
 def _json(raw, default):

@@ -8,7 +8,9 @@ here trusts the caller.
   put its questions in (``fill``, the builder's S2), pass the allow-list (``strip.clean``), then
   every save check of design 3b. Any problem or portable finding blocks it (strict, D13).
 - ``set_access``: Private, or Shared with users or roles. Owner only.
-- ``delete``: owner only. Agents made from it stay as they are (copy only, D4).
+- ``delete``: owner only, permanently (no ``Deleted Document`` copy). Agents made from it stay
+  as they are (copy only, D4).
+- ``remove``: a Jarvis admin takes any template down (design OPEN 2, ASSUMED pick B).
 - ``export``: the portable form only (no owner, sharing, source agent or findings).
 
 S1 is storage only: nothing in the app calls ``save`` yet. The builder's "Save as template"
@@ -19,6 +21,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
+from contextlib import contextmanager
 
 import frappe
 from frappe import _
@@ -27,6 +31,7 @@ from frappe.utils import cint, escape_html
 from jarvis.agents import access as agent_access
 from jarvis.agents import contract, own_skills
 from jarvis.agents.site_templates import sharing, strip
+from jarvis.permissions import has_jarvis_admin_access
 
 TEMPLATE = sharing.TEMPLATE
 AGENT = "Jarvis User Agent"
@@ -48,9 +53,7 @@ MAX_ID_SLUG = 60
 MAX_QUESTION_TEXT = 200
 MAX_CHOICES = 20
 MAX_CHOICE_TEXT = 140
-QUESTION_TYPES = ("number", "text", "choice", "yesno", "link")
-QUESTION_KEY_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
-MAX_QUESTION_KEY = 40
+QUESTION_TYPES = strip.QUESTION_TYPES
 # A routine goes into a template only after a run that finished after its last change (3a,
 # ASSUMED). ``completed`` is the one finished-well status of a run (test or real).
 TRIED_STATUSES = ("completed",)
@@ -61,6 +64,17 @@ EXPORT_REFUSED = "Only a System Manager can export a template."
 AGENT_NOT_FOUND = "This agent was not found, or it belongs to someone else."
 NOT_LIVE = "Only a live agent can be saved as a template. Try it and take it live first."
 NOT_TRIED = "{title} has not finished a run since its last change. Try it first."
+# F8 / F9: a save that met another save of the same template (a stale copy, or the same new
+# id twice) gets one plain sentence, not the framework's.
+CHANGED = "This template changed while you were saving. Try again."
+# F12: a stored snapshot whose checksum does not match is never used.
+DAMAGED = "This template is damaged and cannot be used."
+REMOVE_REFUSED = "Only a Jarvis admin can take a template down."
+# F10: ``site.<slug>-<4 hex>``. The suffix is random, so an id never tells whether another
+# person has a template of that name, and a deleted template's id is not given again on
+# purpose (a 1 in 65,536 chance per name; the unique index refuses a clash and the save tries
+# one new suffix).
+ID_SUFFIX_BYTES = 2
 
 
 # --------------------------------------------------------------------------- #
@@ -78,16 +92,15 @@ def refuse_tool_write() -> None:
 
 
 def new_template_id(template_name, origin: str = SITE) -> str:
-	"""``site.<name>``, unique on the site. Only the shipped import writes ``aerele.`` (S5)."""
+	"""``site.<slug>-<4 hex>``. No other template is read: the unique index on
+	``template_id`` refuses a clash and ``save`` tries once more (F10). Only the shipped
+	import writes ``aerele.`` (S5)."""
 	slug = own_skills.slugify(template_name)[:MAX_ID_SLUG].strip("-") or "template"
-	# system context: ids of every owner's templates, so two never share one.
-	taken = set(frappe.get_all(TEMPLATE, pluck="template_id"))
-	candidate, n = f"{origin}.{slug}", 1
-	while candidate in taken:
-		n += 1
-		tail = f"-{n}"
-		candidate = f"{origin}.{slug[: MAX_ID_SLUG - len(tail)].strip('-')}{tail}"
-	return candidate
+	return f"{origin}.{slug}-{id_suffix()}"
+
+
+def id_suffix() -> str:
+	return secrets.token_hex(ID_SUFFIX_BYTES)
 
 
 def tidy(doc) -> None:
@@ -110,10 +123,29 @@ def not_found():
 
 
 def owned_doc(name, user: str):
-	"""The owner's row, to change it. Anyone else, and a missing row, get ``NOT_FOUND``."""
+	"""The owner's row, locked, to change it (F8). Anyone else, and a missing row, get
+	``NOT_FOUND``."""
 	if not sharing.may_edit(name, user):
 		not_found()
-	return frappe.get_doc(TEMPLATE, name)  # to change it
+	return locked_doc(name)
+
+
+def locked_doc(name: str):
+	"""A write path: the row is locked until the transaction ends, then loaded, so a save
+	never writes back a ``made_count`` (or anything) older than what is stored, and two saves
+	of one template run one after the other."""
+	lock_template(name)
+	return frappe.get_doc(TEMPLATE, name)  # to change it, under the lock above
+
+
+def lock_template(name: str) -> None:
+	frappe.db.get_value(TEMPLATE, name, "name", for_update=True)
+
+
+def lock_owner(user: str) -> None:
+	"""F9: one person's new templates are counted and inserted one at a time (their User row
+	is the lock), so two saves at once cannot both pass the per-owner cap."""
+	frappe.db.get_value("User", user, "name", for_update=True)
 
 
 def readable_row(name, user: str) -> frappe._dict:
@@ -125,8 +157,18 @@ def readable_row(name, user: str) -> frappe._dict:
 
 
 def read_snapshot(name: str) -> dict:
-	"""The stored portable form. The caller has checked who may read it."""
-	return _json(frappe.db.get_value(TEMPLATE, name, "snapshot_json"), {})
+	"""The stored portable form, after its checksum is checked (a mismatch, or text that is
+	not a snapshot, is ``DAMAGED``). The caller has checked who may read it."""
+	row = frappe.db.get_value(TEMPLATE, name, ["snapshot_json", "checksum"], as_dict=True)
+	if not row:
+		not_found()
+	try:
+		snapshot = json.loads(row.snapshot_json) if isinstance(row.snapshot_json, str) else row.snapshot_json
+	except ValueError:
+		snapshot = None
+	if not isinstance(snapshot, dict) or not row.checksum or checksum(snapshot) != row.checksum:
+		frappe.throw(_(DAMAGED))
+	return snapshot
 
 
 def record_made(name: str) -> None:
@@ -165,9 +207,15 @@ def save(
 	if user != frappe.session.user:
 		frappe.throw(_("Save a template as yourself."), frappe.PermissionError)
 	_check_source(user, agent, routines)
-	doc = owned_doc(name, user) if name else frappe.new_doc(TEMPLATE)
-	if not name and frappe.db.count(TEMPLATE, {"owner": user}) >= MAX_PER_OWNER:
-		frappe.throw(_("You can have at most {0} templates. Delete one to make room.").format(MAX_PER_OWNER))
+	if name:
+		doc = owned_doc(name, user)
+	else:
+		lock_owner(user)
+		if frappe.db.count(TEMPLATE, {"owner": user}) >= MAX_PER_OWNER:
+			frappe.throw(
+				_("You can have at most {0} templates. Delete one to make room.").format(MAX_PER_OWNER)
+			)
+		doc = frappe.new_doc(TEMPLATE)
 	built = strip.build(agent, user, routines)
 	snapshot = fill(built.snapshot) if fill else built.snapshot
 	snapshot = strip.clean({**(snapshot or {}), "questions": list(questions or [])})
@@ -187,10 +235,48 @@ def save(
 	)
 	doc.flags.from_template_store = True
 	if name:
-		doc.save(ignore_permissions=True)
-	else:
+		with plain_conflicts():
+			doc.save(ignore_permissions=True)
+		return doc
+	return _insert(doc)
+
+
+def _insert(doc):
+	"""Insert a new template; on a clash of the random id (the unique index), once more with
+	a new id (F10). A second clash is ``CHANGED``."""
+	values = doc.as_dict(no_default_fields=True)
+	frappe.db.savepoint("template_insert")
+	try:
 		doc.insert(ignore_permissions=True)
-	return doc
+		return doc
+	except frappe.UniqueValidationError:
+		frappe.db.rollback(save_point="template_insert")
+		_drop_framework_message()
+	again = frappe.new_doc(TEMPLATE)
+	again.update(
+		{k: v for k, v in values.items() if k not in ("name", "template_id") and not k.startswith("__")}
+	)
+	again.flags.from_template_store = True
+	with plain_conflicts():
+		again.insert(ignore_permissions=True)
+	return again
+
+
+@contextmanager
+def plain_conflicts():
+	"""Turn the framework's save conflicts (a stale copy, a duplicate) into ``CHANGED``."""
+	try:
+		yield
+	except (frappe.TimestampMismatchError, frappe.DuplicateEntryError, frappe.UniqueValidationError):
+		_drop_framework_message()
+		frappe.throw(_(CHANGED))
+
+
+def _drop_framework_message() -> None:
+	# The framework put its own words on the message log before it raised; the person gets ours.
+	from frappe.utils.messages import clear_last_message
+
+	clear_last_message()
 
 
 def _check_source(user: str, agent: str, routines) -> None:
@@ -286,6 +372,22 @@ def _check_agent(agent: dict) -> None:
 	problems = agent_persona.owner_part_problems(agent.get("instructions") or "")
 	if problems:
 		frappe.throw(_(problems[0]))
+	# F4: the values the portable check skips must be the shapes it skips them for.
+	for key in ("avatar_shape", "avatar_color"):
+		if agent.get(key) not in (None, "") and not strip.shape_ok(("agent", key), agent[key]):
+			frappe.throw(_("The agent's look must be a shape and a hex color."))
+	for key, place in (("apps", ("agent", "apps", "*")), ("tools", ("agent", "tools", "*"))):
+		values = agent.get(key)
+		if values is not None and (
+			not isinstance(values, list) or not all(strip.shape_ok(place, v) for v in values)
+		):
+			frappe.throw(_("The agent's {0} must be a list of plain keys.").format(key))
+	for row in agent.get("connector_actions") or []:
+		if not (
+			strip.shape_ok(("agent", "connector_actions", "*", "app"), row.get("app"))
+			and strip.shape_ok(("agent", "connector_actions", "*", "action"), row.get("action"))
+		):
+			frappe.throw(_("Each app action must name an app key and an action."))
 
 
 def _check_skills(skills: list) -> None:
@@ -310,13 +412,7 @@ def _check_questions(questions: list) -> None:
 	seen = set()
 	for q in questions:
 		key = q.get("key")
-		if (
-			not isinstance(key, str)
-			or not key
-			or len(key) > MAX_QUESTION_KEY
-			or any(c not in QUESTION_KEY_CHARS for c in key)
-			or key in seen
-		):
+		if not strip.shape_ok(("questions", "*", "key"), key) or key in seen:
 			frappe.throw(_("Every question needs its own key, in lowercase letters, digits and _."))
 		seen.add(key)
 		text = q.get("text")
@@ -335,8 +431,41 @@ def _check_questions(questions: list) -> None:
 			frappe.throw(_("A question can offer at most {0} short choices.").format(MAX_CHOICES))
 		if q["type"] == "choice" and not choices:
 			frappe.throw(_("A choice question needs its choices."))
-		if q["type"] == "link" and not (isinstance(q.get("doctype"), str) and q["doctype"]):
-			frappe.throw(_("A record question needs its record type."))
+		if q["type"] == "link" and not strip.shape_ok(("questions", "*", "doctype"), q.get("doctype")):
+			frappe.throw(_("A record question needs a record type that exists on this site."))
+		if q["type"] != "link" and q.get("doctype") not in (None, ""):
+			frappe.throw(_("Only a record question has a record type."))
+		_check_answer_shapes(q)
+		used_in = q.get("used_in")
+		if used_in is not None and (
+			not isinstance(used_in, list)
+			or len(used_in) > strip.MAX_USED_IN
+			or not all(strip.shape_ok(("questions", "*", "used_in", "*"), u) for u in used_in)
+		):
+			frappe.throw(_("A question says where it is used as a short list of places."))
+
+
+def _check_answer_shapes(q: dict) -> None:
+	"""F4: ``default``, ``min`` and ``max`` have the question's type. A record question has
+	no default: a default there would be a record name of this site."""
+	kind, default = q["type"], q.get("default")
+
+	def number(value) -> bool:
+		return value is None or (isinstance(value, int | float) and not isinstance(value, bool))
+
+	if not (number(q.get("min")) and number(q.get("max"))) or (
+		kind != "number" and (q.get("min") is not None or q.get("max") is not None)
+	):
+		frappe.throw(_("Only a number question has a lowest and a highest value."))
+	ok = {
+		"number": number(default),
+		"text": default is None or (isinstance(default, str) and len(default) <= MAX_QUESTION_TEXT),
+		"yesno": default is None or isinstance(default, bool),
+		"choice": default is None or default in (q.get("choices") or []),
+		"link": default in (None, ""),
+	}[kind]
+	if not ok:
+		frappe.throw(_("A question's default must be an answer of its own type."))
 
 
 def _check_placeholders(snapshot: dict) -> None:
@@ -347,15 +476,17 @@ def _check_placeholders(snapshot: dict) -> None:
 	missing = sorted(used - keys)
 	if missing:
 		frappe.throw(
-			_("The template asks {0}, but has no such question.").format("{{ask." + missing[0] + "}}")
+			_("The template asks {0}, but has no such question.").format(
+				escape_html("{{ask." + missing[0] + "}}")
+			)
 		)
 	unused = sorted(keys - used)
 	if unused:
-		frappe.throw(_("The question {0} is not used in the template.").format(unused[0]))
+		frappe.throw(_("The question {0} is not used in the template.").format(escape_html(unused[0])))
 
 
 def _check_routines(routines: list, questions: list) -> None:
-	"""Each routine's start kind and steps, checked as a saved routine would be, with each
+	"""Each routine's key, start and steps, checked as a saved routine would be, with each
 	question's default (or a sample) in place of its ``{{ask.key}}``."""
 	from jarvis.agents.stacks import env
 	from jarvis.agents.steps import placeholders
@@ -363,13 +494,31 @@ def _check_routines(routines: list, questions: list) -> None:
 	if len(routines) > MAX_ROUTINES:
 		frappe.throw(_("A template can hold at most {0} routines.").format(MAX_ROUTINES))
 	samples = {q["key"]: _sample(q) for q in questions}
+	keys = set()
 	for routine in routines:
 		title = routine.get("title")
 		if not isinstance(title, str) or not title.strip() or len(title) > MAX_NAME:
 			frappe.throw(_("Every routine needs a title of at most {0} characters.").format(MAX_NAME))
-		if (routine.get("trigger") or {}).get("type") not in strip.TRIGGER_KINDS:
-			frappe.throw(_("{0} must start by hand, on a schedule or on a record change.").format(title))
+		key = routine.get("key")
+		if not strip.shape_ok(("routines", "*", "key"), key) or key in keys:
+			frappe.throw(_("Every routine needs its own key, r1 to r5."))
+		keys.add(key)
+		_check_trigger(routine.get("trigger") or {}, escape_html(title))
 		env.check_playbook_steps(placeholders.fill_ask(routine.get("steps") or [], samples))
+
+
+def _check_trigger(trigger: dict, title: str) -> None:
+	"""F4: the start kind, and the time zone, event and record type when set."""
+	if trigger.get("type") not in strip.TRIGGER_KINDS:
+		frappe.throw(_("{0} must start by hand, on a schedule or on a record change.").format(title))
+	for key, words in (
+		("timezone", _("{0} has a time zone that does not exist.")),
+		("event", _("{0} starts on an event that does not exist.")),
+		("event_doctype", _("{0} watches a record type that does not exist on this site.")),
+	):
+		value = trigger.get(key)
+		if value not in (None, "") and not strip.shape_ok(("routines", "*", "trigger", key), value):
+			frappe.throw(words.format(title))
 
 
 def _sample(question: dict):
@@ -387,34 +536,51 @@ def _sample(question: dict):
 # share, delete, export
 # --------------------------------------------------------------------------- #
 def set_access(user: str, name: str, visibility: str, access: list):
-	"""Private, or Shared with ``access`` = ``[{principal_type, principal}]``. Owner only; a
-	site-wide role needs a Jarvis admin (``sharing.SITE_WIDE_ROLES``, checked by the controller)."""
+	"""Private, or Shared with ``access`` = ``[{principal_type, principal}]``. Owner only. Each
+	principal is resolved to its stored name, and a new one must be a share target
+	(``sharing.resolve_access``); the cap and the audience rule are checked by the controller."""
 	doc = owned_doc(name, user)
 	if visibility not in (sharing.PRIVATE, sharing.SHARED):
 		frappe.throw(_("Choose Private or Shared."))
-	if not isinstance(access, list) or any(not isinstance(r, dict) for r in access):
-		frappe.throw(_("The people to share with must be a list of objects."))
+	rows = sharing.resolve_access(doc.get("access"), access)
 	doc.visibility = visibility
 	doc.set("access", [])
-	for row in access:
-		doc.append("access", {"principal_type": row.get("principal_type"), "principal": row.get("principal")})
+	for row in rows:
+		doc.append("access", row)
 	doc.flags.from_template_store = True
-	doc.save(ignore_permissions=True)
+	with plain_conflicts():
+		doc.save(ignore_permissions=True)
 	return doc
 
 
 def delete(user: str, name: str) -> None:
-	"""Delete the owner's template. Agents made from it are not touched (copy only)."""
+	"""Delete the owner's template for good (F7): no ``Deleted Document`` copy, and no
+	``Version`` rows exist (``track_changes`` is off). Agents made from it are not touched."""
 	doc = owned_doc(name, user)
 	doc.flags.from_template_store = True
-	doc.delete(ignore_permissions=True)
+	doc.delete(ignore_permissions=True, delete_permanently=True)
+
+
+def remove(user: str, name: str) -> None:
+	"""A Jarvis admin (System Manager, Jarvis Admin, Administrator) takes any template down:
+	its sharing goes with the row, and the row is deleted for good, as ``delete`` (F12;
+	design OPEN 2, ASSUMED pick B). The owner is not told who did it; the Activity log keeps
+	the admin's action. Anyone else gets ``REMOVE_REFUSED`` before the name is looked at."""
+	if not has_jarvis_admin_access(user):
+		frappe.throw(_(REMOVE_REFUSED), frappe.PermissionError)
+	if not sharing.template_row(name):
+		not_found()
+	doc = locked_doc(name)
+	doc.flags.from_template_store = True
+	doc.flags.template_admin_removal = True
+	doc.delete(ignore_permissions=True, delete_permanently=True)
 
 
 def may_export(name, user: str) -> frappe._dict:
 	"""The template's row when ``user`` may export it: they can read it (else ``NOT_FOUND``)
 	and hold ``EXPORT_ROLE``. One function to change the rule."""
 	row = readable_row(name, user)
-	if user != "Administrator" and EXPORT_ROLE not in frappe.get_roles(user):
+	if EXPORT_ROLE not in frappe.get_roles(user):
 		frappe.throw(_(EXPORT_REFUSED), frappe.PermissionError)
 	return row
 
@@ -433,7 +599,6 @@ def export(user: str, name: str) -> dict:
 			"version",
 			"framework_version",
 			"checksum",
-			"snapshot_json",
 		],
 		as_dict=True,
 	)
@@ -445,14 +610,5 @@ def export(user: str, name: str) -> dict:
 		"version": cint(row.version),
 		"framework_version": row.framework_version,
 		"checksum": row.checksum,
-		"snapshot": _json(row.snapshot_json, {}),
+		"snapshot": read_snapshot(name),
 	}
-
-
-def _json(raw, default):
-	if not raw:
-		return default
-	try:
-		return json.loads(raw) if isinstance(raw, str) else raw
-	except ValueError:
-		return default

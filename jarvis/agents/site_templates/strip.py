@@ -24,13 +24,16 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
+import zoneinfo
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import frappe
-from frappe.query_builder import Order
+from frappe.query_builder import Case, Order
 from frappe.utils import cint, flt
 
-from jarvis.agents import step_registry
+from jarvis.agents import contract, step_registry
 from jarvis.agents.stacks import lint
 
 AGENT = "Jarvis User Agent"
@@ -87,7 +90,8 @@ AGENT_RULES = (
 	Rule(("money_cap",), ASK),
 	Rule(("own_skills",), KEEP),  # name, description, body; ``copied_from`` is left out
 	Rule(("skills_json",), STRIP),
-	Rule(("stack_pins",), STRIP, "Stacks are left out: {stacks}. Add them again on the new agent."),
+	# A count only (F6): ``stripped`` is shown to every sharee, so it never names a stack.
+	Rule(("stack_pins",), STRIP, "Stacks are left out ({stacks}). Add them again on the new agent."),
 	Rule(
 		("test_questions",),
 		STRIP,
@@ -164,18 +168,26 @@ ROUTINE_RULES = (
 
 # Step settings. Any setting the step's own schema lists is KEEP unless a row below says more
 # (``{{today}}`` and ``{{person.*}}`` stay as they are). A setting the schema does not list is
-# dropped. ``filters`` is KEEP with its numbers and dates offered as question candidates; a
-# literal record name, person or email in it is caught by the portable check.
+# dropped. ``filters`` has two rows in design 3c: its numbers and dates are question
+# candidates (ASK), and a literal record name in it (a link field, ``name``, ``owner``) is a
+# PROBLEM (``FILTER_PROBLEMS``, ``problems_of``); an email or a person's name anywhere is also
+# caught by the portable check.
 PARAM_RULES = (
 	Rule(("limit", "settings"), ASK),
 	Rule(("filters",), ASK),
 	Rule(("to", "name"), PROBLEM),  # a fixed address or a fixed record target
 	Rule(("defaults",), PROBLEM),  # only the values of link fields (a company, a person)
 )
+FILTER_PROBLEMS = ("filters",)
+# Fields that hold a record name though the meta has no Link row for them.
+_RECORD_FIELDS = ("name", "owner", "modified_by")
+# Filter operators whose value is never a record name.
+_NO_RECORD_OPS = ("is", "between", ">", "<", ">=", "<=", "timespan")
 PROBLEM_WORDS = {
 	"to": "Step {n} sends to a fixed address. Make it a question, or send to the address from a record.",
 	"name": "Step {n} changes one fixed record. Make it a question.",
 	"defaults": "Step {n} sets {field} to a fixed record. Make it a question.",
+	"filters": "Step {n} looks for one fixed record in {field}. Make it a question.",
 	"holiday_list": "{title} uses a fixed holiday list. Make it a question.",
 }
 
@@ -218,26 +230,86 @@ QUESTION_KEYS = ("key", "text", "type", "default", "min", "max", "choices", "doc
 ASK_RE = re.compile(r"\{\{\s*ask\.([A-Za-z0-9_]+)\s*\}\}")
 WHOLE_ASK_RE = re.compile(r"^\{\{\s*ask\.([A-Za-z0-9_]+)\s*\}\}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
-# Settings that name a step's own shape, not a value a person wrote: the portable check skips
-# them (a field named ``customer_name`` is not the name of a customer).
-_SHAPE_KEYS = frozenset(
-	{
-		"step",
-		"out",
-		"doctype",
-		"event_doctype",
-		"event",
-		"type",
-		"timezone",
-		"key",
-		"fields",
-		"order_by",
-		"used_in",
-		"avatar_shape",
-		"avatar_color",
-		"apps",
-	}
-)
+# Shapes of the values the portable check may skip (F4). Each is skipped ONLY at its own place
+# in the snapshot (``SHAPES``) and only when it passes its check there; anywhere else, or when
+# it fails, it is scanned like any text. Dict keys are always scanned.
+APP_KEY_RE = re.compile(r"^[a-z0-9_-]{1,60}$")
+TOOL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+ROUTINE_KEY_RE = re.compile(r"^r[1-9]$")
+QUESTION_KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+FIELD_RE = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
+ORDER_BY_RE = re.compile(r"^[a-z_][a-z0-9_]{0,63}( (asc|desc))?(, ?[a-z_][a-z0-9_]{0,63}( (asc|desc))?)*$")
+REF_RE = re.compile(r"^[a-z][a-z0-9_.]{0,79}$")
+# ``used_in`` is a list of dotted places in the snapshot (``routines.r1.steps.2.params.limit``).
+USED_IN_RE = re.compile(r"^[A-Za-z0-9_.]{1,160}$")
+MAX_USED_IN = 20
+QUESTION_TYPES = ("number", "text", "choice", "yesno", "link")
+# Characters that hide inside a word: soft hyphen, zero-width, direction marks, BOM.
+_INVISIBLE_RE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+@lru_cache(maxsize=1)
+def _timezones() -> frozenset:
+	return frozenset(zoneinfo.available_timezones())
+
+
+def is_doctype(value) -> bool:
+	return isinstance(value, str) and 0 < len(value) <= 140 and bool(frappe.db.exists("DocType", value))
+
+
+def is_timezone(value) -> bool:
+	return isinstance(value, str) and value in _timezones()
+
+
+def is_step(value) -> bool:
+	return isinstance(value, str) and step_registry.spec(value) is not None
+
+
+def is_event(value) -> bool:
+	from jarvis.agents import triggers
+
+	return value in triggers.EVENTS
+
+
+def _re(regex):
+	return lambda value: isinstance(value, str) and bool(regex.fullmatch(value))
+
+
+# Place in the snapshot ("*" = any list item) -> the check a value there must pass to be
+# skipped by the portable check. The store refuses a value that fails at these places.
+SHAPES = {
+	("agent", "avatar_shape"): lambda v: v in contract.AVATAR_SHAPES,
+	("agent", "avatar_color"): _re(contract.AVATAR_COLOR_RE),
+	("agent", "apps", "*"): _re(APP_KEY_RE),
+	("agent", "tools", "*"): _re(TOOL_RE),
+	("agent", "connector_actions", "*", "app"): _re(APP_KEY_RE),
+	("agent", "connector_actions", "*", "action"): _re(ACTION_RE),
+	("routines", "*", "key"): _re(ROUTINE_KEY_RE),
+	("routines", "*", "trigger", "type"): lambda v: v in TRIGGER_KINDS,
+	("routines", "*", "trigger", "timezone"): is_timezone,
+	("routines", "*", "trigger", "event"): is_event,
+	("routines", "*", "trigger", "event_doctype"): is_doctype,
+	("routines", "*", "steps", "*", "step"): is_step,
+	("routines", "*", "steps", "*", "out"): _re(step_registry.OUT_RE),
+	("routines", "*", "steps", "*", "params", "doctype"): is_doctype,
+	("routines", "*", "steps", "*", "params", "fields", "*"): _re(FIELD_RE),
+	("routines", "*", "steps", "*", "params", "order_by"): _re(ORDER_BY_RE),
+	("routines", "*", "steps", "*", "params", "key"): _re(FIELD_RE),
+	("questions", "*", "key"): _re(QUESTION_KEY_RE),
+	("questions", "*", "type"): lambda v: v in QUESTION_TYPES,
+	("questions", "*", "doctype"): is_doctype,
+	("questions", "*", "used_in", "*"): _re(USED_IN_RE),
+}
+
+
+def shape_ok(place: tuple, value) -> bool:
+	"""True when ``value`` at ``place`` (keys, "*" for a list item) is a checked shape, not
+	text a person wrote. A step setting ``<x>_from`` names an earlier step's output."""
+	check = SHAPES.get(place)
+	if check is None and len(place) == 6 and place[4] == "params" and str(place[5]).endswith("_from"):
+		check = _re(REF_RE)
+	return check is not None and bool(check(value))
 
 
 @dataclass
@@ -274,10 +346,17 @@ def read_routines(agent: str, user: str, names) -> list[dict]:
 	if not names:
 		return []
 	routine, step = frappe.qb.DocType(ROUTINE), frappe.qb.DocType(ROUTINE_STEP)
-	fields = sorted({f for rule in ROUTINE_RULES for f in rule.fields if f != "steps"})
+	# Only the kept columns (F12); a left-out field with a ``stripped`` line is read as 1 / 0,
+	# never its value (a secret hash, a run state, golden cases are never selected).
+	kept = sorted({f for r in ROUTINE_RULES if r.result != STRIP for f in r.fields if f != "steps"})
+	flags = sorted({f for r in ROUTINE_RULES if r.result == STRIP and r.line for f in r.when or r.fields})
 	rows = (
 		frappe.qb.from_(routine)
-		.select(routine.name, *(routine[f] for f in fields))
+		.select(
+			routine.name,
+			*(routine[f] for f in kept),
+			*(Case().when(routine[f].isnull() | (routine[f] == ""), 0).else_(1).as_(f) for f in flags),
+		)
 		.where(routine.name.isin(names))
 		.where((routine.agent == agent) & (routine.routine_owner == user))
 		.run(as_dict=True)
@@ -305,7 +384,7 @@ def strip_agent(doc, out: Built) -> tuple[dict, list[dict]]:
 	"""``(agent part, skills)`` of the snapshot, by ``AGENT_RULES``."""
 	agent: dict = {}
 	skills: list[dict] = []
-	stacks = _stack_names(doc)
+	stacks = _stack_count(doc)
 	for rule in AGENT_RULES:
 		if rule.result == STRIP:
 			_strip_line(rule, doc, out, stacks=stacks)
@@ -421,10 +500,19 @@ def problems_of(snapshot: dict) -> list[dict]:
 		for n, step in enumerate(routine.get("steps") or [], start=1):
 			params = step.get("params") or {}
 			for name, value in params.items():
+				step_where = f"{where}.steps.{n}.{name}"
+				if name in FILTER_PROBLEMS:
+					found += [
+						{
+							"where": f"{step_where}.{fieldname}",
+							"message": PROBLEM_WORDS["filters"].format(n=n, field=fieldname),
+						}
+						for fieldname in _link_filters(params.get("doctype"), value)
+					]
+					continue
 				rule = _rule_of(PARAM_RULES, name)
 				if rule is None or rule.result != PROBLEM:
 					continue
-				step_where = f"{where}.steps.{n}.{name}"
 				if name == "defaults":
 					found += [
 						{
@@ -488,32 +576,34 @@ def _param_names(step) -> frozenset:
 # the portable check (L6), on every text of a template
 # --------------------------------------------------------------------------- #
 def texts_of(snapshot: dict, *, name: str = "", summary: str = "") -> list[tuple[str, str]]:
-	"""Every text of the template a person wrote, as ``(where, text)``."""
+	"""Every text of the template a person wrote, as ``(where, text)``: every string value
+	and every dict key, except a checked shape at its own place (``shape_ok``)."""
 	found = [("template_name", name or ""), ("summary", summary or "")]
-	_walk_texts(snapshot, "", found)
+	_walk_texts(snapshot, "", (), found)
 	return [(w, t) for w, t in found if isinstance(t, str) and t.strip()]
 
 
-def _walk_texts(node, where: str, found: list) -> None:
+def _walk_texts(node, where: str, place: tuple, found: list) -> None:
 	if isinstance(node, dict):
 		for key, value in node.items():
-			if key in _SHAPE_KEYS or (isinstance(key, str) and key.endswith("_from")):
-				continue
-			_walk_texts(value, f"{where}.{key}" if where else str(key), found)
+			key_where = f"{where}.{key}" if where else str(key)
+			found.append((key_where, str(key)))  # a key can hold a name too (F4)
+			_walk_texts(value, key_where, (*place, key), found)
 	elif isinstance(node, list):
 		for n, value in enumerate(node, start=1):
 			# A routine or a question is named by its key (``routines.r1``), as ``problems_of``
 			# names it; anything else by its place, from 1.
 			key = value.get("key") if isinstance(value, dict) else None
-			_walk_texts(value, f"{where}.{key if isinstance(key, str) and key else n}", found)
-	elif isinstance(node, str):
+			_walk_texts(value, f"{where}.{key if isinstance(key, str) and key else n}", (*place, "*"), found)
+	elif isinstance(node, str) and not shape_ok(place, node):
 		found.append((where, node))
 
 
 def portable_findings(texts: list[tuple[str, str]], private_names) -> list[dict]:
 	"""The L6 findings of ``texts``: a password, key or token; an email, phone, chat handle or
 	record number; a real name on this site (``private_names``). One finding per text and kind."""
-	names = [n.strip() for n in private_names or () if isinstance(n, str) and len(n.strip()) >= 3]
+	names = [plain_text(n) for n in private_names or () if isinstance(n, str)]
+	names = [n for n in names if len(n) >= 3]
 	names_re = (
 		re.compile(
 			r"(?<![\w])("
@@ -525,7 +615,8 @@ def portable_findings(texts: list[tuple[str, str]], private_names) -> list[dict]
 		else None
 	)
 	out: list[dict] = []
-	for where, text in texts:
+	for where, raw in texts:
+		text = plain_text(raw)
 		if any(r.search(text) for r in lint._SECRET_RES):
 			out.append(_finding(where, "This looks like a password, key or token. Remove it."))
 		plain = lint.PLACEHOLDER_RE.sub(" ", text)
@@ -534,6 +625,7 @@ def portable_findings(texts: list[tuple[str, str]], private_names) -> list[dict]
 			(lint._PHONE_RE, "a phone number"),
 			(lint._HANDLE_RE, "a chat handle or channel"),
 			(lint._RECORD_ID_RE, "a record number"),
+			(lint._ID_NUMBER_RE, "an account, card or chat number"),
 		):
 			if regex.search(plain):
 				out.append(_finding(where, f"This holds {what}. A template must work for anyone: remove it."))
@@ -546,6 +638,14 @@ def portable_findings(texts: list[tuple[str, str]], private_names) -> list[dict]
 				)
 			)
 	return out
+
+
+def plain_text(text: str) -> str:
+	"""``text`` as the portable check reads it (F5): NFKC (full-width digits and letters
+	become plain ones), hidden characters removed, every run of spaces, tabs, line breaks and
+	no-break spaces made one space. Names of the site are read the same way."""
+	text = unicodedata.normalize("NFKC", text)
+	return " ".join(_INVISIBLE_RE.sub("", text).split())
 
 
 def _finding(where: str, message: str) -> dict:
@@ -572,8 +672,8 @@ def _strip_line(rule: Rule, row, out: Built, **words) -> None:
 		out.stripped.append(rule.line.format(**{k: v or "" for k, v in words.items()}))
 
 
-def _stack_names(doc) -> str:
-	return ", ".join(r.stack_id or r.stack for r in doc.get("stack_pins") or [] if (r.stack_id or r.stack))
+def _stack_count(doc) -> str:
+	return str(sum(1 for r in doc.get("stack_pins") or [] if (r.get("stack_id") or r.get("stack"))))
 
 
 def _custom_tools(doc) -> list[str] | None:
@@ -602,20 +702,70 @@ def _connector_actions(doc) -> list[dict]:
 	return [{"app": keys[r.connector], "action": r.action} for r in rows if keys.get(r.connector)]
 
 
-def _link_defaults(doctype, defaults) -> list[str]:
-	"""The fields of ``defaults`` that set a link field to a fixed record (not a question)."""
-	if not isinstance(defaults, dict) or not isinstance(doctype, str) or not doctype:
-		return []
+def _meta(doctype):
+	if not isinstance(doctype, str) or not doctype:
+		return None
 	try:
-		meta = frappe.get_meta(doctype)
+		return frappe.get_meta(doctype)
 	except frappe.DoesNotExistError:
+		return None
+
+
+def _is_record_field(meta, fieldname) -> bool:
+	if not isinstance(fieldname, str):
+		return False
+	if fieldname in _RECORD_FIELDS:
+		return True
+	df = meta.get_field(fieldname)
+	return df is not None and df.fieldtype in ("Link", "Dynamic Link")
+
+
+def _fixed(value) -> bool:
+	"""A literal record name (or a list holding one): not a question, not filled per run."""
+	if isinstance(value, list | tuple):
+		return any(_fixed(v) for v in value)
+	return isinstance(value, str) and _is_literal(value) and not _is_run_time(value)
+
+
+def _link_defaults(doctype, defaults, prefix: str = "") -> list[str]:
+	"""The fields of ``defaults`` that set a link field to a fixed record (not a question),
+	in child table rows too (``items.1.item_code``)."""
+	meta = _meta(doctype)
+	if meta is None or not isinstance(defaults, dict):
 		return []
 	found = []
 	for fieldname, value in defaults.items():
 		df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
-		if df is None or df.fieldtype not in ("Link", "Dynamic Link"):
+		if df is not None and df.fieldtype in ("Table", "Table MultiSelect") and isinstance(value, list):
+			for n, row in enumerate(value, start=1):
+				found += _link_defaults(df.options, row, f"{prefix}{fieldname}.{n}.")
+		elif _is_record_field(meta, fieldname) and _fixed(value):
+			found.append(f"{prefix}{fieldname}")
+	return found
+
+
+def _link_filters(doctype, filters) -> list[str]:
+	"""The fields of a step's ``filters`` that match a fixed record (design 3c: "filters
+	literal record names, people" is a PROBLEM). Filters as ``{field: value}``,
+	``{field: [op, value]}``, ``[[field, op, value]]`` or ``[[doctype, field, op, value]]``."""
+	meta = _meta(doctype)
+	if meta is None:
+		return []
+	items = []
+	if isinstance(filters, dict):
+		items = list(filters.items())
+	elif isinstance(filters, list):
+		for f in filters:
+			if isinstance(f, list | tuple) and len(f) in (3, 4):
+				items.append((f[-3], list(f[-2:])))
+	found = []
+	for fieldname, value in items:
+		op = None
+		if isinstance(value, list | tuple) and len(value) == 2 and isinstance(value[0], str):
+			op, value = value[0].strip().lower(), value[1]
+		if op in _NO_RECORD_OPS or not _is_record_field(meta, fieldname):
 			continue
-		if _is_literal(value) and not _is_run_time(value):
+		if _fixed(value) and fieldname not in found:
 			found.append(fieldname)
 	return found
 

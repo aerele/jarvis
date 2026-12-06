@@ -4,8 +4,10 @@
 - A person it is Shared with (a User row, or a Role they hold) may read it and make an agent
   from it. Nobody else sees it, and they get the same words as for a template that does not
   exist (``NOT_FOUND``).
-- Sharing with everyone on the site (a role in ``SITE_WIDE_ROLES``) needs a Jarvis admin
+- Sharing with everyone on the site (a role in ``SITE_WIDE_ROLES``, or roles that reach more
+  than ``MAX_AUDIENCE`` people or more than half the site's Jarvis users) needs a Jarvis admin
   (``may_share_site_wide``; OPEN 2 of the design, ASSUMED pick B).
+- Principals are stored and compared by their stored name only (``resolve_access``).
 - Administrator sees every template. System Manager gets no pass (as stacks and agents).
 
 Every check reads the database fresh, as ``jarvis.agents.access`` does for agents.
@@ -15,10 +17,10 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import cint, escape_html
+from frappe.utils import escape_html
 
 from jarvis.agents import access as agent_access
-from jarvis.permissions import has_jarvis_admin_access
+from jarvis.permissions import JARVIS_ACCESS_ROLES, has_jarvis_admin_access
 
 TEMPLATE = "Jarvis Agent Template"
 ACCESS = "Jarvis Agent Template Access"
@@ -34,6 +36,16 @@ NEVER_SHARE = frozenset({"Guest", "All", "Administrator"})
 # ``may_share_site_wide``, to flip the rule.
 SITE_WIDE_ROLES = frozenset({"Jarvis User", "Desk User", "Employee", "Employee Self Service"})
 SITE_WIDE_REFUSED = "Only a Jarvis admin can share a template with everyone on the site. Share it with people or a smaller role."
+# F3: at most this many rows on an access list; and a list whose roles reach more than
+# MAX_AUDIENCE people, or more than MAX_AUDIENCE_SHARE of the site's Jarvis users, needs a
+# Jarvis admin (the SITE_WIDE_REFUSED sentence). One function decides: ``reaches_too_many``.
+MAX_ACCESS_ROWS = 25
+MAX_AUDIENCE = 50
+MAX_AUDIENCE_SHARE = 0.5
+TOO_MANY = "A template can be shared with at most {0} people and roles."
+# F11: one sentence for a share target that does not exist, is disabled, has no Jarvis access
+# or is never a target, so the share dialog tells nobody which of these it was.
+TARGET_REFUSED = "You can share only with people and roles from the list."
 ROW_FIELDS = ("name", "owner", "visibility")
 _READ_PTYPES = ("read", "select")
 
@@ -118,48 +130,126 @@ def shared_rows(user: str, fields: list[str]) -> list:
 	)
 
 
+def resolve_access(current, rows) -> list[dict]:
+	"""The access list a person asked for, each principal as its stored name (F1: a role or
+	user id in another case or with accents is the same record to the database, so only the
+	stored name is kept and compared). A principal already on the list stays; a new one must
+	be a share target (``share_target``), else ``TARGET_REFUSED``, one sentence for every
+	reason. Runs before the save, so Frappe's own link check never answers first."""
+	if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+		frappe.throw(_("The people to share with must be a list of objects."))
+	if len(rows) > MAX_ACCESS_ROWS:
+		frappe.throw(_(TOO_MANY).format(MAX_ACCESS_ROWS))
+	kept = {(r.principal_type, r.principal) for r in current or []}
+	out = []
+	for row in rows:
+		kind, name = row.get("principal_type"), row.get("principal")
+		if kind not in ("User", "Role") or not isinstance(name, str) or not name.strip():
+			frappe.throw(_("Share with a user or a role."))
+		stored = frappe.db.get_value(kind, name.strip(), "name")
+		if not stored or ((kind, stored) not in kept and not share_target(kind, stored)):
+			frappe.throw(_(TARGET_REFUSED), frappe.PermissionError)
+		out.append({"principal_type": kind, "principal": stored})
+	return out
+
+
+def share_target(kind: str, name: str) -> bool:
+	"""Who may be added to an access list: the people and roles
+	``jarvis.agents.api_agents.search_share_targets`` offers (enabled System Users with
+	Jarvis access; roles that are not disabled; never Guest, All or Administrator)."""
+	if not isinstance(name, str) or name in NEVER_SHARE:
+		return False
+	if kind == "Role":
+		role = frappe.qb.DocType("Role")
+		return bool(
+			frappe.qb.from_(role).select(role.name).where((role.name == name) & (role.disabled == 0)).run()
+		)
+	if kind != "User":
+		return False
+	user = frappe.qb.DocType("User")
+	return bool(
+		frappe.qb.from_(user)
+		.select(user.name)
+		.where((user.name == name) & user.name.isin(jarvis_people()))
+		.run()
+	)
+
+
+def jarvis_people():
+	"""A sub-query: the names of enabled System Users with Jarvis access (the people
+	``search_share_targets`` lists). Used by the target check and by the audience count."""
+	user, has_role = frappe.qb.DocType("User"), frappe.qb.DocType("Has Role")
+	holders = (
+		frappe.qb.from_(has_role)
+		.select(has_role.parent)
+		.where((has_role.parenttype == "User") & has_role.role.isin(list(JARVIS_ACCESS_ROLES)))
+	)
+	return (
+		frappe.qb.from_(user)
+		.select(user.name)
+		.where((user.enabled == 1) & (user.user_type == "System User"))
+		.where(user.name.notin(list(NEVER_SHARE)) & user.name.isin(holders))
+	)
+
+
+def reaches_too_many(roles) -> bool:
+	"""F3: True when the people the ``roles`` reach together (enabled Jarvis users who hold
+	any of them) are more than ``MAX_AUDIENCE`` or more than ``MAX_AUDIENCE_SHARE`` of all
+	enabled Jarvis users. A role in ``SITE_WIDE_ROLES`` always does. Named people do not
+	count: the row cap bounds them."""
+	roles = sorted({r for r in roles or () if isinstance(r, str)})
+	if not roles:
+		return False
+	if set(roles) & SITE_WIDE_ROLES:
+		return True
+	people, has_role = jarvis_people(), frappe.qb.DocType("Has Role")
+	everyone = len(people.run(pluck=True))
+	reached = len(
+		set(
+			frappe.qb.from_(has_role)
+			.select(has_role.parent)
+			.where((has_role.parenttype == "User") & has_role.role.isin(roles))
+			.where(has_role.parent.isin(people))
+			.run(pluck=True)
+		)
+	)
+	return reached > MAX_AUDIENCE or reached > everyone * MAX_AUDIENCE_SHARE
+
+
 def validate_access(doc) -> None:
-	"""Controller check on ``visibility`` and the ``access`` rows (as stacks), plus the
-	site-wide rule for a row that is new in this save."""
+	"""Controller check on ``visibility`` and the ``access`` rows (as stacks): the cap, no
+	duplicate, never Guest, All or Administrator, and the audience rule (F3) when this save
+	adds a role. ``store`` has already resolved every principal to its stored name; Frappe's
+	link check (``Document._validate_links``) has too, before ``validate``."""
 	if doc.visibility not in (PRIVATE, SHARED):
 		doc.visibility = PRIVATE
+	rows = doc.access or []
+	if len(rows) > MAX_ACCESS_ROWS:
+		frappe.throw(_(TOO_MANY).format(MAX_ACCESS_ROWS))
 	before = doc.get_doc_before_save()
 	kept = {(r.principal_type, r.principal) for r in (before.get("access") or [])} if before else set()
-	seen = set()
-	for row in doc.access or []:
-		key = (row.principal_type, (row.principal or "").strip())
-		row.principal = key[1]
+	seen, new_role = set(), False
+	for row in rows:
+		row.principal = (row.principal or "").strip()
+		key = (row.principal_type, row.principal)
+		if row.principal_type not in ("User", "Role") or not row.principal:
+			frappe.throw(_("Share with a user or a role."))
+		if row.principal in NEVER_SHARE:
+			frappe.throw(_(TARGET_REFUSED), frappe.PermissionError)
 		if key in seen:
-			frappe.throw(_("{0} is listed twice. Remove one.").format(frappe.bold(escape_html(key[1]))))
+			frappe.throw(
+				_("{0} is listed twice. Remove one.").format(frappe.bold(escape_html(row.principal)))
+			)
 		seen.add(key)
-		_validate_principal(row, is_new=key not in kept, system=bool(doc.flags.from_template_import))
-
-
-def _validate_principal(row, *, is_new: bool, system: bool) -> None:
-	name = row.principal
-	if row.principal_type not in ("User", "Role") or not name:
-		frappe.throw(_("Share with a user or a role."))
-	if name in NEVER_SHARE:
-		frappe.throw(
-			_("A template cannot be shared with {0}.").format(frappe.bold(name)), frappe.PermissionError
-		)
-	if row.principal_type == "Role":
-		if not frappe.db.exists("Role", name):
-			frappe.throw(_("There is no role named {0}.").format(frappe.bold(escape_html(name))))
-		# The shipped templates' import (S5) shares with Jarvis User in system context.
-		if (
-			is_new
-			and not system
-			and is_site_wide("Role", name)
-			and not may_share_site_wide(frappe.session.user)
-		):
-			frappe.throw(_(SITE_WIDE_REFUSED), frappe.PermissionError)
-		return
-	enabled = frappe.db.get_value("User", name, "enabled")
-	if enabled is None:
-		frappe.throw(_("There is no user {0}.").format(frappe.bold(escape_html(name))))
-	if is_new and not cint(enabled):
-		frappe.throw(_("{0} is disabled and cannot be added.").format(frappe.bold(escape_html(name))))
+		new_role = new_role or (row.principal_type == "Role" and key not in kept)
+	# The shipped templates' import (S5) shares with Jarvis User in system context.
+	if (
+		new_role
+		and not doc.flags.from_template_import
+		and not may_share_site_wide(frappe.session.user)
+		and reaches_too_many([r.principal for r in rows if r.principal_type == "Role"])
+	):
+		frappe.throw(_(SITE_WIDE_REFUSED), frappe.PermissionError)
 
 
 # --------------------------------------------------------------------------- #
@@ -187,6 +277,30 @@ def query_conditions(user=None, doctype=None) -> str:
 		f"where `parenttype` = '{TEMPLATE}' and `parentfield` = 'access' and {named}))"
 	)
 	return f"({own} or {shared})"
+
+
+def access_query_conditions(user=None, doctype=None) -> str:
+	"""SQL for ``Jarvis Agent Template Access`` listed on its own (F2): only the rows of the
+	caller's OWN templates (an access list is the owner's to see).
+
+	Which list engine asks for this, from the Frappe 16.51 source:
+	- ``frappe.get_list`` / ``frappe.client.get_list`` / ``frappe.desk.reportview`` use
+	  ``frappe.model.qb_query`` and ``frappe.database.query.Engine``. For a child table with
+	  ``parent_doctype`` it joins the parent and applies the PARENT's role rules and the
+	  parent's hook (``add_permission_conditions``); this hook is not called there. Under it a
+	  plain Jarvis User (an ``if_owner`` row) sees only their own templates' rows, and the
+	  child fields sit on permlevel 1, which no role reads (a System Manager sharee gets
+	  "You do not have permission to access field").
+	- ``frappe.model.db_query.DatabaseQuery`` (the list engine of Frappe 15, which this app
+	  also supports) keys the hook on the queried doctype, the child: this is the guard there.
+	  Not checked against a v15 checkout (none on this machine)."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return ""
+	return (
+		f"`tab{ACCESS}`.`parent` in (select `name` from `tab{TEMPLATE}` "
+		f"where `owner` = {frappe.db.escape(user)})"
+	)
 
 
 def has_permission(doc, ptype: str = "read", user: str | None = None) -> bool:

@@ -207,12 +207,13 @@ _unrelated(
 
 _unrelated(
 	"jarvis.agents.site_templates.api",
-	"Site templates the caller owns or that are shared with them (TPL-2): keyed by template name and session user, owner-only for changes, the same not-found words for anyone else; no conversation lookup, so shared chat identifiers grant no authority.",
+	"Site templates the caller owns or that are shared with them (TPL-2): keyed by template name and session user, owner-only for changes (a Jarvis admin may take one down), the same not-found words for anyone else; no conversation lookup, so shared chat identifiers grant no authority.",
 	"""
     list_templates
     get_template
     set_template_access
     delete_template
+    remove_template
     export_template
     """,
 )

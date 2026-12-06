@@ -12,6 +12,7 @@
  "fields": [
   {
    "fieldname": "principal_type",
+   "permlevel": 1,
    "fieldtype": "Select",
    "label": "Type",
    "options": "User\nRole",
@@ -21,6 +22,7 @@
   },
   {
    "fieldname": "principal",
+   "permlevel": 1,
    "fieldtype": "Dynamic Link",
    "label": "User or role",
    "options": "principal_type",
@@ -31,7 +33,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-07 10:00:00.000000",
+ "modified": "2026-12-08 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Agent Template Access",
