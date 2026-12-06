@@ -37,6 +37,9 @@ UPDATE_KEYS = frozenset(
 	{
 		"agent_name",
 		"instructions",
+		# TPL-1: the owner's company notes (facts and preferences), at most
+		# ``agent_persona.COMPANY_NOTES_CAP`` characters (checked here and on save).
+		"company_notes",
 		"enabled",
 		"avatar_shape",
 		"avatar_color",
@@ -523,6 +526,8 @@ def _apply(doc, key: str, value) -> None:
 	elif key == "tests":
 		# BLD-5: a question that stays keeps the owner's mark.
 		doc.test_questions = json.dumps(guided_test.clean(value, doc.get("test_questions")))
+	elif key == "company_notes":
+		doc.company_notes = _company_notes(value)
 	elif key == "computer_sites":
 		doc.computer_sites = "\n".join(str(v) for v in value) if isinstance(value, list | tuple) else value
 	elif key == "connector_actions":
@@ -544,6 +549,25 @@ def _apply(doc, key: str, value) -> None:
 		doc.set(key, cint(value))
 	else:
 		doc.set(key, value)
+
+
+def _company_notes(value) -> str:
+	"""The company notes as saved: text, trimmed, at most ``COMPANY_NOTES_CAP`` characters (the
+	TPLD 0a cap the controller also checks, ``agent_persona.owner_part_problems``)."""
+	from jarvis.chat import agent_persona
+
+	if value is None:
+		return ""
+	if not isinstance(value, str):
+		frappe.throw(_("The company notes must be text."))
+	text = value.strip()
+	if len(text) > agent_persona.COMPANY_NOTES_CAP:
+		frappe.throw(
+			_("The company notes can be at most {0} characters. Shorten them and save again.").format(
+				agent_persona.COMPANY_NOTES_CAP
+			)
+		)
+	return text
 
 
 def _as_list(value, label: str) -> list:

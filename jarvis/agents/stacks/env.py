@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import frappe
 
+from jarvis.agents import contract
 from jarvis.agents.stacks import lint, model
 
 # At most this many site names are checked for L6 (companies, customers, suppliers, people).
@@ -26,7 +27,7 @@ def site_context(*, taken_slugs=(), private_names: bool = True) -> lint.Context:
 
 	return lint.Context(
 		kind=model.SITE,
-		framework_version=model.FRAMEWORK_VERSION,
+		framework_version=contract.FRAMEWORK_VERSION,
 		platform_tools=frozenset(user_agents.pickable_tools()),
 		base_tools=frozenset(user_agents.level_tools(user_agents.LEVEL_CHANGE)),
 		taken_slugs=frozenset(base_skill_slugs()) | frozenset(taken_slugs or ()),
@@ -39,15 +40,29 @@ def site_context(*, taken_slugs=(), private_names: bool = True) -> lint.Context:
 
 
 def base_skill_slugs() -> list[str]:
-	"""The skill slugs every agent has from the base (J-Stack core). None are delivered yet
-	(BASE-9, BASE-15); the base track points this at its list."""
-	return []
+	"""The skill slugs every agent may get from the base (J-Stack core, BASE-9): ``base-<name>``,
+	the form they are pushed and compared in (L3 compares full slugs). Read from the base skill
+	files (``jarvis.agents.base_skills``); a broken file there is a code bug its own tests catch,
+	so lint then goes on without them rather than refusing every stack."""
+	from jarvis.agents import base_skills
+
+	try:
+		return [skill.slug for skill in base_skills.load()]
+	except (OSError, ValueError):
+		return []
 
 
 def known_calculations() -> dict[str, str]:
-	"""``{name: first framework version}`` of the ready calculations. Until STEP-4 lands its
-	registry (``jarvis/agents/calculations.py``), the first list from M-125."""
-	return dict(lint.CALCULATIONS)
+	"""``{name: first framework version}`` of the ready calculations, from the registry
+	(``jarvis.agents.calculations``, STEP-4). ASSUMED: the registry has no version per
+	calculation yet, so each one counts from the first framework version, ``1.0.0``, unless it
+	carries its own ``since``."""
+	from jarvis.agents import calculations
+
+	first = "1.0.0"  # the framework version the first ready calculations arrived in (M-125)
+	return {
+		name: str(getattr(calc, "since", "") or first) for name, calc in calculations.CALCULATIONS.items()
+	}
 
 
 def step_tools(step_name: str) -> tuple | None:

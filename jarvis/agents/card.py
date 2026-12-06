@@ -226,6 +226,8 @@ def _build(row, user: str, extras: dict) -> dict:
 			"draft": bool(cint(row.get("is_draft"))),
 			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
 			"tests": guided_test.stored(row.get("test_questions")) if is_owner else [],
+			# TPL-1: the owner's company notes, the owner's only ("" for anyone else).
+			"company_notes": (row.get("company_notes") or "") if is_owner else "",
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.

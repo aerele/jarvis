@@ -147,6 +147,34 @@ class TestAgentCard(AgentCardCase):
 		)
 		self.assertEqual(out["name"], agent.name)
 
+	def test_company_notes_are_saved_by_the_owner_and_read_back_by_the_owner_only(self):
+		# TPL-1 notes, editable from the settings (DTO key ``company_notes``).
+		agent = self.make_agent()
+		out = self.api(api_agents.update_agent, OWNER, agent.name, company_notes="  We sell in INR only. ")
+		self.assertEqual(out["company_notes"], "We sell in INR only.")
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "company_notes"), "We sell in INR only.")
+		self.assertEqual(
+			self.api(api_agents.get_agent, OWNER, agent.name)["company_notes"], "We sell in INR only."
+		)
+		self.share(agent, ("User", OTHER))
+		self.assertEqual(self.api(api_agents.get_agent, OTHER, agent.name)["company_notes"], "")
+		cleared = self.api(api_agents.update_agent, OWNER, agent.name, company_notes=None)
+		self.assertEqual(cleared["company_notes"], "")
+
+	def test_company_notes_keep_their_cap_and_must_be_text(self):
+		from jarvis.chat import agent_persona
+
+		agent = self.make_agent()
+		fits = "n" * agent_persona.COMPANY_NOTES_CAP
+		self.assertEqual(
+			len(self.api(api_agents.update_agent, OWNER, agent.name, company_notes=fits)["company_notes"]),
+			agent_persona.COMPANY_NOTES_CAP,
+		)
+		for bad in (fits + "n", ["a list"], 12):
+			with self.subTest(bad=type(bad).__name__), _as(OWNER), self.assertRaises(frappe.ValidationError):
+				api_agents.update_agent(agent.name, company_notes=bad)
+		self.assertEqual(frappe.db.get_value(DOCTYPE, agent.name, "company_notes"), fits)
+
 	def test_non_owner_cannot_update(self):
 		agent = self.make_agent()
 		self.share(agent, ("User", OTHER))
