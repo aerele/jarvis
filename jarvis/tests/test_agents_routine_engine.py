@@ -664,7 +664,17 @@ class TestCodeMethodStep(EngineCase):
 		)
 
 	def run_items(self, items, *steps, **values):
-		run = self.run_now(self.routine(*steps, **values), context={"items": items})
+		"""Run with ``items`` given in the run's context. In a real routine a lookup's codes
+		come from a fetch step: the context a caller sends is not read data (security review
+		finding 4). These tests are about the calculations, so ``context.items`` is trusted
+		here, and only here."""
+		real = step_registry._from_read_data
+
+		def trusted(rows, ref):
+			return ref == "context.items" or real(rows, ref)
+
+		with patch.object(step_registry, "_from_read_data", side_effect=trusted):
+			run = self.run_now(self.routine(*steps, **values), context={"items": items})
 		return self.run_row(run)
 
 	def test_a_per_item_calculation_adds_one_key(self):
@@ -783,10 +793,26 @@ class TestCodeMethodStep(EngineCase):
 				(think, self.calc("match_items_by_code", {"code": "sku"}, input_from="codes")),
 				"not codes a think step",
 			),
+			# What a caller sent (a webhook's or an app event's data) is not read data.
+			(
+				(self.calc("match_items_by_code", {"code": "sku"}, input_from="context.data"),),
+				"codes the routine read",
+			),
 		]
 		for steps, words in cases:
 			with self.subTest(words=words), self.assertRaisesRegex(frappe.ValidationError, words):
 				self.routine(*steps)
+
+	def test_only_the_record_events_own_context_is_read_data(self):
+		for ref, want in {
+			"context.docname": True,
+			"context.doctype": True,
+			"context.data": False,
+			"context.app": False,
+			"context.items": False,
+			"context": False,
+		}.items():
+			self.assertIs(step_registry._from_read_data([], ref), want, ref)
 
 	def test_a_lookup_needs_the_get_list_tool(self):
 		agent = self.make_agent(tools_json='["create_doc"]', schedule_prompt="", agent_name="No list")
@@ -797,7 +823,7 @@ class TestCodeMethodStep(EngineCase):
 				"params_json": json.dumps(
 					{
 						"method": "match_items_by_code",
-						"input_from": "context.items",
+						"input_from": "context.docname",
 						"inputs": {"code": "sku"},
 						"keep": "item",
 					}

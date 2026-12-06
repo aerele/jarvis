@@ -570,6 +570,9 @@ scheduler_events = {
 		"jarvis.agents.telegram_buttons.purge",  # Telegram next-step buttons expired over a day ago.
 		"jarvis.agents.telegram_groups.purge_asks",  # Telegram group ask rows over 30 days old (Amendments 29).
 		"jarvis.agents.computer_keep.purge_unused",  # kept computer work folders unused 30 days (Amendments 30).
+		# Security review finding 11: agents with a stack pin are pushed again once a day, so a
+		# share lost through a removed role or a disabled user takes the stack away within a day.
+		"jarvis.agents.stacks.pins.resync_pinned_daily",
 		# C2 (2026-06-16 review): nudge operators when the bench's
 		# agent_token is approaching or past its configured max age.
 		# Daily is plenty - the warning window is 7 days.

@@ -20,6 +20,16 @@ from jarvis.tests.test_agents_triggers_hardening import TriggerCase, busy
 
 ROUTINE = "Jarvis Routine"
 CONFIG = json.dumps({"fields": ["email", "amount", "note"]})
+# Addresses the proxy saw (the last X-Forwarded-For element) in the limit tests.
+SENDER, STRANGER = "198.51.100.7", "203.0.113.9"
+PROXY = "127.0.0.1"  # the nginx on the same host: a trusted proxy
+DIRECT = "192.0.2.4"  # a caller that reached the bench without the proxy
+ADDRESSES = (SENDER, STRANGER, PROXY, DIRECT)
+
+
+def via_proxy(seen: str, sent: str | None = None) -> dict:
+	"""The header the site's nginx passes on: what the caller sent, then the address it saw."""
+	return {"X-Forwarded-For": f"{sent}, {seen}" if sent else seen}
 
 
 class TestWebhook(TriggerCase):
@@ -37,10 +47,11 @@ class TestWebhook(TriggerCase):
 		frappe.cache.delete(
 			frappe.cache.make_key(trigger_webhook.CALLS_KEY.format(routine=self.name, hour=hour))
 		)
-		digest = hashlib.sha256(b"unknown").hexdigest()[:32]
-		frappe.cache.delete(frappe.cache.make_key(trigger_webhook.IP_KEY.format(digest=digest)))
+		for address in ("unknown", *ADDRESSES):
+			digest = hashlib.sha256(address.encode()).hexdigest()[:32]
+			frappe.cache.delete(frappe.cache.make_key(trigger_webhook.IP_KEY.format(digest=digest)))
 
-	def call(self, body=None, *, hook=None, secret=None, headers=None, raw=None):
+	def call(self, body=None, *, hook=None, secret=None, headers=None, raw=None, peer=PROXY):
 		data = raw if raw is not None else json.dumps(body if body is not None else {}).encode()
 		sent = {trigger_webhook.HEADER: self.made["secret"] if secret is None else secret, **(headers or {})}
 		env = EnvironBuilder(
@@ -50,6 +61,7 @@ class TestWebhook(TriggerCase):
 			data=data,
 			headers=sent,
 			content_type="application/json",
+			environ_base={"REMOTE_ADDR": peer},
 		)
 		frappe.local.request = Request(env.get_environ())
 		frappe.local.response = frappe._dict()
@@ -149,6 +161,66 @@ class TestWebhook(TriggerCase):
 		self.assertEqual(self.start.call_count, 1)
 		self.note.assert_called_once()  # once, never per call (daily throttle inside)
 
+	# security review finding 2: the limit before the secret
+
+	def address_of(self, peer, forwarded=None):
+		headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+		env = EnvironBuilder(path="/x", method="POST", headers=headers, environ_base={"REMOTE_ADDR": peer})
+		frappe.local.request = Request(env.get_environ())
+		try:
+			return trigger_webhook.client_address()
+		finally:
+			del frappe.local.request
+
+	def test_the_address_is_the_one_the_proxy_added(self):
+		cases = {
+			"1.1.1.1, 198.51.100.7": "198.51.100.7",
+			"198.51.100.7": "198.51.100.7",
+			" 9.9.9.9 ,10.0.0.1 , 203.0.113.9 ": "203.0.113.9",
+		}
+		for header, want in cases.items():
+			self.assertEqual(self.address_of(PROXY, header), want, header)
+		self.assertEqual(self.address_of(PROXY), PROXY)
+		with patch.dict(frappe.conf, {"jarvis_trusted_proxies": ["10.1.1.1"]}):
+			self.assertEqual(self.address_of("10.1.1.1", "1.1.1.1, 198.51.100.7"), SENDER)
+
+	def test_a_forwarded_header_from_a_peer_that_is_not_a_proxy_is_ignored(self):
+		for forwarded in (None, SENDER, f"1.1.1.1, {SENDER}", "10.0.0.1"):
+			self.assertEqual(self.address_of(DIRECT, forwarded), DIRECT, forwarded)
+		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 2):
+			# A direct caller rotates the header: still one key, so the limit holds.
+			answers = [
+				self.call({"email": "a"}, secret="wrong", peer=DIRECT, headers=via_proxy(f"10.0.0.{n}"))[1]
+				for n in range(4)
+			]
+			self.assertEqual(answers, [403, 403, 429, 429])
+			# It wrote the sender's address: the sender's key is untouched.
+			self.assertEqual(self.call({"email": "x"}, secret="wrong", headers=via_proxy(SENDER))[1], 403)
+
+	def test_a_bad_secret_flood_gets_429_and_never_blocks_the_right_secret(self):
+		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 2):
+			answers = [
+				self.call({"email": "a"}, secret="wrong", headers=via_proxy(SENDER))[1] for _ in range(4)
+			]
+			self.assertEqual(answers, [403, 403, 429, 429])
+			# An unknown hook from the same address gets the same 429: it says nothing about hooks.
+			self.assertEqual(
+				self.call({"email": "a"}, hook="0" * 32, headers=via_proxy(SENDER)), ({"ok": False}, 429)
+			)
+			# The same address with the right hook and secret is never refused by the limit.
+			for n in range(3):
+				self.assertEqual(self.call({"email": f"ok{n}"}, headers=via_proxy(SENDER))[1], 202)
+		self.assertEqual(self.start.call_count, 3)
+
+	def test_the_right_secret_is_never_counted(self):
+		with patch.object(trigger_webhook, "IP_LIMIT_PER_MINUTE", 1):
+			for n in range(4):
+				self.assertEqual(self.call({"email": f"{n}"}, headers=via_proxy(SENDER))[1], 202)
+			self.assertEqual(self.call({"email": "a"}, secret="wrong", headers=via_proxy(SENDER))[1], 403)
+			routine_store.set_enabled(self.name, False, owner=OWNER)
+			for _ in range(3):  # right secret, routine off: 403, not counted
+				self.assertEqual(self.call({"email": "a"}, headers=via_proxy(SENDER))[1], 403)
+
 	def test_too_large_or_not_an_object(self):
 		self.assertEqual(self.call(raw=b"{" + b" " * trigger_webhook.MAX_BODY_BYTES + b"}")[1], 413)
 		self.assertEqual(self.call(raw=b"[1, 2]")[1], 400)
@@ -211,3 +283,33 @@ class TestWebhook(TriggerCase):
 			owner=OWNER,
 		)
 		self.assertTrue(name)
+
+	def test_the_web_calls_codes_cannot_pick_a_link_target(self):
+		"""Security review finding 4: a lookup on ``context.data`` is refused at save, so a code
+		the caller sent never becomes a record the routine read (a Link target in a draft).
+		Copying plain fields into a new draft (above) still works."""
+		agent = self.make_agent(tools_json='["get_list", "get_doc", "create_doc"]')
+		lookup = {
+			"step_no": 1,
+			"step": "code.method",
+			"params_json": json.dumps(
+				{
+					"method": "match_items_by_code",
+					"input_from": "context.data",
+					"inputs": {"code": "note"},
+					"keep": "item",
+				}
+			),
+			"out": "found",
+		}
+		with self.assertRaisesRegex(frappe.ValidationError, "codes the routine read"):
+			routine_store.save_routine(
+				{
+					"agent": agent.name,
+					"title": "w2",
+					"trigger_type": "webhook",
+					"trigger_config": CONFIG,
+					"steps": [lookup],
+				},
+				owner=OWNER,
+			)

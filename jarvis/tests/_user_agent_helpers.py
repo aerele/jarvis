@@ -31,6 +31,18 @@ class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 		# BASE-9: base skills off, so these tests see the push as before; the base skill tests
 		# (test_agents_base_skills) switch them on.
 		self.base_skills_on = self._start(patch("jarvis.agents.base_skills.delivery_on", return_value=False))
+		# Security review finding 1: a save hands its routine starts to a job that runs after the
+		# commit. A test never commits, so the deferred step runs right away, inside the save,
+		# and the tests see what a save starts. test_agents_triggers_deferred replaces this.
+		from jarvis.agents import triggers
+
+		self.deferred = self._start(
+			patch("jarvis.agents.triggers._defer_starts", side_effect=triggers.run_deferred_starts)
+		)
+		# The site run cap (R14) counts every live routine run on the site, and the shared test
+		# site keeps other tests' rows: a trigger start would be kept instead of started. Tests
+		# of the cap itself keep a reference taken at import (test_agents_runner_reliability).
+		self.site_busy = self._start(patch("jarvis.agents.trigger_pending.site_busy", return_value=False))
 
 	def _start(self, p):
 		mock = p.start()

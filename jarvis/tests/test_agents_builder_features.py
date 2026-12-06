@@ -156,7 +156,7 @@ class TestRoutineGuideKnowsTheNewSteps(base.BuilderCase):
 
 
 class TestInterviewReuseAppsFeatures(base.BuilderCase):
-	def test_reuse_lists_own_and_shared_agents_with_their_job_and_my_routines(self):
+	def test_reuse_lists_own_and_shared_agents_with_my_routines_and_a_job_only_for_mine(self):
 		own = self.make_agent(tools_json='["get_list"]', enabled=1, agent_name="Stock watcher")
 		self.tool("save_routine", agent=own.name, template="low_stock_alert")
 		shared = self.make_agent(
@@ -185,7 +185,10 @@ class TestInterviewReuseAppsFeatures(base.BuilderCase):
 		theirs = by_name["Team collector"]
 		self.assertEqual((theirs["agent"], theirs["mine"]), (shared.name, False))
 		self.assertIn(theirs["owner"], (frappe.db.get_value("User", OTHER, "full_name"), OTHER))
-		self.assertEqual(theirs["job"], "You chase overdue invoices. Never promise a discount.")
+		# Security review finding 8: another person's brief never reaches the chat.
+		self.assertNotIn("job", theirs)
+		self.assertNotIn("overdue invoices", json.dumps(out["reuse"]))
+		self.assertEqual(mine["job"], "List overdue Sales Invoices and draft reminders.")
 		self.assertEqual(theirs["my_routines"], [])
 		self.assertNotIn("my_agents", out)
 

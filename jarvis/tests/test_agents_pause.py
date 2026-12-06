@@ -14,12 +14,15 @@ from frappe.utils import now_datetime
 
 from jarvis.agents import api_controls, door, runner
 from jarvis.chat import user_agent_scheduler, user_agents
+from jarvis.jarvis.doctype.jarvis_settings.jarvis_settings import JarvisSettings
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import RUN, SM_USER
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Runner
 from jarvis.tests.test_agents_self_routines import SelfRoutineCase
+from jarvis.tests.test_part3_security import _ensure_user
 
 SETTINGS = "Jarvis Settings"
+PAUSE_ADMIN = "pause-admin@example.com"  # Jarvis Admin, not a System Manager
 
 
 class TestAgentsPause(_Runner):
@@ -175,6 +178,42 @@ class TestAgentsPause(_Runner):
 		self.assertEqual((back["paused"], back["paused_by"], back["paused_at"]), (False, None, None))
 		self.assertIn("Turned all agents back on.", self.comments()[0].content)
 		self.assertFalse(frappe.db.get_single_value(SETTINGS, "agents_paused_by"))
+
+	# security review finding 6: the switch changes only through the endpoint
+
+	def test_a_jarvis_admin_cannot_change_the_switch_by_saving_the_settings(self):
+		_ensure_user(PAUSE_ADMIN, ["Jarvis User", "Jarvis Admin"])
+		self.assertNotIn("System Manager", frappe.get_roles(PAUSE_ADMIN))
+		with _as(SM_USER):
+			api_controls.set_agents_pause(1)
+		self.assertFalse(frappe.flags.get(JarvisSettings.PAUSE_API_FLAG))
+		for field, value in (("agents_paused", 0), ("agents_paused_by", PAUSE_ADMIN)):
+			with self.subTest(field), _as(PAUSE_ADMIN):
+				doc = frappe.get_doc(SETTINGS)
+				doc.set(field, value)
+				with self.assertRaises(frappe.PermissionError):
+					doc.save()
+		with _as(PAUSE_ADMIN), self.assertRaises(frappe.PermissionError):
+			frappe.client.set_value(SETTINGS, SETTINGS, "agents_paused", 0)
+		self.assertTrue(user_agents.is_paused())
+		# The endpoint still works, for a System Manager.
+		with _as(SM_USER):
+			self.assertTrue(api_controls.set_agents_pause(0)["data"]["changed"])
+		self.assertFalse(user_agents.is_paused())
+
+	def test_a_save_that_leaves_the_switch_alone_passes_the_guard(self):
+		with _as(SM_USER):
+			api_controls.set_agents_pause(1)
+		doc = frappe.get_doc(SETTINGS)
+		doc._doc_before_save = frappe.get_doc(SETTINGS)
+		doc._guard_pause_fields()
+		# As a form sends it: text, not a datetime or a number.
+		doc.agents_paused_at = str(doc.agents_paused_at)
+		doc.agents_paused = "1"
+		doc._guard_pause_fields()
+		doc.agents_paused = 0
+		with self.assertRaises(frappe.PermissionError):
+			doc._guard_pause_fields()
 
 	def test_pause_stops_active_routine_runs(self):
 		routine = self.routine(self.list_step())

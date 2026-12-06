@@ -12,6 +12,10 @@ SLC-T1: a start that finds its routine still running (or the site at its run cap
 is kept in ``trigger_pending`` instead of dropped; ``on_cancel`` is an event; the site
 config ``agents_triggers_off`` stops every trigger start; and a routine that would start
 itself from its own write is refused when it is switched on (``own_write_loop``).
+
+A document event does only plain reads inside the saver's transaction (map, pause, condition,
+read check) and hands its starts to ``run_deferred_starts``, a job enqueued after the commit,
+where the routine row is claimed (security review finding 1).
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ MAX_PER_TICK = 25
 EVENTS = ("after_insert", "on_update", "on_submit", "on_cancel")
 # Site config switch (apps design 7.3 "Off switch"): every trigger start stops.
 OFF_SWITCH = "agents_triggers_off"
+# The job that starts a document event's routines after the saver's commit.
+DEFERRED_JOB = "jarvis.agents.triggers.run_deferred_starts"
 
 
 class Outcome(str):
@@ -359,16 +365,89 @@ def on_doc_event(doc, method=None) -> None:
 			return
 		if touched(doc.doctype, doc.name, method, doc.get("modified")):
 			return
+		if not any(event == method for _name, _owner, event in routines) or _paused():
+			return
 		flags.in_agent_trigger = True
 		try:
 			with _keep_messages():
-				for name, owner, event in routines:
-					if event == method:
-						_fire_for_doc(name, owner, doc, method)
+				starts = [
+					start
+					for name, owner, event in routines
+					if event == method and (start := _fire_for_doc(name, owner, doc, method))
+				]
 		finally:
 			flags.in_agent_trigger = False
+		if starts:
+			_defer_starts(starts)
 	except Exception:
 		_log_quietly(f"Routine document event failed: {getattr(doc, 'doctype', '')}")
+
+
+def _paused() -> bool:
+	"""The site's "Pause all agents" switch (one plain read of a single value). A paused
+	site starts nothing from a save; the door checks it again in the deferred start."""
+	from jarvis.chat import user_agents
+
+	return user_agents.is_paused()
+
+
+def _defer_starts(starts: list[dict]) -> None:
+	"""Hand the starts of one document event to a job that runs only AFTER the saver's
+	transaction commits (security review finding 1). A save never takes a routine row lock
+	(``runner._claim_start``) or does the door, budget and hourly-cap work inside the saver's
+	transaction, so other people's saves never queue on a routine row. A save that rolls back
+	enqueues nothing: Frappe drops ``after_commit`` work on rollback (``Database.rollback``).
+	One job per event, however many routines listen."""
+	frappe.enqueue(
+		DEFERRED_JOB,
+		queue="short",
+		enqueue_after_commit=True,
+		starts=starts,
+	)
+
+
+def run_deferred_starts(starts: list[dict]) -> None:
+	"""Background job (after the saver's commit): start each routine a document event
+	picked, through ``_start`` as the routine owner, so the routine row is claimed here,
+	in this job's own transaction. A busy routine keeps the start (``trigger_pending``),
+	a refusal tells the owner (``note_skipped``) and any error is logged (``_start``)
+	exactly as a start inside the save did before. An event whose save did not last (rolled
+	back to a savepoint, so the record or that version of it is not there) starts nothing."""
+	if triggers_off():
+		return
+	flags = frappe.local.flags
+	flags.in_agent_trigger = True
+	try:
+		with _keep_messages():
+			for start in starts or []:
+				_run_deferred(start)
+	finally:
+		flags.in_agent_trigger = False
+
+
+def _run_deferred(start: dict) -> None:
+	routine = str(start.get("routine") or "")
+	try:
+		context = dict(start["context"])
+		if not _event_lasted(context.get("doctype"), context.get("docname"), start.get("modified")):
+			return
+		_start(routine, "document_event", start["owner"], context, pending_id=start["pending_id"])
+	except Exception:
+		_log_quietly(f"Routine start failed: {routine}", frappe.get_traceback())
+
+
+def _event_lasted(doctype, name, modified) -> bool:
+	"""True when the saved version the event came from is in the database now: the record
+	exists and its ``modified`` is that version or a later one. False for a record whose
+	save was rolled back (to a savepoint: a full rollback never enqueues the job)."""
+	if not isinstance(doctype, str) or not isinstance(name, str | int) or name in ("", None):
+		return False  # a name may be a number (autoincrement doctypes)
+	current = frappe.db.get_value(doctype, name, "modified")
+	if current is None:
+		return False
+	if not modified:
+		return True
+	return get_datetime(current) >= get_datetime(modified)
 
 
 def event_doctype_denied(doctype: str) -> bool:
@@ -448,10 +527,12 @@ def _person_request() -> bool:
 	return not in_tool_dispatch()
 
 
-def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:
-	"""One routine from the cached map. The row is read fresh (one query): a routine
-	switched off, retyped or changed since the map was built does not start, and the
-	condition is read here, never held in the cache."""
+def _fire_for_doc(name: str, owner: str, doc, method: str) -> dict | None:
+	"""One routine from the cached map: the start to hand to ``run_deferred_starts``, or
+	None. Only plain reads here (this runs inside the saver's transaction): the row is read
+	fresh (one query), so a routine switched off, retyped or changed since the map was built
+	does not start, and the condition is read here, never held in the cache. The condition
+	is checked here because ``changed`` needs the record as it was before this save."""
 	try:
 		row = frappe.db.get_value(
 			DOCTYPE,
@@ -467,22 +548,35 @@ def _fire_for_doc(name: str, owner: str, doc, method: str) -> None:
 			or row.event != method
 			or row.routine_owner != owner
 		):
-			return
-		if not _condition_ok(name, owner, row.event_condition, doc):
-			return
-		if not frappe.has_permission(doc.doctype, "read", doc=doc, user=owner):
+			return None
+		# Read access BEFORE the condition (security review finding 3): a condition tested on a
+		# record the owner cannot read would tell them, through the notice, that such a record
+		# was saved. Losing the whole document type is told once a day; one record they may
+		# not read is skipped without a word.
+		if not frappe.has_permission(doc.doctype, "read", user=owner):
 			note_skipped(name, owner, "you can no longer read these records")
-			return
+			return None
+		if not frappe.has_permission(doc.doctype, "read", doc=doc, user=owner):
+			return None
+		if not _condition_ok(name, owner, row.event_condition, doc):
+			return None
 		context = {
 			"dedupe_key": event_key(name, doc.doctype, doc.name, method, doc.modified),
 			"doctype": doc.doctype,
 			"docname": doc.name,
 			"event": method,
 		}
-		# Kept once per record and event while the routine is busy (apps design 7.3).
-		_start(name, "document_event", owner, context, pending_id=f"{doc.doctype}\x00{doc.name}\x00{method}")
+		return {
+			"routine": name,
+			"owner": owner,
+			"context": context,
+			# Kept once per record and event while the routine is busy (apps design 7.3).
+			"pending_id": f"{doc.doctype}\x00{doc.name}\x00{method}",
+			"modified": str(doc.modified) if doc.get("modified") else None,
+		}
 	except Exception:
 		_log_quietly(f"Routine document event failed: {name}")
+		return None
 
 
 def event_key(routine: str, doctype: str, name: str, method: str, modified) -> str:

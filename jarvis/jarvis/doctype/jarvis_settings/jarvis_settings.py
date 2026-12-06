@@ -937,6 +937,7 @@ class JarvisSettings(Document):
 		self._note_unset_zero_means_off()
 		self._preserve_agent_catalog_state()
 		self._guard_admin_only_fields()
+		self._guard_pause_fields()
 		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
@@ -1394,6 +1395,35 @@ class JarvisSettings(Document):
 		for fieldname, label in self._ADMIN_ONLY_FIELDS.items():
 			if self.has_value_changed(fieldname):
 				frappe.throw(f"Only an Administrator may change {label}.", frappe.PermissionError)
+
+	# Security review finding 6: the "Pause all agents" switch and who set it and when.
+	_PAUSE_FIELDS = ("agents_paused", "agents_paused_by", "agents_paused_at")
+	# Set (request-local) only by ``jarvis.agents.api_controls.set_agents_pause``.
+	PAUSE_API_FLAG = "jarvis_agents_pause_api"
+
+	def _guard_pause_fields(self):
+		"""The pause fields change only through ``set_agents_pause`` (System Managers only,
+		with its audit comment and its stop of running runs), never by a plain save of this
+		document (REST, Desk, ``frappe.client.set_value``): a role with write on Jarvis
+		Settings could otherwise resume agents during an emergency pause. Install, migrate
+		and patches are exempt, as for the admin-only fields."""
+		if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch:
+			return
+		if frappe.flags.get(self.PAUSE_API_FLAG):
+			return
+		before = self.get_doc_before_save()
+		for field in self._PAUSE_FIELDS:
+			if not self.meta.has_field(field):
+				continue
+			# No copy from before the save (a first save of the Single): the stored value.
+			stored = (
+				before.get(field) if before is not None else frappe.db.get_single_value(self.doctype, field)
+			)
+			if _pause_value(field, stored) != _pause_value(field, self.get(field)):
+				frappe.throw(
+					"Only a System Manager can pause or resume agents, with Pause all agents.",
+					frappe.PermissionError,
+				)
 
 	def _agent_min_model_flip(self) -> str | None:
 		"""``"on"`` / ``"off"`` when this save flips enforce_agent_min_model, else None."""
@@ -3965,3 +3995,13 @@ def reconcile_pending_llm_sync() -> None:
 			title="Jarvis: reconcile_pending_llm_sync failed",
 			message=frappe.get_traceback(),
 		)
+
+
+def _pause_value(field: str, value):
+	"""A pause field's value in one comparable form: a form sends text, the stored value
+	may be a number or a datetime."""
+	if field == "agents_paused":
+		return frappe.utils.cint(value)
+	if field == "agents_paused_at":
+		return str(frappe.utils.get_datetime(value)) if value else ""
+	return str(value or "")

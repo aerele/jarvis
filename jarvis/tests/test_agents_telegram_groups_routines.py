@@ -168,7 +168,10 @@ class TestRoutineToGroup(GroupRoutineCase):
 
 		frappe.db.set_value(ROUTINE, self.mine, "deliver_to_group", self.group)
 		frappe.db.set_value(tg.GROUP, self.group, "status", "removed")
-		ctx = MagicMock(run_user=OWNER, agent=self.agent.name, title="Daily", routine=self.mine, run="R-1")
+		# A real run, not "Try it" (a MagicMock's ``test`` would be truthy and take the dry-run path).
+		ctx = MagicMock(
+			run_user=OWNER, agent=self.agent.name, title="Daily", routine=self.mine, run="R-1", test=False
+		)
 		with patch("jarvis.agents.runner.from_telegram", return_value=False):
 			out = flow.notify_owner(ctx, {"template": "Done {count}"})
 		self.assertEqual(out["group"], tg.GROUP_FELL_BACK)
