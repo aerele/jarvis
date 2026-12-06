@@ -48,8 +48,11 @@ class TestBuilderTry(t.TryCase):
 		out = self.tool(run=run)
 		self.assertEqual((out["status"], out["note"]), ("failed", builder.TRY_FAILED.format(routine)))
 		self.assertTrue(out["error"])
-		# The run's own per-item errors ride along (none here: the step itself failed).
-		self.assertIsInstance(out["reasons"], list)
+		self.assertEqual(out["reasons"], [])  # the step itself failed: no per-item errors
+		# The run's own per-item errors ride along, error text only.
+		item = {"step_no": 1, "item": 0, "input": {"name": "IP-1"}, "errors": ["no price for IP-1"]}
+		frappe.db.set_value(RUN, run, "exceptions_json", frappe.as_json([item]))
+		self.assertEqual(self.tool(run=run)["reasons"], ["Step 1: no price for IP-1"])
 		self.assertIn(f"routine={routine}", out["note"], "save again with this routine to change it")
 
 	def test_only_ever_a_dry_run(self):
