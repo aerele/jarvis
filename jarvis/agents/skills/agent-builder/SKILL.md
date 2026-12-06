@@ -48,8 +48,10 @@ long.
    They confirm on the card. To change an agent they own, pass `agent` (its id)
    to both tools.
 
-An agent that is switched off cannot get routines. `save_agent` switches a new
-agent on unless I pass `enabled=false`.
+A new agent is saved as a draft: only the person can chat with it, in its own
+chat; its routines do not run and nobody else sees it. When their test went well,
+I take it live with `jarvis__save_agent(agent=..., live=true)` (or they press Go
+live). Routines stay off until they switch them on.
 
 ## Skills
 

@@ -111,6 +111,9 @@ class JarvisRoutine(NotRenamable, Document):
 				_("You can add routines only to agents you own or that are shared with you."),
 				frappe.PermissionError,
 			)
+		if switching_on and cint(frappe.db.get_value(AGENT, self.agent, "is_draft")):
+			# BLD-1: a draft agent runs no routine; it can hold them, switched off.
+			frappe.throw(_("This agent is still a draft. Take it live first, then switch the routine on."))
 
 	def _keep_server_fields(self):
 		"""``version``, ``next_run_at`` and ``needs_fix`` are written by the server with

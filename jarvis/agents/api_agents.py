@@ -186,6 +186,27 @@ def update_agent(name: str, **fields) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
+def go_live(name: str) -> dict:
+	"""Owner only (BLD-1): take a draft agent live. It can then be shared, connected to
+	Telegram and have its routines switched on; its routines stay off. ``data``: AgentDTO."""
+	refuse_in_tool_dispatch()
+	user_agents.require_enabled()
+	take_live(name)
+	return _ok(_dto(name))
+
+
+def take_live(name: str):
+	"""Owner only: the draft agent ``name`` goes live (no change when it already is).
+	Returns the document."""
+	doc = _owned_doc(name)
+	if cint(doc.is_draft):
+		doc.is_draft = 0
+		doc.save()
+	return doc
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
 def delete_agent(name: str) -> dict:
 	"""Owner only. ``data``: ``{"name": name}``."""
 	refuse_in_tool_dispatch()
@@ -345,12 +366,14 @@ def create_card(
 	fields: dict | None = None,
 	*,
 	computer_by_default: bool = False,
+	draft: bool = False,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
 	private and standard (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
 	say otherwise. The card controller enforces the caps. Callers check the feature flag.
 	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
-	computer if the site offers it and the computer tools fit under the cap."""
+	computer if the site offers it and the computer tools fit under the cap. ``draft``
+	(BLD-1, the builder): the agent starts as its owner's draft."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -366,6 +389,8 @@ def create_card(
 		}
 	)
 	apply_fields(doc, fields)
+	if draft:
+		doc.is_draft = 1
 	if computer_by_default and "computer" not in fields:
 		from jarvis.agents import computer
 
@@ -441,6 +466,7 @@ def _shared_candidates(user: str) -> list:
 		frappe.qb.from_(agent)
 		.select(agent.star)
 		.where((agent.visibility == "Shared") & (agent.enabled == 1) & (agent.owner != user))
+		.where(agent.is_draft == 0)  # BLD-1: a draft is its owner's only
 		.where(agent.name.isin(ids))
 		.orderby(agent.creation)
 		.run(as_dict=True)

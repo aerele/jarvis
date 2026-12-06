@@ -67,6 +67,7 @@ class JarvisUserAgent(NotRenamable, Document):
 		self._refuse_tool_write()
 		user_agents.require_enabled()
 		self._validate_owner()
+		self._validate_draft()
 		self._validate_caps()
 		self._validate_text()
 		self._settle_level()
@@ -522,6 +523,22 @@ class JarvisUserAgent(NotRenamable, Document):
 
 		channels.validate_card(self)
 
+	def _validate_draft(self):
+		"""BLD-1: a draft is its owner's test agent. It becomes one only when it is made (the
+		builder), is never shared, never on Telegram and never on the old schedule, and once
+		live it stays live."""
+		if not cint(self.is_draft):
+			return
+		before = self.get_doc_before_save()
+		if before is not None and not cint(before.get("is_draft")):
+			frappe.throw(_("A live agent cannot become a draft again."))
+		if self.visibility == VISIBILITY_SHARED:
+			frappe.throw(_("This agent is still a draft. Take it live first, then share it."))
+		if cint(self.telegram_enabled):
+			frappe.throw(_("This agent is still a draft. Take it live first, then connect Telegram."))
+		if cint(self.schedule_enabled):
+			frappe.throw(_("This agent is still a draft. Take it live first, then set its schedule."))
+
 	def _keep_server_fields(self):
 		"""Sync and run state is written by the server with ``db.set_value``; whatever
 		a save carries in these fields is not its own, so the stored value wins."""
@@ -587,6 +604,7 @@ def get_permission_query_conditions(user=None, doctype=None) -> str:
 		named = f"({named} or (`tab{_ACCESS_TABLE}`.`principal_type` = 'Role' and `tab{_ACCESS_TABLE}`.`principal` in ({listed})))"
 	shared = (
 		f"(`tabJarvis User Agent`.`visibility` = 'Shared' and `tabJarvis User Agent`.`enabled` = 1 "
+		"and ifnull(`tabJarvis User Agent`.`is_draft`, 0) = 0 "
 		f"and `tabJarvis User Agent`.`name` in (select `parent` from `tab{_ACCESS_TABLE}` "
 		f"where `parenttype` = 'Jarvis User Agent' and `parentfield` = 'access' and {named}))"
 	)

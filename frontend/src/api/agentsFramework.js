@@ -41,6 +41,8 @@ export const createAgent = ({
 // passed change.
 export const updateAgent = (name, fields = {}) => post(AG + "update_agent", { name, ...fields });
 export const deleteAgent = (name) => post(AG + "delete_agent", { name });
+// BLD-1: a draft agent goes live (owner only) -> AgentDTO
+export const goLive = (name) => post(AG + "go_live", { name });
 // -> {feature_enabled, can_create, owned, max_per_owner}
 export const getAgentLimits = () => post(AG + "get_agent_limits");
 // -> [{type: "User" | "Role", principal, label}]

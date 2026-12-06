@@ -112,6 +112,19 @@ describe.each([
 		expect(text).toContain("gst-check");
 	});
 
+	it("says a new agent is a draft only the owner sees (BLD-1)", () => {
+		const w = mount(Card, { props: { card: agentCard({ draft: true }) } });
+		expect(w.text()).toContain("Draft");
+		expect(w.findAll(".badge").map((b) => b.text())).toContain("Only you");
+	});
+
+	it("says when a save takes a draft live (BLD-1)", () => {
+		const card = agentCard({ action: "update", draft: false, goes_live: true });
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Goes live");
+		expect(text).not.toContain("Only you");
+	});
+
 	it("shows the full instructions as text in a scrolling block", () => {
 		const w = mount(Card, { props: { card: agentCard() } });
 		const pre = w.find("pre");

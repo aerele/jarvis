@@ -9,6 +9,7 @@
   "agent_name",
   "agent_id",
   "enabled",
+  "is_draft",
   "allow_shell",
   "description",
   "instructions",
@@ -94,6 +95,14 @@
    "label": "Enabled",
    "default": "1",
    "description": "Off: the agent is removed from the runtime, its chats and schedule stop."
+  },
+  {
+   "fieldname": "is_draft",
+   "fieldtype": "Check",
+   "label": "Draft",
+   "default": "0",
+   "read_only": 1,
+   "description": "On: a new agent from the builder. Only its owner can chat with it, its routines do not run and nobody else sees it, until the owner takes it live."
   },
   {
    "fieldname": "allow_shell",
@@ -500,7 +509,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-02 12:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis User Agent",

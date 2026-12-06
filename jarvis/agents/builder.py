@@ -51,6 +51,8 @@ MAX_TITLE = 140  # Jarvis Routine.title
 MAX_LABEL = 140  # a routine step's label
 NOT_FOUND = "This agent was not found, or it is not shared with you."
 OTHER_AGENT = "I can only add routines to myself. Open the other agent to change it."
+NEW_IS_DRAFT = "A new agent starts as a draft. Save it first, test it, then take it live."
+DRAFT_LINE = "Draft: only you can chat with it; its routines do not run"
 WORKSPACE_DEFAULT = "Workspace default"
 MAX_CHOICES = 40
 SKILL_LINE = 120  # a new or changed skill's description on the save card, one line
@@ -61,6 +63,7 @@ SPEC_KEYS = (
 	"agent",
 	"agent_name",
 	"enabled",
+	"live",
 	"title",
 	"template",
 	"answers",
@@ -227,15 +230,17 @@ def save_agent(**spec) -> dict:
 	if name and not access.may_edit(name, user):
 		raise PermissionDeniedError("This agent was not found, or it belongs to someone else.")
 	call = _agent_call(user, spec)[0]
-	fields = {k: v for k, v in call.items() if k not in ("agent", "agent_name")}
+	fields = {k: v for k, v in call.items() if k not in ("agent", "agent_name", "live")}
 	with write_scope():
 		if name:
 			if "agent_name" in call:
 				fields["agent_name"] = call["agent_name"]
 			doc = api_agents.update_card(name, fields)
+			if call.get("live"):
+				doc = api_agents.take_live(name)
 			created = False
 		else:
-			doc = api_agents.create_card(call["agent_name"], fields=fields)
+			doc = api_agents.create_card(call["agent_name"], fields=fields, draft=True)
 			created = True
 	return {
 		"doctype": api_agents.DOCTYPE,
@@ -245,9 +250,18 @@ def save_agent(**spec) -> dict:
 		"created": created,
 		"enabled": cint(doc.enabled),
 		"ability": user_agents.level_word(doc),
+		"draft": bool(cint(doc.is_draft)),
 		"spa_route": spa_route(doc.name),
-		"note": "Saved. It is private to the owner. The person can change or share it on the Agents page.",
+		"note": _DRAFT_NOTE if cint(doc.is_draft) else _LIVE_NOTE,
 	}
+
+
+# BLD-1: what the builder tells the person after a save.
+_DRAFT_NOTE = (
+	"Saved as a draft: only the owner can chat with it, its routines do not run and nobody else "
+	"sees it. Ask the owner to test it in its chat, then take it live."
+)
+_LIVE_NOTE = "Saved. It is private to the owner. The person can change or share it on the Agents page."
 
 
 def spa_route(agent: str) -> str:
@@ -270,6 +284,8 @@ def _agent_call(user: str, spec: dict):
 	if spec.get("agent"):
 		call["agent"] = spec["agent"]
 		keys = [k for k in (*CARD_KEYS, "agent_name", "enabled") if spec.get(k) is not None]
+		if spec.get("live"):
+			call["live"] = True
 	else:
 		# A new agent names every setting. Its tools are the core ones, or, for a legacy
 		# Custom agent, the explicit list: so the form is a fixed point. ``ability`` is
@@ -285,6 +301,11 @@ def _agent_call(user: str, spec: dict):
 def _clean_agent_spec(spec: dict) -> dict:
 	spec = dict(spec)
 	spec["agent"] = _text(spec.get("agent"), _("The agent"))
+	live = spec.get("live")
+	if live is not None and not isinstance(live, bool | int):
+		frappe.throw(_("live must be true or false."))
+	if live and not spec["agent"]:
+		frappe.throw(_(NEW_IS_DRAFT))
 	for key, what in (("instructions", _("The instructions")), ("model_ref", _("The model"))):
 		if spec.get(key) is not None:
 			spec[key] = _text(spec[key], what)
@@ -335,6 +356,8 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 			fields = {**fields, "agent_name": spec["agent_name"]}
 		extra = {"enabled": cint(spec["enabled"])} if spec.get("enabled") is not None else {}
 		api_agents.apply_fields(doc, {**fields, **extra})
+		if spec.get("live"):
+			doc.is_draft = 0
 		return doc
 	agent_name = _text(spec.get("agent_name"), _("The agent name"))
 	if not agent_name:
@@ -347,6 +370,7 @@ def _draft_doc(user: str, spec: dict, fields: dict):
 			"agent_name": agent_name,
 			"instructions": api_agents.DEFAULT_BRIEF.format(name=agent_name),
 			"enabled": 0,
+			"is_draft": 1,  # BLD-1: a new agent from the builder is its owner's draft
 			"visibility": "Private",
 			"owner": user,
 		}
@@ -368,6 +392,7 @@ def _agent_preview(doc) -> list[str]:
 	lines = [
 		f"Agent: {doc.agent_name}",
 		"Switched on" if cint(doc.enabled) else "Switched off",
+		DRAFT_LINE if cint(doc.is_draft) else "Live",
 		f"Brief: {brief[:BRIEF_PREVIEW]}{'...' if len(brief) > BRIEF_PREVIEW else ''}",
 		f"Can do: {user_agents.level_of(doc)}",
 		f"Tools ({len(picked)}): {', '.join(picked) or 'none'}",
@@ -830,6 +855,9 @@ def _agent_card(user: str, call: dict) -> dict:
 		"current_name": stored.agent_name if stored else "",
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,
 		"enabled": bool(after["enabled"]),
+		# BLD-1: a draft (owner-only test) or live; ``goes_live`` when this save takes it live.
+		"draft": bool(cint(doc.is_draft)),
+		"goes_live": bool(stored is not None and cint(stored.is_draft) and not cint(doc.is_draft)),
 		"ability": after["ability"],
 		"ability_label": "Standard" if by_level else "Custom",
 		"ability_lines": card.level_lines(level, tools) if by_level else [],
@@ -1059,6 +1087,10 @@ def describe_save(tool: str, args: dict) -> str:
 			line += f" with {len(picked)} tools"
 		if a.get("enabled") is not None:
 			line += ", switched on" if cint(a["enabled"]) else ", switched off"
+		if target and a.get("live") is True:
+			line += ", goes live"
+		elif not target:
+			line += ", as a draft"
 		return line.strip()
 	if a.get("action") in self_routines.CHANGE_ACTIONS:
 		return self_routines.describe(a)

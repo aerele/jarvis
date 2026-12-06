@@ -4,7 +4,8 @@ Every web chat turn, routine run and channel message calls ``admit`` before any
 work (opening an empty chat calls ``check``, the same gates without a count). It
 refuses, in this order: the site switch off, the person's plan or subscription (the
 same gate a typed message passes), a person who may not use the agent
-(``access.may_use``), and a person who has used their runs of the agent for today.
+(``access.may_use``), a routine or channel run of a draft agent (BLD-1: a draft runs
+only in its owner's web chat), and a person who has used their runs of the agent for today.
 Only an admitted call counts, so a refused caller uses up nothing.
 
 The daily budget is a counter in Redis per agent, per person and per site day,
@@ -29,7 +30,14 @@ from redis.exceptions import RedisError
 from jarvis.agents import access
 from jarvis.chat import user_agent_scheduler, user_agents
 
-KINDS = ("chat", "routine", "channel")
+# "try": a test run of a routine that changes nothing (the runner's ``dry_run``). It counts
+# as a routine run, and it is the one routine run a draft agent allows (BLD-1).
+KINDS = ("chat", "routine", "channel", "try")
+# BLD-1: why a draft agent does not run, per kind of run (a chat and a try are the owner's tests).
+DRAFT_SENTENCES = {
+	"routine": "This agent is still a draft, so its routines do not run. Take it live first.",
+	"channel": "This agent is still a draft. Test it in Jarvis, then take it live to use it here.",
+}
 DEFAULT_MAX_RUNS = 200
 BUDGET_KEY = "jarvis:agent_runs:{agent}:{user}:{day}"
 BUDGET_TTL_SEC = 2 * 24 * 3600
@@ -154,13 +162,19 @@ def _gate(agent_name: str, user: str, kind: str):
 	if code:
 		frappe.throw(RUN_SENTENCES.get(code) or _("This agent cannot run right now. Try again later."))
 	row = frappe.db.get_value(
-		user_agents.DOCTYPE, agent_name, ["name", "owner", "enabled", "visibility", "agent_id"], as_dict=True
+		user_agents.DOCTYPE,
+		agent_name,
+		["name", "owner", "enabled", "visibility", "agent_id", "is_draft"],
+		as_dict=True,
 	)
 	if not access.row_allows(row, user):
 		frappe.throw(
 			_("You cannot use this agent. Ask its owner to share it with you."),
 			user_agents.UserAgentUnsharedError,
 		)
+	if kind in DRAFT_SENTENCES and access.is_draft(row):
+		# BLD-1: a draft is tested in its owner's web chat only; no routine or channel runs it.
+		frappe.throw(_(DRAFT_SENTENCES[kind]), frappe.PermissionError)
 	return row
 
 

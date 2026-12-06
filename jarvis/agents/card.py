@@ -222,6 +222,8 @@ def _build(row, user: str, extras: dict) -> dict:
 				**_group_fields(row, is_owner),
 			},
 			"is_owner": is_owner,
+			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
+			"draft": bool(cint(row.get("is_draft"))),
 			"can_edit": is_owner and access.may_edit(row.name, user),
 			"routines_count": extras["routines"].get(row.name, 0),
 			# Amendments 17: the agent's computer switch, and whether the site offers one.

@@ -700,6 +700,14 @@ function tableNote(t) {
 						size="sm"
 				/></b>
 			</div>
+			<!-- BLD-1: a new agent is its owner's draft until it goes live. -->
+			<div v-if="card.draft" class="jv-pcard-kv">
+				<span>Draft</span
+				><b><Badge label="Only you" theme="blue" variant="subtle" size="sm" /></b>
+			</div>
+			<div v-else-if="card.goes_live" class="jv-pcard-kv">
+				<span>Goes live</span><b>It can be shared; its routines stay off</b>
+			</div>
 			<div class="jv-pcard-kv">
 				<span>Model</span><b>{{ card.model_changed ? card.model : "Unchanged" }}</b>
 			</div>
