@@ -97,9 +97,13 @@ class TestRunReply(_Runner):
 
 	def test_a_test_run_with_nothing_to_change_says_so_in_the_chat(self):
 		# The regression, end to end: _drive keeps the closing line in the state, run_reply reads it.
+		# setUp makes two source to dos; this list finds none, so the prepare step plans nothing
+		# and sets "Nothing to change." (runner._prepare, ``_nothing``).
 		conv = self.chat()
+		name, params, out = self.list_step()
+		params = {**params, "filters": {"description": ["like", f"{self.marker} none%"]}}
 		routine = self.routine(
-			self.list_step(),
+			(name, params, out),
 			(
 				"erp.create_draft",
 				{"doctype": "ToDo", "values_from": "todos", "fields": ["description"]},
