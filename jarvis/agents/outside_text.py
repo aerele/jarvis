@@ -112,10 +112,12 @@ def _origin(state: dict, run: str) -> str:
 	return state.get(S.ORIGIN_KEY) or run
 
 
-def _seen(routine: str) -> dict:
+def _seen(routine: str, lock: bool = False) -> dict:
+	"""The web calls handled, ``{key: first run}``. ``lock`` reads the routine row with a lock
+	(``for_update``), which also reads the row as committed NOW: the way to decide anything."""
 	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
 		return {}
-	raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json")
+	raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json", for_update=lock)
 	try:
 		got = json.loads(raw) if raw else {}
 	except ValueError:
@@ -123,21 +125,29 @@ def _seen(routine: str) -> dict:
 	return got if isinstance(got, dict) else {}
 
 
-def already(state: dict, routine: str, run: str) -> bool:
+def already(state: dict, routine: str, run: str, lock: bool = False) -> bool:
 	"""True when a web call run of ANOTHER lineage (not this run, not its retries) already made a
-	change from this same text. Only a web call: an app message has its own once per id."""
+	change from this same text. Only a web call: an app message has its own once per id.
+	``lock``: take the routine row lock first, so a parallel run of the same text waits here until
+	this one's change is committed (see ``blocked``)."""
 	key = content_key(state)
 	if state.get(S.START_KEY) != "webhook" or key is None:
 		return False
-	first = _seen(routine).get(key)
+	first = _seen(routine, lock).get(key)
 	return bool(first) and first != _origin(state, run)
 
 
 def blocked(state: dict, routine: str, run: str) -> bool:
 	"""``already`` for a run whose plan follows outside text: asked again right before each change,
-	so two runs of the same text that both waited for the owner still make one draft."""
+	so two runs of the same text that both waited for the owner still make one draft.
+
+	It takes the routine row lock (a locking read, which sees the row as committed now) at the
+	top of ``StepContext.commit``, before the run row is locked, so the lock order is the start's
+	(routine, then run: ``runner._claim_start``). The lock stays until ``runner._persist_committed``
+	commits the change and the mark together: a parallel run of the same text waits here, then
+	reads the mark and stops. Without the lock two runs could both pass the check."""
 	_no, snap = plan.snapshot(state)
-	return bool((snap or {}).get("outside")) and already(state, routine, run)
+	return bool((snap or {}).get("outside")) and already(state, routine, run, lock=True)
 
 
 def remember(state: dict, routine: str, run: str) -> None:
@@ -150,7 +160,7 @@ def remember(state: dict, routine: str, run: str) -> None:
 		return
 	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
 		return
-	seen = _seen(routine)
+	seen = _seen(routine, lock=True)  # the row is held since ``blocked``; read the committed mark
 	if key in seen:
 		return
 	seen[key] = _origin(state, run)

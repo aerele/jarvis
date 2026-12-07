@@ -660,6 +660,10 @@ class TestCalculations(UserAgentCase):
 				"days_overdue",
 				"percent_change",
 				"match_items_by_code",
+				# routine app steps, slice 2: the text match (test_agents_match_and_trust)
+				"match_customer",
+				"match_supplier",
+				"match_rows_to_items",
 			},
 		)
 		for row in calculations.describe():
