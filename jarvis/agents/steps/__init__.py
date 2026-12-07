@@ -360,7 +360,19 @@ def keep_draft(state: dict, doctype, name) -> None:
 		return  # a Customer or an Item is live at once: nothing to submit
 	drafts = state.setdefault(DRAFTS_KEY, [])
 	if not any(d.get("doctype") == doctype and d.get("name") == name for d in drafts):
-		drafts.append({"doctype": doctype, "name": name})
+		draft = {"doctype": doctype, "name": name}
+		# The record's creation time goes with it: a name that is reused later by another
+		# record is not this draft (``draft_submit``). Not known: stored without it.
+		if creation := _creation_of(doctype, name):
+			draft["creation"] = creation
+		drafts.append(draft)
+
+
+def _creation_of(doctype: str, name: str) -> str | None:
+	"""The ``creation`` time of a record, as text; None when it cannot be read."""
+	# system context: the record this run just made, read by its name
+	value = frappe.db.get_value(doctype, name, "creation")
+	return str(value) if value else None
 
 
 def _differs(step_no: int, problem: str) -> str:

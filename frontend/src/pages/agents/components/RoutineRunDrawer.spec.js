@@ -559,6 +559,8 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			});
 			const w = open(withDrafts([draft("SINV-1"), draft("SINV-2")]));
 			await w.findAll("[data-draft-submit]")[0].trigger("click");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
 			await flushPromises();
 			expect(api.submitRunDrafts).toHaveBeenCalledWith("run1", [
 				{
@@ -589,6 +591,7 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			});
 			const w = open(withDrafts([draft("SINV-1")]));
 			await w.find("[data-draft-submit]").trigger("click");
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
 			await flushPromises();
 			expect(w.find("[data-draft-results]").text()).toContain(
 				"was changed after you saw it"
@@ -621,10 +624,49 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			]);
 		});
 
+		it("one Submit asks once and shows the amount the draft carries", async () => {
+			const priced = draft("SINV-1", { priced: true, total: 4500, currency: "INR" });
+			const w = open(withDrafts([priced]));
+			await w.find("[data-draft-submit]").trigger("click");
+			const ask = confirmCalls.at(-1);
+			expect(ask.title).toBe("Submit Sales Invoice SINV-1?");
+			expect(ask.message).toContain("Amount: 4,500.00 INR.");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+		});
+
+		it("says when the amount is not known, and shows none for a record with no money", async () => {
+			const unknown = draft("SINV-1", { priced: true, total: null, currency: null });
+			const w = open(withDrafts([unknown]));
+			await w.find("[data-draft-submit]").trigger("click");
+			expect(confirmCalls.at(-1).message).toContain("Amount: not known.");
+			const plain = open(withDrafts([draft("SINV-2")]));
+			await plain.find("[data-draft-submit]").trigger("click");
+			expect(confirmCalls.at(-1).message).toBe("You submit this yourself.");
+		});
+
+		it("a workflow draft has Open only, and Submit all leaves it out", async () => {
+			const flow = draft("SINV-9", { can_submit: false, workflow: true });
+			const w = open(withDrafts([draft("SINV-1"), flow]));
+			expect(w.findAll("[data-draft-submit]").length).toBe(1);
+			expect(w.findAll("[data-draft-open]").length).toBe(2);
+			expect(w.find("[data-draft-workflow]").text()).toBe("Needs approval");
+			expect(w.find("[data-draft-submit-all]").exists()).toBe(false);
+			const three = open(withDrafts([draft("SINV-1"), draft("SINV-2"), flow]));
+			await three.find("[data-draft-submit-all]").trigger("click");
+			expect(confirmCalls.at(-1).title).toBe("Submit 2 drafts?");
+			api.submitRunDrafts.mockResolvedValue({ results: [], submitted: 0, run: withDrafts([]) });
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
+			expect(api.submitRunDrafts.mock.calls[0][1].map((i) => i.name)).toEqual([
+				"SINV-1",
+				"SINV-2",
+			]);
+		});
+
 		it("a refused call shows an error and keeps the list", async () => {
 			api.submitRunDrafts.mockRejectedValue(new Error("Too many"));
 			const w = open(withDrafts([draft("SINV-1")]));
 			await w.find("[data-draft-submit]").trigger("click");
+			await confirmCalls.at(-1).onConfirm({ hideDialog: () => {} });
 			await flushPromises();
 			expect(w.emitted("changed")).toBeUndefined();
 			expect(w.find("[data-draft-submit]").exists()).toBe(true);

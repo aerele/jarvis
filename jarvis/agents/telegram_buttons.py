@@ -3,8 +3,9 @@
 Three verbs ride the change cards' namespace ``jv`` (``jv:<letter>:<id>``, at most 27 bytes):
 ``g`` Run again (on a routine result), ``n`` Run now (per routine in the ``/routines`` list)
 and ``m`` Show more (the rest of a long result). The draft buttons of STEP-3 (Submit, Submit all,
-Yes, No; ``telegram_drafts``) ride the letter ``n`` too. The id is random and single use; its sha256
-is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
+Yes, No; ``telegram_drafts``) ride the letter ``n`` too. The id is random and single use, except
+that a Submit or Submit all is asked again with a new Yes and No (it is used up when its record is
+submitted, not by the question); its sha256 is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
 rest of the text), so callback data carries nothing else.
 
 A press reaches the plugin's interactive handler, which calls ``jarvis.api.channel_press``,
@@ -43,6 +44,8 @@ VERBS = {"g": "run_again", "n": "run_now", "m": "show_more"}
 # a family, the verb is the button row's. ``n`` is checked against its family, never alone.
 DRAFT_LETTER = "n"
 DRAFT_VERBS = ("submit_draft", "submit_all", "confirm_submit", "cancel_submit")
+# Yes and No of one question: one press uses up both, so a press locks both (``_lock_for_press``).
+PAIR_VERBS = ("confirm_submit", "cancel_submit")
 LETTERS = {verb: letter for letter, verb in VERBS.items()} | {v: DRAFT_LETTER for v in DRAFT_VERBS}
 LABELS = {
 	"run_again": "Run again",
@@ -152,7 +155,7 @@ def press(signed_key: str, req: dict) -> dict:
 	account, sender = req.get("account"), req.get("sender_id")
 	if not _shape_ok(req) or signed_key != channels.session_key_for(account, sender):
 		return _reply(NEUTRAL)
-	row = _lock({"token_hash": token_hash(req["token"])})
+	row = _lock_for_press(token_hash(req["token"]))
 	if not row or not _letter_ok(row.verb, req["verb"]):
 		return _release(_reply(NEUTRAL))
 	user = _presser_is_owner(row, req)
@@ -290,6 +293,34 @@ def _agent_refusal(row, user: str) -> str | None:
 
 def agent_row(name: str):
 	return frappe.db.get_value(user_agents.DOCTYPE, name, "*", as_dict=True)
+
+
+def _lock_for_press(hashed: str):
+	"""The row of this token, locked. Yes and No of one question are locked together, in one
+	statement in a fixed order (by name): two presses that race (Yes on one connection, No on
+	the other) each wait for the other's row otherwise, and InnoDB kills one of them."""
+	# unlocked read: the token hash is unique, and the lock below is the one that counts
+	peek = frappe.db.get_value(
+		DOCTYPE, {"token_hash": hashed}, ["name", "verb", "message_id", "chat_id", "account"], as_dict=True
+	)
+	if not peek or peek.verb not in PAIR_VERBS or not peek.message_id:
+		return _lock({"token_hash": hashed})
+	table = frappe.qb.DocType(DOCTYPE)
+	# system context: server-written button rows of this very message
+	rows = (
+		frappe.qb.from_(table)
+		.select("*")
+		.where(
+			(table.message_id == peek.message_id)
+			& (table.chat_id == peek.chat_id)
+			& (table.account == peek.account)
+			& table.verb.isin(PAIR_VERBS)
+		)
+		.orderby(table.name)
+		.for_update()
+		.run(as_dict=True)
+	)
+	return next((r for r in rows if r.name == peek.name), None)
 
 
 def _lock(filters: dict):
