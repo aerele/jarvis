@@ -961,6 +961,32 @@ function tableNote(t) {
 					<li v-for="s in card.skills" :key="'ts' + s">{{ s }}</li>
 				</ul>
 			</template>
+			<template v-if="card.apps?.length">
+				<div class="jv-pcard-kv">
+					<span>Apps</span><b>{{ card.apps.length }}</b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="a in card.apps" :key="'tap' + a">{{ a }}</li>
+				</ul>
+			</template>
+			<template v-if="card.connector_actions?.length">
+				<div class="jv-pcard-kv">
+					<span>Connector actions</span>
+					<b
+						><Badge
+							label="Can change or send"
+							theme="orange"
+							variant="subtle"
+							size="sm"
+					/></b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="(c, i) in card.connector_actions" :key="'tca' + i">{{ c }}</li>
+				</ul>
+			</template>
+			<div v-if="card.money_cap" class="jv-pcard-kv">
+				<span>Money cap</span><b>{{ card.money_cap }}</b>
+			</div>
 			<template v-if="card.routines?.length">
 				<div class="jv-pcard-kv">
 					<span>Routines</span><b>{{ card.routines.length }}</b>
@@ -969,6 +995,10 @@ function tableNote(t) {
 					<li v-for="(r, i) in card.routines" :key="'tr' + i">
 						{{ r.title }}
 						<div v-if="r.when" class="jv-pcard-sub">{{ r.when }}</div>
+						<div v-if="r.steps" class="jv-pcard-sub">
+							{{ r.steps }} step<template v-if="r.steps !== 1">s</template> ·
+							{{ r.ask_first ? "Asks you first" : "Runs without asking" }}
+						</div>
 					</li>
 				</ul>
 			</template>
@@ -980,6 +1010,10 @@ function tableNote(t) {
 					<li v-for="q in card.questions" :key="'tq' + q.key">
 						{{ q.text }}
 						<div v-if="q.now" class="jv-pcard-sub">Now: {{ q.now }}</div>
+						<div v-if="q.choices?.length" class="jv-pcard-sub">
+							Choices: {{ q.choices.join(", ") }}
+						</div>
+						<div v-if="q.range" class="jv-pcard-sub">{{ q.range }}</div>
 						<div v-if="q.where" class="jv-pcard-sub">Used in: {{ q.where }}</div>
 					</li>
 				</ul>
