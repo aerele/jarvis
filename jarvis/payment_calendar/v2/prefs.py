@@ -4,6 +4,7 @@ import json
 
 import frappe
 
+from jarvis.chat import txn
 from jarvis.payment_calendar import permissions, preferences
 from jarvis.payment_calendar.v2.args import validate
 from jarvis.payment_calendar.v2.errors import InvalidRequest
@@ -61,7 +62,13 @@ def save(company, view, amount_basis, currency) -> dict:
 
 	permissions.require_company(company)
 	value = normalize({"company": company, "basis": view, "amountBasis": amount_basis, "currency": currency})
-	doc = get_or_create_user_settings(frappe.session.user)
+	name = get_or_create_user_settings(frappe.session.user).name
+	# Read the current row under the lock before carrying over the legacy accounts.
+	doc = txn.replay_on_conflict(
+		lambda: frappe.get_doc(preferences.DOCTYPE, name, for_update=True),
+		label="payment_calendar.v2.save_preferences",
+		attempts=8,
+	)
 	value["accounts"] = legacy_accounts(doc.get(preferences.FIELD), value["company"])
 	doc.set(preferences.FIELD, json.dumps(value, separators=(",", ":")))
 	doc.save()

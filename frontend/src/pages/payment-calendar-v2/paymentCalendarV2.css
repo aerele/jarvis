@@ -33,6 +33,20 @@
 	}
 }
 
+.pcal-v2 .pcal-back-row {
+	margin-bottom: 10px;
+}
+.pcal-v2 .pcal-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.pcal-v2 .pcal-text-button {
+	color: var(--pc-link);
+	font-weight: 550;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
 .pcal-v2 .pcal2-page-heading {
 	display: flex;
 	flex-wrap: wrap;
@@ -47,6 +61,9 @@
 	font-weight: 650;
 	letter-spacing: -0.7px;
 	line-height: 1.2;
+}
+.pcal-v2 .pcal2-page-heading h1:focus {
+	outline: none;
 }
 .pcal-v2 .pcal2-heading-tools {
 	display: flex;

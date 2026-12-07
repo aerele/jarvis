@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import add_days, now_datetime
 
 from jarvis.payment_calendar.open_index import (
+	bench_slots,
 	change_sources,
 	delta,
 	purge,
@@ -36,7 +37,6 @@ from jarvis.payment_calendar.open_index.constants import (
 	INDEX_FORMAT,
 )
 from jarvis.payment_calendar.open_index.lock import writer_lock
-from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.test_pcal_v2_rebuild import (
 	ITEM_TABLE,

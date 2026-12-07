@@ -11,7 +11,8 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
-from pymysql.err import OperationalError
+from freezegun import freeze_time
+from pymysql.err import OperationalError, ProgrammingError
 
 from jarvis.payment_calendar import api_v2, pcal_gate
 from jarvis.payment_calendar.open_index import state, voucher_build
@@ -73,12 +74,14 @@ class TestContext(V2ApiCase, TestCase):
 		)
 		self.db = self.enterContext(patch.object(frappe.local, "db", Mock()))
 		self.db.OperationalError = OperationalError
+		self.db.ProgrammingError = ProgrammingError
 		self.db.get_default.side_effect = self.settings.get
 		self.db.get_single_value.side_effect = lambda doctype, field, **kw: self.settings.get(field)
 		self.db.get_value.side_effect = self._get_value
+		self.db.is_table_missing.return_value = False
 		self.db.is_statement_timeout.return_value = False
 		# ERPNext v15 caches its open precision by site. These tests vary share precision.
-		self.enterContext(patch.object(voucher_build, "get_currency_precision", return_value=2))
+		self.enterContext(patch("erpnext.accounts.utils.get_currency_precision", return_value=2))
 		self.gate = self.enterContext(patch.object(pcal_gate, "entry", return_value=self._gate()))
 		self.masks = self.enterContext(patch.object(pcal_gate, "masked_fields", return_value=[]))
 		self.can_export = self.enterContext(patch.object(frappe.permissions, "can_export", return_value=True))
@@ -335,7 +338,10 @@ class TestContextMasks(V2ApiCase, TestCase):
 
 	def test_select_only_user_context_masks_ps_fields(self):
 		user = self.fx.select_only_user()
-		with self.fx.as_mask_user(user), patch.object(pcal_gate.permissions, "require_report"):
+		with (
+			self.fx.as_mask_user(user),
+			patch.object(pcal_gate.permissions, "can_run_standard_report", return_value=True),
+		):
 			self.assertTrue(frappe.only_has_select_perm(SI))
 			self.assertFalse(frappe.has_permission(SI, "read", ignore_share_permissions=True))
 			fields = pcal_gate.mask_list("Receivable")

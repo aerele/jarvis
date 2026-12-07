@@ -1188,63 +1188,71 @@ Saved tab) only when the boot flag `can_view_payment_calendar` is `true`.
 `jarvis.payment_calendar.visibility.can_view_payment_calendar()`. A direct visit
 to `/dashboards/payment-calendar` with the flag off redirects, without a
 message, to `/dashboards#saved`. The flag is `true` only when all four rules
-hold, checked in this order:
+hold. The check runs in this order.
 
 1. ERPNext is installed (`jarvis.chat.agent_installability.installed_apps`).
-2. The Frappe/ERPNext pair passes `sources.check_contract()`. This covers an
-   unsupported version pair and ERPNext source drift. Only a pass or a
-   deterministic `CalendarSourceUnavailable` is remembered, per process and per
-   version pair; a deploy restarts workers and resets it. Any other result
-   (ERPNext cannot be imported, `AttributeError`, an `ImportError` from the
-   Jarvis modules) hides the entry points but is not remembered, so the next
-   page load tries again.
-3. The user can run the standard Accounts Payable report: it exists, is enabled,
-   is a standard Accounts script report, the user has a role it allows (Custom
-   Role included) and report permission on its reference DocType. Accounts
-   Receivable is not required.
+2. `change_sources.change_column("Payment Ledger Entry")` verifies that the ledger
+   sort field is a supported change column and leads an index. The standard
+   column is `modified` on v15 and `creation` on v16. The process remembers only a
+   pass, keyed by site and Frappe and ERPNext versions. The next check retries a
+   failed probe or ERPNext import.
+3. The user can run Accounts Payable or Accounts Receivable. At least one report
+   must exist, be enabled, and be a standard Accounts script report. The user
+   needs an allowed role (including a Custom Role) and report permission on the
+   report's reference DocType. If one report check raises an exception, the
+   other report can still pass.
 4. The user can see at least one Company (`frappe.get_list`).
 
-Every failure gives `false`. The flag is a UX hint only. The calendar API keeps
-its own gate (`authorize_scope`, `require_report`), so a stale flag cannot grant
-data; it can only show the in-page "Finance access required" or "unavailable"
-state. Those states also remain for cases the boot check does not cover: more
-than 500 visible companies, native field masks and `has_permission` hooks on
-Company. A role change shows after the user reloads.
+The page card and chat hand-off hint are UX only. The v2 API gate is the
+authority for System User status, Jarvis access, company access, and per-side
+report and document read permissions. A disabled or missing report makes its
+own side forbidden. Before migration, a missing Index State table gives
+`temporarily_unavailable`. Reload the page to refresh the boot flag after a
+role change.
 
-Quiet cases, with no log row: ERPNext absent, a missing or inaccessible report,
-and a user who cannot read Company (`frappe.PermissionError` from the Company
-list). Everything else writes one deferred Error Log row at most once an hour
-per site and per kind (`jarvis.holiday_touch.report`). There are three kinds:
+The check is quiet when ERPNext is absent, a report is missing, disabled or
+inaccessible, or the Company list raises `frappe.PermissionError`. The
+`jarvis.holiday_touch.report` helper rate-limits deferred Error Log rows to one
+per site and kind per hour when Redis is available.
 
-- `payment_calendar_visibility:contract`: the source contract. A
-  `CalendarSourceUnavailable` is reported once, when it is first remembered,
-  with a title that names the Frappe and ERPNext versions. An unexpected error
-  or an ERPNext import failure is reported on each attempt (not remembered).
-- `payment_calendar_visibility:check`: an unexpected exception in the other steps.
-- `payment_calendar_visibility:boot`: an exception that reached the boot code
-  in `jarvis/www/jarvis.py`, including an import error of the package.
+| Kind | Error Log title | When it occurs |
+| --- | --- | --- |
+| `payment_calendar_visibility:contract` | `Payment Calendar hidden: ledger change probe failed` | The ERPNext import or ledger change probe failed. The message includes the exception class and, for `SourceContractUnavailable`, the probe's column detail. |
+| `payment_calendar_visibility:check` | `Payment Calendar visibility: report check failed` | A report check failed. The message identifies the report and the exception class. |
+| `payment_calendar_visibility:check` | `Payment Calendar hidden: visibility check failed` | An unexpected error stopped the visibility check. The message contains the exception class. |
+| `payment_calendar_visibility:boot` | `Payment Calendar visibility failed at boot` | An exception reached the boot handler in `jarvis/www/jarvis.py`. |
 
-`message_log` is saved and restored, so the check adds nothing to the page
-response.
+The check saves and restores `message_log` to keep its messages out of the
+page response.
 
-Support recipe, when a user reports a missing calendar:
+In the site console, run the checks as the affected user.
 
 ```python
 # bench --site <site> console
 import frappe
+from jarvis.chat.agent_installability import installed_apps
+from jarvis.payment_calendar import visibility
+
 frappe.set_user("<user>")
-from jarvis.payment_calendar import sources, visibility
 visibility.can_view_payment_calendar()
+"erpnext" in installed_apps()
+visibility._source_contract_ok()
+visibility._can_run_standard_report("Accounts Payable")
+visibility._can_run_standard_report("Accounts Receivable")
+frappe.get_list("Company", pluck="name", limit=1)
 ```
 
-To see which step hides it, call the steps one by one:
-`from jarvis.chat.agent_installability import installed_apps; "erpnext" in installed_apps()`
-(rule 1), `visibility._source_contract_ok()`
-(rule 2), `visibility._can_run_ap_report()` (rule 3) and
-`frappe.get_list("Company", pluck="name", limit=1)` (rule 4). If rule 2 is
-`False`, the Error Log row may be an hour old; call `sources.check_contract()` directly to see the
-error. After a fix, `visibility.reset_contract_cache()` clears the remembered
-result in the console process; restart workers to clear it for the site.
+If the source contract check fails, run the probe directly to see the current error.
+
+```python
+import erpnext
+from jarvis.payment_calendar.open_index import change_sources
+
+change_sources.change_column("Payment Ledger Entry")
+```
+
+Restart the workers to clear successful probe results after a change to the
+source schema.
 
 ## Template contract (#821)
 
@@ -2042,6 +2050,7 @@ every 60 s. Frappe v16 ticks every 240 s, so the actual times can differ from th
 
 Use the existing `default` and `long` workers. Confirm that the bench consumes both queues. The two
 shared `BENCH_BUILD_SLOTS` limit LARGE index rebuilds and DuckDB builds together across the bench.
+`jarvis.payment_calendar.open_index.bench_slots` manages these shared Redis leases.
 Each site also limits itself to one LARGE index rebuild and `SITE_BUILDS` DuckDB builds. Small index
 rebuilds use no bench slot. A parked index build gives up its worker. A DuckDB build that cannot get
 a slot returns `busy` and can try again on the next turn. Holders renew their slots with each
@@ -2155,6 +2164,8 @@ the oldest `last_delta_at` age among active companies, Payment Calendar Error Lo
 last hour, and the length and oldest age of the RQ `long` and `default` queues. It also reports
 `last_execution` for the seven job types and counts for `slot_wait` and `queue_backlog`. Use counts,
 ages and company digests in incident notes. Keep company and party names out of logs and alerts.
+
+A paused or dead scheduler gives no alert. Check `bench doctor` or the Frappe scheduler status and review `last_execution` in `schedule.health()`.
 
 Before migration, a missing Index State table gives zero Index State counts. The queue report uses
 the length and the first queued job. Check the `payment_calendar` file log for stack frames when

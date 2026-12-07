@@ -10,7 +10,6 @@ from decimal import Decimal
 from hashlib import sha256
 from threading import Event, Thread
 from time import monotonic, time
-from traceback import extract_tb, format_list
 
 import frappe
 from frappe.utils import now_datetime
@@ -37,11 +36,12 @@ from jarvis.payment_calendar.duck.constants import (
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.errors import TIMEOUTS
-from jarvis.payment_calendar.open_index import book_month, keys, metrics, state
+from jarvis.payment_calendar.open_index import bench_slots, book_month, keys, metrics, state
+from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index.change_sources import RAL
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, OVERLAP, SIDES
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, writer_lock
-from jarvis.payment_calendar.v2 import bench_slots, book_sources, due_book, month_book
+from jarvis.payment_calendar.v2 import book_sources, due_book, month_book
 from jarvis.payment_calendar.v2.constants import STATEMENT_MAX_S
 from jarvis.payment_calendar.v2.money import nadd, nsub
 from jarvis.payment_calendar.v2.month_book import BookSums
@@ -152,7 +152,13 @@ def weekly():
 			except TIMEOUTS:
 				raise
 			except Exception as exc:
-				_log_weekly_error(exc)
+				failure = exc
+			else:
+				continue
+			try:
+				index_jobs.log_scheduled_failure("duck_parity_weekly", failure)
+			finally:
+				frappe.db.rollback()
 
 
 def janitor():
@@ -582,24 +588,6 @@ def _weekly_due(company, stamp, now):
 			return False
 	digest = sha256((frappe.local.site + company).encode()).hexdigest()
 	return now.weekday() == int(digest, 16) % 7
-
-
-def _log_weekly_error(exc):
-	try:
-		trace = "".join(format_list(extract_tb(exc.__traceback__)))
-		frappe.log_error(
-			title=metrics.error_title("duck_parity_weekly"),
-			message=f"{trace}{type(exc).__name__}",
-			defer_insert=True,
-		)
-	except TIMEOUTS:
-		raise
-	except Exception as log_error:
-		frappe.logger("payment_calendar").warning(
-			"pcal2 duck parity weekly error log class=%s", type(log_error).__name__
-		)
-	finally:
-		frappe.db.rollback()
 
 
 def _old_regular_file(path, cutoff):

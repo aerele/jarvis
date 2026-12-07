@@ -562,7 +562,7 @@ class TestSelectOnly(UnrestrictedCase):
 		frappe.local.role_permissions = {}
 		frappe.set_user(self.select_user)
 		# the report roles are not under test here: the user has both reports
-		report = patch.object(permissions, "require_report")
+		report = patch.object(permissions, "can_run_standard_report", return_value=True)
 		report.start()
 		self.addCleanup(report.stop)
 

@@ -14,23 +14,36 @@ const v1 = readdirSync(here("../payment-calendar/"))
 	.filter((name) => name.endsWith(".css"))
 	.map((name) => read("../payment-calendar/" + name))
 	.join("\n");
-// The root and overlay hooks are shared on purpose with the v1 page.
-const SHARED = new Set(["pcal-v2", "pcal-root", "pcal-overlay", "pcal-v2-list-notice"]);
+const BACK_TO_CHAT = ["pcal-back-row", "pcal-back", "pcal-text-button"];
+const SHARED = new Set([
+	"pcal-v2",
+	"pcal-root",
+	"pcal-overlay",
+	"pcal-v2-list-notice",
+	...BACK_TO_CHAT,
+]);
 
 describe("Payment Calendar v2 styles", () => {
-	it("gives every page class the pcal2- prefix, so no v1 rule can reach it", () => {
+	it("gives each v2-only page class the pcal2- prefix", () => {
 		const loose = [...classes(page)].filter(
 			(name) => !name.startsWith("pcal2-") && !SHARED.has(name)
 		);
 		expect(loose).toEqual([]);
 	});
 
-	it("shares no class name with the v1 page styles, except the root and overlay hooks", () => {
+	it("shares only the named root, overlay and Back to chat classes with v1", () => {
 		const old = classes(v1);
 		const clash = [...classes(page), ...classes(list)].filter(
 			(name) => old.has(name) && !SHARED.has(name)
 		);
 		expect(clash).toEqual([]);
+	});
+
+	it("scopes the Back to chat styles to the v2 page", () => {
+		for (const name of BACK_TO_CHAT) {
+			const rules = strip(page).match(new RegExp(`^.*\\.${name} \\{`, "gm"));
+			expect(rules).toEqual([`.pcal-v2 .${name} {`]);
+		}
 	});
 
 	it("keeps every line under 200 characters", () => {

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.tests import test_api as frappe_test_api
-from pymysql.err import OperationalError
+from pymysql.err import OperationalError, ProgrammingError
 from redis import exceptions as redis_errors
 
 from jarvis.exceptions import PermissionDeniedError
@@ -79,6 +79,8 @@ class TestApiBase(V2ApiCase, TestCase):
 		self.enterContext(patch.object(api_v2, "refresh_actor_access", return_value=frappe.session.user))
 		self.db = self.enterContext(patch.object(frappe.local, "db", Mock()))
 		self.db.OperationalError = OperationalError
+		self.db.ProgrammingError = ProgrammingError
+		self.db.is_table_missing.side_effect = lambda exc: exc.args[:1] == (1146,)
 		self.db.is_statement_timeout.side_effect = lambda exc: exc.args[:1] == (1969,)
 		self.enterContext(patch_local("response", frappe._dict()))
 		self.enterContext(patch.object(read_log, "error_log_once"))
@@ -297,10 +299,12 @@ class TestApiBase(V2ApiCase, TestCase):
 				self.subTest(stored=stored),
 				patch.object(prefs.permissions, "require_company"),
 				patch("jarvis.chat.usage.get_or_create_user_settings") as settings,
+				patch.object(frappe, "get_doc") as load,
 			):
-				doc = settings.return_value
+				doc = load.return_value
 				doc.get.return_value = stored
 				self.assertEqual(api_v2.set_preferences(**values), {"ok": True, "data": values})
+				load.assert_called_once_with(preferences.DOCTYPE, settings.return_value.name, for_update=True)
 				field, raw = doc.set.call_args.args
 				self.assertEqual(field, preferences.FIELD)
 				self.assertEqual(
@@ -501,6 +505,8 @@ class TestApiDatabase(V2ApiCase, TestCase):
 				(OperationalError(errno), "temporarily_unavailable")
 				for errno in (1205, 1213, 2006, 2013, 1969)
 			),
+			(ProgrammingError(1146), "temporarily_unavailable"),
+			(ProgrammingError(1064), "internal_error"),
 			(redis_errors.ConnectionError(), "temporarily_unavailable"),
 			(redis_errors.TimeoutError(), "temporarily_unavailable"),
 			(errors.InvalidRequest(), "invalid_request"),
@@ -586,18 +592,7 @@ class TestApiDatabase(V2ApiCase, TestCase):
 		original = frappe.session.user
 		try:
 			frappe.set_user("Administrator")
-			user = (
-				frappe.get_doc(
-					doctype="User",
-					email=f"_JPC2_{uuid4().hex}@example.com",
-					first_name="B2 Test",
-					send_welcome_email=0,
-					user_type="System User",
-					roles=[{"role": "Jarvis User"}],
-				)
-				.insert()
-				.name
-			)
+			user = self._insert_jarvis_user()
 			frappe.set_user(user)
 			with patch.object(prefs.permissions, "require_company"):
 				self.assertEqual(api_v2.set_preferences(**values), {"ok": True, "data": values})
@@ -619,6 +614,89 @@ class TestApiDatabase(V2ApiCase, TestCase):
 		finally:
 			frappe.set_user(original)
 		self.assert_user_restored()
+
+	def test_set_prefs_saves_complete_selection_from_stale_doc(self):
+		self._assert_save_after_settings_change(
+			{
+				"company": "_JPC2_other",
+				"basis": "due",
+				"amountBasis": "grand",
+				"currency": "company",
+				"accounts": ["Other account"],
+			},
+			[],
+		)
+
+	def test_set_prefs_keeps_current_legacy_accounts_from_stale_doc(self):
+		company = METHODS["set_preferences"]["company"]
+		self._assert_save_after_settings_change(
+			{"company": company, "accounts": ["Current account"]}, ["Current account"]
+		)
+
+	def _assert_save_after_settings_change(self, concurrent_selection, expected_accounts):
+		from jarvis.chat import usage
+
+		values = METHODS["set_preferences"]
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user("Administrator")
+		user = self._insert_jarvis_user()
+		self.addCleanup(self._delete_committed_user, user)
+		frappe.set_user(user)
+		doc = usage.get_or_create_user_settings(user)
+		stale_selection = {"company": values["company"], "accounts": ["Stale account"]}
+		frappe.db.set_value(preferences.DOCTYPE, doc.name, preferences.FIELD, json.dumps(stale_selection))
+		frappe.db.commit()
+
+		stale_doc = usage.get_or_create_user_settings(user)
+		with closing(frappe.db.get_connection()) as writer, writer.cursor() as cursor:
+			cursor.execute(
+				"""
+				UPDATE `tabJarvis User Settings`
+				SET payment_calendar_preferences = %s, modified = TIMESTAMPADD(MICROSECOND, 1, modified)
+				WHERE name = %s
+				""",
+				(json.dumps(concurrent_selection), stale_doc.name),
+			)
+			self.assertEqual(cursor.rowcount, 1)
+			writer.commit()
+
+		with (
+			patch.object(usage, "get_or_create_user_settings", return_value=stale_doc),
+			patch.object(prefs.permissions, "require_company"),
+		):
+			self.assertEqual(api_v2.set_preferences(**values), {"ok": True, "data": values})
+		stored = frappe.db.get_value(preferences.DOCTYPE, stale_doc.name, preferences.FIELD)
+		self.assertEqual(
+			json.loads(stored),
+			{
+				"company": values["company"],
+				"basis": values["view"],
+				"amountBasis": values["amount_basis"],
+				"currency": values["currency"],
+				"accounts": expected_accounts,
+			},
+		)
+
+	def _insert_jarvis_user(self):
+		return (
+			frappe.get_doc(
+				doctype="User",
+				email=f"_JPC2_{uuid4().hex}@example.com",
+				first_name="B2 Test",
+				send_welcome_email=0,
+				user_type="System User",
+				roles=[{"role": "Jarvis User"}],
+			)
+			.insert()
+			.name
+		)
+
+	def _delete_committed_user(self, user):
+		frappe.db.rollback()
+		frappe.set_user("Administrator")
+		frappe.delete_doc(preferences.DOCTYPE, user, ignore_permissions=True, delete_permanently=True)
+		frappe.delete_doc("User", user, ignore_permissions=True, force=True, delete_permanently=True)
+		frappe.db.commit()
 
 
 class TestApiHttp(V2ApiCase, frappe_test_api.FrappeAPITestCase):

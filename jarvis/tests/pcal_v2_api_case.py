@@ -1,21 +1,13 @@
 """Shared setup for Payment Calendar v2 API tests."""
 
-from unittest.mock import patch
-
 import frappe
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import metrics
-from jarvis.payment_calendar.v2 import constants
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 
 
 class V2ApiCase(JobsInTest):
-	@classmethod
-	def setUpClass(cls):
-		super().setUpClass()
-		cls.enterClassContext(patch.object(constants, "API_ENABLED", True))
-
 	def setUp(self):
 		super().setUp()
 		self._pcal_actor = frappe.session.user

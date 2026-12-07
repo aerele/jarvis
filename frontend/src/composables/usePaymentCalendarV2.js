@@ -217,11 +217,13 @@ export function usePaymentCalendarV2() {
 			isMonth(query.ym) ? query.ym : today.value.slice(0, 7),
 			model.context?.nav
 		);
-		if (ym !== model.ym || !model.selectedDate) model.selectedDate = defaultDate(ym);
+		const day = addDays(query.day, 0);
+		if (day && day.slice(0, 7) === ym) model.selectedDate = day;
+		else if (ym !== model.ym || !model.selectedDate) model.selectedDate = defaultDate(ym);
 		model.ym = ym;
 	}
 
-	function syncQuery() {
+	function syncQuery({ clearDay = false } = {}) {
 		const { basis, amountBasis, ...query } = route.query;
 		const next = {
 			...query,
@@ -231,6 +233,7 @@ export function usePaymentCalendarV2() {
 			ym: model.ym,
 			display: model.display,
 		};
+		if (clearDay && query.day !== undefined) next.day = undefined;
 		if (
 			basis === undefined &&
 			amountBasis === undefined &&
@@ -251,7 +254,7 @@ export function usePaymentCalendarV2() {
 		if (!withinMonth(date.slice(0, 7), model.context?.nav)) return;
 		model.selectedDate = date;
 		model.ym = date.slice(0, 7);
-		void syncQuery();
+		void syncQuery({ clearDay: true });
 	}
 
 	function defaultDate(ym) {

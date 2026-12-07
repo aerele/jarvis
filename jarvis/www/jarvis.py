@@ -167,7 +167,7 @@ def get_context(context):
 		}
 
 	# Payment Calendar entry points: shown only where the calendar can work for this user (an
-	# ERPNext site, a supported source, the Accounts Payable report, a visible Company). A UX
+	# ERPNext site, a supported source, Accounts Receivable or Accounts Payable, a visible Company). A UX
 	# flag only: the calendar API keeps its own gate. Any error, even an import error of the
 	# package, means hidden and never fails boot.
 	try:

@@ -19,6 +19,7 @@ from jarvis.payment_calendar import lifecycle, read_log
 from jarvis.payment_calendar.duck import build, files, gate, jobs, lock, parity, read, refresh
 from jarvis.payment_calendar.duck.constants import DIR_NAME, JANITOR_MIN_AGE
 from jarvis.payment_calendar.open_index import delta, keys, metrics, purge
+from jarvis.payment_calendar.open_index import jobs as index_jobs
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.lock import HeldLock, WriterBusy
 from jarvis.payment_calendar.v2 import book_sources, constants, switches
@@ -366,13 +367,14 @@ class TestDuckOps(TestCase):
 				self.assertEqual(jobs.restore(self.company, "nonce", "host"), "started")
 			self.assertEqual(order.mock_calls, [call.commit(), call.rollback(), call.flush()])
 
-	def test_scheduled_error_titles_have_prefix(self):
+	def test_scheduled_errors_log_once_per_operation_and_class_per_window(self):
 		with (
 			patch.object(gate, "stopped", return_value=False),
 			patch.object(gate, "site_ok", return_value=(True, None)),
 			patch.object(frappe.db, "sql", return_value=[(self.company,)]),
 			patch.object(build, "_committed", side_effect=ValueError(self.company)),
 			patch.object(frappe, "log_error") as log,
+			patch.object(index_jobs.redis_slots, "claim", side_effect=[True, False, True, False]) as claim,
 		):
 			for job, operation in (
 				(jobs.scheduled_turns, "duck_scheduled_turns"),
@@ -380,10 +382,15 @@ class TestDuckOps(TestCase):
 			):
 				with self.subTest(operation=operation):
 					log.reset_mock()
+					claim.reset_mock()
+					job()
 					job()
 					log.assert_called_once()
-					self.assertEqual(log.call_args.kwargs["title"], f"jarvis.payment_calendar.{operation}")
-					self.assertNotIn(self.company, log.call_args.kwargs["message"])
+					title = f"jarvis.payment_calendar.{operation}"
+					self.assertEqual(log.call_args.kwargs["title"], title)
+					self.assertEqual(log.call_args.kwargs["message"], "Scheduled step failed: ValueError")
+					key = frappe.cache.make_key(f"{title}:scheduled_error:ValueError")
+					self.assertEqual(claim.call_args_list, [call(key, "1", metrics.ALERT_WINDOW_S)] * 2)
 
 	def _restore_fixtures(self):
 		self._delete_fixtures()

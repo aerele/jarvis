@@ -383,7 +383,9 @@ class JobsCase(TestCase):
 	def test_no_scheduler_entry_and_no_whitelist(self):
 		from jarvis import hooks
 
-		self.assertNotIn("open_index", repr(hooks.scheduler_events))
+		self.assertNotIn(
+			"open_index", repr(hooks.scheduler_events), "Keep open_index paths out of scheduler_events"
+		)
 		with open(importlib.util.find_spec(jobs.__name__).origin) as handle:
 			self.assertNotIn("@frappe.whitelist", handle.read())
 

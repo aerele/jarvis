@@ -2,8 +2,11 @@
 
 import logging
 import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
@@ -12,14 +15,50 @@ import frappe
 
 from jarvis.payment_calendar.duck import jobs as duck_jobs
 from jarvis.payment_calendar.duck import parity
-from jarvis.payment_calendar.open_index import jobs, metrics, purge, rebuild, rebuild_flip, state
+from jarvis.payment_calendar.open_index import bench_slots, jobs, metrics, purge, rebuild, rebuild_flip, state
 from jarvis.payment_calendar.open_index.constants import DELTA_SLICE_S, DOCTYPE_STATE, REBUILD_SLICE_S
 from jarvis.payment_calendar.open_index.lock import WriterBusy
-from jarvis.payment_calendar.v2 import bench_slots, constants, export_job, schedule, switches, triggers, warm
+from jarvis.payment_calendar.v2 import constants, export_job, schedule, switches, triggers, warm
 
 _NOW = datetime(2026, 12, 6, 12)
 _FIRST = "_JPC2_SchedulePrivateFirst"
 _SECOND = "_JPC2_SchedulePrivateSecond"
+
+
+class TestScheduleImports(TestCase):
+	def test_all_scheduler_hooks_resolve_without_erpnext(self):
+		result = subprocess.run(
+			[
+				sys.executable,
+				"-c",
+				"""
+import sys
+from importlib import import_module
+
+for name in ("erpnext", "erpnext.accounts", "erpnext.accounts.utils"):
+    sys.modules[name] = None
+
+from jarvis.hooks import scheduler_events
+
+methods = [
+    method
+    for entries in scheduler_events["cron"].values()
+    for method in entries
+    if method.startswith("jarvis.payment_calendar.v2.schedule.")
+]
+assert len(methods) == 7, methods
+for method in methods:
+    module, name = method.rsplit(".", 1)
+    assert callable(getattr(import_module(module), name)), method
+""",
+			],
+			cwd=Path(__file__).resolve().parents[2],
+			capture_output=True,
+			text=True,
+			timeout=30,
+			check=False,
+		)
+		self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ScheduleCase(TestCase):
@@ -321,7 +360,7 @@ class ScheduleCase(TestCase):
 		self.line.assert_called_once()
 		self.assertEqual(self.line.call_args.args[:2], ("schedule_tick", ""))
 
-	def test_scheduled_errors_dedupe_by_operation_and_class_and_keep_private_tracebacks(self):
+	def test_scheduled_errors_log_one_row_and_traceback_per_operation_and_class(self):
 		seen = set()
 
 		def claim(key, _token, ttl):
@@ -354,8 +393,9 @@ class ScheduleCase(TestCase):
 			],
 		)
 		self.assertNotIn(_FIRST, repr(self.log.call_args_list))
-		self.assertEqual(self.logger.warning.call_count, 4)
-		for entry in self.logger.warning.call_args_list:
+		first, repeated, other_class, other_operation = self.logger.warning.call_args_list
+		self.assertEqual(repeated, call("pcal2 %s failed class=%s", "schedule_visit", "RuntimeError"))
+		for entry in (first, other_class, other_operation):
 			exc_info = entry.kwargs["exc_info"]
 			self.assertIsNotNone(exc_info[2])
 			trace = logging.Formatter().formatException(exc_info)

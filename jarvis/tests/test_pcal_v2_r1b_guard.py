@@ -42,11 +42,11 @@ ENQUEUE_MODULES = (
 	"payment_calendar/duck/jobs.py",
 )
 SCHEDULE_GUARDED = ("jarvis.payment_calendar.v2", "jarvis.payment_calendar.duck")
-JANITOR = "jarvis.payment_calendar.v2.schedule.pcal_export_janitor"
+V1_SCHEDULE = frozenset({"jarvis.payment_calendar.cache.tick", "jarvis.payment_calendar.shadow.dispatch"})
 SWITCH_SCHEDULE = (
 	"jarvis.payment_calendar.v2.schedule.pcal_tick",
 	"jarvis.payment_calendar.v2.schedule.pcal_duck_turns",
-	JANITOR,
+	"jarvis.payment_calendar.v2.schedule.pcal_export_janitor",
 	"jarvis.payment_calendar.v2.schedule.pcal_warm",
 	"jarvis.payment_calendar.v2.schedule.pcal_duck_janitor",
 	"jarvis.payment_calendar.v2.schedule.pcal_daily",
@@ -137,9 +137,9 @@ class R1bGuardCase(TestCase):
 		with self.assertRaises(InvalidRequest):
 			get_context(company=[])
 
-	def test_flags_off_and_not_read_by_value(self):
-		self.assertIs(constants.API_ENABLED, False)
-		self.assertIs(constants.TRIGGERS_ENABLED, False)
+	def test_flags_on_and_not_read_by_value(self):
+		self.assertIs(constants.API_ENABLED, True)
+		self.assertIs(constants.TRIGGERS_ENABLED, True)
 		for path in sorted(_versioned_files()):
 			for alias, symbol in _imports(path, _parse(path)):
 				self.assertFalse(_matches(symbol, ("constants.API_ENABLED",)), _location(path, alias))
@@ -166,10 +166,32 @@ class R1bGuardCase(TestCase):
 			if any(path == prefix or path.startswith(prefix + ".") for prefix in SCHEDULE_GUARDED)
 		}
 		if constants.API_ENABLED:
-			self.assertIn(JANITOR, guarded)
-			self.assertEqual(sorted(guarded - set(SWITCH_SCHEDULE)), [])
+			self.assertEqual(guarded, set(SWITCH_SCHEDULE))
 		else:
 			self.assertEqual(sorted(guarded), [])
+
+	def test_hooks_schedule_cron_keys_exact(self):
+		expected = {
+			"*/5 * * * *": ("pcal_tick", "pcal_duck_turns"),
+			"*/10 * * * *": ("pcal_export_janitor", "pcal_warm"),
+			"7 * * * *": ("pcal_duck_janitor",),
+			"17 1 * * *": ("pcal_daily", "pcal_parity_due"),
+		}
+		events = hooks.scheduler_events
+		groups = {key: paths for key, paths in events.items() if key != "cron"} | events["cron"]
+		self.assertCountEqual(
+			[
+				(key, path)
+				for key, paths in groups.items()
+				for path in scheduler_paths(paths)
+				if path.startswith("jarvis.payment_calendar.") and path not in V1_SCHEDULE
+			],
+			[
+				(key, f"jarvis.payment_calendar.v2.schedule.{name}")
+				for key, names in expected.items()
+				for name in names
+			],
+		)
 
 	def test_switch_schedule_paths_resolve(self):
 		from inspect import signature

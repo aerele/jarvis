@@ -21,6 +21,7 @@ import frappe
 from frappe.utils import add_days, getdate, now_datetime
 
 from jarvis.payment_calendar.open_index import (
+	bench_slots,
 	change_sources,
 	jobs,
 	rebuild,
@@ -46,7 +47,6 @@ from jarvis.payment_calendar.open_index.constants import (
 )
 from jarvis.payment_calendar.open_index.lock import site_lock
 from jarvis.payment_calendar.open_index.window import choose_window, is_outlier
-from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.payment_calendar_acceptance_support import run_isolated
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures

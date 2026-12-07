@@ -9,6 +9,13 @@
 		</LayoutHeader>
 		<main class="pcal2-main" aria-labelledby="pcal-v2-title">
 			<div class="pcal2-layout">
+				<div v-if="chatConv" class="pcal-back-row">
+					<button type="button" class="pcal-text-button pcal-back" @click="backToChat">
+						<FeatherIcon name="arrow-left" class="size-4" aria-hidden="true" />{{
+							backLabel
+						}}
+					</button>
+				</div>
 				<div class="pcal2-page-heading">
 					<h1 id="pcal-v2-title" ref="heading" tabindex="-1">
 						{{ __("Payment Calendar") }}
@@ -201,7 +208,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { useRouter } from "vue-router";
 import { Breadcrumbs, FeatherIcon } from "frappe-ui";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import { usePaymentCalendarV2 } from "@/composables/usePaymentCalendarV2";
@@ -296,6 +304,25 @@ const errorMessage = computed(() => {
 });
 
 const heading = ref(null);
+const router = useRouter();
+const handedConv = window.history.state?.chatConv;
+const chatConv = typeof handedConv === "string" ? handedConv : "";
+const backLabel = __("Back to chat");
+const CONVERSATION_ROUTE = "Conversation";
+
+onMounted(() => {
+	if (window.history.state?.fromChat === true) {
+		heading.value?.focus();
+		window.history.replaceState({ ...window.history.state, fromChat: undefined }, "");
+	}
+});
+
+function backToChat() {
+	const target = { name: CONVERSATION_ROUTE, params: { id: chatConv } };
+	if (window.history.state?.back === router.resolve(target).fullPath) router.back();
+	else router.push(target);
+}
+
 const panel = shallowRef(null);
 const panelBook = computed(() => panel.value && model.calendars[panel.value.ym]);
 const listRequest = shallowRef(null);

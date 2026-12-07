@@ -35,7 +35,7 @@ from rq import get_current_job
 from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import constants, keys, metrics
-from jarvis.payment_calendar.v2.constants import BACKLOG_AFTER
+from jarvis.payment_calendar.open_index.constants import BACKLOG_AFTER
 
 PACKAGE = "jarvis.payment_calendar.open_index"
 METHODS = {
@@ -268,9 +268,18 @@ def _report_enqueue_failure(op: str, company: str, exc: Exception) -> None:
 
 
 def log_scheduled_failure(operation: str, exc: Exception) -> None:
-	"""Log stack frames locally and defer one class-only Error Log row per day."""
+	"""Log the class locally and claim one traceback and Error Log row per day."""
 	exception_class = type(exc).__name__
 	logger = frappe.logger("payment_calendar")
+	title = metrics.error_title(operation)
+	try:
+		key = frappe.cache.make_key(f"{title}:scheduled_error:{exception_class}")
+		claimed = redis_slots.claim(key, "1", metrics.ALERT_WINDOW_S)
+	except RedisError:
+		claimed = False
+	if not claimed:
+		logger.warning("pcal2 %s failed class=%s", operation, exception_class)
+		return
 	# Keep the original frames and replace the exception, which can carry private values and causes.
 	logger.warning(
 		"pcal2 %s failed class=%s",
@@ -278,14 +287,6 @@ def log_scheduled_failure(operation: str, exc: Exception) -> None:
 		exception_class,
 		exc_info=(Exception, Exception(), exc.__traceback__),
 	)
-	title = metrics.error_title(operation)
-	key = frappe.cache.make_key(f"{title}:scheduled_error:{exception_class}")
-	try:
-		claimed = redis_slots.claim(key, "1", metrics.ALERT_WINDOW_S)
-	except RedisError:
-		return
-	if not claimed:
-		return
 	# Call outside the original except block because Frappe can forward the current exception.
 	try:
 		frappe.log_error(title=title, message=f"Scheduled step failed: {exception_class}", defer_insert=True)

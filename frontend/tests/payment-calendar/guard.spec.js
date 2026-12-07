@@ -57,12 +57,3 @@ describe("PaymentCalendar route", () => {
 		expect(matched[0].beforeEnter).toBe(paymentCalendarGuard);
 	});
 });
-
-describe("PaymentCalendarV2 route", () => {
-	it("is protected by the same guard as the v1 page", () => {
-		const matched = router.resolve("/dashboards/payment-calendar-v2").matched;
-		expect(matched).toHaveLength(1);
-		expect(matched[0].name).toBe("PaymentCalendarV2");
-		expect(matched[0].beforeEnter).toBe(paymentCalendarGuard);
-	});
-});

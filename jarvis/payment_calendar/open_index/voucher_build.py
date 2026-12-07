@@ -15,7 +15,6 @@ from decimal import Decimal
 from typing import NamedTuple
 
 import frappe
-from erpnext.accounts.utils import get_currency_precision
 
 from jarvis.payment_calendar.compatibility import source_profile
 from jarvis.payment_calendar.open_index import ledger_reads
@@ -224,6 +223,8 @@ def precisions(company: str | None = None) -> tuple[int, int]:
 	number-format precision, so a 3-decimal company keeps its third decimal. It is site and company level,
 	never per user. Without a company only the site rule applies.
 	"""
+	from erpnext.accounts.utils import get_currency_precision
+
 	share = _configured_precision()
 	if share is None:
 		share = _format_precision(frappe.db.get_default("number_format"))

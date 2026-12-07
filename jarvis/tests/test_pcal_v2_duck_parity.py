@@ -22,11 +22,18 @@ from frappe.installer import update_site_config
 from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read, source
 from jarvis.payment_calendar.duck.lock import duck_lock
-from jarvis.payment_calendar.open_index import change_sources, keys, metrics, state, voucher_build
+from jarvis.payment_calendar.open_index import (
+	bench_slots,
+	change_sources,
+	keys,
+	metrics,
+	state,
+	voucher_build,
+)
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy
-from jarvis.payment_calendar.v2 import bench_slots, month_book
+from jarvis.payment_calendar.v2 import month_book
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time

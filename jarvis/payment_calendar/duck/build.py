@@ -31,11 +31,11 @@ from jarvis.payment_calendar.duck.constants import (
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import bench_slots, keys, metrics, rebuild_reads, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index import keys, metrics, rebuild_reads, state
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, SIDES, STATE_TABLE
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, site_lock, writer_lock
-from jarvis.payment_calendar.v2 import bench_slots, switches
+from jarvis.payment_calendar.v2 import switches
 
 _SITE_LOCK = "pcal2_duck_build"
 _BENCH_KIND = "duck"

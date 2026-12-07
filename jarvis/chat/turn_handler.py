@@ -1123,25 +1123,14 @@ PAYMENT_CALENDAR_PAGE = "payment-calendar"
 # (jarvis-persona: skills/jarvis-chat-blocks/SKILL.md, skills/jarvis-dashboards/SKILL.md),
 # in AGENTS.md and in the eval fixture. Change the text here and there together.
 PAYMENT_CALENDAR_HINT = f'payment calendar page: available (jarvis-goto page "{PAYMENT_CALENDAR_PAGE}")'
-_PC_HANDOFF_FIELD = "payment_calendar_chat_handoff"
+PAYMENT_CALENDAR_HANDOFF_ON = True
 _PC_HANDOFF_LOG_KIND = "payment_calendar_handoff:clause"
 _PC_HANDOFF_LOG_TITLE = f"{_PC_HANDOFF_LOG_KIND} — Payment Calendar chat hand-off clause failed"
 
 
 def payment_calendar_handoff_enabled(settings=None) -> bool:
-	"""The live ``payment_calendar_chat_handoff`` switch. A site that has not migrated yet has
-	no such field: that is OFF, quietly (no error, no log). ``settings`` is the Jarvis Settings
-	document the caller already loaded for this turn; ``frappe.get_single`` reads the Singles
-	table on every call (it is not a cached doc), so the value is fresh per turn. Without it
-	the value is read with ``cache=False``, because ``get_single_value`` keeps a per-request
-	value cache that a long-lived worker job could serve stale."""
-	if not frappe.get_meta("Jarvis Settings").has_field(_PC_HANDOFF_FIELD):
-		return False
-	if settings is not None:
-		return bool(frappe.utils.cint(settings.get(_PC_HANDOFF_FIELD)))
-	return bool(
-		frappe.utils.cint(frappe.db.get_single_value("Jarvis Settings", _PC_HANDOFF_FIELD, cache=False))
-	)
+	"""Return the code switch. Keep ``settings`` for caller compatibility."""
+	return PAYMENT_CALENDAR_HANDOFF_ON
 
 
 def _payment_calendar_clause(
@@ -1151,10 +1140,8 @@ def _payment_calendar_clause(
 	per-day cash request can be handed to it with a ``jarvis-goto`` block. ``""`` unless
 	every gate below passes; ``"; <hint>"`` (like the sibling clauses) when it does.
 
-	Gates, in order (plan 4.2): (1) the live ``payment_calendar_chat_handoff`` switch, read
-	from the Jarvis Settings document this turn already loaded (``settings``) - off (or a
-	site that has not migrated the field yet) returns before anything else, visibility is
-	never evaluated and nothing is logged; (2) the client capability ``handoff_pages``
+	Gates, in order: (1) the code switch ``PAYMENT_CALENDAR_HANDOFF_ON`` - off returns
+	before the visibility check and telemetry; (2) the client capability ``handoff_pages``
 	(allow-listed in send_message) - an old bundle, the PWA, the Desk widget and the native
 	app send none; (3) scope: an ordinary human turn of an ordinary conversation (no shared
 	binding, no builder origin page, no page context, a human or legacy-blank seed); (4) the

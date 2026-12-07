@@ -16,10 +16,10 @@ from jarvis.payment_calendar.duck import gate as duck_gate
 from jarvis.payment_calendar.duck import jobs as duck_jobs
 from jarvis.payment_calendar.duck import parity
 from jarvis.payment_calendar.errors import TIMEOUTS
+from jarvis.payment_calendar.open_index import bench_slots, metrics, purge, rebuild, rebuild_flip, state
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index import metrics, purge, rebuild, rebuild_flip, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE
-from jarvis.payment_calendar.v2 import bench_slots, constants, export_job, switches, warm
+from jarvis.payment_calendar.v2 import constants, export_job, switches, warm
 from jarvis.payment_calendar.v2.triggers import ACTIVE_FOR, duck_recovery_due
 
 _METHODS = (
