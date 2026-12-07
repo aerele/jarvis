@@ -151,6 +151,7 @@ OTHER_MODULES = (
 	"guard",
 	"jobs",
 	"lifecycle",
+	"pcal_gate",
 	"preferences",
 	"projection",
 	"read_log",
