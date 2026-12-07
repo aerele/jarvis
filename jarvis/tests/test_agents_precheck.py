@@ -162,7 +162,8 @@ class TestPrecheckOfChanges(_Base):
 		self.assertEqual(self.todos(), 4)  # 2 sources + 2 drafts
 
 	def test_a_trial_that_raises_sets_the_item_aside_and_logs_one_error(self):
-		titles = {"title": ["like", "Routine trial failed%"]}
+		# Error Log keeps the title of ``frappe.log_error`` in its ``method`` field.
+		titles = {"method": ["like", "Routine trial failed%"]}
 		before = frappe.db.count("Error Log", titles)
 		with patch("jarvis.agents.runner._trial_write", side_effect=RuntimeError("boom")):
 			row = self.run_drafts("Low")
@@ -272,12 +273,18 @@ class TestPrecheckSalesOrder(_MatchCase):
 	real_trial_check = True
 
 	def order_routine(self, *, dated: bool) -> str:
-		defaults = {"delivery_date": add_days(today(), 7)} if dated else {}
+		# The test user has no default company, so the step names the site's own (a fixed value of
+		# the saved step, as an owner would set it).
+		company = frappe.db.get_value("Company", {}, "name")
+		self.assertTrue(company, "the test site has no Company")
+		defaults = {"company": company}
+		if dated:
+			defaults["delivery_date"] = add_days(today(), 7)
 		steps = (
 			self.think(),
 			self.match_customer(),
 			self.match_rows(),
-			self.sales_order(**({"defaults": defaults} if defaults else {})),
+			self.sales_order(defaults=defaults),
 		)
 		return self.routine(*steps, ask_first=1)
 
