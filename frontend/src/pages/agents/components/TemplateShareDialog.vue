@@ -47,6 +47,7 @@
 						@update:modelValue="search.onQuery"
 					/>
 					<div
+						v-if="showList"
 						class="max-h-48 overflow-y-auto rounded border"
 						role="group"
 						aria-label="People and roles"
@@ -79,7 +80,10 @@
 						>
 							Searching…
 						</p>
-						<p v-else-if="!options.length" class="px-3 py-2 text-p-sm text-ink-gray-5">
+						<p
+							v-else-if="!options.length && typed"
+							class="px-3 py-2 text-p-sm text-ink-gray-5"
+						>
 							No one matches.
 						</p>
 					</div>
@@ -173,6 +177,9 @@ watch(
 const taken = (type) =>
 	new Set(entries.value.filter((e) => e.type === type).map((e) => e.principal));
 const TYPE_LABEL = { User: "Person", Role: "Role" };
+// "No one matches" is said only after the person has typed: an empty box, or one cleared by a
+// pick, has nothing to match, so the list shows what there is or nothing.
+const typed = computed(() => search.query.value.trim() !== "");
 const options = computed(() =>
 	search.options.value
 		.filter((t) => !taken(t.type).has(t.principal))
@@ -183,6 +190,8 @@ const options = computed(() =>
 			name: t.label || t.principal,
 		}))
 );
+
+const showList = computed(() => options.value.length > 0 || typed.value);
 
 function add({ type, principal, name }) {
 	if (taken(type).has(principal)) return;

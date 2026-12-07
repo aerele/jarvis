@@ -61,6 +61,30 @@ describe("AgentAccessDialog", () => {
 		vi.useRealTimers();
 	});
 
+	it("says nothing at once when the first page is empty, and 'No one matches' only after typing", async () => {
+		vi.useFakeTimers();
+		fw.searchShareTargets.mockResolvedValue([]);
+		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
+		await flushPromises();
+		expect(w.text()).not.toContain("No one matches");
+		await w.find("input.fc").setValue("zzz");
+		await vi.advanceTimersByTimeAsync(300);
+		expect(w.text()).toContain("No one matches");
+		w.unmount();
+		vi.useRealTimers();
+	});
+
+	it("does not say 'No one matches' after the last match is picked", async () => {
+		fw.searchShareTargets.mockResolvedValue([
+			{ type: "User", principal: "bob@x.io", label: "Bob" },
+		]);
+		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
+		await flushPromises();
+		await w.find("[data-pick='User:bob@x.io']").trigger("click");
+		await flushPromises();
+		expect(w.text()).not.toContain("No one matches");
+	});
+
 	it("Enter in the search box adds the first match", async () => {
 		const w = mount(AgentAccessDialog, { props: { modelValue: true, agent: agent() } });
 		await flushPromises();

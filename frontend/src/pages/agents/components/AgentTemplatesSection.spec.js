@@ -231,6 +231,7 @@ describe("AgentTemplatesSection: read view", () => {
 					instructions: "Chase unpaid invoices.",
 					apps: ["gmail"],
 					connector_actions: [{ app: "gmail", action: "send" }],
+					tools: ["get_doc", "get_list", "propose_routine"],
 				},
 			})
 		);
@@ -242,13 +243,19 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(q.text()).toContain("Which customer group?");
 		expect(q.text()).toContain("A, B");
 		expect(w.find("[data-routine]").text()).toContain("Morning chase");
-		expect(w.find("[data-routine]").text()).toContain("Daily");
-		expect(w.find("[data-part='can']").text()).toContain("gmail");
+		expect(w.find("[data-routine]").text()).toContain("Every day at 9:00 AM");
+		const can = w.find("[data-part='can']");
+		expect(can.text()).toContain("Uses gmail");
+		expect(can.text()).toContain("A custom set of 3 tools");
+		expect(can.text()).toContain("gmail: send");
+		expect(can.find("[data-can-change]").text()).toContain("Can change or send");
+		// no tool id reaches the screen
+		expect(can.text()).not.toMatch(/get_doc|get_list|propose_routine|Tool:/);
 		expect(w.find("[data-part='instructions']").text()).toContain("Chase unpaid invoices.");
 		expect(w.find("[data-residual]").text()).toContain("Read it before you share.");
 	});
 
-	it("hides the instructions and the residual line when it is not the person's own", async () => {
+	it("shows the instructions folded, and no residual line, when it is not the person's own", async () => {
 		const c = card("Theirs", { mine: false, by: "Priya" });
 		fw.listTemplates.mockResolvedValue([c]);
 		fw.getTemplate.mockResolvedValue(view(c));
@@ -256,9 +263,28 @@ describe("AgentTemplatesSection: read view", () => {
 		await w.find("[data-template='Theirs'] [data-open]").trigger("click");
 		await flushPromises();
 		expect(w.find("[data-template-view]").exists()).toBe(true);
-		expect(w.find("[data-part='instructions']").exists()).toBe(false);
+		expect(w.find("[data-part='instructions']").exists()).toBe(true);
+		expect(w.find("[data-instructions-text]").exists()).toBe(false);
+		await w.find("[data-instructions-toggle]").trigger("click");
+		expect(w.find("[data-instructions-text]").text()).toContain("Chase unpaid invoices.");
+		await w.find("[data-instructions-toggle]").trigger("click");
+		expect(w.find("[data-instructions-text]").exists()).toBe(false);
 		expect(w.find("[data-residual]").exists()).toBe(false);
 		expect(w.find("[data-share]").exists()).toBe(false);
+	});
+
+	it("the owner's instructions are open with no fold; the body scrolls inside the dialog", async () => {
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c));
+		const w = await mountIt();
+		await w.find("[data-template='Mine'] [data-open]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-instructions-toggle]").exists()).toBe(false);
+		expect(w.find("[data-instructions-text]").exists()).toBe(true);
+		const body = w.find("[data-template-view]");
+		expect(body.classes()).toContain("overflow-y-auto");
+		expect(body.classes()).toContain("max-h-[60vh]");
 	});
 
 	it("hides the instructions when the API sends none", async () => {
@@ -314,6 +340,36 @@ describe("AgentTemplatesSection: share dialog", () => {
 		]);
 		// the row follows the saved visibility
 		expect(w.find("[data-template='Mine'] [data-visibility]").text()).toBe("Shared");
+	});
+
+	it("says nothing in the picker until the person types, then 'No one matches' when nothing fits", async () => {
+		vi.useFakeTimers();
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c, { access: [] }));
+		fw.searchShareTargets.mockResolvedValue([]);
+		const w = await mountIt();
+		await open(w);
+		expect(w.text()).not.toContain("No one matches");
+		await w.find("input.fc").setValue("zzz");
+		await vi.advanceTimersByTimeAsync(300);
+		expect(w.text()).toContain("No one matches");
+		w.unmount();
+		vi.useRealTimers();
+	});
+
+	it("does not say 'No one matches' after the last match is picked", async () => {
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c, { access: [] }));
+		fw.searchShareTargets.mockResolvedValue([
+			{ type: "User", principal: "ravi@x.io", label: "Ravi" },
+		]);
+		const w = await mountIt();
+		await open(w);
+		await w.find("[data-pick='User:ravi@x.io']").trigger("click");
+		await flushPromises();
+		expect(w.text()).not.toContain("No one matches");
 	});
 
 	it("starts from the saved list and saves Private when it is emptied", async () => {
