@@ -18,8 +18,7 @@ step before writes must never be learned away.
 
 from __future__ import annotations
 
-from frappe import _
-from frappe.utils.translations import _lt
+from frappe import _, _lt
 
 # pref_type -> {"label": UI label, "values": {value: (UI label, model phrase)}}
 TYPES: dict[str, dict] = {

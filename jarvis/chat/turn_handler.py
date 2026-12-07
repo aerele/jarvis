@@ -1623,15 +1623,9 @@ def _assemble_prompt(
 		# (skill_clause) stays intentional and is not demoted. The
 		# customizations clause is org-level too, so it sits with the org
 		# clauses - before personal, which stays last.
-<<<<<<< HEAD
 		f"[Context: today is {today}{locale_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
 		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
-		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{notes_clause}]"
-=======
-		f"[Context: today is {today}{locale_clause}{versions_clause}{assistant_name_clause}{persona_clause}; chat user: {_chat_user_identity(chat_user, user_message)}"
-		f"; conv: {conversation_id}{armed_run}{autorun_run}{auto_run}{armed_skill_run_clause}{drafting_clause}{live_draft_clause}{skill_clause}{learned_clause}"
 		f"{wiki_notes_clause}{custom_site_clause}{payment_calendar_clause}{server_scripts_clause}{personal_clause}{prefs_clause}{notes_clause}]"
->>>>>>> 24d1ed0 (Personalization as in-chat preferences; Behavioural Learning auto-fill; cleaner Skills area)
 		f"{ground_block}"
 		f"\n\n{user_message or ''}"
 	)
