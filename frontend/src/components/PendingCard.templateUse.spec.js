@@ -117,6 +117,78 @@ describe.each([
 		expect(text).not.toContain("the template ran it by itself");
 	});
 
+	it("S3 review F1: shows the description, money cap and routine switch", () => {
+		const card = madeCard({
+			description: "Chases overdue invoices.",
+			money_cap: "50000",
+			routines_allowed: true,
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Description");
+		expect(text).toContain("Chases overdue invoices.");
+		expect(text).toContain("Money cap");
+		expect(text).toContain("50000");
+		expect(text).toContain("Can run routines");
+	});
+
+	it("S3 review F1: every skill body is folded under a line that asks to read it", () => {
+		const card = madeCard({
+			skill_texts: {
+				label: "Skills (1): read before you confirm",
+				items: [
+					{
+						name: "dunning-tone",
+						description: "How to write to a late payer.",
+						body: "Be polite. Never threaten.",
+					},
+				],
+			},
+		});
+		const w = mount(Card, { props: { card } });
+		const folded = w.findAll("details").find((d) => d.text().includes("Skills (1)"));
+		expect(folded).toBeTruthy();
+		expect(folded.attributes("open")).toBeUndefined();
+		expect(folded.text()).toContain("read before you confirm");
+		expect(folded.text()).toContain("dunning-tone");
+		expect(folded.text()).toContain("How to write to a late payer.");
+		expect(folded.text()).toContain("Be polite. Never threaten.");
+	});
+
+	it("S3 review F1: each routine's full settings and raw values are folded", () => {
+		const routine = {
+			...madeCard().routines[0],
+			details: [
+				"Step 1, only records where: status = Overdue",
+				"Step 2, the prompt: Write a short reminder.",
+				"Step 3, to: accounts@example.com",
+			],
+			raw: '{\n "Step 2": {\n  "output_schema": {}\n }\n}',
+			details_label: "Settings (4): read before you confirm",
+		};
+		const w = mount(Card, { props: { card: madeCard({ routines: [routine] }) } });
+		const folded = w.findAll("details").find((d) => d.text().includes("Settings (4)"));
+		expect(folded).toBeTruthy();
+		expect(folded.attributes("open")).toBeUndefined();
+		expect(folded.text()).toContain("status = Overdue");
+		expect(folded.text()).toContain("Write a short reminder.");
+		expect(folded.text()).toContain("accounts@example.com");
+		expect(folded.text()).toContain("output_schema");
+	});
+
+	it("S3 review F1: the brief's fold says to read it", () => {
+		const card = madeCard({
+			instructions: {
+				changed: true,
+				text: "You chase overdue invoices above 50000.",
+				folded: true,
+				label: "Instructions: read before you confirm",
+			},
+		});
+		const w = mount(Card, { props: { card } });
+		const folded = w.findAll("details").find((d) => d.text().includes("Instructions"));
+		expect(folded.find("summary").text()).toBe("Instructions: read before you confirm");
+	});
+
 	it("a hand-built agent card shows none of the template lines", () => {
 		const card = madeCard({
 			from_template: undefined,
@@ -130,6 +202,8 @@ describe.each([
 		expect(text).not.toContain("From template");
 		expect(text).not.toContain("Your answers");
 		expect(text).not.toContain("Routines saved switched off");
+		expect(text).not.toContain("read before you confirm");
+		expect(text).not.toContain("Money cap");
 		expect(text).toContain("You help.");
 		expect(w.findAll("details").some((d) => d.text().includes("Instructions"))).toBe(false);
 	});

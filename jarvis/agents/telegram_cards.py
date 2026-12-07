@@ -109,9 +109,11 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 	# Decided from the very call that is sealed below; checked again at the press.
 	# The record as the person sees it now (update: title and old values), display only.
 	if tool in SELF_TOOLS:
-		self_text = self_card_text((preview or {}).get("card") if isinstance(preview, dict) else None)
+		web_card = (preview or {}).get("card") if isinstance(preview, dict) else None
+		self_text = self_card_text(web_card)
 		full = bool(self_text)
-		text = self_text or SELF_TOO_LONG
+		# No Approve button on a card that cannot show everything here (``full`` is False).
+		text = self_text or too_long_text(web_card)
 	else:
 		view = record_view(args.get("doctype"), args.get("name")) if tool == "update_doc" else None
 		full = is_full(tool, args, view)
@@ -149,6 +151,18 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 
 
 SELF_TOO_LONG = "This change is too long to show here. Open Jarvis to see it all."
+# S3 review F1: an agent from a template whose text does not fit one message. Never cut.
+TEMPLATE_TOO_LONG = (
+	"This agent from a template has more text than one message can hold. Open the card in Jarvis "
+	"on the web and read all of it before you confirm."
+)
+
+
+def too_long_text(card) -> str:
+	"""What Telegram says instead of a card that does not fit (no Approve button with it)."""
+	if isinstance(card, dict) and card.get("kind") == "agent" and isinstance(card.get("from_template"), dict):
+		return TEMPLATE_TOO_LONG
+	return SELF_TOO_LONG
 
 
 def self_card_text(card) -> str:
@@ -307,6 +321,12 @@ def _from_template_text(card: dict) -> str:
 		made += f" by {esc(source['by'])}"
 	lines.append(made)
 	lines.append("Draft: only you can chat with it")
+	if card.get("description"):
+		lines.append(f"Description: {esc(card['description'])}")
+	if card.get("money_cap"):
+		lines.append(f"Money cap: {esc(card['money_cap'])}")
+	if card.get("routines_allowed") is not None:
+		lines.append("Can run routines: " + ("yes" if card["routines_allowed"] else "no"))
 	answers = [a for a in card.get("answers") or [] if isinstance(a, dict)]
 	if answers:
 		lines.append("Your answers:")
@@ -325,12 +345,23 @@ def _from_template_text(card: dict) -> str:
 	skills = [s for s in (card.get("skills") or {}).get("items") or [] if s]
 	if skills:
 		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	# F1: every skill in full, as the web card shows it folded.
+	texts = card.get("skill_texts") or {}
+	for skill in texts.get("items") or []:
+		if not isinstance(skill, dict):
+			continue
+		lines.append(f"Skill {esc(skill.get('name'))}: {esc(skill.get('description'))}")
+		if skill.get("body"):
+			lines.append(esc(skill["body"]))
 	for routine in card.get("routines") or []:
 		if not isinstance(routine, dict):
 			continue
 		when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
 		lines.append(f"Routine: {esc(routine.get('title'))}{when}")
 		lines += [f"  {esc(step)}" for step in routine.get("steps") or []]
+		lines += [f"  {esc(line)}" for line in routine.get("details") or []]
+		if routine.get("raw"):
+			lines.append(f"  Other settings: {esc(routine['raw'])}")
 		lines.append("  Asks you first" if routine.get("ask_first") else "  Runs without asking")
 	if card.get("routines"):
 		lines.append("Routines are saved switched off.")
