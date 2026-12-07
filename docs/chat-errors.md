@@ -730,10 +730,12 @@ Rules worth knowing:
 - `done_at` on `Jarvis Chat Turn` now has a search index, so the failed-turn scan
   is an index range read. It needs `bench migrate` (v15 and v16).
 - Migrate pending: the site serves jarvis code whose DocTypes and patches it has
-  not migrated to (`bench migrate` did not run or did not finish). Each push
-  first calls `jarvis.schema_state.report_if_pending`, which buffers ONE row
-  (error code `migrate_pending`, route `schema/<code fingerprint>`) once the state
-  has lasted 30 minutes. Meanwhile the catalog snapshot write, the suggested
+  not migrated to (`bench migrate` did not run, did not finish, or skipped a
+  jarvis patch with `--skip-failing`). Each push run first calls
+  `jarvis.schema_state.report_if_pending`, ahead of the push's own gates, which
+  buffers ONE row (error code `migrate_pending`, route `schema/<code fingerprint>`)
+  once the state has lasted 30 minutes; with `jarvis_error_capture_off` it buffers
+  nothing. Meanwhile the catalog snapshot write, the suggested
   replies job and the connected-apps prompt line are skipped instead of failing
   on every run. Check a site with
   `bench --site <site> execute jarvis.schema_state.status`.

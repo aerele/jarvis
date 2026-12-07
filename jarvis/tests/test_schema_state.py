@@ -6,6 +6,7 @@ Several tests commit (the reporter commits its own writes, and dropping a column
 DDL), so each one puts the stamp, the pending state and the buffer rows back."""
 
 import json
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -17,6 +18,27 @@ from jarvis.error_push import _state_get, _state_set
 
 OTHER = "0123456789abcdef"
 MSG = "Jarvis Chat Message"
+
+
+@contextmanager
+def migrating():
+	"""Inside ``bench migrate``, where ``after_migrate`` runs."""
+	before = frappe.flags.in_migrate
+	frappe.flags.in_migrate = True
+	try:
+		yield
+	finally:
+		frappe.flags.in_migrate = before
+
+
+def stamp() -> bool:
+	with migrating():
+		return schema_state.stamp()
+
+
+def after_migrate() -> None:
+	with migrating():
+		schema_state.after_migrate()
 
 
 def _pending_rows() -> list:
@@ -60,7 +82,7 @@ class TestCheck(SchemaStateCase):
 		self.assertGreater(len(schema_state._doctype_files()), 50)
 
 	def test_a_migrated_site_is_not_pending(self):
-		schema_state.stamp()
+		self.assertTrue(stamp())
 		self.assertFalse(schema_state.migrate_pending())
 		self.assertEqual(schema_state.read_stamp()["history"][0], schema_state.code_fingerprint())
 
@@ -76,7 +98,7 @@ class TestCheck(SchemaStateCase):
 
 	def test_stamp_keeps_a_bounded_history(self):
 		self.stamp_other(history=[f"{i:016x}" for i in range(40)])
-		schema_state.stamp()
+		self.assertTrue(stamp())
 		history = schema_state.read_stamp()["history"]
 		self.assertEqual(len(history), schema_state.HISTORY_MAX)
 		self.assertEqual(history[:2], [schema_state.code_fingerprint(), OTHER])
@@ -110,9 +132,38 @@ class TestCheck(SchemaStateCase):
 		self.stamp_other()
 		_state_set(schema_state.PENDING_KEY, json.dumps({"fingerprint": "x", "since": "2026-11-15"}))
 		self.assertTrue(schema_state.migrate_pending())
-		schema_state.after_migrate()
+		after_migrate()
 		self.assertFalse(schema_state.migrate_pending())
 		self.assertEqual(_state_get(schema_state.PENDING_KEY), "")
+
+	def test_no_stamp_outside_a_migrate_or_an_install(self):
+		self.stamp_other()
+		self.assertFalse(schema_state.stamp())
+		self.assertEqual(schema_state.read_stamp()["fingerprint"], OTHER)
+		before = frappe.flags.in_install
+		frappe.flags.in_install = "jarvis"
+		try:
+			schema_state.after_install()
+		finally:
+			frappe.flags.in_install = before
+		self.assertEqual(schema_state.read_stamp()["fingerprint"], schema_state.code_fingerprint())
+
+	def test_no_stamp_while_a_patch_is_skipped_or_missing(self):
+		"""``bench migrate --skip-failing`` logs the failed patch as skipped and still
+		runs after_migrate: the code stays pending."""
+		patches = frappe.get_all(
+			"Patch Log", filters={"patch": ("like", "jarvis.patches.%"), "skipped": 0}, pluck="patch", limit=2
+		)
+		self.assertEqual(len(patches), 2)
+		self.assertEqual(schema_state.unapplied_patches(), [])
+		self.stamp_other()
+		frappe.db.set_value("Patch Log", {"patch": patches[0]}, "skipped", 1, update_modified=False)
+		frappe.db.delete("Patch Log", {"patch": patches[1]})
+		self.assertEqual(sorted(schema_state.unapplied_patches()), sorted(patches))
+		self.assertFalse(stamp())
+		after_migrate()
+		self.assertEqual(schema_state.read_stamp()["fingerprint"], OTHER)
+		self.assertTrue(schema_state.migrate_pending())
 
 	def test_hooks(self):
 		self.assertEqual(hooks.after_migrate[0], "jarvis.schema_state.after_migrate")
@@ -144,7 +195,7 @@ class TestCatalogSnapshot(SchemaStateCase):
 
 	def test_missing_doctype_logs_when_not_pending(self):
 		"""Control: the simulation reproduces the production error."""
-		schema_state.stamp()
+		self.assertTrue(stamp())
 		self.drop_snapshot_doctype()
 		result, log_error = self.refresh()
 		self.assertEqual(result, self.PAYLOAD)
@@ -224,7 +275,7 @@ class TestReport(SchemaStateCase):
 			self.assertEqual(len(_pending_rows()), 2)
 
 			# Migrate completes: nothing more, and the state is forgotten.
-			schema_state.after_migrate()
+			after_migrate()
 			schema_state.report_if_pending()
 		self.assertEqual(len(_pending_rows()), 2)
 		self.assertEqual(_state_get(schema_state.PENDING_KEY), "")
@@ -241,14 +292,61 @@ class TestReport(SchemaStateCase):
 		schema_state.report_if_pending()
 		self.assertEqual(len(_pending_rows()), 1)
 
+	def test_a_failed_check_leaves_the_state_alone(self):
+		"""A check that fails reads as not pending for the guards, but must not wipe
+		"since" and "reported" (that restarted the clock and allowed a second record)."""
+		self.stamp_other()
+		state = {
+			"fingerprint": schema_state.code_fingerprint(),
+			"since": "2026-11-15 19:02:00",
+			"reported": 1,
+		}
+		_state_set(schema_state.PENDING_KEY, json.dumps(state))
+		with patch.object(schema_state, "_evaluate", side_effect=RuntimeError("db blip")):
+			self.assertFalse(schema_state.migrate_pending())
+			schema_state.report_if_pending()
+		self.assertEqual(json.loads(_state_get(schema_state.PENDING_KEY)), state)
+		schema_state.reset_memo()
+		with patch.object(schema_state, "REPORT_AFTER_MIN", 0):
+			schema_state.report_if_pending()
+		self.assertEqual(_pending_rows(), [])
+
+	def test_capture_off_keeps_the_state_but_buffers_nothing(self):
+		self.stamp_other()
+		with (
+			patch.object(schema_state, "REPORT_AFTER_MIN", 0),
+			patch.object(api_errors, "capture_off", return_value=True),
+		):
+			schema_state.report_if_pending()
+		self.assertEqual(_pending_rows(), [])
+		state = json.loads(_state_get(schema_state.PENDING_KEY))
+		self.assertEqual((state["fingerprint"], state["reported"]), (schema_state.code_fingerprint(), 0))
+
 	def test_a_migrated_site_reports_nothing(self):
-		schema_state.stamp()
+		self.assertTrue(stamp())
 		with patch.object(schema_state, "REPORT_AFTER_MIN", 0):
 			schema_state.report_if_pending()
 		self.assertEqual(_pending_rows(), [])
 
 	def test_the_record_is_an_error_on_the_exception_lane(self):
 		self.assertEqual(error_push._lane_of("schema"), {"kind": "exception", "severity": "error"})
+
+	def test_a_tenant_admin_cannot_hear_still_records(self):
+		"""Not onboarded, or backing off after an outage: the push stops at its gates,
+		but the pending state and the record are kept for when it can send."""
+		self.stamp_other()
+		for gate in ({"_admin_configured": False}, {"_backing_off": True}):
+			with (
+				patch.object(
+					error_push, "_admin_configured", return_value=gate.get("_admin_configured", True)
+				),
+				patch.object(error_push, "_backing_off", return_value=gate.get("_backing_off", False)),
+				patch.object(schema_state, "REPORT_AFTER_MIN", 0),
+				patch.object(error_push, "_do_push") as do_push,
+			):
+				error_push.push_error_rollup()
+			do_push.assert_not_called()
+		self.assertEqual(len(_pending_rows()), 1)
 
 	def test_the_push_reports_before_it_collects(self):
 		calls = []
