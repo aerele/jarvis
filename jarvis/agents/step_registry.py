@@ -58,7 +58,7 @@ NAMES_RULE = "names_and_numbers_from_input"
 # Check steps: their output is the items of their input that passed, one to one.
 CHECK_STEPS = ("check.rule", "check.exists")
 # The field types that hold a number (``keep_if`` compares only these).
-NUMBER_FIELD_TYPES = ("Currency", "Float", "Int", "Long Int", "Percent")
+NUMBER_FIELD_TYPES = ("Currency", "Float", "Int", "Long Int", "Percent", "Rating", "Duration", "Check")
 # check.exists: at most this many record field and item key pairs.
 MAX_MATCH_PAIRS = 3
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
