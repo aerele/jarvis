@@ -244,17 +244,22 @@ def rotate_dormant_sessions() -> dict:
 
 
 def _report_unanswered_deletes(summary: dict) -> None:
-	"""One Error Log when deletes timed out and the run got nowhere: none succeeded, or
-	the run hit its deadline (slow keys re-selected first every hour would starve it).
+	"""One Error Log when deletes timed out or were refused as busy and the run got
+	nowhere: none succeeded, or the run hit its deadline (slow keys re-selected first
+	every hour would starve it).
 
 	A timed-out delete usually still finishes in the agent, and the next run confirms
-	it as "not found", so a timeout alone is not logged per key."""
+	it as "not found"; a busy refusal ("changed before deletion") is retried by the next
+	run. Neither is logged per key, so this one aggregated log is the only trace of a
+	key the agent refuses every hour."""
+	timeouts = summary["timeouts"]
+	busy = summary.get("busy", 0)
 	done = summary["sessions_freed"] + summary["empty_reaped"] + summary["orphans_reaped"]
-	if summary["timeouts"] and (not done or summary.get("stopped") == "deadline"):
+	if (timeouts + busy) and (not done or summary.get("stopped") == "deadline"):
 		frappe.log_error(
-			title="session_lifecycle: sessions.delete timed out",
+			title="session_lifecycle: sessions.delete timed out or busy",
 			message=(
-				f"{summary['timeouts']} delete(s) timed out, {done} succeeded, "
+				f"{timeouts} delete(s) timed out, {busy} refused as busy, {done} succeeded, "
 				f"run stopped: {summary.get('stopped') or 'no'}."
 			),
 		)
