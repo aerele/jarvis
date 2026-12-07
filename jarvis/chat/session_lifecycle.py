@@ -207,6 +207,7 @@ def rotate_dormant_sessions() -> dict:
 		"skipped": 0,
 		"errors": 0,
 		"timeouts": 0,
+		"busy": 0,
 	}
 	budget = BATCH_MAX
 	deadline = time.monotonic() + SWEEP_DEADLINE_S
@@ -505,6 +506,8 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 
 	- Already gone: success (self-heals a crash between delete and commit).
 	- Timed out: counted, not logged per key; it usually finishes in the agent anyway.
+	- The session changed while it was being deleted (the agent says "Retry"): counted,
+	  not logged; the next run tries it again.
 	- The agent cannot be reached at all: one Error Log, then the run stops, because
 	  every other key would fail the same way.
 	- Anything else (the refusal to delete the main session): one Error Log for the key.
@@ -525,6 +528,9 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 			return True
 		if kind == "timeout":
 			summary["timeouts"] += 1
+			return False
+		if kind == "busy":
+			summary["busy"] = summary.get("busy", 0) + 1
 			return False
 		frappe.log_error(
 			title="session_lifecycle: sessions.delete failed",
@@ -551,10 +557,15 @@ _BARE_ROUTE_REFUSAL = re.compile(r"refused \(http (401|404|405)\)\.")
 
 
 def _delete_failure_kind(message: str) -> str:
-	"""Sort a sessions.delete failure: gone, timeout, unreachable or other."""
+	"""Sort a sessions.delete failure: gone, busy, timeout, unreachable or other."""
 	text = message.lower()
 	if "not found" in text or "unknown session" in text:
 		return "gone"
+	# The agent refuses a delete when the session was written to after the sweep listed
+	# it ("Session ... changed before deletion. Retry."). Nothing is wrong: the session
+	# was just in use, and the next hourly run asks again.
+	if "changed before deletion" in text:
+		return "busy"
 	if any(marker in text for marker in _UNREACHABLE_MARKERS) or _BARE_ROUTE_REFUSAL.search(text):
 		return "unreachable"
 	if "timed out" in text:
