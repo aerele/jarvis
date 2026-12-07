@@ -4078,6 +4078,7 @@ def _dispatch_and_wrap(
 	provenance: str = "chat",
 	provenance_name: str = "",
 	precheck=None,
+	trial: bool = False,
 ) -> dict:
 	"""Dispatch + translate exceptions into the ``{ok, data}`` / ``{ok, error}``
 	envelope + audit write tools. This is the shared core of ``_run_tool``'s
@@ -4103,7 +4104,12 @@ def _dispatch_and_wrap(
 
 	``precheck`` (a guarded structure write's checks, run again under its lock) runs
 	first, inside the same translation and audit: what it raises is this call's
-	failure, and the tool is never dispatched."""
+	failure, and the tool is never dispatched.
+
+	``trial`` (a routine's check before its card, ``trial_write``): the same dispatch and the
+	same error translation, but nothing is recorded: no audit line, no Agent Write row, no
+	activity event, no server-error buffer entry. The caller runs it inside the preview
+	sandbox, which undoes the database; those sinks are the ones a rollback cannot undo."""
 	mark = _msglog_mark()
 	sp = f"jarvis_{frappe.generate_hash(length=10)}" if is_write else None
 	if sp:
@@ -4140,7 +4146,7 @@ def _dispatch_and_wrap(
 		if _is_private_app_learning_tool(tool):
 			envelope = {"ok": False, "error": _app_learning_safe_error(tool)}
 		if envelope is None:  # unexpected - audit then re-raise to Frappe (500)
-			if is_write:
+			if is_write and not trial:
 				audit.record(
 					tool=tool,
 					args=_app_learning_audit_args(tool, args),
@@ -4179,7 +4185,7 @@ def _dispatch_and_wrap(
 					clear_realtime_log()
 				else:
 					frappe.local._realtime_log = saved_realtime
-		if is_write:
+		if is_write and not trial:
 			err_obj = envelope["error"]
 			audit.record(
 				tool=tool,
@@ -4214,17 +4220,18 @@ def _dispatch_and_wrap(
 			_record_read_failure(tool, args, envelope)
 		# The agent got {ok: false}, a 200, so no other error lane sees it. Placed
 		# after every rollback above so the row rides the envelope's commit.
-		from jarvis import api_errors
+		if not trial:
+			from jarvis import api_errors
 
-		api_errors.record_tool_failure(tool, _app_learning_safe_error(tool, envelope.get("error")))
-		frappe.local.jarvis_tool_failure_recorded = True
+			api_errors.record_tool_failure(tool, _app_learning_safe_error(tool, envelope.get("error")))
+			frappe.local.jarvis_tool_failure_recorded = True
 		return envelope
 	if sp:
 		try:
 			frappe.db.release_savepoint(sp)
 		except Exception:
 			pass
-	if is_write:
+	if is_write and not trial:
 		_record_tool_audit(tool, args, data)
 		# Manager audit: a dispatched write (one metadata-only row; bulk collapses
 		# to one row + bulk_count). Own savepoint, never commits. Use envelope_ok
@@ -4246,8 +4253,9 @@ def _dispatch_and_wrap(
 		)
 	# Activity events (plan 4.3(1)): after the savepoint release, so they ride the
 	# envelope's commit like the Agent Write row above.
-	_record_tool_activity(tool, args, data, is_write=is_write)
-	if not envelope_ok(tool, {"ok": True, "data": data}):
+	if not trial:
+		_record_tool_activity(tool, args, data, is_write=is_write)
+	if not trial and not envelope_ok(tool, {"ok": True, "data": data}):
 		# A connector call that dispatched but answered {ok: false} inside its own
 		# envelope: the agent got a failure under an outer ok:true, so no failure
 		# branch above saw it.
@@ -4270,6 +4278,7 @@ def dispatch_confirmed(
 	allow_risky: bool = False,
 	uncarded: bool = False,
 	conversation: str | None = None,
+	trial: bool = False,
 ) -> dict:
 	"""Execute a confirmed gated write. Public seam used by ``confirm_tool``
 	AFTER ``pending_confirm.consume`` has validated owner + single-use. Runs
@@ -4300,7 +4309,12 @@ def dispatch_confirmed(
 	before the claim):
 	any other caller gets the structure refusal. Its checks run again under the lock,
 	the ALTER waits only a few seconds for the table, a refusal by the database is
-	enveloped in plain words, and its failure is never fixable (E3)."""
+	enveloped in plain words, and its failure is never fixable (E3).
+
+	``trial`` (``trial_write``, a routine checking a change before it asks): every guard and
+	the dispatch run as they do for the real write, but no audit line, Agent Write row,
+	activity event or refusal row is recorded. Only ``trial_write`` passes it, inside the
+	preview sandbox."""
 	from jarvis.connectors import approval as connector_approval
 	from jarvis.tools import _guarded_structure, _write_risk
 
@@ -4317,7 +4331,9 @@ def dispatch_confirmed(
 	try:
 		risk = _write_risk.check(tool, args, guarded=allow_risky)
 	except WriteRefusedError as e:
-		return _refuse_risky_write(tool, args, e, provenance=provenance, provenance_name=provenance_name)
+		return _refuse_risky_write(
+			tool, args, e, provenance=provenance, provenance_name=provenance_name, trial=trial
+		)
 	guarded = _guarded_structure.handler_for(risk, args)
 	# Its form's lock must be held (the card's own confirm), and the call must be in
 	# the exact form the park sealed: a doctype in another letter case would still
@@ -4328,7 +4344,7 @@ def dispatch_confirmed(
 	):
 		refusal = _write_risk.refusal_of(tool, args)
 		return _refuse_risky_write(
-			tool, args, refusal, provenance=provenance, provenance_name=provenance_name
+			tool, args, refusal, provenance=provenance, provenance_name=provenance_name, trial=trial
 		)
 	if tool == "run_import" and risk == "sensitive":
 		# Also at Confirm: an import parked before this rule (its card sampled a few
@@ -4363,6 +4379,7 @@ def dispatch_confirmed(
 				provenance=provenance,
 				provenance_name=provenance_name,
 				precheck=guarded.check if guarded is not None else None,
+				trial=trial,
 			)
 		except Exception as e:
 			# The ALTER was refused for row size (MariaDB 1118): the known way for a
@@ -4376,7 +4393,7 @@ def dispatch_confirmed(
 	# One line per sensitive record the card's allow actually let through (none when
 	# a confirmed call touched nothing sensitive).
 	outcome = "applied" if result.get("ok") else "failed"
-	for doctype, name in state.admitted:
+	for doctype, name in [] if trial else state.admitted:
 		_write_risk.log_line(
 			risk if guarded is not None else "sensitive",
 			doctype,
@@ -4386,6 +4403,17 @@ def dispatch_confirmed(
 			provenance=provenance,
 		)
 	return result
+
+
+def trial_write(tool: str, args: dict, run: str = "") -> dict:
+	"""A routine run's write, tried and recorded nowhere: the envelope ``runner._write`` would
+	get for the same call, with no audit line, row or event. The CALLER must hold the preview
+	sandbox (``steps.trial.check``) so the database, the queued jobs and the after-commit
+	callbacks are undone; this runs the one write inside it, as the session user, through
+	the same guards (``dispatch_confirmed``, uncarded)."""
+	return dispatch_confirmed(
+		tool, args, provenance="auto_apply", provenance_name=run, uncarded=True, trial=True
+	)
 
 
 def _level_method_refusal(args) -> str | None:
@@ -4449,10 +4477,17 @@ _FENCED_TOOLS = frozenset({"create_doc", "update_doc"})
 
 
 def _refuse_risky_write(
-	tool: str, args: dict, e: WriteRefusedError, *, provenance: str = "chat", provenance_name: str = ""
+	tool: str,
+	args: dict,
+	e: WriteRefusedError,
+	*,
+	provenance: str = "chat",
+	provenance_name: str = "",
+	trial: bool = False,
 ) -> dict:
 	"""Refuse a write the risk guard will not run: the refusal envelope, the audit
-	line, and a ``refused`` row in Jarvis Agent Write (E4). Nothing is dispatched."""
+	line, and a ``refused`` row in Jarvis Agent Write (E4). Nothing is dispatched. A trial
+	gets the envelope only: nothing is recorded."""
 	from jarvis import agent_audit
 	from jarvis.tools import _write_risk
 
@@ -4460,6 +4495,8 @@ def _refuse_risky_write(
 	# Never fixable, said on the envelope as the refusals of a save are
 	# (``_translate_write_error``): a refusal is not corrected by changing a value.
 	env["error"]["kind"] = "not_fixable"
+	if trial:
+		return env
 	doctype, name = _write_risk.first_risky_target(tool, args)
 	risk = "structure" if e.code == "structure_refused" else "sensitive"
 	extra = {}
