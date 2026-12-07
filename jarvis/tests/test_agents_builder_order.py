@@ -19,11 +19,11 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.agents import app_step_guide, builder, self_routines, step_registry
+from jarvis.agents import app_step_guide, builder, routine_store, self_routines, step_registry, telegram_cards
 from jarvis.chat import agent_persona
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_builder_outside import TITLE, OutsideCase
-from jarvis.tests.test_agents_builder_routine_update import NOTE_STEPS
+from jarvis.tests.test_agents_builder_routine_update import NOTE_STEPS, UpdateCase
 
 ROUTINE = "Jarvis Routine"
 
@@ -193,7 +193,8 @@ class TestTheFirstAskIsBuilt(FrappeTestCase):
 	def test_the_persona_says_no_sample_is_needed(self):
 		self.assertEqual(
 			agent_persona.ROUTINE_WHEN,
-			'"When X, do Y" is a routine to build now. Never ask for a sample: its text comes when it runs.',
+			'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
+			"or records for an example, and never ask for one: it comes when it runs.",
 		)
 
 	def test_the_guide_says_build_now_and_no_sample(self):
@@ -207,6 +208,72 @@ class TestTheFirstAskIsBuilt(FrappeTestCase):
 		body = (base_skills.DIR / "missing-facts" / "SKILL.md").read_text(encoding="utf-8")
 		self.assertIn("Build the routine now", body)
 		self.assertIn("never ask for a sample", body)
+
+
+class TestAWhenAskIsNotSearchedFirst(FrappeTestCase):
+	"""FA1 (live demo 5): the Gmail app was connected, and the exact ask searched the mailbox three
+	times and asked for a forward. Every text the model reads says the same short thing."""
+
+	def test_the_persona_names_the_searches_it_forbids(self):
+		self.assertIn("Never search mail, apps or records for an example", agent_persona.ROUTINE_WHEN)
+		self.assertIn('"When", "whenever" or "every time X, do Y"', agent_persona.ROUTINE_WHEN)
+
+	def test_the_per_turn_note_is_plain_text_with_no_bracket(self):
+		note = agent_persona.WHEN_NOTE
+		self.assertEqual(
+			note,
+			"a when ask (when, whenever, every time X, do Y) is a routine: build it now. Search no mail, "
+			"apps or records for an example and ask for none: it comes when the routine runs",
+		)
+		self.assertFalse(set(note) & set("[]`"))
+
+	def test_the_always_on_skill_does_not_send_a_when_ask_to_the_records(self):
+		from jarvis.agents import base_skills
+
+		body = (base_skills.DIR / "missing-facts" / "SKILL.md").read_text(encoding="utf-8")
+		self.assertIn("never search mail, apps or records for an example", body)
+		self.assertIn('Not for a "when X happens, do Y" ask', body)
+
+	def test_the_guide_says_no_search_for_a_sample(self):
+		self.assertIn("never search a mailbox, an app or records for one", app_step_guide.GUIDE["when"])
+
+
+class TestAChangeCardSaysSavingSwitchesItOff(UpdateCase):
+	"""FA2 (live demo 5): the card said "It is on now. Test it again, then switch it on." for a
+	routine that the change then saved OFF. The words are plain and only for a routine that is on."""
+
+	def test_the_line_is_exact_and_on_the_card_while_the_routine_is_on(self):
+		self.assertEqual(builder.SAVING_SWITCHES_OFF, "Saving switches it off. Test it, then switch it on.")
+		routine_store.set_enabled(self.name, True, owner=OWNER)
+		card, _sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertEqual(card["will"].count(builder.SAVING_SWITCHES_OFF), 1)
+		self.assertTrue(card["on_now"])
+
+	def test_a_change_of_a_routine_that_is_off_has_no_such_line(self):
+		card, _sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertNotIn(builder.SAVING_SWITCHES_OFF, card["will"])
+		self.assertFalse(card["on_now"])
+
+	def test_the_fixed_it_is_on_now_text_is_never_fed(self):
+		routine_store.set_enabled(self.name, True, owner=OWNER)
+		card, _sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
+		)
+		self.assertFalse(card.get("was_on"))
+		text = telegram_cards.self_card_text(card)
+		self.assertIn(builder.SAVING_SWITCHES_OFF, text)
+		self.assertNotIn("It is on now", text)
+
+	def test_a_new_routine_has_no_such_line(self):
+		card, _sealed, _token = self.parked(
+			"save_routine", {"agent": self.agent.name, "title": "Fresh", "steps": NOTE_STEPS}
+		)
+		self.assertNotIn(builder.SAVING_SWITCHES_OFF, card["will"])
+		self.assertFalse(card["on_now"])
 
 
 class TestASecondRoutineOfTheSameDesign(OutsideCase):

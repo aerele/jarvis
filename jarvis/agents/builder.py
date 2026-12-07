@@ -1057,6 +1057,10 @@ UPDATE_FROM_WEBHOOK = (
 # An update that turns "ask first" off: the card says so plainly (as the own-chat by_itself card).
 ASK_FIRST_OFF = "It asks you first now. After this change it runs by itself. " + self_routines.BY_ITSELF_MEANS
 UPDATED = "Changed and switched off."
+# FA2: shown on the change card when the routine is on now. The renderers show a fixed "It is on
+# now. Test it again, then switch it on." for the key ``was_on``, which read as "it stays on" (live
+# demo 5), so the card no longer sends ``was_on``: it sends ``on_now`` and this line in ``will``.
+SAVING_SWITCHES_OFF = "Saving switches it off. Test it, then switch it on."
 # What an update keeps unless the call names it again.
 _UPDATE_FIELDS = [
 	"name",
@@ -2125,6 +2129,8 @@ def _routine_card(user: str, call: dict) -> dict:
 		# Reads never ask: the setting is shown only for a routine that changes data.
 		wills.append(changes + ".")
 	target = draft["target"]
+	on_now = bool(target and cint(target.enabled))
+	shown = [*wills, SAVING_SWITCHES_OFF] if on_now else wills
 	return {
 		"kind": "routine",
 		# An update (``routine`` named) changes that routine: the card names it and what it was.
@@ -2136,7 +2142,9 @@ def _routine_card(user: str, call: dict) -> dict:
 		# Before and after of what the update changes (title, when, changes, steps), so a wrong
 		# day or a dropped "ask first" is visible before Confirm.
 		"diff": _update_diff(target, values, draft["steps"]) if target else [],
-		"was_on": bool(target and cint(target.enabled)),
+		# No ``was_on``: both renderers turn it into "It is on now. Test it again, then switch it
+		# on." (FA2). ``on_now`` is for a client that wants the fact; the plain line is in ``will``.
+		"on_now": on_now,
 		# Shown whatever the steps are: the next card has nothing else to compare against.
 		"ask_first_off": bool(target and cint(target.ask_first) and not values["ask_first"]),
 		"title": values["title"],
@@ -2145,7 +2153,7 @@ def _routine_card(user: str, call: dict) -> dict:
 		"agent_owner": owner,
 		"trigger": _trigger_card(values),
 		"steps": [_card_step(n, row, draft["steps"]) for n, row in enumerate(draft["steps"], start=1)],
-		"will": wills,
+		"will": shown,
 		"changes": changes if len(wills) else "",
 		"max_items": MAX_ITEMS,
 		"max_model_calls": MAX_MODEL_CALLS,

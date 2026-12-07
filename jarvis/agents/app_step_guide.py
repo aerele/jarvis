@@ -95,7 +95,8 @@ GUIDE = {
 	"when": (
 		"The person wants something made from text that comes from outside: an order in a mail, a "
 		"web form, a message from an app. Use these steps, never a schedule that checks a mailbox. "
-		"Build it now: never ask for a sample mail. The text comes later, when the web call is made."
+		"Build it now: never ask for a sample mail, and never search a mailbox, an app or records for one. "
+		"The text comes later, when the web call is made."
 	),
 	"start": (
 		"Web call: trigger {type: 'webhook', fields: ['sender', 'subject', 'body']}. fields are the "

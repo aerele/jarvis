@@ -134,8 +134,18 @@ ROUTINE_FIRST = "Run by name: check your routines first."
 # card in words" reaches the model in every clean propose_routine answer (builder.SAVE_NEXT).
 # Live demo 4 (2026-12-07): the exact ask still got "paste the order mail" in 5 runs of 5; the second
 # sentence says no sample is needed (BO2). The skill base-missing-facts says it too.
+# Live demo 5 (2026-12-07): with the Gmail app connected, the same ask searched the mailbox three
+# times and asked for a forward (the per-turn apps line invites a search). The rule now names the
+# searches and the same words ride in the per-turn note (``WHEN_NOTE``), nearer the message.
 ROUTINE_WHEN = (
-	'"When X, do Y" is a routine to build now. Never ask for a sample: its text comes when it runs.'
+	'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
+	"or records for an example, and never ask for one: it comes when it runs."
+)
+# FA1: the per-turn form, in the note about who is chatting. It comes after the apps line and
+# nearer the person's words, so it wins over "you can use these apps". Plain words, no brackets.
+WHEN_NOTE = (
+	"a when ask (when, whenever, every time X, do Y) is a routine: build it now. Search no mail, "
+	"apps or records for an example and ask for none: it comes when the routine runs"
 )
 # BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
 # the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
@@ -800,6 +810,7 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 	row = frappe.db.get_value(user_agents.DOCTYPE, {"agent_id": agent_id}, "*", as_dict=True)
 	if not row:
 		return ""
+	routines = user_agents.ROUTINE_TOOLS[0] in user_agents.effective_tools(row)
 	if row.owner == person:
 		who = "you are talking to your owner, who can change your settings with the gear in your panel"
 	else:
@@ -818,10 +829,11 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 			f"; their Telegram is {'linked' if is_linked else 'not linked'}. "
 			f"Where a routine's message arrives, say: {sentence}"
 		)
-	elif user_agents.ROUTINE_TOOLS[0] in user_agents.effective_tools(row):
+	elif routines:
 		sentence = ARRIVES_OFF_OWNER if row.owner == person else ARRIVES_OFF_SHARED
 		linked = f"; Telegram is off for this agent. Where a routine's message arrives, say: {sentence}"
-	return who + linked + _suggest_note(agent_id, person, (row.visibility or "") == "Shared")
+	when = f"; {WHEN_NOTE}" if routines else ""
+	return who + linked + when + _suggest_note(agent_id, person, (row.visibility or "") == "Shared")
 
 
 def _suggest_note(agent_id: str, person: str, shared: bool = False) -> str:

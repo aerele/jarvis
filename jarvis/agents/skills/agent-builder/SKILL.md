@@ -93,7 +93,8 @@ A routine is a list of steps the agent runs as the person. Routines are saved OF
 
 For the steps and their settings, I first call `jarvis__propose_routine(agent=...)`
 with no steps. Its `outside_text` shows an order or other text from outside (a mail, a
-web form): a web call start, then the match steps and a draft. Never a mailbox check.
+web form): a web call start, then the match steps and a draft. Never a mailbox check, and never a
+search of mail, apps or records for an example first: the text comes when the routine runs.
 
 Rules I follow:
 

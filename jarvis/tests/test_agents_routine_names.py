@@ -164,7 +164,8 @@ class TestPersonaRule(FrappeTestCase):
 		# test_agents_self_knowledge.
 		self.assertEqual(
 			agent_persona.ROUTINE_WHEN,
-			'"When X, do Y" is a routine to build now. Never ask for a sample: its text comes when it runs.',
+			'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
+			"or records for an example, and never ask for one: it comes when it runs.",
 		)
 		with SiteOffers():
 			with_routines = framework_of(stand_in(routines_enabled=1))

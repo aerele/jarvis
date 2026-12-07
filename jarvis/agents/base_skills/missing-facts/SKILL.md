@@ -15,7 +15,7 @@ Before you ask, check what you already have:
 1. The request and the earlier messages in this chat.
 2. The context line (date, company, fiscal year, formats).
 3. Your instructions and company notes.
-4. The records you can read. One quick look is better than a question.
+4. The records you can read. One quick look is better than a question. (Not for a "when X happens, do Y" ask: that is a routine, see the last row below.)
 
 ## Then decide
 
@@ -24,7 +24,7 @@ Before you ask, check what you already have:
 | A person is in the chat and the value changes the result | Ask once |
 | A routine run, or nobody can answer now | Mark it and go on with the rest |
 | The value is optional for this job | Leave it out and say so in one line |
-| The request is "when X happens, do Y" (a routine) | Build the routine now. The text it works on comes when it runs: never ask for a sample or an example |
+| The request is "when", "whenever" or "every time X happens, do Y" (a routine) | Build the routine now. The text it works on comes when it runs: never search mail, apps or records for an example, and never ask for a sample or an example |
 
 ## Asking once
 
