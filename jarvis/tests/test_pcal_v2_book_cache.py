@@ -12,7 +12,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
-from freezegun import freeze_time
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -45,9 +44,6 @@ class TestPcalV2BookCache(TestCase):
 		self.addCleanup(metrics._reset_queue)
 		self.addCleanup(self._clear_company, self.company)
 		self.addCleanup(self._clear_company, self.other)
-		clock = freeze_time(_NOW)
-		clock.start()
-		self.addCleanup(clock.stop)
 		self.fingerprint = patch.object(formats, "settings_fp", return_value=_FP)
 		self.fingerprint.start()
 		self.addCleanup(self.fingerprint.stop)
@@ -58,8 +54,9 @@ class TestPcalV2BookCache(TestCase):
 		self.assertTrue(callable(OpenFixtures.open_build))
 
 	def test_result_computed_before_bump_never_ready(self):
-		from jarvis.tests.pcal_v2_open_fixtures import OpenFixtures
+		from jarvis.tests.pcal_v2_open_fixtures import OpenFixtures, freeze_site_time
 
+		self.enterContext(freeze_site_time(_NOW, state, book_month))
 		fx = OpenFixtures(self.company)
 		self.addCleanup(self._clear_company, fx.company)
 		self.addCleanup(self._clean_fixture, fx)

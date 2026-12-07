@@ -857,7 +857,7 @@ class TestReset(CacheCase):
 
 	def test_it_is_a_whitelisted_post(self):
 		self.assertIn(cache.reset, frappe.whitelisted)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[cache.reset], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[cache.reset]), ["POST"])
 
 
 class TestTickOnTheRealSwitch(CacheCase):

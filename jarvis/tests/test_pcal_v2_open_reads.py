@@ -14,7 +14,15 @@ from uuid import uuid4
 import frappe
 
 from jarvis.payment_calendar import read_log
-from jarvis.payment_calendar.open_index import change_sources, metrics, reconcile, state
+from jarvis.payment_calendar.open_index import (
+	book_month,
+	change_sources,
+	delta,
+	metrics,
+	reconcile,
+	state,
+	writer,
+)
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
 	DOCTYPE_OPEN_DAY,
@@ -34,6 +42,7 @@ SIDE = "Receivable"
 SI = "Sales Invoice"
 PE = "Payment Entry"
 MONTH = date(2026, 12, 1)
+_DELTA_CLOCKS = (book_month, change_sources, delta, state, writer)
 
 
 def ple(name, *, change=CLOCK, voucher_type=SI, against=None):
@@ -51,9 +60,7 @@ class TestOpenReads(TestCase):
 	@classmethod
 	def setUpClass(cls):
 		require_calendar_test_site()
-		cls.clock = freeze_site_time(CLOCK)
-		cls.clock.start()
-		cls.addClassCleanup(cls.clock.stop)
+		cls.enterClassContext(freeze_site_time(CLOCK, *_DELTA_CLOCKS, reconcile, connection_clock=True))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = OpenFixtures(f"_JPC2_{uuid4().hex[:10]}")
@@ -241,7 +248,7 @@ class TestOpenReads(TestCase):
 				calls += 1
 				snap = open_reads.snapshot(self.company, conn=conn)
 				if calls == 1:
-					with freeze_site_time(CLOCK + timedelta(minutes=1)):
+					with freeze_site_time(CLOCK + timedelta(minutes=1), *_DELTA_CLOCKS):
 						self.fx.payment_entry(invoice)
 						frappe.db.commit()
 						self.fx.forked_delta()

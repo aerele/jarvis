@@ -868,7 +868,9 @@ def _item_query(selection, read, item_selection, *, open_list=False, with_select
 
 def _open_term_query(read, source):
 	# The open-item selection already used the stored date.
-	return due_book._term_query(read, source, detail=True).strip().removesuffix(f" WHERE {due_book._DUE_RANGE}")
+	return (
+		due_book._term_query(read, source, detail=True).strip().removesuffix(f" WHERE {due_book._DUE_RANGE}")
+	)
 
 
 def _columns(**overrides):
@@ -876,9 +878,7 @@ def _columns(**overrides):
 
 
 def _project(query, order=None, *, fields=_COLUMNS):
-	columns = ", ".join(
-		f"CAST({field} AS CHAR) AS {field}" if field in _MONEY else field for field in fields
-	)
+	columns = ", ".join(f"CAST({field} AS CHAR) AS {field}" if field in _MONEY else field for field in fields)
 	return f"SELECT {columns} FROM ({query}) AS list_rows" + (f" ORDER BY {order}" if order else "")
 
 
