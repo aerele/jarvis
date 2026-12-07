@@ -130,11 +130,9 @@ ARRIVES_ASK_NOTE = "Where a routine's message arrives: see the note about who yo
 ROUTINE_FIRST = "Run by name: check your routines first."
 # Live demo 3 (2026-12-07): "When a web call sends me an order mail, make a draft" was read as a task
 # for now ("paste the mail") in 2 of 2 runs, and the card was shown in words before the real one.
-ROUTINE_WHEN = (
-	'An ask that starts with "when", "whenever", "every time" or "each time" is a routine to build '
-	"now, not a task for now: never ask for a sample. After a clean check, save it in the same turn: "
-	"that shows the card. Never describe a card in words."
-)
+# Kept short for the persona budget (4500 with web search on). "Save in the same turn, never describe a
+# card in words" reaches the model in every clean propose_routine answer (builder.SAVE_NEXT).
+ROUTINE_WHEN = '"When X, do Y" is a routine to build now.'
 # BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
 # the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
 # the person (owner or not, the suggestions they turned down for 30 days) is in the per-turn note.
