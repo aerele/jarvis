@@ -8,15 +8,10 @@ vi.mock("@/lib/holidayScenes", () => ({ isSceneLoading: () => state.sceneLoading
 
 import {
 	createPreloadErrorHandler,
+	isChunkLoadError,
 	isHolidayChunk,
 	isHolidayPreloadError,
 } from "./preloadGuard.js";
-
-// What the router's own test for a stale chunk looks for (router/index.js).
-const isChunkLoadError = (err) =>
-	/dynamically imported module|Importing a module script failed/i.test(
-		String((err && (err.message || err)) || "")
-	);
 
 const SAFARI = new TypeError("Importing a module script failed.");
 const CHROME_HOLIDAY = new TypeError(
@@ -40,6 +35,22 @@ describe("the holiday chunk matcher", () => {
 		expect(isHolidayChunk(SAFARI)).toBe(false);
 		expect(isHolidayChunk(undefined)).toBe(false);
 		expect(isHolidayChunk({ message: "/assets/not-holiday-x.js" })).toBe(false);
+	});
+});
+
+// Vite's own message when a route's stylesheet 404s after a redeploy (its preload helper).
+const STALE_CSS = new Error(
+	"Unable to preload CSS for /assets/jarvis/frontend/assets/ChatView-AbC123.css"
+);
+
+describe("the stale chunk matcher", () => {
+	it("knows the script and the stylesheet failures of a stale tab", () => {
+		expect(isChunkLoadError(CHROME_ROUTE)).toBe(true);
+		expect(isChunkLoadError(SAFARI)).toBe(true);
+		expect(isChunkLoadError(STALE_CSS)).toBe(true);
+		expect(isChunkLoadError("Loading CSS chunk 12 failed")).toBe(true);
+		expect(isChunkLoadError(new Error("something else"))).toBe(false);
+		expect(isChunkLoadError(undefined)).toBe(false);
 	});
 });
 
@@ -87,6 +98,22 @@ describe("vite:preloadError", () => {
 		expect(recover).toHaveBeenCalledTimes(1);
 	});
 
+	it("recovers a stale stylesheet the same way", () => {
+		const event = fire(handler, STALE_CSS);
+		expect(event.preventDefault).toHaveBeenCalled();
+		expect(recover).toHaveBeenCalledTimes(1);
+	});
+
+	it("lets the failure through when no reload is coming", () => {
+		// The recover guard declined (it reloaded a moment ago, the chunk is really gone).
+		// Swallowing the error would resolve the route to nothing ("Couldn't resolve
+		// component") with no reload to fix it.
+		recover.mockReturnValue(false);
+		const event = fire(handler, CHROME_ROUTE);
+		expect(recover).toHaveBeenCalledTimes(1);
+		expect(event.preventDefault).not.toHaveBeenCalled();
+	});
+
 	it("ignores an event that is not a chunk failure", () => {
 		const event = fire(handler, new Error("something else"));
 		expect(event.preventDefault).not.toHaveBeenCalled();
@@ -103,7 +130,7 @@ describe("router wiring", () => {
 	it("registers the guarded handler for vite:preloadError", () => {
 		const src = fs.readFileSync(path.resolve(__dirname, "index.js"), "utf8");
 		expect(src).toMatch(
-			/addEventListener\(\s*"vite:preloadError",\s*createPreloadErrorHandler\(\{[\s\S]*?isChunkLoadError: _isChunkLoadError/
+			/addEventListener\(\s*"vite:preloadError",\s*createPreloadErrorHandler\(\{[\s\S]*?isChunkLoadError: _isChunkLoadError/,
 		);
 		// One listener only: a second, unguarded one would reload the page anyway.
 		expect(src.match(/addEventListener\(\s*"vite:preloadError"/g).length).toBe(1);
