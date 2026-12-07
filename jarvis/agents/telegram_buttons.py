@@ -8,6 +8,9 @@ that a Submit or Submit all is asked again with a new Yes and No (it is used up 
 submitted, not by the question); its sha256 is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
 rest of the text), so callback data carries nothing else.
 
+BASE-4: ``turn_on`` ([Turn back on] under the message a routine sends when it switches itself off
+after 3 failed runs, ``telegram_turn_on``) rides the letter ``n`` too.
+
 A press reaches the plugin's interactive handler, which calls ``jarvis.api.channel_press``,
 signed with the presser's own direct message key. Every check reads the tables fresh:
 
@@ -46,7 +49,13 @@ DRAFT_LETTER = "n"
 DRAFT_VERBS = ("submit_draft", "submit_all", "confirm_submit", "cancel_submit")
 # Yes and No of one question: one press uses up both, so a press locks both (``_lock_for_press``).
 PAIR_VERBS = ("confirm_submit", "cancel_submit")
-LETTERS = {verb: letter for letter, verb in VERBS.items()} | {v: DRAFT_LETTER for v in DRAFT_VERBS}
+# BASE-4: [Turn back on] on the message of a routine that switched itself off.
+TURN_ON = "turn_on"
+LETTERS = (
+	{verb: letter for letter, verb in VERBS.items()}
+	| {v: DRAFT_LETTER for v in DRAFT_VERBS}
+	| {TURN_ON: DRAFT_LETTER}
+)
 LABELS = {
 	"run_again": "Run again",
 	"run_now": "Run now",
@@ -55,6 +64,7 @@ LABELS = {
 	"submit_all": "Submit all",
 	"confirm_submit": "Yes, submit",
 	"cancel_submit": "No",
+	"turn_on": "Turn back on",
 }
 RUNS = ("run_again", "run_now")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
@@ -171,6 +181,11 @@ def press(signed_key: str, req: dict) -> dict:
 	if refusal:
 		_count_refusal(row.name, "agent")
 		return _release(_reply(refusal))
+	if row.verb == TURN_ON:
+		# BASE-4: single use inside (used up before the switch-on, given back on a refusal).
+		from jarvis.agents import telegram_turn_on
+
+		return telegram_turn_on.press(row, user)
 	if row.verb in DRAFT_VERBS:
 		# STEP-3: asks, confirms and cancels; each decides for itself what is used up.
 		from jarvis.agents import telegram_drafts
@@ -227,8 +242,9 @@ def _show_more(row) -> dict:
 
 
 def _letter_ok(verb: str, letter: str) -> bool:
-	"""The row's verb is the one this letter stands for (``n`` also stands for the draft verbs)."""
-	return verb == VERBS[letter] or (letter == DRAFT_LETTER and verb in DRAFT_VERBS)
+	"""The row's verb is the one this letter stands for (``n`` also stands for the draft verbs
+	and ``turn_on``)."""
+	return verb == VERBS[letter] or (letter == DRAFT_LETTER and verb in (*DRAFT_VERBS, TURN_ON))
 
 
 def _shape_ok(req: dict) -> bool:
@@ -281,9 +297,12 @@ def _agent_refusal(row, user: str) -> str | None:
 		return NEUTRAL
 	if not access.may_use(agent.name, user):
 		return CANNOT
-	if row.verb not in RUNS:
+	if row.verb not in (*RUNS, TURN_ON):
 		return None
-	if not set(user_agents.ROUTINE_TOOLS) <= set(user_agents.effective_tools(agent_row(agent.name))):
+	# switching a routine on needs no routine tools on the agent: it is the person's own switch
+	if row.verb in RUNS and not set(user_agents.ROUTINE_TOOLS) <= set(
+		user_agents.effective_tools(agent_row(agent.name))
+	):
 		return CANNOT
 	owner = frappe.db.get_value("Jarvis Routine", row.routine, ["agent", "routine_owner"], as_dict=True)
 	if not owner or owner.agent != agent.name or owner.routine_owner != user:

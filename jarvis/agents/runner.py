@@ -919,13 +919,16 @@ def _finish(
 		count, notify = False, False
 	switched_off = count and _count_failures(run, status)
 	if switched_off:
-		# One notice on the third failure: the routine is off now (M-114).
-		_notify_switched_off(run, error)
+		# One notice on the third failure: the routine is off now (M-114). With a commit the
+		# Telegram part is the owner's message with buttons, sent below (BASE-4).
+		_notify_switched_off(run, error, channel=not commit)
 	elif status in ("failed", "stopped") and notify:
 		_notify_failure(run, error, label)
 	if commit:
 		_commit()
 		run_reply.tell(run, status, label=label)
+		if switched_off:
+			_tell_switched_off(run, error)
 
 
 def _count_failures(run: str, status: str) -> bool:
@@ -967,20 +970,46 @@ def _count_failures(run: str, status: str) -> bool:
 		return False
 
 
-def _notify_switched_off(run: str, error: str | None) -> None:
-	"""Bell and the linked channel: "<routine> stopped after 3 failed runs. Last error: ...".
-	The bell opens the routine, where the person turns it back on."""
-	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
-	routine = frappe.db.get_value(ROUTINE, row.routine, ["title", "agent"], as_dict=True) or frappe._dict()
-	title = routine.title or row.routine
-	text = _(SWITCHED_OFF).format(title, MAX_FAILED_RUNS, S.plain(error or _("not known")))
+def _notify_switched_off(run: str, error: str | None, *, channel: bool = True) -> None:
+	"""Bell and the routine's group: "<routine> stopped after 3 failed runs. Last error: ...".
+	The bell opens the routine, where the person turns it back on. ``channel`` off: the owner's
+	Telegram message is sent after the commit (``_tell_switched_off``)."""
+	row, title, text = _switched_off_words(run, error)
+	routine = frappe.db.get_value(ROUTINE, row.routine, "agent")
 	_notify(
 		row.run_user,
-		routine.agent,
+		routine,
 		_("Routine {0} is off").format(title),
 		text,
+		channel=channel,
 		link=(ROUTINE, row.routine),
 	)
+
+
+def _switched_off_words(run: str, error: str | None):
+	"""``(run row, routine title, the plain notice)`` of a routine that switched itself off."""
+	row = frappe.db.get_value(RUN, run, ["run_user", "routine"], as_dict=True)
+	title = frappe.db.get_value(ROUTINE, row.routine, "title") or row.routine
+	return row, title, _(SWITCHED_OFF).format(title, MAX_FAILED_RUNS, S.plain(error or _("not known")))
+
+
+def _tell_switched_off(run: str, error: str | None) -> None:
+	"""BASE-4: ONE Telegram message to the owner, after the commit, with [Open] and [Turn back
+	on] (``telegram_turn_on``). When it cannot go (no Telegram, no link, a refused send) the
+	plain notice goes to the linked channel as it did before. Never raises."""
+	from jarvis.agents import telegram_turn_on
+
+	if telegram_turn_on.send_notice(run, error, MAX_FAILED_RUNS):
+		return
+	try:
+		from jarvis.agents import channels
+
+		row, title, text = _switched_off_words(run, error)
+		agent = frappe.db.get_value(ROUTINE, row.routine, "agent")
+		if agent:
+			channels.send(row.run_user, agent, text, subject=_("Routine {0} is off").format(title))
+	except Exception:
+		frappe.log_error(title="Routine channel notice failed")
 
 
 def _notify_done(run: str, line: str) -> None:
