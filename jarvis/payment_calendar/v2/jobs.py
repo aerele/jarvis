@@ -5,6 +5,7 @@ from frappe.utils.background_jobs import get_job_status
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from rq.exceptions import InvalidJobOperation
 
 from jarvis.payment_calendar import redis_slots
 from jarvis.payment_calendar.errors import TIMEOUTS
@@ -68,40 +69,14 @@ def compute_job_id(company, view, ym, basis):
 
 def enqueue_compute_month(company, view, ym, basis):
 	job_id = compute_job_id(company, view, ym, basis)
-	try:
-		frappe.enqueue(
-			COMPUTE_METHOD,
-			queue=constants.JOB_QUEUE,
-			timeout=constants.JOB_TIMEOUT_S,
-			job_id=job_id,
-			deduplicate=True,
-			enqueue_after_commit=False,
-			company=company,
-			view=view,
-			ym=ym,
-			basis=basis,
-		)
-	except (RedisConnectionError, RedisTimeoutError):
-		raise TemporarilyUnavailable from None
+	_enqueue_fixed_job(COMPUTE_METHOD, job_id=job_id, company=company, view=view, ym=ym, basis=basis)
 	return job_id
 
 
 def enqueue_updating(company, build_version):
 	require_read_job_available(read_job_failure_key(company, "updating", build_version))
 	job_id = updating_job_id(company, build_version)
-	try:
-		frappe.enqueue(
-			UPDATING_METHOD,
-			queue=constants.JOB_QUEUE,
-			timeout=constants.JOB_TIMEOUT_S,
-			job_id=job_id,
-			deduplicate=True,
-			enqueue_after_commit=False,
-			company=company,
-			build_version=build_version,
-		)
-	except (RedisConnectionError, RedisTimeoutError):
-		raise TemporarilyUnavailable from None
+	_enqueue_fixed_job(UPDATING_METHOD, job_id=job_id, company=company, build_version=build_version)
 	return job_id
 
 
@@ -110,12 +85,9 @@ def updating_job_id(company, build_version):
 
 
 def enqueue_first_fill(company):
-	frappe.enqueue(
+	_enqueue_fixed_job(
 		FIRST_FILL_METHOD,
-		queue=constants.JOB_QUEUE,
-		timeout=constants.JOB_TIMEOUT_S,
 		job_id=f"pcal2:first_fill:{company_hash(company)}",
-		deduplicate=True,
 		enqueue_after_commit=True,
 		company=company,
 	)
@@ -208,22 +180,9 @@ RESTRICTED_METHOD = "jarvis.payment_calendar.v2.restricted.run"
 
 
 def enqueue_restricted(user, company, op, args, key, job_id):
-	try:
-		frappe.enqueue(
-			RESTRICTED_METHOD,
-			queue=constants.JOB_QUEUE,
-			timeout=constants.JOB_TIMEOUT_S,
-			job_id=job_id,
-			deduplicate=True,
-			enqueue_after_commit=False,
-			user=user,
-			company=company,
-			op=op,
-			args=args,
-			key=key,
-		)
-	except (RedisConnectionError, RedisTimeoutError):
-		raise TemporarilyUnavailable from None
+	_enqueue_fixed_job(
+		RESTRICTED_METHOD, job_id=job_id, user=user, company=company, op=op, args=args, key=key
+	)
 
 
 EXPORT_METHOD = "jarvis.payment_calendar.v2.export_job.run_export"
@@ -245,3 +204,24 @@ def enqueue_export(user, export_id, args, attempt):
 		)
 		is not None
 	)
+
+
+def _enqueue_fixed_job(method, *, job_id, enqueue_after_commit=False, **kwargs):
+	for _ in range(2):
+		try:
+			frappe.enqueue(
+				method,
+				queue=constants.JOB_QUEUE,
+				timeout=constants.JOB_TIMEOUT_S,
+				job_id=job_id,
+				deduplicate=True,
+				enqueue_after_commit=enqueue_after_commit,
+				**kwargs,
+			)
+			return
+		except InvalidJobOperation:
+			# The old job can disappear between the deduplication lookup and delete.
+			continue
+		except (RedisConnectionError, RedisTimeoutError):
+			raise TemporarilyUnavailable from None
+	raise TemporarilyUnavailable from None
