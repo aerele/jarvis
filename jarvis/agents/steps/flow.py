@@ -7,7 +7,7 @@ import operator
 import frappe
 from frappe import _
 
-from jarvis.agents import calculations, checks
+from jarvis.agents import calculations, checks, run_checks
 from jarvis.agents.steps import StepContext, StepError, plan
 
 
@@ -212,17 +212,25 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 
 	count = len(ctx.items(params["input_from"])) if params.get("input_from") else 0
 	text = (params.get("template") or "").replace("{title}", ctx.title or "").replace("{count}", str(count))
+	unfound: list[str] = []
 	if params.get("body_from"):
 		body = notice_text(ctx.resolve(params["body_from"]))
+		# C4 (``run_checks``): a number of a think step's text that is not in the data is flagged.
+		unfound = run_checks.unfound_numbers(ctx.state, body, out=params["body_from"])
 		if not body and not text and not params.get("review_drafts"):
 			raise StepError("invalid_input", _("The summary step did not give any text to send."))
 		text = f"{text}\n{body}".strip() if text and body else (body or text)
 	drafts = review_drafts(ctx) if params.get("review_drafts") else None
 	if drafts is not None:
 		text = "\n".join(part for part in (text, drafts_text(drafts)) if part)
+	if warning := run_checks.warning_line(unfound):
+		# The report is still sent; the line is never cut off by the length limit.
+		text = f"{text[: MAX_NOTICE - len(warning) - 1].rstrip()}\n{warning}".strip()
 	if ctx.test:
 		# "Try it" sends nothing: the text shows in the run (and the chat that tried it) instead.
 		out = {"would_notify": ctx.run_user, "text": text[:MAX_NOTICE], "test": True}
+		if unfound:
+			out["numbers_not_found"] = unfound
 		return {**out, "drafts": drafts} if drafts is not None else out
 	group = runner._notify(
 		ctx.run_user,
@@ -235,6 +243,8 @@ def notify_owner(ctx: StepContext, params: dict) -> dict:
 	)
 	# the text is kept so a run started from the chat can show it in the chat (``run_reply``)
 	out = {"sent_to": ctx.run_user, "text": text[:MAX_NOTICE]}
+	if unfound:
+		out["numbers_not_found"] = unfound
 	if drafts is not None:
 		# STEP-3: what the run view and the channels show as Open / Submit / Submit all.
 		out["drafts"] = drafts

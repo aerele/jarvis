@@ -37,6 +37,7 @@ import re
 import frappe
 from frappe import _
 
+from jarvis.agents import run_checks
 from jarvis.agents.steps import (
 	APPROVER_KEY,
 	CHAIN_KEY,
@@ -310,6 +311,7 @@ def build(ctx: StepContext) -> list[dict]:
 	from jarvis.agents import outside_text
 
 	words = None  # where outside text came from, found once the first write step follows it
+	seen: dict = {}  # the creates kept so far, so a repeat is set aside (C2, ``run_checks``)
 	for row in write_rows(ctx.state, ctx.step_no):
 		no, params = int(row["step_no"]), _params(row)
 		outside = None
@@ -345,8 +347,11 @@ def build(ctx: StepContext) -> list[dict]:
 				ctx.exceptions.append(
 					{"step_no": no, "item": i, "input": _trimmed(item), "errors": plan.errors[:5]}
 				)
+			elif earlier := run_checks.same_create(seen, {"step": no, "i": i, **entry}):
+				_set_aside_repeat(ctx, no, i, entry, earlier)
 			elif len(entries) < MAX_CHANGES:
 				entries.append({"step": no, "i": i, **entry})
+				run_checks.remember(seen, entries[-1])
 			else:
 				over += 1
 				ctx.exceptions.append({"step_no": no, "item": i, "code": "too_many", "errors": [_(TOO_MANY)]})
@@ -359,6 +364,20 @@ def build(ctx: StepContext) -> list[dict]:
 		)
 	_fingerprint(entries)
 	return entries
+
+
+def _set_aside_repeat(ctx: StepContext, no: int, i: int, entry: dict, earlier: dict) -> None:
+	"""C2: a create that repeats one this run already planned is set aside, with a plain reason."""
+	doctype = (entry.get("args") or {}).get("doctype")
+	where = _("item {0}").format(earlier["i"] + 1)
+	if earlier["step"] != no:
+		where = _("item {0} of step {1}").format(earlier["i"] + 1, earlier["step"])
+	reason = _("The same {0} is already planned in this run ({1}).").format(doctype, where)
+	ctx.exceptions.append({"step_no": no, "item": i, "code": "duplicate", "errors": [reason]})
+	note(
+		ctx.state,
+		_("Item {0}: the same {1} is already planned in this run ({2}).").format(i + 1, doctype, where),
+	)
 
 
 def _source_check(ctx: StepContext, pointers: list, record: dict | None) -> dict | None:
