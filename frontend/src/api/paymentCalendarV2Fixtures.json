@@ -55,10 +55,7 @@
             "number_format": "#,##,###.##",
             "decimal_mark": ".",
             "group_mark": ",",
-            "group_sizes": [
-              3,
-              2
-            ],
+            "group_sizes": [3, 2],
             "decimals": 2,
             "compact": "indian"
           }
@@ -71,9 +68,7 @@
         },
         "language": {
           "code": "en",
-          "intl_chain": [
-            "en"
-          ]
+          "intl_chain": ["en"]
         }
       },
       "nav": {
@@ -118,9 +113,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Purchase Invoice"
-              ]
+              "due_basis": ["Purchase Invoice"]
             }
           },
           "receivable": {
@@ -137,9 +130,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Sales Invoice"
-              ]
+              "due_basis": ["Sales Invoice"]
             }
           }
         }
@@ -160,9 +151,7 @@
             "number_format": "#.###,##",
             "decimal_mark": ",",
             "group_mark": ".",
-            "group_sizes": [
-              3
-            ],
+            "group_sizes": [3],
             "decimals": 2,
             "compact": "international"
           },
@@ -174,9 +163,7 @@
             "number_format": "#'###.##",
             "decimal_mark": ".",
             "group_mark": "'",
-            "group_sizes": [
-              3
-            ],
+            "group_sizes": [3],
             "decimals": 2,
             "compact": "international"
           },
@@ -188,9 +175,7 @@
             "number_format": "#,###",
             "decimal_mark": ".",
             "group_mark": ",",
-            "group_sizes": [
-              3
-            ],
+            "group_sizes": [3],
             "decimals": 0,
             "compact": "international"
           },
@@ -202,9 +187,7 @@
             "number_format": "#,###.###",
             "decimal_mark": ".",
             "group_mark": ",",
-            "group_sizes": [
-              3
-            ],
+            "group_sizes": [3],
             "decimals": 3,
             "compact": "international"
           },
@@ -216,9 +199,7 @@
             "number_format": "#,###.##",
             "decimal_mark": ".",
             "group_mark": ",",
-            "group_sizes": [
-              3
-            ],
+            "group_sizes": [3],
             "decimals": 2,
             "compact": "international"
           }
@@ -231,11 +212,7 @@
         },
         "language": {
           "code": "zh-TW",
-          "intl_chain": [
-            "zh-TW",
-            "zh",
-            "en"
-          ]
+          "intl_chain": ["zh-TW", "zh", "en"]
         }
       }
     }
@@ -460,9 +437,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Purchase Invoice"
-              ]
+              "due_basis": ["Purchase Invoice"]
             }
           },
           "receivable": {
@@ -479,9 +454,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Sales Invoice"
-              ]
+              "due_basis": ["Sales Invoice"]
             }
           }
         },
@@ -577,12 +550,8 @@
               }
             ],
             "hidden": {
-              "is_return": [
-                "Purchase Invoice"
-              ],
-              "outstanding": [
-                "Purchase Invoice"
-              ]
+              "is_return": ["Purchase Invoice"],
+              "outstanding": ["Purchase Invoice"]
             }
           }
         },
@@ -638,9 +607,7 @@
               }
             ],
             "hidden": {
-              "posting_basis": [
-                "Journal Entry"
-              ]
+              "posting_basis": ["Journal Entry"]
             }
           }
         },
@@ -2501,9 +2468,7 @@
               }
             ],
             "hidden": {
-              "posting_basis": [
-                "Journal Entry"
-              ]
+              "posting_basis": ["Journal Entry"]
             }
           }
         }
@@ -2524,9 +2489,7 @@
               }
             ],
             "hidden": {
-              "posting_basis": [
-                "Journal Entry"
-              ]
+              "posting_basis": ["Journal Entry"]
             }
           }
         },
@@ -2678,9 +2641,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Purchase Invoice"
-              ]
+              "due_basis": ["Purchase Invoice"]
             }
           },
           "receivable": {
@@ -2697,9 +2658,7 @@
               }
             ],
             "hidden": {
-              "due_basis": [
-                "Sales Invoice"
-              ]
+              "due_basis": ["Sales Invoice"]
             }
           }
         },
@@ -2775,9 +2734,7 @@
               }
             ],
             "hidden": {
-              "net": [
-                "Purchase Invoice"
-              ]
+              "net": ["Purchase Invoice"]
             }
           }
         },
@@ -3815,10 +3772,7 @@
           "number_format": "#,##,###.##",
           "decimal_mark": ".",
           "group_mark": ",",
-          "group_sizes": [
-            3,
-            2
-          ],
+          "group_sizes": [3, 2],
           "decimals": 2,
           "compact": "indian"
         }
@@ -4202,10 +4156,7 @@
           "number_format": "#,##,###.##",
           "decimal_mark": ".",
           "group_mark": ",",
-          "group_sizes": [
-            3,
-            2
-          ],
+          "group_sizes": [3, 2],
           "decimals": 2,
           "compact": "indian"
         },
@@ -4217,10 +4168,7 @@
           "number_format": "#,##,###.##",
           "decimal_mark": ".",
           "group_mark": ",",
-          "group_sizes": [
-            3,
-            2
-          ],
+          "group_sizes": [3, 2],
           "decimals": 2,
           "compact": "indian"
         }
@@ -4700,10 +4648,7 @@
           "number_format": "#,##,###.##",
           "decimal_mark": ".",
           "group_mark": ",",
-          "group_sizes": [
-            3,
-            2
-          ],
+          "group_sizes": [3, 2],
           "decimals": 2,
           "compact": "indian"
         }
@@ -5324,9 +5269,7 @@
               }
             ],
             "hidden": {
-              "outstanding": [
-                "Purchase Invoice"
-              ]
+              "outstanding": ["Purchase Invoice"]
             }
           }
         }
@@ -5395,12 +5338,8 @@
               }
             ],
             "hidden": {
-              "party": [
-                "Purchase Invoice"
-              ],
-              "party_currency": [
-                "Purchase Invoice"
-              ]
+              "party": ["Purchase Invoice"],
+              "party_currency": ["Purchase Invoice"]
             }
           }
         }

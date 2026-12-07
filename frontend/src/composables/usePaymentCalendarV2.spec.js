@@ -183,6 +183,8 @@ describe("Payment Calendar v2 state: a refresh that fails with figures on the sc
 
 	it("retries 15, 30 and 60 s after each failure, then stops", async () => {
 		fakeClock();
+		// Keep the site's midnight refresh outside the retry window.
+		vi.setSystemTime(new Date("2026-12-05T10:00:00+05:30"));
 		api.getOverview.mockResolvedValueOnce(expandFixture("F14"));
 		await start();
 		api.getOverview.mockResolvedValue(network);

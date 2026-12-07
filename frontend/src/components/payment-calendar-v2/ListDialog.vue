@@ -292,7 +292,7 @@ const description = computed(() =>
 	dialogDescription(
 		effective.value,
 		dateField.value,
-		error.value ? null : (list.value?.as_of ?? props.context.as_of),
+		error.value ? null : list.value?.as_of ?? props.context.as_of,
 		list.value?.state,
 		format.value
 	)

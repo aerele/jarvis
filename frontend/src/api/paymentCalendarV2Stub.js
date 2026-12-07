@@ -186,7 +186,7 @@ function listRefusal(args, selected, currency) {
 			? data.cards?.[args.side]?.total
 			: data.outstanding?.[args.side]?.[
 					args.kind === "adjustments" ? "adjustments" : args.bucket
-				]?.count;
+			  ]?.count;
 	return figures === null ? expandFixture("F69") : null;
 }
 

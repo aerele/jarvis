@@ -108,7 +108,7 @@ function rows(side) {
 							bucket,
 							figures,
 							props.overview.outstanding?.[side]?.this_month?.to
-						),
+					  ),
 				disabled: !allowed || !(figures?.count > 0),
 			},
 		];

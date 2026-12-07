@@ -90,7 +90,7 @@ export function createListStub(expand) {
 			id === "F41" && !args.sort ? { ...args, sort: list.sort } : args
 		);
 		const pageSize =
-			LIST_FIXTURE.test(id) || list.pages > 1 ? list.page_size : (args.page_size ?? 25);
+			LIST_FIXTURE.test(id) || list.pages > 1 ? list.page_size : args.page_size ?? 25;
 		const total = Math.max(1, Math.ceil(list.total / pageSize));
 		const key = JSON.stringify([
 			list.company,
@@ -180,7 +180,9 @@ export function createListStub(expand) {
 }
 
 function fileResult({ csv, filename }) {
-	const blob = new Blob(["﻿", csv.replace(/^﻿/, "")], { type: "text/csv;charset=utf-8" });
+	const blob = new Blob(["\uFEFF", csv.replace(/^\uFEFF/, "")], {
+		type: "text/csv;charset=utf-8",
+	});
 	return { ok: true, data: { mode: "file", blob, filename } };
 }
 

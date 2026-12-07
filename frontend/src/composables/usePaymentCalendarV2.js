@@ -275,7 +275,9 @@ export function usePaymentCalendarV2() {
 
 	function canMove(step) {
 		const date = nextDate(step);
-		return !!date && withinMonth(date.slice(0, 7), model.context?.nav) && !weekEdgeBlocked(step);
+		return (
+			!!date && withinMonth(date.slice(0, 7), model.context?.nav) && !weekEdgeBlocked(step)
+		);
 	}
 
 	function weekEdgeBlocked(step) {
@@ -316,7 +318,10 @@ export function usePaymentCalendarV2() {
 	function calendarsAreOld(previous, overview) {
 		if (isJobState(overview)) return false;
 		if (!previous) {
-			return months.value.some((ym) => model.calendars[ym]?.open_state === "preparing") && retryOnce();
+			return (
+				months.value.some((ym) => model.calendars[ym]?.open_state === "preparing") &&
+				retryOnce()
+			);
 		}
 		if (previous.state === "preparing") return true;
 		if (previous.state === "refreshing" && overview.state !== "refreshing") return true;
@@ -388,14 +393,11 @@ export function usePaymentCalendarV2() {
 		const zone = model.context.formats.date.time_zone;
 		// A zone that Intl rejects has no midnight to wait for.
 		if (!siteToday(zone)) return;
-		midnightTimer = setTimeout(
-			() => {
-				startOverview();
-				startCalendars();
-				scheduleMidnight();
-			},
-			msUntilSiteMidnight(zone) + 20
-		);
+		midnightTimer = setTimeout(() => {
+			startOverview();
+			startCalendars();
+			scheduleMidnight();
+		}, msUntilSiteMidnight(zone) + 20);
 	}
 
 	function stopReads() {
