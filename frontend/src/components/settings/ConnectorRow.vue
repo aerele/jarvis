@@ -1,6 +1,6 @@
 <template>
 	<div
-		class="group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-3"
+		class="jv-soft-card jv-soft-card--hover group flex min-w-0 items-center justify-between gap-3 rounded-xl border border-outline-gray-1 bg-surface-white px-4 py-3 transition-colors hover:border-outline-gray-3"
 	>
 		<div
 			class="flex min-w-0 flex-1 items-center gap-3.5 transition-opacity"
@@ -8,7 +8,7 @@
 			@click="canManage && emit('edit')"
 		>
 			<div
-				class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-outline-gray-1 bg-surface-gray-1"
+				class="jv-soft-tile flex size-8 shrink-0 items-center justify-center rounded-lg border border-outline-gray-1 bg-surface-gray-1"
 			>
 				<ConnectorLogo :preset="row.preset" :size="18" class="text-ink-gray-7" />
 			</div>
