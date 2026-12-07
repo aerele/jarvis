@@ -1603,7 +1603,8 @@ class TestKeepIf(EngineCase):
 			with (
 				self.subTest(rule=rule),
 				self.assertRaisesRegex(
-					frappe.ValidationError, r"keep_if:<field><op><number>.*keep_if:days_overdue>30"
+					frappe.ValidationError,
+					r"keep_if with a field, a sign and a number.*keep_if:days_overdue>30",
 				),
 			):
 				self.shape(self.files(), self.keep(rule))
@@ -1679,10 +1680,15 @@ class TestKeepIf(EngineCase):
 			"keep_if:v<=5": [1, 5],
 			"keep_if:v>-1": [1, 5, 10],
 		}
-		for rule, expected in cases.items():
+		steps = [
+			("check.rule", {"rule": rule, "input_from": "context.items"}, f"kept{n}")
+			for n, rule in enumerate(cases, start=1)
+		]
+		run = self.run_now(self.routine(*steps), context={"items": items})
+		state = json.loads(self.run_row(run).state_json)
+		for n, (rule, expected) in enumerate(cases.items(), start=1):
 			with self.subTest(rule=rule):
-				row = self.run_items(items, rule)
-				self.assertEqual([i["v"] for i in json.loads(row.state_json)["kept"]], expected)
+				self.assertEqual([i["v"] for i in state[f"kept{n}"]], expected)
 
 	def test_an_item_with_no_number_is_an_exception_not_a_pass(self):
 		items = [{"v": None}, {"v": "soon"}, {"v": True}, {"other": 1}, {"v": "1,200.50"}]

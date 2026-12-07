@@ -46,10 +46,12 @@ REF_PARAMS = ("input_from", "values_from")
 ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
 # check.rule judges one item on its own; names_and_numbers needs the think input.
 ITEM_RULES = ("required_fields", "no_price_promises")
+# The text of a refusal reaches the model with HTML tags stripped (``builder._plain``): no
+# angle-bracket placeholder here, and the signs come last, so no ``>`` after a ``<`` follows.
 BAD_RULE = (
 	"Step {0} uses a check that cannot judge one item: {1}. The checks for one item are "
-	"required_fields, no_price_promises, max_length:<n> and keep_if:<field><op><number> "
-	"(op is >, >=, < or <=, no spaces), for example {2}."
+	"required_fields, no_price_promises, max_length:30 (any number) and keep_if with a field, a "
+	"sign and a number, no spaces, for example {2}. The sign can be >, >=, <, <=."
 )
 # A think step whose output reaches a write step must carry this validator.
 NAMES_RULE = "names_and_numbers_from_input"
@@ -787,7 +789,8 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 			or (checks.rule_ok(rule) and rule.startswith("max_length:"))
 			or checks.parse_keep_if(rule)
 		):
-			frappe.throw(_(BAD_RULE).format(n, rule, checks.KEEP_IF_EXAMPLE))
+			shown = str(rule).replace("<", " less than ").replace(">", " more than ")
+			frappe.throw(_(BAD_RULE).format(n, shown, checks.KEEP_IF_EXAMPLE))
 	for key in ITEM_KEY_PARAMS:
 		value = params.get(key)
 		if value is not None and not REF_RE.match(value):
