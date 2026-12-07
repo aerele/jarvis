@@ -211,6 +211,8 @@ def wanted(spec: dict) -> bool:
 
 def propose(user: str, spec: dict) -> dict:
 	"""The answer of ``propose_agent(agent=..., template={"save": true, ...})``. Never writes."""
+	from jarvis.agents import builder
+
 	try:
 		_rate_limit(user, _agent_ref(spec))
 		plan = Plan.build(user, spec)
@@ -244,6 +246,7 @@ def propose(user: str, spec: dict) -> dict:
 		],
 		"stripped": plan.built.stripped,
 		"residual": _(RESIDUAL),
+		"ids_note": _(builder.IDS_NOTE),
 	}
 	if not plan.again:
 		out["saved_before"] = plan.saved_before()
@@ -375,6 +378,7 @@ def save(user: str, spec: dict) -> dict:
 		"agent": plan.agent,
 		"agent_name": plan.agent_name,
 		"spa_route": builder.spa_route(plan.agent),
+		"ids_note": _(builder.IDS_NOTE),
 		"note": _(SAVED_AGAIN).format(version=cint(doc.version)) if plan.again else _(SAVED),
 	}
 

@@ -815,12 +815,16 @@ def propose_routine(**spec) -> dict:
 	target = draft["target"]
 	update = {"routine": target.name, "current_title": target.title} if target else {}
 	note = _(UPDATE_PROPOSED).format(target.title) if target else _(PROPOSED)
+	agent = draft["values"]["agent"]
 	return {
 		"valid": True,
 		"problems": [],
 		**update,
 		"title": draft["values"]["title"],
-		"agent": draft["values"]["agent"],
+		"agent": agent,
+		# The routine checks already let this person reach the agent.
+		"agent_name": frappe.db.get_value(api_agents.DOCTYPE, agent, "agent_name") or "",
+		"ids_note": _(IDS_NOTE),
 		"when": _when_words(draft["values"]),
 		# The trigger and ask_first as save_routine takes them: a change of only the time edits
 		# this trigger and keeps its days (live 2026-12-07: "every Monday" came back daily).
@@ -904,6 +908,9 @@ UPDATE_PROPOSED = (
 	"Nothing is saved. Saving changes the routine {0} (same id and run history) and switches it off."
 )
 PROPOSED = "Nothing is saved. A saved routine is switched off."
+# Live wave 31: the model showed the person raw ids ("(uaktrbrmta)"). Every answer on the routine
+# and template paths pairs an id with its title and carries this one fixed note.
+IDS_NOTE = "Ids are for calls only. Tell the person names and titles, never an id."
 SAVED = "Saved and switched off."
 # Where a routine is switched on (``switch_on_words``). The main chat cannot: it says so, so the
 # model stops offering "say the word and I'll switch it on" (live 2026-12-07).

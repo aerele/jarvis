@@ -294,9 +294,11 @@ def save(user: str, spec: dict) -> dict:
 		"draft": True,
 		"template": use.tid,
 		"template_version": use.version,
-		# Routine ids only: a title is the template's text (another person's).
-		"routines": [r["routine"] for r in made],
+		# Each routine id with its title from the person's own template; from another person's
+		# template the id alone (its title is their text), and the person reads it on the card.
+		"routines": [{"routine": r["routine"], "title": r["title"] if use.mine else ""} for r in made],
 		"spa_route": builder.spa_route(doc.name),
+		"ids_note": _(builder.IDS_NOTE),
 		"note": _(MADE).format(count=len(made), agent=doc.name),
 	}
 
@@ -671,6 +673,8 @@ class Use:
 	def answer(self) -> dict:
 		"""The propose answer: what the model needs to ask and check, no brief, skill body or
 		step setting."""
+		from jarvis.agents.builder import IDS_NOTE
+
 		details = {
 			"name": self.row.template_name,
 			"summary": self.row.summary or "",
@@ -684,6 +688,7 @@ class Use:
 			"valid": ready,
 			"problems": problems,
 			"template": {"template": self.tid, "version": self.version, "mine": self.mine},
+			"ids_note": _(IDS_NOTE),
 			"answer_keys": [q["key"] for q in self.questions],
 			"answers_needed": list(self.missing),
 			"details": details if self.mine else _fence(json.dumps(details, ensure_ascii=False)),

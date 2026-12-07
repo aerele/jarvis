@@ -291,6 +291,25 @@ class TestWave31(TemplateSaveCase):
 		self.assertIn("Give template.name", message)
 		self.assertIn("Values the person chose that can become questions", message)
 
+	def test_ids_come_with_their_titles_and_the_ids_note(self):
+		out = self.propose()
+		self.assertEqual((out["agent"], out["agent_name"]), (self.agent.name, self.agent.agent_name))
+		self.assertEqual(out["ids_note"], builder.IDS_NOTE)
+		_card, sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template()}
+		)
+		with _as(OWNER):
+			receipt = builder_templates.save(OWNER, sealed)  # the call Confirm runs
+		self.assertEqual(receipt["ids_note"], builder.IDS_NOTE)
+		self.assertEqual(
+			(receipt["template_name"], receipt["agent_name"]), ("Notes watch", self.agent.agent_name)
+		)
+		routine = self.tool("propose_routine", agent=self.agent.name, routine="Weekly notes")
+		self.assertEqual(routine["routine"], self.routine_name)
+		self.assertEqual(routine["current_title"], "Weekly notes")
+		self.assertEqual(routine["agent_name"], self.agent.agent_name)
+		self.assertEqual(routine["ids_note"], builder.IDS_NOTE)
+
 
 class TestRefusals(TemplateSaveCase):
 	def test_someone_elses_agent_reads_as_a_missing_one(self):
