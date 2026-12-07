@@ -6,7 +6,8 @@ the person approving a card has no way to tell that this change may follow from 
 said. This is the same rule as ``agents.chat_money_cap``, with one fact in place of an amount:
 
 - ``tools.call_connector`` marks the chat session (``mark``) when an app's answer reached the
-  agent with no card (a read that ran at once, or an answer that carried an error), and
+  agent with no card (a read that ran at once, or an answer that carried an error), and the
+  receipt of a call the person confirmed on a card marks it too (``mark_conversation``), and
 - every change of that session, from then on, parks its confirm card in EVERY mode (auto mode,
   "confirm all", an armed macro, an approved skill run), and the card says: "This came after
   reading <app>. Check that you asked for it." It sits on the card's one warning line
@@ -62,6 +63,22 @@ def mark(session_key, app_label) -> None:
 		frappe.cache.set_value(key, [*names, label][-MAX_APPS:], expires_in_sec=TTL_SEC)
 	except Exception:
 		_log("could not set the marker")
+
+
+def mark_conversation(conversation, app_key) -> None:
+	"""``mark`` for the chat of ``conversation``: a call the person confirmed on a card ran from
+	the browser (no plugin session key), and its answer goes back to the agent in the receipt.
+	The person confirmed making the call, not what the app answers: that text is as untrusted as
+	a read that ran at once. Never raises."""
+	try:
+		if not conversation or not app_key:
+			return
+		from jarvis.agents import agent_apps
+
+		session_key = frappe.db.get_value("Jarvis Conversation", conversation, "session_key")
+		mark(session_key, agent_apps.labels([str(app_key)]).get(str(app_key)) or app_key)
+	except Exception:
+		_log("could not mark a confirmed call")
 
 
 def lines(tool: str, is_write: bool) -> list[str]:
