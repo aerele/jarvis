@@ -1501,7 +1501,9 @@ def preview_file(file_url: str) -> dict:
 		# A click on a file that was deleted, or that this person cannot read (the
 		# message is the same on purpose, so a private file's existence is never
 		# confirmed), is an ordinary outcome for the panel, not a 500 and an Error
-		# Log. Every preview caller renders ``error``. The tool keeps raising: that
+		# Log. All three callers show ``error`` for a binary answer and need no
+		# ``format``: the chat artifact panel and the file preview dialog in the SPA,
+		# and the PWA preview sheet (its fallback block). The tool keeps raising: that
 		# is what the model sees from ``read_file``. This clause must stay after
 		# ``DocxReadError``, which is an ``InvalidArgumentError`` too.
 		if str(exc) != MISSING:

@@ -417,9 +417,11 @@ def _rule_in_scope_users(rule) -> list[str]:
 
 
 def _is_enabled_user(user: str) -> bool:
+	"""A missing user is not enabled. A database error is raised, not read as "no",
+	so it can never silently stop the questions."""
 	try:
 		return bool(cint(frappe.db.get_value("User", user, "enabled")))
-	except Exception:
+	except frappe.DoesNotExistError:
 		return False
 
 

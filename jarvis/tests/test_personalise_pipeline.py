@@ -329,6 +329,16 @@ class TestPatternQuestionMaterialization(_PipelineFixture):
 		self.assertEqual([c.kwargs["user"] for c in insert.call_args_list], [USER_A])
 		self.assertEqual(len(self._user_questions(USER_A, source_pattern=jlp.name)), 1)
 
+	def test_a_database_error_is_not_read_as_a_disabled_user(self):
+		"""A missing user is not enabled, but a failing read must surface, not quietly
+		drop every question."""
+		self.assertFalse(questions._is_enabled_user("persqp-gone@example.com"))
+		with mock.patch.object(
+			frappe.db, "get_value", side_effect=frappe.db.OperationalError(2013, "Lost connection")
+		):
+			with self.assertRaises(frappe.db.OperationalError):
+				questions._is_enabled_user(USER_A)
+
 	def test_pattern_whose_users_are_all_gone_asks_nobody(self):
 		jlp = self._jlp(
 			"Only the departed knew this.",
