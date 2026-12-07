@@ -5,12 +5,21 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const state = vi.hoisted(() => ({ loading: false, sceneLoading: false }));
 vi.mock("@/lib/holidayWorn", () => ({ isHolidayLoading: () => state.loading }));
 vi.mock("@/lib/holidayScenes", () => ({ isSceneLoading: () => state.sceneLoading }));
+const reporter = vi.hoisted(() => ({
+	markStaleChunkReload: vi.fn(),
+	reportStaleChunkUnrecovered: vi.fn(),
+}));
+vi.mock("@/lib/errorReporter", () => reporter);
 
 import {
 	createPreloadErrorHandler,
 	isChunkLoadError,
 	isHolidayChunk,
 	isHolidayPreloadError,
+	recoverFromStaleChunk,
+	currentEntry,
+	RELOAD_STAMP,
+	_resetReloadForTests,
 } from "./preloadGuard.js";
 
 const SAFARI = new TypeError("Importing a module script failed.");
@@ -102,6 +111,7 @@ describe("vite:preloadError", () => {
 		const event = fire(handler, STALE_CSS);
 		expect(event.preventDefault).toHaveBeenCalled();
 		expect(recover).toHaveBeenCalledTimes(1);
+		expect(recover).toHaveBeenCalledWith(STALE_CSS);
 	});
 
 	it("lets the failure through when no reload is coming", () => {
@@ -126,12 +136,147 @@ describe("vite:preloadError", () => {
 	});
 });
 
+describe("stale chunk reload guard", () => {
+	const BUILD_A = "https://x.test/assets/jarvis/frontend/assets/index-AAAA1111.js";
+	const BUILD_B = "https://x.test/assets/jarvis/frontend/assets/index-BBBB2222.js";
+	const T0 = 1_000_000_000_000;
+	let store;
+	let storage;
+	let location;
+
+	beforeEach(() => {
+		_resetReloadForTests();
+		reporter.markStaleChunkReload.mockClear();
+		reporter.reportStaleChunkUnrecovered.mockClear();
+		store = {};
+		storage = {
+			getItem: (k) => (k in store ? store[k] : null),
+			setItem: (k, v) => {
+				store[k] = String(v);
+			},
+		};
+		location = { pathname: "/jarvis/c/1", search: "", hash: "", assign: vi.fn() };
+	});
+
+	// One page load: a fresh module state (the reload flag is per page), the same tab storage.
+	function pageLoad({ entry, at, online = true }) {
+		_resetReloadForTests();
+		return (target = "/macros") =>
+			recoverFromStaleChunk(target, CHROME_ROUTE, {
+				storage,
+				location,
+				navigator: { onLine: online },
+				entry,
+				now: () => at,
+			});
+	}
+
+	it("reloads a stale tab once onto the new build, stamping the build it left", () => {
+		expect(pageLoad({ entry: BUILD_A, at: T0 })()).toBe(true);
+		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(location.assign).toHaveBeenCalledWith("/jarvis/macros");
+		expect(JSON.parse(store[RELOAD_STAMP])).toEqual({ at: T0, entry: BUILD_A });
+		expect(reporter.markStaleChunkReload).toHaveBeenCalledTimes(1);
+		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
+	});
+
+	it("declines when the reload brought back the same build, however slow the page", () => {
+		// The file is really missing (a half-finished build): reloading again would loop.
+		// The page took a minute to fail again, far past the old 15 s window.
+		pageLoad({ entry: BUILD_A, at: T0 })();
+		expect(pageLoad({ entry: BUILD_A, at: T0 + 60_000 })()).toBe(false);
+		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(reporter.reportStaleChunkUnrecovered).toHaveBeenCalledTimes(1);
+		const ctx = reporter.reportStaleChunkUnrecovered.mock.calls[0][0];
+		expect(ctx.message).toMatch(/same_build/);
+		expect(ctx.message).toMatch(/MacrosView-AbC123\.js/);
+	});
+
+	it("reloads again once a newer build was deployed", () => {
+		pageLoad({ entry: BUILD_A, at: T0 })();
+		expect(pageLoad({ entry: BUILD_B, at: T0 + 60_000 })()).toBe(true);
+		expect(location.assign).toHaveBeenCalledTimes(2);
+		expect(JSON.parse(store[RELOAD_STAMP]).entry).toBe(BUILD_B);
+	});
+
+	it("keeps the 15 s window as a second bound", () => {
+		pageLoad({ entry: BUILD_A, at: T0 })();
+		expect(pageLoad({ entry: BUILD_B, at: T0 + 5_000 })()).toBe(false);
+		// No entry to compare (and an older build's bare-number stamp): time alone decides.
+		store[RELOAD_STAMP] = String(T0);
+		expect(pageLoad({ entry: "", at: T0 + 5_000 })()).toBe(false);
+		expect(pageLoad({ entry: "", at: T0 + 20_000 })()).toBe(true);
+		expect(location.assign).toHaveBeenCalledTimes(2);
+	});
+
+	it("declines offline, without stamping or reporting a stale build", () => {
+		expect(pageLoad({ entry: BUILD_A, at: T0, online: false })()).toBe(false);
+		expect(location.assign).not.toHaveBeenCalled();
+		expect(store[RELOAD_STAMP]).toBeUndefined();
+		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
+		// Back online, the same tab still recovers.
+		expect(pageLoad({ entry: BUILD_A, at: T0 + 1_000 })()).toBe(true);
+	});
+
+	it("declines when it cannot stamp, since nothing would stop a loop", () => {
+		storage.setItem = () => {
+			throw new Error("QuotaExceededError");
+		};
+		expect(pageLoad({ entry: BUILD_A, at: T0 })()).toBe(false);
+		expect(location.assign).not.toHaveBeenCalled();
+		expect(reporter.reportStaleChunkUnrecovered.mock.calls[0][0].message).toMatch(
+			/no_storage/
+		);
+	});
+
+	it("never loops across repeated errors on a build whose file is gone", () => {
+		let at = T0;
+		for (let load = 0; load < 5; load++) {
+			const recover = pageLoad({ entry: BUILD_A, at });
+			// Several failures per page (vite:preloadError, then router.onError).
+			recover();
+			recover("/files");
+			at += 120_000;
+		}
+		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(reporter.markStaleChunkReload).toHaveBeenCalledTimes(1);
+	});
+
+	it("a second failure while the reload is under way neither reloads nor reports", () => {
+		const recover = pageLoad({ entry: BUILD_A, at: T0 });
+		expect(recover()).toBe(true);
+		expect(recover("/files")).toBe(true);
+		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
+	});
+
+	it("reloads the current page when no target is known, under the /jarvis base", () => {
+		pageLoad({ entry: BUILD_A, at: T0 })(null);
+		expect(location.assign).toHaveBeenCalledWith("/jarvis/c/1");
+	});
+
+	it("reads the entry from the page's module script", () => {
+		document.body.innerHTML = `<script type="module" crossorigin src="${BUILD_A}"></script>`;
+		expect(currentEntry()).toBe(BUILD_A);
+		document.body.innerHTML = "";
+		expect(currentEntry()).toBe("");
+	});
+});
+
 describe("router wiring", () => {
 	it("registers the guarded handler for vite:preloadError", () => {
 		const src = fs.readFileSync(path.resolve(__dirname, "index.js"), "utf8");
 		expect(src).toMatch(
-			/addEventListener\(\s*"vite:preloadError",\s*createPreloadErrorHandler\(\{[\s\S]*?isChunkLoadError: _isChunkLoadError/,
+			/addEventListener\(\s*"vite:preloadError",\s*createPreloadErrorHandler\(\{[\s\S]*?isChunkLoadError: _isChunkLoadError/
 		);
+		// Both entry points reload through the guard, and hand it the failure to report.
+		expect(src).toMatch(
+			/recover: \(payload\) => recoverFromStaleChunk\(_pendingTarget, payload\)/
+		);
+		expect(src).toMatch(
+			/recoverFromStaleChunk\(\(to && to\.fullPath\) \|\| _pendingTarget, error\)/
+		);
+		expect(src).not.toMatch(/location\.assign/);
 		// One listener only: a second, unguarded one would reload the page anyway.
 		expect(src.match(/addEventListener\(\s*"vite:preloadError"/g).length).toBe(1);
 	});
