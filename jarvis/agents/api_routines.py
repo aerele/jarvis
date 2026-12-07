@@ -17,7 +17,15 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access, routine_store, runner, schedule_text, start_controls, step_registry
+from jarvis.agents import (
+	access,
+	draft_submit,
+	routine_store,
+	runner,
+	schedule_text,
+	start_controls,
+	step_registry,
+)
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
 ROUTINE = "Jarvis Routine"
@@ -304,6 +312,27 @@ def stop_run(name: str) -> dict:
 	refuse_in_tool_dispatch()  # security review finding 9: a person's own action, never a tool's
 	runner.stop(name, frappe.session.user)
 	return get_run(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def submit_run_drafts(run: str, items: list | str | None = None) -> dict:
+	"""The run person submits drafts their routine run made (STEP-3, M-122: a routine never
+	submits). ``items``: ``[{doctype, name, modified}]`` (at most 50; ``modified`` is the stamp the
+	run view showed). Each is submitted as the person, with their own submit right, only while it
+	is still a draft and unchanged since it was shown; a record that is not one of this run's
+	drafts is refused. One record failing never stops or undoes the others. ``data``: ``{results:
+	[{doctype, name, ok, message}], submitted, run: RunDTO}``. Past 20 calls a minute: 429."""
+	refuse_in_tool_dispatch()  # a person's own act, never a tool's
+	results = draft_submit.submit(run, draft_submit.clean_items(items), frappe.session.user)
+	return {
+		"ok": True,
+		"data": {
+			"results": results,
+			"submitted": sum(1 for r in results if r["ok"]),
+			"run": run_dto(run),
+		},
+	}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -981,13 +1010,19 @@ def _run_dtos(rows: list) -> list[dict]:
 			"test": tries.get(r.name),
 			# STEP-3: the drafts this run made that are still drafts and that the caller may read.
 			"drafts": drafts.get(r.name, []),
+			# STEP-3: one sentence with the money in those drafts, "" when they carry none.
+			"drafts_total": draft_submit.total_line(drafts.get(r.name, [])),
 		}
 		for r in rows
 	]
 
 
+_DRAFT_KEYS = ("doctype", "name", "url", "modified", "total", "currency", "priced")
+
+
 def _run_drafts(names: list) -> dict:
-	"""``{run name: [{doctype, name, url}]}`` for the runs of ``names`` that kept drafts (STEP-3):
+	"""``{run name: [{doctype, name, url, modified, total, currency, priced}]}`` for the runs of
+	``names`` that kept drafts (STEP-3):
 	only the ones still in draft that the session user may read (the same list the review notice
 	makes), at most ``MAX_DRAFTS`` per run. A run with none, or any error, gives no entry."""
 	if not names:
@@ -1008,8 +1043,8 @@ def _run_drafts(names: list) -> dict:
 		try:
 			state = _loads(r.state_json)
 			ctx = frappe._dict(state=state if isinstance(state, dict) else {})
-			if found := flow.review_drafts(ctx)[:MAX_DRAFTS]:
-				out[r.name] = [{k: d[k] for k in ("doctype", "name", "url")} for d in found]
+			if found := draft_submit.with_facts(flow.review_drafts(ctx)[:MAX_DRAFTS]):
+				out[r.name] = [{k: d.get(k) for k in _DRAFT_KEYS} for d in found]
 		except Exception:
 			frappe.clear_last_message()
 	return out

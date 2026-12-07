@@ -162,6 +162,7 @@ ENDPOINTS = {
 		"get_run",
 		"list_steps",
 		"retry_run",
+		"submit_run_drafts",
 		"list_agent_runs",
 		"get_routine_start",
 		"set_routine_start",

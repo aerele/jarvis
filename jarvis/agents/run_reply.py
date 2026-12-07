@@ -50,6 +50,15 @@ def tell(run: str, status: str, label: str | None = None) -> None:
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title="Routine result for the chat failed")
+	if status == "completed":
+		# STEP-3: the drafts the run made, with Open / Submit / Submit all, under that result.
+		try:
+			from jarvis.agents import telegram_drafts
+
+			telegram_drafts.send_notice(run)
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title="Routine drafts message failed")
 
 
 def _tell(run: str, status: str, label: str | None) -> None:
