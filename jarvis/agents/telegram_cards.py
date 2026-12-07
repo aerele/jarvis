@@ -20,7 +20,7 @@ import frappe
 import requests
 from frappe.utils import add_to_date, cint, get_url, now_datetime, strip_html
 
-from jarvis.agents import channels
+from jarvis.agents import channels, chat_money_cap
 from jarvis.agents.telegram_card_text import is_full, record_view, render, too_long
 from jarvis.chat import user_agents
 
@@ -118,6 +118,7 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 		view = record_view(args.get("doctype"), args.get("name")) if tool == "update_doc" else None
 		full = is_full(tool, args, view)
 		text = render(tool, args, TTL_MIN, view=view) if full else too_long(tool, args)
+		text, full = chat_money_cap.with_telegram_text(text, full, tool, args, preview)
 		if full and tool != "attach_to_doc":
 			# Amendments 31: a change made soon after the person sent a file names that file.
 			from jarvis.agents import channel_files

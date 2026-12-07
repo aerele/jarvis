@@ -947,20 +947,28 @@ def over_cap(entries: list[dict], cap: float) -> list[str]:
 		return []
 	lines = []
 	for n, entry in enumerate(entries, start=1):
-		doctype = (entry.get("args") or {}).get("doctype")
-		if entry.get("tool") not in ("create_doc", "update_doc") or not _has_money(doctype):
-			continue
-		# A submittable record type that carries money in another total (Journal Entry,
-		# Stock Entry) is not priced: its amount is unknown, so it asks.
-		amount, currency = amount_of(entry) if _known_total(doctype) else (None, None)
-		if amount is None:
-			line = _(CAP_UNKNOWN).format(_money(cap, currency))
-		elif abs(amount) > cap:
-			line = _(OVER_CAP).format(_money(cap, currency), _money(abs(amount), currency))
-		else:
-			continue
-		lines.append(_("Change {0}: {1}").format(n, line))
+		if line := cap_line(entry, cap):
+			lines.append(_("Change {0}: {1}").format(n, line))
 	return lines
+
+
+def cap_line(entry: dict, cap: float, *, priceable: bool = True) -> str | None:
+	"""The plain line for ONE prepared change that is above ``cap`` or whose amount cannot be
+	worked out, else None. A routine's plan (``over_cap``) and a user agent's chat write
+	(``agents.chat_money_cap``) both ask through this one rule. ``priceable=False``: the caller
+	knows the amount cannot be told from the call (a record made from another one), so it counts
+	as unknown without a calculation."""
+	doctype = (entry.get("args") or {}).get("doctype")
+	if entry.get("tool") not in ("create_doc", "update_doc") or not _has_money(doctype):
+		return None
+	# A submittable record type that carries money in another total (Journal Entry,
+	# Stock Entry) is not priced: its amount is unknown, so it asks.
+	amount, currency = amount_of(entry) if priceable and _known_total(doctype) else (None, None)
+	if amount is None:
+		return _(CAP_UNKNOWN).format(_money(cap, currency))
+	if abs(amount) > cap:
+		return _(OVER_CAP).format(_money(cap, currency), _money(abs(amount), currency))
+	return None
 
 
 def _has_money(doctype: str | None) -> bool:

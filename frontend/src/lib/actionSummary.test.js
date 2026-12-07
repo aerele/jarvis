@@ -669,6 +669,19 @@ test("cardWarningOf: nothing for no warning, an old card or bad values", () => {
 	}
 });
 
+test("cardWarningOf: the agent's money cap line leads, with any other warning after it", () => {
+	const cap =
+		"Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+	assert.equal(cardWarningOf({ warning: { money_cap: cap } }), cap);
+	assert.equal(
+		cardWarningOf({ warning: { money_cap: cap, jobs: 2, rolled_back: false } }),
+		`${cap} This will also start 2 background jobs.`
+	);
+	for (const bad of [null, 5, "", "  ", ["x"]]) {
+		assert.equal(cardWarningOf({ warning: { money_cap: bad } }), "", JSON.stringify(bad));
+	}
+});
+
 test("cardWarningOf: what an email merge left out", () => {
 	assert.equal(
 		cardWarningOf({
