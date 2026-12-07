@@ -690,6 +690,9 @@ class Use:
 			frappe.throw(_(NOT_FOUND), frappe.PermissionError)
 		if cint(fresh.version) != self.version or fresh.checksum != self.row.checksum:
 			frappe.throw(_(CHANGED).format(tid=self.tid))
+		# TL3: the site lock (the DocType row) before any agent row, the order the insert's
+		# validate takes (``locked_site_agents``), so a Use and a plain create cannot deadlock.
+		frappe.db.get_value("DocType", api_agents.DOCTYPE, "name", for_update=True)
 		table = frappe.qb.DocType(api_agents.DOCTYPE)
 		owned = frappe.qb.from_(table).select(table.name).where(table.owner == self.user).for_update().run()
 		if len(owned) >= user_agents.MAX_PER_OWNER:
