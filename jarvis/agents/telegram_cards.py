@@ -22,7 +22,7 @@ from frappe.utils import add_to_date, cint, get_url, now_datetime, strip_html
 
 from jarvis.agents import channels, chat_money_cap
 from jarvis.agents.telegram_card_text import is_full, record_view, render, too_long
-from jarvis.chat import user_agents
+from jarvis.chat import app_taint, user_agents
 
 __all__ = ["is_full", "park", "render", "send_card"]
 
@@ -125,6 +125,8 @@ def park(parts: tuple[str, str], tool: str, args: dict, preview, user: str, *, s
 
 			if source := channel_files.source_line(user, agent):
 				text += "\n" + source
+	# After an app read with no card (``chat.app_taint``): a routine or settings card says so too.
+	text, full = app_taint.with_telegram_text(text, full, tool, args, preview)
 	if chat != sender:
 		# A card in a group (Amendments 29): the first line asks its person by a Telegram mention
 		# (built by the site from their link), so Telegram notifies them.

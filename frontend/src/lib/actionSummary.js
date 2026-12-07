@@ -273,13 +273,15 @@ function mergeLine(m) {
 // create / update trial (``card.warning = {jobs, rolled_back}``; ``jobs`` is the
 // real count of background jobs Confirm will start, not the number of kinds) or
 // an email merge (``card.warning.merge``), or the agent's money cap (``card.warning.money_cap``,
-// the server's own sentence: the cap, why this change asks, and the next step), which leads.
+// the server's own sentence: the cap, why this change asks, and the next step), which leads, then
+// the app taint line (``card.warning.app_taint``: "This came after reading <app>. ...").
 export function cardWarningOf(card) {
 	const w = card && card.warning;
 	if (!w || typeof w !== "object") return "";
 	const jobs = count(w.jobs);
 	const parts = [];
 	if (typeof w.money_cap === "string" && w.money_cap.trim()) parts.push(w.money_cap.trim());
+	if (typeof w.app_taint === "string" && w.app_taint.trim()) parts.push(w.app_taint.trim());
 	if (w.rolled_back === true) parts.push(ROLLED_BACK_LINE);
 	if (jobs) {
 		parts.push(`This will also start ${jobs} background job${jobs === 1 ? "" : "s"}.`);

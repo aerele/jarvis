@@ -5351,6 +5351,11 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 	from jarvis.agents import chat_money_cap
 
 	_cap_lines = chat_money_cap.lines(tool, args)
+	# SLC-S4a: the next change after an app was read with no card parks a card in every mode too,
+	# and says so on it (``chat.app_taint``).
+	from jarvis.chat import app_taint
+
+	_taint_lines = app_taint.lines(tool, is_write)
 	# Sensitive configuration never runs uncarded (R2-8): auto mode, "confirm all",
 	# an armed macro and an approved skill run all fall through to the park. Nor
 	# does a run_method or a workflow action that deletes or cancels: those verbs are
@@ -5359,6 +5364,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 		_risk == "sensitive"
 		or _guarded
 		or bool(_cap_lines)
+		or bool(_taint_lines)
 		or (tool == "run_method" and _run_method_brakes(args))
 		or (tool == "apply_workflow_action" and _workflow_brakes(args))
 		# A person's button that promises a Confirm card (propose_next_action): parks
@@ -6083,6 +6089,7 @@ def _run_tool(tool: str, raw_args: dict | str | None, *, conversation: str | Non
 				# the query's own limit), on the card's one warning line.
 				card["warning"] = {**(card.get("warning") or {}), "merge": _merge_note}
 			chat_money_cap.attach(_cap_lines, card, preview)
+			app_taint.attach(_taint_lines, card, preview)
 			if tool == "create_doc" and isinstance(card, dict) and _risk != "sensitive" and not _guarded:
 				# The ORIGINAL proposal's identity: saving a draft card of the very same
 				# proposal retires this card (#777, jarvis.chat.one_approval). Not on a

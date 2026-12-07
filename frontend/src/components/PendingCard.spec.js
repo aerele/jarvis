@@ -327,6 +327,20 @@ describe("PendingCard risk banner, warning and full values", () => {
 		]);
 	});
 
+	it("shows the app taint line on the warning line, after the money cap, for every kind", () => {
+		const taint = "This came after reading Gmail. Check that you asked for it.";
+		const cap = "Above the money cap of 1,000 for this agent: 5,000. Confirm to go ahead, or cancel to stop.";
+		for (const [kind, base] of Object.entries(kinds)) {
+			const w = mount(PendingCard, {
+				props: { card: { ...base, warning: { money_cap: cap, app_taint: taint } } },
+			});
+			expect(
+				w.findAll('[role="note"]').map((n) => n.text()),
+				kind
+			).toEqual([`${cap} ${taint}`]);
+		}
+	});
+
 	it("a verb card says what the action does", () => {
 		const card = { ...kinds.verb, consequence: "Deleting removes it permanently." };
 		const w = mount(PendingCard, { props: { card } });
