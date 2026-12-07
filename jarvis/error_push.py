@@ -15,6 +15,7 @@ Error capture lanes (what reaches admin, from where, and how it is read)::
     rejected call_tool        Jarvis Client Error              call_tool  error     pushed 0 -> 1
     code-level exception      Error Log, jarvis-origin only    server     error     jarvis_error_log_watermark
     failed turn               Jarvis Chat Turn, errored        turn       error     jarvis_failed_turn_watermark
+    migrate pending (once)    Jarvis Client Error (schema)     schema     error     pushed 0 -> 1
 
 A cursor is ``"<timestamp>|<name>"`` and only ever moves forward. Each scan reads
 up to ``SCAN_LAG_S`` behind now, so a row whose transaction commits a moment late
@@ -241,6 +242,10 @@ def push_error_rollup() -> None:
 			return
 		with redis_lock(_push_lock_name(), timeout_s=_PUSH_LOCK_TTL_S) as held:
 			if held:
+				# Buffer the one "migrate pending" record (if due) so this cycle sends it.
+				from jarvis import schema_state
+
+				schema_state.report_if_pending()
 				_do_push()
 	except (AdminAuthError, AdminUnreachableError, AdminRateLimitedError) as e:
 		# Not onboarded, admin down, or throttled. The claimed rows were already

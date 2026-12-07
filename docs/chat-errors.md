@@ -698,6 +698,7 @@ the admin Errors feed by `jarvis.error_push.push_error_rollup` (`*/5` cron).
 | Rejected `call_tool` | `Jarvis Client Error` | `call_tool` | error | `pushed` |
 | Code-level exception | `Error Log`, jarvis origin only | `server` | error | `jarvis_error_log_watermark` |
 | Failed turn | `Jarvis Chat Turn` in state `errored` | `turn` | error | `jarvis_failed_turn_watermark` |
+| Migrate pending (once per code version) | `Jarvis Client Error`, by `jarvis.schema_state` | `schema` | error | `pushed` |
 
 Rules worth knowing:
 
@@ -728,6 +729,14 @@ Rules worth knowing:
   one-time re-key.
 - `done_at` on `Jarvis Chat Turn` now has a search index, so the failed-turn scan
   is an index range read. It needs `bench migrate` (v15 and v16).
+- Migrate pending: the site serves jarvis code whose DocTypes and patches it has
+  not migrated to (`bench migrate` did not run or did not finish). Each push
+  first calls `jarvis.schema_state.report_if_pending`, which buffers ONE row
+  (error code `migrate_pending`, route `schema/<code fingerprint>`) once the state
+  has lasted 30 minutes. Meanwhile the catalog snapshot write, the suggested
+  replies job and the connected-apps prompt line are skipped instead of failing
+  on every run. Check a site with
+  `bench --site <site> execute jarvis.schema_state.status`.
 - The site_config flag `jarvis_error_capture_off: 1` turns every lane and the
   push off.
 

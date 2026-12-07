@@ -2926,11 +2926,18 @@ def _prepend_connector_focus(user_message: str, context) -> str:
 
 def _prepend_connected_apps(user_message: str, context, chat_user: str) -> str:
 	"""Prepend the caller's usable connectors (``jarvis.chat.connected_apps``).
-	Omitted when they have none, and under connector focus. Best-effort: a
+	Omitted when they have none, under connector focus, and while migrate is
+	pending (``jarvis.schema_state``). Best-effort: a
 	failed lookup must never break the turn."""
 	from jarvis.chat import connected_apps, connector_focus
 
 	if connector_focus.focus_of(context):
+		return user_message
+	from jarvis.schema_state import migrate_pending
+
+	if migrate_pending():
+		# The connector DocTypes may not exist until migrate runs: skip the optional line
+		# rather than log a failure on every turn.
 		return user_message
 	try:
 		line = connected_apps.prompt_line(chat_user)
