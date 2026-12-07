@@ -35,6 +35,7 @@ _TYPE_MAX = 60
 _NOISE = frozenset({"examples", "example", "default", "$comment", "title"})
 # Keywords whose value is a map of NAME -> schema (names are not keywords).
 _SCHEMA_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+SCHEMA_MAPS = _SCHEMA_MAPS  # for callers that walk a schema (``tools.list_connector_actions``)
 _SCHEMA_ONE = frozenset({"items", "additionalProperties", "not", "if", "then", "else", "contains"})
 _SCHEMA_LISTS = frozenset({"anyOf", "oneOf", "allOf", "prefixItems"})
 

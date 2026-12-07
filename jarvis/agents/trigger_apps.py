@@ -63,7 +63,7 @@ MAX_SETTING_CHARS = 140  # each text setting and each field name (security revie
 MAX_TIME_CHARS = 200  # an event's time, as the app sent it
 MAX_EVENT_BYTES = MAX_BODY_BYTES  # an event's data, as JSON: in line with a web call's body
 CONFIG_KEYS = ("app", "action", "args", "since_arg", "items", "id", "time", "fields")
-POLL_FAILED = "it could not read {0} for new events ({1})"
+POLL_FAILED = "it could not read {0} for new events. {1}"
 NOT_READY = "it cannot use that app now"
 # "Check the watch" (wave 18 follow-up): one real read when the screen saves an app event and
 # when it is switched on, so a watch that can never start a run is caught while the person is
@@ -86,11 +86,14 @@ CHANGED_ANSWER = "it can no longer find a list of items in what {0} sends back"
 
 
 class SourceError(Exception):
-	"""A poll that did not work; ``code`` is the broker's code, never app text."""
+	"""A poll that did not work; ``code`` is the broker's code, never app text. ``plain`` is the
+	key of ``connectors.plain_errors`` that says what went wrong (a sign-in that ended, a missing
+	permission), the code itself when the app's answer does not tell more."""
 
-	def __init__(self, code: str):
+	def __init__(self, code: str, plain: str | None = None):
 		super().__init__(code)
 		self.code = code
+		self.plain = plain or code
 
 
 class ShapeError(SourceError):
@@ -142,7 +145,11 @@ class ConnectorSource(EventSource):
 				raise SourceError("not_a_read_action")
 			answer = broker.call(self.config["app"], self.config["action"], args)
 		if not answer.get("ok"):
-			raise SourceError(str((answer.get("error") or {}).get("code") or "failed")[:40])
+			from jarvis.connectors import plain_errors
+
+			error = answer.get("error") or {}
+			code = str(error.get("code") or "failed")[:40]
+			raise SourceError(code, plain_errors.code_of({**error, "code": code}))
 		return _payload(answer.get("result"))
 
 
@@ -553,7 +560,11 @@ def poll(row, source: EventSource | None = None) -> int:
 		_bad_answer(row, state, config)
 		return 0
 	except SourceError as e:
-		triggers.note_skipped(row.name, owner, POLL_FAILED.format(config.get("app") or "the app", e.code))
+		from jarvis.connectors import plain_errors
+
+		label = _app_label(config.get("app"))
+		# The app's own words never go into the note: only the sentence written for the case.
+		triggers.note_skipped(row.name, owner, POLL_FAILED.format(label, plain_errors.words(e.plain, label)))
 		return 0
 	whole = len(events) <= MAX_EVENTS_PER_POLL
 	events = events[:MAX_EVENTS_PER_POLL]

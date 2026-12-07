@@ -37,7 +37,8 @@ from __future__ import annotations
 
 import json
 
-from jarvis.connectors import approval, broker
+from jarvis.chat import app_taint
+from jarvis.connectors import approval, broker, plain_errors
 from jarvis.connectors.result_view import receipt_payload
 from jarvis.connectors.secret_scrub import scrub_counted
 from jarvis.tools._agent_run_ctx import get_session_key
@@ -101,10 +102,25 @@ def call_connector(connector: str, action: str, args: dict | None = None) -> dic
 	# "needs to be tested" for a connector an admin turned off on purpose.
 	if row is not None and row.get("enabled") and not broker.has_passed_test(row):
 		return _NOT_READY_ERROR
-	return _fenced(_scrubbed(broker.call(connector, action, args, run_id=get_session_key())))
+	session_key = get_session_key()
+	label = (row.get("label") if row is not None else None) or connector
+	result = _fenced(_scrubbed(broker.call(connector, action, args, run_id=session_key)), label)
+	_taint(result, session_key, label)
+	return result
 
 
-def _fenced(result):
+def _taint(result, session_key, label) -> None:
+	"""An app's answer reached the agent with no card: the next change of this chat asks, and
+	says so (``chat.app_taint``). Not an answer a person confirmed (its receipt carries it), and
+	not an error the bench wrote (no app text in it)."""
+	if approval.is_person_confirmed() or not isinstance(result, dict):
+		return
+	error = result.get("error")
+	if result.get("ok") or (isinstance(error, dict) and error.get("code") in APP_ERROR_CODES):
+		app_taint.mark(session_key, label)
+
+
+def _fenced(result, label=None):
 	"""A successful answer the agent reads directly (a read that ran with no card), as one text
 	inside the untrusted-data fence: the structured part and the text items, scrubbed, bounded
 	and fenced (``result_view.receipt_payload``). A call a person confirmed on a card is left as
@@ -115,7 +131,7 @@ def _fenced(result):
 	from jarvis.chat.untrusted_fence import _fence_untrusted
 
 	if not result.get("ok"):
-		return _fenced_error(result, _fence_untrusted)
+		return _fenced_error(result, _fence_untrusted, label)
 	mcp = result.get("result")
 	if not isinstance(mcp, dict):
 		return result
@@ -159,14 +175,20 @@ def _scrubbed(result):
 	return scrubbed
 
 
-def _fenced_error(result: dict, fence) -> dict:
-	"""An error envelope whose message is the app's own words (``APP_ERROR_CODES``), with that
-	message inside the fence: an app can put instructions in its error text too. A bench-written
-	message is returned as is."""
+def _fenced_error(result: dict, fence, label=None) -> dict:
+	"""An error envelope whose message is the app's own words (``APP_ERROR_CODES``), in plain
+	words (``connectors.plain_errors``): a sign-in that ended, a missing permission, a busy app
+	are sentences written here, left as they are; any other answer is "<app> said: <its words,
+	cut>" inside the fence, because an app can put instructions in its error text too. A
+	bench-written message is returned as is."""
 	error = result.get("error")
 	if not isinstance(error, dict) or error.get("code") not in APP_ERROR_CODES:
 		return result
 	message = str(error.get("message") or "")
 	if not message:
 		return result
-	return {**result, "error": {**error, "message": fence(message, FENCE_SOURCE)}}
+	key = plain_errors.code_of(error)
+	said = plain_errors.words(key, label, app_text=message)
+	if key != plain_errors.TOOL_ERROR:
+		return {**result, "error": {**error, "message": said}}
+	return {**result, "error": {**error, "message": fence(said, FENCE_SOURCE)}}

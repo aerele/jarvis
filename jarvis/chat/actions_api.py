@@ -2170,6 +2170,7 @@ def _confirm_receipt_text(record: dict, result, limit: int = CONNECTOR_RECEIPT_C
 	if isinstance(result, dict) and not result.get("ok"):
 		return f"{desc} FAILED. {_failure_text(result.get('error'))}".strip()
 	if tool == "call_connector":
+		_taint_after_confirmed_app_call(record, data)
 		return _connector_receipt_text(desc, data, limit)
 	if is_run_method:
 		try:
@@ -2193,6 +2194,21 @@ def _confirm_receipt_text(record: dict, result, limit: int = CONNECTOR_RECEIPT_C
 		name = args.get("name") or (data.get("name") if isinstance(data, dict) else None)
 		note = _trigger_enabled_note(_TRIGGER_DOCTYPE, name)
 	return f"{desc} succeeded.{note}"
+
+
+def _taint_after_confirmed_app_call(record: dict, envelope) -> None:
+	"""The app's answer in this receipt goes to the agent as outside text: the next change of
+	the chat cards and says so (``chat.app_taint``), as after a read that ran with no card."""
+	from jarvis.chat import app_taint
+	from jarvis.tools.call_connector import APP_ERROR_CODES
+
+	if not isinstance(envelope, dict):
+		return
+	error = envelope.get("error")
+	if envelope.get("ok") is False and not (isinstance(error, dict) and error.get("code") in APP_ERROR_CODES):
+		return
+	args = record.get("args") if isinstance(record.get("args"), dict) else {}
+	app_taint.mark_conversation(record.get("conversation"), args.get("connector"))
 
 
 def _connector_receipt_text(desc: str, data, limit: int) -> str:
@@ -2424,7 +2440,11 @@ def _pa_receipt_text(item: dict, limit: int = CONNECTOR_RECEIPT_CAP) -> str:
 		ok = item["status"] == EXECUTED
 		reason = REASON_TEXT.get(item.get("reason_code") or "") or "The action failed."
 		result = {"ok": True} if ok else {"ok": False, "error": {"message": reason}}
-	record = {"tool": item.get("tool") or "", "args": item.get("args") or {}}
+	record = {
+		"tool": item.get("tool") or "",
+		"args": item.get("args") or {},
+		"conversation": item.get("conversation"),
+	}
 	return _confirm_receipt_text(record, result, limit)
 
 
