@@ -13,30 +13,44 @@ Not a Single DocType field: a field this module added would itself be missing on
 the sites it has to detect, and the DefaultValue table belongs to Frappe, so it is
 there whatever state jarvis's own schema is in. ``after_migrate`` hooks run after
 the DocType sync and every patch, so a stamp means the schema was brought up to
-that code. The stamp keeps the last ``HISTORY_MAX`` fingerprints too.
+that code. Two refusals keep that true: no stamp while a jarvis patch has no
+applied ``Patch Log`` row (``bench migrate --skip-failing`` logs a failed patch as
+skipped and goes on to ``after_migrate``), and no stamp outside a migrate or an
+install (a console call cannot clear the state by hand). The stamp keeps the last
+``HISTORY_MAX`` fingerprints too.
 
 The fingerprint. A hash of every jarvis DocType JSON and ``patches.txt``, the
 inputs migrate acts on, computed once per process from the files on disk. Not
 ``__version__`` (it never changes here) and not the git revision: a deploy that
 changes neither DocTypes nor patches needs no migrate, so it must not read as
-pending.
+pending. NOT covered: scheduler events, fixtures, Custom Fields and Property
+Setters, Workspace, Report and other module JSON. Code that needs those synced
+before it runs is not guarded here. Any byte of ``patches.txt`` counts, so a
+comment edit reads as pending until the deploy migrates (and re-stamps), which a
+deploy does anyway.
 
 The check. ``migrate_pending()`` is True when the running code's fingerprint was
 never stamped on this site. A fingerprint in the history is not pending: during a
 deploy the workers still running the OLD code see a newer stamp, and their code's
-schema is a subset of what was synced (the same holds for a rollback). A site
+schema is a subset of what was synced. By design the same holds for a rollback to
+code whose fingerprint is still among the last ``HISTORY_MAX`` stamps: Frappe
+never drops a column on the way down, so that code finds its schema. A site
 never stamped (one that has not migrated since this module shipped) falls back to
 Frappe's own per-DocType ``migration_hash``: pending when a jarvis DocType is
 missing or its JSON differs from what was last synced. The answer is memoised per
-process and site for ``CHECK_TTL_S``, so it costs at most one read a minute. Any
-failure to read it is "not pending": this check must never cause an outage.
+process and site for ``CHECK_TTL_S``, so it costs at most one read a minute (a
+forking RQ worker loses the memo with each job, so there it is one read a job). Any
+failure to read it is "not pending": this check must never cause an outage. The
+reporter tells the two apart, and a failed check leaves its state alone.
 
 What pending does. Schema-dependent background work skips quietly (the catalog
 snapshot write, the suggested-replies job, the per-turn connected-apps line);
-user requests are never refused. ``report_if_pending`` (run by the */5 error push)
-buffers ONE ``migrate_pending`` record per site and code fingerprint for the
+user requests are never refused. ``report_if_pending`` (run by the */5 error push,
+ahead of the push's own gates, so a tenant that cannot reach admin still records
+it) buffers ONE ``migrate_pending`` record per site and code fingerprint for the
 control plane's tenant error feed, once the state has lasted ``REPORT_AFTER_MIN``,
-so the short window of a healthy deploy is not reported.
+so the short window of a healthy deploy is not reported. With
+``jarvis_error_capture_off`` the state is kept but no record is buffered.
 
 Operator check: ``bench --site <site> execute jarvis.schema_state.status``.
 """
@@ -50,7 +64,7 @@ from pathlib import Path
 
 import frappe
 
-from jarvis.error_push import _state_get, _state_set
+from jarvis._redis_lock import redis_lock
 
 #: Global default holding ``{"fingerprint", "at", "history"}`` as JSON.
 STAMP_KEY = "jarvis_schema_stamp"
@@ -77,8 +91,10 @@ _APP_DIR = Path(__file__).resolve().parent
 
 _code_fingerprint: str | None = None
 _code_doctype_hashes: dict[str, str] | None = None
-#: site -> (monotonic expiry, pending)
-_memo: dict[str, tuple[float, bool]] = {}
+#: site -> (monotonic expiry, pending; None when the check failed)
+_memo: dict[str, tuple[float, bool | None]] = {}
+
+_logger_name = "jarvis.schema_state"
 
 
 # --------------------------------------------------------------------------- #
@@ -121,6 +137,20 @@ def code_fingerprint() -> str:
 # --------------------------------------------------------------------------- #
 # The stamp
 # --------------------------------------------------------------------------- #
+def _state_get(key: str) -> str:
+	# Imported here: jarvis.error_push pulls in the chat stack, which the callers of
+	# migrate_pending must not pay for at import time.
+	from jarvis.error_push import _state_get
+
+	return _state_get(key)
+
+
+def _state_set(key: str, value: str) -> None:
+	from jarvis.error_push import _state_set
+
+	_state_set(key, value)
+
+
 def _read_json(key: str) -> dict:
 	raw = _state_get(key)
 	try:
@@ -134,8 +164,32 @@ def read_stamp() -> dict:
 	return _read_json(STAMP_KEY)
 
 
-def stamp() -> None:
-	"""Record that the schema matches the running code. Uncommitted."""
+def unapplied_patches() -> list[str]:
+	"""Jarvis patches (``patches.txt``, comments and section headers left out) with no
+	applied ``Patch Log`` row: never run, or skipped by ``--skip-failing``."""
+	from frappe.modules.patch_handler import get_patches_from_app
+
+	listed = [p.replace("finally:", "", 1).strip() for p in get_patches_from_app("jarvis")]
+	listed = [p for p in listed if p]
+	if not listed:
+		return []
+	applied = set(frappe.get_all("Patch Log", filters={"patch": ("in", listed), "skipped": 0}, pluck="patch"))
+	return [p for p in listed if p not in applied]
+
+
+def stamp() -> bool:
+	"""Record that the schema matches the running code, and say whether it did.
+	Only inside a migrate or an install, and only when every jarvis patch is applied.
+	Uncommitted."""
+	if not (frappe.flags.in_migrate or frappe.flags.in_install):
+		frappe.logger(_logger_name).warning("schema stamp refused: not in a migrate or an install")
+		return False
+	unapplied = unapplied_patches()
+	if unapplied:
+		detail = f"schema stamp refused: {len(unapplied)} jarvis patch(es) not applied, first {unapplied[0]}"
+		frappe.logger(_logger_name).warning(detail)
+		print(f"jarvis: {detail}")
+		return False
 	fingerprint = code_fingerprint()
 	history = [f for f in read_stamp().get("history") or [] if isinstance(f, str) and f != fingerprint]
 	value = {
@@ -146,6 +200,7 @@ def stamp() -> None:
 	_state_set(STAMP_KEY, json.dumps(value))
 	_state_set(PENDING_KEY, "")
 	reset_memo()
+	return True
 
 
 def after_install() -> None:
@@ -158,8 +213,8 @@ def after_migrate() -> None:
 	then. Committed at once, so a later hook that fails cannot roll the stamp back
 	(Frappe rolls back the whole post-schema step on a failure)."""
 	try:
-		stamp()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the schema is synced; keep the stamp
+		if stamp():
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the schema is synced; keep the stamp
 	except Exception:
 		frappe.log_error(title="jarvis: schema stamp failed", message=frappe.get_traceback())
 
@@ -172,7 +227,13 @@ def reset_memo() -> None:
 
 
 def migrate_pending() -> bool:
-	"""True when this site has not migrated to the running code. Cheap and never raises."""
+	"""True when this site has not migrated to the running code. Cheap and never raises;
+	a check that failed reads as False."""
+	return bool(_check())
+
+
+def _check() -> bool | None:
+	"""The memoised answer, or None when the check failed."""
 	site = getattr(frappe.local, "site", None) or ""
 	now = time.monotonic()
 	hit = _memo.get(site)
@@ -181,8 +242,8 @@ def migrate_pending() -> bool:
 	try:
 		pending = _evaluate()
 	except Exception:
-		frappe.logger("jarvis.schema_state").warning("migrate-pending check failed", exc_info=True)
-		pending = False
+		frappe.logger(_logger_name).warning("migrate-pending check failed", exc_info=True)
+		pending = None
 	_memo[site] = (now + CHECK_TTL_S, pending)
 	return pending
 
@@ -240,6 +301,7 @@ def status() -> dict:
 		"stamped_fingerprint": stamped.get("fingerprint"),
 		"stamped_at": stamped.get("at"),
 		"unsynced_doctypes": [] if stamped.get("fingerprint") else _unsynced_doctypes(),
+		"unapplied_patches": unapplied_patches(),
 		"pending_state": _read_json(PENDING_KEY),
 	}
 
@@ -248,35 +310,48 @@ def status() -> dict:
 # The one record for the control plane
 # --------------------------------------------------------------------------- #
 def report_if_pending() -> None:
-	"""Called by ``jarvis.error_push`` under its push lock, before it collects the
-	buffer, so the record goes out in the same cycle. Buffers one record per code
-	fingerprint once the pending state has lasted ``REPORT_AFTER_MIN``, and forgets
-	the state once the site is migrated. Commits its own writes. Never raises."""
+	"""Called by ``jarvis.error_push`` at the start of every push, before its gates
+	and before it collects the buffer, so the record goes out in the same cycle
+	whenever admin can take it. Buffers one record per code fingerprint once the
+	pending state has lasted ``REPORT_AFTER_MIN``, and forgets the state once the
+	site is migrated. A failed check changes nothing. Commits its own writes. Never
+	raises."""
 	try:
-		state = _read_json(PENDING_KEY)
-		if not migrate_pending():
-			if state:
-				_state_set(PENDING_KEY, "")
-				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job state
-			return
-		fingerprint = code_fingerprint()
-		now = frappe.utils.now_datetime().replace(microsecond=0)
-		if state.get("fingerprint") != fingerprint:
-			state = {"fingerprint": fingerprint, "since": str(now), "reported": 0}
-			_state_set(PENDING_KEY, json.dumps(state))
-			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job state
-		if state.get("reported"):
-			return
-		since = frappe.utils.get_datetime(state.get("since") or now)
-		if (now - since).total_seconds() < REPORT_AFTER_MIN * 60:
-			return
-		_record(fingerprint, str(since))
-		state["reported"] = 1
-		_state_set(PENDING_KEY, json.dumps(state))
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the record and its marker together
+		with redis_lock(f"schema_report:{frappe.local.site}", timeout_s=120) as held:
+			if held:
+				_report()
 	except Exception:
 		frappe.db.rollback()
-		frappe.logger("jarvis.schema_state").warning("migrate-pending report failed", exc_info=True)
+		frappe.logger(_logger_name).warning("migrate-pending report failed", exc_info=True)
+
+
+def _report() -> None:
+	from jarvis import api_errors
+
+	pending = _check()
+	if pending is None:
+		return  # unknown: keep "since" and "reported" as they are
+	state = _read_json(PENDING_KEY)
+	if not pending:
+		if state:
+			_state_set(PENDING_KEY, "")
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job state
+		return
+	fingerprint = code_fingerprint()
+	now = frappe.utils.now_datetime().replace(microsecond=0)
+	if state.get("fingerprint") != fingerprint:
+		state = {"fingerprint": fingerprint, "since": str(now), "reported": 0}
+		_state_set(PENDING_KEY, json.dumps(state))
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job state
+	if state.get("reported") or api_errors.capture_off():
+		return
+	since = frappe.utils.get_datetime(state.get("since") or now)
+	if (now - since).total_seconds() < REPORT_AFTER_MIN * 60:
+		return
+	_record(fingerprint, str(since))
+	state["reported"] = 1
+	_state_set(PENDING_KEY, json.dumps(state))
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the record and its marker together
 
 
 def _record(fingerprint: str, since: str) -> None:
