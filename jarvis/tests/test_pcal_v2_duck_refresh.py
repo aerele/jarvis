@@ -23,6 +23,7 @@ from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.open_index import change_sources, keys, lock, metrics, state
 from jarvis.payment_calendar.open_index.constants import OVERLAP, STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash, major
+from jarvis.payment_calendar.v2 import bench_slots
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
@@ -159,6 +160,13 @@ class TestDuckRefresh(JobsInTest, TestCase):
 
 	def setUp(self):
 		super().setUp()
+		prefix = f"jarvis:pcal2:bench_build:test:{uuid4().hex}:"
+		self.enterContext(patch.object(bench_slots, "_SLOT_PREFIX", prefix))
+		slot_keys = [
+			frappe.cache.make_key(f"{prefix}{index}", shared=True)
+			for index in range(bench_slots.constants.BENCH_BUILD_SLOTS)
+		]
+		self.addCleanup(frappe.cache.execute_command, "DEL", *slot_keys)
 		frappe.db.rollback()
 		gate.clear()
 		self.assertFalse(gate.stopped(), "The DuckDB stop key must be clear on the test site.")
