@@ -372,22 +372,27 @@ def _tell_telegram(run: str, row, state: dict, status: str, label: str | None) -
 		lines = layout.routine_result(title, _("Waiting for your approval: {0}.").format(_changes(count)))
 		if not link:
 			lines.append(layout.text(_("Open it in Jarvis: {0}").format(path)))
+		if in_group:
+			lines, _more = layout.group_cut(lines)
 		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
 		return
 	detail = _closing(row, state, status)
 	if label and status != "completed" and detail:
 		detail = f"{_plain(label)}: {detail}"
 	body = [*count_lines(run), *(report_lines(run, detail) if status == "completed" else [detail])]
-	lines = layout.routine_result(title, _(TELEGRAM_STATE[status]), body)
+	state_words = _(TELEGRAM_STATE[status])
+	link = telegram_out.url_button(_("Open in Jarvis"), "/jarvis/agents")
+	if in_group:
+		# BASE-3: a group gets two lines. Buttons in a group could be pressed by anyone and are
+		# refused there, so the whole report (with Run again and Show more) goes to the person's
+		# own chat, which is where "the rest" is.
+		short, _more = layout.group_cut(layout.group_result(title, state_words, body))
+		telegram_buttons.send_with(routine.agent, chat, short, [], links=[link])
+	lines = layout.routine_result(title, state_words, body)
 	first, rest = layout.first_and_rest(lines, TELEGRAM_FIRST)
 	who = {"user": row.run_user, "agent": routine.agent, "account": account, "sender": sender}
 	buttons = [telegram_buttons.make("run_again", routine=row.routine, run=run, **who)]
 	if rest:
 		more = "\n".join(line.plain for line in rest)
 		buttons.append(telegram_buttons.make("show_more", run=run, rest=more, **who))
-	link = telegram_out.url_button(_("Open in Jarvis"), "/jarvis/agents")
-	if in_group:
-		# Buttons in a group could be pressed by anyone and are refused there: the result only.
-		telegram_buttons.send_with(routine.agent, chat, lines, [], links=[link])
-		return
 	telegram_buttons.send_with(routine.agent, sender, first, [buttons], links=[link])

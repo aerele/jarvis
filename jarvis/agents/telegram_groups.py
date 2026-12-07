@@ -1104,7 +1104,8 @@ def send_routine_message(routine: str, subject: str, text: str) -> str | None:
 	"""Also send a routine's message to its group, when it has one: ``None`` when it has none,
 	``"sent"``, or ``GROUP_FELL_BACK`` (re-checked now: a removed group, a switch off or a new
 	owner sends nothing to the group). The same layout as the owner's notice: the subject in
-	bold, then the text one line each, escaped; no buttons (a press in a group is refused)."""
+	bold, then the text, at most two lines in all (``telegram_layouts.group_cut``), escaped; no
+	buttons (a press in a group is refused)."""
 	from jarvis.agents import telegram_layouts as layout
 	from jarvis.agents import telegram_out
 
@@ -1117,7 +1118,8 @@ def send_routine_message(routine: str, subject: str, text: str) -> str | None:
 		return GROUP_FELL_BACK
 	chat = frappe.db.get_value(GROUP, row.deliver_to_group, "chat_id")
 	body = [layout.text(line) for line in str(text or "").splitlines() if line.strip()]
-	lines = ([layout.bold(subject)] if subject and subject.strip() else []) + body
+	# BASE-3: two lines in a group; the whole text is in the owner's bell and own chat.
+	lines, _more = layout.group_cut(([layout.bold(subject)] if subject and subject.strip() else []) + body)
 	if not chat or not lines or not telegram_out.send(row.agent, chat, lines):
 		return GROUP_FELL_BACK
 	return "sent"

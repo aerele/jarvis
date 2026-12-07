@@ -56,7 +56,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, outside_text, routine_ask, run_reply, step_registry
+from jarvis.agents import access, door, error_words, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import app, code, erp, flow, placeholders, plan, think, trial
 from jarvis.chat import txn, user_agents
@@ -694,11 +694,14 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		_record(ctx, base, "error", started, code=e.code, message=e.message)
 		_finish(ctx.run, "failed", e.message, ctx=ctx, label=ctx.label)
 		return "failed"
-	except Exception:
+	except Exception as exc:
 		_rollback_to(savepoint)
 		log = frappe.log_error(title=f"Routine step failed: {ctx.run} step {ctx.step_no}")
-		_record(ctx, base, "error", started, code="internal", message=_(INTERNAL), log=log)
-		_finish(ctx.run, "failed", _(INTERNAL), ctx=ctx, label=ctx.label)
+		# BASE-3: a refused, missing or invalid record reads as its kind, never as "an error".
+		kind, words = error_words.for_exception(exc)
+		code = kind if kind != error_words.FAILED else "internal"
+		_record(ctx, base, "error", started, code=code, message=words, log=log)
+		_finish(ctx.run, "failed", words, ctx=ctx, label=ctx.label)
 		return "failed"
 	out_name = (step_row.get("out") or "").strip()
 	if out_name:

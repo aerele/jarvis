@@ -1,7 +1,15 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { GENERIC_STEP, STEP_LABELS, stepLabel, stepLabelFor } from "./toolLabels";
+import {
+	GENERIC_STEP,
+	STEP_LABELS,
+	recordLine,
+	recordTypeOf,
+	stepLabel,
+	stepLabelFor,
+	workingLine,
+} from "./toolLabels";
 import { plainToolLabel, receiptView } from "./actionSummary";
 
 // The contract file is the tool list of the whole product: a new tool lands here by itself.
@@ -101,5 +109,83 @@ describe("stepLabelFor reads the arguments of a finished row", () => {
 			stepLabel("computer_look")
 		);
 		expect(stepLabel("computer_act")).not.toBe("Signing in");
+	});
+});
+
+describe("the working line", () => {
+	it("names the record type from the arguments", () => {
+		expect(workingLine("jarvis__get_list", { args: { doctype: "Sales Order" } })).toBe(
+			"Fetching Sales Order records\u2026"
+		);
+		expect(workingLine("jarvis__create_doc", { args: { doctype: "Sales Order" } })).toBe(
+			"Drafting a Sales Order\u2026"
+		);
+		expect(workingLine("jarvis__create_doc", { args: { values: { doctype: "Quotation" } } })).toBe(
+			"Drafting a Quotation\u2026"
+		);
+	});
+
+	it("the arguments win over the title", () => {
+		const line = workingLine("jarvis__get_list", {
+			args: { doctype: "Customer" },
+			title: "get_list Sales Invoice",
+		});
+		expect(line).toBe("Fetching Customer records\u2026");
+	});
+
+	it("falls back to the title of the call, with or without the prefix", () => {
+		const title = "jarvis__get_list Sales Invoice";
+		expect(workingLine("jarvis__get_list", { title })).toBe("Fetching Sales Invoice records\u2026");
+		expect(workingLine("get_list", { title: "get_list Sales Invoice" })).toBe(
+			"Fetching Sales Invoice records\u2026"
+		);
+	});
+
+	it("never leaves a hole: no record type reads the plain label", () => {
+		expect(workingLine("jarvis__get_list")).toBe("Looking up records\u2026");
+		expect(workingLine("jarvis__create_doc", { title: "create_doc" })).toBe("Drafting a record\u2026");
+		expect(workingLine("jarvis__get_list", { args: { doctype: "" } })).toBe("Looking up records\u2026");
+	});
+
+	it("a value that is data, not a record type, is not shown", () => {
+		const bad = ['{"a": 1}', 'x = "y"', "a".repeat(80), 42, null, ["Sales Order"]];
+		for (const doctype of bad) {
+			expect(recordTypeOf("jarvis__get_list", { doctype }, "")).toBe("");
+		}
+		expect(workingLine("jarvis__get_list", { title: 'get_list {"doctype": "X"}' })).toBe(
+			"Looking up records\u2026"
+		);
+	});
+
+	it("a report tool names the report", () => {
+		expect(workingLine("jarvis__run_report", { args: { report_name: "Sales Register" } })).toBe(
+			"Running the Sales Register report\u2026"
+		);
+		expect(workingLine("jarvis__run_report", { args: { doctype: "Sales Invoice" } })).toBe(
+			"Running the report\u2026"
+		);
+	});
+
+	it("keeps the words of the tools only the live line knows", () => {
+		expect(workingLine("browser")).toBe("Browsing the web\u2026");
+		expect(workingLine("compute")).toBe("Working out the numbers\u2026");
+		expect(workingLine("jarvis__brand_new_tool")).toBe("Working\u2026");
+		expect(workingLine("")).toBe("");
+	});
+
+	it("is one line: no tool name ever reaches it", () => {
+		for (const tool of TOOLS) {
+			const line = workingLine(`jarvis__${tool}`, { args: { doctype: "Sales Order" } });
+			expect(showsAName(line, tool), `${tool} -> ${line}`).toBe(false);
+			expect(line).not.toContain("\n");
+		}
+	});
+
+	it("a finished row reads its record type only when its arguments carry one", () => {
+		expect(recordLine("jarvis__get_doc", { doctype: "Sales Invoice", name: "SINV-1" })).toBe(
+			"Opening Sales Invoice"
+		);
+		expect(recordLine("jarvis__get_doc", { name: "SINV-1" })).toBe("");
+		expect(recordLine("jarvis__send_email", { doctype: "Sales Invoice" })).toBe("");
 	});
 });

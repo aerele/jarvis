@@ -35,7 +35,7 @@ import secrets
 import frappe
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime, strip_html
 
-from jarvis.agents import access, channels, telegram_out
+from jarvis.agents import access, channels, error_words, telegram_out
 from jarvis.agents.telegram_layouts import Line, text
 from jarvis.chat import user_agents
 
@@ -221,13 +221,21 @@ def _run(row, user: str) -> dict:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
 		_set(row.name, status=LIVE, used_at=None)
-		return _reply(_plain(exc) or CANNOT)
+		return _reply(_refusal_words(exc))
 	except Exception:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.log_error(title="jarvis.telegram_button.run_failed", message=frappe.get_traceback())
 		_set(row.name, status=LIVE, used_at=None)
 		return _reply(NOT_SENT_TEXT)
 	return {"ok": True, "action": "reply", "text": STARTED.format(_plain(title) or "the routine")}
+
+
+def _refusal_words(exc: BaseException) -> str:
+	"""What a refused start says. A permission or a missing-record error is frappe's own text and
+	reads as its fixed words (BASE-3); a refusal the runner wrote itself is already a sentence."""
+	if isinstance(exc, (frappe.PermissionError, frappe.DoesNotExistError)):
+		return error_words.for_exception(exc, "this routine")[1]
+	return _plain(exc) or CANNOT
 
 
 def _show_more(row) -> dict:
