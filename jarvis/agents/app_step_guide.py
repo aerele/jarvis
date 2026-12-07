@@ -85,6 +85,8 @@ STEPS = [
 			"values_from": "matched",
 			"fields": ["customer"],
 			"rows": {"table": "items", "rows_from": "rows", "fields": ["item_code", "qty"]},
+			# ERPNext refuses a Sales Order with no delivery date (live run 2026-12-07).
+			"defaults": {"delivery_date": "{{today+7}}"},
 		},
 	},
 ]
@@ -110,8 +112,10 @@ GUIDE = {
 		"by an exact name or e-mail address; match_rows_to_items finds one Item per line. No match "
 		"or two matches: that item is set aside and nothing is written. The last step makes a "
 		"DRAFT, and a routine that follows outside text always asks the person first on a card. "
-		"Use match_supplier and a Purchase Order the same way for a supplier's text. Do not add "
-		"erp.send_email, erp.update, or a check of a mailbox."
+		"Use match_supplier and a Purchase Order the same way for a supplier's text. A Sales Order "
+		"needs defaults {delivery_date: '{{today+7}}'} and a Purchase Order {schedule_date: "
+		"'{{today+7}}'}, or ERPNext refuses the draft. Do not add erp.send_email, erp.update, or a "
+		"check of a mailbox."
 	),
 	"mail": (
 		"E-mail is not a mailbox check unless a mail app is connected to the agent (apps.connected "

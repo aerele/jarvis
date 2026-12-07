@@ -71,6 +71,12 @@ class TestTheGuideReachesTheModel(OutsideCase):
 		self.assertEqual(guide["steps"], app_step_guide.STEPS)
 		self.assertIn("webhook", out["how_to"]["trigger"])
 
+	def test_the_guide_sales_order_has_a_delivery_date(self):
+		# Live run 2026-12-07: an approved draft failed "Please enter Delivery Date".
+		(draft,) = [s for s in app_step_guide.STEPS if s["step"] == "erp.create_draft"]
+		self.assertEqual(draft["params"]["defaults"], {"delivery_date": "{{today+7}}"})
+		self.assertIn("schedule_date", app_step_guide.GUIDE["rules"])
+
 	def test_the_guide_never_sends_the_person_to_the_agents_page(self):
 		self.assertNotIn("Agents page", json.dumps(builder.routine_guide()))
 		self.assertNotIn("Agents page", builder.OTHER_TRIGGER_KIND)
