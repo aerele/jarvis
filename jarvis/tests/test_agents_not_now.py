@@ -85,9 +85,12 @@ class TestMarkOffer(FrappeTestCase):
 
 
 class TestOfferNote(FrappeTestCase):
-	def note(self, quiet=(), shared=False, **row):
+	def note(self, quiet=(), shared=False, available=True, **row):
 		row = frappe._dict({"owner": OWNER, "name": "UA-1", **row})
-		with patch.object(suggestions, "quiet_features", return_value=list(quiet)):
+		with (
+			patch.object(suggestions, "quiet_features", return_value=list(quiet)),
+			patch("jarvis.agents.computer.available", return_value=available),
+		):
 			return suggestions.offer_note("a1", OWNER, row, shared)
 
 	def test_the_note_gives_each_line_in_quotes(self):
@@ -104,9 +107,18 @@ class TestOfferNote(FrappeTestCase):
 
 	def test_sharing_is_for_the_owner_of_an_agent_not_shared_yet(self):
 		self.assertNotIn(suggestions.OFFERS["sharing"], self.note(shared=True))
-		with patch.object(suggestions, "quiet_features", return_value=[]):
+		with (
+			patch.object(suggestions, "quiet_features", return_value=[]),
+			patch("jarvis.agents.computer.available", return_value=True),
+		):
 			other = suggestions.offer_note("a1", OTHER, frappe._dict({"owner": OWNER}), False)
 		self.assertNotIn(suggestions.OFFERS["sharing"], other)
+
+	def test_the_computer_is_offered_only_where_the_site_has_one_and_the_agent_lacks_it(self):
+		self.assertNotIn(suggestions.OFFERS["computer"], self.note(available=False))
+		with patch("jarvis.chat.user_agents.computer_on", return_value=True):
+			self.assertNotIn(suggestions.OFFERS["computer"], self.note())
+		self.assertIn(suggestions.OFFERS["computer"], self.note())
 
 	def test_nothing_left_is_an_empty_note(self):
 		self.assertEqual(self.note(quiet=["telegram", "computer"], shared=True), "")
@@ -155,11 +167,13 @@ class TestTheNoteInTheTurn(UserAgentCase):
 
 	def test_the_per_turn_note_gives_the_lines_before_what_was_turned_down(self):
 		with _as(OWNER):
-			suggestions.not_now(self.agent.name, "computer")
+			suggestions.not_now(self.agent.name, "sharing")
 		text = agent_persona.who_is_chatting(self.agent.agent_id, OWNER)
 		self.assertIn(suggestions.OFFERS["telegram"], text)
-		self.assertNotIn(suggestions.OFFERS["computer"], text)
-		self.assertTrue(text.endswith("; do not suggest the computer to them for now"), text)
+		self.assertNotIn(suggestions.OFFERS["sharing"], text)
+		self.assertIn(agent_persona.WHEN_NOTE, text)  # a default agent has the routine tools
+		self.assertLess(text.index(suggestions.OFFERS["telegram"]), text.index(agent_persona.WHEN_NOTE))
+		self.assertTrue(text.endswith("; do not suggest sharing to them for now"), text)
 
 	def test_a_shared_person_gets_no_sharing_line(self):
 		self.share()

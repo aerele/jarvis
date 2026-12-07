@@ -834,11 +834,12 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 		linked = f"; Telegram is off for this agent. Where a routine's message arrives, say: {sentence}"
 	when = f"; {WHEN_NOTE}" if routines else ""
 	shared = (row.visibility or "") == "Shared"
+	# the offer lines come before WHEN_NOTE, which stays nearest the person's words
 	return (
 		who
 		+ linked
-		+ when
 		+ _offer_note(agent_id, person, row, shared)
+		+ when
 		+ _suggest_note(agent_id, person, shared)
 	)
 

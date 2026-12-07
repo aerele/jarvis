@@ -139,6 +139,12 @@ def offer_note(agent_id: str, user: str, row, shared: bool = False) -> str:
 		quiet.add("sharing")
 	if row.get("telegram_enabled"):
 		quiet.add("telegram")
+	from jarvis.agents import computer
+	from jarvis.chat import user_agents
+
+	# as ``agent_persona.suggest_line``: the computer only where the site has one and the agent lacks it
+	if user_agents.computer_on(row) or not computer.available():
+		quiet.add("computer")
 	lines = [f'{FEATURES[f]}, "{OFFERS[f]}"' for f in OFFERS if f not in quiet]
 	routine = stack_candidate(agent_id, user, row.get("name"))
 	if routine:
