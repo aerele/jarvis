@@ -254,7 +254,7 @@ class TestShareWrites(SharingCase):
 
 		for name in ("set_shares", "get_shared_conversation", "set_sharing_setting", "revoke_share"):
 			fn = getattr(sharing, name)
-			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+			self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"])
 
 	def test_candidates_are_filtered_server_side(self):
 		from jarvis.chat.sharing import share_candidates
