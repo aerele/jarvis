@@ -44,8 +44,9 @@ const _BENIGN = [
 // handled (the import then yields undefined and vue-router says so). The router's stale
 // chunk guard (router/preloadGuard.js) tells the reporter what it did about them:
 //   reloading  the tab is being reloaded onto the new build: drop them all
-//   declined   no reload is coming (same build, offline excluded): send the first one,
-//              as STALE_CHUNK_UNRECOVERED, and drop the rest
+//   offline    the browser is offline: network noise, drop them all
+//   declined   no reload is coming (the file is really missing): send each distinct one
+//              once per page load, as STALE_CHUNK_UNRECOVERED
 // Until the guard says either, the three script messages above stay benign and the other
 // two are reported like any other error.
 const _STALE_TAB = [
@@ -54,8 +55,18 @@ const _STALE_TAB = [
 	/Couldn't resolve component/i,
 ];
 export const STALE_CHUNK_UNRECOVERED = "stale_chunk_unrecovered";
-let _staleTab = ""; // "" | "reloading" | "declined"
-let _staleReported = false;
+let _staleTab = ""; // "" | "reloading" | "offline" | "declined"
+// Unrecovered failures already sent, for the page's life (unlike _seen, which a flush
+// clears): the guard's own report and the same failure surfacing again through vue-router
+// or the global handlers are one key.
+let _staleSent = new Set();
+
+function _staleKey(message) {
+	return message
+		.replace(/^Stale chunk not reloaded \([a-z_]+\): /, "")
+		.replace(/\d+/g, "#")
+		.slice(0, 200);
+}
 
 export function configure(opts = {}) {
 	if (opts.surface) _surface = opts.surface;
@@ -88,6 +99,11 @@ export function markStaleChunkReload() {
 	_staleTab = "reloading";
 }
 
+/** The guard did not reload because the browser is offline: its chunk failures are noise. */
+export function markStaleChunkOffline() {
+	if (_staleTab !== "reloading") _staleTab = "offline";
+}
+
 /**
  * The router's stale chunk guard declined to reload (the reload already happened and
  * brought the same build, so the file is really missing). Reported once per page load.
@@ -113,8 +129,10 @@ export function report(ctx = {}) {
 		const stale =
 			code === STALE_CHUNK_UNRECOVERED || _isStaleTab(message) || _isStaleTab(ctx.stack);
 		if (stale && _staleTab) {
-			if (_staleTab === "reloading" || _staleReported) return;
-			_staleReported = true;
+			if (_staleTab !== "declined") return;
+			const key = _staleKey(message);
+			if (_staleSent.has(key)) return;
+			_staleSent.add(key);
 			code = STALE_CHUNK_UNRECOVERED;
 		} else if (_isBenign(message) || _isBenign(ctx.stack)) {
 			return;
@@ -230,7 +248,7 @@ export function _resetForTests() {
 	_queue = [];
 	_seen = new Set();
 	_staleTab = "";
-	_staleReported = false;
+	_staleSent = new Set();
 	if (_timer) {
 		clearTimeout(_timer);
 		_timer = null;
