@@ -11,7 +11,7 @@ import json
 
 from frappe import _
 
-from jarvis.agents import checks, step_registry
+from jarvis.agents import calculations, checks, step_registry
 from jarvis.agents.steps import placeholders
 
 CHANGES_BY_ITSELF = "Changes: runs by itself"
@@ -35,6 +35,50 @@ def step_line(n: int, row: dict, before: list[dict]) -> str:
 	words = _words(step, params, before)
 	label = (row.get("label") or "").strip()
 	return f"{label}: {words}" if label and label.rstrip(".") != words.rstrip(".") else words
+
+
+def step_cards(rows: list[dict]) -> dict[int, dict]:
+	"""``{step_no: {words, calc}}`` for a routine's steps, for the routine screen (STEP-7).
+	``words`` is the step in plain words (``step_line``); ``calc`` is the calculation card of a
+	``code.method`` step, else None. One step that cannot be worded never hides the others: it
+	gets its own label (or "Unknown step.")."""
+	rows = step_registry.ordered(rows)
+	out: dict[int, dict] = {}
+	for n, row in enumerate(rows, start=1):
+		try:
+			words, calc = step_line(n, row, rows[: n - 1]), calculation_card(row)
+		except Exception:
+			words, calc = (row.get("label") or "").strip() or _("Unknown step."), None
+		out[int(row.get("step_no") or n)] = {"words": words, "calc": calc}
+	return out
+
+
+def calculation_card(row: dict) -> dict | None:
+	"""The card of a ``code.method`` step (U15): the calculation's name and plain sentence, the
+	number settings the step uses (its own value, else the default), and one worked example. No
+	code and no way to edit the logic. None for any other step or a method the app does not have."""
+	if row.get("step") != "code.method":
+		return None
+	params = step_registry.params_of(row) or {}
+	calc = calculations.get(params.get("method"))
+	if calc is None:
+		return None
+	given = params.get("settings") if isinstance(params.get("settings"), dict) else {}
+	settings = [
+		{"label": _humanise(name), "value": given.get(name, spec.get("default"))}
+		for name, spec in calc.settings.items()
+	]
+	return {
+		"name": _humanise(calc.name),
+		"sentence": calc.sentence,
+		"settings": [s for s in settings if s["value"] is not None],
+		"example": calc.example,
+	}
+
+
+def _humanise(key: str) -> str:
+	text = str(key).replace("_", " ").strip()
+	return text[:1].upper() + text[1:]
 
 
 def _words(step: str, params: dict, before: list[dict]) -> str:

@@ -99,6 +99,7 @@
 			@confirm="confirmDelete"
 		/>
 		<RoutineStartDialog v-model="startOpen" :routine="starting" @saved="load" />
+		<RoutineStepsDialog v-model="stepsOpen" :routine="stepsOf" />
 		<RoutineRunDrawer
 			v-model="drawerOpen"
 			:run="drawerRun"
@@ -112,7 +113,7 @@
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
 // asks the panel for the runs Dialog. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
-// it runs), its Switch and a small menu with Run now, Try it, How it starts (a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
+// it runs), its Switch and a small menu with Run now, Try it, How it starts and What it does (each a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
@@ -126,6 +127,7 @@ import { formatDate, formatLocalMs, timeAgo } from "@/utils/datetime";
 import AgentConfirmDialog from "./AgentConfirmDialog.vue";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 import RoutineStartDialog from "./RoutineStartDialog.vue";
+import RoutineStepsDialog from "./RoutineStepsDialog.vue";
 
 const props = defineProps({
 	agent: { type: Object, required: true },
@@ -154,6 +156,8 @@ const drawerRun = ref(null);
 const deleting = ref(null);
 const startOpen = ref(false);
 const starting = ref(null);
+const stepsOpen = ref(false);
+const stepsOf = ref(null);
 
 const paused = (r) => !r.enabled && !r.is_template;
 // The time of the next run as a sortable number; a routine with no next run (manual, an event) sorts after the timed ones.
@@ -292,6 +296,7 @@ function menu(r) {
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
 		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
 		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
+		{ label: "What it does", icon: "list", onClick: () => openSteps(r) },
 		// Only when it acts on its own. Off needs no card: turning it off is always safe.
 		...(r.apps_by_itself
 			? [{ label: "Always ask first", icon: "shield", onClick: () => askFirstAgain(r) }]
@@ -311,6 +316,11 @@ async function askFirstAgain(r) {
 	} finally {
 		busy.value = "";
 	}
+}
+
+function openSteps(r) {
+	stepsOf.value = r;
+	stepsOpen.value = true;
 }
 
 function openStart(r) {

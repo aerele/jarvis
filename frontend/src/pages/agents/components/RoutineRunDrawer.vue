@@ -43,6 +43,14 @@
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
+					<p data-gate-waiting class="mt-1 text-sm text-ink-gray-6">{{ waiting }}</p>
+					<RunOutcomeTable
+						v-if="gate.outcome && gate.outcome.rows.length"
+						data-gate-outcome
+						class="mt-3"
+						:rows="gate.outcome.rows"
+						:total="gate.outcome.total"
+					/>
 					<ul
 						v-if="gate.will && gate.will.length"
 						data-gate-will
@@ -68,6 +76,13 @@
 					>
 						{{ run.test.start_words }}
 					</p>
+					<RunOutcomeTable
+						v-if="run.test.outcome && run.test.outcome.rows.length"
+						data-test-outcome
+						class="mt-3"
+						:rows="run.test.outcome.rows"
+						:total="run.test.outcome.total"
+					/>
 					<template v-if="run.test.will && run.test.will.length">
 						<div class="mt-2 text-base font-medium text-ink-gray-8">Would do</div>
 						<ul data-test-will class="mt-1 text-sm text-ink-gray-7">
@@ -222,8 +237,10 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Badge, Button, Dialog, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import RunChangeList from "./RunChangeList.vue";
+import RunOutcomeTable from "./RunOutcomeTable.vue";
 import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
+import { timeAgo } from "@/utils/datetime";
 import {
 	runDuration,
 	runStatusLabel,
@@ -250,6 +267,16 @@ const gate = computed(() => {
 const exceptionLines = computed(() =>
 	((props.run && props.run.exceptions) || []).flatMap((x) => x.errors || [])
 );
+// The waiting card: what the run waits on and since when ("Waiting for your OK on 3 changes. Asked
+// 5 minutes ago."). The count and the time come from the approval request.
+const waiting = computed(() => {
+	const g = gate.value;
+	if (!g) return "";
+	const n = g.total || (g.items || []).length;
+	const what = n === 1 ? "1 change" : `${n} changes`;
+	const since = g.since ? timeAgo(g.since) : "";
+	return `Waiting for your OK on ${what}.${since ? ` Asked ${since}.` : ""}`;
+});
 const canStop = computed(
 	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
 );

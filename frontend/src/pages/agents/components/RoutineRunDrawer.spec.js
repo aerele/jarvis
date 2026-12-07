@@ -123,6 +123,63 @@ describe("RoutineRunDrawer", () => {
 		expect(w.find("[data-label='Reject']").exists()).toBe(true);
 	});
 
+	it("the waiting card says what it waits on and since when", () => {
+		const w = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", {
+					approval: gate({ total: 3, since: "2026-11-27 09:00:00" }),
+				}),
+			},
+		});
+		expect(w.find("[data-gate-waiting]").text()).toBe(
+			"Waiting for your OK on 3 changes. Asked 5 minutes ago."
+		);
+		const one = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ total: 1 }) }),
+			},
+		});
+		expect(one.find("[data-gate-waiting]").text()).toBe("Waiting for your OK on 1 change.");
+	});
+
+	it("the approval shows the same outcome table, so a chain reads per item", () => {
+		const base = {
+			record: "Customer",
+			name: "new",
+			action: "Create",
+			outcome: "Would do",
+			status: "would_do",
+			reason: "",
+			uses: "",
+		};
+		const outcome = {
+			total: 2,
+			rows: [
+				{ ...base, step: 3, item: 1 },
+				{
+					...base,
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					uses: "Uses the Customer made in step 3.",
+				},
+			],
+		};
+		const waiting = (o) => ({
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ outcome: o }) }),
+			},
+		});
+		const text = mount(RoutineRunDrawer, waiting(outcome)).find("[data-gate-outcome]").text();
+		expect(text).toContain("Sales Order");
+		expect(text).toContain("Uses the Customer made in step 3.");
+		const none = mount(RoutineRunDrawer, waiting(null));
+		expect(none.find("[data-gate-outcome]").exists()).toBe(false);
+	});
+
 	it("shows the will lines above the items, and each item's fields in full", () => {
 		const body = "Dear Acme,\n\nYour invoice is overdue.\nThanks";
 		const w = mount(RoutineRunDrawer, {
@@ -435,6 +492,74 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			// the text block is the message, so its header says so; "Would notify: <who>" is the step line
 			expect(w.text()).toContain("Would send");
 			expect(w.text()).not.toMatch(/Would notify(?!:)/);
+		});
+
+		it("a finished test run shows the outcome table, one row per item with its reason", () => {
+			const rows = [
+				{
+					step: 3,
+					item: 1,
+					record: "Customer",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "",
+				},
+				{
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "Uses the Customer made in step 3.",
+				},
+				{
+					step: 4,
+					item: 2,
+					record: "Sales Order",
+					name: "new",
+					action: "Skip",
+					outcome: "Refused",
+					status: "refused",
+					reason: "The model gave X instead of Y.",
+					uses: "",
+				},
+			];
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows, total: 3 } }),
+				})
+			);
+			const table = w.find("[data-test-outcome]");
+			expect(table.exists()).toBe(true);
+			expect(table.text()).toContain("Customer");
+			expect(table.text()).toContain("Uses the Customer made in step 3.");
+			expect(table.text()).toContain("The model gave X instead of Y.");
+			const badges = table.findAll(".badge");
+			expect(badges.map((b) => b.text())).toEqual(["Would do", "Would do", "Refused"]);
+			expect(badges.map((b) => b.attributes("data-theme"))).toEqual([
+				"green",
+				"green",
+				"red",
+			]);
+		});
+
+		it("an older test run, or one with nothing planned, has no outcome table", () => {
+			const none = open(run("completed", { trigger: "dry_run", test: test() }));
+			expect(none.find("[data-test-outcome]").exists()).toBe(false);
+			const empty = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows: [], total: 0 } }),
+				})
+			);
+			expect(empty.find("[data-test-outcome]").exists()).toBe(false);
 		});
 
 		it("shows what starts it for real as one plain line, not red", () => {

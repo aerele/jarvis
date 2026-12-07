@@ -20,11 +20,13 @@ from frappe.utils import cint
 from jarvis.agents import (
 	access,
 	draft_submit,
+	outcome_table,
 	routine_store,
 	runner,
 	schedule_text,
 	start_controls,
 	step_registry,
+	step_words,
 )
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -845,6 +847,7 @@ def _when_words(row) -> str:
 
 def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 	is_owner = row.routine_owner == user
+	cards = step_words.step_cards(steps)
 	return {
 		"name": row.name,
 		"agent": row.agent,
@@ -871,6 +874,10 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 				"label": s["label"],
 				"out": s.get("out") or "",
 				"params": step_registry.params_of(s) or {},
+				# STEP-7: the step in plain words (never made in the SPA) and, for a calculation,
+				# its card {name, sentence, settings: [{label, value}], example}.
+				"words": cards.get(s["step_no"], {}).get("words") or "",
+				"calc": cards.get(s["step_no"], {}).get("calc"),
 			}
 			for s in steps
 		],
@@ -1069,13 +1076,15 @@ def _try_results(rows: list, notices: dict) -> dict:
 		.run(as_dict=True)
 	}
 	return {
-		r.name: try_result(r.status, _loads(states.get(r.name)) or {}, notices.get(r.name, []))
+		r.name: try_result(
+			r.status, _loads(states.get(r.name)) or {}, notices.get(r.name, []), _loads(r.exceptions_json)
+		)
 		for r in rows
 		if r.name in states
 	}
 
 
-def try_result(status: str, state: dict, notices: list) -> dict:
+def try_result(status: str, state: dict, notices: list, exceptions: list | None = None) -> dict:
 	"""TestDTO, what a "Try it" screen shows (U5): ``finished`` (the run ended), ``sentence``
 	("This was a test. Nothing was changed.", once it completed), ``will`` (one plain line per
 	change step), ``changes`` (each change as the approval card shows it, at most
@@ -1083,7 +1092,8 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 	skipped) and ``notices`` (the text a notice step would have sent). The plan exists only once
 	the run reached its first change step; a routine with no change step has none. ``start`` is
 	the routine's kind when the test started and ``start_words`` what starts it for real ("" for
-	a test run from before the kind was kept)."""
+	a test run from before the kind was kept). ``outcome`` is the table of every item the run
+	planned or set aside (``outcome_table.build``: ``{rows, total}``, SLC-RC2)."""
 	from jarvis.agents import steps as S
 	from jarvis.agents.steps import plan
 
@@ -1105,6 +1115,7 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 		"notices": list(notices),
 		"start": kind,
 		"start_words": _(TRY_STARTS[kind]) if kind else "",
+		"outcome": outcome_table.build(state, exceptions if isinstance(exceptions, list) else []),
 	}
 
 
@@ -1120,7 +1131,7 @@ def _unsent_notice(step) -> str:
 
 
 def _gates(rows: list) -> dict:
-	"""``{run name: {name, status, can_act, items, labels, will}}`` for the runs waiting for
+	"""``{run name: {name, status, can_act, items, labels, will, total, since, outcome}}`` for the runs waiting for
 	their owner's answer ("Ask me first"). ``items`` are the changes exactly as the card shows
 	them (``shown`` of the run's plan, the same plan the write steps replay, at most
 	``MAX_GATE_ITEMS``); ``will`` is the plain words of what approving does; ``labels`` maps
@@ -1136,7 +1147,7 @@ def _gates(rows: list) -> dict:
 		frappe.qb.from_(request)
 		.join(run)
 		.on(run.name == request.routine_run)
-		.select(request.name, request.status, run.state_json)
+		.select(request.name, request.status, request.creation, run.state_json, run.exceptions_json)
 		.where(request.name.isin(list(waiting)) & (run.name.isin(list(waiting.values()))))
 		.run(as_dict=True)
 	)
@@ -1153,6 +1164,13 @@ def _gates(rows: list) -> dict:
 			"items": [e.get("shown") or {} for e in entries],
 			"labels": plan.entry_labels(entries),
 			"will": list(snapshot.get("will") or []),
+			# STEP-7 waiting card: how many changes it waits on and since when it has waited.
+			"total": len(snapshot.get("items") or []),
+			"since": g.creation,
+			# The table of the plan (SLC-RC2): only for a plan that belongs to this request.
+			"outcome": outcome_table.build(_loads(g.state_json), _loads(g.exceptions_json) or [])
+			if snapshot
+			else None,
 		}
 	return out
 
