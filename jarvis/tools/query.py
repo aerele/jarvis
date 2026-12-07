@@ -289,12 +289,14 @@ def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> Qu
 	return QueryRun(result, more_rows)
 
 
-# MariaDB refusals of SQL the compiler built from a valid-looking spec: a compiler gap,
-# not something the model can see in the raw error. Person-readable advice per code.
+# MariaDB refusals of the SQL the compiler built from a spec. Values are always sent as
+# parameters, so a 1064 is almost always a gap in our own SQL builder, not the person's
+# mistake; the message says so and gives a way around it.
 _DB_REFUSALS = {
 	1064: (
-		"The database could not read the query this spec builds (MariaDB error 1064). "
-		"Simplify it: fewer computed columns or nested functions, or split it into two queries."
+		"The database rejected the SQL generated for this query (MariaDB error 1064). This is "
+		"a limit of the query builder, not a mistake in the request: try a simpler spec "
+		"(fewer computed columns or nested functions), or split it into two queries."
 	),
 	1111: (
 		"The database refused this query (MariaDB error 1111, an aggregate used where it is "
@@ -302,6 +304,11 @@ _DB_REFUSALS = {
 		"inside another aggregate: filter on it in 'having' instead."
 	),
 }
+
+#: How much of the generated, parameterized SQL one refusal log keeps.
+_REFUSED_SQL_MAX = 1500
+#: One Error Log per refusal code and spec shape per day, so model retries do not flood.
+_REFUSAL_LOG_TTL_S = 24 * 3600
 
 # Spec keys whose string values are names (operators, functions, fields, doctypes,
 # aliases), and lists whose strings are field references. Every other scalar in a spec
@@ -324,22 +331,46 @@ def _spec_shape(node: Any, key: str | None = None) -> Any:
 	return f"<{type(node).__name__}>"
 
 
+def _parameterized_sql(q) -> str:
+	"""The SQL ``q.run()`` sends, with every value as a named placeholder (Frappe's own
+	``walk``), so it can be logged without the person's data."""
+	try:
+		sql, _params = q.walk()
+	except Exception:
+		return "<sql unavailable>"
+	return sql[:_REFUSED_SQL_MAX]
+
+
+def _log_refusal(code: int, q, spec: dict) -> None:
+	"""One Error Log per refusal code and spec shape per day: the code, the shape and the
+	parameterized SQL, never a value."""
+	import hashlib
+	import json
+
+	shape = json.dumps(_spec_shape(spec), sort_keys=True, default=str)
+	key = f"jarvis:query_refused:{code}:{hashlib.sha1(shape.encode()).hexdigest()[:16]}"
+	try:
+		if frappe.cache.get_value(key):
+			return
+		frappe.cache.set_value(key, 1, expires_in_sec=_REFUSAL_LOG_TTL_S)
+	except Exception:
+		pass  # no cache: log rather than lose the record
+	frappe.log_error(
+		title=f"query: the database refused the generated SQL ({code})",
+		message=f"MariaDB {code}\nspec shape: {shape}\nsql: {_parameterized_sql(q)}",
+	)
+
+
 def _run_compiled(q, spec: dict) -> list:
 	"""Run a compiled query. A MariaDB syntax (1064) or aggregate-use (1111) refusal is
-	a compiler gap the model cannot act on as an HTTP 500: it becomes an argument error
-	it can act on, and one Error Log with the spec's shape (never its values)."""
+	an argument error the model can act on, not an HTTP 500, plus one Error Log for us."""
 	try:
 		return q.run(as_dict=True)
 	except frappe.db.ProgrammingError as e:
 		code = e.args[0] if e.args else None
 		if code not in _DB_REFUSALS:
 			raise
-		import json
-
-		frappe.log_error(
-			title=f"query: the database refused a compiled spec ({code})",
-			message=f"MariaDB {code}\nspec shape: {json.dumps(_spec_shape(spec), default=str)}",
-		)
+		_log_refusal(code, q, spec)
 		raise InvalidArgumentError(_DB_REFUSALS[code]) from None
 
 
@@ -752,9 +783,16 @@ def _validate_spec_shape(spec: dict) -> None:
 		for i, p in enumerate(spec[clause]):
 			if not isinstance(p, dict) or "op" not in p:
 				raise InvalidArgumentError(f"spec.{clause}[{i}] must be a dict with 'op'")
-			if p["op"] not in _OPERATORS:
+			if not isinstance(p["op"], str) or p["op"] not in _OPERATORS:
 				raise InvalidArgumentError(
 					f"spec.{clause}[{i}].op {p['op']!r} not allowed; must be one of {sorted(_OPERATORS)}"
+				)
+			if clause == "where" and "agg" in p:
+				# SQL filters rows before it groups them, so WHERE SUM(...) > 0 is refused
+				# by the database (MariaDB 1111). Say so here, with the fix.
+				raise InvalidArgumentError(
+					f"spec.where[{i}] filters on an aggregate ({p['agg']!r}); totals such as sum "
+					"or count can only be filtered in 'having', together with group_by."
 				)
 
 
@@ -1627,11 +1665,17 @@ def _build_predicate(p: dict, alias_map: dict, depth: int = 1) -> Criterion:
 	500 the model cannot act on). ``where`` / ``having`` are shape-checked up
 	front, but a CASE ``when`` predicate reaches this function unchecked.
 	"""
+	if not isinstance(p, dict):
+		raise InvalidArgumentError(
+			"a predicate must be a dict, e.g. {'field': 'status', 'op': '=', 'value': 'Paid'}"
+		)
 	op = p.get("op")
 	if not op:
 		raise InvalidArgumentError(
 			"predicate missing 'op', e.g. {'field': 'status', 'op': '=', 'value': 'Paid'}"
 		)
+	if not isinstance(op, str):
+		raise InvalidArgumentError(f"predicate 'op' must be a string such as '='; got {type(op).__name__}")
 	if op in _VALUE_OPERATORS and "value" not in p:
 		raise InvalidArgumentError(f"predicate with op {op!r} needs a 'value'")
 
