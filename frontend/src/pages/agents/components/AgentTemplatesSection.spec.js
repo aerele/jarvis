@@ -316,6 +316,36 @@ describe("AgentTemplatesSection: share dialog", () => {
 		expect(w.find("[data-template='Mine'] [data-visibility]").text()).toBe("Shared");
 	});
 
+	it("says nothing in the picker until the person types, then 'No one matches' when nothing fits", async () => {
+		vi.useFakeTimers();
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c, { access: [] }));
+		fw.searchShareTargets.mockResolvedValue([]);
+		const w = await mountIt();
+		await open(w);
+		expect(w.text()).not.toContain("No one matches");
+		await w.find("input.fc").setValue("zzz");
+		await vi.advanceTimersByTimeAsync(300);
+		expect(w.text()).toContain("No one matches");
+		w.unmount();
+		vi.useRealTimers();
+	});
+
+	it("does not say 'No one matches' after the last match is picked", async () => {
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c, { access: [] }));
+		fw.searchShareTargets.mockResolvedValue([
+			{ type: "User", principal: "ravi@x.io", label: "Ravi" },
+		]);
+		const w = await mountIt();
+		await open(w);
+		await w.find("[data-pick='User:ravi@x.io']").trigger("click");
+		await flushPromises();
+		expect(w.text()).not.toContain("No one matches");
+	});
+
 	it("starts from the saved list and saves Private when it is emptied", async () => {
 		const c = card("Mine", { visibility: "Shared" });
 		fw.listTemplates.mockResolvedValue([c]);
