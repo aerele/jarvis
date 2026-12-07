@@ -30,6 +30,8 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	snapshot,
 	sql_hints,
+	states,
+	updating,
 )
 from jarvis.payment_calendar.v2.args import Args, validate
 from jarvis.payment_calendar.v2.errors import InvalidRequest, TemporarilyUnavailable
@@ -516,8 +518,6 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		self.assertEqual(Decimal(result["outstanding"]["receivable"]["total"]["amount"]), Decimal("25"))
 
 	def test_restricted_pending_overview_rechecks_after_updating_resolves(self):
-		from jarvis.payment_calendar.v2 import states, updating
-
 		self.fx.indexed_invoice("25")
 		self.addCleanup(frappe.cache.delete, keys.updating_key(self.company, BUILD))
 		with (
