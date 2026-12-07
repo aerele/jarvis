@@ -233,6 +233,33 @@ def read_snapshot(name: str) -> dict:
 	return snapshot
 
 
+def foreign_agents(agents, user: str) -> set[str]:
+	"""The agents among ``agents`` owned by ``user`` whose text comes from another person: made
+	from a template that another person owns, that is marked ``foreign_text`` (saved from such
+	an agent: the mark carries along a chain), or that is gone (unknown reads as foreign). An
+	agent made from the person's own unmarked template, or built by hand, is not. Two reads.
+
+	System context (``get_all``): the filters are the rule. The agent rows are the person's own
+	(``owner``); the template rows are read by their stamp only, for their owner and mark."""
+	names = [a for a in agents or () if isinstance(a, str) and a]
+	if not names:
+		return set()
+	stamped = frappe.get_all(
+		AGENT,
+		filters={"name": ["in", names], "owner": user, "template_id": ["is", "set"]},
+		fields=["name", "template_id"],
+	)
+	if not stamped:
+		return set()
+	rows = frappe.get_all(
+		TEMPLATE,
+		filters={"template_id": ["in", sorted({r.template_id for r in stamped})]},
+		fields=["template_id", "owner", "foreign_text"],
+	)
+	clean = {r.template_id for r in rows if r.owner == user and not cint(r.foreign_text)}
+	return {r.name for r in stamped if r.template_id not in clean}
+
+
 def record_made(name: str) -> None:
 	"""One more agent made from the template (S3). A recorded number only."""
 	table = frappe.qb.DocType(TEMPLATE)
@@ -306,6 +333,10 @@ def save(
 			"checksum": checksum(snapshot),
 			"framework_version": contract.FRAMEWORK_VERSION,
 			"source_agent": frappe.db.get_value(AGENT, agent, "agent_id"),
+			# Security review of S3 F2: the agent holds text from another person's template (or
+			# from a template that was), so every agent made from this one fences it too. Set on
+			# each save from the source agent, so the mark is carried along any chain.
+			"foreign_text": 1 if agent in foreign_agents([agent], user) else 0,
 			"version": cint(doc.version) + 1 if name else 1,
 		}
 	)
