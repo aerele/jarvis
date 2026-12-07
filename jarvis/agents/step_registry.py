@@ -1221,10 +1221,15 @@ def web_fed(rows: list, ref) -> bool:
 				return False
 			ref = name_from
 			continue
-		if step not in ("think.json", *CHECK_STEPS, "code.method"):
+		if step in (*FETCH_STEPS, *OUTSIDE_STEPS):
+			# The owner's own records, or an app's answer: not what the call sent.
 			return False
+		if step not in ("think.json", *CHECK_STEPS, "code.method"):
+			# Fail closed: a step this walk does not know (a write, a flow step, a new kind) may
+			# carry what the call sent.
+			return True
 		ref = params.get("input_from")
-	return False
+	return True
 
 
 def outside_fed(rows: list, ref, start: str | None = None) -> bool:

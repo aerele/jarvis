@@ -421,6 +421,10 @@ class TestCaps(ReadCase):
 		first = row(1, "app.read", "list", **read_params(action="list_messages", fields=["id"]))
 		second = row(2, "app.read", "mail", **read_params(input_from="list", args_from={"message_id": "id"}))
 		self.assertIsNone(trigger_webhook.steps_refusal([first, second]))
+		# fail closed: a step the walk does not know (here a write fed by the call) counts as the call
+		draft = row(2, "erp.create_draft", "made", doctype="ToDo", values_from="t", fields=["description"])
+		via = row(3, "app.read", "mail", **read_params(input_from="made", args_from={"message_id": "name"}))
+		self.assertTrue(trigger_webhook.steps_refusal([think, draft, via]))
 
 	def test_a_web_call_routine_with_such_a_step_is_refused_at_save(self):
 		params = read_params(input_from="context.data", args_from={"message_id": "id"})
