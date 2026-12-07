@@ -833,7 +833,28 @@ def who_is_chatting(agent_id: str, person: str) -> str:
 		sentence = ARRIVES_OFF_OWNER if row.owner == person else ARRIVES_OFF_SHARED
 		linked = f"; Telegram is off for this agent. Where a routine's message arrives, say: {sentence}"
 	when = f"; {WHEN_NOTE}" if routines else ""
-	return who + linked + when + _suggest_note(agent_id, person, (row.visibility or "") == "Shared")
+	shared = (row.visibility or "") == "Shared"
+	# the offer lines come before WHEN_NOTE, which stays nearest the person's words
+	return (
+		who
+		+ linked
+		+ _offer_note(agent_id, person, row, shared)
+		+ when
+		+ _suggest_note(agent_id, person, shared)
+	)
+
+
+def _offer_note(agent_id: str, person: str, row, shared: bool) -> str:
+	"""BASE-14: "; when you make one of these offers, open it with exactly these words: ..." so the
+	chat can find the offer and show "Not now" (``suggestions.offer_in``); "" when none or on any
+	failure. Only the owner gets a sharing offer."""
+	try:
+		from jarvis.agents import suggestions
+
+		text = suggestions.offer_note(agent_id, person, row, shared)
+	except Exception:
+		return ""
+	return f"; {text}" if text else ""
 
 
 def _suggest_note(agent_id: str, person: str, shared: bool = False) -> str:

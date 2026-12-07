@@ -80,3 +80,12 @@ export const getChatGoal = (conversation) => call(UA + "get_chat_goal", { conver
 
 // Owner of the chat only. -> {ok: true} or {ok: false, reason: <sentence to show>}
 export const endChatGoal = (conversation) => call(UA + "end_chat_goal", { conversation });
+
+// BASE-14 / STK-8: "Not now" under an offer the agent made in its own chat. `agent` is the row
+// name (user_agent_row), `feature` the offer's feature, `routine` only for a stack offer.
+// -> {ok: true, data: {feature, quiet_until}}; throws when refused.
+export const offerNotNow = (agent, feature, routine) =>
+	call(
+		"jarvis.agents.suggestions.not_now",
+		routine ? { name: agent, feature, routine } : { name: agent, feature },
+	);
