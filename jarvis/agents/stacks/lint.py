@@ -21,7 +21,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from jarvis.agents import contract
+from jarvis.agents import contract, date_forms
 from jarvis.agents.stacks import model, semver
 
 ERROR = "error"
@@ -67,10 +67,17 @@ REQUIRED = ("id", "name", "description", "version", "tools", "skills")
 REQUIRED_AERELE = ("author", "base", "needs")
 NEEDS_KEYS = frozenset({"apps", "jarvis", "modules", "roles"})
 FORKED_FROM_RE = re.compile(r"^aerele\.[a-z0-9]+(?:-[a-z0-9]+)*@\d+\.\d+\.\d+$")
-# The date forms ``{{today-7}}``, ``{{today+7}}``, ``{{week_start}}`` and ``{{month_start}}`` read
-# as the scope ``today`` / ``week_start`` / ``month_start`` (the offset is not part of the scope).
-PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_]+)(?:[+-][0-9]{1,4})?(?:\.([A-Za-z0-9_]+))?\s*\}\}")
-WHOLE_PLACEHOLDER_RE = re.compile(r"^\{\{\s*([a-z_]+)(?:[+-][0-9]{1,4})?(?:\.([A-Za-z0-9_]+))?\s*\}\}$")
+# The date forms are the ones ``jarvis.agents.date_forms`` knows (``{{today}}``, ``{{today-7}}``,
+# ``{{today+7}}``, ``{{week_start}}``, ``{{month_start}}``): the scope is ``today`` / ``week_start`` /
+# ``month_start`` and the offset (1 to 4 digits) belongs to ``today`` only. ``_l5_dates`` refuses an
+# offset over 3650 and every other date-like form.
+_NAME = (
+	r"\{\{\s*([a-z_]+)(?:(?<=today)[+-](?:0|[1-9][0-9]{0,3}))?"
+	r"(?:(?<!today)(?<!week_start)(?<!month_start)\.([A-Za-z0-9_]+))?\s*\}\}"
+)
+PLACEHOLDER_RE = re.compile(_NAME)
+WHOLE_PLACEHOLDER_RE = re.compile(r"\A" + _NAME + r"\Z")
+DATE_FORMS = "The date forms are {{today}}, {{today-7}}, {{today+7}}, {{week_start}} and {{month_start}} (days 0 to 3650, no spaces)."
 RUN_TIME = ("settings", "person", "today", "week_start", "month_start")
 # Step params a run-time value may never fill (design 1f): it would pick a target or a field.
 TARGET_PARAMS = ("doctype", "name", "to", "fields", "app", "action")
@@ -597,6 +604,7 @@ def _l5(stack, card, ctx, out):
 			add(path, "The routine needs a list of steps.")
 			continue
 		_l5_targets(path, steps, add)
+		_l5_dates(path, steps, add)
 		_l5_check_reads(path, steps, add)
 		for n, step in enumerate(_steps(book), start=1):
 			tools = _step_tools(ctx, step.get("step"))
@@ -646,6 +654,23 @@ def _l5_targets(path, steps, add):
 			found = [s for s, _k in PLACEHOLDER_RE.findall(json.dumps(value)) if s in RUN_TIME]
 			if found:
 				add(path, f"Step {n}: {name} cannot come from a {{{{{found[0]}}}}} value. Name it outright.")
+
+
+_DATE_SPAN_RE = re.compile(r"\{\{\s*(" + date_forms.DATE_LIKE + r")\}\}")
+
+
+def _l5_dates(path, steps, add):
+	"""A date placeholder that is not exactly one of the date forms would be refused when the
+	routine is saved, so the stack is refused here (``{{today-9999}}``, ``{{week_start+1}}``)."""
+	for n, step in enumerate(steps, start=1):
+		params = step.get("params") if isinstance(step, dict) and isinstance(step.get("params"), dict) else {}
+		for match in _DATE_SPAN_RE.finditer(json.dumps(params)):
+			name = match.group(1).strip()
+			if not date_forms.is_date(name):
+				add(
+					path,
+					f"Step {n} has a date placeholder Jarvis does not know: {{{{{name}}}}}. {DATE_FORMS}",
+				)
 
 
 def _l5_check_reads(path, steps, add):

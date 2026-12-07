@@ -887,7 +887,9 @@ def _check_routines(routines: list, questions: list) -> None:
 			frappe.throw(_("Every routine needs its own key, r1 to r5."))
 		keys.add(key)
 		_check_trigger(routine.get("trigger") or {}, escape_html(title))
-		env.check_playbook_steps(placeholders.fill_ask(routine.get("steps") or [], samples))
+		steps = routine.get("steps") or []
+		for answers in _answer_sets(steps, questions, samples):
+			env.check_playbook_steps(placeholders.fill_ask(steps, answers))
 
 
 def _check_trigger(trigger: dict, title: str) -> None:
@@ -902,6 +904,36 @@ def _check_trigger(trigger: dict, title: str) -> None:
 		value = trigger.get(key)
 		if value not in (None, "") and not strip.shape_ok(("routines", "*", "trigger", key), value):
 			frappe.throw(words.format(title))
+
+
+# ``{{today-{{ask.days}}}}``: the person's answer becomes the day count of a date.
+_NESTED_DATE_RE = re.compile(r"\{\{\s*today\s*[+-]\s*\{\{\s*ask\.([A-Za-z0-9_]+)\s*\}\}")
+MAX_DATE_DAYS = 3650
+MAX_EXTREMES = 50
+
+
+def _answer_sets(steps: list, questions: list, samples: dict):
+	"""The answers a routine's steps are checked with: the sample of each question, and then, for
+	a question that sits inside a date form, each answer the person may give (a number question's
+	min and max, or 0 and 3650 when not set; every choice), one question at a time."""
+	yield samples
+	nested = set(_NESTED_DATE_RE.findall(json.dumps(steps, ensure_ascii=False)))
+	for question in questions:
+		if question.get("key") in nested:
+			for value in _extremes(question):
+				yield {**samples, question["key"]: value}
+
+
+def _extremes(question: dict) -> list:
+	if question.get("type") == "choice":
+		return [c for c in (question.get("choices") or []) if isinstance(c, str)][:MAX_EXTREMES]
+	if question.get("type") == "number":
+		low, high = question.get("min"), question.get("max")
+		return [
+			low if isinstance(low, int | float) and not isinstance(low, bool) else 0,
+			high if isinstance(high, int | float) and not isinstance(high, bool) else MAX_DATE_DAYS,
+		]
+	return []
 
 
 def _sample(question: dict):

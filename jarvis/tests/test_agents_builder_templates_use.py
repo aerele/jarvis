@@ -392,6 +392,43 @@ class TestStoreChecksOnRead(TemplateUseCase):
 		self.assert_next_call(problem)
 
 
+class TestShippedTemplateIgnoresSiteNames(TemplateUseCase):
+	"""W41 F3: the import does not check the names of this site in Aerele's text, so the use path
+	must not either, or a customer called "reminder" locks everyone out of a template that landed."""
+
+	def as_aerele(self) -> None:
+		frappe.db.set_value(TEMPLATE, self.row.name, "origin", store.ORIGIN_AERELE)
+
+	def private_names_checked(self) -> list:
+		with patch.object(store, "check_snapshot", wraps=store.check_snapshot) as check:
+			self.ask(template=self.use())
+		self.assertTrue(check.call_args_list)
+		return [call.kwargs.get("private_names") for call in check.call_args_list]
+
+	def test_a_site_template_reads_the_site_names_and_a_shipped_one_does_not(self):
+		self.assertNotIn([], self.private_names_checked())
+		self.as_aerele()
+		self.assertIn([], self.private_names_checked())
+
+	def test_a_customer_named_like_a_word_in_it_refuses_a_site_template_only(self):
+		self.names.return_value = ["Notes"]
+		[problem] = self.ask(template=self.use())["problems"]
+		self.assertIn("does not pass today's checks", problem)
+		self.as_aerele()
+		self.assertNotIn("does not pass", json.dumps(self.ask(template=self.use())))
+
+	def test_a_shipped_template_that_fails_says_so_and_does_not_send_you_to_an_owner(self):
+		snapshot = self.snapshot()
+		snapshot["questions"][0]["text"] = "How many <b>notes</b>?"
+		self.store_snapshot(snapshot)
+		self.as_aerele()
+		out = self.ask(template=self.use())
+		[problem] = out["problems"]
+		self.assertTrue(problem.startswith("This shipped template does not pass the checks"), problem)
+		self.assertNotIn("Ask its owner", problem)
+		self.assertNotIn("<b>", json.dumps(out))
+
+
 class TestWhatThePersonLacks(TemplateUseCase):
 	def test_a_step_on_a_record_type_they_cannot_open_is_a_problem(self):
 		real = frappe.has_permission

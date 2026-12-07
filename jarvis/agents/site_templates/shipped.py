@@ -36,7 +36,7 @@ SYNC_FAILED = "Shipped templates sync failed"
 OWNER = "Administrator"
 AUDIENCE_ROLE = "Jarvis User"
 ID_PREFIX = store.AERELE + "."
-ID_RE = re.compile(r"^aerele\.[a-z0-9][a-z0-9-]{0,%d}$" % (store.MAX_ID_SLUG - 1))
+ID_RE = re.compile(r"\Aaerele\.[a-z0-9][a-z0-9-]{0,%d}\Z" % (store.MAX_ID_SLUG - 1))
 FILE_KEYS = frozenset(
 	{
 		"format",
@@ -110,12 +110,12 @@ def _import_file(path: Path) -> str:
 	row = frappe.db.get_value(
 		TEMPLATE,
 		{"template_id": data["template_id"]},
-		["name", "origin", "version", "checksum"],
+		["name", "origin", "version", "checksum", "template_name", "summary", "framework_version"],
 		as_dict=True,
 	)
 	if row and row.origin != store.ORIGIN_AERELE:
 		raise ShippedError("a template of this site holds this id; it is never overwritten")
-	if row and cint(row.version) == data["version"] and row.checksum == data["checksum"]:
+	if row and _same(row, data):
 		return "unchanged"
 	# The save checks of "Save as template" (the strip allow-list ran in ``_read``). The names of
 	# THIS site are not checked: the text is Aerele's, and a customer called like a word in it
@@ -132,6 +132,19 @@ def _import_file(path: Path) -> str:
 		frappe.db.rollback(save_point=savepoint)
 		raise
 	return "updated" if row else "imported"
+
+
+def _same(row, data: dict) -> bool:
+	"""The row holds this file: the version and the snapshot (checksum), and the words around it.
+	The checksum covers the snapshot only, so a new name, summary or framework version without a
+	version bump must land too (the row is then updated, not skipped)."""
+	return (
+		cint(row.version) == data["version"]
+		and row.checksum == data["checksum"]
+		and row.template_name == data["template_name"]
+		and (row.summary or "") == data["summary"]
+		and (row.framework_version or "") == data["framework_version"]
+	)
 
 
 def _write(row, data: dict) -> None:

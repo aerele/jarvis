@@ -167,6 +167,37 @@ class TestSync(ShippedCase):
 		)
 		self.assertEqual(frappe.db.count(ACCESS, {"parent": row.name}), 1)
 
+	def test_a_new_name_or_summary_lands_without_a_version_bump(self):
+		"""W41 F5: the checksum covers the snapshot only; the words around it must land too."""
+		_doc, data = self.exported()
+		self.write(data)
+		shipped.sync_shipped()
+		first = self.row("aerele.collections-watch")
+		for field, value in (("summary", "A new summary."), ("template_name", "Collections watcher")):
+			with self.subTest(field=field):
+				changed = {**data, field: value}  # same version, same snapshot, same checksum
+				self.write(changed)
+				self.assertEqual(shipped.sync_shipped()["updated"], 1)
+				row = self.row("aerele.collections-watch")
+				self.assertEqual(
+					(row.name, row.version, row.checksum), (first.name, first.version, first.checksum)
+				)
+				self.assertEqual(row.get(field), value)
+				self.assertEqual(
+					shipped.sync_shipped(), {"imported": 0, "updated": 0, "unchanged": 1, "skipped": 0}
+				)
+		changed = {**data, "framework_version": "0.9.0"}
+		self.write(changed)
+		self.assertEqual(shipped.sync_shipped()["updated"], 1)
+		self.assertEqual(self.row("aerele.collections-watch").framework_version, "0.9.0")
+
+	def test_the_id_is_the_whole_text(self):
+		"""W41 F8: ``$`` let an id with a trailing newline through."""
+		self.assertTrue(shipped.ID_RE.match("aerele.collections-watch"))
+		for bad in ("aerele.collections-watch\n", "aerele.x\n", "xaerele.x", "aerele.", "aerele.A"):
+			with self.subTest(tid=bad):
+				self.assertIsNone(shipped.ID_RE.match(bad))
+
 	def test_a_tampered_file_is_skipped_and_logged(self):
 		_doc, data = self.exported()
 		data["snapshot"]["agent"]["description"] = "Changed by hand."

@@ -682,6 +682,56 @@ class TestStripTable(TemplateCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "date placeholder Jarvis does not know"):
 			store._check_routines([routine], [{**question, "default": 4000, "max": 5000}])
 
+	def nested_days(self, **question):
+		routine = {
+			"key": "r1",
+			"title": "Old notes",
+			"trigger": {"type": "manual"},
+			"steps": [
+				{
+					"step": "erp.list",
+					"out": "todos",
+					"params": {
+						"doctype": "ToDo",
+						"fields": ["name"],
+						"filters": {"modified": ["<", "{{today-{{ask.days}}}}"]},
+					},
+				}
+			],
+		}
+		return routine, [{"key": "days", "text": "How many days?", **question}]
+
+	def test_a_nested_date_is_checked_with_every_answer_the_person_may_give(self):
+		"""W41 F4: one sample answer passed a template whose other legal answers failed at make time."""
+		ok = [
+			{"type": "number", "min": 0, "max": 3650, "default": 7},
+			{"type": "number", "min": 1, "default": 7},  # no max: checked up to 3650
+			{"type": "number", "default": 7},  # no min or max: 0 to 3650
+			{"type": "choice", "choices": ["7", "30", "365"]},
+		]
+		for question in ok:
+			with self.subTest(ok=question):
+				store._check_routines(*self.nested_days(**question))
+		bad = [
+			{"type": "number", "min": 1, "max": 5000, "default": 7},  # a legal answer of 5000
+			{"type": "number", "min": -5, "max": 30, "default": 7},  # a legal answer of -5
+			{"type": "number", "min": 0.5, "max": 30, "default": 7},  # not a whole number
+			{"type": "choice", "choices": ["7", "30 days"]},  # the second one only
+			{"type": "choice", "choices": ["30", "007"]},
+			{"type": "choice", "choices": ["7", "4000"]},
+		]
+		for question in bad:
+			with (
+				self.subTest(bad=question),
+				self.assertRaisesRegex(frappe.ValidationError, "date placeholder Jarvis does not know"),
+			):
+				store._check_routines(*self.nested_days(**question))
+
+	def test_only_a_question_inside_a_date_is_tried_with_more_answers(self):
+		routine, questions = self.nested_days(type="number", min=1, max=5000, default=7)
+		routine["steps"][0]["params"]["filters"] = {"description": "{{ask.days}}"}
+		store._check_routines([routine], questions)  # not a date: the sample is enough
+
 
 # --------------------------------------------------------------------------- #
 # the allow-list

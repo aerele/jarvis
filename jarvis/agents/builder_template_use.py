@@ -101,6 +101,10 @@ FAILS_CHECKS = (
 	"This template does not pass today's checks, so it cannot be used. Ask its owner to save it "
 	"again. " + LIST_CALL
 )
+# A shipped (Aerele) template that fails on this site: there is no owner to ask.
+AERELE_FAILS = (
+	"This shipped template does not pass the checks on this site, so it cannot be used. " + LIST_CALL
+)
 # F3 (the owner's own template): the store's reason, their own text.
 OWN_FAILS = "Your template does not pass today's checks, so it cannot be used: {reason} " + LIST_CALL
 # F11: a record type the template uses is not on this site (saving again would not help).
@@ -578,6 +582,7 @@ class Use:
 				"summary",
 				"version",
 				"checksum",
+				"origin",
 			],
 			as_dict=True,
 		)
@@ -626,7 +631,10 @@ class Use:
 				raise frappe.ValidationError("no name")
 			# Every other text (the brief, skill bodies, step settings, titles, defaults, every
 			# key) is checked for hidden characters there too (F3, ``store.check_hidden``).
-			store.check_snapshot(snapshot, row.template_name, row.summary or "")
+			# A shipped template is Aerele's text: the names of THIS site are not checked (the import
+			# does not either), or a customer called like a word in it would lock everyone out.
+			private = [] if row.origin == store.ORIGIN_AERELE else None
+			store.check_snapshot(snapshot, row.template_name, row.summary or "", private_names=private)
 		except (
 			frappe.ValidationError,
 			frappe.PermissionError,
@@ -639,7 +647,7 @@ class Use:
 			if self.own_text and isinstance(e, frappe.ValidationError | frappe.PermissionError):
 				# The owner's own text: they read why (the store's words), then save it again.
 				frappe.throw(_(OWN_FAILS).format(reason=_plain(e)))
-			frappe.throw(_(FAILS_CHECKS))
+			frappe.throw(_(AERELE_FAILS if row.origin == store.ORIGIN_AERELE else FAILS_CHECKS))
 
 	def _check_record_types(self) -> None:
 		"""F11: each record type the template names exists on this site, in one read."""

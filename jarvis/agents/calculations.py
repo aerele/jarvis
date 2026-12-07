@@ -187,17 +187,31 @@ def answer(name: str, values: dict, settings: dict):
 # Numbers
 
 
+# A number from data is bounded before any arithmetic: a text of more than MAX_TEXT characters, more
+# than MAX_DIGITS_ABOVE digits before the point or an exponent beyond the cap is "not a number"
+# (``1E5000`` or ``1E999999999`` would otherwise reach ``int()``, which hangs or raises).
+MAX_TEXT = 40
+MAX_DIGITS_ABOVE = 15
+MIN_EXPONENT = -30
+
+
 def number(value, what: str) -> Decimal:
-	"""``value`` as a Decimal: a number, or text that is a number ("1,200.50" too)."""
+	"""``value`` as a Decimal: a number, or text that is a number ("1,200.50" too). Not a number:
+	a boolean, an empty value, NaN, Infinity, a huge or tiny exponent, a very long text."""
 	if isinstance(value, bool) or value is None:
 		raise Unanswerable(_("{0} is not a number.").format(what))
 	try:
-		result = (
-			Decimal(str(value).replace(",", "").strip()) if isinstance(value, str) else Decimal(str(value))
-		)
+		text = value.replace(",", "").strip() if isinstance(value, str) else str(value)
+		if len(text) > MAX_TEXT:
+			raise ValueError("too long")
+		result = Decimal(text)
 	except (InvalidOperation, ValueError):
 		raise Unanswerable(_("{0} is not a number.").format(what)) from None
 	if not result.is_finite():
+		raise Unanswerable(_("{0} is not a number.").format(what))
+	if not result:
+		return Decimal(0)
+	if result.adjusted() >= MAX_DIGITS_ABOVE or result.adjusted() < MIN_EXPONENT:
 		raise Unanswerable(_("{0} is not a number.").format(what))
 	return result
 
@@ -210,5 +224,8 @@ def _positive(value, what: str) -> Decimal:
 
 
 def plain_number(value: Decimal) -> int | float:
-	"""A whole number as an int, else a float."""
+	"""A whole number as an int, else a float. A huge one is a float: ``int()`` of ``1E999999999``
+	would run for minutes (``number`` already refuses such a value from data)."""
+	if value.is_finite() and value.adjusted() >= MAX_DIGITS_ABOVE * 2:
+		return float(value)
 	return int(value) if value == value.to_integral_value() else float(value)
