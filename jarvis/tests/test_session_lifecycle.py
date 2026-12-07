@@ -717,12 +717,19 @@ class TestSessionLifecycle(FrappeTestCase):
 			None,
 			None,
 		]
-		with patch("frappe.log_error") as log_err:
+		with patch("frappe.log_error") as log_err, patch("frappe.logger") as logger:
 			summary = self._run(sess)
 		log_err.assert_not_called()
 		self.assertEqual(sess.delete_session.call_count, 3)
 		self.assertEqual((summary["busy"], summary["orphans_reaped"], summary["errors"]), (1, 2, 0))
 		self.assertIsNone(summary.get("stopped"))
+		# Other keys were freed, so there is no aggregated Error Log; the busy key still
+		# leaves one info line, so a key refused every hour is not invisible.
+		busy_lines = [
+			c for c in logger.return_value.info.call_args_list if "refused as busy" in str(c.args[0])
+		]
+		self.assertEqual(len(busy_lines), 1)
+		self.assertEqual(busy_lines[0].args[1], sess.delete_session.call_args_list[0].args[0])
 
 	def test_a_key_refused_as_busy_every_run_still_logs_once(self):
 		"""A key the agent refuses as busy on every run must not become invisible: when
@@ -737,6 +744,7 @@ class TestSessionLifecycle(FrappeTestCase):
 			summary = self._run(sess)
 		self.assertEqual((summary["busy"], summary["timeouts"], summary["orphans_reaped"]), (2, 0, 0))
 		self.assertEqual(log_err.call_count, 1)
+		self.assertEqual(log_err.call_args.kwargs["title"], "session_lifecycle: sessions.delete timed out")
 		message = log_err.call_args.kwargs["message"]
 		self.assertIn("2 refused as busy", message)
 		self.assertIn("0 succeeded", message)
