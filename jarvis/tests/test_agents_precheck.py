@@ -150,11 +150,16 @@ class TestPrecheckOfChanges(_Base):
 		self.assertEqual(frappe.db.get_value(APPROVAL, row.approval_request, "apply_status"), "Applied")
 
 	def test_a_plan_that_does_not_ask_is_not_tried(self):
+		by_itself = self.routine(
+			self.list_step(),
+			("erp.create_draft", {"doctype": "ToDo", "values_from": "todos", "fields": ["description"]}),
+			ask_first=0,
+		)
 		with patch("jarvis.agents.runner._trial_write") as tried:
-			run = self.run_now(self.drafts_routine(ask_first=0), context={"rows": self.rows("Low")})
+			run = self.run_now(by_itself)
 		tried.assert_not_called()
 		self.assertEqual(self.run_row(run).status, "completed")
-		self.assertEqual(self.made(), 1)
+		self.assertEqual(self.todos(), 4)  # 2 sources + 2 drafts
 
 	def test_a_trial_that_raises_sets_the_item_aside_and_logs_one_error(self):
 		titles = {"title": ["like", "Routine trial failed%"]}

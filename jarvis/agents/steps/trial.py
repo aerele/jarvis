@@ -39,6 +39,7 @@ from frappe import _
 from jarvis.agents.steps import (
 	CHAIN_KEY,
 	StepContext,
+	_differs,
 	_inner_ok,
 	_no_permission,
 	_rollback_to,
@@ -90,7 +91,7 @@ def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) 
 	from jarvis.agents import runner
 
 	index = entry["i"]
-	filled, _chained, problem = plan.fill_chain(scratch, row, index, entry)
+	filled, chained, problem = plan.fill_chain(scratch, row, index, entry)
 	if problem:
 		return plain(problem)
 	tool, args = filled.get("tool"), filled.get("args") or {}
@@ -98,6 +99,8 @@ def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) 
 		if entry.get("action") == "use":
 			plan.record_made(scratch, row, index, args.get("doctype"), args.get("name"), "found")
 		return None
+	if problem := plan.match_saved(row, filled, chained):  # the check the real write runs first
+		return _differs(ctx.step_no, problem)
 	savepoint = f"routine_trial_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(savepoint)
 	try:
@@ -119,6 +122,10 @@ def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) 
 	error = tool_error(envelope)
 	if error.code == "permission_denied":
 		return _no_permission(tool, args)
+	if error.code in ("busy", "too_slow"):
+		# Not a verdict on the change: the site was slow or busy. Set aside, and one Error Log row.
+		errors.append((f"Routine trial busy: {ctx.run} step {entry.get('step')}", str(error.message)))
+		return plain(_(NOT_CHECKED))
 	return plain(error.message)
 
 
