@@ -858,6 +858,36 @@ class TestOutsidePlanAsksFirst(MatchCase):
 				self.assertTrue(step_registry.outside_fed(rows, "context", start))
 				self.assertFalse(step_registry.outside_fed(rows, "context.doc", start))
 
+	def test_a_text_checked_think_step_always_asks_whatever_the_start(self):
+		# The matrix: a think step checked against the text (found_in_text) may feed a match to a
+		# record, so whatever follows it is outside fed for every start, the record event's own
+		# text included (an Issue written from a mail). Without the check it follows the start.
+		def think(validators):
+			return {
+				"step_no": 1,
+				"step": "think.json",
+				"out": "t",
+				"params_json": json.dumps(
+					{"prompt": "Pick the customer.", "input_from": "context", "validators": validators}
+				),
+			}
+
+		match = {
+			"step_no": 2,
+			"step": "code.method",
+			"out": "m",
+			"params_json": json.dumps({"calculation": "match_customer", "input_from": "t", "keep": "c"}),
+		}
+		for start in (None, "manual", "schedule", "document_event", "state_reached", "webhook", "app_event"):
+			with self.subTest(start=start):
+				checked = [think([checks.FOUND_RULE]), match]
+				self.assertTrue(step_registry.outside_fed(checked, "m", start))
+				self.assertTrue(step_registry.outside_fed(checked, "t", start))
+				plain = [think([]), match]
+				self.assertEqual(
+					step_registry.outside_fed(plain, "m", start), start in ("webhook", "app_event")
+				)
+
 	def test_a_document_event_write_from_the_context_stays_automatic(self):
 		write = {
 			"step_no": 1,

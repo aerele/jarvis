@@ -1159,6 +1159,12 @@ def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 		if step in OUTSIDE_STEPS:
 			return True
 		params = params_of(found[1]) or {}
+		# A think step checked against the text (found_in_text) picks values out of text, and only
+		# such a step may feed a match to a record (``_text_fed``). That power always asks, whatever
+		# the start: a record event's own text (an Issue from a mail, a Lead from a web form) was
+		# written outside the site too.
+		if step == "think.json" and FOUND_RULE in (params.get("validators") or []):
+			return True
 		if step == "erp.get":
 			name_from = params.get("name_from")
 			if not isinstance(name_from, str) or "." not in name_from:
