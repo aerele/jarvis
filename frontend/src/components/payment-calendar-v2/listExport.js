@@ -68,10 +68,10 @@ function exportQueuedText(email) {
 	return email
 		? __(
 				"Large export: we will email you a download link when it is ready (also in your notifications)."
-			)
+		  )
 		: __(
 				"Large export: you will get a Jarvis notification with the download link when it is ready."
-			);
+		  );
 }
 
 function downloadCsv({ blob, filename }) {

@@ -7,7 +7,7 @@
 			class="pcal2-progress"
 			:aria-label="job.label"
 			max="100"
-			:value="job.queued ? undefined : (job.progress ?? undefined)"
+			:value="job.queued ? undefined : job.progress ?? undefined"
 		/>
 	</div>
 	<div v-for="field in fields" :key="field.key" class="pcal2-banner pcal2-warn" role="status">
