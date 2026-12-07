@@ -4,7 +4,7 @@
 
 import os
 from contextlib import ExitStack, contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -16,7 +16,6 @@ from uuid import uuid4
 
 import frappe
 from frappe.installer import update_site_config
-from freezegun import freeze_time
 
 from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read
@@ -44,15 +43,11 @@ TOTAL = AMOUNT + Decimal("3")
 
 class TestParitySelection(TestCase):
 	def test_seed_stable_value_and_months(self):
-		with (
-			freeze_time(NOW.replace(tzinfo=timezone.utc)),
-			patch.object(read_log, "company_digest", return_value="fixed-digest"),
-		):
-			today = datetime.now().date()
+		with patch.object(read_log, "company_digest", return_value="fixed-digest"):
 			pool = {date(2026, month, 1) for month in range(8, 13)}
-			self.assertEqual(parity.seed("test", today), 0x2399372534AAD4CB)
+			self.assertEqual(parity.seed("test", TODAY), 0x2399372534AAD4CB)
 			self.assertEqual(
-				parity._due_months("test", today, pool),
+				parity._due_months("test", TODAY, pool),
 				(date(2026, 9, 1), date(2026, 11, 1), MONTH),
 			)
 

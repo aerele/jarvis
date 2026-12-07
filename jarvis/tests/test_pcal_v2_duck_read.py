@@ -23,6 +23,7 @@ from uuid import uuid4
 
 import frappe
 from frappe.installer import update_site_config
+from frappe.model import naming
 from frappe.utils import now_datetime
 from redis.exceptions import ConnectionError
 
@@ -44,8 +45,10 @@ from jarvis.payment_calendar.v2 import (
 )
 from jarvis.payment_calendar.v2.constants import DUCK_MISS_CODES, SYNC_ROWS_MAX
 from jarvis.payment_calendar.v2.overview import note_metrics
+from jarvis.tests import pcal_v2_fixtures
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
 from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 from jarvis.tests.test_pcal_v2_index_oracle import Scenarios
 
 POSTED = date(2037, 9, 10)
@@ -927,12 +930,8 @@ finally:
 class TestDuckLiveParity(TestCase):
 	@classmethod
 	def setUpClass(cls):
-		from freezegun import freeze_time
-
 		require_calendar_test_site()
-		clock = freeze_time(WM)
-		clock.start()
-		cls.addClassCleanup(clock.stop)
+		cls.enterClassContext(freeze_site_time(WM, frappe.utils, naming, pcal_v2_fixtures, read))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_duck_live_class")

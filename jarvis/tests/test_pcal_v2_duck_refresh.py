@@ -1,5 +1,4 @@
 # PLAN-QUESTION: D5 owns the request reader. D4 tests its file meta contract and gate.usable.
-# PLAN-QUESTION: The v15 bench lacks freezegun. Freeze the refresh clock at its call site.
 """R1c-AC63. Refresh real files against committed Index State and invoice fixtures."""
 
 import multiprocessing
