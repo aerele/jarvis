@@ -477,7 +477,7 @@ class TestRealTracebacks(ApiErrorsBase):
 		self.assertEqual(row["kind"], "exception")
 
 
-def _long_traceback(*, with_variables: bool) -> str:
+def _long_traceback(*, with_variables: bool, secrets: bool = False, pad: int = 0) -> str:
 	"""A Frappe request traceback whose outer frames alone overflow MAX_STACK: the
 	shape of the production rows whose raising frame was cut off."""
 	head = "Traceback with variables" if with_variables else "Traceback"
@@ -491,10 +491,38 @@ def _long_traceback(*, with_variables: bool) -> str:
 	for n, (path, func) in enumerate(outer, 1):
 		lines.append(f'  File "{path}", line {n}, in {func}')
 		lines.append(f"    result = {func}(args)")
+		if n == 1 and pad:
+			lines += ["    x"] * pad  # pushes the text past the scrubber's window
 		if with_variables:
 			lines += [f"      local_{k} = 'some outer local value {k}'" for k in range(6)]
-	lines.append("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'")
+	if secrets:
+		# The last frame: values a scrubber must never let through.
+		if with_variables:
+			lines += ["      password = hunter2", "      contact = a@b.com"]
+		lines.append("ValueError: login failed password=hunter2 for a@b.com")
+	else:
+		lines.append("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'")
 	return "\n".join(lines)
+
+
+def _real_traceback_with_variables() -> str:
+	"""Frappe's own "Traceback with variables" (developer mode): 4-space source lines,
+	6-space variable lines, a ``builtins.TypeError:`` exception line."""
+
+	def leaf(customer_note, n):
+		contact = "a@b.com"  # noqa: F841 - a local the format would print
+		return n + None
+
+	def step(depth, payload):
+		if depth == 0:
+			return leaf("deliver to the back door", 1)
+		return step(depth - 1, payload)
+
+	try:
+		step(30, "outer payload " * 10)
+	except TypeError:
+		with patch.dict(frappe.conf, {"developer_mode": 1}):
+			return frappe.get_traceback(with_context=True)
 
 
 class TestStackTail(ApiErrorsBase):
@@ -518,10 +546,11 @@ class TestStackTail(ApiErrorsBase):
 				self.assertIn("in application", stack, "the head is kept too")
 				self.assertRegex(stack, r"\n\.\.\. \[\d+ chars cut\] \.\.\.\n")
 
-	def test_only_the_last_two_frames_keep_their_variables(self):
+	def test_only_the_last_two_frames_keep_variable_names_and_no_frame_keeps_values(self):
 		tb = _long_traceback(with_variables=True)
 		kept = api_errors._drop_frame_variables(tb)
-		self.assertEqual(kept.count("local_0 ="), 2)
+		self.assertEqual(kept.count("      local_0 = ...\n"), 2)
+		self.assertNotIn("some outer local value", kept)
 		self.assertTrue(kept.endswith("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'"))
 		self.assertIn("    result = execute_cmd_0(args)", kept, "source lines stay")
 		self.assertEqual(
@@ -530,14 +559,59 @@ class TestStackTail(ApiErrorsBase):
 		)
 
 	def test_the_fingerprint_does_not_move(self):
-		tb = _long_traceback(with_variables=False)
-		exc_class, _message, frames = api_errors._parse_traceback(tb)
-		self.assertEqual(self._row(tb)["fingerprint"], api_errors._traceback_fingerprint(exc_class, frames))
+		# sha1("TypeError\njarvis/api.py:call_tool\njarvis/chat/apply.py:apply_action"), the
+		# value the reporter gave this traceback before the stack was cut differently.
+		expected = "9d11c27282001da67448b6f68e2541a9d74aac4e"
+		for with_variables in (False, True):
+			with self.subTest(with_variables=with_variables):
+				self.assertEqual(
+					self._row(_long_traceback(with_variables=with_variables))["fingerprint"], expected
+				)
+
+	def test_secrets_in_the_last_frame_are_redacted(self):
+		for pad in (0, 5000):
+			for with_variables in (False, True):
+				with self.subTest(pad=pad, with_variables=with_variables):
+					tb = _long_traceback(with_variables=with_variables, secrets=True, pad=pad)
+					if pad:
+						self.assertGreater(len(tb), api_errors._SCRUB_MAX_CHARS)
+					else:
+						self.assertLess(len(tb), api_errors._SCRUB_MAX_CHARS)
+					stack = self._row(tb)["stack"]
+					self.assertIn("ValueError: login failed", stack)
+					self.assertIn("in apply_action", stack)
+					self.assertNotIn("hunter2", stack)
+					self.assertNotIn("a@b.com", stack)
+					if with_variables:
+						# The name survives (the scrubber's key=value rule then marks it).
+						self.assertIn("      password", stack)
+						self.assertIn("      contact = ...", stack)
+
+	def test_frappes_real_traceback_with_variables(self):
+		tb = _real_traceback_with_variables()
+		self.assertRegex(tb, r"^Traceback with variables \(most recent call last\):")
+		self.assertIn("\n      customer_note = ", tb)
+		self.assertGreater(len(tb), api_errors.MAX_STACK)
+		stack = api_errors._stack_for_push(tb)
+		self.assertLessEqual(len(stack), api_errors.MAX_STACK)
+		self.assertIn("in leaf", stack)
+		self.assertIn("    return n + None", stack)
+		self.assertIn("builtins.TypeError: unsupported operand", stack)
+		self.assertIn("      contact = ...", stack)
+		self.assertNotIn("a@b.com", stack)
+		self.assertNotIn("back door", stack)
+		self.assertNotIn("outer payload", stack)
+
+	def test_a_tagged_traceback_with_variables_is_read_as_a_traceback(self):
+		tb = _long_traceback(with_variables=True)
+		text = tb + '\n\nLogged from:\n  File "apps/jarvis/jarvis/chat/apply.py", line 9, in apply_action\n'
+		row = self._row(text)
+		self.assertEqual(row["error_class"], "TypeError")
+		self.assertTrue(row["stack"].startswith("Logged from:"))
+		self.assertIn("TypeError: unsupported operand", row["stack"])
 
 	def test_a_traceback_past_the_scrubber_window_still_keeps_its_tail(self):
-		tb = _long_traceback(with_variables=False).replace(
-			"    result = application(args)", "    result = application(args)" + "\n    x" * 5000, 1
-		)
+		tb = _long_traceback(with_variables=False, pad=5000)
 		self.assertGreater(len(tb), api_errors._SCRUB_MAX_CHARS)
 		stack = self._row(tb)["stack"]
 		self.assertLessEqual(len(stack), api_errors.MAX_STACK)
