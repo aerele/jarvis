@@ -33,7 +33,9 @@ class JarvisAgentTemplate(NotRenamable, Document):
 		store.refuse_tool_write()
 		from jarvis.chat import user_agents
 
-		user_agents.require_enabled()
+		if not self.flags.from_template_import:
+			# The shipped import also lands while custom agents are off: the rows wait for the switch.
+			user_agents.require_enabled()
 		if not (self.flags.from_template_store or self.flags.from_template_import):
 			frappe.throw(_(STORE_ONLY), frappe.PermissionError)
 		self._validate_owner()
@@ -69,8 +71,11 @@ class JarvisAgentTemplate(NotRenamable, Document):
 			frappe.throw(_(sharing.NOT_FOUND), frappe.PermissionError)
 
 	def _keep_id(self):
-		"""The id and the origin are set once, on insert."""
+		"""The id and the origin are set once, on insert. A shipped (Aerele) row changes only
+		through the import (``shipped.sync_shipped``): any other save of it is refused."""
 		before = self.get_doc_before_save()
+		if before and before.origin == store.ORIGIN_AERELE and not self.flags.from_template_import:
+			frappe.throw(_(STORE_ONLY), frappe.PermissionError)
 		if before:
 			self.template_id = before.template_id
 			self.origin = before.origin

@@ -16,7 +16,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.site_templates import sharing, store, strip
+from jarvis.agents.site_templates import sharing, shipped, store, strip
 from jarvis.chat import user_agents
 from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -140,12 +140,12 @@ def remove_template(name: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def export_template(name: str) -> dict:
-	"""``data``: the portable form (``store.export``): ``{format, template_id, template_name,
-	summary, version, framework_version, checksum, snapshot}``. System Manager, for a template
-	they can read."""
+	"""``data``: the portable form (``shipped.export``, the file a shipped template is made of):
+	``{format, template_id (aerele.<slug>), template_name, summary, version, framework_version,
+	checksum, snapshot}``. System Manager, for a template they can read."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
-	return _ok(store.export(frappe.session.user, name))
+	return _ok(shipped.export(frappe.session.user, name))
 
 
 # --------------------------------------------------------------------------- #
