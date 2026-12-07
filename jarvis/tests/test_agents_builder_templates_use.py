@@ -307,16 +307,20 @@ class TestStoreChecksOnRead(TemplateUseCase):
 		snapshot = self.snapshot()
 		snapshot["questions"][0]["text"] = "How many <b>notes</b>?"
 		self.store_snapshot(snapshot)
+		# The owner reads why (their own text); the tags never come back.
 		out = self.ask(template=self.use())
-		self.assertEqual(out["problems"], [USE.FAILS_CHECKS])
+		[problem] = out["problems"]
+		self.assertTrue(problem.startswith("Your template does not pass today's checks"), problem)
 		self.assertNotIn("<b>", json.dumps(out))
-		self.assertIn(USE.FAILS_CHECKS, self.refused("save_agent", self.make_args()))
+		self.assertIn("Your template does not pass today's checks", self.refused("save_agent", self.make_args()))
 
 	def test_a_key_outside_the_allow_list_is_refused(self):
 		snapshot = self.snapshot()
 		snapshot["agent"]["telegram_bot_token"] = "123:abc"
 		self.store_snapshot(snapshot)
-		self.assertEqual(self.ask(template=self.use())["problems"], [USE.FAILS_CHECKS])
+		[problem] = self.ask(template=self.use())["problems"]
+		self.assertTrue(problem.startswith("Your template does not pass today's checks"), problem)
+		self.assertNotIn("123:abc", problem)
 
 	def test_a_checksum_mismatch_is_damaged(self):
 		self.store_snapshot(self.snapshot(), checksum="0" * 64)

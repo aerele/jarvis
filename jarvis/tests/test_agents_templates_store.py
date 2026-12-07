@@ -1793,7 +1793,8 @@ class TestReview12(TemplateCase):
 			self.assertIn(
 				sharing.NOT_FOUND, self.refused(lambda: store.set_access(LEAVER, doc.name, "Private", []))
 			)
-		self.assertTrue(sharing.may_read(doc.name, OTHER))  # still shared until taken down
+		# F14: hidden from others while its owner is disabled (one constant flips this).
+		self.assertEqual(sharing.may_read(doc.name, OTHER), not sharing.HIDE_WHEN_OWNER_DISABLED)
 		with _as(SM_USER):
 			store.remove(SM_USER, doc.name)
 		self.assertFalse(frappe.db.exists(TEMPLATE, doc.name))
@@ -1916,15 +1917,15 @@ class TestReviewS2(TemplateCase):
 	# M4
 	def test_question_words_and_choices_must_be_plain(self):
 		for text, words in (
-			("Which​ one?", "must be plain words"),
+			("Which​ one?", "hidden characters"),
 			("Which <b>one</b>?", "cannot contain angle brackets"),
-			("Which‮ one?", "must be plain words"),
+			("Which‮ one?", "hidden characters"),
 		):
 			with self.subTest(text=text):
 				q = [{"key": "q", "text": text, "type": "text"}]
 				self.assertIn(words, self.refused_with(self.ask, q))
 		q = [{"key": "q", "text": "Which?", "type": "choice", "choices": ["a⁦b"]}]
-		self.assertIn("must be plain words", self.refused_with(self.ask, q))
+		self.assertIn("hidden characters", self.refused_with(self.ask, q))
 
 	def test_name_and_summary_lose_hidden_characters_and_refuse_angles(self):
 		doc = self.save_with(template_name="Notes​ watch\U000e0041", summary="Warns‮ you.")
