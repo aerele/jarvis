@@ -46,10 +46,17 @@ REF_PARAMS = ("input_from", "values_from")
 ITEM_KEY_PARAMS = ("name_from", "to_from", "subject_from", "body_from")
 # check.rule judges one item on its own; names_and_numbers needs the think input.
 ITEM_RULES = ("required_fields", "no_price_promises")
+BAD_RULE = (
+	"Step {0} uses a check that cannot judge one item: {1}. The checks for one item are "
+	"required_fields, no_price_promises, max_length:<n> and keep_if:<field><op><number> "
+	"(op is >, >=, < or <=, no spaces), for example {2}."
+)
 # A think step whose output reaches a write step must carry this validator.
 NAMES_RULE = "names_and_numbers_from_input"
 # Check steps: their output is the items of their input that passed, one to one.
 CHECK_STEPS = ("check.rule", "check.exists")
+# The field types that hold a number (``keep_if`` compares only these).
+NUMBER_FIELD_TYPES = ("Currency", "Float", "Int", "Long Int", "Percent")
 # check.exists: at most this many record field and item key pairs.
 MAX_MATCH_PAIRS = 3
 FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -320,6 +327,8 @@ def check_shape(rows) -> None:
 		_check_step_specifics(n, step, params)
 		if step.name == "check.exists":
 			_check_exists_keys(n, params, rows[: n - 1])
+		if step.name == "check.rule":
+			_check_keep_if(n, params, rows[: n - 1])
 		if step.name == "think.json":
 			_check_think(n, params, rows[: n - 1])
 		if step.name == "notify.owner":
@@ -773,12 +782,87 @@ def _check_step_specifics(n: int, step: StepSpec, params: dict) -> None:
 		_check_exists(n, params)
 	if step.name == "check.rule":
 		rule = params.get("rule")
-		if not (rule in ITEM_RULES or (checks.rule_ok(rule) and rule.startswith("max_length:"))):
-			frappe.throw(_("Step {0} uses a check that cannot judge one item: {1}.").format(n, rule))
+		if not (
+			rule in ITEM_RULES
+			or (checks.rule_ok(rule) and rule.startswith("max_length:"))
+			or checks.parse_keep_if(rule)
+		):
+			frappe.throw(_(BAD_RULE).format(n, rule, checks.KEEP_IF_EXAMPLE))
 	for key in ITEM_KEY_PARAMS:
 		value = params.get(key)
 		if value is not None and not REF_RE.match(value):
 			frappe.throw(_("Step {0} has a bad field name in {1}.").format(n, key))
+
+
+NOT_A_NUMBER_FIELD = (
+	"Step {0}: {1} of {2} is not a number (it is {3}), so {4} cannot compare it. "
+	"Judge a number field instead, or make one with a Calculate step."
+)
+KEEP_IF_NO_KEY = (
+	"Step {0}: {1} does not give {2}, so {3} cannot judge it. Send this step again with a "
+	"field {1} gives ({4}), or add a Calculate step before it that makes {2} (code.method with "
+	"keep {2}), then use {3} with the same field."
+)
+
+
+def _check_keep_if(n: int, params: dict, before: list) -> None:
+	"""``check.rule`` with ``keep_if:<field><op><number>``: the field is one the items of the input
+	have (a read field or a key a calculation made) and, where the steps before say what it is,
+	a number. Unknown items are let through; the run sets aside an item that has no number."""
+	from jarvis.agents import calculations
+
+	rule = params.get("rule")
+	parsed = checks.parse_keep_if(rule)
+	if parsed is None:
+		return
+	field = parsed[0]
+	found = item_source(before, params.get("input_from"))
+	keys = found.get("keys")
+	if keys is not None and field not in keys:
+		shown = ", ".join(sorted(k for k in keys if isinstance(k, str))[:12]) or "-"
+		frappe.throw(
+			_(KEEP_IF_NO_KEY).format(n, found.get("label") or _("an earlier step"), field, rule, shown)
+		)
+	kind = _field_kind(before, params.get("input_from"), field, calculations)
+	if kind:
+		frappe.throw(_(NOT_A_NUMBER_FIELD).format(n, field, kind[0], kind[1], rule))
+
+
+def _field_kind(rows_before: list, ref, field: str, calculations) -> tuple[str, str] | None:
+	"""``(where, what)`` when the steps before say ``field`` of the items of ``ref`` is NOT a
+	number: a read field that is not a number field, or a calculation that answers with records.
+	None when it is a number or nothing is known."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		found = _producer_row(rows_before, head)
+		if found is None or key:
+			return None
+		row = found[1]
+		params = params_of(row) or {}
+		step = row.get("step")
+		if step in FETCH_STEPS:
+			return _fetch_field_kind(params.get("doctype"), field)
+		if step == "code.method":
+			calc = calculations.get(params.get("method"))
+			if params.get("keep") == field:
+				if calc is not None and calc.returns not in ("number", "rows"):
+					return (_("the calculation {0}").format(calc.name), _("a record name"))
+				return None
+			if calc is None or not calc.per_item:
+				return None
+		elif step not in CHECK_STEPS:
+			return None
+		ref = params.get("input_from")
+	return None
+
+
+def _fetch_field_kind(doctype, field: str) -> tuple[str, str] | None:
+	if not isinstance(doctype, str) or not frappe.db.exists("DocType", doctype):
+		return None
+	df = frappe.get_meta(doctype).get_field(field)
+	if df is None or df.fieldtype in NUMBER_FIELD_TYPES:
+		return None
+	return (doctype, df.fieldtype)
 
 
 def _check_exists(n: int, params: dict) -> None:

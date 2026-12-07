@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import operator
+
 import frappe
 from frappe import _
 
-from jarvis.agents import checks
+from jarvis.agents import calculations, checks
 from jarvis.agents.steps import StepContext, StepError, plan
 
 
 def check_rule(ctx: StepContext, params: dict) -> list:
 	"""Items that pass the rule go on; the others go to the run's exceptions."""
 	rule = params["rule"]
+	if checks.parse_keep_if(rule):
+		return _keep_if(ctx, params, rule)
 	fields = params.get("fields") or []
 	schema = {"type": "object", "required": fields} if fields else {}
 	passed, kept = [], []
@@ -22,6 +26,55 @@ def check_rule(ctx: StepContext, params: dict) -> list:
 		else:
 			passed.append(item)
 			kept.append(i)
+	ctx.out_sources[""] = plan.pick(plan.sources(ctx, params["input_from"]), kept)
+	plan.keep_read(ctx, params["input_from"], kept)
+	return passed
+
+
+_COMPARE = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
+
+
+def _keep_if(ctx: StepContext, params: dict, rule: str) -> list:
+	"""``keep_if:<field><op><number>``: keep the items whose number field passes. An item that
+	does not pass is set aside as "skipped" with its number (as ``check.exists`` does), an item
+	with no number in the field is an exception with a plain reason. Numbers compare as Decimal,
+	so ``"1,200.50"`` counts as 1200.5."""
+	field, op, limit = checks.parse_keep_if(rule)
+	limit_number = calculations.number(limit, field)
+	words = checks.KEEP_IF_WORDS[op]
+	passed, kept = [], []
+	for i, item in enumerate(ctx.items(params["input_from"])):
+		try:
+			value = calculations.number(item.get(field) if isinstance(item, dict) else None, field)
+		except calculations.Unanswerable:
+			ctx.exceptions.append(
+				{
+					"step_no": ctx.step_no,
+					"item": i,
+					"input": plan._trimmed(item),
+					"errors": [
+						_("{0} is not a number, so it cannot be compared with {1}.").format(field, limit)
+					],
+				}
+			)
+			continue
+		if _COMPARE[op](value, limit_number):
+			passed.append(item)
+			kept.append(i)
+			continue
+		ctx.exceptions.append(
+			{
+				"step_no": ctx.step_no,
+				"item": i,
+				"code": "skipped",
+				"input": plan._trimmed(item),
+				"errors": [
+					_("{0} is {1}, not {2} {3}.").format(
+						field, calculations.plain_number(value), words, limit
+					)
+				],
+			}
+		)
 	ctx.out_sources[""] = plan.pick(plan.sources(ctx, params["input_from"]), kept)
 	plan.keep_read(ctx, params["input_from"], kept)
 	return passed

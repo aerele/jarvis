@@ -576,6 +576,40 @@ class TestF1TheCardShowsAllText(ReviewCase):
 		)
 		self.assertIn("Step 1, to: a@example.com", lines)
 
+	def test_dates_and_the_keep_rule_are_in_words(self):
+		from jarvis.agents import step_words
+
+		self.assertEqual(
+			step_words.filter_words(
+				{"modified": ["<", "{{today-7}}"], "date": "{{week_start}}", "other": "{{person.email}}"}
+			),
+			"modified < 7 days ago; date = the start of this week; other = {{person.email}}",
+		)
+		self.assertEqual(
+			step_words.filter_words([["date", "<=", "{{today+3}}"], ["date", ">=", "{{month_start}}"]]),
+			"date <= 3 days from now; date >= the start of this month",
+		)
+		rows = [
+			{
+				"step_no": 1,
+				"step": "erp.list",
+				"params_json": json.dumps({"doctype": "Sales Invoice", "fields": ["name"]}),
+				"out": "invoices",
+			},
+			{
+				"step_no": 2,
+				"step": "check.rule",
+				"params_json": json.dumps({"rule": "keep_if:days_overdue>30", "input_from": "invoices"}),
+			},
+		]
+		self.assertIn("with days overdue above 30", step_words.plain_steps(rows)[1])
+		lines, _raw = step_words.full_details(rows)
+		self.assertIn("Step 2, the check: days overdue above 30", lines)
+		other = [
+			{**rows[1], "params_json": json.dumps({"rule": "required_fields", "input_from": "invoices"})}
+		]
+		self.assertIn("pass the check required_fields", step_words.plain_steps([rows[0], *other])[1])
+
 	def test_a_text_answer_is_shown_whole(self):
 		self.assertEqual(len(USE._shown("x" * USE.MAX_TEXT_ANSWER)), USE.MAX_TEXT_ANSWER)
 

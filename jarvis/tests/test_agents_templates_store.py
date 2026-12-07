@@ -631,6 +631,24 @@ class TestStripTable(TemplateCase):
 		kept, _out = self.params("erp.list", params)
 		self.assertEqual(kept["filters"], params["filters"])
 
+	def test_date_placeholders_are_kept_and_never_a_real_value(self):
+		params = {
+			"doctype": "ToDo",
+			"filters": {
+				"date": ["between", ["{{week_start}}", "{{today+3}}"]],
+				"modified": ["<", "{{today-7}}"],
+			},
+		}
+		kept, _out = self.params("erp.list", params)
+		self.assertEqual(kept["filters"], params["filters"])
+		from jarvis.agents.stacks import lint
+
+		for text in ("{{today-7}}", "{{today+30}}", "{{week_start}}", "{{month_start}}"):
+			with self.subTest(text=text):
+				self.assertTrue(strip._is_run_time(text))
+				self.assertEqual(lint.PLACEHOLDER_RE.sub(" ", text).strip(), "")
+		self.assertFalse(strip._is_run_time("{{ask.days}}"))
+
 
 # --------------------------------------------------------------------------- #
 # the allow-list
