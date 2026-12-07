@@ -301,6 +301,24 @@ class TestRefusals(TemplateSaveCase):
 		)
 		self.assertNotIn("9876543210", json.dumps(out["problems"]))
 
+	def test_a_name_made_a_question_keeps_no_default_and_ends_valid(self):
+		"""The finding says "turn it into a question": that route must end valid, with the name
+		nowhere in the stored template."""
+		frappe.db.set_value(DOCTYPE, self.agent.name, "instructions", "Call Acme Traders first.")
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		self.names.return_value = ["Acme Traders"]
+		self.assertFalse(self.propose()["valid"])
+		question = {"key": "customer", "text": "Which customer first?", "value": "Acme Traders"}
+		out = self.propose(questions=[question])
+		self.assertTrue(out["valid"], out)
+		self.assertNotIn("default", out["questions"][0])
+		_card, _sealed, token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(questions=[question])}
+		)
+		self.assertTrue(self.confirm(token)["ok"])
+		[row] = self.rows()
+		self.assertNotIn("Acme Traders", row.snapshot_json)
+
 	def test_a_name_says_what_record_it_is(self):
 		finding = {
 			"rule": "L6",

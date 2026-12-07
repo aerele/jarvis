@@ -980,6 +980,7 @@ function tableNote(t) {
 					<li v-for="q in card.questions" :key="'tq' + q.key">
 						{{ q.text }}
 						<div v-if="q.now" class="jv-pcard-sub">Now: {{ q.now }}</div>
+						<div v-if="q.where" class="jv-pcard-sub">Used in: {{ q.where }}</div>
 					</li>
 				</ul>
 			</template>

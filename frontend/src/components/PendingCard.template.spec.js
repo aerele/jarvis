@@ -69,6 +69,7 @@ describe.each([
 		expect(text).toContain("Every Monday at 9:00 AM");
 		expect(text).toContain("Call customers above which amount?");
 		expect(text).toContain("Now: 50000");
+		expect(text).toContain("Used in: The instructions, Step 1 of Weekly digest");
 		// A record question keeps no value: the new owner picks their own.
 		expect(text).toContain("Which warehouse?");
 		expect(text.match(/Now:/g)).toHaveLength(1);

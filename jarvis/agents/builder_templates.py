@@ -8,7 +8,8 @@ object. This module is its ``save`` mode:
                 "questions": [{key, text, value, type, choices, doctype, min, max}]}
 
 1. ``propose_agent(agent=<id>, template={"save": true})`` builds the template from the STORED
-   agent and routines (``store.prepare``, never model text) and answers what is left out
+   agent and routines (``strip.build`` after the owner, live and tried checks of
+   ``store._check_source``, never model text) and answers what is left out
    (``stripped``), the values the person chose (``candidates``) and every ``problem``.
 2. The model makes at most 5 candidates into ``questions``: it names the VALUE, the server
    puts ``{{ask.<key>}}`` at every place the value stands (``FILL_*``), and says where
@@ -71,7 +72,9 @@ QUESTION_TYPES = strip.QUESTION_TYPES
 LIST_AGENTS = " propose_agent with no details lists your agents."
 AGAIN_CALL = 'propose_agent(agent={agent}, template={{"save": true}})'
 NEEDS_AGENT = 'template={"save": true} needs agent: the id of the person\'s live agent.' + LIST_AGENTS
-NOT_AN_OBJECT = 'template must be an object, like {"save": true}. Call propose_agent(agent=<id>, template={"save": true}).'
+NOT_AN_OBJECT = (
+	'template must be an object, like {"save": true}. Call propose_agent(agent=ID, template={"save": true}).'
+)
 USE_LATER = (
 	"Making an agent from a template is not ready yet. Build the agent with propose_agent and "
 	"save_agent instead."
@@ -91,7 +94,7 @@ ROUTINE_MISSING = (
 )
 TOO_MANY_ROUTINES = (
 	"This agent has {count} routines; a template holds at most {cap}. Give template.routines: the ids "
-	"of at most {cap} of them (routines lists them)."
+	"or titles of at most {cap} of them (propose_agent with no details lists them as my_routines)."
 )
 AGAIN_MISSING = sharing.NOT_FOUND + " " + AGAIN_CALL + " lists your templates from this agent (saved_before)."
 TOO_MANY_TEMPLATES = (
@@ -237,7 +240,7 @@ def save(user: str, spec: dict) -> dict:
 	agent = _agent_ref(spec)
 	if not isinstance(tpl.get("seal"), str) or not tpl["seal"]:
 		# The gate seals every template card: without a seal this is no confirmed call.
-		raise PermissionDeniedError(_(NOT_CARDED).format(agent=agent or "<id>"))
+		raise PermissionDeniedError(_(NOT_CARDED).format(agent=agent or "ID"))
 	plan = Plan.build(user, spec)
 	plan.refuse_problems()
 	if plan.seal() != tpl["seal"]:
@@ -340,6 +343,7 @@ class Plan:
 		# which ``_pick_routines`` ran routine by routine so each untried one is named.
 		plan.built = strip.build(plan.agent, user, plan.routines)
 		plan._take_questions(tpl.get("questions"))
+		plan._private_defaults()
 		filled, used = plan.fill(plan.built.snapshot)
 		for q in plan.questions:
 			q["used_in"] = used.get(q["key"], [])
@@ -451,6 +455,20 @@ class Plan:
 			q = _question(n, item, seen, self.problems)
 			if q is not None:
 				self.questions.append(q)
+
+	def _private_defaults(self) -> None:
+		"""A text or choice question whose value is a name, an address or a secret keeps no
+		default: the value becomes the question, and the new owner answers it. (A number default
+		that reads as a phone or account number still blocks: ``_check``.)"""
+		texts = [(q["key"], q["default"]) for q in self.questions if isinstance(q.get("default"), str)]
+		if not texts:
+			return
+		from jarvis.agents.stacks import env
+
+		flagged = {f["where"] for f in strip.portable_findings(texts, env.site_names())}
+		for q in self.questions:
+			if q["key"] in flagged:
+				q.pop("default", None)
 
 	# -- fill: each question's value becomes {{ask.key}} where it stands ---- #
 	def fill(self, snapshot: dict) -> tuple[dict, dict[str, list[str]]]:
