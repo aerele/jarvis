@@ -1163,11 +1163,11 @@ def _in_text(text: str, value, token: str) -> tuple[str, int]:
 		pattern = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
 	parts, count, last = [], 0, 0
 	# L5: text inside any ``{{...}}`` (a question, ``{{today}}``, ``{{person.x}}``) is never touched.
-	for match in strip.ANY_PLACEHOLDER_RE.finditer(text):
-		piece, n = pattern.subn(token, text[last : match.start()])
-		parts += [piece, match.group(0)]
+	for start, end in strip.placeholder_spans(text):
+		piece, n = pattern.subn(token, text[last:start])
+		parts += [piece, text[start:end]]
 		count += n
-		last = match.end()
+		last = end
 	piece, n = pattern.subn(token, text[last:])
 	parts.append(piece)
 	return "".join(parts), count + n

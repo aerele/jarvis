@@ -2230,3 +2230,50 @@ class TestReviewS2(TemplateCase):
 		self.assertEqual(limits, {"Company": 500, "Customer": 663, "Supplier": 663, "Employee": 664})
 		self.assertEqual(len(names), 2000)
 		self.assertTrue(any(n.startswith("Employee") for n in names))
+
+
+_OLD_PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}", re.S)
+
+
+class TestPlaceholderScan(TemplateCase):
+	"""The linear placeholder scanner finds the same spans as the old lazy regex (which was quadratic)."""
+
+	INPUTS = (
+		"",
+		"plain text",
+		"{{ask.k}}",
+		"a {{today}} b {{person.x}} c",
+		"{{today-{{ask.k}}}}",
+		"x {{today-{{ask.k}}}} y }} z",
+		"{{}}",
+		"{{}}}",
+		"{{{a}}}",
+		"{{ unclosed",
+		"{{ a {{ b }} c",
+		"two {{a}}{{b}} end",
+		"line\n{{multi\nline}} tail",
+		"}} before {{a}}",
+		"{{" * 5 + "}}" * 5,
+		"{{ " * 7 + "}}",
+	)
+
+	def test_same_spans_as_the_old_regex(self):
+		for text in self.INPUTS:
+			with self.subTest(text=text):
+				old = [m.span() for m in _OLD_PLACEHOLDER_RE.finditer(text)]
+				self.assertEqual(strip.placeholder_spans(text), old)
+				self.assertEqual(strip.blank_placeholders(text), _OLD_PLACEHOLDER_RE.sub(" ", text))
+
+	def test_nested_date_splits_as_before(self):
+		text = "{{today-{{ask.k}}}}"
+		self.assertEqual(strip.placeholder_spans(text), [(0, 17)])
+		self.assertEqual(strip.blank_placeholders(text), " }}")
+
+	def test_hostile_input_is_fast(self):
+		import time
+
+		for text in ("{{ " * 70000, "{{" * 100000, "{{ a }} " * 25000 + "{{ " * 30000):
+			started = time.monotonic()
+			strip.placeholder_spans(text)
+			strip.blank_placeholders(text)
+			self.assertLess(time.monotonic() - started, 2, len(text))
