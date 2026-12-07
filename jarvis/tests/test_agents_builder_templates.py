@@ -79,7 +79,15 @@ class TemplateSaveCase(base.CardCase):
 		doc.db_insert()
 
 	def template(self, **extra) -> dict:
-		return {"save": True, "name": "Notes watch", "summary": "Warns about open notes.", **extra}
+		# "questions": [] is the person's answer "ask nothing": without the key a first save_agent
+		# is refused with the values that could be questions (wave 31, ``QUESTIONS_FIRST``).
+		return {
+			"save": True,
+			"name": "Notes watch",
+			"summary": "Warns about open notes.",
+			"questions": [],
+			**extra,
+		}
 
 	def propose(self, user=OWNER, **template):
 		return self.tool(
@@ -221,6 +229,67 @@ class TestTheFlow(TemplateSaveCase):
 		# the sealed call, so before and after the save it is the same line.
 		with _as(OWNER):
 			self.assertEqual(builder.describe_save("save_agent", sealed), line)
+
+
+class TestWave31(TemplateSaveCase):
+	"""Faults the live checks of 2026-12-07 found on the save-as-template path."""
+
+	def test_a_first_save_with_no_name_parks_nothing_and_asks_for_the_name(self):
+		message = self.refused(
+			"save_agent",
+			{"agent": self.agent.name, "template": {"save": True, "summary": "S", "questions": []}},
+		)
+		self.assertIn("Give template.name: the name the person asked for, or ask them.", message)
+		self.assertIn(f"save_agent(agent={self.agent.name}", message)
+		self.assertEqual(self.rows(), [])
+		out = self.tool("propose_agent", agent=self.agent.name, template={"save": True, "summary": "S"})
+		self.assertFalse(out["valid"])
+		self.assertTrue(any("Give template.name" in p for p in out["problems"]), out["problems"])
+
+	def test_a_save_again_keeps_the_stored_name(self):
+		first = self.save_now()
+		_card, sealed, _token = self.parked(
+			"save_agent",
+			{
+				"agent": self.agent.name,
+				"template": {"save": True, "again": first.template_id, "questions": []},
+			},
+		)
+		self.assertEqual(sealed["template"]["name"], "Notes watch")
+
+	def test_an_empty_summary_with_no_description_asks_for_one_line(self):
+		self.assertTrue(builder_templates.REQUIRE_SUMMARY)
+		frappe.db.set_value(DOCTYPE, self.agent.name, "description", "")
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		message = self.refused(
+			"save_agent", {"agent": self.agent.name, "template": self.template(summary="")}
+		)
+		self.assertIn("Give template.summary: one short line on what the agent does", message)
+		self.assertEqual(self.rows(), [])
+		# The agent's description stands in for it.
+		frappe.db.set_value(DOCTYPE, self.agent.name, "description", "Watches notes.")
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		_card, sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(summary="")}
+		)
+		self.assertEqual(sealed["template"]["summary"], "Watches notes.")
+
+	def test_save_agent_without_propose_still_offers_the_questions(self):
+		bare = {k: v for k, v in self.template().items() if k != "questions"}
+		message = self.refused("save_agent", {"agent": self.agent.name, "template": bare})
+		self.assertIn("Nothing is saved. Ask the person which of these values", message)
+		self.assertIn("Values the person chose that can become questions", message)
+		self.assertIn("20", message)
+		self.assertIn('To ask nothing, give "questions": [].', message)
+		self.assertEqual(self.rows(), [])
+		# Their answer either way parks the card.
+		self.parked("save_agent", {"agent": self.agent.name, "template": {**bare, "questions": []}})
+
+	def test_a_refusal_with_problems_carries_the_candidates(self):
+		bare = {k: v for k, v in self.template().items() if k != "questions"}
+		message = self.refused("save_agent", {"agent": self.agent.name, "template": {**bare, "name": ""}})
+		self.assertIn("Give template.name", message)
+		self.assertIn("Values the person chose that can become questions", message)
 
 
 class TestRefusals(TemplateSaveCase):

@@ -127,6 +127,28 @@ NOT_IN_AGENT = (
 	"leave the question out."
 )
 MORE_PROBLEMS = "And {count} more like these."
+# Live wave 31: a save_agent with no name parked a card under the AGENT's name, and the summary
+# was stored empty. A first save needs the name the person asked for; a summary is needed too
+# (``REQUIRE_SUMMARY``, flip it to let an empty one through).
+REQUIRE_SUMMARY = True
+NAME_NEEDED = (
+	"Give template.name: the name the person asked for, or ask them. Then call "
+	'save_agent(agent={agent}, template={{"save": true, "name": ..., "summary": ...}}).'
+)
+SUMMARY_NEEDED = (
+	"Give template.summary: one short line on what the agent does (write it from the brief, at most "
+	'{cap} characters). Then call save_agent(agent={agent}, template={{"save": true, "name": ..., '
+	'"summary": ...}}).'
+)
+# The values that can become questions, in a refusal too, so a save_agent without propose_agent
+# first does not lose the questions step.
+CANDIDATES_LINE = " Values the person chose that can become questions ({count}): {values}."
+MAX_CANDIDATES_SHOWN = 5
+QUESTIONS_FIRST = (
+	"Nothing is saved. Ask the person which of these values the template should ask a new owner, "
+	'then call save_agent(agent={agent}, template={{..., "questions": [{{key, text, value, type}}]}}). '
+	'To ask nothing, give "questions": [].'
+)
 # L2: a value that looks like a key, a phone or an address is never shown again.
 HIDDEN = "(hidden, looks like a key or phone)"
 # M1: a real name is echoed with its kind only from the person's own stored text, and only
@@ -242,6 +264,7 @@ def precheck(user: str, spec: dict) -> dict:
 		_rate_limit(user, _agent_ref(spec))
 		plan = Plan.build(user, spec)
 		plan.refuse_problems()
+		plan.refuse_skipped_questions(spec)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		message = _plain(e)
 		if message == _with_next_call(message, _agent_ref(spec)):
@@ -497,8 +520,8 @@ class Plan:
 		from jarvis.agents import builder
 
 		name = tpl.get("name")
-		if name in (None, ""):
-			name = self.again_row.template_name if self.again else row.agent_name
+		if name in (None, "") and self.again:
+			name = self.again_row.template_name
 		self.name = builder.clean_label(name, store.MAX_NAME + 1, _("The template name"))
 		summary = tpl.get("summary")
 		if summary in (None, ""):
@@ -506,9 +529,12 @@ class Plan:
 		# M4: hidden and format characters out, < and > refused (as the name).
 		self.summary = builder.clean_label(summary, store.MAX_SUMMARY + 1, _("The summary"))
 		if not self.name:
-			self.problems.append(_("Give the template a name in template.name."))
+			# Never the agent's name by default: the person names the template (wave 31).
+			self.problems.append(_(NAME_NEEDED).format(agent=self.agent))
 		elif len(self.name) > store.MAX_NAME:
 			self.problems.append(_("The template name can be at most {0} characters.").format(store.MAX_NAME))
+		if REQUIRE_SUMMARY and not self.summary:
+			self.problems.append(_(SUMMARY_NEEDED).format(agent=self.agent, cap=store.MAX_SUMMARY))
 		if len(self.summary) > store.MAX_SUMMARY:
 			self.problems.append(
 				_("The summary can be at most {0} characters. Give a shorter template.summary.").format(
@@ -618,7 +644,30 @@ class Plan:
 		frappe.throw(
 			_(CANNOT_YET).format(count=len(self.problems) + self.more, problems=_no_tags(" ".join(shown)))
 			+ _(FIX_THEN).format(agent=self.agent)
+			+ _no_tags(self.candidates_line())
 		)
+
+	def refuse_skipped_questions(self, spec: dict) -> None:
+		"""A first ``save_agent`` with no ``questions`` key at all (``propose_agent`` skipped)
+		while the person chose values that could be questions: refused with those values, so
+		the questions step is never lost (wave 31). The sealed call always holds the key."""
+		if self.again or _template_of(spec).get("questions") is not None:
+			return
+		line = self.candidates_line()
+		if line:
+			frappe.throw(_(QUESTIONS_FIRST).format(agent=self.agent) + _no_tags(line))
+
+	def candidates_line(self) -> str:
+		"""The values the person chose that are not a question yet, in one line for a refusal
+		(at most ``MAX_CANDIDATES_SHOWN``; a key or phone stays hidden). "" when there are none
+		or questions were given."""
+		if self.questions:
+			return ""
+		values = self.open_candidates()
+		if not values:
+			return ""
+		shown = "; ".join(f"{_shown_value(c['value'])} ({c['place']})" for c in values[:MAX_CANDIDATES_SHOWN])
+		return _(CANDIDATES_LINE).format(count=len(values), values=shown)
 
 	# -- what is sealed, shown and answered ------------------------------------ #
 	def call(self) -> dict:
