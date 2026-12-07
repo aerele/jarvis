@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import unicodedata
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
@@ -37,7 +38,7 @@ from jarvis.agents import (
 )
 from jarvis.agents import steps as S
 from jarvis.agents.site_templates import strip
-from jarvis.agents.steps import plan
+from jarvis.agents.steps import code, plan
 from jarvis.tests._user_agent_helpers import OWNER, _as
 from jarvis.tests.test_agents_routine_engine import ROUTINE, TOOLS, EngineCase
 
@@ -541,6 +542,149 @@ class TestTheMatch(MatchCase):
 			calc = calculations.get(name)
 			self.assertTrue(calc.from_text and calc.returns.startswith("records_of"), name)
 		self.assertFalse(calculations.get("match_items_by_code").from_text)
+
+
+class TestALongerNameIsNotGuessedBetween(MatchCase):
+	"""Safety rule 3 (W46): an exact match on "Acme" is not taken when the raw text names a longer
+	record that starts with it ("acme corporation"), which a lowercase text hides from
+	``found_in_text``. The sentence is the ordinary ambiguous one and never names the longer record."""
+
+	def setUp(self):
+		super().setUp()
+		self.longer_name = f"{self.customer_name} Corporation"
+		self.longer = self.make_customer(self.longer_name)
+
+	def lowercase_mail(self, customer: str) -> dict:
+		return {
+			"mail": f"quote for {customer.lower()} please, 3 blue shirt {self.marker}, 10 red cap {self.marker}"
+		}
+
+	def allow(self, doctype: str, *names: str) -> None:
+		"""User Permissions so the owner may read only these records of ``doctype``."""
+		for name in names:
+			frappe.get_doc(
+				{
+					"doctype": "User Permission",
+					"user": OWNER,
+					"allow": doctype,
+					"for_value": name,
+					"apply_to_all_doctypes": 0,
+					"applicable_for": doctype,
+				}
+			).insert(ignore_permissions=True)
+		frappe.clear_cache(user=OWNER)
+
+	def direct(self, method: str, text: str, outside, key: str = "t"):
+		"""One item through the match as the owner, with ``outside`` as the run's raw text."""
+		ctx = SimpleNamespace(
+			state={S.CONTEXT: {"data": outside}},
+			read=lambda tool, args: runner._read(tool, args)["data"],
+		)
+		with _as(OWNER):
+			if method == "match_rows_to_items":
+				return code._match_lines(ctx, [{key: [{"text": text, "qty": 1}]}], key)[0]
+			return code._match_parties(ctx, method, [{key: text}], key)[0]
+
+	def test_a_lowercase_text_naming_the_longer_customer_is_ambiguous(self):
+		# The mail names "acme ... corporation"; the model answers the short name, which a lowercase
+		# text lets through ``found_in_text``.
+		reply = self.reply(customer=self.customer_name.lower())
+		row = self.run_mail(self.demo(), data=self.lowercase_mail(self.longer_name), reply=reply)
+		self.assertEqual(row.status, "completed", row.error)
+		(set_aside,) = self.exceptions(row)
+		self.assertEqual(set_aside["code"], "ambiguous")
+		self.assertTrue(set_aside["errors"][0].startswith("More than one Customer has that name:"))
+		self.assertNotIn("Corporation", set_aside["errors"][0])
+		self.assertEqual(self.snapshot(row)["items"], [])
+
+	def test_a_lowercase_text_naming_only_the_short_name_matches(self):
+		# The longer customer exists, but the text never names it.
+		reply = self.reply(customer=self.customer_name.lower())
+		row = self.run_mail(self.demo(), data=self.lowercase_mail(self.customer_name), reply=reply)
+		self.assertEqual(row.status, "waiting_approval", row.exceptions_json)
+		self.assertEqual(self.snapshot(row)["items"][0]["args"]["values"]["customer"], self.customer)
+
+	def test_a_longer_customer_the_person_cannot_read_never_gets_in_the_way(self):
+		self.allow("Customer", self.customer)
+		reply = self.reply(customer=self.customer_name.lower())
+		row = self.run_mail(self.demo(), data=self.lowercase_mail(self.longer_name), reply=reply)
+		self.assertEqual(row.status, "waiting_approval", row.exceptions_json)
+		self.assertEqual(self.exceptions(row), [])
+		self.assertNotIn("Corporation", (row.error or "") + (row.exceptions_json or ""))
+
+	def test_the_longer_name_needs_a_break_after_the_short_one(self):
+		# "Acme Corp" is not a name that starts with "Acme" and a break in "acmecorp": whole tokens only.
+		self.assertFalse(code._starts_longer("Acmeland", "acme"))
+		self.assertTrue(code._starts_longer("Acme, Inc.", "acme"))
+		self.assertTrue(code._starts_longer("ACME Corporation", "acme"))
+		self.assertFalse(code._starts_longer("Acme", "acme"))
+
+	def test_a_text_that_does_not_come_from_outside_changes_nothing(self):
+		# No raw text (a start with no outside text): the exact match stands and nothing is read for it.
+		ctx = SimpleNamespace(state={}, read=lambda *a: self.fail("no read without raw text"))
+		self.assertFalse(code._longer_named(ctx, "Customer", ("customer_name",), "Acme", ["Acme"], {}))
+
+	def test_a_longer_item_named_in_lowercase_text_sets_the_order_aside(self):
+		self.make_item(f"CAP-L-{self.marker}", f"Red Cap {self.marker} Large")
+		mail = {
+			"mail": f"hi {self.customer_name.lower()}: 3 blue shirt {self.marker}, 10 red cap {self.marker} large"
+		}
+		reply = self.reply(
+			customer=self.customer_name.lower(),
+			lines=[
+				{"text": f"blue shirt {self.marker}", "qty": 3},
+				{"text": f"red cap {self.marker}", "qty": 10},
+			],
+		)
+		row = self.run_mail(self.demo(), data=mail, reply=reply)
+		(set_aside,) = self.exceptions(row)
+		self.assertEqual(set_aside["code"], "ambiguous")
+		self.assertTrue(set_aside["errors"][0].startswith("Line 2: More than one Item has that code or name"))
+		self.assertNotIn("Large", set_aside["errors"][0])
+
+	def test_an_item_only_the_short_name_is_in_the_text_matches(self):
+		self.make_item(f"CAP-L-{self.marker}", f"Red Cap {self.marker} Large")
+		one = self.direct("match_rows_to_items", f"red cap {self.marker}", {"m": f"10 red cap {self.marker}"})
+		self.assertEqual(one.code, "")
+		self.assertEqual(one.value[0]["item_code"], self.cap)
+
+	def test_a_longer_item_the_person_cannot_read_does_not_count(self):
+		self.make_item(f"CAP-L-{self.marker}", f"Red Cap {self.marker} Large")
+		self.allow("Item", self.shirt, self.cap)
+		outside = {"m": f"10 red cap {self.marker} large"}
+		one = self.direct("match_rows_to_items", f"red cap {self.marker}", outside)
+		self.assertEqual(one.code, "")
+		self.assertEqual(one.value[0]["item_code"], self.cap)
+		self.assertNotIn("Large", one.sentence)
+
+	def test_a_longer_item_code_is_met_the_same_way(self):
+		self.make_item(f"CAP-{self.marker}-XL", f"Red Cap XL {self.marker}")
+		one = self.direct("match_rows_to_items", f"cap-{self.marker}", {"m": f"2 cap-{self.marker}-xl"})
+		self.assertEqual(one.code, "ambiguous")
+
+	def test_a_longer_supplier_is_met_the_same_way(self):
+		roles = ("Purchase User",)
+		frappe.get_doc("User", OWNER).add_roles(*roles)
+		self.addCleanup(lambda: frappe.get_doc("User", OWNER).remove_roles(*roles))
+		frappe.clear_cache(user=OWNER)
+		group = _leaf("Supplier Group", "supplier_group_name", "parent_supplier_group", "All Supplier Groups")
+		names = {}
+		for name in (f"Bolt {self.marker}", f"Bolt {self.marker} Traders"):
+			names[name] = (
+				frappe.get_doc({"doctype": "Supplier", "supplier_name": name, "supplier_group": group})
+				.insert(ignore_permissions=True)
+				.name
+			)
+		short, longer = names
+		both = {"m": f"order from {longer.lower()}, 2 chairs"}
+		self.assertEqual(self.direct("match_supplier", short.lower(), both).code, "ambiguous")
+		only_short = {"m": f"order from {short.lower()}, 2 chairs"}
+		self.assertEqual(self.direct("match_supplier", short.lower(), only_short).value, names[short])
+		# The person may read only the short one: the longer never gets in the way, never shows.
+		self.allow("Supplier", names[short])
+		one = self.direct("match_supplier", short.lower(), both)
+		self.assertEqual(one.value, names[short])
+		self.assertEqual(one.sentence, "")
 
 
 class TestAppsByItself(MatchCase):
