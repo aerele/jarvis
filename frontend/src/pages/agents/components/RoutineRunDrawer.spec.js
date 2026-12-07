@@ -458,6 +458,74 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 			expect(w.text()).not.toMatch(/Would notify(?!:)/);
 		});
 
+		it("a finished test run shows the outcome table, one row per item with its reason", () => {
+			const rows = [
+				{
+					step: 3,
+					item: 1,
+					record: "Customer",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "",
+				},
+				{
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					name: "new",
+					action: "Create",
+					outcome: "Would do",
+					status: "would_do",
+					reason: "",
+					uses: "Uses the Customer made in step 3.",
+				},
+				{
+					step: 4,
+					item: 2,
+					record: "Sales Order",
+					name: "new",
+					action: "Skip",
+					outcome: "Refused",
+					status: "refused",
+					reason: "The model gave X instead of Y.",
+					uses: "",
+				},
+			];
+			const w = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows, total: 3 } }),
+				})
+			);
+			const table = w.find("[data-test-outcome]");
+			expect(table.exists()).toBe(true);
+			expect(table.text()).toContain("Customer");
+			expect(table.text()).toContain("Uses the Customer made in step 3.");
+			expect(table.text()).toContain("The model gave X instead of Y.");
+			const badges = table.findAll(".badge");
+			expect(badges.map((b) => b.text())).toEqual(["Would do", "Would do", "Refused"]);
+			expect(badges.map((b) => b.attributes("data-theme"))).toEqual([
+				"green",
+				"green",
+				"red",
+			]);
+		});
+
+		it("an older test run, or one with nothing planned, has no outcome table", () => {
+			const none = open(run("completed", { trigger: "dry_run", test: test() }));
+			expect(none.find("[data-test-outcome]").exists()).toBe(false);
+			const empty = open(
+				run("completed", {
+					trigger: "dry_run",
+					test: test({ outcome: { rows: [], total: 0 } }),
+				})
+			);
+			expect(empty.find("[data-test-outcome]").exists()).toBe(false);
+		});
+
 		it("shows what starts it for real as one plain line, not red", () => {
 			const words = "For real, a call to its web address starts it.";
 			const w = open(

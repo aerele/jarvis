@@ -20,6 +20,7 @@ from frappe.utils import cint
 from jarvis.agents import (
 	access,
 	draft_submit,
+	outcome_table,
 	routine_store,
 	runner,
 	schedule_text,
@@ -1075,13 +1076,15 @@ def _try_results(rows: list, notices: dict) -> dict:
 		.run(as_dict=True)
 	}
 	return {
-		r.name: try_result(r.status, _loads(states.get(r.name)) or {}, notices.get(r.name, []))
+		r.name: try_result(
+			r.status, _loads(states.get(r.name)) or {}, notices.get(r.name, []), _loads(r.exceptions_json)
+		)
 		for r in rows
 		if r.name in states
 	}
 
 
-def try_result(status: str, state: dict, notices: list) -> dict:
+def try_result(status: str, state: dict, notices: list, exceptions: list | None = None) -> dict:
 	"""TestDTO, what a "Try it" screen shows (U5): ``finished`` (the run ended), ``sentence``
 	("This was a test. Nothing was changed.", once it completed), ``will`` (one plain line per
 	change step), ``changes`` (each change as the approval card shows it, at most
@@ -1089,7 +1092,8 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 	skipped) and ``notices`` (the text a notice step would have sent). The plan exists only once
 	the run reached its first change step; a routine with no change step has none. ``start`` is
 	the routine's kind when the test started and ``start_words`` what starts it for real ("" for
-	a test run from before the kind was kept)."""
+	a test run from before the kind was kept). ``outcome`` is the table of every item the run
+	planned or set aside (``outcome_table.build``: ``{rows, total}``, SLC-RC2)."""
 	from jarvis.agents import steps as S
 	from jarvis.agents.steps import plan
 
@@ -1111,6 +1115,7 @@ def try_result(status: str, state: dict, notices: list) -> dict:
 		"notices": list(notices),
 		"start": kind,
 		"start_words": _(TRY_STARTS[kind]) if kind else "",
+		"outcome": outcome_table.build(state, exceptions if isinstance(exceptions, list) else []),
 	}
 
 

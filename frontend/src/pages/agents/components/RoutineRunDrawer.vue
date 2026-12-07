@@ -69,6 +69,13 @@
 					>
 						{{ run.test.start_words }}
 					</p>
+					<RunOutcomeTable
+						v-if="run.test.outcome && run.test.outcome.rows.length"
+						data-test-outcome
+						class="mt-3"
+						:rows="run.test.outcome.rows"
+						:total="run.test.outcome.total"
+					/>
 					<template v-if="run.test.will && run.test.will.length">
 						<div class="mt-2 text-base font-medium text-ink-gray-8">Would do</div>
 						<ul data-test-will class="mt-1 text-sm text-ink-gray-7">
@@ -223,6 +230,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Badge, Button, Dialog, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import RunChangeList from "./RunChangeList.vue";
+import RunOutcomeTable from "./RunOutcomeTable.vue";
 import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
 import { timeAgo } from "@/utils/datetime";
