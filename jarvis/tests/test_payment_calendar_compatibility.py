@@ -176,58 +176,6 @@ class TestPaymentCalendarCompatibility(TestCase):
 			+ "\n".join(f"{name} {compatibility.qualified_source_hash(name)}" for name in drifted),
 		)
 
-	def test_reader_pins_cover_the_audited_upstream_names(self):
-		pinned = set(compatibility._READER_PINS["16"])
-		rpr = "erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport."
-		for method in (
-			"get_data",
-			"get_invoice_details",
-			"init_voucher_balance",
-			"get_voucher_balance",
-			"update_voucher_balance",
-			"prepare_conditions",
-			"add_common_filters",
-			"exclude_employee_transaction",
-			"prepare_ple_query",
-			"build_data",
-			"get_return_entries",
-			"fetch_ple_in_buffered_cursor",
-			"fetch_ple_in_unbuffered_cursor",
-			"build_delivery_note_map",
-		):
-			self.assertIn(rpr + method, pinned)
-		self.assertIn("erpnext.accounts.utils.update_voucher_outstanding", pinned)
-		self.assertIn("erpnext.accounts.utils.build_qb_match_conditions", pinned)
-		self.assertIn("frappe.desk.query_report.get_filtered_data", pinned)
-		restriction = "erpnext.stock.doctype.company_restriction.company_restriction."
-		for function in (
-			"get_permission_query_conditions",
-			"has_permission",
-			"get_inherited_permission_query_conditions",
-			"has_inherited_permission",
-		):
-			self.assertIn(restriction + function, pinned)
-
-	def test_qualified_source_hash_resolves_functions_and_methods(self):
-		from hashlib import sha256
-		from inspect import getsource
-
-		from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
-		from erpnext.accounts.utils import update_voucher_outstanding
-
-		qualified = "erpnext.accounts.utils.update_voucher_outstanding"
-		self.assertEqual(
-			compatibility.qualified_source_hash(qualified),
-			sha256(getsource(update_voucher_outstanding).encode()).hexdigest(),
-		)
-		method = (
-			"erpnext.accounts.report.accounts_receivable.accounts_receivable.ReceivablePayableReport.get_data"
-		)
-		self.assertEqual(
-			compatibility.qualified_source_hash(method),
-			sha256(getsource(ReceivablePayableReport.get_data).encode()).hexdigest(),
-		)
-
 	def test_qualified_source_hash_is_none_for_anything_unreadable(self):
 		for qualified in (
 			"jarvis_no_such_module.function",

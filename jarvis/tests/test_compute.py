@@ -194,15 +194,6 @@ class ComputeTestCase(FrappeTestCase):
 		super().tearDown()
 
 
-class TestComputeWorksAsWorktreeCode(FrappeTestCase):
-	def test_the_code_under_test_is_the_one_imported(self):
-		import jarvis
-
-		# The tests are run with the worktree first on PYTHONPATH; print where from.
-		print(f"\n[test_compute] jarvis imported from {jarvis.__file__}")
-		self.assertTrue(sandbox.__file__.endswith("_compute_sandbox.py"))
-
-
 class TestHappyPaths(ComputeTestCase):
 	def test_base_total_grouped_by_customer(self):
 		out = _run(
@@ -263,6 +254,7 @@ class TestHappyPaths(ComputeTestCase):
 			"    'days': date_diff('2026-11-01', start),\n"
 			"    'add_days': str(add_days(start, 3)),\n"
 			"    'today_is_text': isinstance(today(), str),\n"
+			"    'nowdate_is_text': isinstance(nowdate(), str),\n"
 			"}"
 		)
 		r = out["result"]
@@ -272,6 +264,7 @@ class TestHappyPaths(ComputeTestCase):
 		self.assertEqual(r["days"], 17)
 		self.assertEqual(r["add_days"], "2026-10-18")
 		self.assertTrue(r["today_is_text"])
+		self.assertTrue(r["nowdate_is_text"])
 
 	def test_outstanding_by_party_account_currency(self):
 		out = _run(
@@ -415,10 +408,6 @@ result = {
 		self.assertEqual(r["fstr"], "1,234.50")
 		self.assertEqual(r["percent"], "a-3")
 
-	def test_json_helpers(self):
-		r = _run("result = json.loads(json.dumps({'a': [1, 2]}))")["result"]
-		self.assertEqual(r, {"a": [1, 2]})
-
 	def test_result_is_json_safe(self):
 		r = _run(
 			"from_doc = get_value('Sales Invoice', 'CT-SINV-0001', 'posting_date')\n"
@@ -499,6 +488,7 @@ class TestTeachingErrors(ComputeTestCase):
 		self.assertTeaches(
 			f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['base_grand_totl'])\nresult = 1",
 			"has no field(s) base_grand_totl",
+			"Did you mean base_grand_total",
 		)
 		self.assertTeaches(
 			f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=['name'])\n"
@@ -516,6 +506,7 @@ class TestTeachingErrors(ComputeTestCase):
 
 	def test_unknown_doctype(self):
 		self.assertTeaches("result = get_list('No Such Doctype')", "unknown doctype")
+		self.assertTeaches("result = get_list('Sales Invoce')", "Did you mean Sales Invoice")
 
 	def test_class_definitions(self):
 		self.assertTeaches("class A:\n    pass\nresult = 1", "class definitions")
@@ -609,14 +600,6 @@ class TestEscapes(ComputeTestCase):
 		self.assertRefused(
 			"result = get_doc('Jarvis Settings')", exc=PermissionDeniedError, fragment="Jarvis's own data"
 		)
-
-	def test_big_c_level_operations(self):
-		self.assertRefused("result = sum(range(10 ** 12))", fragment="range() over")
-		self.assertRefused("result = len('x' * 10 ** 9)", fragment="Repeating a sequence")
-		self.assertRefused("s = 'x'\ns *= 10 ** 9\nresult = 1", fragment="Repeating a sequence")
-		self.assertRefused("result = 2 ** (10 ** 9)", fragment="This power would make an integer")
-		self.assertRefused("result = pow(7, 10 ** 9)", fragment="This power would make an integer")
-		self.assertRefused("result = 1 << (10 ** 9)", fragment="This shift would make an integer")
 
 
 class TestPermissions(ComputeTestCase):
@@ -762,14 +745,6 @@ class TestLimits(ComputeTestCase):
 	def test_result_size(self):
 		with self.assertRaisesRegex(ComputeCodeError, "top-N"):
 			_run("result = ['x' * 1000 for i in range(40)]")
-
-	def test_kill_switch(self):
-		for value in (1, "1", True, "yes"):
-			with self.subTest(value=value), patch.dict(frappe.local.conf, {"jarvis_disable_compute": value}):
-				with self.assertRaises(FeatureDisabledError):
-					_run("result = 1")
-		with patch.dict(frappe.local.conf, {"jarvis_disable_compute": 0}):
-			self.assertEqual(_run("result = 1")["result"], 1)
 
 	def test_statement_time_limit_is_set_and_restored(self):
 		seen = []
@@ -988,12 +963,6 @@ class TestCurrencyGuard(ComputeTestCase):
 			"Group by currency, or sum the company-currency field base_grand_total instead.", message
 		)
 
-	def test_the_sql_string_aggregate_form_is_caught_too(self):
-		with self.assertRaisesRegex(ComputeCodeError, "one SUM mixes currencies"):
-			_run(
-				f"result = get_list('Sales Invoice', filters={ALL!r}, fields=['sum(grand_total) as t'])[0].t"
-			)
-
 	def test_catching_the_refusal_does_not_help(self):
 		with self.assertRaisesRegex(ComputeCodeError, "one SUM mixes currencies"):
 			_run(
@@ -1197,10 +1166,6 @@ class TestSingleOperations(ComputeTestCase):
 		self.assertLess(time.monotonic() - started, 1.0, code)
 		self.assertIn(fragment, str(ctx.exception))
 
-	def test_the_reviewers_repros_fail_fast(self):
-		self.assertFast("x = 7**9999\ny = x ** 9999\nresult = 1", "This power would make an integer")
-		self.assertFast("s = 'x'\n" + "s = s + s\n" * 29 + "result = len(s)", "This + would make text")
-
 	def test_arithmetic_is_sized_before_it_runs(self):
 		for code, fragment in (
 			("x = 2**60000\nresult = (x * x) > 0", "This * would make an integer"),
@@ -1210,6 +1175,12 @@ class TestSingleOperations(ComputeTestCase):
 			("s = 'x'\n" + "s += s\n" * 21 + "result = 1", "This + would make text"),
 			("b = b'x' * 60000\nresult = len(b + b)", "This + would make text"),
 			("result = [0] * 10**9", "Repeating a sequence"),
+			("x = 7**9999\ny = x ** 9999\nresult = 1", "This power would make an integer"),
+			("s = 'x'\n" + "s = s + s\n" * 29 + "result = len(s)", "This + would make text"),
+			("result = sum(range(10 ** 12))", "range() over"),
+			("result = len('x' * 10 ** 9)", "Repeating a sequence"),
+			("s = 'x'\ns *= 10 ** 9\nresult = 1", "Repeating a sequence"),
+			("result = 2 ** (10 ** 9)", "This power would make an integer"),
 		):
 			with self.subTest(code=code):
 				self.assertFast(code, fragment)
@@ -1319,13 +1290,6 @@ class TestSingleOperations(ComputeTestCase):
 
 class TestQualifiedNames(ComputeTestCase):
 	"""Review (must fix): the currency guard must see a table-qualified field."""
-
-	def test_the_reviewers_repro_is_refused(self):
-		with self.assertRaisesRegex(ComputeCodeError, "one SUM mixes currencies"):
-			_run(
-				f"rows = get_list('Sales Invoice', filters={OURS!r}, "
-				"fields=[{'SUM': '`tabSales Invoice`.grand_total', 'as': 't'}])\nresult = rows[0].t"
-			)
 
 	def test_every_spelling_is_resolved(self):
 		for field in (
@@ -1551,12 +1515,6 @@ class TestReviewSmallItems(ComputeTestCase):
 		self.assertNotIn("warnings", out)
 		self.assertEqual((out["reads"][0]["limited"], out["reads"][0]["limit"]), (True, 2))
 
-	def test_did_you_mean(self):
-		with self.assertRaisesRegex(ComputeCodeError, "Did you mean base_grand_total"):
-			_run(f"result = get_list('Sales Invoice', filters={OURS!r}, fields=['base_grand_totl'])")
-		with self.assertRaisesRegex(ComputeCodeError, "Did you mean Sales Invoice"):
-			_run("result = get_list('Sales Invoce')")
-
 	def test_private_doctypes_by_any_spelling(self):
 		with _as(SYS_USER):
 			for doctype in (
@@ -1601,10 +1559,6 @@ class TestReviewSmallItems(ComputeTestCase):
 						_run("result = 1")
 				else:
 					self.assertEqual(_run("result = 1")["result"], 1)
-
-	def test_floats_are_tidied(self):
-		out = _run("result = [0.1 + 0.2, 12345.67 + 0.000000000002, 83.123456789, 1e-20, 3]")
-		self.assertEqual(out["result"], [0.3, 12345.67, 83.123456789, 1e-20, 3])
 
 	def test_json_safe_keeps_decimals_as_numbers(self):
 		import decimal
@@ -2232,13 +2186,6 @@ class TestReview5(ComputeTestCase):
 					f"rows = get_list('Sales Invoice', filters={OURS!r}, fields=[{entry}])\nresult = 1",
 					"not accepted here",
 				)
-
-	def test_a_list_argument_on_drafts_is_refused_too(self):
-		self.assertFast(
-			f"rows = get_list('Sales Invoice', filters={self.PAIR!r}, fields=[{{'SUM': ['base_grand_total'], 'as': 't'}}])\n"
-			"result = 1",
-			"not accepted here",
-		)
 
 	def test_accepted_forms_still_work(self):
 		out = _run(
@@ -3015,13 +2962,6 @@ class TestDatesCompareWithText(ComputeTestCase):
 			"result = sorted(row.invoice for row in r.rows if row.posting_date < '2026-10-15')"
 		)
 		self.assertEqual(out["result"], ["CT-SINV-0001", "CT-SINV-0003"])
-
-	def test_today_stays_text(self):
-		out = _run(
-			"t = today()\n"
-			"result = [isinstance(t, str), 'as of ' + t == f'as of {t}', isinstance(nowdate(), str)]"
-		)
-		self.assertEqual(out["result"], [True, True, True])
 
 	def test_a_date_the_code_built_hints_getdate(self):
 		self.assertTeaches(

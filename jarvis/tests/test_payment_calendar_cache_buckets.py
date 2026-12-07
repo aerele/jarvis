@@ -238,11 +238,15 @@ class TestEndToEnd(TestCase):
 		self.assertEqual(result["outcome"], "skipped:not_buildable:spill_unsupported")
 		self.assertEqual(single["outcome"], "swapped")
 
-	def test_the_clock_of_the_view_is_the_night_cap_and_the_build_reports_its_stats(self):
-		cache_refresh.rebuild(self.company, SIDE, use_night_slot=True, force_buckets=3)
+	def test_a_bucket_build_reports_its_stats_on_the_generation(self):
+		outcome = cache_refresh.rebuild(self.company, SIDE, use_night_slot=True, force_buckets=3)
+		self.assertEqual(outcome["outcome"], "swapped", outcome)
 		generation = self.latest_generation()
-		self.assertGreaterEqual(generation["read_view_ms"], 0)
-		self.assertGreater(generation["max_bucket_mb"] + 1, 0)
+		self.assertEqual((generation["build_mode"], generation["bucket_count"]), ("buckets", 3))
+		self.assertGreater(generation["spill_bytes"], 0)
+		for column in ("read_view_ms", "max_bucket_mb"):
+			self.assertIsInstance(generation[column], int, column)
+			self.assertGreaterEqual(generation[column], 0, column)
 		self.assertIsInstance(generation["as_of"], datetime)
 
 	def test_the_night_oracle_compares_a_bucket_generation_from_its_spill_and_the_record_is_an_operator_record(

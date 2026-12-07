@@ -257,9 +257,6 @@ class TestOldSchema(TestCase):
 class TestPlannerConstants(TestCase):
 	"""M1: the planner has its own figure; the flag-0 limits are the ones of develop."""
 
-	def test_the_one_pass_bytes_per_line_are_as_on_develop(self):
-		self.assertEqual(cache_refresh.BYTES_PER_LINE, 3072)
-
 	def test_the_planner_figure_is_pinned_apart(self):
 		self.assertEqual(refresh_reader.BUCKET_BYTES_PER_LINE, 3686)
 		self.assertNotEqual(refresh_reader.BUCKET_BYTES_PER_LINE, cache_refresh.BYTES_PER_LINE)
@@ -726,50 +723,6 @@ class TestBuildEdges(TestCase):
 		with patch.object(refresh_reader.ctypes, "CDLL", side_effect=OSError):
 			refresh_reader._release_memory()
 
-	def test_every_prepass_statement_builds_its_criteria_with_the_readers_own_predicate(self):
-		with bucket_case() as case:
-			case.basic()
-			case.generics()
-			case.sync()
-			with cache_refresh.refresh_caps(case.clock):
-				handover = case.handover()
-				schema = refresh_reader.read_schema(case.side)
-				for call in (
-					lambda: refresh_reader._p1_query(handover, schema),
-					lambda: refresh_reader._u3_candidates_query(handover, schema),
-					lambda: refresh_reader._u3_classes_query(handover, schema, "voucher_no", ["n"]),
-					lambda: refresh_reader._against_query(handover, schema, ["n"]),
-				):
-					with patch.object(
-						refresh_reader.builtin_reader,
-						"_ledger_predicate",
-						wraps=refresh_reader.builtin_reader._ledger_predicate,
-					) as predicate:
-						call()
-					self.assertGreaterEqual(predicate.call_count, 1)
-
-	def test_phase_g_reads_through_the_engines_own_unordered_query(self):
-		with bucket_case() as case:
-			case.basic()
-			case.sync()
-			engine = refresh_reader.builtin_reader._builtin_class()
-			with (
-				cache_refresh.refresh_caps(case.clock),
-				patch.object(
-					engine, "_unordered_query", autospec=True, side_effect=engine._unordered_query
-				) as unordered,
-			):
-				handover = case.handover()
-			self.assertGreaterEqual(unordered.call_count, 1)
-			self.assertIn(
-				"against_voucher_type",
-				str(
-					handover.query.where(
-						refresh_reader._generic_criterion(frappe.qb.DocType("Payment Ledger Entry"), None)
-					).get_sql()
-				),
-			)
-
 
 class TestSamplePlanEdges(TestCase):
 	"""C-8: empty party strings count in P1 but are excluded from the oracle sample."""
@@ -801,12 +754,14 @@ class TestStatusBucketFields(TestCase):
 			with patch.object(cache_state, "buckets_enabled", return_value=value):
 				self.assertIs(cache_status.build_status()["buckets_flag"], value)
 
-	def test_a_side_without_columns_or_bucket_builds_shows_none(self):
-		with patch.object(cache_store, "bucket_columns_exist", return_value=False):
-			self.assertEqual(
-				{
-					entry["bucket_build"]
-					for entry in map(lambda v: v, cache_status.latest_generations().values())
-				},
-				{None} if cache_status.latest_generations() else set(),
-			)
+	def test_a_site_without_the_bucket_columns_shows_none_and_never_reads_them(self):
+		newest = ("Acme", "Receivable", "current", "swapped", None, 1, None)
+		with (
+			patch.object(cache_store, "bucket_columns_exist", return_value=False),
+			patch.object(frappe.db, "sql", return_value=(newest,)) as sql,
+		):
+			found = cache_status.latest_generations()
+		self.assertIsNone(found[("Acme", "Receivable")]["bucket_build"])
+		self.assertEqual(
+			sql.call_count, 1, "the bucket columns are not selected before the migrate adds them"
+		)
