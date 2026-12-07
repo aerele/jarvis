@@ -14,7 +14,7 @@ from unittest.mock import patch
 import frappe
 
 from jarvis import api
-from jarvis.agents import api_agents, builder, card, step_registry
+from jarvis.agents import api_agents, app_step_guide, builder, card, step_registry
 from jarvis.chat import user_agent_sync, user_agents
 from jarvis.connectors import broker
 from jarvis.exceptions import PermissionDeniedError
@@ -643,7 +643,8 @@ class TestBuilderLevels(CardCase):
 		self.assertFalse(out["valid"])
 		self.assertEqual(
 			out["problems"][0],
-			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
+			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead. "
+			+ app_step_guide.NO_MAIL,
 		)
 
 
@@ -797,7 +798,8 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		self.assertEqual(
 			out["problems"],
 			[
-				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead."
+				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead. "
+				+ app_step_guide.NO_MAIL
 			],
 		)
 

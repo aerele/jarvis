@@ -33,6 +33,7 @@ from jarvis.agents import (
 	access,
 	agent_apps,
 	api_agents,
+	app_step_guide,
 	builder_template_use,
 	builder_templates,
 	calculations,
@@ -186,6 +187,7 @@ TRIGGER_KEYS = (
 	"event_doctype",
 	"event",
 	"event_condition",
+	"fields",
 )
 # Trigger settings that are text (a number or a list there is a plain refusal).
 TRIGGER_TEXT_KEYS = ("type", "cron", "timezone", "holiday_list", "event_doctype", "event")
@@ -195,12 +197,16 @@ EVENT_WORDS = {
 	"on_submit": "is submitted",
 	"on_cancel": "is cancelled",
 }
-# The trigger kinds the builder writes and can describe on its card. A routine that starts by a
-# web call, a state or an app event is set up on its own screen, where its address is shown.
-BUILDER_TRIGGERS = ("manual", "schedule", "document_event")
+# The trigger kinds the builder writes and can describe on its card. A web call start is written
+# with NO secret and saved off (W48): its address and secret are made on the routine's screen
+# (How it starts), where the secret shows once. A state or an app event start is set there too.
+BUILDER_TRIGGERS = ("manual", "schedule", "document_event", "webhook")
 OTHER_TRIGGER_KIND = (
-	"The trigger type must be manual, schedule or document_event. A start by web call, by a "
-	"record reaching a state or by an app event is set on the routine's screen on the Agents page."
+	"The trigger type must be manual, schedule, document_event or webhook. A start by a record "
+	"reaching a state or by an app event is set on the routine's screen: save the routine with "
+	"trigger type manual, then tell the person to open the routine, How it starts. For text from "
+	"outside (a mail, a web form), use webhook: call propose_routine with no steps, see "
+	"how_to.outside_text."
 )
 # The trigger settings each kind uses. A set value of another kind's setting is refused: it would
 # be saved but shown on no card.
@@ -208,6 +214,7 @@ KIND_KEYS = {
 	"manual": (),
 	"schedule": ("cron", "timezone", "skip_holidays", "holiday_list"),
 	"document_event": ("event_doctype", "event", "event_condition"),
+	"webhook": ("fields",),
 }
 # BLD-2 (M-130): the must-have facts before a draft. The builder reads the ERP first,
 # pre-picks what it can and asks only the missing ones, at most ``MAX_ASKED``, on one
@@ -858,8 +865,14 @@ def propose_routine(**spec) -> dict:
 		"changes": step_words.changes_words(draft["values"]["ask_first"]),
 		"plain_steps": _plain_steps(draft["steps"]),
 		"steps": call["steps"],
-		"note": note + " " + _(switch_on_words()),
+		"note": " ".join([note, _(switch_on_words()), *_outside_notes(draft)]),
 	}
+
+
+def _outside_notes(draft: dict) -> list[str]:
+	"""Where a web call routine gets its address, and what text from outside means for asking
+	(``app_step_guide.notes``), for the answer of a propose or a save."""
+	return app_step_guide.notes(draft["steps"], draft["values"]["trigger_type"])
 
 
 # S3 review F2: an update of a routine on an agent made from another person's template.
@@ -937,7 +950,13 @@ def save_routine(**spec) -> dict:
 		"enabled": 0,
 		"updated": bool(target),
 		"spa_route": spa_route(draft["values"]["agent"]),
-		"note": (_(UPDATED) if target else _(SAVED)) + " " + _(switch_on_words(confirmed=True)),
+		"note": " ".join(
+			[
+				_(UPDATED) if target else _(SAVED),
+				_(switch_on_words(confirmed=True)),
+				*_outside_notes(draft),
+			]
+		),
 	}
 
 
@@ -987,11 +1006,18 @@ NOTHING_CHANGES = (
 	"This changes nothing. With routine, give only what changes: trigger, ask_first, title or steps. "
 	"propose_routine with agent and routine shows them as they are."
 )
-# Triggers the builder makes and can describe; a routine started another way is not changed here.
-UPDATE_TRIGGERS = BUILDER_TRIGGERS
+# Triggers the builder changes. A web call routine is only made here, never changed: its secret
+# and its field names live on its screen, and a change of kind must clear the secret there.
+UPDATE_TRIGGERS = ("manual", "schedule", "document_event")
 UPDATE_OTHER_TRIGGER = (
 	"The builder can change only a routine that runs by hand, on a schedule or when a record changes. "
-	"The person changes this one on its screen: open the agent, then its Routines."
+	"The person changes this one on its screen: open the agent, then its Routines, then How it starts. "
+	"To change its steps, make a new routine with propose_routine and the same trigger."
+)
+UPDATE_TO_WEBHOOK = (
+	"A routine is made with a web call start, never changed into one. Make a new routine "
+	"(propose_routine without routine), or the person changes the start on the routine's screen: "
+	"open the routine, How it starts."
 )
 # An update that turns "ask first" off: the card says so plainly (as the own-chat by_itself card).
 ASK_FIRST_OFF = "It asks you first now. After this change it runs by itself. " + self_routines.BY_ITSELF_MEANS
@@ -1325,8 +1351,9 @@ _ASK_FIRST_NOTE = (
 # (that comes from ``propose_agent``, refused there), so ``propose_routine`` with nothing to
 # check hands over the shapes (Amendments 21). Plain, no more than a few lines each.
 GUIDE_TRIGGER = (
-	"trigger: {type: manual | schedule | document_event}. schedule takes cron (for example "
-	"'0 9 * * *' is every day at 9) and timezone; document_event takes event_doctype and event."
+	"trigger: {type: manual | schedule | document_event | webhook}. schedule takes cron (for example "
+	"'0 9 * * *' is every day at 9) and timezone; document_event takes event_doctype and event; "
+	"webhook (a web call, for text from outside) takes fields, the names it sends: see outside_text."
 )
 GUIDE_STEPS = (
 	"erp.list {doctype, fields, filters, order_by, limit} finds records; erp.get opens one; "
@@ -1393,6 +1420,7 @@ def routine_guide() -> dict:
 		"placeholders": GUIDE_PLACEHOLDERS,
 		"calculations": calculation_lines(),
 		"rules": GUIDE_RULES,
+		"outside_text": app_step_guide.GUIDE,
 		"templates": [
 			{
 				"template": t["key"],
@@ -1443,6 +1471,7 @@ def _routine_call(user: str, spec: dict) -> tuple[dict, dict]:
 		"event_doctype": values.get("event_doctype"),
 		"event": values.get("event"),
 		"event_condition": values.get("event_condition"),
+		"fields": _hook_fields(values) if values["trigger_type"] == "webhook" else None,
 	}
 	call = {
 		"agent": values["agent"],
@@ -1519,7 +1548,7 @@ def routine_rows(user: str, spec: dict, agent: str, holder=None) -> tuple[list[d
 		for n, s in enumerate(steps, start=1)
 	]
 	if holder is None:
-		step_registry.check_steps(rows, agent=agent)
+		_check_steps(rows, agent)
 	else:
 		_check_steps_for(rows, holder)
 	values = {
@@ -1536,15 +1565,37 @@ def routine_rows(user: str, spec: dict, agent: str, holder=None) -> tuple[list[d
 	return rows, values
 
 
+def _check_steps(rows: list[dict], agent: str) -> None:
+	"""``step_registry.check_steps``; a refusal a routine that follows text from outside meets
+	(a lookup fed by a think step, a missing tool such as send_email) is followed by the exact
+	next call (``app_step_guide``). Every other refusal is the engine's own words."""
+	try:
+		step_registry.check_steps(rows, agent=agent)
+	except step_registry.VagueSteps:
+		raise
+	except frappe.ValidationError as e:
+		message = _plain(e)
+		tool = step_registry.refused_tool(rows, agent) if app_step_guide.is_tool_refusal(message) else None
+		frappe.throw(app_step_guide.refusal_for(message, tool))
+
+
 def _check_steps_for(rows: list[dict], holder) -> None:
 	"""``step_registry.check_steps`` against an agent that is not saved yet: the same shape
 	checks, and the same tool rule read from the unsaved document (its level, its tools)."""
-	step_registry.check_shape(rows)
+	try:
+		step_registry.check_shape(rows)
+	except step_registry.VagueSteps:
+		raise
+	except frappe.ValidationError as e:
+		frappe.throw(app_step_guide.refusal_for(_plain(e), None))
 	level, picked = user_agents.level_of(holder), set(user_agents.effective_tools(holder))
 	for n, row in enumerate(step_registry.ordered(rows), start=1):
 		missing = [t for t in step_registry.step_tools(row) if t not in picked]
 		if missing:
-			frappe.throw(step_registry.missing_tools_sentence(level, missing, n))
+			message = step_registry.missing_tools_sentence(level, missing, n)
+			frappe.throw(
+				app_step_guide.refusal_for(message, "send_email" if "send_email" in missing else None)
+			)
 
 
 def _require_agent(agent: str, user: str) -> str:
@@ -1605,7 +1656,9 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 		# saved routine holds plain values. A question without an answer stays and is refused.
 		answers = _answers(spec.get("answers"))
 		steps = [{**s, "params": placeholders.fill_ask(s["params"], answers)} for s in steps]
-	trigger = _trigger_of(spec.get("trigger"), template["trigger"] if template else {})
+	trigger = _trigger_of(
+		spec.get("trigger"), template["trigger"] if template else {}, update=bool(spec.get("routine"))
+	)
 	title = spec.get("title")
 	if title is None or title == "":
 		title = (template or {}).get("title")
@@ -1656,7 +1709,7 @@ def _step(n: int, item) -> dict:
 	}
 
 
-def _trigger_of(given, base: dict) -> dict:
+def _trigger_of(given, base: dict, update: bool = False) -> dict:
 	if given is None:
 		return dict(base)
 	if not isinstance(given, dict):
@@ -1671,7 +1724,7 @@ def _trigger_of(given, base: dict) -> dict:
 	if condition is not None and not isinstance(condition, str | dict):
 		frappe.throw(_('The condition must be a JSON object of field filters, like {"status": "Open"}.'))
 	kind = given.get("type") or "manual"
-	_check_kind(kind)
+	_check_kind(kind, update)
 	foreign = sorted(k for k, v in given.items() if k != "type" and k not in KIND_KEYS[kind] and v)
 	if foreign:
 		frappe.throw(
@@ -1679,13 +1732,32 @@ def _trigger_of(given, base: dict) -> dict:
 				kind, ", ".join(foreign)
 			)
 		)
+	if kind == "webhook":
+		_check_hook_fields(given.get("fields"))
 	return dict(given)
 
 
-def _check_kind(kind) -> None:
-	"""Refuse a trigger kind the builder does not write (web call, state, app event, any other)."""
+def _check_hook_fields(fields) -> None:
+	"""A web call start names the values the call sends (the call keeps only those): a list of
+	plain names, at least one, and the web call's own rules (``trigger_webhook``)."""
+	from jarvis.agents import trigger_webhook as hook
+
+	if not fields:
+		frappe.throw(_(app_step_guide.NO_FIELDS))
+	if not isinstance(fields, list) or len(fields) > hook.MAX_FIELDS:
+		frappe.throw(_("Name at most {0} fields the web call sends, as a list.").format(hook.MAX_FIELDS))
+	for field in fields:
+		if not isinstance(field, str) or not hook.FIELD_RE.match(field):
+			frappe.throw(_("Field name not allowed: {0}").format(str(field)[:64]))
+
+
+def _check_kind(kind, update: bool = False) -> None:
+	"""Refuse a trigger kind the builder does not write (state, app event, any other), and a
+	web call start on an update (see ``UPDATE_TRIGGERS``)."""
 	if kind not in BUILDER_TRIGGERS:
 		frappe.throw(_(OTHER_TRIGGER_KIND))
+	if update and kind not in UPDATE_TRIGGERS:
+		frappe.throw(_(UPDATE_TO_WEBHOOK))
 
 
 def _trigger_values(trigger: dict) -> dict:
@@ -1699,7 +1771,7 @@ def _trigger_values(trigger: dict) -> dict:
 	condition = value("event_condition")
 	if isinstance(condition, dict):
 		condition = json.dumps(condition, sort_keys=True)
-	return {
+	values = {
 		"trigger_type": kind,
 		"cron": value("cron"),
 		"timezone": value("timezone"),
@@ -1709,6 +1781,19 @@ def _trigger_values(trigger: dict) -> dict:
 		"event": value("event"),
 		"event_condition": condition,
 	}
+	if kind == "webhook":
+		# No secret, no address: both are made on the routine's screen. Saved off.
+		values["trigger_config"] = json.dumps({"fields": list(value("fields") or [])})
+	return values
+
+
+def _hook_fields(values: dict) -> list[str]:
+	"""The field names of a web call start, from its stored ``trigger_config`` text."""
+	try:
+		fields = json.loads(values.get("trigger_config") or "{}").get("fields")
+	except (ValueError, AttributeError):
+		return []
+	return [f for f in fields if isinstance(f, str)] if isinstance(fields, list) else []
 
 
 def _when_words(values: dict) -> str:
@@ -1726,6 +1811,8 @@ def _when_words(values: dict) -> str:
 				_("Pick the event that starts the routine: after insert, on update, on submit or on cancel.")
 			)
 		return f"When a {values['event_doctype']} {happens}"
+	if kind == "webhook":
+		return _("When a web call arrives (it sends: {0})").format(", ".join(_hook_fields(values)))
 	frappe.throw(_(OTHER_TRIGGER_KIND))
 
 

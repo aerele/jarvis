@@ -2696,7 +2696,7 @@ No wire change to admin or fleet in this part (the goal tool names reach the wir
 ## Amendments: the three newer start kinds end to end (2026-12-06, wave 10 track W10)
 
 App only: no wire change to admin, fleet or the plugin. The builder still writes only manual,
-schedule and document_event; a person sets the other three on the routine's screen (U11).
+schedule and document_event (W48 adds webhook, see the last amendment); a person sets the other three on the routine's screen (U11).
 
 | # | Rule | Who decided |
 |---|---|---|
@@ -2750,7 +2750,7 @@ wave 3. Spike: `plans/2026-12-06-goals-spike-result.md`.
 
 App only (`jarvis/agents/start_controls.py`, `api_routines`). No new DocType field, no migrate,
 no wire change to admin, fleet or the plugin. The builder still writes only manual, schedule and
-document_event (`builder.BUILDER_TRIGGERS`, unchanged); these shapes let a person set every kind
+document_event (`builder.BUILDER_TRIGGERS`; W48 later adds webhook, see the last amendment); these shapes let a person set every kind
 on the screen (U11). Everything here is additive: the raw `cron` and `condition` keys of TK4 still
 work. Every endpoint is POST, routine owner only; a missing routine and anyone else's (a person
 the agent is shared with included) get "Routine not found.".
@@ -2969,3 +2969,27 @@ App + SPA: `agents/draft_submit.py` (new), `agents/telegram_drafts.py` (new), `a
 | SD12 | W49 F3: the run view submit (`draft_submit.submit`, so Telegram too) refuses with `PermissionError` and one sentence when the run's agent is off or the person may not use it any more ("This agent is off, or you may not use it now. Nothing was submitted.") or the site's "Pause all agents" is on ("All agents are paused on this site. ..."). Read fresh. OWNER PICK recorded as the "safer default": a human click on the web is stopped by the pause, like Telegram. Telegram's own `telegram_changes` switch stays Telegram-only | ASSUMED (owner pick: safer default) |
 | SD13 | W49 F6: the run view asks once for a single Submit too (frappe-ui confirm "Submit <DocType> <name>?", "You submit this yourself. Amount: 4,500.00 INR." / "Amount: not known." / nothing for a record with no money), from the DTO's `total`, `currency`, `priced` | review W47 |
 | SD14 | W49 F7/F8: a Submit button is single use per RECORD: when Yes submits a record, the live `submit_draft` row of that run and person for that record is used up (a later press: "This button was already used."); asking is still not a use (SD8). A press on Yes or No locks BOTH rows of the question in one `ORDER BY name FOR UPDATE` statement (`telegram_buttons._lock_for_press`), so two racing presses cannot deadlock on each other's row | review W47 |
+
+## Amendments: the chat builder follows text from outside (2026-12-07, W48)
+
+App only, plus one plugin description change on its own branch (`w48/plugin-outside-text`, see BW6). No schema change, no
+migrate. Files: `agents/app_step_guide.py` (new), `agents/builder.py`, `agents/self_routines.py`,
+`agents/skills/agent-builder/SKILL.md`. Live fault (match-demo, 2026-12-07): the builder model built a mailbox check,
+answered "not allowed to send or handle e-mail" (the sentence is not in the code; most likely the engine's "not set up
+for what this routine does", which a mail-sending step meets on a standard agent, or the guide's "Sending email is not
+set up"), then said it cannot set a web call start.
+Tests: `jarvis/tests/test_agents_builder_outside.py`; changed: `test_agents_builder_trigger_kind.py`, `test_agents_abilities.py`.
+
+| # | Rule | Who decided |
+|---|---|---|
+| BW1 | `builder.BUILDER_TRIGGERS` gains `webhook` (a web call start), with the setting `fields` (`KIND_KEYS`, `TRIGGER_KEYS`): the names of the values the call sends, 1 to `trigger_webhook.MAX_FIELDS`, each `trigger_webhook.FIELD_RE`. A web call start with no `fields` is refused with `app_step_guide.NO_FIELDS` (the call would drop all its text). Stored as `trigger_config` `{"fields": [...]}`; NO secret and NO `webhook_id` are made: the routine is saved OFF and its address and secret are made on its screen (How it starts), where the secret shows once. The sealed call keeps `trigger.fields`; the card and `propose_routine` `when` say "When a web call arrives (it sends: a, b)". The other two screen-only starts (state, app event) stay refused with `OTHER_TRIGGER_KIND`, which now names the call that works (save with a manual start, then How it starts; for outside text `propose_routine` with no steps, `how_to.outside_text`) | M-144 brief, option (a) |
+| BW2 | The builder only MAKES a web call routine. `UPDATE_TRIGGERS` is pinned to manual, schedule, document_event (it was an alias of `BUILDER_TRIGGERS`): an update of a stored web call routine is refused with `UPDATE_OTHER_TRIGGER` (its secret and field names live on its screen), and an update that sets `trigger.type` webhook is refused with `UPDATE_TO_WEBHOOK` (`set_routine_start` clears a secret when a kind changes; the builder would not). So the steps of a saved web call routine cannot be fixed from chat: make a new routine | ASSUMED (security) |
+| BW3 | A routine saved with a MANUAL start may use `context.data` in its steps (the save checks never look at the start for `context.data`; `outside_fed` counts the key `data` for every start). That is the app message path: save the same steps with a manual start, and the person picks the mail app on How it starts | checked in `step_registry` |
+| BW4 | `routine_guide()` (the answer of `propose_routine` given no steps, also in an agent's own chat) has the key `outside_text`: `app_step_guide.GUIDE` (`when`, `start`, `steps`, `example`, `rules`, `mail`, `by_itself`). `steps` is `app_step_guide.STEPS`: the demo routine as real step dicts (think.json with `found_in_text` over `context.data`, `match_customer`, `match_rows_to_items`, `erp.create_draft`); a test saves exactly them with a web call start and with a manual start. `GUIDE_TRIGGER` lists `webhook`. `SKILL.md` gets two lines pointing at `outside_text` (7695 of 8000 characters). Persona: not touched | M-144 brief |
+| BW5 | Every answer of `propose_routine` / `save_routine` for a routine that starts by a web call or whose write steps follow outside text (`app_step_guide.notes`, same walk as `step_registry.outside_fed`) adds: where its web address is ("open the agent, then its Routines, then this routine and How it starts"; the secret shows once), and that it always asks first, to offer "no question" only if the person asks for no confirm. The refusals of the steps that such a routine meets are followed by the next call: a lookup fed by a think step, a `found_in_text` misuse, a missing tool, a wrong calculation input get `POINTER` ("call propose_routine with no steps: how_to.outside_text"); a missing `send_email` tool gets `NO_MAIL` (the agent cannot send mail; a routine that follows an order mail sends none: start by a web call). `_check_steps` / `_check_steps_for` add the sentence; every other refusal is the engine's own words | M-144 brief |
+| BW6 | `apps_by_itself` ("no question" for outside text, MT6): there is still no screen switch to turn it ON (the screen has "Always ask first" to turn it off), by design (MT6: switching on is the person's answer to a card). Found: the plugin's `save_routine` `action` enum lacked `apps_by_itself`, so the model could not call it even in the agent's own chat; the plugin branch adds it and says when to offer it. The main chat's refusal of the action is now `self_routines.MAIN_APPS_BY_ITSELF` (tells the person to open the agent and say there: let this routine change things from outside text with no question) | M-144 brief; ASSUMED (no screen switch) |
+
+Known limits of W48 (report, not rules): a web call keeps at most `trigger_webhook.MAX_VALUE_CHARS` (1000) characters of each
+field, so a long mail body is cut before the think step and later order lines vanish (the draft would be partial; the
+person sees it on the card). A saved web call routine cannot be changed from chat (BW2), and `try_routine` has no call
+text, so its test reads nothing. `how_to.outside_text` is about 3.2 KB of JSON.
