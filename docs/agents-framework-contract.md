@@ -2186,6 +2186,10 @@ changes Jarvis's own records through the generic record tools.**
   any depth (`from` and `joins` of a `query` spec, sub-selects, filters, `run_method` arguments, JSON text
   included), or by a report whose module or reference type is Jarvis's. The root Jarvis chat and every
   non-agent session are unchanged.
+- **Depth (2026-12-07, live match demo).** The walk reads 32 levels (`_MAX_DEPTH`; was 8, which refused every
+  builder call whose think step has a list of objects in `output_schema`: 9 levels). Past it the call is still
+  refused (fail closed), with `TOO_DEEP` ("This call nests too deep to check. Make it flatter and try again."),
+  not the "part of Jarvis itself" sentence. Test: `test_agents_own_records_depth.py`.
 - **One helper, three callers.** `_own_records.refusal` runs in `tools.registry.dispatch` (the one site every
   tool body runs from: model path, confirmed card, routine step), at the top of `api._run_tool` (so no card is
   parked for a call that would be refused) and in `api.dispatch_confirmed` for a chat bound to an agent (a
