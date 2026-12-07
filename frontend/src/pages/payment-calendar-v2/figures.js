@@ -79,8 +79,8 @@ export function openFigure(figures, book, side, format, { tile = false } = {}) {
 		const text = tile
 			? __("Updating…")
 			: sign(figures.outstanding)
-				? __("{0} + updating", [format.money(figures.outstanding)])
-				: __("updating");
+			? __("{0} + updating", [format.money(figures.outstanding)])
+			: __("updating");
 		return { text, title, updating: true };
 	}
 	if (tile && figures.count === 0 && figures.outstanding != null) return { text: __("–") };

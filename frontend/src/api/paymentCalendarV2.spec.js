@@ -124,7 +124,7 @@ describe("Payment Calendar v2 client over the contract fixtures (development)", 
 			const bytes = await bytesOf(data.blob);
 			expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
 			expect(new TextDecoder().decode(bytes)).toBe(
-				expandFixture(id).data.csv.replace(/^﻿/, "")
+				expandFixture(id).data.csv.replace(/^\uFEFF/, "")
 			);
 		}
 	});
