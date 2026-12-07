@@ -394,6 +394,7 @@ _unrelated(
 	"Learned-item reviewer/configuration boundaries are independent of chat ownership.",
 	"""
     acknowledge_learned_pattern
+    apply_candidate_to_skills
     apply_insight_skill_update
     apply_learned_skills
     approve_learned_pattern
@@ -407,10 +408,14 @@ _unrelated(
     get_learning_status
     get_review_access
     go_to_chat_context
+    list_candidate_history
     list_learned_patterns_page
+    list_learning_runs
     list_promotion_requests_page
+    list_skill_candidates
     pending_learned_count
     polish_learned_draft
+    reject_candidate
     reject_learned_pattern
     restore_rejected_pattern
     run_pattern_analysis_now
@@ -1296,4 +1301,20 @@ ENDPOINTS.update(
 			"scope": "chat_scoped",
 		},
 	}
+)
+
+
+_unrelated(
+	"jarvis.chat.preferences_api",
+	"Caller-owned presentation preferences and suggestion cards (owner-checked by name); shared chat identifiers grant no authority.",
+	"""
+    get_pending_suggestion
+    list_my_preferences
+    mark_suggestion_seen
+    remove_preference
+    respond_to_suggestion
+    restore_preference
+    set_suggest_preferences
+    undo_preference
+    """,
 )
