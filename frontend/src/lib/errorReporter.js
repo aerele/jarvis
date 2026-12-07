@@ -33,15 +33,29 @@ let _timer = null;
 
 const _BENIGN = [
 	/ResizeObserver loop/i,
-	// Stale-chunk load failures are already recovered by the router's reload.
+	// Stale-chunk load failures, normally recovered by the router's reload.
 	/Failed to fetch dynamically imported module/i,
 	/Importing a module script failed/i,
 	/Loading chunk \d+ failed/i,
+];
+
+// What a tab built before a deploy sees when a route's files are gone: the script and
+// stylesheet failures, and the route resolving to nothing once Vite's preload error was
+// handled (the import then yields undefined and vue-router says so). The router's stale
+// chunk guard (router/preloadGuard.js) tells the reporter what it did about them:
+//   reloading  the tab is being reloaded onto the new build: drop them all
+//   declined   no reload is coming (same build, offline excluded): send the first one,
+//              as STALE_CHUNK_UNRECOVERED, and drop the rest
+// Until the guard says either, the three script messages above stay benign and the other
+// two are reported like any other error.
+const _STALE_TAB = [
+	..._BENIGN.slice(1),
 	/Unable to preload CSS for /i,
-	// The route a stale tab was opening while the router reloads it: once Vite's preload
-	// error is handled, the import resolves to nothing and vue-router reports that.
 	/Couldn't resolve component/i,
 ];
+export const STALE_CHUNK_UNRECOVERED = "stale_chunk_unrecovered";
+let _staleTab = ""; // "" | "reloading" | "declined"
+let _staleReported = false;
 
 export function configure(opts = {}) {
 	if (opts.surface) _surface = opts.surface;
@@ -65,6 +79,25 @@ function _isBenign(text) {
 	return !!text && _BENIGN.some((re) => re.test(text));
 }
 
+function _isStaleTab(text) {
+	return !!text && _STALE_TAB.some((re) => re.test(text));
+}
+
+/** The router's stale chunk guard is reloading this tab: its chunk failures are handled. */
+export function markStaleChunkReload() {
+	_staleTab = "reloading";
+}
+
+/**
+ * The router's stale chunk guard declined to reload (the reload already happened and
+ * brought the same build, so the file is really missing). Reported once per page load.
+ */
+export function reportStaleChunkUnrecovered(ctx = {}) {
+	if (_staleTab === "reloading") return;
+	_staleTab = "declined";
+	report({ ...ctx, error_code: STALE_CHUNK_UNRECOVERED });
+}
+
 /** Explicit, classified report. Safe to call from anywhere; cheap and silent. */
 export function report(ctx = {}) {
 	try {
@@ -76,11 +109,20 @@ export function report(ctx = {}) {
 		// overlapping POSTs, and MAX_PER_SESSION / MAX_QUEUE bound the volume.
 		if (_sent >= MAX_PER_SESSION) return;
 		const message = String(ctx.message || "").slice(0, 2000);
-		if (_isBenign(message) || _isBenign(ctx.stack)) return;
+		let code = ctx.error_code;
+		const stale =
+			code === STALE_CHUNK_UNRECOVERED || _isStaleTab(message) || _isStaleTab(ctx.stack);
+		if (stale && _staleTab) {
+			if (_staleTab === "reloading" || _staleReported) return;
+			_staleReported = true;
+			code = STALE_CHUNK_UNRECOVERED;
+		} else if (_isBenign(message) || _isBenign(ctx.stack)) {
+			return;
+		}
 		const e = {
 			surface: ctx.surface || _surface,
 			route: ctx.route || (typeof location !== "undefined" ? location.pathname : ""),
-			error_code: String(ctx.error_code || "").slice(0, 64),
+			error_code: String(code || "").slice(0, 64),
 			error_class: String(ctx.error_class || ctx.name || "").slice(0, 140),
 			message,
 			stack: String(ctx.stack || "").slice(0, 4000),
@@ -187,6 +229,8 @@ export function _resetForTests() {
 	_sent = 0;
 	_queue = [];
 	_seen = new Set();
+	_staleTab = "";
+	_staleReported = false;
 	if (_timer) {
 		clearTimeout(_timer);
 		_timer = null;
