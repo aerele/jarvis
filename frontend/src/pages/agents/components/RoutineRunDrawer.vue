@@ -106,20 +106,46 @@
 				</div>
 
 				<div v-if="drafts.length" data-drafts class="mt-4 rounded-lg border p-3">
-					<div class="text-base font-medium text-ink-gray-8">Drafts to review</div>
-					<ul class="mt-1 text-sm text-ink-gray-7">
-						<li v-for="d in drafts" :key="d.doctype + d.name">
-							<a
-								data-draft-link
-								class="underline"
-								:href="d.url"
-								target="_blank"
-								rel="noopener"
-								>{{ d.doctype }} {{ d.name }}</a
-							>
+					<div class="flex items-center gap-2">
+						<div class="text-base font-medium text-ink-gray-8">Drafts to review</div>
+						<span class="flex-1" />
+						<Button
+							v-if="drafts.length > 1"
+							data-draft-submit-all
+							label="Submit all"
+							:loading="busy === 'drafts'"
+							@click="confirmSubmitAll"
+						/>
+					</div>
+					<ul class="mt-2 divide-y text-sm text-ink-gray-7">
+						<li
+							v-for="d in drafts"
+							:key="d.doctype + d.name"
+							class="flex items-center gap-2 py-1.5"
+						>
+							<span data-draft-name class="min-w-0 flex-1 truncate">
+								{{ d.doctype }} {{ d.name }}
+							</span>
+							<Button data-draft-open label="Open" :link="d.url" />
+							<Button
+								data-draft-submit
+								label="Submit"
+								:loading="busy === 'drafts'"
+								@click="submitDrafts([d])"
+							/>
 						</li>
 					</ul>
 				</div>
+
+				<ul v-if="outcome.length" data-draft-results class="mt-3 text-sm">
+					<li
+						v-for="r in outcome"
+						:key="r.doctype + r.name"
+						:class="r.ok ? 'text-ink-gray-7' : 'text-ink-red-4'"
+					>
+						{{ r.message }}
+					</li>
+				</ul>
 
 				<div v-if="run.steps && run.steps.length" class="mt-4 divide-y rounded-lg border">
 					<div
@@ -181,11 +207,11 @@
 
 <script setup>
 // One routine run: its status, error text and every step with run_as, model used and
-// output. A failed run shows Retry, which starts a new run. A run waiting at its gate
-// shows the items with Approve and Reject (the approvals decide endpoint), and a run
-// that has not finished shows Stop.
+// output. A failed run shows Retry, which starts a new run. A run waiting at its gate shows the
+// items with Approve and Reject (the approvals decide endpoint), and a run that has not finished
+// shows Stop. The drafts a run made show with Open, Submit and Submit all (STEP-3).
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { Badge, Button, Dialog, toast } from "frappe-ui";
+import { Badge, Button, Dialog, confirmDialog, toast } from "frappe-ui";
 import * as api from "@/api/agentsFramework";
 import RunChangeList from "./RunChangeList.vue";
 import { decideApproval } from "@/api";
@@ -235,6 +261,12 @@ const isFinishedTest = computed(
 	() => !!props.run && props.run.trigger === "dry_run" && props.run.status === "completed"
 );
 const drafts = computed(() => (props.run && props.run.drafts) || []);
+// What the last Submit said about each record (a sentence each); cleared when another run opens.
+const outcome = ref([]);
+watch(
+	() => props.run && props.run.name,
+	() => (outcome.value = [])
+);
 
 async function reload() {
 	emit("changed", await api.getRun(props.run.name));
@@ -289,6 +321,42 @@ async function decide(approve) {
 	} finally {
 		busy.value = "";
 	}
+}
+
+// STEP-3: a draft is submitted by the person, never by the routine. The server submits each one as
+// them, only while it is still a draft and unchanged since the run showed it.
+async function submitDrafts(list) {
+	busy.value = "drafts";
+	try {
+		const items = list.map((d) => ({
+			doctype: d.doctype,
+			name: d.name,
+			modified: d.modified,
+		}));
+		const res = await api.submitRunDrafts(props.run.name, items);
+		outcome.value = res.results;
+		if (res.submitted)
+			toast.success(res.submitted === 1 ? "Submitted." : `Submitted ${res.submitted}.`);
+		emit("changed", res.run);
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
+}
+
+// Submit all asks once, with the total, before it submits anything.
+function confirmSubmitAll() {
+	const list = drafts.value.slice();
+	const total = props.run.drafts_total ? ` ${props.run.drafts_total}` : "";
+	confirmDialog({
+		title: `Submit ${list.length} drafts?`,
+		message: `You submit these yourself.${total}`,
+		onConfirm: async ({ hideDialog }) => {
+			hideDialog();
+			await submitDrafts(list);
+		},
+	});
 }
 
 async function stop() {

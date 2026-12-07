@@ -2,7 +2,8 @@
 
 Three verbs ride the change cards' namespace ``jv`` (``jv:<letter>:<id>``, at most 27 bytes):
 ``g`` Run again (on a routine result), ``n`` Run now (per routine in the ``/routines`` list)
-and ``m`` Show more (the rest of a long result). The id is random and single use; its sha256
+and ``m`` Show more (the rest of a long result). The draft buttons of STEP-3 (Submit, Submit all,
+Yes, No; ``telegram_drafts``) ride the letter ``n`` too. The id is random and single use; its sha256
 is the ``Jarvis Channel Button`` row, which holds everything the press needs (the routine, the
 rest of the text), so callback data carries nothing else.
 
@@ -37,8 +38,21 @@ from jarvis.chat import user_agents
 DOCTYPE = "Jarvis Channel Button"
 NAMESPACE = "jv"
 VERBS = {"g": "run_again", "n": "run_now", "m": "show_more"}
-LETTERS = {verb: letter for letter, verb in VERBS.items()}
-LABELS = {"run_again": "Run again", "run_now": "Run now", "show_more": "Show more"}
+# STEP-3: the draft buttons (``telegram_drafts``) ride the letter ``n`` (the plugin's callback
+# pattern accepts only ``argnmox``, and a, r, o, x are the cards' and asks' own): the letter is
+# a family, the verb is the button row's. ``n`` is checked against its family, never alone.
+DRAFT_LETTER = "n"
+DRAFT_VERBS = ("submit_draft", "submit_all", "confirm_submit", "cancel_submit")
+LETTERS = {verb: letter for letter, verb in VERBS.items()} | {v: DRAFT_LETTER for v in DRAFT_VERBS}
+LABELS = {
+	"run_again": "Run again",
+	"run_now": "Run now",
+	"show_more": "Show more",
+	"submit_draft": "Submit",
+	"submit_all": "Submit all",
+	"confirm_submit": "Yes, submit",
+	"cancel_submit": "No",
+}
 RUNS = ("run_again", "run_now")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}\Z")
 TTL_HOURS = 24
@@ -58,11 +72,21 @@ MAX_REFUSAL = 200
 
 
 def make(
-	verb: str, *, user: str, agent: str, account: str, sender: str, label: str | None = None, **ref
+	verb: str,
+	*,
+	user: str,
+	agent: str,
+	account: str,
+	sender: str,
+	label: str | None = None,
+	minutes: int | None = None,
+	**ref,
 ) -> tuple[str, dict]:
 	"""A new ``Sending`` button row and its Bot API button. ``ref``: ``routine``, ``run``,
-	``rest`` (the text Show more sends)."""
+	``rest`` (the text Show more sends; the draft the Submit button names). ``minutes``: a life
+	shorter than ``TTL_HOURS`` (a question the person must answer soon)."""
 	token = secrets.token_urlsafe(16)
+	life = {"minutes": minutes} if minutes else {"hours": TTL_HOURS}
 	doc = frappe.new_doc(DOCTYPE)
 	doc.update(
 		{
@@ -77,7 +101,7 @@ def make(
 			"routine": ref.get("routine") or "",
 			"run": ref.get("run") or "",
 			"rest": ref.get("rest") or "",
-			"expires_at": add_to_date(now_datetime(), hours=TTL_HOURS),
+			"expires_at": add_to_date(now_datetime(), **life),
 		}
 	)
 	# system context: the site writes button rows for a person it already checked.
@@ -90,7 +114,8 @@ def send_with(
 ) -> int | None:
 	"""Send ``lines`` with button ``rows`` (from ``make``) and URL buttons ``links`` (one row
 	each); the made rows go Live with the message id, or Not sent. The message id, or None."""
-	names = [name for row in rows for name, _button in row]
+	# a URL button inside a row (Open) has no row of its own: its name is ""
+	names = [name for row in rows for name, _button in row if name]
 	keyboard = [[button for _name, button in row] for row in rows if row]
 	keyboard += [[link] for link in links if link]
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the rows exist before a press can come
@@ -128,7 +153,7 @@ def press(signed_key: str, req: dict) -> dict:
 	if not _shape_ok(req) or signed_key != channels.session_key_for(account, sender):
 		return _reply(NEUTRAL)
 	row = _lock({"token_hash": token_hash(req["token"])})
-	if not row or row.verb != VERBS[req["verb"]]:
+	if not row or not _letter_ok(row.verb, req["verb"]):
 		return _release(_reply(NEUTRAL))
 	user = _presser_is_owner(row, req)
 	if not user:
@@ -143,6 +168,11 @@ def press(signed_key: str, req: dict) -> dict:
 	if refusal:
 		_count_refusal(row.name, "agent")
 		return _release(_reply(refusal))
+	if row.verb in DRAFT_VERBS:
+		# STEP-3: asks, confirms and cancels; each decides for itself what is used up.
+		from jarvis.agents import telegram_drafts
+
+		return telegram_drafts.press(row, user)
 	# Single use: the row is used before anything runs; a refused start gives it back.
 	_set(row.name, status=USED, used_at=now_datetime())
 	if row.verb == "show_more":
@@ -191,6 +221,11 @@ def _show_more(row) -> dict:
 
 
 # --- checks --------------------------------------------------------------------------------
+
+
+def _letter_ok(verb: str, letter: str) -> bool:
+	"""The row's verb is the one this letter stands for (``n`` also stands for the draft verbs)."""
+	return verb == VERBS[letter] or (letter == DRAFT_LETTER and verb in DRAFT_VERBS)
 
 
 def _shape_ok(req: dict) -> bool:

@@ -84,6 +84,9 @@ export const listAgentRuns = (agent, limit = 50) => post(RT + "list_agent_runs",
 export const getRun = (name) => post(RT + "get_run", { name });
 // -> the stopped run (queued, running or waiting runs only)
 export const stopRun = (name) => post(RT + "stop_run", { name });
+// The person submits drafts their run made (STEP-3). items: [{doctype, name, modified}] as the run
+// showed them. -> {results: [{doctype, name, ok, message}], submitted, run: RunDTO}
+export const submitRunDrafts = (run, items) => post(RT + "submit_run_drafts", { run, items });
 // -> the NEW run
 export const retryRun = (name) => post(RT + "retry_run", { name });
 // How a routine starts (owner only). -> StartDTO {name, kind, enabled, when, busy, schedule,

@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const api = vi.hoisted(() => ({ retryRun: vi.fn(), stopRun: vi.fn(), getRun: vi.fn() }));
+const api = vi.hoisted(() => ({
+	retryRun: vi.fn(),
+	stopRun: vi.fn(),
+	getRun: vi.fn(),
+	submitRunDrafts: vi.fn(),
+}));
 const approvals = vi.hoisted(() => ({ decideApproval: vi.fn() }));
 vi.mock("@/api/agentsFramework", () => api);
 vi.mock("@/api", () => approvals);
 vi.mock("frappe-ui", async () => (await import("./frappeUiStubs.js")).stubs);
 
+import { confirmCalls } from "./frappeUiStubs.js";
 import RoutineRunDrawer from "./RoutineRunDrawer.vue";
 
 const run = (status, extra = {}) => ({
@@ -505,24 +511,27 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 
 	describe("drafts made by a run", () => {
 		const open = (r) => mount(RoutineRunDrawer, { props: { modelValue: true, run: r } });
+		const draft = (name, extra = {}) => ({
+			doctype: "Sales Invoice",
+			name,
+			url: `/app/sales-invoice/${name}`,
+			modified: "2026-12-07 10:00:00.000000",
+			...extra,
+		});
+		const withDrafts = (drafts, extra = {}) => run("completed", { drafts, ...extra });
 
-		it("lists each draft as a link that opens in a new tab", () => {
-			const w = open(
-				run("completed", {
-					drafts: [
-						{
-							doctype: "Sales Invoice",
-							name: "SINV-1",
-							url: "/app/sales-invoice/SINV-1",
-						},
-					],
-				})
-			);
-			const a = w.find("[data-draft-link]");
+		beforeEach(() => {
+			confirmCalls.length = 0;
+		});
+
+		it("lists each draft with Open, which opens the record, and Submit", () => {
+			const w = open(withDrafts([draft("SINV-1")]));
 			expect(w.find("[data-drafts]").text()).toContain("Drafts to review");
-			expect(a.text()).toBe("Sales Invoice SINV-1");
-			expect(a.attributes("href")).toBe("/app/sales-invoice/SINV-1");
-			expect(a.attributes("target")).toBe("_blank");
+			expect(w.find("[data-draft-name]").text()).toBe("Sales Invoice SINV-1");
+			expect(w.find("[data-draft-open]").attributes("link")).toBe(
+				"/app/sales-invoice/SINV-1"
+			);
+			expect(w.find("[data-draft-submit]").exists()).toBe(true);
 		});
 
 		it("shows no list when the run made no drafts", () => {
@@ -532,6 +541,93 @@ describe("RoutineRunDrawer test runs and exceptions", () => {
 					.exists()
 			).toBe(false);
 			expect(open(run("completed")).find("[data-drafts]").exists()).toBe(false);
+		});
+
+		it("Submit sends that one draft with the time the run showed, then shows the run again", async () => {
+			const fresh = withDrafts([]);
+			api.submitRunDrafts.mockResolvedValue({
+				results: [
+					{
+						doctype: "Sales Invoice",
+						name: "SINV-1",
+						ok: true,
+						message: "Submitted Sales Invoice SINV-1.",
+					},
+				],
+				submitted: 1,
+				run: fresh,
+			});
+			const w = open(withDrafts([draft("SINV-1"), draft("SINV-2")]));
+			await w.findAll("[data-draft-submit]")[0].trigger("click");
+			await flushPromises();
+			expect(api.submitRunDrafts).toHaveBeenCalledWith("run1", [
+				{
+					doctype: "Sales Invoice",
+					name: "SINV-1",
+					modified: "2026-12-07 10:00:00.000000",
+				},
+			]);
+			expect(w.emitted("changed")[0][0]).toBe(fresh);
+			expect(w.find("[data-draft-results]").text()).toContain(
+				"Submitted Sales Invoice SINV-1."
+			);
+		});
+
+		it("says why a draft was not submitted", async () => {
+			api.submitRunDrafts.mockResolvedValue({
+				results: [
+					{
+						doctype: "Sales Invoice",
+						name: "SINV-1",
+						ok: false,
+						message:
+							"Sales Invoice SINV-1 was changed after you saw it. Open it, check it and submit it there.",
+					},
+				],
+				submitted: 0,
+				run: withDrafts([draft("SINV-1")]),
+			});
+			const w = open(withDrafts([draft("SINV-1")]));
+			await w.find("[data-draft-submit]").trigger("click");
+			await flushPromises();
+			expect(w.find("[data-draft-results]").text()).toContain(
+				"was changed after you saw it"
+			);
+		});
+
+		it("Submit all is only offered for two drafts or more, and asks once with the total", async () => {
+			expect(
+				open(withDrafts([draft("SINV-1")]))
+					.find("[data-draft-submit-all]")
+					.exists()
+			).toBe(false);
+			const list = [draft("SINV-1"), draft("SINV-2")];
+			const w = open(withDrafts(list, { drafts_total: "Total: 4,500.00 INR." }));
+			await w.find("[data-draft-submit-all]").trigger("click");
+			expect(api.submitRunDrafts).not.toHaveBeenCalled();
+			const ask = confirmCalls.at(-1);
+			expect(ask.title).toBe("Submit 2 drafts?");
+			expect(ask.message).toContain("Total: 4,500.00 INR.");
+			api.submitRunDrafts.mockResolvedValue({
+				results: [],
+				submitted: 0,
+				run: withDrafts([]),
+			});
+			await ask.onConfirm({ hideDialog: () => {} });
+			expect(api.submitRunDrafts).toHaveBeenCalledTimes(1);
+			expect(api.submitRunDrafts.mock.calls[0][1].map((i) => i.name)).toEqual([
+				"SINV-1",
+				"SINV-2",
+			]);
+		});
+
+		it("a refused call shows an error and keeps the list", async () => {
+			api.submitRunDrafts.mockRejectedValue(new Error("Too many"));
+			const w = open(withDrafts([draft("SINV-1")]));
+			await w.find("[data-draft-submit]").trigger("click");
+			await flushPromises();
+			expect(w.emitted("changed")).toBeUndefined();
+			expect(w.find("[data-draft-submit]").exists()).toBe(true);
 		});
 	});
 });

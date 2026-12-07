@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import api_routines, runner
+from jarvis.agents import api_routines, draft_submit, runner
 from jarvis.agents import steps as S
 from jarvis.agents.steps import flow
 from jarvis.tests._user_agent_helpers import OWNER, _as
@@ -37,9 +37,15 @@ class TestRunDrafts(EngineCase):
 	def test_a_draft_still_in_draft_is_listed_with_its_desk_url(self):
 		name = self.todo()
 		run = self.run_with([{"doctype": "ToDo", "name": name}])
+		(found,) = self.drafts_of(run)
 		self.assertEqual(
-			self.drafts_of(run), [{"doctype": "ToDo", "name": name, "url": f"/app/todo/{name}"}]
+			{k: found[k] for k in ("doctype", "name", "url")},
+			{"doctype": "ToDo", "name": name, "url": f"/app/todo/{name}"},
 		)
+		# STEP-3: the stamp the Submit button sends back, and no money on a ToDo
+		self.assertEqual(found["modified"], str(frappe.db.get_value("ToDo", name, "modified")))
+		self.assertIsNone(found["total"])
+		self.assertFalse(found["priced"])
 
 	def test_a_submitted_or_deleted_draft_is_left_out(self):
 		name = self.todo()
@@ -61,6 +67,8 @@ class TestRunDrafts(EngineCase):
 	def test_the_list_is_cut_at_the_limit(self):
 		many = [{"doctype": "ToDo", "name": f"T{i}", "url": f"/app/todo/T{i}"} for i in range(60)]
 		run = self.run_with([{"doctype": "ToDo", "name": "x"}])
-		with patch.object(flow, "review_drafts", return_value=many):
+		with (
+			patch.object(flow, "review_drafts", return_value=many),
+			patch.object(draft_submit, "with_facts", side_effect=lambda found: found),
+		):
 			self.assertEqual(len(self.drafts_of(run)), api_routines.MAX_DRAFTS)
-
