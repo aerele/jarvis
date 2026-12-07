@@ -57,50 +57,6 @@
 	--money-note-bd: #6fce9a;
 }
 
-/* Dark-theme soft controls. Each class does nothing in the light theme, so a
-   component keeps its own light look (black solid buttons) and opts in here.
-   - jv-soft-btn: a light translucent fill in place of the near-white dark
-     solid button; jv-soft-btn--quiet is the unselected chip of a group.
-   - jv-soft-tile: a borderless icon box.
-   - jv-soft-card: a borderless card on a faint fill; with
-     jv-soft-card--hover a light edge shows only while hovered.
-   `html` lifts these over frappe-ui's utility classes and scoped rules. */
-html[data-theme="dark"] .jv-soft-card {
-	background: rgb(255 255 255 / 0.04);
-	border-color: transparent;
-}
-html[data-theme="dark"] .jv-soft-card.jv-soft-card--hover:hover {
-	border-color: rgb(255 255 255 / 0.08);
-}
-html[data-theme="dark"] .jv-soft-tile {
-	background: rgb(255 255 255 / 0.04);
-	border-color: transparent;
-}
-/* :not(:disabled) keeps frappe-ui's disabled/loading look. */
-html[data-theme="dark"] .jv-soft-btn:not(:disabled) {
-	background: rgb(255 255 255 / 0.1);
-	color: var(--ink-gray-9);
-}
-html[data-theme="dark"] .jv-soft-btn:not(:disabled):hover {
-	background: rgb(255 255 255 / 0.2);
-}
-html[data-theme="dark"] .jv-soft-btn:not(:disabled):active {
-	background: rgb(255 255 255 / 0.24);
-}
-/* An unselected chip stays below the selected chip's fill, even on hover,
-   so the chip under the pointer never looks selected. */
-html[data-theme="dark"] .jv-soft-btn.jv-soft-btn--quiet:not(:disabled) {
-	background: rgb(255 255 255 / 0.04);
-	color: var(--ink-gray-7);
-}
-html[data-theme="dark"] .jv-soft-btn.jv-soft-btn--quiet:not(:disabled):hover {
-	background: rgb(255 255 255 / 0.07);
-	color: var(--ink-gray-9);
-}
-html[data-theme="dark"] .jv-soft-btn.jv-soft-btn--quiet:not(:disabled):active {
-	background: rgb(255 255 255 / 0.09);
-}
-
 /* Native form controls (select dropdowns, date/time pickers, scrollbars)
    follow the app theme instead of the OS default — without this, a dark app
    pops white select menus and calendar popups. Global (not scoped to
