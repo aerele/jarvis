@@ -196,8 +196,38 @@ def content_keys(state: dict) -> list[str]:
 	return keys[:RUN_KEYS_MAX]
 
 
+def item_key(value) -> str:
+	"""The never-twice key of one item of an app answer (what ``content_keys`` keeps for it)."""
+	return _hash(value, ITEM_CHARS)
+
+
+def handled_items(state: dict, routine: str, run: str) -> set[str]:
+	"""SE3: the item keys another lineage already handled, for a run that keys each item of an app
+	answer (``content_keys``). Empty for a web call with data (its body key stays the one key, as
+	before) and for a run whose plan follows no outside text. ``plan.build`` leaves out an item
+	whose own app text is in this set, so one new mail in a list makes only the new item."""
+	if state.get(S.START_KEY) == "webhook" and content_key(state):
+		return set()
+	seen = _seen(routine)
+	mine = _origin(state, run)
+	return {key for key, first in seen.items() if first and first != mine}
+
+
+def _fold(value):
+	"""SE7: the text of a key folded as a person reads it: runs of white space (a trailing space,
+	a line break, a tab, a no-break space) count as one space and the ends are trimmed. Case stays:
+	a name or a code can differ by case."""
+	if isinstance(value, str):
+		return " ".join(value.split())
+	if isinstance(value, dict):
+		return {k: _fold(v) for k, v in value.items()}
+	if isinstance(value, list | tuple):
+		return [_fold(v) for v in value]
+	return value
+
+
 def _hash(value, chars: int) -> str:
-	body = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+	body = json.dumps(_fold(value), sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
 	# ``backslashreplace``: an answer with a lone surrogate must not raise here (the bytes are the
 	# same for any valid text, so the web call keys stay as they were)
 	return hashlib.sha256(body.encode("utf-8", "backslashreplace")).hexdigest()[:chars]

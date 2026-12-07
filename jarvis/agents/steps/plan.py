@@ -52,6 +52,7 @@ from jarvis.agents.steps import (
 	StepError,
 	as_items,
 )
+from jarvis.tools._preview_sandbox import preview_sandbox
 
 APPROVAL = "Jarvis Approval Request"
 SUBJECT_MAX = 200
@@ -83,6 +84,9 @@ MAX_ROWS = 100
 # What a chained value is in a prepared change until it is filled, just before its write.
 SLOT = "from_write"
 FETCH_STEPS = ("erp.list", "erp.get")
+# The steps whose answer is text from outside (``step_registry.OUTSIDE_STEPS``; not imported: that
+# module imports this one). Their items are traced like fetched records, for never twice per item.
+OUTSIDE_STEPS = ("app.read",)
 EMAIL_KEYS = frozenset(("recipients", "subject", "content", "doctype", "name"))
 NOT_PREPARED = "The changes of this run were not prepared, so nothing was written."
 TOO_MANY = "This run has more changes than one run may make. This one waits for the next run."
@@ -120,12 +124,13 @@ def note(state: dict, line: str) -> None:
 
 
 def sources(ctx: StepContext, ref: str) -> list | None:
-	"""Per item of ``ctx.items(ref)``, the fetched records it came from as ``[ref,
-	index]`` pointers; None when the lineage is unknown."""
+	"""Per item of ``ctx.items(ref)``, the fetched records (and, SE3, the items of an app read)
+	it came from as ``[ref, index]`` pointers; None when the lineage is unknown. ``build`` keeps
+	the app read pointers apart: they only say which outside text an item follows."""
 	recorded = (ctx.state.get(SOURCES_KEY) or {}).get(ref)
 	if recorded is not None:
 		return recorded[: ctx.max_items]
-	if _producer(ctx.state, ref.split(".", 1)[0]) in FETCH_STEPS:
+	if _producer(ctx.state, ref.split(".", 1)[0]) in (*FETCH_STEPS, *OUTSIDE_STEPS):
 		return [[[ref, i]] for i in range(len(ctx.items(ref)))]
 	return None
 
@@ -299,7 +304,8 @@ def source_of(row: dict) -> str:
 
 def build(ctx: StepContext) -> list[dict]:
 	"""The changes ``[{step, i, tool, args, shown, target, check}]`` of every write step from
-	``ctx.step_no`` on, items already committed by this run's lineage left out. An item that
+	``ctx.step_no`` on, items already committed by this run's lineage left out, and (SE3) items
+	of an app read whose own text an earlier run handled. An item that
 	fails a check goes to ``ctx.exceptions``; one whose think answer names another target goes
 	there as ``differs`` and to the run notes. Past ``MAX_CHANGES`` an item is left for the
 	next run, with an exception and one note."""
@@ -311,6 +317,7 @@ def build(ctx: StepContext) -> list[dict]:
 	from jarvis.agents import outside_text
 
 	words = None  # where outside text came from, found once the first write step follows it
+	handled: set | None = None  # item keys earlier runs handled, read once for the first outside step
 	seen: dict = {}  # the creates kept so far, so a repeat is set aside (C2, ``run_checks``)
 	for row in write_rows(ctx.state, ctx.step_no):
 		no, params = int(row["step_no"]), _params(row)
@@ -318,6 +325,9 @@ def build(ctx: StepContext) -> list[dict]:
 		if outside_text.fed(ctx.state, row):
 			words = words or outside_text.source_words(ctx.state, ctx.routine)
 			outside = outside_text.from_words(words)
+			if handled is None:
+				# a test run never skips (it shows the whole plan, as its ``repeat`` check does)
+				handled = set() if ctx.test else outside_text.handled_items(ctx.state, ctx.routine, ctx.run)
 		source = source_of(row)
 		src = sources(ctx, source)
 		caps = _caps(row)
@@ -325,6 +335,9 @@ def build(ctx: StepContext) -> list[dict]:
 			if f"{no}:{i}" in committed:
 				continue
 			pointers = src[i] if src and i < len(src) else []
+			if outside and handled and _handled_before(ctx.state, pointers, handled):
+				continue  # SE3: this item's own text was handled by an earlier run
+			pointers = [p for p in pointers if not _outside_pointer(ctx.state, p)]
 			plan = _Item(row["step"], no, params, item, _record_of(ctx, pointers), caps)
 			plan.chains = chains
 			plan.outside = outside
@@ -364,6 +377,33 @@ def build(ctx: StepContext) -> list[dict]:
 		)
 	_fingerprint(entries)
 	return entries
+
+
+def _outside_pointer(state: dict, pointer) -> bool:
+	"""True for a ``[ref, index]`` pointer into the answer of an ``app.read`` step."""
+	if not isinstance(pointer, list) or len(pointer) != 2 or not isinstance(pointer[0], str):
+		return False
+	return _producer(state, pointer[0].split(".", 1)[0]) in OUTSIDE_STEPS
+
+
+def _handled_before(state: dict, pointers: list, handled: set) -> bool:
+	"""SE3, never twice per item: True when the item follows app read text, and every app item it
+	came from was already handled by an earlier run (``outside_text.handled_items``). An item with no
+	traced app item (no lineage, or a web call's data) is never held back here."""
+	from jarvis.agents import outside_text
+
+	keys = []
+	for pointer in pointers or []:
+		if not _outside_pointer(state, pointer):
+			continue
+		items = as_items(_resolve(state, pointer[0]))
+		index = pointer[1]
+		if not isinstance(index, int) or not 0 <= index < len(items):
+			return False
+		if items[index] in (None, "", {}, []):
+			continue
+		keys.append(outside_text.item_key(items[index]))
+	return bool(keys) and all(key in handled for key in keys)
 
 
 def _set_aside_repeat(ctx: StepContext, no: int, i: int, entry: dict, earlier: dict) -> None:
@@ -1038,20 +1078,17 @@ def amount_of(entry: dict) -> tuple[float | None, str | None]:
 	read the run person may not make, a calculation that fails)."""
 	args = entry.get("args") or {}
 	doctype = args.get("doctype")
-	savepoint = f"money_cap_{frappe.generate_hash(length=8)}"
-	frappe.db.savepoint(savepoint)
 	try:
-		doc = _priced_doc(entry.get("tool"), doctype, args)
-		return (None, None) if doc is None else _read_amount(doc)
+		# SE6: ``set_missing_values`` of some record types reads and writes (a counter, a lookup
+		# cache, a job). The whole pricing runs inside the preview sandbox, which rolls the rows back
+		# and drops jobs and after-commit callbacks; a bare savepoint did neither.
+		with preview_sandbox():
+			doc = _priced_doc(entry.get("tool"), doctype, args)
+			return (None, None) if doc is None else _read_amount(doc)
 	except Exception:
 		frappe.clear_last_message()
 		frappe.logger("jarvis.agents").info(f"money cap: no amount for a {doctype}", exc_info=True)
 		return None, None
-	finally:
-		try:
-			frappe.db.rollback(save_point=savepoint)
-		except Exception:
-			pass  # the savepoint is gone only when the database ended the transaction
 
 
 def _priced_doc(tool: str, doctype: str, args: dict):

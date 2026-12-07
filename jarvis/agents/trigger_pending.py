@@ -125,7 +125,7 @@ def count(routine: str) -> int:
 def drain() -> None:
 	"""Scheduler job, every minute: start one kept event per free routine. One indexed
 	query when nothing is kept."""
-	from jarvis.agents import triggers
+	from jarvis.agents import routine_ask, triggers
 
 	if triggers.triggers_off():
 		return
@@ -142,7 +142,9 @@ def drain() -> None:
 	)
 	if not rows:
 		return
-	frappe.db.delete(PENDING, {"event_at": ["<", now_datetime() - timedelta(hours=MAX_AGE_HOURS)]})
+	# SE2: a start kept behind a waiting card must outlive the card (it ends after ``expire_hours``).
+	age = max(MAX_AGE_HOURS, routine_ask.expire_hours() + 1)
+	frappe.db.delete(PENDING, {"event_at": ["<", now_datetime() - timedelta(hours=age)]})
 	with triggers._keep_messages():
 		for row in rows:
 			if site_busy():

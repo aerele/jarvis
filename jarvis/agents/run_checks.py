@@ -41,6 +41,7 @@ in the data)". Run reports only; the chat is not checked (G9).
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -150,11 +151,16 @@ def unfound_numbers(state: dict, text: str, *, out: str | None = None, step_no=N
 		return []
 	name, prompt = step
 	found = _data_numbers(state, name)
+	# SE4: sorted ONCE, so each number of the text is one set look-up and one bisect, not a scan of
+	# every number of the data (the cost was text numbers times data numbers).
+	ordered = _ordered(found)
 	small = {n for n, shown in _numbers(prompt) if len(shown.lstrip("-").split(".")[0]) <= 2}
 	missing: list[str] = []
+	listed: set[str] = set()
 	for number, shown in _numbers(text):
-		if number in small or _found(found, number) or shown in missing:
+		if number in small or shown in listed or _found(found, number, ordered):
 			continue
+		listed.add(shown)
 		missing.append(shown)
 	return missing
 
@@ -228,8 +234,8 @@ def _data_numbers(state: dict, skip_out: str) -> set[Decimal]:
 			found.add(Decimal(len(value)))
 			stack.extend(value)
 		elif isinstance(value, str):
-			found.update(n for n, _shown in _numbers(value))
 			for n, _shown in _numbers(value):
+				found.add(n)
 				found.update(_rounded(n))
 		elif isinstance(value, int | float) and not isinstance(value, bool):
 			try:
@@ -253,5 +259,19 @@ def _rounded(number: Decimal) -> list[Decimal]:
 		return []
 
 
-def _found(found: set, number: Decimal) -> bool:
-	return number in found or any(abs(number - n) < _TOLERANCE for n in found if abs(n - number) < 1)
+def _ordered(found: set) -> list[Decimal]:
+	"""The finite numbers of ``found`` in order, for the half-paisa look-up of ``_found``."""
+	return sorted(n for n in found if n.is_finite())
+
+
+def _found(found: set, number: Decimal, ordered: list | None = None) -> bool:
+	"""True when ``number`` is in ``found``, or within half a paisa of a number in it. ``ordered`` is
+	``_ordered(found)``, built once by a caller that asks many times."""
+	if number in found:
+		return True
+	if not number.is_finite():
+		return False
+	ordered = _ordered(found) if ordered is None else ordered
+	# the first number above ``number - tolerance``; it is near enough when below ``number + tolerance``
+	at = bisect.bisect_right(ordered, number - _TOLERANCE)
+	return at < len(ordered) and ordered[at] < number + _TOLERANCE

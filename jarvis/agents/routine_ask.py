@@ -17,7 +17,10 @@ One answer settles every place (``decide``): Approve queues the run, which reche
 written. Only the person who saved the routine may answer. No answer: one reminder after
 ``REMIND_CONF`` hours (default 4), and after ``EXPIRE_CONF`` hours (default 24) the run ends with
 nothing written and one line to the owner (``sweep``, every 10 minutes). A new run of the same
-routine closes the waiting one first (``supersede``), so cards never stack.
+routine closes the waiting one first (``supersede``), so cards never stack. Only the owner's own
+starts do that (Run now, a schedule slot). A start from outside (a web call, an app message, a record
+event) waits instead (``runner.WaitingCard``, ``trigger_pending``) and the owner gets one notice per
+card (``tell_held``): it starts when the card is answered or ends.
 """
 
 from __future__ import annotations
@@ -271,22 +274,60 @@ def decide_telegram(card, user: str, approve: bool) -> dict:
 	return {"ok": True, "action": "edit", "text": text}
 
 
-def record_apply(run: str, status: str, error: str | None) -> None:
+def record_apply(run: str, status: str, error: str | None, state: dict | None = None) -> None:
 	"""How the approved write went, on the approval itself (``apply_status`` / ``apply_reason``,
-	the fields the wiki landing fills: ``approvals_api._land_and_record``): ``Applied`` when the run
-	completed, ``Failed`` with its plain error when it failed or stopped. Only an Approved request
-	(a rejected, dismissed or never asked one is left as it is). Inside the caller's transaction."""
+	the fields the wiki landing fills: ``approvals_api._land_and_record``). Only an Approved request
+	(a rejected, dismissed or never asked one is left as it is). Inside the caller's transaction.
+
+	SE9: the committed items are counted against the planned ones, not read from the run's status.
+	``Applied`` only when the run completed and every planned item landed. The select has no
+	"partly" option, so anything less is ``Failed`` with the counts first in ``apply_reason``:
+	"Partly applied (2 of 5)", "Nothing was written (0 of 5)", or, when the run failed or was
+	stopped, "2 of 5 changes were written." then its plain error. A run that was approved but whose
+	records changed since the card (``plan.recheck`` skips them) completes with fewer items, so it
+	reads as partly or not applied instead of ``Applied``."""
 	request = frappe.db.get_value(RUN, run, "approval_request")
 	if not request:
 		return
-	applied = status == "completed"
-	reason = None if applied else S.plain(error or _("The run did not finish."))[:140]
+	done, planned = _landed(run, state)
+	whole = status == "completed" and planned > 0 and done == planned
+	reason = None if whole else _apply_reason(status, error, done, planned)
 	# system context: the request of this run, server-written like the rest of its row
 	frappe.db.set_value(
 		APPROVAL,
 		{"name": request, "status": "Approved"},
-		{"apply_status": "Applied" if applied else "Failed", "apply_reason": reason},
+		{"apply_status": "Applied" if whole else "Failed", "apply_reason": reason},
 	)
+
+
+def _landed(run: str, state: dict | None) -> tuple[int, int]:
+	"""``(items written, items planned)`` of the run's plan: each planned change counts once, by the
+	same key the write steps keep (``<step>:<item>``, ``S.COMMITTED_KEY``)."""
+	from jarvis.agents import runner
+
+	if state is None:
+		state = runner._loads(frappe.db.get_value(RUN, run, "state_json")) or {}
+	_no, snap = plan.snapshot(state)
+	items = [e for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
+	committed = set(state.get(S.COMMITTED_KEY) or [])
+	done = sum(1 for e in items if f"{e.get('step')}:{e.get('i')}" in committed)
+	return done, len(items)
+
+
+def _apply_reason(status: str, error: str | None, done: int, planned: int) -> str:
+	if status == "completed":
+		if not planned:
+			text = _("Nothing was planned.")
+		elif done:
+			text = _("Partly applied ({0} of {1}).").format(done, planned)
+		else:
+			text = _("Nothing was written (0 of {0}).").format(planned)
+		return text[:140]
+	why = S.plain(error or _("The run did not finish."))
+	if not planned:
+		return why[:140]
+	counts = _("{0} of {1} changes were written.").format(done, planned)
+	return f"{counts} {why}"[:140]
 
 
 def close_card(run: str, status: str, text: str) -> None:
@@ -335,6 +376,37 @@ def supersede(run: str) -> None:
 		RUN, run, {"status": "stopped", "finished_at": now_datetime(), "error": _(SUPERSEDED)}
 	)
 	close_card(run, "Expired", _(SUPERSEDED))
+
+
+HELD_NOTICE = (
+	"A new start of routine {0} is waiting. Answer its open card first. The new start runs "
+	"when you answer, or when the card ends unanswered."
+)
+HELD_KEY = "jarvis:routine_held_notice:{run}"
+
+
+def tell_held(routine: str, owner: str, waiting: str | None) -> None:
+	"""SE2: a start from outside was kept because ``waiting`` still waits for its owner's answer.
+	One notice per waiting card (bell, plus Telegram when the owner is linked), so a flood of
+	calls sends one. Best effort; never raises. Call it after the caller's rollback."""
+	from jarvis.agents import runner
+
+	try:
+		key = frappe.cache.make_key(HELD_KEY.format(run=waiting or routine))
+		if not frappe.cache.set(key, 1, ex=expire_hours() * 3600, nx=True):
+			return  # told already for this card
+		row = frappe.db.get_value(ROUTINE, routine, ["title", "agent"], as_dict=True)
+		if not row:
+			return
+		runner._notify(
+			owner,
+			row.agent,
+			_("Routine {0} has a start waiting").format(row.title or routine),
+			_(HELD_NOTICE).format(row.title or routine),
+			link=(ROUTINE, routine),
+		)
+	except Exception:
+		frappe.log_error(title="Routine held notice failed")
 
 
 def expire(run: str) -> None:

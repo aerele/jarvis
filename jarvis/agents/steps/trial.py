@@ -25,8 +25,16 @@ card shows only the changes that passed. Only ``create_doc`` and ``update_doc`` 
 the chat's own park does (``api._PREVIEWABLE``): an email (a send cannot be undone) and an
 upsert that only uses a record it found pass as they are.
 
-Never commits. ``PreviewSandboxLost`` (the trial could not be undone cleanly) is not caught:
-the run fails with no card.
+At most ``TRIAL_MAX`` (20) creates or updates are tried per run; the rest pass untried (the real
+write checks each of them again). Why: InnoDB keeps a row lock taken after a savepoint when the
+savepoint is rolled back, so a trial of 150 creates would hold the naming series row (``tabSeries``)
+and every target row lock of the run's transaction until its next commit, and every other person who
+saves a record of that series would wait for it. ``runner._prepare`` commits right after ``check``
+returns (the sandbox is gone by then) so those locks go before the card is built. At most ONE Error
+Log row is written per run, with the count (a payload that makes a hook crash must not flood the log).
+
+``check`` itself never commits. ``PreviewSandboxLost`` (the trial could not be undone cleanly) is not
+caught: the run fails with no card.
 """
 
 from __future__ import annotations
@@ -52,25 +60,29 @@ from jarvis.tools._preview_sandbox import preview_sandbox
 
 TRIED = frozenset(("create_doc", "update_doc"))
 NOT_CHECKED = "This change could not be checked, so it was set aside."
+# SE1: creates and updates tried per run (see the module docstring for why it is small).
+TRIAL_MAX = 20
 
 
 def check(ctx: StepContext, entries: list[dict]) -> list[dict]:
 	"""The entries that passed the trial, in order. The others go to ``ctx.exceptions`` and
-	the run notes. At most ``plan.MAX_CHANGES`` are tried (the plan's own cap); the rest pass
-	untried."""
+	the run notes. At most ``TRIAL_MAX`` creates or updates are tried; the rest pass untried."""
 	rows = {int(r["step_no"]): r for r in plan.write_rows(ctx.state, ctx.step_no)}
 	# What the changes made so far made (earlier runs of this lineage too), for the chained ones.
 	scratch: dict = {CHAIN_KEY: copy.deepcopy(ctx.state.get(CHAIN_KEY) or {})}
 	kept: list[dict] = []
 	errors: list[tuple[str, str]] = []
+	tried = [0]  # creates and updates tried so far (a list: ``_try`` counts into it)
 	muted = frappe.flags.mute_emails
 	frappe.flags.mute_emails = True
 	try:
 		with preview_sandbox():
-			for n, entry in enumerate(entries):
+			for entry in entries:
 				row = rows.get(int(entry.get("step") or 0))
 				line = (
-					None if row is None or n >= plan.MAX_CHANGES else _try(ctx, row, entry, scratch, errors)
+					None
+					if row is None or tried[0] >= TRIAL_MAX
+					else _try(ctx, row, entry, scratch, errors, tried)
 				)
 				if line is None:
 					kept.append(entry)
@@ -79,12 +91,17 @@ def check(ctx: StepContext, entries: list[dict]) -> list[dict]:
 	finally:
 		frappe.flags.mute_emails = muted
 	# After the sandbox: inside it the row would be rolled back (and Error Log may not be transactional).
-	for title, trace in errors:
-		frappe.log_error(title=title, message=trace)
+	if errors:
+		# SE5: one row per run, the first trace, with how many more there were.
+		title, trace = errors[0]
+		more = (
+			f"\n\n({len(errors) - 1} more trial error(s) in this run, not logged.)" if len(errors) > 1 else ""
+		)
+		frappe.log_error(title=title, message=f"{trace}{more}")
 	return kept
 
 
-def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) -> str | None:
+def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list, tried: list) -> str | None:
 	"""None when the change passed (or is not tried); else the plain sentence the real write
 	would give. Leaves nothing of a failed change in the transaction."""
 	from jarvis._session import impersonate
@@ -101,6 +118,7 @@ def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) 
 		return None
 	if problem := plan.match_saved(row, filled, chained):  # the check the real write runs first
 		return _differs(ctx.step_no, problem)
+	tried[0] += 1
 	savepoint = f"routine_trial_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(savepoint)
 	try:

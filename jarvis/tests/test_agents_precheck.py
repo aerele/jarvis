@@ -251,7 +251,8 @@ class TestPrecheckOfChanges(_Base):
 		row = frappe.db.get_value(APPROVAL, request, ["status", "apply_status", "apply_reason"], as_dict=True)
 		self.assertEqual(row.status, "Approved")
 		self.assertEqual(row.apply_status, "Failed")
-		self.assertEqual(row.apply_reason, "Please enter Delivery Date")
+		# SE9: the counts come first, then the run's plain error
+		self.assertRegex(row.apply_reason, r"^0 of \d+ changes were written\. Please enter Delivery Date$")
 
 	def test_a_rejected_approval_keeps_its_apply_status(self):
 		run, request = self.park()
