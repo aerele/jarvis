@@ -305,7 +305,7 @@ class TestWiring(FrappeTestCase):
 
 
 class TestBeforeMigrate(FrappeTestCase):
-	"""New code can serve before ``migrate`` adds ``suggested_replies``. Production saw
+	"""Guard for code served before ``migrate`` adds ``suggested_replies``. Production saw
 	1054 "Unknown column 'suggested_replies'" from get_conversation on eight sites, for
 	hours, so no conversation opened. The column is hidden from the code here the way the
 	database hides it: every query that names it runs against a column that does not exist,
@@ -364,5 +364,5 @@ class TestBeforeMigrate(FrappeTestCase):
 		hide_sql, hide_columns = self._unmigrated()
 		with hide_sql, hide_columns, patch.object(sr, "enabled", return_value=True):
 			self.assertEqual(
-				sr.skip_reason(self.conversation.name, self.reply, "Administrator"), "not_migrated"
+				sr.skip_reason(self.conversation.name, self.reply, "Administrator"), "migrate_pending"
 			)

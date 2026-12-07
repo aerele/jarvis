@@ -800,10 +800,12 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 		"creation",
 		"modified",
 	]
-	# A deploy serves new code before ``migrate`` adds the columns it reads, so a column
-	# named above can be missing for a while (``suggested_replies`` was, for hours on
-	# some sites). Selecting it then fails with 1054 "Unknown column" and no conversation
-	# opens at all. Read only the columns the table has; a missing one reads as absent.
+	# Guard for code served before ``migrate``: until it runs, a column named above can
+	# be missing (``suggested_replies`` was, from minutes to days on some sites), and
+	# selecting it fails with 1054 "Unknown column", so no conversation opens at all.
+	# This query is guarded because it is the one that makes the app unusable; it is not
+	# the fix for an unmigrated site (that is detected and reported separately), so do
+	# not copy the pattern query by query. A missing column reads as absent.
 	fields = _existing_columns(MSG, fields)
 	# hidden = internal system rows (e.g. the post-apply continuation prompt):
 	# they feed the agent transcript but never render in the chat UI, so this
@@ -930,8 +932,9 @@ _COMPACT_DATA_KEYS = (
 
 
 def _existing_columns(doctype: str, fields: list[str]) -> list[str]:
-	"""``fields`` without the ones the doctype's table does not have yet (not migrated).
-	``get_table_columns`` is cached, and a schema change clears that cache."""
+	"""``fields`` without the ones the doctype's table does not have yet, for code served
+	before ``migrate`` ran. ``get_table_columns`` is cached, and a schema change clears
+	that cache, so the column is read again as soon as migrate adds it."""
 	columns = set(frappe.db.get_table_columns(doctype))
 	return [field for field in fields if field in columns]
 
