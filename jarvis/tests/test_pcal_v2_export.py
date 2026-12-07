@@ -50,6 +50,7 @@ from jarvis.payment_calendar.v2 import (
 	updating,
 )
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_contract import resolve
@@ -224,7 +225,7 @@ class TestExportHttp(V2ApiCase, frappe_test_api.FrappeAPITestCase):
 
 class TestExportHeaders(TestCase):
 	def test_after_request_none_response(self):
-		with patch.object(frappe.local, "pcal_v2_csv", "some-export", create=True):
+		with patch_local("pcal_v2_csv", "some-export"):
 			self.assertIsNone(http.after_request(response=None))
 
 	def test_after_request_never_raises(self):
@@ -232,7 +233,7 @@ class TestExportHeaders(TestCase):
 		response.headers = Mock(spec_set=[])
 		logger = Mock()
 		with (
-			patch.object(frappe.local, "pcal_v2_csv", "some-export", create=True),
+			patch_local("pcal_v2_csv", "some-export"),
 			patch.object(frappe, "logger", return_value=logger),
 		):
 			http.after_request(response)
@@ -246,8 +247,8 @@ class TestExportRequest(V2ApiCase, TestCase):
 		require_calendar_test_site()
 		self.company = f"_JPC2_{uuid4().hex[:10]}"
 		self.enterContext(freeze_site_time(datetime.fromisoformat(F50_STAMP), export, export_job))
-		self.enterContext(patch.object(frappe.local, "response", frappe._dict(), create=True))
-		self.enterContext(patch.object(frappe.local, "pcal_v2_csv", None, create=True))
+		self.enterContext(patch_local("response", frappe._dict()))
+		self.enterContext(patch_local("pcal_v2_csv", None))
 		self.enterContext(patch.object(frappe, "are_emails_muted", return_value=True))
 		_stub_ledger(self, self.company)
 		self.enqueue = self.enterContext(patch.object(frappe, "enqueue", return_value=object()))
@@ -661,8 +662,8 @@ class TestExportLedger(V2ApiCase, TestCase):
 			self.addCleanup(module.clear)
 		_clear_export_keys(("Administrator",))
 		self.addCleanup(_clear_export_keys, ("Administrator",))
-		self.enterContext(patch.object(frappe.local, "response", frappe._dict(), create=True))
-		self.enterContext(patch.object(frappe.local, "pcal_v2_csv", None, create=True))
+		self.enterContext(patch_local("response", frappe._dict()))
+		self.enterContext(patch_local("pcal_v2_csv", None))
 		self.enterContext(patch.object(api_v2, "refresh_actor_access"))
 		self.enterContext(patch.object(metrics, "flush_alerts"))
 		self.enterContext(patch.object(export, "make_access_log"))

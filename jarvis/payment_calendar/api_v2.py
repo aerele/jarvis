@@ -1,5 +1,8 @@
 """POST methods for Payment Calendar v2."""
 
+# Keep request values intact for args.validate and the API's error envelope.
+from __future__ import annotations
+
 from collections import deque
 from functools import wraps
 from hashlib import sha256
@@ -103,7 +106,7 @@ def _safe(fn):
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def list_companies(txt="", cursor=None, page_size=20):
+def list_companies(txt: str = "", cursor: str | None = None, page_size: int | str = 20):
 	request = args.validate("list_companies", txt=txt, cursor=cursor, page_size=page_size)
 	binding = {
 		"user": frappe.session.user,
@@ -136,7 +139,7 @@ def list_companies(txt="", cursor=None, page_size=20):
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def get_context(company):
+def get_context(company: str):
 	request = args.validate("get_context", company=company)
 	gate = pcal_gate.entry(request.company)
 	access = {}
@@ -165,14 +168,14 @@ def get_context(company):
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def get_overview(company, refresh=0):
+def get_overview(company: str, refresh: int | str = 0):
 	request = args.validate("get_overview", company=company, refresh=refresh)
 	return overview.build_overview(pcal_gate.entry(request.company), request.refresh)
 
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def get_calendar(company, view, ym):
+def get_calendar(company: str, view: str, ym: str):
 	request = args.validate("get_calendar", company=company, view=view, ym=ym)
 	return calendar.build_calendar(pcal_gate.entry(request.company), request.view, request.ym)
 
@@ -180,17 +183,17 @@ def get_calendar(company, view, ym):
 @frappe.whitelist(methods=["POST"])
 @_safe
 def get_list(
-	company,
-	kind,
-	side,
-	view=None,
-	date=None,
-	ym=None,
-	bucket=None,
-	sort=None,
-	order=None,
-	cursor=None,
-	page_size=25,
+	company: str,
+	kind: str,
+	side: str,
+	view: str | None = None,
+	date: str | None = None,
+	ym: str | None = None,
+	bucket: str | None = None,
+	sort: str | None = None,
+	order: str | None = None,
+	cursor: str | None = None,
+	page_size: int | str = 25,
 ):
 	request = args.validate(
 		"get_list",
@@ -212,7 +215,16 @@ def get_list(
 @frappe.whitelist(methods=["POST"])
 @_safe
 def export_list(
-	company, kind, side, view=None, date=None, ym=None, bucket=None, sort=None, order=None, currency="company"
+	company: str,
+	kind: str,
+	side: str,
+	view: str | None = None,
+	date: str | None = None,
+	ym: str | None = None,
+	bucket: str | None = None,
+	sort: str | None = None,
+	order: str | None = None,
+	currency: str = "company",
 ):
 	request = args.validate(
 		"export_list",
@@ -233,7 +245,7 @@ def export_list(
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def get_export_status(export_id):
+def get_export_status(export_id: str):
 	request = args.validate("get_export_status", export_id=export_id)
 	return export.export_status(request.export_id)
 
@@ -248,7 +260,7 @@ def get_preferences():
 
 @frappe.whitelist(methods=["POST"])
 @_safe
-def set_preferences(company, view, amount_basis, currency):
+def set_preferences(company: str, view: str, amount_basis: str, currency: str):
 	request = args.validate(
 		"set_preferences", company=company, view=view, amount_basis=amount_basis, currency=currency
 	)

@@ -16,9 +16,9 @@ from uuid import uuid4
 import frappe
 
 from jarvis.tests import pcal_v2_r0a_probe as probe
-from jarvis.tests.payment_calendar_acceptance_support import REPO
+from jarvis.tests.payment_calendar_acceptance_support import REPO, SIDES
 from jarvis.tests.payment_calendar_fixtures import CalendarFixtures, require_calendar_test_site
-from jarvis.tests.test_payment_calendar_reader_acceptance import SIDES, use_test_key
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 
 WRITE_VERBS = (
 	"INSERT",
@@ -51,6 +51,7 @@ class SqlSpy:
 
 class TestProbeGuards(TestCase):
 	def setUp(self):
+		use_test_key(self)
 		require_calendar_test_site()
 		self.out = Path(tempfile.mkdtemp()) / "out.json"
 
@@ -268,6 +269,7 @@ class TestS6Guards(TestCase):
 	"""Every guard of S3 holds for S6: site, output path, enqueue, read-only session, SQL, user."""
 
 	def setUp(self):
+		use_test_key(self)
 		require_calendar_test_site()
 		self.out = Path(tempfile.mkdtemp()) / "out.json"
 

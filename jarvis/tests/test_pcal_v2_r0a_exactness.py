@@ -22,8 +22,8 @@ from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, SIDE
 from jarvis.tests import pcal_v2_r0a_probe as probe
 from jarvis.tests.payment_calendar_acceptance_support import REPO
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
-from jarvis.tests.test_payment_calendar_reader_acceptance import use_test_key
 
 D = Decimal
 WRITE_VERBS = (
