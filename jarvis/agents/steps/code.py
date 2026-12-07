@@ -133,7 +133,6 @@ def _keep_lineage(ctx: StepContext, ref: str, kept: list[int]) -> None:
 
 PARTIES = {"match_customer": ("Customer", "customer_name"), "match_supplier": ("Supplier", "supplier_name")}
 MAX_TEXT = 140
-SHOWN_TEXT = 60
 MAX_CANDIDATES = 5
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -175,11 +174,6 @@ def _match_text(ctx: StepContext, calc, ref: str, items: list, inputs: dict, kee
 	prior = plan.pick(plan.read_names(ctx, ref), kept)
 	ctx.out_read = [plan.merge_read(before, mine) for before, mine in zip(prior, read, strict=True)]
 	return out
-
-
-def _said(text) -> str:
-	"""What the text said, one short line (it is the person's own text, never a record)."""
-	return " ".join(str(text).split())[:SHOWN_TEXT]
 
 
 def _clean(text) -> str:
@@ -237,14 +231,14 @@ def _match_parties(ctx: StepContext, method: str, items: list, key: str) -> list
 		wanted = strip.fold(text)
 		if _EMAIL_RE.match(text):
 			found = {r["name"] for r in by_email if strip.fold(str(r.get("email_id") or "")) == wanted}
-			what = _("the email {0}").format(_said(text))
+			what = _("that email")
 		else:
 			found = {
 				r["name"]
 				for r in by_name
 				if wanted in (strip.fold(str(r["name"])), strip.fold(str(r.get(name_field) or "")))
 			}
-			what = _("the name {0}").format(_said(text))
+			what = _("that name")
 		out.append(_one(doctype, what, sorted(found)))
 	return out
 
@@ -293,7 +287,7 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 			by_code = {r["name"] for r in rows_by_code if strip.fold(str(r.get("item_code") or "")) == wanted}
 			by_name = {r["name"] for r in rows_by_name if strip.fold(str(r.get("item_name") or "")) == wanted}
 			found = sorted(by_code if by_code else by_name)
-			one = _one("Item", _("the code or name {0}").format(_said(text)), found)
+			one = _one("Item", _("that code or name"), found)
 			if one.code:
 				bad = _aside(one.code, _("Line {0}: {1}").format(n, one.sentence))
 				break
@@ -323,9 +317,7 @@ def _lines_of(item, key: str) -> list | _Match:
 			if qty <= 0:
 				raise calculations.Unanswerable(_("qty must be more than 0."))
 		except calculations.Unanswerable:
-			return _aside(
-				"no_match", _("Line {0} ({1}): the quantity is not a number above 0.").format(n, _said(text))
-			)
+			return _aside("no_match", _("Line {0}: the quantity is not a number above 0.").format(n))
 		lines.append({**line, "text": text, "qty": calculations.plain_number(qty)})
 	return lines
 

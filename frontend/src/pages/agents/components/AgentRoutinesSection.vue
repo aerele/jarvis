@@ -112,7 +112,7 @@
 // Routines section of the Activity view: two rows by default (the soonest next run first, paused
 // last), "View all N routines" opens the rest in place and "Show less" folds them, "View runs"
 // asks the panel for the runs Dialog. The row order is set when the agent's routines first load and stays put after that. A row is a clock, its title, a muted line (Off, or when
-// it runs), its Switch and a small menu with Run now, Try it, How it starts (a Dialog) and Delete (asks first). When the last run
+// it runs), its Switch and a small menu with Run now, Try it, How it starts (a Dialog), Always ask first (only when the routine acts on its own on outside text) and Delete (asks first). When the last run
 // failed the clock is a red x and the line says so. A template (the owner's routine) only offers Copy
 // to my routines. A run opens in RoutineRunDrawer. New routine hands a sentence to the
 // composer of this agent's thread ("ask"); it never sends it.
@@ -272,7 +272,9 @@ async function confirmDelete() {
 function statusLine(r) {
 	if (r.needs_fix && !r.enabled) return "Needs a clearer step";
 	const when = r.enabled || r.is_template ? routineWhen(r) : "Off";
-	return r.ask_first ? `${when}. Asks you before changes` : when;
+	const line = r.ask_first ? `${when}. Asks you before changes` : when;
+	// The owner allowed changes that follow outside text to run with no question: say so.
+	return r.apps_by_itself ? `${line}. Acts on its own` : line;
 }
 
 // A routine whose last run failed says so on its row, in red (RunDTO status "failed").
@@ -290,8 +292,25 @@ function menu(r) {
 		{ label: "Run now", icon: "play", onClick: () => runNow(r) },
 		{ label: "Try it", icon: "eye", onClick: () => tryIt(r) },
 		{ label: "How it starts", icon: "zap", onClick: () => openStart(r) },
+		// Only when it acts on its own. Off needs no card: turning it off is always safe.
+		...(r.apps_by_itself
+			? [{ label: "Always ask first", icon: "shield", onClick: () => askFirstAgain(r) }]
+			: []),
 		{ label: "Delete", icon: "trash-2", theme: "red", onClick: () => (deleting.value = r) },
 	];
+}
+
+async function askFirstAgain(r) {
+	busy.value = r.name;
+	try {
+		const res = await api.setRoutineAppsByItselfOff(r.name);
+		routines.value = routines.value.map((x) => (x.name === r.name ? res : x));
+		toast.success("It will ask you first.");
+	} catch (e) {
+		toast.error(errHtml(e));
+	} finally {
+		busy.value = "";
+	}
 }
 
 function openStart(r) {

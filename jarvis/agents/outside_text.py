@@ -29,6 +29,7 @@ from frappe.utils import cint
 from jarvis.agents import step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import plan
+from jarvis.chat import txn
 
 ROUTINE = "Jarvis Routine"
 LINE = "This came from {0}. Check that you asked for it."
@@ -47,14 +48,16 @@ def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
 	outside; None when none does."""
 	rows = state.get(S.STEPS_KEY) or []
 	for row in plan.write_rows(state, from_no):
-		if step_registry.outside_fed(rows, plan.source_of(row)):
+		if step_registry.outside_fed(rows, plan.source_of(row), state.get(S.START_KEY)):
 			return source_words(state, routine)
 	return None
 
 
 def fed(state: dict, row: dict) -> bool:
 	"""True when this write step follows text from outside."""
-	return step_registry.outside_fed(state.get(S.STEPS_KEY) or [], plan.source_of(row))
+	return step_registry.outside_fed(
+		state.get(S.STEPS_KEY) or [], plan.source_of(row), state.get(S.START_KEY)
+	)
 
 
 def source_words(state: dict, routine: str) -> str:
@@ -117,7 +120,14 @@ def _seen(routine: str, lock: bool = False) -> dict:
 	(``for_update``), which also reads the row as committed NOW: the way to decide anything."""
 	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
 		return {}
-	raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json", for_update=lock)
+	if lock:
+		# MariaDB snapshot isolation: a locking read of a row another connection changed after
+		# this run's snapshot (a secret rotated, an owner edit) raises 1020 and drops the run's
+		# transaction. ``current_reads`` reads the row as committed now, as ``runner._claim_start`` does.
+		with txn.current_reads():
+			raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json", for_update=True)
+	else:
+		raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json")
 	try:
 		got = json.loads(raw) if raw else {}
 	except ValueError:
@@ -141,7 +151,8 @@ def blocked(state: dict, routine: str, run: str) -> bool:
 	"""``already`` for a run whose plan follows outside text: asked again right before each change,
 	so two runs of the same text that both waited for the owner still make one draft.
 
-	It takes the routine row lock (a locking read, which sees the row as committed now) at the
+	It takes the routine row lock (a locking read inside ``txn.current_reads``, so it sees the row
+	as committed now and never fails with 1020 when the row changed after the run's snapshot) at the
 	top of ``StepContext.commit``, before the run row is locked, so the lock order is the start's
 	(routine, then run: ``runner._claim_start``). The lock stays until ``runner._persist_committed``
 	commits the change and the mark together: a parallel run of the same text waits here, then
@@ -165,5 +176,7 @@ def remember(state: dict, routine: str, run: str) -> None:
 		return
 	seen[key] = _origin(state, run)
 	seen = dict(list(seen.items())[-SEEN_MAX:])
-	# system context: the run's own routine, written in the run's transaction with the change
-	frappe.db.set_value(ROUTINE, routine, "outside_seen_json", json.dumps(seen), update_modified=False)
+	# system context: the run's own routine, written in the run's transaction with the change.
+	# The write acts on the row this run locked, which may be newer than its snapshot (1020).
+	with txn.current_reads():
+		frappe.db.set_value(ROUTINE, routine, "outside_seen_json", json.dumps(seen), update_modified=False)

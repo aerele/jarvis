@@ -111,7 +111,7 @@ BY_ITSELF_MEANS = "Each run writes exactly what its steps say, with no question.
 BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
 # ``apps_by_itself`` (routine app steps design D1): a change that follows text from outside (a web
 # call, a message from an app) always asks, until the owner allows it here. Setting it back off
-# needs no card: it only narrows (the routine's screen does that).
+# needs no card: it only narrows (the routine's screen does that, ``api_routines.set_routine_apps_by_itself_off``).
 APPS_BY_ITSELF_MEANS = (
 	"A change that follows text from outside (a web call or a message from an app) will run with "
 	"no question. Anyone who can send that text can steer it."
@@ -450,7 +450,9 @@ def card(call: dict) -> dict:
 		)
 	elif action == "apps_by_itself":
 		headline = f"Let {row.title} change things from outside text with no question?"
-		rows.append({"label": "Now", "value": "Asks you first"})
+		# Now: read from the row (it may be on already), not a fixed "asks first".
+		on = cint(frappe.db.get_value(ROUTINE, row.name, "apps_by_itself"))
+		rows.append({"label": "Now", "value": "No question" if on else "Asks you first"})
 		rows.append({"label": "New", "value": "No question"})
 		rows.append({"label": "What it means", "value": APPS_BY_ITSELF_MEANS})
 	elif action == "send_to":

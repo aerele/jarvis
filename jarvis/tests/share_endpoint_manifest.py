@@ -282,6 +282,7 @@ _unrelated(
     get_routine
     copy_routine
     set_routine_enabled
+    set_routine_apps_by_itself_off
     delete_routine
     run_routine_now
     try_routine

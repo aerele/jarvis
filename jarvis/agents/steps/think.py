@@ -23,6 +23,7 @@ from jarvis.agents import checks, step_registry
 from jarvis.agents.steps import (
 	CONTEXT,
 	MAX_OUTPUT_BYTES,
+	START_KEY,
 	STEPS_KEY,
 	TOO_MUCH,
 	StepContext,
@@ -55,12 +56,16 @@ def think_json(ctx: StepContext, params: dict):
 	for_each = bool(params.get("for_each"))
 	schema = closed(params["output_schema"])
 	prompt = with_shape(params["prompt"], schema)
-	if step_registry.outside_fed(ctx.state.get(STEPS_KEY) or [], params["input_from"]):
+	if step_registry.outside_fed(
+		ctx.state.get(STEPS_KEY) or [], params["input_from"], ctx.state.get(START_KEY)
+	):
 		prompt = f"{OUTSIDE_SENTENCE}\n\n{prompt}"
 	validators = params.get("validators") or []
 	# ``found_in_text`` judges the answer against the run's own raw text (``context.data``), never
 	# the step's input: that can be another step's answer.
 	outside_text = (ctx.state.get(CONTEXT) or {}).get("data") if checks.FOUND_RULE in validators else None
+	# a step that runs per item of ``context.data`` judges each answer against that item's own text
+	own_items = for_each and params["input_from"] == f"{CONTEXT}.data"
 	model = _model_override(ctx.agent)
 	units = as_items(data)[: ctx.max_items] if for_each else [data]
 	if not for_each and len(dumps(data).encode()) > MAX_OUTPUT_BYTES:
@@ -82,7 +87,8 @@ def think_json(ctx: StepContext, params: dict):
 				except _BadAnswer as e:
 					answer, errors = None, [str(e)]
 					continue
-				errors = checks.validate(answer, schema, validators, inputs, outside_text)
+				own = unit if own_items and outside_text is not None else outside_text
+				errors = checks.validate(answer, schema, validators, inputs, own)
 				if not errors:
 					out.append(answer)
 					kept.append(i)
