@@ -29,6 +29,7 @@ from frappe.utils import cint
 
 from jarvis.agents import contract, routine_store
 from jarvis.agents.site_templates import api, sharing, store, strip
+from jarvis.agents.stacks import env as stacks_env
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, UserAgentCase, _as
 from jarvis.tests.test_part3_security import _ensure_user
 
@@ -48,6 +49,8 @@ LEAVER = "tpl-leaver@example.com"  # a Jarvis user each test may switch off
 WEB_USER = "tpl-web@example.com"  # a Website User
 NOTIFY = {"step_no": 1, "step": "notify.owner", "params_json": '{"template": "Your digest is ready."}'}
 _LAYOUT = ("Section Break", "Column Break", "Tab Break")
+# The real ``site_names`` (each test patches it; L7 checks the real one).
+_REAL_SITE_NAMES = stacks_env.site_names
 
 
 def _row(**values) -> frappe._dict:
@@ -1847,3 +1850,247 @@ class TestReview12(TemplateCase):
 				lambda: store.save(OWNER, agent.name, template_name="X", fill=big), frappe.ValidationError
 			)
 		self.assertIn("This template is too big: at most 200 KB", message)
+
+
+class TestReviewS2(TemplateCase):
+	"""The review of TPL-2 S2: every check that protects what is stored lives here, so the
+	builder, make-from-template and import all get it."""
+
+	def save_with(self, change=None, questions=(), values=None, **kwargs):
+		if not getattr(self, "_source", None):
+			agent = self.make_agent()
+			self._source = (agent, self.routine(agent.name))
+		agent, routine = self._source
+
+		def fill(snapshot):
+			if change:
+				change(snapshot)
+			return snapshot
+
+		with _as(OWNER):
+			return store.save(
+				OWNER,
+				agent.name,
+				**{"template_name": "X", **kwargs},
+				routines=[routine],
+				fill=fill,
+				questions=questions,
+				values=values,
+			)
+
+	def refused_with(self, *args, **kwargs) -> str:
+		return self.refused(lambda: self.save_with(*args, **kwargs), frappe.ValidationError)
+
+	@staticmethod
+	def ask(snapshot):
+		snapshot["routines"][0]["steps"][0]["params"]["template"] = "Use {{ask.q}} now."
+
+	# H1
+	def test_choices_only_on_a_choice_question(self):
+		text_q = [{"key": "q", "text": "Which?", "type": "text", "default": "a b", "choices": ["leak data"]}]
+		self.assertIn("Only a choice question has choices.", self.refused_with(self.ask, text_q))
+		choice_q = [
+			{"key": "q", "text": "Which?", "type": "choice", "default": "firm", "choices": ["firm", "soft"]}
+		]
+		doc = self.save_with(self.ask, choice_q)
+		self.assertEqual(json.loads(doc.snapshot_json)["questions"][0]["choices"], ["firm", "soft"])
+
+	# M4
+	def test_question_words_and_choices_must_be_plain(self):
+		for text, words in (
+			("Which​ one?", "must be plain words"),
+			("Which <b>one</b>?", "cannot contain < or >"),
+			("Which‮ one?", "must be plain words"),
+		):
+			with self.subTest(text=text):
+				q = [{"key": "q", "text": text, "type": "text"}]
+				self.assertIn(words, self.refused_with(self.ask, q))
+		q = [{"key": "q", "text": "Which?", "type": "choice", "choices": ["a⁦b"]}]
+		self.assertIn("must be plain words", self.refused_with(self.ask, q))
+
+	def test_name_and_summary_lose_hidden_characters_and_refuse_angles(self):
+		doc = self.save_with(template_name="Notes​ watch\U000e0041", summary="Warns‮ you.")
+		self.assertEqual((doc.template_name, doc.summary), ("Notes watch", "Warns you."))
+		self.assertIn("cannot contain < or >", self.refused_with(summary="<i>Hi</i>"))
+
+	# H3
+	def test_a_question_at_a_record_place_keeps_no_default(self):
+		def record(snapshot):
+			snapshot["routines"][0]["steps"][0] = {
+				"step": "erp.list",
+				"label": "",
+				"out": "n",
+				"params": {"doctype": "ToDo", "fields": ["name"], "filters": {"reference_type": "{{ask.q}}"}},
+			}
+
+		with_default = [{"key": "q", "text": "Which type?", "type": "text", "default": "Customer"}]
+		self.assertIn(
+			"The question q stands where a record of this site goes, so it keeps no default.",
+			self.refused_with(record, with_default),
+		)
+		places = strip.record_places(
+			{
+				"routines": [
+					{
+						"key": "r1",
+						"steps": [
+							{
+								"params": {
+									"doctype": "ToDo",
+									"filters": [["reference_type", "=", "x"]],
+									"to": "a",
+								}
+							}
+						],
+					}
+				]
+			}
+		)
+		self.assertIn("routines.r1.steps.1.params.filters.1", places)
+		self.assertIn("routines.r1.steps.1.params.to", places)
+
+	# M5 and the phone versus amount rule
+	def test_numbers_follow_the_phone_versus_amount_rule(self):
+		def numbers(snapshot):
+			return {w: t for w, t in strip.texts_of(snapshot) if t.isdigit()}
+
+		snapshot = {
+			"agent": {"money_cap": 9876543210},
+			"routines": [
+				{
+					"key": "r1",
+					"max_items": 50,
+					"steps": [
+						{
+							"params": {
+								"doctype": "File",
+								"limit": 9876543210,
+								"filters": {"file_size": 9876543210, "idx": 9876543210, "x": 5000000000},
+								"settings": {"a": 1234567890.5, "b": -9876543210, "c": 4111111111111111},
+							}
+						}
+					],
+				}
+			],
+			"questions": [
+				{
+					"key": "q",
+					"type": "number",
+					"min": -9876543210,
+					"max": 123456789012.5,
+					"default": 9876543210,
+				},
+			],
+		}
+		found = numbers(snapshot)
+		# NUMERIC: a limit, a money cap, a filter on an Int field: no phone.
+		for where in (
+			"agent.money_cap",
+			"routines.r1.steps.1.params.limit",
+			"routines.r1.steps.1.params.filters.file_size",
+		):
+			self.assertNotIn(where, found)
+		# LOOSE: a fraction or a 000 tail is an amount; a minus sign hides nothing.
+		self.assertNotIn("routines.r1.steps.1.params.settings.a", found)
+		self.assertNotIn("routines.r1.steps.1.params.filters.x", found)
+		self.assertEqual(found["routines.r1.steps.1.params.settings.b"], "9876543210")
+		self.assertEqual(found["routines.r1.steps.1.params.filters.idx"], "9876543210")
+		# 15 digits or more is an account number everywhere.
+		self.assertEqual(found["routines.r1.steps.1.params.settings.c"], "4111111111111111")
+		# STRICT: min / max, and a default with no number place.
+		self.assertEqual(found["questions.q.min"], "9876543210")
+		self.assertEqual(found["questions.q.max"], "123456789012")
+		self.assertEqual(found["questions.q.default"], "9876543210")
+		kinds = {f["where"]: f["message"] for f in strip.portable_findings(list(found.items()), ())}
+		self.assertIn("a phone number", kinds["questions.q.min"])
+		self.assertIn("an account, card or chat number", kinds["routines.r1.steps.1.params.settings.c"])
+		# A default whose question stands only in a number place reads as an amount.
+		snapshot["routines"][0]["steps"][0]["params"]["limit"] = "{{ask.q}}"
+		self.assertNotIn("questions.q.default", numbers(snapshot))
+
+	def test_nan_infinity_and_huge_numbers_are_refused(self):
+		for bad in (float("nan"), float("inf"), 10**30):
+			with self.subTest(bad=bad):
+				message = self.refused_with(lambda s, bad=bad: s["agent"].update(money_cap=bad))
+				self.assertIn("too big, or not a number", message)
+		self.assertEqual(strip.number_text(10**5000), "")
+
+	# H2 and M2
+	def test_fill_findings_a_part_of_a_name_and_a_value_left_behind(self):
+		before = {"agent": {"instructions": "Ask Jane Doe to approve above 5,000."}}
+		after = {"agent": {"instructions": "Ask {{ask.who}} Doe to approve above 5,000."}}
+		found = store.fill_findings(before, after, {"who": "Jane", "amount": 5000}, ["Jane Doe"])
+		messages = [f["message"] for f in found]
+		self.assertIn(
+			"The question who covers only part of a name in agent.instructions. Use the whole name.", messages
+		)
+		self.assertIn("The question amount still stands in agent.instructions: change it first.", messages)
+		for m in messages:
+			self.assertNotIn("Jane", m)
+			self.assertNotIn("5,000", m)
+		whole = {"agent": {"instructions": "Ask {{ask.who}} to approve."}}
+		self.assertEqual(store.fill_findings(before, whole, {"who": "Jane Doe"}, ["Jane Doe"]), [])
+
+	def test_fill_findings_reads_every_place_but_never_switches_caps_or_placeholders(self):
+		after = {
+			"format": 1,
+			"agent": {"memory_enabled": 1, "instructions": "{{ask.q}} {{today}}", "avatar_color": "#2f80ed"},
+			"routines": [
+				{
+					"key": "r1",
+					"title": "Notes",
+					"max_items": 50,
+					"ask_first": True,
+					"steps": [{"params": {"key": "TODAY now"}}],
+				}
+			],
+		}
+		self.assertEqual(store.fill_findings({}, after, {"q": 1}, []), [])
+		self.assertEqual(store.fill_findings({}, after, {"q": 50}, []), [])
+		self.assertEqual(store.fill_findings({}, after, {"q": 80}, []), [])
+		self.assertEqual(store.fill_findings({}, after, {"q": True}, []), [])
+		found = store.fill_findings({}, after, {"q": "today"}, [])
+		self.assertEqual([f["where"] for f in found], ["routines.r1.steps.1.params.key"])
+
+	def test_a_save_with_values_refuses_a_value_left_behind(self):
+		def left(snapshot):
+			snapshot["routines"][0]["steps"][0]["params"]["template"] = "Use {{ask.q}} now, as Ravi said."
+
+		q = [{"key": "q", "text": "Who?", "type": "text", "default": "Mina"}]
+		message = self.refused_with(left, q, values={"q": "Ravi"})
+		self.assertIn("The question q still stands in", message)
+		self.assertNotIn("Ravi", message)
+
+	# M3
+	def test_save_again_only_from_the_agent_it_came_from(self):
+		agent = self.make_agent()
+		doc = self.make(agent=agent)
+		other = self.make_agent(agent_name="Another")
+		with _as(OWNER):
+			message = self.refused(
+				lambda: store.save(OWNER, other.name, template_name="X", routines=[], name=doc.name),
+				frappe.ValidationError,
+			)
+		self.assertIn(store.OTHER_SOURCE, message)
+
+	# L7
+	def test_site_names_take_a_share_per_record_type(self):
+		"""A site with many companies or customers still reads its suppliers and employees; a
+		share one type leaves unused goes to the next."""
+		from jarvis.agents.stacks import env
+
+		limits = {}
+
+		def get_all(doctype, **kwargs):
+			limits[doctype] = kwargs["limit_page_length"]
+			have = 10 if doctype == "Company" else 5000
+			return [f"{doctype} name {n}" for n in range(min(limits[doctype], have))]
+
+		with (
+			patch.object(env.frappe.db, "exists", return_value=True),
+			patch.object(env.frappe, "get_all", side_effect=get_all),
+		):
+			names = _REAL_SITE_NAMES()
+		self.assertEqual(limits, {"Company": 500, "Customer": 663, "Supplier": 663, "Employee": 664})
+		self.assertEqual(len(names), 2000)
+		self.assertTrue(any(n.startswith("Employee") for n in names))

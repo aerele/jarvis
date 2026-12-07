@@ -19,8 +19,11 @@ S1 is storage only: nothing in the app calls ``save`` yet. The builder's "Save a
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
+import math
+import re
 import secrets
 from contextlib import contextmanager
 
@@ -70,6 +73,20 @@ CHANGED = "This template changed while you were saving. Try again."
 # F12: a stored snapshot whose checksum does not match is never used.
 DAMAGED = "This template is damaged and cannot be used."
 REMOVE_REFUSED = "Only a Jarvis admin can take a template down."
+# M3: a save again writes over what every sharee reads, so only from the agent it came from.
+OTHER_SOURCE = "This template was saved from another agent. Save this agent as a new template."
+# M4: a label a person reads (name, summary, a question's words and choices) is plain text.
+NO_ANGLES = "{0} cannot contain < or >."
+PLAIN_WORDS = "{0} must be plain words, with no hidden characters."
+# H2, M2 (the fill of S2): each names the question and the place, never the value.
+PART_OF_NAME = "The question {key} covers only part of a name in {where}. Use the whole name."
+STILL_STANDS = "The question {key} still stands in {where}: change it first."
+# H3: a question at a record place keeps no default (the new owner picks their own record).
+RECORD_DEFAULT = "The question {0} stands where a record of this site goes, so it keeps no default."
+FILL_RULE = "FILL"
+# M2: number leaves that never count as a question's value standing (a switch, the format, the
+# run caps: a number there is a setting, not a value a person chose for a question).
+NOT_A_VALUE = ("format", "*_enabled", "skip_holidays", "max_items", "max_model_calls")
 # F10: ``site.<slug>-<4 hex>``. The suffix is random, so an id never tells whether another
 # person has a template of that name, and a deleted template's id is not given again on
 # purpose (a 1 in 65,536 chance per name; the unique index refuses a clash and the save tries
@@ -105,12 +122,15 @@ def id_suffix() -> str:
 
 def tidy(doc) -> None:
 	"""The name and summary, tidied and capped."""
-	doc.template_name = " ".join(str(doc.template_name or "").split())
+	doc.template_name = strip.label_text(str(doc.template_name or ""))
 	if not doc.template_name:
 		frappe.throw(_("Give the template a name."))
 	if len(doc.template_name) > MAX_NAME:
 		frappe.throw(_("The name can be at most {0} characters.").format(MAX_NAME))
-	doc.summary = " ".join(str(doc.summary or "").split())
+	doc.summary = strip.label_text(str(doc.summary or ""))
+	for value, label in ((doc.template_name, _("The name")), (doc.summary, _("The summary"))):
+		if "<" in value or ">" in value:
+			frappe.throw(_(NO_ANGLES).format(label))
 	if len(doc.summary) > MAX_SUMMARY:
 		frappe.throw(_("The summary can be at most {0} characters.").format(MAX_SUMMARY))
 
@@ -197,18 +217,23 @@ def save(
 	questions=(),
 	fill=None,
 	name: str | None = None,
+	values: dict | None = None,
 ):
 	"""Save the owner's live agent ``agent`` (with its routines ``routines``, names) as a
 	template, Private; or save again into the owner's template ``name`` (version + 1).
 
 	``fill(snapshot) -> snapshot`` is the builder's step that puts ``{{ask.key}}`` where a chosen
-	value was (S2); ``questions`` the questions it made. The snapshot is always built here
+	value was (S2); ``questions`` the questions it made; ``values`` = ``{key: the value the person
+	chose}`` (never stored), so ``fill_findings`` can refuse a fill that left a value or part of
+	a name behind. A caller with a ``fill`` must pass ``values``. The snapshot is always built here
 	from the stored rows; ``fill`` only edits it, and ``strip.clean`` runs after it."""
 	if user != frappe.session.user:
 		frappe.throw(_("Save a template as yourself."), frappe.PermissionError)
 	_check_source(user, agent, routines)
 	if name:
 		doc = owned_doc(name, user)
+		if doc.source_agent != frappe.db.get_value(AGENT, agent, "agent_id"):
+			frappe.throw(_(OTHER_SOURCE))
 	else:
 		lock_owner(user)
 		if frappe.db.count(TEMPLATE, {"owner": user}) >= MAX_PER_OWNER:
@@ -222,6 +247,14 @@ def save(
 	doc.template_name, doc.summary = template_name, summary
 	tidy(doc)
 	check_snapshot(snapshot, doc.template_name, doc.summary)
+	if fill:
+		left = fill_findings(built.snapshot, snapshot, values or {})
+		if left:
+			frappe.throw(
+				_("Fix the template before you save it ({0} to fix). First: {1}").format(
+					len(left), escape_html(left[0]["message"])
+				)
+			)
 	doc.update(
 		{
 			"snapshot_json": strip.canonical(snapshot),
@@ -353,10 +386,12 @@ def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "") -
 				MAX_SNAPSHOT_BYTES // 1024, -(-size // 1024)
 			)
 		)
+	check_numbers(snapshot)
 	_check_agent(snapshot.get("agent") or {})
 	_check_skills(snapshot.get("skills") or [])
 	_check_questions(snapshot.get("questions") or [])
 	_check_placeholders(snapshot)
+	_check_question_places(snapshot)
 	_check_routines(snapshot.get("routines") or [], snapshot.get("questions") or [])
 	found = findings(snapshot, template_name, summary)
 	if found:
@@ -432,17 +467,23 @@ def _check_questions(questions: list) -> None:
 			frappe.throw(
 				_("Each question needs its words, at most {0} characters.").format(MAX_QUESTION_TEXT)
 			)
+		_check_label(text, _("A question's words"))
 		if q.get("type") not in QUESTION_TYPES:
 			frappe.throw(_("A question is a number, text, choice, yes or no, or a record."))
 		choices = q.get("choices")
 		if choices is not None and (
 			not isinstance(choices, list)
 			or len(choices) > MAX_CHOICES
-			or any(not isinstance(c, str) or len(c) > MAX_CHOICE_TEXT for c in choices)
+			or any(not isinstance(c, str) or not c.strip() or len(c) > MAX_CHOICE_TEXT for c in choices)
 		):
 			frappe.throw(_("A question can offer at most {0} short choices.").format(MAX_CHOICES))
 		if q["type"] == "choice" and not choices:
 			frappe.throw(_("A choice question needs its choices."))
+		if q["type"] != "choice" and choices not in (None, []):
+			# H1: choices are shown only for a choice question; elsewhere they would be stored unseen.
+			frappe.throw(_("Only a choice question has choices."))
+		for choice in choices or []:
+			_check_label(choice, _("A choice"))
 		if q["type"] == "link" and not strip.shape_ok(("questions", "*", "doctype"), q.get("doctype")):
 			frappe.throw(_("A record question needs a record type that exists on this site."))
 		if q["type"] != "link" and q.get("doctype") not in (None, ""):
@@ -455,6 +496,129 @@ def _check_questions(questions: list) -> None:
 			or not all(strip.shape_ok(("questions", "*", "used_in", "*"), u) for u in used_in)
 		):
 			frappe.throw(_("A question says where it is used as a short list of places."))
+
+
+def _check_label(value: str, label: str) -> None:
+	"""M4: a label is stored as written only when it is already plain: no hidden or format
+	character, no line break, no < or >. Refused, never changed here (a change would make the
+	stored snapshot differ from the one the card sealed)."""
+	if strip.label_text(value) != value:
+		frappe.throw(_(PLAIN_WORDS).format(label))
+	if "<" in value or ">" in value:
+		frappe.throw(_(NO_ANGLES).format(label))
+
+
+def check_numbers(snapshot: dict) -> None:
+	"""Every number is finite and below ``strip.MAX_NUMBER`` (NaN, infinity and a huge number
+	cannot be read by the portable check, and NaN is not JSON)."""
+	for _where, value in strip.leaves(snapshot):
+		if isinstance(value, str):
+			continue
+		if (isinstance(value, float) and not math.isfinite(value)) or abs(value) >= strip.MAX_NUMBER:
+			frappe.throw(_("A number in the template is too big, or not a number."))
+
+
+def _check_question_places(snapshot: dict) -> None:
+	"""H3: a question whose ``{{ask.key}}`` stands where a record of this site goes (from the
+	snapshot itself, never ``used_in``) has no default."""
+	records = strip.record_places(snapshot)
+	if not records:
+		return
+	asks = strip.ask_places(strip.texts_of(snapshot))
+	for q in snapshot.get("questions") or []:
+		if q.get("default") in (None, ""):
+			continue
+		if any(strip.under(where, records) for where, _whole in asks.get(q.get("key"), [])):
+			frappe.throw(_(RECORD_DEFAULT).format(escape_html(q.get("key"))))
+
+
+def fill_findings(before: dict, after: dict, values: dict, private_names=None) -> list[dict]:
+	"""What a fill left behind (S2), as ``{rule: "FILL", key, where, message}``:
+
+	- H2: a real name of the site in the stored text (``before``) that a question's value covers
+	  only in part ("Jane" of "Jane Doe"): the rest of the name would stay in the template.
+	- M2: a question's value still standing anywhere in the filled snapshot (``after``, not its
+	  questions): every string and dict key, casefold and NFKC, as a substring (a number as a
+	  whole number, "5,000" and "5000.00" too), outside every ``{{...}}``; and every number leaf
+	  equal to a number value, except the switches, the format and the run caps (``NOT_A_VALUE``).
+
+	Each message names the question and the dotted place, never the value."""
+	values = {k: v for k, v in (values or {}).items() if not isinstance(v, bool) and v not in (None, "")}
+	if not values:
+		return []
+	found: list[dict] = []
+	texts = {k: strip.fold(v) for k, v in values.items() if isinstance(v, str)}
+	if texts:
+		if private_names is None:
+			from jarvis.agents.stacks import env
+
+			private_names = env.site_names()
+		pattern = strip.names_pattern(private_names)
+		for where, text in strip.texts_of(before):
+			for name in strip.name_hits(text, pattern):
+				folded = strip.fold(name)
+				if any(folded in v for v in texts.values()):
+					continue  # a value holds the whole name: it became the question
+				part = next((k for k, v in texts.items() if _word_in(v, folded)), None)
+				if part:
+					found.append(_fill_finding(PART_OF_NAME, part, where))
+	body = {k: v for k, v in after.items() if k != "questions"}
+	for where, leaf in strip.leaves(body):
+		for key, value in values.items():
+			if _stands(value, leaf, where):
+				found.append(_fill_finding(STILL_STANDS, key, where))
+	seen, out = set(), []
+	for f in found:
+		if (f["message"], f["where"]) not in seen:
+			seen.add((f["message"], f["where"]))
+			out.append(f)
+	return out
+
+
+def _fill_finding(words: str, key: str, where: str) -> dict:
+	return {
+		"rule": FILL_RULE,
+		"key": key,
+		"where": where,
+		"words": words,
+		"message": words.format(key=key, where=where),
+	}
+
+
+def _word_in(part: str, text: str) -> bool:
+	return bool(re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", text))
+
+
+def _stands(value, leaf, where: str) -> bool:
+	"""Whether the question's ``value`` still stands in one leaf of the filled snapshot."""
+	last = where.rsplit(".", 1)[-1]
+	if not isinstance(leaf, str):
+		if any(fnmatch.fnmatchcase(last, p) for p in NOT_A_VALUE):
+			return False
+		if isinstance(value, str):
+			return strip.fold(value) in _shown_number(leaf)
+		return leaf == value
+	text = strip.fold(strip.ANY_PLACEHOLDER_RE.sub(" ", leaf))
+	if isinstance(value, str):
+		return strip.fold(value) in text
+	try:
+		if isinstance(value, int):
+			needle = str(abs(value))
+		else:
+			needle = str(int(abs(value))) if value.is_integer() else repr(abs(value))
+	except (OverflowError, ValueError):
+		return False
+	# "5,000", "5 000" and "1,00,000" are read as whole numbers; a number is a whole token, so a
+	# colour like "#2f80ed" never holds 80.
+	text = re.sub(r"(?<=\d)[,_ ](?=\d{2,3}(?!\d))", "", text)
+	return bool(re.search(r"(?<![\w.])" + re.escape(needle) + r"(?:\.0+)?(?![\w]|\.\d)", text))
+
+
+def _shown_number(value) -> str:
+	try:
+		return str(int(value)) if float(value).is_integer() else str(value)
+	except (OverflowError, ValueError):
+		return str(value)
 
 
 def _check_answer_shapes(q: dict) -> None:

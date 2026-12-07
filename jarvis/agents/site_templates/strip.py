@@ -23,6 +23,7 @@ of the template. The store runs it STRICT (design D13): any finding blocks the s
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 import zoneinfo
@@ -247,6 +248,20 @@ MAX_USED_IN = 20
 QUESTION_TYPES = ("number", "text", "choice", "yesno", "link")
 # Characters that hide inside a word: soft hyphen, zero-width, direction marks, BOM.
 _INVISIBLE_RE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# Any ``{{...}}`` span (a question, ``{{today}}``, ``{{person.x}}``): never matched as a value.
+ANY_PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}", re.S)
+# Phone versus amount (TB6): how the portable check reads a NUMBER (not a boolean).
+# NUMERIC: a count or an amount (``limit``, ``money_cap``, the run caps, a filter on a Currency,
+#   Float, Int, Long Int or Percent field, a default that stands only there): only a number of
+#   15 or more digits (an account or card) is a finding.
+# LOOSE: any other number in a step setting: a fraction or a whole number ending in 000 is an
+#   amount; 10 to 14 digits is a phone.
+# STRICT: a question's ``min`` / ``max`` and a default with no number place: its whole part is
+#   read (``123456789012.5`` is a phone).
+NUMERIC, LOOSE, STRICT = "numeric", "loose", "strict"
+NUMBER_FIELD_TYPES = ("Currency", "Float", "Int", "Long Int", "Percent")
+# The largest number a template may hold; a larger one, NaN or infinity is refused (store).
+MAX_NUMBER = 10**18
 
 
 @lru_cache(maxsize=1)
@@ -577,43 +592,191 @@ def _param_names(step) -> frozenset:
 # --------------------------------------------------------------------------- #
 def texts_of(snapshot: dict, *, name: str = "", summary: str = "") -> list[tuple[str, str]]:
 	"""Every text of the template a person wrote, as ``(where, text)``: every string value
-	and every dict key, except a checked shape at its own place (``shape_ok``)."""
+	and every dict key, except a checked shape at its own place (``shape_ok``), and every
+	number (not a boolean) as the digits the phone versus amount rule reads (``number_text``)."""
 	found = [("template_name", name or ""), ("summary", summary or "")]
-	_walk_texts(snapshot, "", (), found)
-	return [(w, t) for w, t in found if isinstance(t, str) and t.strip()]
+	numbers: list[tuple[str, tuple, int | float]] = []
+	_walk_texts(snapshot, "", (), found, numbers)
+	texts = [(w, t) for w, t in found if isinstance(t, str) and t.strip()]
+	if numbers:
+		numeric = numeric_places(snapshot)
+		asks = ask_places(texts)
+		for where, place, value in numbers:
+			text = number_text(value, _number_mode(where, place, numeric, asks))
+			if text:
+				texts.append((where, text))
+	return texts
 
 
-def _walk_texts(node, where: str, place: tuple, found: list) -> None:
+def _walk_texts(node, where: str, place: tuple, found: list, numbers: list | None = None) -> None:
 	if isinstance(node, dict):
 		for key, value in node.items():
 			key_where = f"{where}.{key}" if where else str(key)
 			found.append((key_where, str(key)))  # a key can hold a name too (F4)
-			_walk_texts(value, key_where, (*place, key), found)
+			_walk_texts(value, key_where, (*place, key), found, numbers)
 	elif isinstance(node, list):
 		for n, value in enumerate(node, start=1):
 			# A routine or a question is named by its key (``routines.r1``), as ``problems_of``
 			# names it; anything else by its place, from 1.
 			key = value.get("key") if isinstance(value, dict) else None
-			_walk_texts(value, f"{where}.{key if isinstance(key, str) and key else n}", (*place, "*"), found)
+			_walk_texts(
+				value, f"{where}.{key if isinstance(key, str) and key else n}", (*place, "*"), found, numbers
+			)
 	elif isinstance(node, str) and not shape_ok(place, node):
 		found.append((where, node))
+	elif numbers is not None and isinstance(node, int | float) and not isinstance(node, bool):
+		numbers.append((where, place, node))
+
+
+def number_text(value, mode: str = STRICT) -> str:
+	"""The digits the portable check reads for a number, or "" (nothing to check). ``abs``
+	first: a minus sign hides a phone number from the pattern. Never raises (NaN, infinity and
+	a number too long to print give ""; the store refuses them, ``check_numbers``)."""
+	if isinstance(value, bool) or not isinstance(value, int | float):
+		return ""
+	try:
+		if isinstance(value, float) and not math.isfinite(value):
+			return ""
+		digits = str(abs(int(value)))
+		fraction = isinstance(value, float) and not value.is_integer()
+	except (OverflowError, ValueError):
+		return ""
+	if len(digits) >= 15 or mode == STRICT:
+		return digits
+	if mode == NUMERIC or fraction or digits.endswith("000"):
+		return ""
+	return digits
+
+
+def _number_mode(where: str, place: tuple, numeric: set, asks: dict) -> str:
+	if place[:1] == ("questions",):
+		if place[-1] == "default":
+			# A default may use the number context of the places its ``{{ask.key}}`` stands in.
+			spots = asks.get(where.split(".")[1], []) if where.count(".") >= 2 else []
+			if spots and all(whole and under(w, numeric) for w, whole in spots):
+				return NUMERIC
+		return STRICT
+	return NUMERIC if under(where, numeric) else LOOSE
+
+
+def under(where: str, prefixes) -> bool:
+	"""Whether the dotted place ``where`` is one of ``prefixes`` or inside one."""
+	return any(where == p or where.startswith(p + ".") for p in prefixes)
+
+
+def ask_places(texts: list[tuple[str, str]]) -> dict[str, list[tuple[str, bool]]]:
+	"""``{key: [(where, whole)]}``: where each ``{{ask.key}}`` really stands in ``texts`` (never
+	the ``used_in`` a caller wrote), and whether it is the whole value there."""
+	out: dict[str, list[tuple[str, bool]]] = {}
+	for where, text in texts:
+		if where.startswith("questions."):
+			continue
+		whole = bool(WHOLE_ASK_RE.match(text.strip()))
+		for key in ASK_RE.findall(text):
+			out.setdefault(key, []).append((where, whole))
+	return out
+
+
+def numeric_places(snapshot: dict) -> set[str]:
+	"""The places that hold a count or an amount (``NUMERIC``), as dotted prefixes."""
+	out = {"agent.money_cap"}
+	for routine in snapshot.get("routines") or []:
+		where = f"routines.{routine.get('key')}"
+		out.update((f"{where}.max_items", f"{where}.max_model_calls"))
+		for n, step in enumerate(routine.get("steps") or [], start=1):
+			params = step.get("params") if isinstance(step.get("params"), dict) else {}
+			base = f"{where}.steps.{n}.params"
+			out.add(f"{base}.limit")
+			meta = _meta(params.get("doctype"))
+			if meta is None:
+				continue
+			for fieldname, _value, path in _filter_items(params.get("filters")):
+				df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
+				if df is not None and df.fieldtype in NUMBER_FIELD_TYPES:
+					out.add(f"{base}.filters.{path}")
+	return out
+
+
+def record_places(snapshot: dict) -> set[str]:
+	"""The places where only a record of this site may stand (the PROBLEM rows: a holiday
+	list, a step's ``to`` and ``name``, a link field in ``defaults``, a record field in
+	``filters``), as dotted prefixes, whatever they hold now. A question used there keeps no
+	default (H3): the new owner picks their own record."""
+	out: set[str] = set()
+	for routine in snapshot.get("routines") or []:
+		where = f"routines.{routine.get('key')}"
+		out.add(f"{where}.trigger.holiday_list")
+		for n, step in enumerate(routine.get("steps") or [], start=1):
+			params = step.get("params") if isinstance(step.get("params"), dict) else {}
+			base = f"{where}.steps.{n}.params"
+			out.update((f"{base}.to", f"{base}.name"))
+			doctype = params.get("doctype")
+			out.update(
+				f"{base}.defaults.{f}"
+				for f in _link_defaults(doctype, params.get("defaults"), fixed_only=False)
+			)
+			out.update(
+				f"{base}.filters.{p}" for p in _link_filters(doctype, params.get("filters"), paths=True)
+			)
+	return out
+
+
+def leaves(node, where: str = ""):
+	"""``(where, value)`` for EVERY string, number and dict key in ``node`` (shapes too), named
+	as ``texts_of`` names them. Booleans and None are left out: they carry nothing."""
+	if isinstance(node, dict):
+		for key, value in node.items():
+			key_where = f"{where}.{key}" if where else str(key)
+			yield key_where, str(key)
+			yield from leaves(value, key_where)
+	elif isinstance(node, list):
+		for n, value in enumerate(node, start=1):
+			key = value.get("key") if isinstance(value, dict) else None
+			yield from leaves(value, f"{where}.{key if isinstance(key, str) and key else n}")
+	elif isinstance(node, str) or (isinstance(node, int | float) and not isinstance(node, bool)):
+		yield where, node
+
+
+def fold(text: str) -> str:
+	"""``text`` as values are compared (H2, M2): ``plain_text``, then casefold."""
+	return plain_text(text).casefold()
+
+
+def label_text(value: str) -> str:
+	"""A one-line label as it is stored: control and format characters (bidi, zero-width,
+	tag characters) removed, spaces collapsed. The same strip as ``builder.clean_label``."""
+	kept = "".join(
+		" " if unicodedata.category(ch) == "Cc" else ch
+		for ch in value
+		if not unicodedata.category(ch).startswith(("Cf", "Cs", "Co", "Cn"))
+	)
+	return " ".join(kept.split())
+
+
+def names_pattern(private_names):
+	"""One pattern for the real names of the site (case-insensitive, whole words), or None."""
+	names = [plain_text(n) for n in private_names or () if isinstance(n, str)]
+	names = [n for n in names if len(n) >= 3]
+	if not names:
+		return None
+	return re.compile(
+		r"(?<![\w])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\w])",
+		re.IGNORECASE,
+	)
+
+
+def name_hits(text: str, pattern) -> list[str]:
+	"""Every real name of the site in ``text`` (outside placeholders), as written there."""
+	if pattern is None or not isinstance(text, str):
+		return []
+	plain = lint.PLACEHOLDER_RE.sub(" ", plain_text(text))
+	return [m.group(1) for m in pattern.finditer(plain)]
 
 
 def portable_findings(texts: list[tuple[str, str]], private_names) -> list[dict]:
 	"""The L6 findings of ``texts``: a password, key or token; an email, phone, chat handle or
 	record number; a real name on this site (``private_names``). One finding per text and kind."""
-	names = [plain_text(n) for n in private_names or () if isinstance(n, str)]
-	names = [n for n in names if len(n) >= 3]
-	names_re = (
-		re.compile(
-			r"(?<![\w])("
-			+ "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-			+ r")(?![\w])",
-			re.IGNORECASE,
-		)
-		if names
-		else None
-	)
+	names_re = names_pattern(private_names)
 	out: list[dict] = []
 	for where, raw in texts:
 		text = plain_text(raw)
@@ -727,9 +890,10 @@ def _fixed(value) -> bool:
 	return isinstance(value, str) and _is_literal(value) and not _is_run_time(value)
 
 
-def _link_defaults(doctype, defaults, prefix: str = "") -> list[str]:
+def _link_defaults(doctype, defaults, prefix: str = "", fixed_only: bool = True) -> list[str]:
 	"""The fields of ``defaults`` that set a link field to a fixed record (not a question),
-	in child table rows too (``items.1.item_code``)."""
+	in child table rows too (``items.1.item_code``). ``fixed_only=False``: every link field,
+	whatever it holds (``record_places``)."""
 	meta = _meta(doctype)
 	if meta is None or not isinstance(defaults, dict):
 		return []
@@ -738,34 +902,42 @@ def _link_defaults(doctype, defaults, prefix: str = "") -> list[str]:
 		df = meta.get_field(fieldname) if isinstance(fieldname, str) else None
 		if df is not None and df.fieldtype in ("Table", "Table MultiSelect") and isinstance(value, list):
 			for n, row in enumerate(value, start=1):
-				found += _link_defaults(df.options, row, f"{prefix}{fieldname}.{n}.")
-		elif _is_record_field(meta, fieldname) and _fixed(value):
+				found += _link_defaults(df.options, row, f"{prefix}{fieldname}.{n}.", fixed_only)
+		elif _is_record_field(meta, fieldname) and (_fixed(value) or not fixed_only):
 			found.append(f"{prefix}{fieldname}")
 	return found
 
 
-def _link_filters(doctype, filters) -> list[str]:
+def _filter_items(filters):
+	"""``(fieldname, value, path)`` of each filter: ``{field: value}``, ``{field: [op, value]}``,
+	``[[field, op, value]]`` or ``[[doctype, field, op, value]]``. ``path`` is the filter's place
+	under ``filters`` (the field, or the row number from 1)."""
+	if isinstance(filters, dict):
+		for fieldname, value in filters.items():
+			yield fieldname, value, str(fieldname)
+	elif isinstance(filters, list):
+		for n, f in enumerate(filters, start=1):
+			if isinstance(f, list | tuple) and len(f) in (3, 4):
+				yield f[-3], list(f[-2:]), str(n)
+
+
+def _link_filters(doctype, filters, paths: bool = False) -> list[str]:
 	"""The fields of a step's ``filters`` that match a fixed record (design 3c: "filters
-	literal record names, people" is a PROBLEM). Filters as ``{field: value}``,
-	``{field: [op, value]}``, ``[[field, op, value]]`` or ``[[doctype, field, op, value]]``."""
+	literal record names, people" is a PROBLEM). ``paths=True``: the place of every filter on a
+	record field, whatever it holds (``record_places``)."""
 	meta = _meta(doctype)
 	if meta is None:
 		return []
-	items = []
-	if isinstance(filters, dict):
-		items = list(filters.items())
-	elif isinstance(filters, list):
-		for f in filters:
-			if isinstance(f, list | tuple) and len(f) in (3, 4):
-				items.append((f[-3], list(f[-2:])))
 	found = []
-	for fieldname, value in items:
+	for fieldname, value, path in _filter_items(filters):
 		op = None
 		if isinstance(value, list | tuple) and len(value) == 2 and isinstance(value[0], str):
 			op, value = value[0].strip().lower(), value[1]
 		if op in _NO_RECORD_OPS or not _is_record_field(meta, fieldname):
 			continue
-		if _fixed(value) and fieldname not in found:
+		if paths:
+			found.append(path)
+		elif _fixed(value) and fieldname not in found:
 			found.append(fieldname)
 	return found
 
