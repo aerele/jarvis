@@ -35,20 +35,17 @@
 			/>
 		</div>
 
-		<!-- Option-chip idiom (TriggerDetail.vue's ACTION_TYPES row): plain Buttons
-		     toggling solid/subtle, not TabButtons - a segmented control reads wrong
-		     once there are this many options, and this app has no pill-chip
-		     component of its own to reach for instead. jv-soft-btn swaps the
-		     near-white dark-theme solid for a light translucent fill. -->
+		<!-- Option chips: plain Buttons toggling subtle (selected) / ghost, not
+		     TabButtons - a segmented control reads wrong once there are this
+		     many options, and this app has no pill-chip component of its own.
+		     Not solid: it turns near-white in the dark theme. -->
 		<div v-if="categories.length" class="flex flex-wrap gap-2">
 			<Button
 				v-for="c in categories"
 				:key="c.value"
 				:label="c.label"
 				size="sm"
-				class="jv-soft-btn"
-				:class="{ 'jv-soft-btn--quiet': activeCategory !== c.value }"
-				:variant="activeCategory === c.value ? 'solid' : 'subtle'"
+				:variant="activeCategory === c.value ? 'subtle' : 'ghost'"
 				@click="activeCategory = c.value"
 			/>
 		</div>

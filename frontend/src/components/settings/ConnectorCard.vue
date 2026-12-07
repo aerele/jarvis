@@ -1,13 +1,13 @@
 <template>
 	<article
-		class="jv-card jv-soft-card"
-		:class="entry.coming_soon ? 'is-disabled' : 'jv-soft-card--hover'"
+		class="jv-card"
+		:class="{ 'is-disabled': entry.coming_soon }"
 		:role="entry.coming_soon ? 'img' : undefined"
 		:aria-label="entry.coming_soon ? `${entry.name}, coming soon` : undefined"
 	>
 		<div class="jv-card__top">
 			<div class="jv-card__identity">
-				<div class="jv-card__icon jv-soft-tile" aria-hidden="true">
+				<div class="jv-card__icon" aria-hidden="true">
 					<ConnectorLogo :preset="entry.name" :size="18" class="text-ink-gray-7" />
 				</div>
 				<div class="jv-card__titles">
@@ -35,8 +35,8 @@
 			</Badge>
 			<Button
 				v-else-if="!entry.coming_soon"
-				class="jv-soft-btn shrink-0"
-				variant="solid"
+				class="shrink-0"
+				variant="subtle"
 				size="sm"
 				label="Connect"
 				@click="emit('connect', entry.name)"
@@ -122,6 +122,7 @@ const tag = computed(() => {
 	height: 36px;
 	flex-shrink: 0;
 	background: var(--surface-gray-1);
+	border: 1px solid var(--outline-gray-1);
 	border-radius: var(--ir);
 }
 
