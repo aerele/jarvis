@@ -536,3 +536,59 @@ test("a skipped optional question is reported as skipped, a missing required one
 	);
 	assert.match(askAnswerText(userForm, { 0: "a@b.c" }, {}), /2\. First name → \(no answer\)/);
 });
+
+// ---- template questions (a site template's own shape: text, type, choices) ----
+
+test("a template question reads its text from `text` and a number becomes a typed answer", () => {
+	const spec = parseAsk(
+		fence('[{"key":"n","text":"How many days?","type":"number","min":1,"max":30,"default":7}]')
+	);
+	assert.deepEqual(spec, {
+		questions: [{ q: "How many days?", type: "text", options: [], doctype: "" }],
+	});
+	for (const t of ["int", "float", "currency"]) {
+		const one = parseAsk(fence(`[{"text":"Amount?","type":"${t}"}]`));
+		assert.equal(one.questions[0].type, "text", t);
+	}
+});
+
+test("`text` is read after the other question keys", () => {
+	const spec = parseAsk(fence('[{"q":"First","text":"Second","type":"yesno"}]'));
+	assert.equal(spec.questions[0].q, "First");
+});
+
+test("a choice question is a pick from `choices`; without choices it is a typed answer", () => {
+	const spec = parseAsk(
+		fence(
+			'[{"text":"Which?","type":"choice","choices":["A","B"]},' +
+				'{"text":"Free text?","type":"choice"},' +
+				'{"text":"Also","type":"single","choices":["X"]}]'
+		)
+	);
+	assert.deepEqual(spec.questions, [
+		{ q: "Which?", type: "single", options: ["A", "B"], doctype: "" },
+		{ q: "Free text?", type: "text", options: [], doctype: "" },
+		{ q: "Also", type: "single", options: ["X"], doctype: "" },
+	]);
+});
+
+test("`options` wins over `choices` when it is an array", () => {
+	const spec = parseAsk(fence('[{"q":"Pick","type":"single","options":["a"],"choices":["b"]}]'));
+	assert.deepEqual(spec.questions[0].options, ["a"]);
+});
+
+test("the ask a template answer carries parses whole (name first, then each question)", () => {
+	const spec = parseAsk(
+		fence(
+			'[{"q":"What should the new agent be called?","type":"text"},' +
+				'{"q":"How many?","type":"text"},{"q":"Send it?","type":"yesno"},' +
+				'{"q":"Customer?","type":"link","doctype":"Customer"},' +
+				'{"q":"Which?","type":"single","options":["A","B"]}]'
+		)
+	);
+	assert.deepEqual(
+		spec.questions.map((q) => q.type),
+		["text", "text", "yesno", "link", "single"]
+	);
+	assert.equal(spec.questions[3].doctype, "Customer");
+});

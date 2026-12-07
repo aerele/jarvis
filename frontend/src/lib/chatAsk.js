@@ -33,7 +33,7 @@ function askOptional(q, text) {
 
 // The question text, under whichever key the model used.
 function askText(q) {
-	for (const key of ["q", "question", "label", "title", "prompt"]) {
+	for (const key of ["q", "question", "label", "title", "prompt", "text"]) {
 		const v = q[key] == null ? "" : String(q[key]).trim();
 		if (v) return v;
 	}
@@ -104,12 +104,17 @@ export function parseAsk(content) {
 				let type = q.type == null && ASK_KINDS.includes(q.kind) ? q.kind : q.type;
 				if (nested) type = "field";
 				if (type === "boolean") type = "yesno";
+				// A template question is written {text, type: number|choice, choices}: a
+				// number is a typed answer; a choice is a pick (chat_asks.parse_ask agrees).
+				const optionList = Array.isArray(q.options) ? q.options : q.choices;
+				if (["number", "int", "float", "currency"].includes(type)) type = "text";
+				if (type === "choice") type = Array.isArray(optionList) && optionList.length ? "single" : "text";
 				if (!["single", "multi", "yesno", ...ASK_FIELD_TYPES].includes(type))
 					type = "single";
 				// A Select field's choice list can be long; only the button types stay at 8.
 				const cap = type === "select" ? 200 : 8;
-				const options = Array.isArray(q.options)
-					? q.options.map(optionText).filter(Boolean).slice(0, cap)
+				const options = Array.isArray(optionList)
+					? optionList.map(optionText).filter(Boolean).slice(0, cap)
 					: [];
 				// A dropdown with nothing to pick from is just a typed answer.
 				if (type === "select" && !options.length) type = "text";
