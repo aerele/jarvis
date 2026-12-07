@@ -4492,7 +4492,7 @@ import AnnouncementBanner from "@/components/chat/AnnouncementBanner.vue";
 import WhatsNewDialog from "@/components/chat/WhatsNewDialog.vue";
 import SessionFeedbackDialog from "@/components/chat/SessionFeedbackDialog.vue";
 import PulseFeedbackDialog from "@/components/chat/PulseFeedbackDialog.vue";
-import { openSessionFeedback } from "@/lib/sessionFeedbackGate";
+import { openSessionFeedback, sessionFeedbackOpen } from "@/lib/sessionFeedbackGate";
 import { maybeOpenPulseFeedback } from "@/lib/pulseFeedbackGate";
 import { showBanner } from "@/noticeGate";
 import { showAnnouncement } from "@/announcementGate";
@@ -10840,7 +10840,18 @@ let _pulseCheckedConvId = null;
 function _checkPulseOnce(id) {
 	if (!id || _pulseCheckedConvId === id) return;
 	_pulseCheckedConvId = id;
-	maybeOpenPulseFeedback();
+	maybeOpenPulseFeedback(_chatIsIdleForPulse);
+}
+// The pulse survey may open only over a chat that already has messages, with
+// the composer unfocused and empty, so it never takes the first words typed.
+function _chatIsIdleForPulse() {
+	const el = composerRef.value?.el;
+	return (
+		messages.value.length > 0 &&
+		!input.value &&
+		!(el && document.activeElement === el) &&
+		!sessionFeedbackOpen.value
+	);
 }
 
 // A File Box file's chat shows what the file waits on, the same items the Approval
@@ -11646,13 +11657,7 @@ async function newChat() {
 	resetRunState();
 	currentId.value = conv?.name || conv;
 	const newView = captureChatView();
-	// loadConversation does not run on this path, so the `!_sameConv` pulse
-	// check there never fires for a new chat — this is a genuine chat-open
-	// event too (pulse is gated per-user-period, not per-conversation, so an
-	// empty fresh chat is a valid open). Cheap and self-gating; no await needed.
-	// _checkPulseOnce (keyed on this id, not _shownConvId) keeps this from
-	// double-firing when the first reply's loadConversation reload runs next.
-	_checkPulseOnce(currentId.value);
+	// No pulse check here: a fresh chat is never the moment for the survey.
 	// loadConversation does not run on this path (see below), so reload THIS
 	// conversation's own connector-focus pick here instead of leaving the ref
 	// on whatever the PREVIOUS chat had armed - createOrFocusEmpty can return
@@ -12688,12 +12693,6 @@ async function send(textArg, resendAck) {
 					originOf.value = "";
 					if (route.params.id !== r.conversation_id)
 						router.replace("/c/" + r.conversation_id);
-					// A brand-new/fallback conversation becoming current is a genuine
-					// chat-open too (e.g. the very first message sent from the home/
-					// welcome screen, never touching newChat() or loadConversation).
-					// _checkPulseOnce keys on the id itself, so this can't double-fire
-					// with the loadConversation/newChat sites either.
-					_checkPulseOnce(r.conversation_id);
 				}
 				// Empties are hidden from the sidebar; surface the row now it has a message.
 				if (!store.conversations.some((c) => c.name === currentId.value))

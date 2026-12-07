@@ -105,6 +105,8 @@ class _PulseTestCase(FrappeTestCase):
 		_cleanup_user_conversations()
 		self.settings = get_or_create_user_settings(TEST_USER).name
 		self._set_pulse(None, 0)
+		# Long before any date a test pins ``now`` to.
+		self._set_account_age(days=5000)
 		# One conversation with a settled turn inside the window, so the "had at
 		# least one turn in the period" gate passes unless a case says otherwise.
 		self.conv = create_conversation()
@@ -114,6 +116,15 @@ class _PulseTestCase(FrappeTestCase):
 		self._set_pulse(None, 0)
 		_cleanup_user_conversations()
 		frappe.set_user(self._orig_user)
+
+	def _set_account_age(self, days):
+		frappe.db.set_value(
+			"User",
+			TEST_USER,
+			"creation",
+			frappe.utils.add_to_date(frappe.utils.now_datetime(), days=-days),
+			update_modified=False,
+		)
 
 	def _set_pulse(self, key, count):
 		frappe.db.set_value(
@@ -384,6 +395,19 @@ class TestPulseContext(_PulseTestCase):
 		features.assert_not_called()
 		self.assertIsNone(self._pulse().pulse_last_period_key, "a non-offer burns nothing")
 
+	def test_a_brand_new_account_is_not_due(self):
+		self._set_account_age(0)
+		with patch(_FEATURES) as features:
+			self.assertFalse(pulse_context()["due"])
+		features.assert_not_called()
+		self.assertIsNone(self._pulse().pulse_last_period_key, "a non-offer burns nothing")
+
+	def test_too_few_turns_in_all_is_not_due(self):
+		self._set_turns(2)
+		with patch(_FEATURES) as features:
+			self.assertFalse(pulse_context()["due"])
+		features.assert_not_called()
+
 	def test_turns_only_outside_the_window_are_not_due(self):
 		self._set_turns(50, days_ago=60)
 		with patch(_FEATURES) as features:
@@ -395,7 +419,9 @@ class TestPulseContext(_PulseTestCase):
 		the SUM of turn_count in the window, not any single conversation."""
 		self._set_turns(0)
 		second = create_conversation()
-		self._set_turns(1, conversation=second)
+		self._set_turns(2, conversation=second)
+		third = create_conversation()
+		self._set_turns(1, conversation=third)
 		with patch(_FEATURES, return_value={}):
 			self.assertTrue(pulse_context()["due"])
 
