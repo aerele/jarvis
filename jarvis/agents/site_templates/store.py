@@ -232,7 +232,8 @@ def save(
 	_check_source(user, agent, routines)
 	if name:
 		doc = owned_doc(name, user)
-		if doc.source_agent != frappe.db.get_value(AGENT, agent, "agent_id"):
+		source = frappe.db.get_value(AGENT, agent, "agent_id") or ""
+		if not source or (doc.source_agent or "") != source:
 			frappe.throw(_(OTHER_SOURCE))
 	else:
 		lock_owner(user)
@@ -539,8 +540,9 @@ def fill_findings(before: dict, after: dict, values: dict, private_names=None) -
 	  only in part ("Jane" of "Jane Doe"): the rest of the name would stay in the template.
 	- M2: a question's value still standing anywhere in the filled snapshot (``after``, not its
 	  questions): every string and dict key, casefold and NFKC, as a substring (a number as a
-	  whole number, "5,000" and "5000.00" too), outside every ``{{...}}``; and every number leaf
-	  equal to a number value, except the switches, the format and the run caps (``NOT_A_VALUE``).
+	  whole number, "5,000" and "5000.00" too, never in a cron or a date), outside every ``{{...}}``;
+	  and every number leaf equal to a number value, except the switches, the format and the run
+	  caps (``NOT_A_VALUE``).
 
 	Each message names the question and the dotted place, never the value."""
 	values = {k: v for k, v in (values or {}).items() if not isinstance(v, bool) and v not in (None, "")}
@@ -601,6 +603,10 @@ def _stands(value, leaf, where: str) -> bool:
 	text = strip.fold(strip.ANY_PLACEHOLDER_RE.sub(" ", leaf))
 	if isinstance(value, str):
 		return strip.fold(value) in text
+	if last == "cron" or strip._DATE_RE.match(leaf.strip()):
+		# A schedule ("0 9 * * 1-5") and a date ("2026-12-07") are made of small numbers that are
+		# no value a person chose for a number question.
+		return False
 	try:
 		if isinstance(value, int):
 			needle = str(abs(value))
@@ -608,9 +614,9 @@ def _stands(value, leaf, where: str) -> bool:
 			needle = str(int(abs(value))) if value.is_integer() else repr(abs(value))
 	except (OverflowError, ValueError):
 		return False
-	# "5,000", "5 000" and "1,00,000" are read as whole numbers; a number is a whole token, so a
-	# colour like "#2f80ed" never holds 80.
-	text = re.sub(r"(?<=\d)[,_ ](?=\d{2,3}(?!\d))", "", text)
+	# "5,000" and "1,00,000" are read as whole numbers; a number is a whole token, so a colour
+	# like "#2f80ed" never holds 80.
+	text = re.sub(r"(?<=\d)[,_](?=\d{2,3}(?!\d))", "", text)
 	return bool(re.search(r"(?<![\w.])" + re.escape(needle) + r"(?:\.0+)?(?![\w]|\.\d)", text))
 
 

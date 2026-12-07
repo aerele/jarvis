@@ -216,7 +216,7 @@ def propose(user: str, spec: dict) -> dict:
 		"candidates": plan.open_candidates(),
 		# L2: a value that looks like a key or a phone is not echoed back.
 		"questions": [
-			{**q, "value": HIDDEN, "default": None} if _looks_private(q.get("value")) else q
+			{**q, "value": HIDDEN, "default": None} if plan.private(q.get("value"), q.get("used_in")) else q
 			for q in plan.questions
 		],
 		"stripped": plan.built.stripped,
@@ -281,7 +281,7 @@ def card(user: str, call: dict) -> dict:
 				"text": q["text"],
 				# A record question keeps no default: the new owner picks their own (L2: a value
 				# that looks like a key or a phone is never shown).
-				"now": _shown_answer(q),
+				"now": "" if q["type"] == "link" else plan.safe_value(q.get("value"), q.get("used_in")),
 				"where": plan.used_words(q),
 				"choices": list(q.get("choices") or []),
 				"range": _range_words(q),
@@ -484,7 +484,7 @@ class Plan:
 		row = _own_template(given, self.user) if isinstance(given, str) else None
 		if not row:
 			frappe.throw(_(AGAIN_MISSING).format(agent=self.agent), frappe.PermissionError)
-		if row.source_agent != self.agent_id:
+		if not self.agent_id or (row.source_agent or "") != self.agent_id:
 			# M3: a new version reaches every sharee, so only from the agent it came from.
 			frappe.throw(_(OTHER_SOURCE).format(agent=self.agent))
 		self.again, self.again_row = row.name, row
@@ -674,12 +674,27 @@ class Plan:
 				continue
 			out.append(
 				{
-					"value": HIDDEN if _looks_private(c.get("value")) else c.get("value"),
+					"value": HIDDEN
+					if self.private(c.get("value"), [_param_place(c.get("where"))])
+					else c.get("value"),
 					"where": c.get("where"),
 					"place": _place(c.get("where"), self.snapshot)[0],
 				}
 			)
 		return out
+
+	def private(self, value, places) -> bool:
+		"""L2: whether a value looks like a key, an address or a phone, read as the store reads
+		it at ``places``: a number that stands only in number places (a limit, the money cap) is
+		an amount there, so it stays shown and the model can make it a question."""
+		if not hasattr(self, "_numeric"):
+			self._numeric = strip.numeric_places(self.built.snapshot)
+		places = [p for p in places or () if p]
+		numeric = bool(places) and all(strip.under(p, self._numeric) for p in places)
+		return _looks_private(value, numeric)
+
+	def safe_value(self, value, places) -> str:
+		return HIDDEN if self.private(value, places) else _shown_value(value)
 
 	def used_words(self, q: dict) -> str:
 		"""Where a question stands, in plain places, each with how many times when more than
@@ -1244,12 +1259,16 @@ def _readable_kind(name: str, kinds: dict) -> str:
 	return kind
 
 
-def _looks_private(value) -> bool:
+def _looks_private(value, numeric: bool = False) -> bool:
 	"""L2: whether a value looks like a key, an email, a phone, a handle, a record or an
-	account number (a real name is not counted: the person typed it and must find it)."""
+	account number (a real name is not counted: the person typed it and must find it). A
+	number is read under the phone versus amount rule (``strip.number_text``)."""
 	if isinstance(value, bool):
 		return False
-	text = strip.number_text(value) if isinstance(value, int | float) else value
+	if isinstance(value, int | float):
+		text = strip.number_text(value, strip.NUMERIC if numeric else strip.STRICT)
+	else:
+		text = value
 	if not isinstance(text, str) or not text.strip():
 		return False
 	return bool(strip.portable_findings([("value", text)], ()))
@@ -1259,11 +1278,10 @@ def _safe_value(value) -> str:
 	return HIDDEN if _looks_private(value) else _shown_value(value)
 
 
-def _shown_answer(q: dict) -> str:
-	"""The card's "Now": none for a record question, hidden for a value that looks private."""
-	if q["type"] == "link":
-		return ""
-	return _safe_value(q.get("value"))
+def _param_place(where) -> str:
+	"""A candidate's place (``routines.r1.steps.1.limit``, as ``strip.build`` names it) in the
+	snapshot's own naming (``routines.r1.steps.1.params.limit``)."""
+	return re.sub(r"^(routines\.[^.]+\.steps\.\d+)\.", r"\1.params.", str(where or ""))
 
 
 def _range_words(q: dict) -> str:

@@ -2052,6 +2052,22 @@ class TestReviewS2(TemplateCase):
 		found = store.fill_findings({}, after, {"q": "today"}, [])
 		self.assertEqual([f["where"] for f in found], ["routines.r1.steps.1.params.key"])
 
+	def test_fill_findings_skip_a_schedule_and_a_date_for_a_number(self):
+		after = {
+			"routines": [
+				{
+					"key": "r1",
+					"trigger": {"type": "schedule", "cron": "0 9 * * 1-5"},
+					"steps": [{"params": {"filters": {"due_date": [">", "2026-12-07"]}}}],
+				}
+			]
+		}
+		for value in (0, 1, 5, 9, 12, 2026):
+			with self.subTest(value=value):
+				self.assertEqual(store.fill_findings({}, after, {"q": value}, []), [])
+		# A text value is still found anywhere.
+		self.assertTrue(store.fill_findings({}, after, {"q": "2026-12-07"}, []))
+
 	def test_a_save_with_values_refuses_a_value_left_behind(self):
 		def left(snapshot):
 			snapshot["routines"][0]["steps"][0]["params"]["template"] = "Use {{ask.q}} now, as Ravi said."

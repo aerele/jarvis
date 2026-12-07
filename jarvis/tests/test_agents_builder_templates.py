@@ -511,6 +511,9 @@ class TestRefusals(TemplateSaveCase):
 		never loaded the builder guide."""
 		calls = ("propose_agent", "save_agent", "try_routine")
 		agent = self.agent.name
+		# Many checks in one test: no rate limit here (it has its own case below), or a refusal
+		# would pass for the wrong reason.
+		self._start(patch.object(builder_templates, "CHECKS_PER_MINUTE", 10_000))
 
 		def both(template, **extra):
 			out = self.tool("propose_agent", agent=agent, template=template, **extra)
@@ -732,6 +735,11 @@ class TestReviewFixes(TemplateSaveCase):
 		frappe.clear_document_cache(DOCTYPE, self.agent.name)
 		out = self.propose()
 		self.assertTrue(out["valid"], out)
+		# L2 reads a number as the store does: an amount in a number place stays shown, so the
+		# model can name it to make it a question.
+		values = [c["value"] for c in out["candidates"]]
+		self.assertIn(9876543210, values)
+		self.assertNotIn(builder_templates.HIDDEN, values)
 
 	# M6
 	def test_the_card_shows_apps_connector_actions_money_cap_steps_and_asks_first(self):
