@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import app, code, erp, flow, placeholders, plan, think
+from jarvis.agents.steps import app, code, erp, flow, placeholders, plan, think, trial
 from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
@@ -589,9 +589,19 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	entries = [] if repeat else plan.build(ctx)
 	# BASE-6: a change above the agent's money cap always asks, even in "Run by itself" (never a
 	# silent block). Its line goes on the card, which the approval's digest covers.
-	over = plan.over_cap(entries, plan.money_cap(ctx.agent))
+	cap = plan.money_cap(ctx.agent)
+	over = plan.over_cap(entries, cap)
+	asked = ask
 	if over and not ctx.test:
 		ask = True
+	if ask and entries and not ctx.test:
+		# W55: the card is next. A change that can never save never reaches it: each one is tried
+		# once, as the run person, and undone (``steps.trial``); a failed one is set aside.
+		kept = trial.check(ctx, entries)
+		if len(kept) != len(entries):
+			entries = kept
+			over = plan.over_cap(entries, cap)
+			ask = asked or bool(over)
 	taint = [outside_text.line(outside)] if outside and entries else []
 	snapshot = {
 		"run": ctx.run,
@@ -900,6 +910,8 @@ def _finish(
 	if ctx is not None:
 		values.update(_progress(ctx))
 	frappe.db.set_value(RUN, run, values)
+	if status in ("completed", "failed", "stopped"):
+		routine_ask.record_apply(run, status, error)
 	count = True
 	if frappe.db.get_value(RUN, run, "trigger") == DRY_RUN:
 		# A test run neither counts to the switch-off nor resets it, and sends no notice: the
@@ -1144,6 +1156,14 @@ def _write(tool: str, args: dict, run: str, provenance: str = "approval") -> dic
 	from jarvis import api
 
 	return api.dispatch_confirmed(tool, args, provenance=provenance, provenance_name=run, uncarded=True)
+
+
+def _trial_write(tool: str, args: dict, run: str) -> dict:
+	"""A write tried before the card (``steps.trial``): the envelope ``_write`` would give, with
+	nothing recorded. Inside the trial's preview sandbox, never committed."""
+	from jarvis import api
+
+	return api.trial_write(tool, args, run)
 
 
 def _commit() -> None:
