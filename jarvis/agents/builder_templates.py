@@ -94,7 +94,7 @@ NOT_AN_OBJECT = (
 # TPL-2 S3: ``use`` is the other mode of ``template`` (``builder_template_use``); never both.
 BOTH_MODES = (
 	"template takes use or save, never both. To make an agent from a template call propose_agent("
-	'template={"use": <id>}); to save an agent as one call propose_agent(agent=ID, template={"save": true}).'
+	'template={"use": ID}); to save an agent as one call propose_agent(agent=ID, template={"save": true}).'
 )
 NOT_SAVE = (
 	'On propose_agent and save_agent, template is {"save": true, ...}: it saves the agent as a '
@@ -174,11 +174,12 @@ NOT_CARDED = (
 STORE_REFUSED = " Nothing was saved. Call propose_agent(agent={agent}, template={{...}}) again."
 PROPOSED = (
 	"Nothing is saved. Show the person what is left out and the questions, then call "
-	"save_agent(agent={agent}, template=...) with the same template: the person confirms on a card."
+	"save_agent(agent={agent}, template=...) with the same template (questions: [] when they want "
+	"none): the person confirms on a card."
 )
 ASK_CANDIDATES = (
-	" Make at most 5 candidates the person chose into template.questions as {key, text, value, type}; "
-	"the server puts each in its place (used_in)."
+	" Make at most 5 candidates the person chose into template.questions as {key, text, value, type}, "
+	"or give questions: [] for none; the server puts each in its place (used_in)."
 )
 SHARE_NOTE = "Only you see it. Share it on the Agents page."
 SHARED_NOTE = "It is shared with {count} people or roles. They see this new version."

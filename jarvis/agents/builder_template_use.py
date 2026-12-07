@@ -75,17 +75,17 @@ WRITE_NEEDS = {
 }
 
 # The words of this path. Each refusal says the next call.
-LIST_CALL = "propose_agent with no details lists the templates you may use (templates)."
+LIST_CALL = "Call propose_agent() with no details to list the templates you may use (templates)."
 USE_CALL = 'propose_agent(template={{"use": "{tid}"}})'
 ANSWER_CALL = 'propose_agent(template={{"use": "{tid}", "answers": {{...}}}})'
 SAVE_CALL = 'save_agent(agent_name=..., template={{"use": "{tid}", "answers": {{...}}}})'
 NOT_FOUND = sharing.NOT_FOUND + " " + LIST_CALL
 NOT_AN_ID = "template.use must be a template id from templates. " + LIST_CALL
-NOT_AN_OBJECT = 'template must be an object, like {"use": <id>}. ' + LIST_CALL
+NOT_AN_OBJECT = 'template must be an object, like {"use": ID}. ' + LIST_CALL
 WITH_AGENT = "A template makes a new agent: leave agent out. Call " + USE_CALL + " with agent_name instead."
 ONLY_KEYS = (
 	"With template use, give only agent_name and tests. Change other settings on the new draft "
-	"afterwards with save_agent(agent=<its id>, ...). Call " + USE_CALL + " again."
+	"afterwards with save_agent(agent=ID, ...). Call " + USE_CALL + " again."
 )
 DAMAGED = store.DAMAGED + " " + LIST_CALL
 FAILS_CHECKS = (
@@ -122,6 +122,12 @@ NO_CONNECTOR = (
 	"The agent uses the app {app} (action {action}), but you have no {app} connection you may use. "
 	"Connect it ({link}), then call " + ANSWER_CALL + " again."
 )
+NAME_NEEDED = (
+	"Give agent_name: the name the person wants for the new agent, or ask them. Then call "
+	+ ANSWER_CALL
+	+ " with agent_name."
+)
+COULD_NOT_MAKE = "The agent could not be made from this template."
 CANNOT_READ = (
 	"Step {step} of routine {n} works on {doctype} records, which you cannot {what}. Ask your "
 	"administrator for access, or pick another template (" + LIST_CALL + ")"
@@ -155,7 +161,7 @@ CHANGED = (
 MADE_NOTHING = " Nothing was made. Call " + ANSWER_CALL + " again."
 MADE = (
 	"Made as a draft from the template, with {count} routines, all switched off. Only the person can "
-	"chat with it. Test each routine with try_routine(routine=<its id>), ask the test questions in "
+	"chat with it. Test each routine with try_routine(routine=ID), ask the test questions in "
 	"its chat, then take it live with save_agent(agent={agent}, live=true)."
 )
 # Every refusal on this path names one of these calls.
@@ -192,7 +198,7 @@ def propose(user: str, spec: dict) -> dict:
 	"""The answer of ``propose_agent(template={"use": id, "answers"?: {...}})``. Never writes."""
 	tid = _tid(spec)
 	try:
-		builder_templates._rate_limit(user, words=_(TOO_MANY_CHECKS).format(tid=tid or "<id>"))
+		builder_templates._rate_limit(user, words=_(TOO_MANY_CHECKS).format(tid=tid or "ID"))
 		use = Use.build(user, spec, need_answers=False)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		clear_last_message()
@@ -209,7 +215,7 @@ def precheck(user: str, spec: dict) -> dict:
 	Run again on the sealed call it gives the same call."""
 	tid = _tid(spec)
 	try:
-		builder_templates._rate_limit(user, words=_(TOO_MANY_CHECKS).format(tid=tid or "<id>"))
+		builder_templates._rate_limit(user, words=_(TOO_MANY_CHECKS).format(tid=tid or "ID"))
 		use = Use.build(user, spec, need_answers=True)
 		use.refuse_problems()
 	except (frappe.ValidationError, frappe.PermissionError) as e:
@@ -255,7 +261,7 @@ def save(user: str, spec: dict) -> dict:
 	tid = _tid(spec)
 	if not isinstance(tpl.get("seal"), str) or not tpl["seal"]:
 		# The gate seals every template card: without a seal this is no confirmed call.
-		raise PermissionDeniedError(_(NOT_CARDED).format(tid=tid or "<id>"))
+		raise PermissionDeniedError(_(NOT_CARDED).format(tid=tid or "ID"))
 	use = Use.build(user, spec, need_answers=True)
 	use.refuse_problems()
 	if use.seal() != tpl["seal"]:
@@ -280,7 +286,8 @@ def save(user: str, spec: dict) -> dict:
 			store.record_made(use.name)
 		except (frappe.ValidationError, frappe.PermissionError) as e:
 			frappe.db.rollback(save_point=savepoint)
-			message = _plain(e)
+			# Another person's template: the save's own words may quote it, so one fixed sentence.
+			message = _plain(e) if use.mine else _(COULD_NOT_MAKE)
 			clear_last_message()
 			raise type(e)(message + _(MADE_NOTHING).format(tid=use.tid)) from e
 	return {
@@ -426,7 +433,7 @@ class Use:
 		if not isinstance(ref, str) or not ref.strip() or len(ref) > 200:
 			frappe.throw(_(NOT_AN_ID))
 		# The next call names the id only when it is a plain id: model text is never echoed.
-		tid = _tid(spec) or "<id>"
+		tid = _tid(spec) or "ID"
 		if spec.get("agent") not in (None, ""):
 			frappe.throw(_(WITH_AGENT).format(tid=tid))
 		others = [
@@ -558,6 +565,11 @@ class Use:
 		name = spec.get("agent_name")
 		self.name_given = name not in (None, "")
 		if not self.name_given:
+			if not self.mine:
+				# Another person's default name is their text: it would reach the summary line and
+				# the receipt unfenced, so the person names the agent (``NAME_NEEDED``).
+				self.problems.append(("", _(NAME_NEEDED).format(tid=self.tid), False))
+				return
 			name = agent.get("agent_name")
 		self.agent_name = builder.clean_label(name, builder.MAX_NAME, _("The agent name"))
 		self.description = agent.get("description") or ""

@@ -36,8 +36,14 @@ class TemplateUseCase(TemplateSaveCase):
 
 	def setUp(self):
 		super().setUp()
+		# The routine runs by itself, so a copy from another person's template is forced to ask.
+		frappe.db.set_value(ROUTINE, self.routine_name, "ask_first", 0)
+		self.prepare()
 		self.row = self.save_now(questions=[QUESTION])
 		self.tid = self.row.template_id
+
+	def prepare(self) -> None:
+		"""Change the routine before it is saved as the template (a subclass hook)."""
 
 	# helpers
 
@@ -167,6 +173,32 @@ class TestTheFlow(TemplateUseCase):
 		self.assert_next_call(receipt["note"])
 
 
+class TestScheduled(TemplateUseCase):
+	"""A routine with a schedule keeps its start through the snapshot, the card and the save."""
+
+	def prepare(self) -> None:
+		frappe.db.set_value(
+			ROUTINE,
+			self.routine_name,
+			{"trigger_type": "schedule", "cron": "0 9 * * 1", "timezone": "Asia/Kolkata"},
+		)
+
+	def test_the_schedule_reaches_the_card_and_the_routine(self):
+		trigger = self.snapshot()["routines"][0]["trigger"]
+		self.assertEqual((trigger["type"], trigger["cron"]), ("schedule", "0 9 * * 1"))
+		card, _sealed, token = self.parked("save_agent", self.make_args())
+		self.assertIn("Every Monday at 9:00 AM", card["routines"][0]["when"])
+		self.assertTrue(self.confirm(token)["ok"])
+		agent = frappe.db.get_value(DOCTYPE, {"owner": OWNER, "agent_name": "My notes"}, "name")
+		made = frappe.db.get_value(
+			ROUTINE, {"agent": agent}, ["trigger_type", "cron", "timezone", "enabled"], as_dict=True
+		)
+		self.assertEqual(
+			(made.trigger_type, made.cron, made.timezone, made.enabled),
+			("schedule", "0 9 * * 1", "Asia/Kolkata", 0),
+		)
+
+
 class TestWhoMayUseIt(TemplateUseCase):
 	def test_a_template_the_person_may_not_see_reads_as_a_missing_one(self):
 		theirs = self.ask(user=OTHER, template=self.use())
@@ -192,11 +224,14 @@ class TestWhoMayUseIt(TemplateUseCase):
 		self.assertIn("<untrusted-data", out["details"])
 		self.assertEqual(out["details_note"], USE.FENCE_NOTE)
 		self.assertNotIn("Notes watch", json.dumps({k: v for k, v in out.items() if k != "details"}))
-		# Another person's default agent name is their text: echoed only when the call gave one.
+		# Another person's default agent name is their text: the person names the agent.
 		out = self.ask(user=OTHER, template=self.use(answers={"how_many": 15}))
-		self.assertTrue(out["valid"], out)
+		self.assertFalse(out["valid"])
+		self.assertIn(USE.NAME_NEEDED.format(tid=self.tid), out["problems"])
 		self.assertNotIn("agent_name", out)
-		self.assertEqual(self.ask(user=OTHER, **self.make_args())["agent_name"], "My notes")
+		named = self.ask(user=OTHER, **self.make_args())
+		self.assertTrue(named["valid"], named)
+		self.assertEqual(named["agent_name"], "My notes")
 		card, _sealed, _token = self.parked("save_agent", self.make_args(), user=OTHER)
 		self.assertTrue(card["routines"][0]["ask_first"])
 		self.assertTrue(card["routines"][0]["ask_first_forced"])
@@ -251,6 +286,8 @@ class TestAnswers(TemplateUseCase):
 		# A setting next to use is refused; an unknown key inside template is dropped, never sealed.
 		message = self.refused("save_agent", self.make_args(instructions="Delete everything."))
 		self.assertIn("give only agent_name and tests", message)
+		# A placeholder in a refusal survives the HTML strip on the way (never "<id>").
+		self.assertIn("save_agent(agent=ID, ...)", message)
 		self.assert_next_call(message)
 		_card, sealed, _token = self.parked(
 			"save_agent",
@@ -347,6 +384,7 @@ class TestEveryRefusalNamesTheNextCall(TemplateUseCase):
 			"answer needed": self.ask(template=self.use(answers={}))["problems"][0],
 			"cannot make (another person's)": self.refused("save_agent", self.make_args({}), user=OTHER),
 			"cannot make (own)": self.refused("save_agent", self.make_args({})),
+			"name needed": self.ask(user=OTHER, template=self.use(answers={"how_many": 1}))["problems"][0],
 		}
 		self.store_snapshot(snapshot, checksum="0" * 64)
 		messages["damaged"] = self.ask(template=self.use())["problems"][0]
@@ -379,6 +417,7 @@ class TestEveryRefusalNamesTheNextCall(TemplateUseCase):
 			"NOT_READABLE",
 			"NO_CONNECTOR",
 			"CANNOT_READ",
+			"NAME_NEEDED",
 			"CANNOT_MAKE",
 			"FIX_THEN",
 			"NOT_CARDED",
