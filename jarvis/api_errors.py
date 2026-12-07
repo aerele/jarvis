@@ -704,7 +704,10 @@ def collect_error_log(
 #: ``tag_error_log_origin`` appends the jarvis caller in this form (and only this
 #: form, so a message that merely says "Logged from:" is not mistaken for it).
 _TAG_RE = re.compile(r'\n\nLogged from:\n  File "(apps/jarvis/jarvis/[\w./-]+)", line (\d+), in (\w+)\n?\Z')
-_TRACEBACK_HEAD = "Traceback (most recent call last)"
+#: Both Python traceback headers, matched at the start of a line: the plain one and
+#: Frappe's "Traceback with variables" (``frappe.get_traceback(with_context=True)``).
+_PY_TRACEBACK_RE = re.compile(r"^Traceback (?:with variables )?\(most recent call last\):", re.M)
+_VARS_TRACEBACK_RE = re.compile(r"^Traceback with variables \(most recent call last\):", re.M)
 
 
 def _split_tag(text: str) -> tuple[str, tuple[str, str, str] | None]:
@@ -719,7 +722,7 @@ def _split_tag(text: str) -> tuple[str, tuple[str, str, str] | None]:
 def _error_log_row(log) -> dict:
 	text = log.error or ""
 	body, tag = _split_tag(text)
-	if tag and _TRACEBACK_HEAD not in body:
+	if tag and not _PY_TRACEBACK_RE.search(body):
 		return _tagged_row(log, tag)
 	exc_class, exc_message, frames = _parse_traceback(text)
 	# A traceback AND a tag: the tag leads, inside the kept head, so the cut cannot
@@ -739,25 +742,26 @@ def _error_log_row(log) -> dict:
 	}
 
 
-#: Both Python traceback headers: the plain one and Frappe's "Traceback with
-#: variables" (``frappe.get_traceback(with_context=True)``).
-_PY_TRACEBACK_RE = re.compile(r"^Traceback (?:with variables )?\(most recent call last\):", re.M)
 _FRAME_LINE_RE = re.compile(r'^  File "[^"]*", line \d+, in ')
+_VARIABLE_LINE_RE = re.compile(r"^(\s{6,}[\w.]+) = ")
 
 
 def _drop_frame_variables(text: str) -> str:
-	"""A "Traceback with variables" without the variable lines of every frame but the
-	last two. The outer frames (``application``, ``handle``, ``execute_cmd``) and their
-	locals used to fill the whole budget, so the raising frame never left the bench.
-	A frame's own lines are its source line (4 spaces) and its variables (6 or more);
-	the exception line and chain separators start at column 0 and are kept."""
-	if "Traceback with variables" not in text:
+	"""A "Traceback with variables" with no variable values in it.
+
+	The outer frames (``application``, ``handle``, ``execute_cmd``) lose their variable
+	lines entirely: their locals used to fill the whole budget, so the raising frame
+	never left the bench. The last two frames keep the NAMES of their variables
+	(``doc = ...``), never the values: a value is data from the documents being
+	processed (a lowercase name, an address, an account note) that the regex scrubber
+	cannot be trusted to catch. A frame's own lines are its source line (4 spaces) and
+	its variables (6 or more); the exception line and chain separators start at column
+	0 and are kept."""
+	if not _VARS_TRACEBACK_RE.search(text):
 		return text
 	lines = text.split("\n")
 	starts = [i for i, line in enumerate(lines) if _FRAME_LINE_RE.match(line)]
-	if len(starts) <= 2:
-		return text
-	keep_from = starts[-2]
+	keep_from = starts[-2] if len(starts) >= 2 else (starts[0] if starts else len(lines))
 	out = []
 	in_frame = False
 	for i, line in enumerate(lines):
@@ -765,8 +769,13 @@ def _drop_frame_variables(text: str) -> str:
 			in_frame = True
 		elif not line.startswith("  "):
 			in_frame = False
-		elif in_frame and i < keep_from and line.startswith("      "):
-			continue
+		elif in_frame and line.startswith("      "):
+			if i < keep_from:
+				continue
+			named = _VARIABLE_LINE_RE.match(line)
+			if not named:
+				continue  # the rest of a multi-line value
+			line = named.group(1) + " = ..."
 		out.append(line)
 	return "\n".join(out)
 
