@@ -37,7 +37,10 @@ def propose_agent(
 	hexagon, star) and ``avatar_color`` (#rrggbb): the look.
 	``template`` (TPL-2 S2): ``{"save": true, "name", "summary", "routines", "again", "questions":
 	[{key, text, value, type}]}`` with ``agent`` saves that live agent as a site template, on a
-	card (``jarvis.agents.builder_templates``). On the routine tools ``template`` is a starter key."""
+	card (``jarvis.agents.builder_templates``); a first save needs ``name`` and ``summary``.
+	TPL-2 S3: ``{"use": <id>, "answers": {key: value}}`` with no ``agent`` makes a new draft agent
+	from a site template the person may see, routines off, on one card
+	(``jarvis.agents.builder_template_use``). On the routine tools ``template`` is a starter key."""
 	return builder.propose_agent(
 		agent=agent,
 		agent_name=agent_name,
