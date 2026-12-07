@@ -248,8 +248,33 @@ MAX_USED_IN = 20
 QUESTION_TYPES = ("number", "text", "choice", "yesno", "link")
 # Characters that hide inside a word: soft hyphen, zero-width, direction marks, BOM.
 _INVISIBLE_RE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
 # Any ``{{...}}`` span (a question, ``{{today}}``, ``{{person.x}}``): never matched as a value.
-ANY_PLACEHOLDER_RE = re.compile(r"\{\{.*?\}\}", re.S)
+# A scanner, not ``\{\{.*?\}\}``: that regex re-reads the whole tail for every unclosed ``{{`` (quadratic).
+# Same spans: from a ``{{`` to the first ``}}`` after it, so ``{{today-{{ask.k}}}}`` is
+# ``{{today-{{ask.k}}`` and a stray ``}}`` is left over.
+def placeholder_spans(text: str) -> list[tuple[int, int]]:
+	spans, pos = [], 0
+	while (start := text.find("{{", pos)) >= 0:
+		close = text.find("}}", start + 2)
+		if close < 0:
+			break  # no ``}}`` left, so no later ``{{`` can close either
+		spans.append((start, close + 2))
+		pos = close + 2
+	return spans
+
+
+def blank_placeholders(text: str) -> str:
+	"""``text`` with every placeholder span replaced by one space."""
+	parts, last = [], 0
+	for start, end in placeholder_spans(text):
+		parts += [text[last:start], " "]
+		last = end
+	parts.append(text[last:])
+	return "".join(parts)
+
+
 # Phone versus amount (TB6): how the portable check reads a NUMBER (not a boolean).
 # NUMERIC: a count or an amount (``limit``, ``money_cap``, the run caps, a filter on a Currency,
 #   Float, Int, Long Int or Percent field, a default that stands only there): only a number of

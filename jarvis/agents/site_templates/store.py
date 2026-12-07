@@ -801,7 +801,7 @@ def _stands(value, leaf, where: str) -> bool:
 		if isinstance(value, str):
 			return strip.fold(value) in _shown_number(leaf)
 		return leaf == value
-	text = strip.fold(strip.ANY_PLACEHOLDER_RE.sub(" ", leaf))
+	text = strip.fold(strip.blank_placeholders(leaf))
 	if isinstance(value, str):
 		return strip.fold(value) in text
 	if last == "cron" or strip._DATE_RE.match(leaf.strip()):
