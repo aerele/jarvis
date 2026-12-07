@@ -25,6 +25,7 @@ import json
 import math
 import re
 import secrets
+import unicodedata
 from contextlib import contextmanager
 
 import frappe
@@ -92,6 +93,47 @@ NOT_A_VALUE = ("format", "*_enabled", "skip_holidays", "max_items", "max_model_c
 # purpose (a 1 in 65,536 chance per name; the unique index refuses a clash and the save tries
 # one new suffix).
 ID_SUFFIX_BYTES = 2
+# S3 review F3: a stored text holds none of these Unicode categories (control, format, surrogate,
+# private use, unassigned), except a line break, a tab or a carriage return in long text. Format
+# (Cf) includes the zero-width joiners some scripts and emoji use: refused too, on purpose
+# (strict, one place to relax). Checked at save and on every read of a template (S3).
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+ALLOWED_CONTROLS = frozenset("\n\t\r")
+HIDDEN_TEXT = "The template holds hidden characters at {0}. Take them out, then save it again."
+# A one-line text of the template (no line break there either): titles, names, a start setting.
+ONE_LINE_PLACES = (
+	"agent.agent_name",
+	"skills.*.name",
+	"routines.*.title",
+	"routines.*.trigger.*",
+	"routines.*.steps.*.step",
+	"routines.*.steps.*.out",
+	"routines.*.steps.*.label",
+	"questions.*.default",
+)
+# S3 review F5: places where only text fits. A number or yes or no question that stands there as
+# the WHOLE value would put a number or a boolean into a text field when an agent is made.
+TEXT_ONLY_PLACES = (
+	"agent.agent_name",
+	"agent.description",
+	"agent.instructions",
+	"skills.*.name",
+	"skills.*.description",
+	"skills.*.body",
+	"routines.*.title",
+	"routines.*.trigger.cron",
+	"routines.*.trigger.timezone",
+	"routines.*.trigger.holiday_list",
+	"routines.*.trigger.event_doctype",
+	"routines.*.trigger.event",
+	"routines.*.steps.*.label",
+)
+NOT_TEXT_QUESTION = (
+	"The question {key} is a {kind} question, but it stands alone in {where}, where only text "
+	"fits. Make it a text question, or put words around it."
+)
+# S3 review F9: at most this many app actions on a template's agent.
+MAX_CONNECTOR_ACTIONS = 50
 
 
 # --------------------------------------------------------------------------- #
@@ -388,11 +430,13 @@ def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "") -
 			)
 		)
 	check_numbers(snapshot)
+	check_hidden(snapshot)
 	_check_agent(snapshot.get("agent") or {})
 	_check_skills(snapshot.get("skills") or [])
 	_check_questions(snapshot.get("questions") or [])
 	_check_placeholders(snapshot)
 	_check_question_places(snapshot)
+	_check_text_slots(snapshot)
 	_check_routines(snapshot.get("routines") or [], snapshot.get("questions") or [])
 	found = findings(snapshot, template_name, summary)
 	if found:
@@ -430,7 +474,10 @@ def _check_agent(agent: dict) -> None:
 			not isinstance(values, list) or not all(strip.shape_ok(place, v) for v in values)
 		):
 			frappe.throw(_("The agent's {0} must be a list of plain keys.").format(key))
-	for row in agent.get("connector_actions") or []:
+	actions = agent.get("connector_actions")
+	if actions is not None and (not isinstance(actions, list) or len(actions) > MAX_CONNECTOR_ACTIONS):
+		frappe.throw(_("A template can hold at most {0} app actions.").format(MAX_CONNECTOR_ACTIONS))
+	for row in actions or []:
 		if not (
 			strip.shape_ok(("agent", "connector_actions", "*", "app"), row.get("app"))
 			and strip.shape_ok(("agent", "connector_actions", "*", "action"), row.get("action"))
@@ -507,6 +554,51 @@ def _check_label(value: str, label: str) -> None:
 		frappe.throw(_(PLAIN_WORDS).format(label))
 	if "<" in value or ">" in value:
 		frappe.throw(_(NO_ANGLES).format(label))
+
+
+def check_hidden(snapshot: dict) -> None:
+	"""F3: no hidden character in any text of the template (every string and every dict key):
+	no control, format, surrogate, private-use or unassigned character, and no line break in a
+	one-line place. Refused, never changed: a change would break the checksum and the seal."""
+	for where, value in strip.leaves(snapshot):
+		if isinstance(value, str) and hidden_in(value, one_line=_one_line_place(where)):
+			frappe.throw(_(HIDDEN_TEXT).format(escape_html(where)))
+
+
+def hidden_in(text: str, *, one_line: bool = False) -> bool:
+	"""Whether ``text`` holds a character a person cannot see (``HIDDEN_CATEGORIES``); a line
+	break, tab or carriage return counts too when ``one_line``."""
+	for ch in text:
+		if ch in ALLOWED_CONTROLS:
+			if one_line:
+				return True
+			continue
+		if unicodedata.category(ch) in HIDDEN_CATEGORIES:
+			return True
+	return False
+
+
+def _one_line_place(where: str) -> bool:
+	return any(fnmatch.fnmatchcase(where, p) for p in ONE_LINE_PLACES)
+
+
+def _check_text_slots(snapshot: dict) -> None:
+	"""F5: a number or yes or no question never stands alone where only text fits."""
+	kinds = {q.get("key"): q.get("type") for q in snapshot.get("questions") or []}
+	asks = strip.ask_places(strip.texts_of(snapshot))
+	for key, places in asks.items():
+		kind = kinds.get(key)
+		if kind not in ("number", "yesno"):
+			continue
+		for where, whole in places:
+			if whole and any(fnmatch.fnmatchcase(where, p) for p in TEXT_ONLY_PLACES):
+				frappe.throw(
+					_(NOT_TEXT_QUESTION).format(
+						key=escape_html(key),
+						kind=_("number") if kind == "number" else _("yes or no"),
+						where=escape_html(where),
+					)
+				)
 
 
 def check_numbers(snapshot: dict) -> None:
