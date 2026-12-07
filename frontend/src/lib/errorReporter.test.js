@@ -14,6 +14,7 @@ import {
 	install,
 	vueErrorHandler,
 	markStaleChunkReload,
+	markStaleChunkOffline,
 	reportStaleChunkUnrecovered,
 	STALE_CHUNK_UNRECOVERED,
 	_resetForTests,
@@ -117,20 +118,45 @@ test("a stale tab's chunk failures are dropped while the router reloads it", asy
 	assert.equal(calls.length, 0, "nothing queued -> no POST");
 });
 
-test("a stale tab the router declined to reload is reported once, as unrecovered", async () => {
+test("a stale tab the router declined to reload: each failure is reported once, as unrecovered", async () => {
 	const calls = installFetch("ok");
-	reportStaleChunkUnrecovered({ error_class: "Error", message: STALE_CSS });
+	reportStaleChunkUnrecovered({
+		error_class: "Error",
+		message: `Stale chunk not reloaded (same_build): ${STALE_CSS}`,
+	});
 	// The same failure then surfaces through vue-router and the global handlers.
-	report({ error_code: "vue", message: UNRESOLVED });
+	report({ error_code: "unhandledrejection", message: STALE_CSS });
+	// A different missing file later in the page's life is its own report.
 	report({ error_code: "unhandledrejection", message: STALE_JS });
-	reportStaleChunkUnrecovered({ message: STALE_JS });
+	reportStaleChunkUnrecovered({ message: `Stale chunk not reloaded (same_build): ${STALE_JS}` });
 	await flush();
 	assert.equal(calls.length, 1);
-	assert.equal(calls[0].body.errors.length, 1, "one report per page load");
-	const [e] = calls[0].body.errors;
-	assert.equal(e.error_code, STALE_CHUNK_UNRECOVERED);
-	assert.equal(e.error_code, "stale_chunk_unrecovered");
-	assert.equal(e.message, STALE_CSS);
+	const sent = calls[0].body.errors;
+	assert.deepEqual(
+		sent.map((e) => e.error_code),
+		[STALE_CHUNK_UNRECOVERED, STALE_CHUNK_UNRECOVERED]
+	);
+	assert.equal(sent[0].error_code, "stale_chunk_unrecovered");
+	assert.match(sent[0].message, /same_build.*Chat-x1\.css/);
+	assert.equal(sent[1].message, STALE_JS);
+	// Still once per page load after a flush (which clears the ordinary dedupe).
+	report({ error_code: "unhandledrejection", message: STALE_CSS });
+	await flush();
+	assert.equal(calls.length, 1, "nothing new queued -> no second POST");
+});
+
+test("a stale tab's chunk failures while offline are dropped, other errors are not", async () => {
+	const calls = installFetch("ok");
+	markStaleChunkOffline();
+	report({ error_code: "unhandledrejection", message: STALE_CSS });
+	report({ error_code: "unhandledrejection", message: STALE_JS });
+	report({ error_code: "vue", message: "boom" });
+	await flush();
+	assert.equal(calls.length, 1);
+	assert.deepEqual(
+		calls[0].body.errors.map((e) => e.message),
+		["boom"]
+	);
 });
 
 test("with no reload under way, a missing stylesheet and an unresolved route are reported", async () => {

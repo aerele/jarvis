@@ -7,6 +7,7 @@ vi.mock("@/lib/holidayWorn", () => ({ isHolidayLoading: () => state.loading }));
 vi.mock("@/lib/holidayScenes", () => ({ isSceneLoading: () => state.sceneLoading }));
 const reporter = vi.hoisted(() => ({
 	markStaleChunkReload: vi.fn(),
+	markStaleChunkOffline: vi.fn(),
 	reportStaleChunkUnrecovered: vi.fn(),
 }));
 vi.mock("@/lib/errorReporter", () => reporter);
@@ -17,6 +18,7 @@ import {
 	isHolidayChunk,
 	isHolidayPreloadError,
 	recoverFromStaleChunk,
+	noteRecoveryLanding,
 	currentEntry,
 	RELOAD_STAMP,
 	_resetReloadForTests,
@@ -147,6 +149,7 @@ describe("stale chunk reload guard", () => {
 	beforeEach(() => {
 		_resetReloadForTests();
 		reporter.markStaleChunkReload.mockClear();
+		reporter.markStaleChunkOffline.mockClear();
 		reporter.reportStaleChunkUnrecovered.mockClear();
 		store = {};
 		storage = {
@@ -155,65 +158,130 @@ describe("stale chunk reload guard", () => {
 				store[k] = String(v);
 			},
 		};
-		location = { pathname: "/jarvis/c/1", search: "", hash: "", assign: vi.fn() };
+		location = {
+			pathname: "/jarvis/c/1",
+			search: "",
+			hash: "",
+			assign: vi.fn(),
+			reload: vi.fn(),
+		};
 	});
 
-	// One page load: a fresh module state (the reload flag is per page), the same tab storage.
-	function pageLoad({ entry, at, online = true }) {
+	const loads = () => location.assign.mock.calls.length + location.reload.mock.calls.length;
+
+	// One page load in the same tab: the router boots at `at` (recording a recovery
+	// landing), the module state is fresh (the reload flag is per page), and the returned
+	// function is a stale chunk failure at `failAt`.
+	function pageLoad({ entry, at, failAt = at, online = true }) {
 		_resetReloadForTests();
-		return (target = "/macros") =>
-			recoverFromStaleChunk(target, CHROME_ROUTE, {
-				storage,
-				location,
-				navigator: { onLine: online },
-				entry,
-				now: () => at,
-			});
+		const env = (t) => ({
+			storage,
+			location,
+			navigator: { onLine: online },
+			entry,
+			now: () => t,
+		});
+		noteRecoveryLanding(env(at));
+		return (target = "/macros") => recoverFromStaleChunk(target, CHROME_ROUTE, env(failAt));
 	}
 
 	it("reloads a stale tab once onto the new build, stamping the build it left", () => {
 		expect(pageLoad({ entry: BUILD_A, at: T0 })()).toBe(true);
 		expect(location.assign).toHaveBeenCalledTimes(1);
 		expect(location.assign).toHaveBeenCalledWith("/jarvis/macros");
-		expect(JSON.parse(store[RELOAD_STAMP])).toEqual({ at: T0, entry: BUILD_A });
+		expect(JSON.parse(store[RELOAD_STAMP])).toEqual({ at: T0, from: BUILD_A });
 		expect(reporter.markStaleChunkReload).toHaveBeenCalledTimes(1);
 		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
 	});
 
-	it("declines when the reload brought back the same build, however slow the page", () => {
-		// The file is really missing (a half-finished build): reloading again would loop.
-		// The page took a minute to fail again, far past the old 15 s window.
+	it("the page the reload brings up records the build it actually loaded", () => {
 		pageLoad({ entry: BUILD_A, at: T0 })();
-		expect(pageLoad({ entry: BUILD_A, at: T0 + 60_000 })()).toBe(false);
-		expect(location.assign).toHaveBeenCalledTimes(1);
+		pageLoad({ entry: BUILD_B, at: T0 + 2_000 });
+		expect(JSON.parse(store[RELOAD_STAMP])).toEqual({
+			at: T0,
+			from: BUILD_A,
+			entry: BUILD_B,
+			landed: T0 + 2_000,
+		});
+		// Only once: a later page load in the tab is not a recovery landing.
+		pageLoad({ entry: BUILD_B, at: T0 + 90_000 });
+		expect(JSON.parse(store[RELOAD_STAMP]).landed).toBe(T0 + 2_000);
+	});
+
+	it("declines when the reload landed on the same build and it fails again", () => {
+		// The file is really missing (a half-finished build): reloading again would loop.
+		// The page took a minute to fail again, far past the 15 s window.
+		pageLoad({ entry: BUILD_A, at: T0 })();
+		expect(pageLoad({ entry: BUILD_A, at: T0 + 2_000, failAt: T0 + 60_000 })()).toBe(false);
+		expect(loads()).toBe(1);
 		expect(reporter.reportStaleChunkUnrecovered).toHaveBeenCalledTimes(1);
 		const ctx = reporter.reportStaleChunkUnrecovered.mock.calls[0][0];
 		expect(ctx.message).toMatch(/same_build/);
 		expect(ctx.message).toMatch(/MacrosView-AbC123\.js/);
 	});
 
-	it("reloads again once a newer build was deployed", () => {
+	it("declines on a new build that is itself missing the file, with no extra reload", () => {
+		// Tab on A, deploy B lacks the chunk: the one reload lands on B and B fails after
+		// 30 s. B is the build the reload brought, so a second reload would not help.
 		pageLoad({ entry: BUILD_A, at: T0 })();
-		expect(pageLoad({ entry: BUILD_B, at: T0 + 60_000 })()).toBe(true);
-		expect(location.assign).toHaveBeenCalledTimes(2);
-		expect(JSON.parse(store[RELOAD_STAMP]).entry).toBe(BUILD_B);
+		expect(pageLoad({ entry: BUILD_B, at: T0 + 2_000, failAt: T0 + 30_000 })()).toBe(false);
+		expect(loads()).toBe(1);
+		expect(reporter.reportStaleChunkUnrecovered.mock.calls[0][0].message).toMatch(
+			/same_build/
+		);
+	});
+
+	it("a tab that reloaded on a transient failure recovers again after a later deploy", () => {
+		// No deploy: the reload landed on A again and A worked. An hour later B ships and
+		// the tab, still on A, is now really stale.
+		pageLoad({ entry: BUILD_A, at: T0 })();
+		expect(pageLoad({ entry: BUILD_A, at: T0 + 2_000, failAt: T0 + 3_600_000 })()).toBe(true);
+		expect(loads()).toBe(2);
+		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
+	});
+
+	it("without a recorded landing, compares with the build the reload left", () => {
+		const fail = (entry) => {
+			store[RELOAD_STAMP] = JSON.stringify({ at: T0, from: BUILD_A });
+			_resetReloadForTests();
+			return recoverFromStaleChunk("/macros", CHROME_ROUTE, {
+				storage,
+				location,
+				navigator: { onLine: true },
+				entry,
+				now: () => T0 + 60_000,
+			});
+		};
+		expect(fail(BUILD_A)).toBe(false);
+		expect(fail(BUILD_B)).toBe(true);
 	});
 
 	it("keeps the 15 s window as a second bound", () => {
-		pageLoad({ entry: BUILD_A, at: T0 })();
-		expect(pageLoad({ entry: BUILD_B, at: T0 + 5_000 })()).toBe(false);
+		store[RELOAD_STAMP] = JSON.stringify({ at: T0, from: BUILD_A });
+		_resetReloadForTests();
+		const fail = (entry, t) =>
+			recoverFromStaleChunk("/macros", CHROME_ROUTE, {
+				storage,
+				location,
+				navigator: { onLine: true },
+				entry,
+				now: () => t,
+			});
+		expect(fail(BUILD_B, T0 + 5_000)).toBe(false);
 		// No entry to compare (and an older build's bare-number stamp): time alone decides.
 		store[RELOAD_STAMP] = String(T0);
-		expect(pageLoad({ entry: "", at: T0 + 5_000 })()).toBe(false);
-		expect(pageLoad({ entry: "", at: T0 + 20_000 })()).toBe(true);
-		expect(location.assign).toHaveBeenCalledTimes(2);
+		expect(fail("", T0 + 5_000)).toBe(false);
+		expect(fail("", T0 + 20_000)).toBe(true);
+		expect(loads()).toBe(1);
 	});
 
 	it("declines offline, without stamping or reporting a stale build", () => {
 		expect(pageLoad({ entry: BUILD_A, at: T0, online: false })()).toBe(false);
-		expect(location.assign).not.toHaveBeenCalled();
+		expect(loads()).toBe(0);
 		expect(store[RELOAD_STAMP]).toBeUndefined();
 		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
+		// The reporter is told, so the outage's chunk failures are not sent on reconnect.
+		expect(reporter.markStaleChunkOffline).toHaveBeenCalledTimes(1);
 		// Back online, the same tab still recovers.
 		expect(pageLoad({ entry: BUILD_A, at: T0 + 1_000 })()).toBe(true);
 	});
@@ -223,7 +291,7 @@ describe("stale chunk reload guard", () => {
 			throw new Error("QuotaExceededError");
 		};
 		expect(pageLoad({ entry: BUILD_A, at: T0 })()).toBe(false);
-		expect(location.assign).not.toHaveBeenCalled();
+		expect(loads()).toBe(0);
 		expect(reporter.reportStaleChunkUnrecovered.mock.calls[0][0].message).toMatch(
 			/no_storage/
 		);
@@ -232,13 +300,13 @@ describe("stale chunk reload guard", () => {
 	it("never loops across repeated errors on a build whose file is gone", () => {
 		let at = T0;
 		for (let load = 0; load < 5; load++) {
-			const recover = pageLoad({ entry: BUILD_A, at });
+			const recover = pageLoad({ entry: BUILD_A, at, failAt: at + 50_000 });
 			// Several failures per page (vite:preloadError, then router.onError).
 			recover();
 			recover("/files");
-			at += 120_000;
+			at += 60_000;
 		}
-		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(loads()).toBe(1);
 		expect(reporter.markStaleChunkReload).toHaveBeenCalledTimes(1);
 	});
 
@@ -246,13 +314,21 @@ describe("stale chunk reload guard", () => {
 		const recover = pageLoad({ entry: BUILD_A, at: T0 });
 		expect(recover()).toBe(true);
 		expect(recover("/files")).toBe(true);
-		expect(location.assign).toHaveBeenCalledTimes(1);
+		expect(loads()).toBe(1);
 		expect(reporter.reportStaleChunkUnrecovered).not.toHaveBeenCalled();
 	});
 
-	it("reloads the current page when no target is known, under the /jarvis base", () => {
+	it("reloads the current page when no target is known", () => {
 		pageLoad({ entry: BUILD_A, at: T0 })(null);
-		expect(location.assign).toHaveBeenCalledWith("/jarvis/c/1");
+		expect(location.reload).toHaveBeenCalledTimes(1);
+		expect(location.assign).not.toHaveBeenCalled();
+	});
+
+	it("reloads instead of assigning when the target differs only by its hash", () => {
+		// assign() to the same path with another hash only scrolls: the tab would stay stale.
+		pageLoad({ entry: BUILD_A, at: T0 })("/c/1#overview");
+		expect(location.reload).toHaveBeenCalledTimes(1);
+		expect(location.assign).not.toHaveBeenCalled();
 	});
 
 	it("reads the entry from the page's module script", () => {
@@ -277,6 +353,8 @@ describe("router wiring", () => {
 			/recoverFromStaleChunk\(\(to && to\.fullPath\) \|\| _pendingTarget, error\)/
 		);
 		expect(src).not.toMatch(/location\.assign/);
+		// The page a recovery reload brings up records its build before any route loads.
+		expect(src).toMatch(/^noteRecoveryLanding\(\);$/m);
 		// One listener only: a second, unguarded one would reload the page anyway.
 		expect(src.match(/addEventListener\(\s*"vite:preloadError"/g).length).toBe(1);
 	});

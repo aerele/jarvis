@@ -3,6 +3,7 @@ import { isWorkspaceReady } from "@/onboarding/readiness.js";
 import {
 	createPreloadErrorHandler,
 	isChunkLoadError as _isChunkLoadError,
+	noteRecoveryLanding,
 	recoverFromStaleChunk,
 } from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
@@ -343,7 +344,9 @@ window.addEventListener("hashchange", applyLegacyHash);
 
 // ── Recover from a stale SPA tab after a deploy ──────────────────────────────
 // One full-page load of the intended path, at most once per build: see
-// recoverFromStaleChunk in router/preloadGuard.js.
+// recoverFromStaleChunk in router/preloadGuard.js. This page may be the result of such a
+// reload: record the build it loaded before any route can fail.
+noteRecoveryLanding();
 router.onError((error, to) => {
 	if (_isChunkLoadError(error)) {
 		// Prefer the router's own `to`, but fall back to the target recorded in

@@ -2,7 +2,11 @@
 // can be tested without loading every view.
 import { isHolidayLoading } from "@/lib/holidayWorn";
 import { isSceneLoading } from "@/lib/holidayScenes";
-import { markStaleChunkReload, reportStaleChunkUnrecovered } from "@/lib/errorReporter";
+import {
+	markStaleChunkOffline,
+	markStaleChunkReload,
+	reportStaleChunkUnrecovered,
+} from "@/lib/errorReporter";
 
 // A file name in the message that belongs to the holiday art chunk (`holiday-*.js`).
 export function isHolidayChunk(err) {
@@ -40,12 +44,16 @@ export function isChunkLoadError(err) {
 // of the intended path, so the browser pulls the fresh index and chunks.
 //
 // The loop bound is the build, not the clock. Before reloading, the guard stamps the
-// entry script the tab runs (the hashed index-*.js) in sessionStorage. If a later failure
-// finds the same entry in the stamp, the reload already fetched this index: the tab is not
-// stale, the file is really missing (a half-finished build), and reloading again would
-// loop. The old 15 s window stays as a second bound, for a page whose entry cannot be read.
+// entry script the tab ran (the hashed index-*.js) in sessionStorage; the page that the
+// reload brings up records, at boot, the entry it actually loaded (noteRecoveryLanding).
+// If that page then fails the same way within SAME_BUILD_WINDOW_MS, the reload did not
+// help: the file is really missing from the build being served (a half-finished build),
+// and reloading again would loop. The window lets a tab that reloaded on a transient
+// failure recover again later, once a real deploy makes it stale. The 15 s window stays
+// as a second bound, the only one when the entry cannot be read.
 export const RELOAD_STAMP = "jarvis:stale-chunk-reload-at";
 export const RELOAD_WINDOW_MS = 15000;
+export const SAME_BUILD_WINDOW_MS = 5 * 60 * 1000;
 
 let _reloading = false;
 
@@ -59,7 +67,24 @@ export function currentEntry(doc = globalThis.document) {
 	}
 }
 
-// {at, entry}; a bare number is the stamp an older build wrote (time only).
+function _env(env) {
+	let storage = env.storage;
+	try {
+		storage = storage || globalThis.sessionStorage; // the getter throws in a sandboxed frame
+	} catch {
+		storage = null;
+	}
+	return {
+		storage,
+		location: env.location || globalThis.location,
+		nav: "navigator" in env ? env.navigator : globalThis.navigator,
+		entry: "entry" in env ? env.entry : currentEntry(),
+		now: env.now ? env.now() : Date.now(),
+	};
+}
+
+// {at, from} while a reload is on its way, {at, from, entry, landed} once its page booted;
+// a bare number is the stamp an older build wrote (time only).
 function readStamp(storage) {
 	const raw = storage.getItem(RELOAD_STAMP);
 	if (!raw) return null;
@@ -69,9 +94,24 @@ function readStamp(storage) {
 	} catch {
 		return null;
 	}
-	if (typeof value === "number") return { at: value, entry: "" };
+	if (typeof value === "number") return { at: value };
 	if (!value || typeof value !== "object") return null;
-	return { at: Number(value.at) || 0, entry: String(value.entry || "") };
+	return value;
+}
+
+/**
+ * At boot: if this page is the result of a recovery reload, record the entry it loaded,
+ * so a failure on it is compared with the build the reload actually brought.
+ */
+export function noteRecoveryLanding(env = {}) {
+	const { storage, entry, now } = _env(env);
+	try {
+		const stamp = readStamp(storage);
+		if (!stamp || !stamp.from || stamp.landed) return;
+		storage.setItem(RELOAD_STAMP, JSON.stringify({ ...stamp, entry, landed: now }));
+	} catch {
+		// No storage: recoverFromStaleChunk declines on its own.
+	}
 }
 
 // Why a reload would not help, or "" when it would.
@@ -85,7 +125,10 @@ function declineReason({ storage, nav, entry, now }) {
 		return "no_storage";
 	}
 	if (!stamp) return "";
-	if (entry && stamp.entry === entry) return "same_build";
+	// The build the last reload brought (or left, if its landing was not recorded).
+	const reloadedTo = stamp.landed ? stamp.entry : stamp.from;
+	const since = Number(stamp.landed || stamp.at) || 0;
+	if (entry && reloadedTo === entry && now - since < SAME_BUILD_WINDOW_MS) return "same_build";
 	if (stamp.at && now - stamp.at < RELOAD_WINDOW_MS) return "recent_reload";
 	return "";
 }
@@ -102,36 +145,29 @@ function declineReason({ storage, nav, entry, now }) {
 export function recoverFromStaleChunk(targetFullPath, error, env = {}) {
 	// A second failure while the first one's reload is under way: nothing more to do.
 	if (_reloading) return true;
-	let storage = env.storage;
-	try {
-		storage = storage || globalThis.sessionStorage; // the getter throws in a sandboxed frame
-	} catch {
-		storage = null;
-	}
-	const location = env.location || globalThis.location;
-	const nav = "navigator" in env ? env.navigator : globalThis.navigator;
-	const entry = "entry" in env ? env.entry : currentEntry();
-	const now = env.now ? env.now() : Date.now();
+	const { storage, location, nav, entry, now } = _env(env);
 
 	let reason = declineReason({ storage, nav, entry, now });
 	if (!reason) {
 		try {
-			storage.setItem(RELOAD_STAMP, JSON.stringify({ at: now, entry }));
+			storage.setItem(RELOAD_STAMP, JSON.stringify({ at: now, from: entry }));
 		} catch {
 			// No stamp means no bound: a missing file would reload forever.
 			reason = "no_storage";
 		}
 	}
+	if (reason === "offline") {
+		// Not a stale build; the failures of this outage are network noise.
+		markStaleChunkOffline();
+		return false;
+	}
 	if (reason) {
-		// Offline is not a stale build; the failure surfaces as a network error.
-		if (reason !== "offline") {
-			const msg = String((error && (error.message || error)) || "");
-			reportStaleChunkUnrecovered({
-				error_class: (error && error.name) || "ChunkLoadError",
-				message: `Stale chunk not reloaded (${reason}): ${msg}`,
-				stack: error && error.stack,
-			});
-		}
+		const msg = String((error && (error.message || error)) || "");
+		reportStaleChunkUnrecovered({
+			error_class: (error && error.name) || "ChunkLoadError",
+			message: `Stale chunk not reloaded (${reason}): ${msg}`,
+			stack: error && error.stack,
+		});
 		return false;
 	}
 
@@ -142,7 +178,9 @@ export function recoverFromStaleChunk(targetFullPath, error, env = {}) {
 	const url = path.startsWith("/jarvis")
 		? path
 		: "/jarvis" + (path.startsWith("/") ? path : "/" + path);
-	location.assign(url);
+	// assign() to a URL that differs only by its hash does not load the page.
+	if (url.split("#")[0] === location.pathname + location.search) location.reload();
+	else location.assign(url);
 	return true;
 }
 
