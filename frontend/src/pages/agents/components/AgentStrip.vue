@@ -38,8 +38,8 @@
 						off(a)
 							? `${a.agent_name} (off)`
 							: a.draft && a.is_owner
-								? `${a.agent_name} (draft)`
-								: a.agent_name
+							? `${a.agent_name} (draft)`
+							: a.agent_name
 					"
 				>
 					<Button
@@ -69,13 +69,14 @@
 				@click="emit('create')"
 			/>
 		</Tooltip>
+		<Button class="shrink-0" variant="ghost" label="Templates" @click="emit('templates')" />
 	</div>
 </template>
 
 <script setup>
 // The agents of the Agents page as one horizontal strip under the page header: each agent is
 // its face (the name in a Tooltip), the selected one a pill with its name, tinted in its own
-// colour, and New agent at the end. A turned-off agent sleeps. The app sidebar stays the only
+// colour, and New agent and Templates at the end. A turned-off agent sleeps. The app sidebar stays the only
 // side navigation.
 import { Badge, Button, Tooltip } from "frappe-ui";
 import AgentAvatar from "./AgentAvatar.vue";
@@ -107,5 +108,5 @@ defineProps({
 	disabled: { type: Boolean, default: false },
 	disabledReason: { type: String, default: "" },
 });
-const emit = defineEmits(["select", "create"]);
+const emit = defineEmits(["select", "create", "templates"]);
 </script>

@@ -25,6 +25,7 @@
 					:disabled-reason="roster.limitReason.value"
 					@select="pick"
 					@create="createOpen = true"
+					@templates="router.push({ name: 'AgentsTemplates' })"
 				/>
 				<Tooltip v-if="current" text="Agent panel">
 					<Button

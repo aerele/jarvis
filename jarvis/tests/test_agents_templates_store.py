@@ -1189,6 +1189,8 @@ class TestApi(TemplateCase):
 		"mine",
 		"owner",
 		"by",
+		"may_export",
+		"may_remove",
 		"counts",
 	}
 
@@ -1217,6 +1219,22 @@ class TestApi(TemplateCase):
 				"findings",
 			},
 		)
+
+	def test_card_flags_follow_the_endpoint_rules(self):
+		# may_export and may_remove are the answers the export and remove endpoints would give
+		# this person: System Manager exports, a Jarvis admin removes, the owner does neither.
+		doc = self.make()
+		self.share(doc.name, [{"principal_type": "User", "principal": SM_USER}])
+		with _as(OWNER):
+			card = api.list_templates()["data"][0]
+		self.assertFalse(card["may_export"])
+		self.assertFalse(card["may_remove"])
+		with _as(SM_USER):
+			card = api.list_templates()["data"][0]
+			got = api.get_template(doc.name)["data"]
+		self.assertTrue(card["may_export"])
+		self.assertTrue(card["may_remove"])
+		self.assertTrue(got["may_export"] and got["may_remove"])
 
 	def test_set_access_and_delete_shapes(self):
 		doc = self.make()

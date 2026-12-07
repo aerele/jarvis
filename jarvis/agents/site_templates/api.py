@@ -18,7 +18,7 @@ from frappe.utils import cint, get_fullname
 from jarvis.agents import access as agent_access
 from jarvis.agents.site_templates import sharing, store, strip
 from jarvis.chat import user_agents
-from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
+from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
 TEMPLATE = sharing.TEMPLATE
 # Shown on every TemplateView (F5): the portable check is best effort.
@@ -166,6 +166,10 @@ def _card(row, *, mine: bool) -> dict:
 		"mine": mine,
 		"owner": row.owner,
 		"by": get_fullname(row.owner),
+		# Pure flags from the checks the endpoints already make (no new rule): the screen
+		# shows Export and Remove only when the endpoint would allow them.
+		"may_export": store.can_export(frappe.session.user),
+		"may_remove": has_jarvis_admin_access(frappe.session.user),
 		"counts": {
 			"skills": len(snapshot.get("skills") or []),
 			"routines": len(snapshot.get("routines") or []),

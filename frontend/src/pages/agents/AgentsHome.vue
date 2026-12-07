@@ -5,11 +5,14 @@
 				<Breadcrumbs :items="[{ label: 'Agents', route: { name: 'AgentsList' } }]" />
 			</template>
 			<template #right-header>
-				<Button
-					label="Marketplace"
-					iconLeft="shopping-bag"
-					@click="router.push({ name: 'AgentsMarketplace' })"
-				/>
+				<div class="flex items-center gap-2">
+					<Button label="Templates" @click="router.push({ name: 'AgentsTemplates' })" />
+					<Button
+						label="Marketplace"
+						iconLeft="shopping-bag"
+						@click="router.push({ name: 'AgentsMarketplace' })"
+					/>
+				</div>
 			</template>
 		</LayoutHeader>
 		<AgentsPauseBar v-if="!loading && limits.feature_enabled" />
@@ -92,6 +95,7 @@
 				:disabled-reason="limitReason"
 				@select="open"
 				@create="openCreate()"
+				@templates="router.push({ name: 'AgentsTemplates' })"
 			/>
 			<div
 				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"

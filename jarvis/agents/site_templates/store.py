@@ -758,11 +758,16 @@ def remove(user: str, name: str) -> None:
 	doc.delete(ignore_permissions=True, delete_permanently=True)
 
 
+def can_export(user: str) -> bool:
+	"""The role half of ``may_export``, for the ``may_export`` flag on a TemplateCard."""
+	return EXPORT_ROLE in frappe.get_roles(user)
+
+
 def may_export(name, user: str) -> frappe._dict:
 	"""The template's row when ``user`` may export it: they can read it (else ``NOT_FOUND``)
 	and hold ``EXPORT_ROLE``. One function to change the rule."""
 	row = readable_row(name, user)
-	if EXPORT_ROLE not in frappe.get_roles(user):
+	if not can_export(user):
 		frappe.throw(_(EXPORT_REFUSED), frappe.PermissionError)
 	return row
 
