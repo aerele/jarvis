@@ -239,7 +239,7 @@ def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> Qu
 
 	# Step 7: execute.
 	limit = int(spec.get("limit") or DEFAULT_LIMIT)
-	rows = q.limit(limit + 1).run(as_dict=True)
+	rows = _run_compiled(q.limit(limit + 1), spec)
 	more_rows = len(rows) > limit
 	partial = more_rows and not spec.get("limit")
 	rows = rows[:limit]
@@ -289,6 +289,60 @@ def _execute_query(spec: dict, *, confirm_large: bool, model_output: bool) -> Qu
 	return QueryRun(result, more_rows)
 
 
+# MariaDB refusals of SQL the compiler built from a valid-looking spec: a compiler gap,
+# not something the model can see in the raw error. Person-readable advice per code.
+_DB_REFUSALS = {
+	1064: (
+		"The database could not read the query this spec builds (MariaDB error 1064). "
+		"Simplify it: fewer computed columns or nested functions, or split it into two queries."
+	),
+	1111: (
+		"The database refused this query (MariaDB error 1111, an aggregate used where it is "
+		"not allowed). A total such as sum or count cannot be filtered in 'where' or nested "
+		"inside another aggregate: filter on it in 'having' instead."
+	),
+}
+
+# Spec keys whose string values are names (operators, functions, fields, doctypes,
+# aliases), and lists whose strings are field references. Every other scalar in a spec
+# can be a value from the person's data and is logged only by its type.
+_SHAPE_NAME_KEYS = frozenset(
+	{"op", "agg", "fn", "dir", "type", "field", "$field", "from", "doctype", "alias", "as", "distinct"}
+)
+_SHAPE_REF_LISTS = frozenset({"select", "group_by", "order_by"})
+
+
+def _spec_shape(node: Any, key: str | None = None) -> Any:
+	"""``node`` with its structure, keys and names kept and every value replaced by its
+	type, so a refused spec is diagnosable from the Error Log without the person's data."""
+	if isinstance(node, dict):
+		return {k: _spec_shape(v, k) for k, v in node.items()}
+	if isinstance(node, list):
+		return [_spec_shape(v, key) for v in node]
+	if isinstance(node, str | bool) and (key in _SHAPE_NAME_KEYS or key in _SHAPE_REF_LISTS):
+		return node
+	return f"<{type(node).__name__}>"
+
+
+def _run_compiled(q, spec: dict) -> list:
+	"""Run a compiled query. A MariaDB syntax (1064) or aggregate-use (1111) refusal is
+	a compiler gap the model cannot act on as an HTTP 500: it becomes an argument error
+	it can act on, and one Error Log with the spec's shape (never its values)."""
+	try:
+		return q.run(as_dict=True)
+	except frappe.db.ProgrammingError as e:
+		code = e.args[0] if e.args else None
+		if code not in _DB_REFUSALS:
+			raise
+		import json
+
+		frappe.log_error(
+			title=f"query: the database refused a compiled spec ({code})",
+			message=f"MariaDB {code}\nspec shape: {json.dumps(_spec_shape(spec), default=str)}",
+		)
+		raise InvalidArgumentError(_DB_REFUSALS[code]) from None
+
+
 def query_rows(spec: dict, *, max_rows: int) -> tuple[list, dict, bool]:
 	"""Every row of ``spec`` for a server-side consumer (the send_email merge), as
 	``(rows, masked, limited)``.
@@ -302,7 +356,7 @@ def query_rows(spec: dict, *, max_rows: int) -> tuple[list, dict, bool]:
 	columns, masked = _masking_for_rows(spec, q)
 	own_limit = int(spec.get("limit") or 0)
 	cap = min(own_limit, max_rows) if own_limit else max_rows
-	rows = q.limit(cap + 1).run(as_dict=True)
+	rows = _run_compiled(q.limit(cap + 1), spec)
 	limited = False
 	if len(rows) > cap:
 		if not own_limit or own_limit > max_rows:
