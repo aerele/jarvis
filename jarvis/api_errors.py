@@ -290,12 +290,13 @@ def report_client_errors(errors: str | list) -> dict:
 
 
 def _over_report_rate_limit(
-	user: str, scope: str = "client_error_report", limit: int = REPORT_RATE_PER_MIN
+	user: str, scope: str = "client_error_report", limit: int = REPORT_RATE_PER_MIN, cost: int = 1
 ) -> bool:
 	"""Per-user calendar-minute bucket. Atomic ``incrby`` (not get-then-set): it
 	is race-free under concurrent requests, and - unlike get_value/set_value with
 	a TTL - it is not fooled by frappe's request-local cache when the same request
-	checks more than once. The key self-expires, so old buckets never accumulate."""
+	checks more than once. The key self-expires, so old buckets never accumulate.
+	``cost``: what this call adds to the bucket (a call that does N things costs N)."""
 	if frappe.flags.in_test:
 		return False
 	bucket = int(time.time()) // 60
@@ -303,8 +304,8 @@ def _over_report_rate_limit(
 	# prefix, so prefix the site ourselves - otherwise a multi-site bench sharing
 	# one Redis would let two sites' same-named users share a bucket.
 	key = f"{frappe.local.site}:jarvis.{scope}.{user}.{bucket}"
-	count = frappe.cache.incrby(key, 1)
-	if count == 1:
+	count = frappe.cache.incrby(key, cost)
+	if count == cost:
 		frappe.cache.expire(key, 120)
 	return count > limit
 

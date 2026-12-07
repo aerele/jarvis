@@ -33,7 +33,7 @@ ROUTINE_STEP = "Jarvis Routine Step"
 MAX_ROWS = 5
 ASK_MINUTES = 10
 LABEL_NAME = 20
-PAIR = ("confirm_submit", "cancel_submit")
+PAIR = telegram_buttons.PAIR_VERBS
 TOLD_KEY = "jarvis:tg_drafts_told:{0}"
 TOLD_TTL_SEC = 86400
 
@@ -81,9 +81,11 @@ def send_notice(run: str) -> None:
 	if total := draft_submit.total_line(found):
 		lines.append(layout.text(total))
 	submits = not _write_refusal(routine.agent)
+	# a workflow record, or a draft the run kept without its creation time: Open only
+	submittable = [d for d in found if d.get("can_submit")]
 	rows = [row for d in found[:MAX_ROWS] if (row := _draft_row(run, d, who, submits))]
-	if submits and len(found) > 1:
-		label = _("Submit all {0}").format(len(found))
+	if submits and len(submittable) > 1:
+		label = _("Submit all {0}").format(len(submittable))
 		rows.append([telegram_buttons.make("submit_all", label=label, run=run, **who)])
 	if rows:
 		# Telegram changes off: Open only, no Submit (the person submits in Jarvis)
@@ -92,12 +94,13 @@ def send_notice(run: str) -> None:
 
 def _draft_row(run: str, draft: dict, who: dict, submits: bool = True) -> list:
 	"""``[Open X] [Submit X]`` for one draft (Open only on a public https site; Submit only
-	while Telegram may make changes, ``_write_refusal``)."""
+	while Telegram may make changes, ``_write_refusal``, and for a draft that may be submitted
+	from here: ``can_submit``)."""
 	short = _plain(draft["name"])[:LABEL_NAME]
 	row = []
 	if link := telegram_out.url_button(_("Open {0}").format(short), draft["url"]):
 		row.append(("", link))
-	if submits:
+	if submits and draft.get("can_submit"):
 		ref = json.dumps({"doctype": draft["doctype"], "name": draft["name"]})
 		label = _("Submit {0}").format(short)
 		row.append(telegram_buttons.make("submit_draft", label=label, run=run, rest=ref, **who))
@@ -174,6 +177,10 @@ def _ask(row, user: str) -> dict:
 			for d in found
 			if isinstance(want, dict) and (d["doctype"], d["name"]) == (want.get("doctype"), want.get("name"))
 		]
+		if found and not found[0].get("can_submit"):
+			return telegram_buttons._reply(_open_only(found[0]))
+	else:
+		found = [d for d in found if d.get("can_submit")]
 	if not found:
 		return telegram_buttons._reply(_(draft_submit.NOTHING_TO_SUBMIT))
 	who = {"user": row.user, "agent": row.agent, "account": row.account, "sender": row.sender_id}
@@ -185,6 +192,12 @@ def _ask(row, user: str) -> dict:
 	if not telegram_buttons.send_with(row.agent, row.chat_id, _question(found), [[yes, no]]):
 		return telegram_buttons._reply(telegram_buttons.NOT_SENT_TEXT)
 	return {"ok": True, "action": "done", "text": _(ASK_LOOK)}
+
+
+def _open_only(draft: dict) -> str:
+	"""The sentence for a draft this person cannot submit from here (workflow, or no creation)."""
+	label = f"{draft['doctype']} {draft['name']}"
+	return _(draft_submit.WORKFLOW if draft.get("workflow") else draft_submit.OPEN_ONLY).format(label)
 
 
 def _question(found: list[dict]) -> list[layout.Line]:
@@ -212,6 +225,7 @@ def _confirm(row, user: str) -> dict:
 		return telegram_buttons._reply(telegram_buttons.NEUTRAL)
 	done = [r for r in results if r["ok"]]
 	failed = [r for r in results if not r["ok"]]
+	_use_asks(row, done)
 	if failed:
 		telegram_out.send_all(row.agent, row.chat_id, [layout.text(r["message"]) for r in failed])
 	if not done:
@@ -234,6 +248,23 @@ def _use_pair(row) -> None:
 		& table.verb.isin(PAIR)
 	).run()
 	telegram_buttons._set(row.name, status=telegram_buttons.USED, used_at=now_datetime())
+
+
+def _use_asks(row, done: list[dict]) -> None:
+	"""A Submit button is single use per record: the Submit of every record that was just
+	submitted is used up, so a press on it later is refused as used (F7)."""
+	if not done:
+		return
+	refs = [json.dumps({"doctype": r["doctype"], "name": r["name"]}) for r in done]
+	table = frappe.qb.DocType(telegram_buttons.DOCTYPE)
+	# system context: server-written button rows of this very run and person
+	frappe.qb.update(table).set(table.status, telegram_buttons.USED).set(table.used_at, now_datetime()).where(
+		(table.run == row.run)
+		& (table.user == row.user)
+		& (table.verb == "submit_draft")
+		& (table.status == telegram_buttons.LIVE)
+		& table.rest.isin(refs)
+	).run()
 
 
 def _give_back(row) -> None:

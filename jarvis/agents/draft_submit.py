@@ -10,6 +10,14 @@ One place for what the run view (``api_routines.submit_run_drafts``) and the Tel
   (``docstatus`` 0) and unchanged since the person was shown it (``modified``);
 * one savepoint per record: a record that fails is undone alone, the others stay, and every
   record gets one plain sentence;
+* a record of a doctype with an active Workflow is never submitted from here (the same rule as
+  the ``submit_doc`` tool: it would jump the approval); the person gets Open only;
+* a kept draft carries the ``creation`` time of the record, so a name that is reused later by
+  another record is never taken for this run's draft; a run without it (older) gets Open only;
+* the web run view and Telegram follow the same switches: the agent on, the person's access to it
+  and the site's pause (M-122, F3 of the review: the "safer default" pick);
+* one durable ``Jarvis Agent Write`` row per submitted record (``approval`` provenance, the person
+  as actor, the run as provenance name), so Activity shows it whatever the channel;
 * the agent's money cap does not apply to a person's own submit; the confirm shows the total
   (``total_line``), using the rules of the money cap (``steps.plan._read_amount``).
 """
@@ -18,16 +26,19 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
+from frappe.model.workflow import get_workflow_name
 from frappe.utils import fmt_money, get_datetime, strip_html
 
 from jarvis._session import impersonate
 from jarvis.agents import steps as S
 
 RUN = "Jarvis Routine Run"
+ROUTINE = "Jarvis Routine"
 MAX_ITEMS = 50
-# Submit calls and their questions a person may make in one minute (``api_errors`` limiter).
+# Records a person may submit in one minute (``api_errors`` limiter: a call costs its records,
+# a Telegram question costs 1).
 RATE_SCOPE = "submit_drafts"
-RATE_PER_MIN = 20
+RATE_PER_MIN = 50
 MAX_WHY = 200
 # Read for the total only: the money fields the cap reads (``steps.plan.MONEY_FIELDS``) with
 # their company-currency twins, the record's own currency and its company.
@@ -54,6 +65,10 @@ FAILED = "{0} was not submitted: {1}"
 FAILED_PLAIN = "{0} was not submitted. Open it in Jarvis to see why."
 SUBMITTED = "Submitted {0}."
 RELOAD = "{0} has no saved time to compare. Reload the run and try again."
+WORKFLOW = "{0} goes through an approval workflow. Open it to move it on."
+OPEN_ONLY = "{0} cannot be submitted from here. Open it and submit it there."
+AGENT_OFF = "This agent is off, or you may not use it now. Nothing was submitted."
+AUDIT_TOOL = "submit_doc"
 
 
 # --- what a run kept ---------------------------------------------------------------------
@@ -85,8 +100,10 @@ def current(run: str, user: str) -> list[dict]:
 def with_facts(drafts: list[dict]) -> list[dict]:
 	"""Each draft with the facts the person needs to act on it: ``modified`` (the stamp the
 	submit compares), ``total`` and ``currency`` (None when the amount cannot be told, see
-	``steps.plan._read_amount``). Read as the session user (``get_list``): a record they may not
-	read, or that is gone, is left out."""
+	``steps.plan._read_amount``), ``workflow`` (the doctype has an active Workflow) and
+	``can_submit`` (False for a workflow doctype, and for a draft kept without its ``creation``:
+	Open only). Read as the session user (``get_list``): a record they may not read, or that is
+	gone, or whose ``creation`` is not the one the run kept (the name was reused), is left out."""
 	from jarvis.agents.steps import plan
 
 	by_type: dict[str, list[str]] = {}
@@ -96,7 +113,7 @@ def with_facts(drafts: list[dict]) -> list[dict]:
 	for doctype, names in by_type.items():
 		try:
 			meta = frappe.get_meta(doctype)
-			fields = ["name", "modified", *[f for f in _FACT_FIELDS if meta.has_field(f)]]
+			fields = ["name", "modified", "creation", *[f for f in _FACT_FIELDS if meta.has_field(f)]]
 			rows = frappe.get_list(doctype, filters={"name": ["in", names]}, fields=fields, limit=len(names))
 		except frappe.PermissionError:
 			frappe.clear_last_message()
@@ -111,8 +128,24 @@ def with_facts(drafts: list[dict]) -> list[dict]:
 				"total": amount,
 				"currency": currency,
 				"priced": priced,
+				"workflow": has_workflow(doctype),
+				"created": _stamp(row.creation),
 			}
-	return [{**d, **facts[(d["doctype"], d["name"])]} for d in drafts if (d["doctype"], d["name"]) in facts]
+	out = []
+	for d in drafts:
+		fact = facts.get((d["doctype"], d["name"]))
+		if fact is None or (d.get("creation") and _stamp(d["creation"]) != fact["created"]):
+			continue
+		shown = {k: v for k, v in fact.items() if k != "created"}
+		shown["can_submit"] = bool(d.get("creation")) and not fact["workflow"]
+		out.append({**{k: v for k, v in d.items() if k != "creation"}, **shown})
+	return out
+
+
+def has_workflow(doctype: str) -> bool:
+	"""The doctype has an active Workflow: a record of it moves through its approval steps and
+	is never submitted directly (the rule of the ``submit_doc`` tool, ``get_workflow_name``)."""
+	return bool(get_workflow_name(doctype))
 
 
 def total_line(drafts: list[dict]) -> str:
@@ -141,11 +174,33 @@ def total_line(drafts: list[dict]) -> str:
 # --- submitting --------------------------------------------------------------------------
 
 
-def over_limit(user: str) -> bool:
-	"""The shared per-person calendar-minute limiter (``api_errors``), under its own scope."""
+def over_limit(user: str, cost: int = 1) -> bool:
+	"""The shared per-person calendar-minute limiter (``api_errors``), under its own scope:
+	``cost`` is the number of records about to be submitted (1 for a question)."""
 	from jarvis import api_errors
 
-	return bool(api_errors._over_report_rate_limit(user, RATE_SCOPE, RATE_PER_MIN))
+	return bool(api_errors._over_report_rate_limit(user, RATE_SCOPE, RATE_PER_MIN, cost=max(cost, 1)))
+
+
+def switch_refusal(run: str, user: str) -> str | None:
+	"""A sentence unless the person may submit through this run's agent now: the agent is on,
+	the person may still use it and the site's "Pause all agents" is off. Read fresh. The web
+	run view and Telegram both stop here (F3: the owner's pick is the safer default)."""
+	from jarvis.agents import access
+	from jarvis.chat import user_agents
+
+	agent = _agent_of(run)
+	if not agent or not access.may_use(agent, user):
+		return _(AGENT_OFF)
+	if user_agents.is_paused():
+		return _(user_agents.PAUSED_SENTENCE)
+	return None
+
+
+def _agent_of(run: str) -> str | None:
+	# system context: the run's routine and its agent, read by name
+	routine = frappe.db.get_value(RUN, run, "routine") if run else None
+	return frappe.db.get_value(ROUTINE, routine, "agent") if routine else None
 
 
 def clean_items(items) -> list[dict]:
@@ -176,22 +231,52 @@ def clean_items(items) -> list[dict]:
 def submit(run: str, items: list[dict], user: str) -> list[dict]:
 	"""Submit ``items`` (``clean_items``) of ``run`` as ``user``: one ``{doctype, name, ok,
 	message}`` each, in order. Raises ``frappe.PermissionError`` for a run that is not the
-	person's and ``frappe.TooManyRequestsError`` past the limit; nothing else is raised."""
-	allowed = {(d["doctype"], d["name"]) for d in kept(run, user)}
-	if over_limit(user):
+	person's or while the agent is off, the person has lost it or the site is paused
+	(``switch_refusal``) and ``frappe.TooManyRequestsError`` past the limit (a call costs its
+	records); nothing else is raised."""
+	allowed = {(d["doctype"], d["name"]): d.get("creation") for d in kept(run, user)}
+	if sentence := switch_refusal(run, user):
+		frappe.throw(sentence, frappe.PermissionError)
+	items = items[:MAX_ITEMS]
+	if over_limit(user, len(items)):
 		frappe.throw(_(TOO_MANY), frappe.TooManyRequestsError)
+	agent = _agent_of(run)
 	results = []
 	with impersonate(user):
-		for item in items[:MAX_ITEMS]:
+		for item in items:
 			label = f"{item['doctype']} {item['name']}"
-			if (item["doctype"], item["name"]) not in allowed:
+			key = (item["doctype"], item["name"])
+			if key not in allowed:
 				results.append(_result(item, False, _(NOT_FROM_RUN).format(label)))
 				continue
-			results.append(_submit_one(item, label))
+			result = _submit_one(item, label, allowed[key])
+			if result["ok"]:
+				_audit(agent, user, run, item)
+			results.append(result)
 	return results
 
 
-def _submit_one(item: dict, label: str) -> dict:
+def _audit(agent: str | None, user: str, run: str, item: dict) -> None:
+	"""One durable row per submitted record, the kind the person's own confirm of an agent
+	change leaves (``agent_audit``): the person is the actor, the agent and the run are named,
+	``approval`` provenance (a person looked at it and submitted it; Activity shows "Submitted"
+	with the person as the approver). Best-effort: never raises, never commits."""
+	from jarvis import agent_audit
+
+	agent_audit.record_write(
+		actor=user,
+		tool=AUDIT_TOOL,
+		args={"doctype": item["doctype"], "name": item["name"]},
+		result=None,
+		outcome="applied",
+		provenance="approval",
+		provenance_name=run,
+		agent=agent,
+	)
+
+
+def _submit_one(item: dict, label: str, creation=None) -> dict:
+	"""``creation``: the record's creation time as the run kept it (None: an older run)."""
 	doctype, name = item["doctype"], item["name"]
 	savepoint = f"submit_draft_{frappe.generate_hash(length=8)}"
 	frappe.db.savepoint(savepoint)
@@ -200,8 +285,14 @@ def _submit_one(item: dict, label: str) -> dict:
 			return _result(item, False, _(GONE).format(label))
 		# to submit it: the Document is changed below
 		doc = frappe.get_doc(doctype, name)
+		if not creation:
+			return _result(item, False, _(OPEN_ONLY).format(label))
+		if _stamp(doc.creation) != _stamp(creation):
+			return _result(item, False, _(NOT_FROM_RUN).format(label))
 		if doc.docstatus != 0:
 			return _result(item, False, _(NOT_DRAFT).format(label))
+		if has_workflow(doctype):
+			return _result(item, False, _(WORKFLOW).format(label))
 		if not item.get("modified"):
 			return _result(item, False, _(RELOAD).format(label))
 		if _stamp(doc.modified) != _stamp(item["modified"]):

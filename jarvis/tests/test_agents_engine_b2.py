@@ -621,7 +621,10 @@ class TestReviewDrafts(EngineCase):
 		state = {}
 		S.keep_draft(state, "ToDo", "TD-1")  # live at once: nothing to submit
 		self.assertEqual(state.get(S.DRAFTS_KEY), None)
-		with patch.object(frappe, "get_meta", return_value=frappe._dict(is_submittable=1)):
+		with (
+			patch.object(frappe, "get_meta", return_value=frappe._dict(is_submittable=1)),
+			patch.object(S, "_creation_of", return_value=None),
+		):
 			S.keep_draft(state, "Sales Invoice", "SINV-1")
 			S.keep_draft(state, "Sales Invoice", "SINV-1")  # once
 			S.keep_draft(state, "Sales Invoice", None)

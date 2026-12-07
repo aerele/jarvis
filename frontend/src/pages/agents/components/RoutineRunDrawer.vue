@@ -110,7 +110,7 @@
 						<div class="text-base font-medium text-ink-gray-8">Drafts to review</div>
 						<span class="flex-1" />
 						<Button
-							v-if="drafts.length > 1"
+							v-if="submittable.length > 1"
 							data-draft-submit-all
 							label="Submit all"
 							:loading="busy === 'drafts'"
@@ -127,11 +127,19 @@
 								{{ d.doctype }} {{ d.name }}
 							</span>
 							<Button data-draft-open label="Open" :link="d.url" />
+							<span
+								v-if="d.workflow"
+								data-draft-workflow
+								class="text-xs text-ink-gray-5"
+							>
+								Needs approval
+							</span>
 							<Button
+								v-if="d.can_submit !== false"
 								data-draft-submit
 								label="Submit"
 								:loading="busy === 'drafts'"
-								@click="submitDrafts([d])"
+								@click="confirmSubmitOne(d)"
 							/>
 						</li>
 					</ul>
@@ -261,6 +269,8 @@ const isFinishedTest = computed(
 	() => !!props.run && props.run.trigger === "dry_run" && props.run.status === "completed"
 );
 const drafts = computed(() => (props.run && props.run.drafts) || []);
+// A draft of a doctype with an approval workflow (or kept by an older run) is opened, not submitted here.
+const submittable = computed(() => drafts.value.filter((d) => d.can_submit !== false));
 // What the last Submit said about each record (a sentence each); cleared when another run opens.
 const outcome = ref([]);
 watch(
@@ -345,9 +355,33 @@ async function submitDrafts(list) {
 	}
 }
 
+// The amount a draft carries, as the server read it: "4,500.00 INR", or why there is none.
+function amountText(d) {
+	if (!d.priced) return "";
+	if (d.total == null) return "Amount: not known.";
+	const shown = new Intl.NumberFormat("en", {
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2,
+	}).format(d.total);
+	return `Amount: ${shown}${d.currency ? ` ${d.currency}` : ""}.`;
+}
+
+// One Submit asks once too, with the amount, before it submits anything.
+function confirmSubmitOne(d) {
+	const amount = amountText(d);
+	confirmDialog({
+		title: `Submit ${d.doctype} ${d.name}?`,
+		message: `You submit this yourself.${amount ? ` ${amount}` : ""}`,
+		onConfirm: async ({ hideDialog }) => {
+			hideDialog();
+			await submitDrafts([d]);
+		},
+	});
+}
+
 // Submit all asks once, with the total, before it submits anything.
 function confirmSubmitAll() {
-	const list = drafts.value.slice();
+	const list = submittable.value.slice();
 	const total = props.run.drafts_total ? ` ${props.run.drafts_total}` : "";
 	confirmDialog({
 		title: `Submit ${list.length} drafts?`,

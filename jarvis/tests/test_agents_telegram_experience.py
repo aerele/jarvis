@@ -133,6 +133,7 @@ class TestTelegramExperience(_Runner):
 		routines = frappe.get_all(ROUTINE, filters={"agent": ["in", agents or [""]]}, pluck="name")
 		runs = frappe.get_all(RUN, filters={"routine": ["in", routines or [""]]}, pluck="name")
 		frappe.db.delete("Jarvis Routine Run Step", {"run": ["in", runs or [""]]})
+		frappe.db.delete("Jarvis Agent Write", {"provenance_name": ["in", runs or [""]]})
 		frappe.db.delete(RUN, {"name": ["in", runs or [""]]})
 		frappe.db.delete("Jarvis Routine Step", {"parent": ["in", routines or [""]]})
 		frappe.db.delete(ROUTINE, {"name": ["in", routines or [""]]})
@@ -550,7 +551,11 @@ class TestTelegramExperience(_Runner):
 				for n in range(count)
 			]
 		run = runner.start(routine, trigger="manual", run_user=OWNER)
-		state = {S.DRAFTS_KEY: [{"doctype": "ToDo", "name": n} for n in names]}
+		kept = [
+			{"doctype": "ToDo", "name": n, "creation": str(frappe.db.get_value("ToDo", n, "creation"))}
+			for n in names
+		]
+		state = {S.DRAFTS_KEY: kept}
 		values = {"status": "completed", "trigger": trigger, "state_json": json.dumps(state)}
 		frappe.db.set_value(RUN, run, values)
 		return run, names
@@ -756,6 +761,90 @@ class TestTelegramExperience(_Runner):
 		# the question stays open: it is answered once the limit is lifted
 		answer = self.press(asked["Yes, submit"], ask_id)
 		self.assertEqual(answer["text"], "Submitted 2 drafts.")
+
+	# the review of STEP-3 (W47)
+
+	def https(self):
+		return patch(
+			"jarvis.agents.telegram_out.get_url", side_effect=lambda p: f"https://erp.example.com{p}"
+		)
+
+	def test_a_workflow_record_gets_open_only_and_no_submit(self):
+		self.stand_in_submit()
+		with patch.object(draft_submit, "get_workflow_name", return_value="Approval"), self.https():
+			run, names, labels, _id = self.notice()
+		self.assertEqual(list(labels), [f"Open {n}" for n in names], "no Submit, no Submit all")
+
+	def test_a_workflow_that_starts_after_the_buttons_were_sent_is_refused_at_both_steps(self):
+		self.stand_in_submit()
+		run, names, labels, message_id = self.notice()
+		out, asked, ask_id = self.question(labels, f"Submit {names[0]}", message_id)
+		sentence = f"ToDo {names[0]} goes through an approval workflow. Open it to move it on."
+		before = len(self.sends())
+		with patch.object(draft_submit, "get_workflow_name", return_value="Approval"):
+			self.refused(
+				self.press(labels[f"Submit {names[1]}"], message_id), sentence.replace(names[0], names[1])
+			)
+			self.assertEqual(len(self.sends()), before, "no question is sent")
+			answer = self.press(asked["Yes, submit"], ask_id)
+		self.assertEqual(answer["text"], telegram_drafts.NONE_SUBMITTED)
+		self.assertIn(sentence, self.sends()[before]["text"])
+		self.assertEqual(self.submitted, [])
+
+	def test_a_run_kept_before_the_creation_stamp_gets_open_only(self):
+		self.stand_in_submit()
+		run, names = self.drafts_run()
+		state = {S.DRAFTS_KEY: [{"doctype": "ToDo", "name": n} for n in names]}
+		frappe.db.set_value(RUN, run, "state_json", json.dumps(state))
+		with self.https():
+			telegram_drafts.send_notice(run)
+		self.assertEqual(list(self.buttons(self.sends()[-1])), [f"Open {n}" for n in names])
+
+	def test_the_submit_through_telegram_leaves_an_audit_row_that_outlives_the_buttons(self):
+		self.stand_in_submit()
+		run, names, labels, message_id = self.notice()
+		out, asked, ask_id = self.question(labels, "Submit all 2", message_id)
+		self.press(asked["Yes, submit"], ask_id)
+		rows = frappe.get_all(
+			"Jarvis Agent Write",
+			filters={"provenance_name": run},
+			fields=["actor", "tool", "outcome", "provenance", "ref_name", "agent"],
+		)
+		self.assertEqual(sorted(r.ref_name for r in rows), sorted(names))
+		self.assertEqual(
+			{(r.actor, r.tool, r.outcome, r.provenance, r.agent) for r in rows},
+			{(OWNER, "submit_doc", "applied", "approval", self.agent.name)},
+		)
+		frappe.db.set_value(BUTTON, {"run": run}, "expires_at", add_to_date(now_datetime(), days=-3))
+		telegram_buttons.purge()
+		self.assertFalse(frappe.db.exists(BUTTON, {"run": run}))
+		self.assertEqual(frappe.db.count("Jarvis Agent Write", {"provenance_name": run}), 2)
+
+	def test_the_submit_button_of_a_submitted_record_is_used_up(self):
+		self.stand_in_submit()
+		run, names, labels, message_id = self.notice()
+		out, asked, ask_id = self.question(labels, f"Submit {names[0]}", message_id)
+		self.press(asked["Yes, submit"], ask_id)
+		self.refused(self.press(labels[f"Submit {names[0]}"], message_id), telegram_buttons.USED_TEXT)
+		# the other record's button is not touched
+		out, _asked, _id = self.question(labels, f"Submit {names[1]}", message_id)
+		self.assertEqual(out["action"], "done")
+
+	def test_yes_and_no_are_locked_together_in_one_ordered_statement(self):
+		self.stand_in_submit()
+		run, names, labels, message_id = self.notice()
+		out, asked, ask_id = self.question(labels, f"Submit {names[0]}", message_id)
+		for label in ("Yes, submit", "No"):
+			token = asked[label].split(":", 2)[2]
+			with patch.object(telegram_buttons, "_lock", side_effect=AssertionError("one-row lock")):
+				row = telegram_buttons._lock_for_press(telegram_buttons.token_hash(token))
+			self.assertEqual(row.verb, "confirm_submit" if label.startswith("Yes") else "cancel_submit")
+		# any other button keeps the single-row lock
+		token = labels[f"Submit {names[0]}"].split(":", 2)[2]
+		self.assertEqual(
+			telegram_buttons._lock_for_press(telegram_buttons.token_hash(token)).verb, "submit_draft"
+		)
+		self.assertIsNone(telegram_buttons._lock_for_press(telegram_buttons.token_hash("nope")))
 
 
 for _name in [n for n in dir(_Runner) if n.startswith("test_")]:

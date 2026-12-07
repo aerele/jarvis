@@ -1011,7 +1011,10 @@ def _run_dtos(rows: list) -> list[dict]:
 			# STEP-3: the drafts this run made that are still drafts and that the caller may read.
 			"drafts": drafts.get(r.name, []),
 			# STEP-3: one sentence with the money in those drafts, "" when they carry none.
-			"drafts_total": draft_submit.total_line(drafts.get(r.name, [])),
+			# (only the ones Submit all would submit: Open-only drafts are not in it)
+			"drafts_total": draft_submit.total_line(
+				[d for d in drafts.get(r.name, []) if d.get("can_submit")]
+			),
 		}
 		for r in rows
 	]
