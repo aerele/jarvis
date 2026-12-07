@@ -62,12 +62,14 @@ class TestDecimalShareSpike(TestCase):
 class TestDueBook(TestCase):
 	@classmethod
 	def setUpClass(cls):
+		from erpnext.stock.doctype.item import item
+
 		from jarvis.payment_calendar.v2 import due_book
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
 		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK, naming))
+		cls.enterClassContext(freeze_site_time(CLOCK, naming, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_due_book_class")
@@ -564,6 +566,8 @@ class TestDueBookTransitions(TestCase):
 
 	@staticmethod
 	def _clock(moment):
+		from erpnext.stock.doctype.item import item
+
 		from jarvis.payment_calendar.open_index import (
 			book_month,
 			change_sources,
@@ -589,6 +593,7 @@ class TestDueBookTransitions(TestCase):
 			rebuild_flip,
 			state,
 			writer,
+			item,
 		)
 
 	def finish_rebuild(self):

@@ -22,6 +22,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe.installer import update_site_config
 from frappe.model import naming
 from frappe.utils import now_datetime
@@ -634,6 +635,8 @@ class TestDuckReaderIntegration(TestCase):
 		self.alert = self.stack.enter_context(patch.object(metrics, "queue_alert"))
 		self.stack.enter_context(patch.object(metrics, "flush_alerts"))
 		self.stack.enter_context(patch.object(gate, "site_ok", return_value=(True, None)))
+		self.now = now_datetime()
+		self.stack.enter_context(freeze_site_time(self.now, build, jobs, read, state))
 
 	def test_never_built_no_import_no_extra_query(self):
 		value = json.loads(Path(frappe.get_site_path("site_config.json")).read_text()).get(
@@ -806,7 +809,7 @@ finally:
 		row = self.ready_pair(make_file=False)
 		frappe.db.sql(
 			f"UPDATE `{STATE_TABLE}` SET duck_auto_day = %s, duck_auto_count = %s WHERE name = %s",
-			(now_datetime().date(), constants.AUTO_REBUILDS_PER_DAY, self.company),
+			(self.now.date(), constants.AUTO_REBUILDS_PER_DAY, self.company),
 		)
 		frappe.db.commit()
 		self.assertEqual(jobs.restore(self.company, row.duck_nonce_a, self.host), "capped")
@@ -819,7 +822,7 @@ finally:
 			self.assertEqual(jobs.restore(self.company, "old", self.host), "superseded")
 			frappe.db.sql(
 				f"UPDATE `{STATE_TABLE}` SET duck_build_status = %s, duck_build_heartbeat = %s WHERE name = %s",
-				("building", now_datetime(), self.company),
+				("building", self.now, self.company),
 			)
 			frappe.db.commit()
 			self.assertEqual(jobs.restore(self.company, row.duck_nonce_a, self.host), "superseded")
@@ -907,7 +910,7 @@ finally:
 				IDENTITY.token,
 				IDENTITY.settings_fp,
 				2,
-				now_datetime(),
+				self.now,
 				self.company,
 			),
 		)
@@ -931,7 +934,7 @@ class TestDuckLiveParity(TestCase):
 	@classmethod
 	def setUpClass(cls):
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(WM, frappe.utils, naming, pcal_v2_fixtures, read))
+		cls.enterClassContext(freeze_site_time(WM, frappe.utils, naming, pcal_v2_fixtures, read, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_duck_live_class")

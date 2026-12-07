@@ -12,6 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe.email.doctype.email_account.email_account import EmailAccount
 from frappe.model import naming
 from frappe.sessions import Session, delete_session
@@ -90,6 +91,7 @@ class E2EFixtures(RestrictedFixtures, BookFixtures):
 				overview,
 				restricted,
 				states,
+				item,
 				connection_clock=True,
 				epoch_module=export_job,
 			)
@@ -508,7 +510,7 @@ class E2EFixtures(RestrictedFixtures, BookFixtures):
 
 	def seed_due_day_list(self):
 		# Leave the journal on the overview date while these invoice terms use a separate day.
-		with freeze_site_time(CLOCK + timedelta(seconds=1), *_DELTA_CLOCKS, naming):
+		with freeze_site_time(CLOCK + timedelta(seconds=1), *_DELTA_CLOCKS, naming, item):
 			self.invoice(side="Payable", terms=2, posting_date=date(2026, 11, 18))
 			paid = self.invoice(side="Payable", terms=2, posting_date=date(2026, 11, 28), **self.usd_payable)
 			self.payment_entry(paid, amount=Decimal("50"), term=paid.payment_schedule[0].payment_term)

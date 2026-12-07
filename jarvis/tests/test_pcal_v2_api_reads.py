@@ -15,6 +15,7 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from pymysql.err import OperationalError
 from redis.exceptions import ConnectionError
 from rq.job import JobStatus
@@ -435,6 +436,7 @@ class TestLedgerReads(V2ApiCase, TestCase):
 				state,
 				states,
 				writer,
+				item,
 			)
 		)
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
