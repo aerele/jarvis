@@ -149,6 +149,14 @@ NAME_NEEDED = (
 	"Give template.name: the name the person asked for, or ask them. Then call "
 	'save_agent(agent={agent}, template={{"save": true, "name": ..., "summary": ...}}).'
 )
+# Wave 33 D (live): a first save under a name the owner already uses made a second row, told
+# apart only by its version. Compared NFKC and case-insensitive. The two next calls.
+SAME_NAME = (
+	"You already have a template called {name}. To save a new version of it, call "
+	'propose_agent(agent={agent}, template={{"save": true, "again": "{tid}"}}) (only when it was '
+	"saved from this agent). Or ask the person for another name and call "
+	'propose_agent(agent={agent}, template={{"save": true, "name": ...}}).'
+)
 SUMMARY_NEEDED = (
 	"Give template.summary: one short line on what the agent does (write it from the brief, at most "
 	'{cap} characters). Then call save_agent(agent={agent}, template={{"save": true, "name": ..., '
@@ -560,6 +568,8 @@ class Plan:
 			self.problems.append(_(NAME_NEEDED).format(agent=self.agent))
 		elif len(self.name) > store.MAX_NAME:
 			self.problems.append(_("The template name can be at most {0} characters.").format(store.MAX_NAME))
+		elif not self.again and (same := _same_name(self.user, self.name)):
+			self.problems.append(_(SAME_NAME).format(name=self.name, agent=self.agent, tid=same))
 		if REQUIRE_SUMMARY and not self.summary:
 			self.problems.append(_(SUMMARY_NEEDED).format(agent=self.agent, cap=store.MAX_SUMMARY))
 		if len(self.summary) > store.MAX_SUMMARY:
@@ -889,6 +899,17 @@ def _own_template(ref: str, user: str):
 		["name", "template_name", "summary", "version", "visibility", "source_agent"],
 		as_dict=True,
 	)
+
+
+def _same_name(user: str, name: str) -> str:
+	"""The ``template_id`` of the person's own template called ``name`` (NFKC, any case), or ""."""
+	folded = strip.fold(name)
+	for row in frappe.get_list(
+		TEMPLATE, filters={"owner": user}, fields=["template_id", "template_name"], order_by="creation asc"
+	):
+		if strip.fold(row.template_name or "") == folded:
+			return row.template_id
+	return ""
 
 
 def _shared_count(row) -> int:

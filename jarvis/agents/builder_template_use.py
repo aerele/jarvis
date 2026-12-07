@@ -107,9 +107,10 @@ OWN_FAILS = "Your template does not pass today's checks, so it cannot be used: {
 NO_RECORD_TYPE = (
 	"This template uses a record type this site does not have, so it cannot be used here. " + LIST_CALL
 )
+# Wave 33 E: a routine on another agent frees no slot, so the use path says only to delete one.
 FULL = (
-	"You have {cap} agents, the most you can have. Delete one on the Agents page, or add a routine "
-	"to one you have (propose_routine(agent=...)), then call " + USE_CALL + " again."
+	"You have {cap} agents, the most you can have. Tell the person: delete one on the Agents page "
+	"first. Then call " + USE_CALL + " again."
 )
 TOO_MANY_CHECKS = "Too many template checks. Wait a minute, then call " + USE_CALL + " again."
 ANSWERS_NOT_OBJECT = (
@@ -143,6 +144,10 @@ NAME_NEEDED = (
 	+ " with agent_name."
 )
 COULD_NOT_MAKE = "The agent could not be made from this template."
+# Wave 33 C (live): the model named the new agent after another person's template instead of
+# asking. Such a name is refused (NFKC, case-insensitive). Set False to allow it.
+REFUSE_TEMPLATE_NAME = True
+NAME_IS_TEMPLATES = "Ask the person what to call the new agent. Then call " + SAVE_CALL + " with agent_name."
 CANNOT_READ = (
 	"Step {step} of routine {n} works on {doctype} records, which you cannot {what}. Ask your "
 	"administrator for access, or pick another template (" + LIST_CALL + ")"
@@ -330,7 +335,7 @@ def save(user: str, spec: dict) -> dict:
 		except (frappe.ValidationError, frappe.PermissionError) as e:
 			frappe.db.rollback(save_point=savepoint)
 			# Another person's template: the save's own words may quote it, so one fixed sentence.
-			message = _plain(e) if use.mine else _(COULD_NOT_MAKE)
+			message = _plain(e) if use.own_text else _(COULD_NOT_MAKE)
 			clear_last_message()
 			raise type(e)(message + _(MADE_NOTHING).format(tid=use.tid)) from e
 	return {
@@ -346,7 +351,7 @@ def save(user: str, spec: dict) -> dict:
 		"template_version": use.version,
 		# Each routine id with its title from the person's own template; from another person's
 		# template the id alone (its title is their text), and the person reads it on the card.
-		"routines": [{"routine": r["routine"], "title": r["title"] if use.mine else ""} for r in made],
+		"routines": [{"routine": r["routine"], "title": r["title"] if use.own_text else ""} for r in made],
 		"spa_route": builder.spa_route(doc.name),
 		"ids_note": _(builder.IDS_NOTE),
 		"note": _(MADE).format(count=len(made), agent=doc.name),
@@ -365,28 +370,10 @@ def describe(args: dict) -> str:
 # F2: later reads of an agent made from another person's template
 # --------------------------------------------------------------------------- #
 def made_by_others(agents, user: str) -> set[str]:
-	"""The agents among ``agents`` (the person's own) that carry a template stamp of a template
-	that is not the person's own: another person's, or one deleted since (unknown reads as
-	another person's). Their brief, routine titles and step settings are that person's text.
-	Two reads, whatever the number of agents."""
-	names = [a for a in agents or () if isinstance(a, str) and a]
-	if not names:
-		return set()
-	stamped = frappe.get_list(
-		api_agents.DOCTYPE,
-		filters={"name": ["in", names], "owner": user, "template_id": ["is", "set"]},
-		fields=["name", "template_id"],
-	)
-	if not stamped:
-		return set()
-	own = set(
-		frappe.get_list(
-			TEMPLATE,
-			filters={"owner": user, "template_id": ["in", sorted({r.template_id for r in stamped})]},
-			pluck="template_id",
-		)
-	)
-	return {r.name for r in stamped if r.template_id not in own}
+	"""The person's agents whose brief, routine titles and step settings are another person's
+	text (``store.foreign_agents``: made from another person's template, or from one saved from
+	such an agent, along any chain)."""
+	return store.foreign_agents(agents, user)
 
 
 def made_by_other(agent, user: str) -> bool:
@@ -551,6 +538,8 @@ class Use:
 				"steps",
 				"trigger",
 				"routine",
+				# A routine's ask first is the template's (forced on for another person's).
+				"ask_first",
 			)
 			if k not in EXTRA_KEYS and spec.get(k) is not None
 		]
@@ -572,12 +561,24 @@ class Use:
 		self.row = frappe.db.get_value(
 			TEMPLATE,
 			name,
-			["name", "owner", "template_id", "template_name", "summary", "version", "checksum"],
+			[
+				"name",
+				"owner",
+				"template_id",
+				"template_name",
+				"summary",
+				"version",
+				"checksum",
+				"foreign_text",
+			],
 			as_dict=True,
 		)
 		self.tid = self.row.template_id or name
 		self.version = cint(self.row.version)
 		self.mine = self.row.owner == self.user
+		# Security review of F2: the person's own template saved from an agent that holds another
+		# person's text (``foreign_text``) is fenced and forced as another person's template.
+		self.own_text = self.mine and not cint(self.row.foreign_text)
 		# F3: the owner's name (their e-mail when they have none) as one plain line; it is not
 		# template text, so it is cleaned, never a reason to refuse.
 		self.by = "" if self.mine else strip.label_text(get_fullname(self.row.owner) or "")
@@ -756,6 +757,13 @@ class Use:
 				self.problems.append(("", _(NAME_NEEDED).format(tid=self.tid), False))
 				return
 			name = agent.get("agent_name")
+		elif REFUSE_TEMPLATE_NAME and not self.mine and isinstance(name, str):
+			taken = {
+				strip.fold(t) for t in (self.row.template_name, agent.get("agent_name")) if isinstance(t, str)
+			}
+			if strip.fold(name) in taken:
+				self.problems.append(("", _(NAME_IS_TEMPLATES).format(tid=self.tid), False))
+				return
 		self.agent_name = builder.clean_label(name, builder.MAX_NAME, _("The agent name"))
 		self.description = agent.get("description") or ""
 		fields = self._fields(agent, filled.get("skills") or [], spec)
@@ -776,7 +784,7 @@ class Use:
 		if spec.get("tests") is not None:
 			fields["tests"] = builder._stored_value(self.doc, builder.TEST_KEY)
 		self.fields = fields
-		force = FORCE_ASK_FIRST and not self.mine
+		force = FORCE_ASK_FIRST and not self.own_text
 		titles = set()
 		for n, routine in enumerate(filled.get("routines") or [], start=1):
 			item = Routine(n, routine, force)
@@ -855,7 +863,7 @@ class Use:
 		person wrote the template."""
 		lines = []
 		for prefix, message, from_template in self.problems[:MAX_PROBLEMS]:
-			if from_template and not self.mine:
+			if from_template and not self.own_text:
 				lines.append(prefix + _fence(message))
 			else:
 				lines.append(prefix + message)
@@ -867,7 +875,7 @@ class Use:
 		if not self.problems and not self.missing:
 			return
 		count = len(self.problems) or len(self.missing)
-		if self.mine:
+		if self.own_text:
 			from jarvis.agents.builder_templates import _no_tags
 
 			shown = " ".join(p + m for p, m, _t in self.problems[:MAX_PROBLEMS])
@@ -900,9 +908,9 @@ class Use:
 			"ids_note": _(IDS_NOTE),
 			"answer_keys": [q["key"] for q in self.questions],
 			"answers_needed": list(self.missing),
-			"details": details if self.mine else _fence(json.dumps(details, ensure_ascii=False)),
+			"details": details if self.own_text else _fence(json.dumps(details, ensure_ascii=False)),
 		}
-		if not self.mine:
+		if not self.own_text:
 			out["details_note"] = _(FENCE_NOTE)
 		if self.answered and self.doc is not None:
 			from jarvis.agents import builder
@@ -930,7 +938,7 @@ class Use:
 				"title": r.get("title") or "",
 				"when": _when(r.get("trigger")),
 				"steps": len(r.get("steps") or []),
-				"asks_first": bool(r.get("ask_first")) or (FORCE_ASK_FIRST and not self.mine),
+				"asks_first": bool(r.get("ask_first")) or (FORCE_ASK_FIRST and not self.own_text),
 			}
 			for r in self.snapshot.get("routines") or []
 		]
@@ -999,6 +1007,14 @@ def _listed(user: str) -> list[dict]:
 		limit_page_length=MAX_LISTED,
 	)
 	cards = [api._card(row, mine=True) for row in own]
+	# system context: the person's own rows above; ``foreign_text`` is permlevel 1.
+	marked = set(
+		frappe.get_all(
+			TEMPLATE,
+			filters={"name": ["in", [r.name for r in own] or [""]], "foreign_text": 1},
+			pluck="name",
+		)
+	)
 	if len(cards) < MAX_LISTED and access.person_ok(user):
 		cards += [api._card(row, mine=False) for row in _shared_listed(user, MAX_LISTED - len(cards))]
 	out = []
@@ -1011,7 +1027,7 @@ def _listed(user: str) -> list[dict]:
 			"questions": c["counts"]["questions"],
 		}
 		about = {"name": c["template_name"], "summary": c["summary"]}
-		if c["mine"]:
+		if c["mine"] and c["name"] not in marked:
 			item.update(about)
 		else:
 			by = strip.label_text(c["by"] or "")
