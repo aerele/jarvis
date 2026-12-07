@@ -87,6 +87,22 @@ def _make_session(session_key: str, user: str) -> None:
 	frappe.db.commit()
 
 
+@contextmanager
+def _snapshot_isolation_off():
+	"""MariaDB 11.6+ turns this lost race into a 1020 write conflict, which the unit
+	replays; a server without snapshot isolation (10.x, or the variable off) answers
+	1062 instead, as production did. Pin the 1062 shape on this connection only."""
+	if not frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+		yield
+		return
+	previous = frappe.db.sql("SELECT @@session.innodb_snapshot_isolation")[0][0]
+	frappe.db.sql("SET SESSION innodb_snapshot_isolation=0")
+	try:
+		yield
+	finally:
+		frappe.db.sql(f"SET SESSION innodb_snapshot_isolation={int(previous)}")
+
+
 def _cleanup_fixture_rows() -> None:
 	for email in _ALL_USERS:
 		for name in frappe.get_all(USETT, filters={"user": email}, pluck="name"):
@@ -139,6 +155,39 @@ class TestLazyCreation(_UsageTestBase):
 		b = usage.get_or_create_user_settings(USER_A)
 		self.assertEqual(a.name, b.name)
 		self.assertEqual(len(frappe.get_all(USETT, filters={"user": USER_A})), 1)
+
+	def test_loses_create_race_to_a_row_committed_after_its_snapshot(self):
+		"""Another request commits the row between this transaction's first read and its
+		INSERT. The INSERT fails on the unique ``user`` key (1062, the server sees the
+		committed row), but a plain read stays on the old snapshot and cannot see it: the
+		winner's row must be read with a locking read, not reported as "not found"."""
+		from frappe.database import get_db
+
+		with _snapshot_isolation_off():
+			self.assertFalse(frappe.db.exists(USETT, {"user": USER_A}))  # opens the snapshot
+			conf = frappe.conf
+			other = get_db(
+				socket=conf.db_socket,
+				host=conf.db_host,
+				port=conf.db_port,
+				user=conf.db_user or conf.db_name,
+				password=conf.db_password,
+				cur_db_name=conf.db_name,
+			)
+			try:
+				now = frappe.utils.now()
+				other.sql(
+					f"INSERT INTO `tab{USETT}` (name, user, owner, modified_by, creation, modified)"
+					" VALUES (%s, %s, %s, 'Administrator', %s, %s)",
+					(USER_A, USER_A, USER_A, now, now),
+				)
+				other.commit()
+			finally:
+				other.close()
+			doc = usage.get_or_create_user_settings(USER_A)
+			self.assertEqual(doc.name, USER_A)
+			self.assertEqual(doc.user, USER_A)
+			self.assertEqual(usage.user_settings_name(USER_A), USER_A)
 
 	def test_get_my_settings_lazy_creates(self):
 		frappe.set_user(USER_A)
