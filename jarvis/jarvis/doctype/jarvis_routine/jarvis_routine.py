@@ -37,6 +37,7 @@ _SERVER_FIELDS = (
 	"trigger_state",
 	"webhook_id",
 	"webhook_secret_hash",
+	"outside_seen_json",
 )
 
 
@@ -46,6 +47,7 @@ class JarvisRoutine(NotRenamable, Document):
 		self._validate_owner()
 		self._validate_agent()
 		self._keep_server_fields()
+		self._keep_apps_by_itself()
 		self._bump_version()
 		self._clamp_limits()
 		self._validate_trigger()
@@ -140,6 +142,23 @@ class JarvisRoutine(NotRenamable, Document):
 		if before and cint(self.enabled) and not cint(before.enabled):
 			# Turned back on (after 3 failed runs, or by hand): the count starts again.
 			self.failed_runs = 0
+
+	def _keep_apps_by_itself(self):
+		"""``apps_by_itself`` (a change that follows text from outside runs with no question) is
+		raised only by the owner's own answer (``routine_store.set_apps_by_itself`` sets
+		``flags.apps_by_itself_confirmed``). A new routine has it off, any other save keeps the
+		stored value, and a change of the steps puts it off again: what the person allowed was
+		the steps they saw."""
+		before = self.get_doc_before_save()
+		if not before:
+			self.apps_by_itself = 0
+			return
+		self.apps_by_itself = 1 if cint(self.apps_by_itself) else 0
+		if self.apps_by_itself and not cint(before.get("apps_by_itself")):
+			if not self.flags.apps_by_itself_confirmed:
+				self.apps_by_itself = 0
+		if _behaviour_of(before)["steps"] != _behaviour_of(self)["steps"]:
+			self.apps_by_itself = 0
 
 	def _bump_version(self):
 		"""W14: ``version`` goes up by 1 when what the routine does changes: its steps, how it
@@ -298,6 +317,7 @@ def _behaviour_of(doc) -> dict:
 		],
 		"start": start,
 		"ask_first": cint(doc.get("ask_first")),
+		"apps_by_itself": cint(doc.get("apps_by_itself")),
 		# Who runs it, how far it may go and where it reports: compared as stored (limits
 		# clamped as ``_clamp_limits`` will, so an empty limit and its default are the same).
 		"agent": (doc.get("agent") or "").strip(),

@@ -44,6 +44,10 @@ class Calculation:
 	returns: str = "number"
 	tools: tuple[str, ...] = ()
 	example: str = ""
+	# A lookup that may read text from outside (the run's context, or a think step that checks every
+	# value against it): exact or unique match only, read as the run person (routine app steps
+	# design 5). The only lookups for which ``step_registry`` relaxes the think-fed refusal.
+	from_text: bool = False
 
 
 # The calculations
@@ -140,6 +144,37 @@ CALCULATIONS: dict[str, Calculation] = {
 			"The change from one number to another, in percent.",
 			("old", "new"),
 			example="From 80 to 100: 25.0.",
+		),
+		Calculation(
+			"match_customer",
+			"The one Customer a text names: an email address that is one Customer's email, or a "
+			"name that is exactly one Customer's name. No match, or two, sets the item aside.",
+			("text",),
+			returns="records_of Customer",
+			tools=("get_list",),
+			from_text=True,
+			example="Text orders@acme.example: the Customer with that email, if exactly one has it.",
+		),
+		Calculation(
+			"match_supplier",
+			"The one Supplier a text names: an email address that is one Supplier's email, or a "
+			"name that is exactly one Supplier's name. No match, or two, sets the item aside.",
+			("text",),
+			returns="records_of Supplier",
+			tools=("get_list",),
+			from_text=True,
+			example="Text Acme Traders: the Supplier named Acme Traders, if exactly one is.",
+		),
+		Calculation(
+			"match_rows_to_items",
+			"The Item each line of a list names, by its code or exactly its name. Every line must "
+			"match exactly one Item, or the whole item is set aside and names the line. Each line "
+			"keeps its other values (a quantity) and gets the Item's code.",
+			("lines",),
+			returns="records_of Item",
+			tools=("get_list",),
+			from_text=True,
+			example="Lines [{text: Blue Shirt M, qty: 3}]: [{item_code: TSHIRT-BLUE-M, qty: 3}].",
 		),
 		Calculation(
 			"match_items_by_code",

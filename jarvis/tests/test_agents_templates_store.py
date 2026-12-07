@@ -240,6 +240,11 @@ ROUTINE_CASES = (
 	(("agent", "routine_owner"), {"agent": "zz-agent-row", "routine_owner": "zz-owner"}, None),
 	(("enabled",), {"enabled": 1}, None),
 	(("ask_first",), {"ask_first": 1}, {"ask_first": True}),
+	(
+		("apps_by_itself", "outside_seen_json"),
+		{"apps_by_itself": 1, "outside_seen_json": "zz-outside-seen"},
+		None,
+	),
 	(("deliver_to_group",), {"deliver_to_group": "zz-group-title"}, None),
 	(
 		("needs_fix", "failed_runs", "version", "next_run_at", "trigger_state"),

@@ -200,11 +200,23 @@ class StepContext:
 		allows (``plan.match_saved``) or one the owner has no permission for. A refused change
 		goes to the exceptions and the run notes, and an audit row records it."""
 		from jarvis._session import impersonate
-		from jarvis.agents import runner
+		from jarvis.agents import outside_text, runner
 		from jarvis.agents.steps import plan
 
 		key = f"{self.step_no}:{index}"
 		if key in self.state.setdefault(COMMITTED_KEY, []):
+			return None
+		if outside_text.blocked(self.state, self.routine, self.run):
+			# The same outside text already made a change in another run: never twice.
+			self.exceptions.append(
+				{
+					"step_no": self.step_no,
+					"item": index,
+					"code": "already",
+					"errors": [plain(outside_text.ALREADY)],
+				}
+			)
+			plan.note(self.state, plain(outside_text.ALREADY))
 			return None
 		entry, chained, missing = plan.fill_chain(self.state, row, index, entry)
 		if missing:
@@ -251,6 +263,7 @@ class StepContext:
 				)
 				if tool == "create_doc":
 					keep_draft(self.state, args.get("doctype"), made)
+				outside_text.remember(self.state, self.routine, self.run)
 				runner._persist_committed(self)
 				# SLC-RC2 (R13): after the key is on disk, so a failed check never repeats the write.
 				self.read_back(index, tool, args, data)
