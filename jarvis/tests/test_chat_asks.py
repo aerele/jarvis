@@ -447,6 +447,53 @@ class TestParseAsk(unittest.TestCase):
 			parse_ask(_fence_raw('{"kind":"wat","q":"Pick","options":["a"]}'))[0]["type"], "single"
 		)
 
+	def test_a_template_question_reads_text_choices_and_number_like_the_client(self):
+		qs = parse_ask(
+			_fence(
+				[
+					{"key": "n", "text": "How many days?", "type": "number", "min": 1, "default": 7},
+					{"text": "Amount?", "type": "currency"},
+					{"text": "Whole?", "type": "int"},
+					{"text": "Part?", "type": "float"},
+					{"text": "Which?", "type": "choice", "choices": ["A", "B"]},
+					{"text": "Free?", "type": "choice"},
+				]
+			)
+		)
+		self.assertEqual(
+			[(q["q"], q["type"], q["options"]) for q in qs],
+			[
+				("How many days?", "text", []),
+				("Amount?", "text", []),
+				("Whole?", "text", []),
+				("Part?", "text", []),
+				("Which?", "single", ["A", "B"]),
+				("Free?", "text", []),
+			],
+		)
+
+	def test_text_is_the_last_question_key_and_options_win_over_choices(self):
+		[q] = parse_ask(_fence([{"q": "First", "text": "Second", "type": "yesno"}]))
+		self.assertEqual(q["q"], "First")
+		[q] = parse_ask(_fence([{"q": "Pick", "type": "single", "options": ["a"], "choices": ["b"]}]))
+		self.assertEqual(q["options"], ["a"])
+		[q] = parse_ask(_fence([{"text": "Pick", "type": "single", "choices": ["b"]}]))
+		self.assertEqual(q["options"], ["b"])
+
+	def test_the_ask_of_a_template_answer_parses_whole(self):
+		qs = parse_ask(
+			_fence(
+				[
+					{"q": "What should the new agent be called?", "type": "text"},
+					{"q": "Send it?", "type": "yesno"},
+					{"q": "Customer?", "type": "link", "doctype": "Customer"},
+					{"q": "Which?", "type": "single", "options": ["A", "B"]},
+				]
+			)
+		)
+		self.assertEqual([q["type"] for q in qs], ["text", "yesno", "link", "single"])
+		self.assertEqual(qs[2]["doctype"], "Customer")
+
 	def test_object_without_text_or_type_is_not_a_question(self):
 		self.assertEqual(parse_ask(_fence_raw('{"foo":1}')), [])
 		self.assertEqual(parse_ask(_fence_raw('{"questions":"nope"}')), [])

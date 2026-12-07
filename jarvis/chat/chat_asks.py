@@ -81,7 +81,7 @@ def ask_label(question: dict) -> str:
 def _ask_text(q: dict) -> str:
 	"""Port of chatAsk.js ``askText``: the first non-empty of the keys a model
 	may use for the question text."""
-	for key in ("q", "question", "label", "title", "prompt"):
+	for key in ("q", "question", "label", "title", "prompt", "text"):
 		value = "" if q.get(key) is None else str(q[key]).strip()
 		if value:
 			return value
@@ -158,10 +158,12 @@ def parse_ask(content: str | None) -> list[dict]:
 
 	Mirrors chatAsk.js ``parseAsk`` exactly: JSON body is a list,
 	``{questions: [...]}`` or one question object; the text is the first of
-	``q``/``question``/``label``/``title``/``prompt``, the type is ``type`` else
+	``q``/``question``/``label``/``title``/``prompt``/``text``, the type is ``type`` else
 	a known ``kind``, and a nested ``field: {doctype, fieldname}`` makes a
 	``field`` question; at most 6 questions; ``type`` normalized
-	("boolean" -> "yesno", unknown -> "single"); at most 8 options as text (an object option shows its label, else its value)
+	("boolean" -> "yesno", number/int/float/currency -> "text", choice -> "single"
+	with options else "text", unknown -> "single"); options come from ``options``, else ``choices``
+	(a template question); at most 8 options as text (an object option shows its label, else its value)
 	(200 for ``select``, which with none degrades to ``text``); a ``field``
 	question needs a plain-identifier doctype and fieldname (else it degrades
 	to a ``text`` question labelled by the humanized fieldname) and may have an
@@ -188,11 +190,16 @@ def parse_ask(content: str | None) -> list[dict]:
 			qtype = "field"
 		if qtype == "boolean":
 			qtype = "yesno"
+		# A template question is written {text, type: number|choice, choices} (chatAsk.js agrees).
+		option_list = q.get("options") if isinstance(q.get("options"), list) else q.get("choices")
+		if qtype in ("number", "int", "float", "currency"):
+			qtype = "text"
+		if qtype == "choice":
+			qtype = "single" if isinstance(option_list, list) and option_list else "text"
 		if qtype not in ("single", "multi", "yesno", *_FIELD_TYPES):
 			qtype = "single"
 		cap = 200 if qtype == "select" else 8
-		options = q.get("options")
-		options = _option_texts(options, cap) if isinstance(options, list) else []
+		options = _option_texts(option_list, cap) if isinstance(option_list, list) else []
 		if qtype == "select" and not options:
 			qtype = "text"
 		text = _ask_text(q)
