@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 import frappe
 
+from jarvis.agents import error_words
+
 # Keys of a run's state_json that are not step outputs.
 STEPS_KEY = "__steps__"
 COMMITTED_KEY = "__committed__"
@@ -417,7 +419,15 @@ def tool_error(envelope: dict) -> StepError:
 	if not error and isinstance(data, dict) and isinstance(data.get("error"), dict):
 		error = data["error"]  # a tool that answers its own {ok: false}
 	code = _TOOL_CODES.get(error.get("code"), "step_failed")
-	return StepError(code, error.get("message") or "The ERP refused this step.")
+	# BASE-3: the person reads the fixed words of the kind, never the ERP's own text (it can name
+	# a customer, an amount or a login); the text stays on the error for the Error Log. ONE
+	# exception: a request the person can fix ("Please enter Delivery Date") keeps the ERP's
+	# sentence, because the field it names is the next step and the fixed words cannot name it.
+	said = plain(error.get("message") or "")
+	fixable = code == "invalid_input" and bool(error.get("message"))
+	failure = StepError(code, said if fixable else error_words.for_code(code))
+	failure.detail = said
+	return failure
 
 
 def summary(value) -> str:

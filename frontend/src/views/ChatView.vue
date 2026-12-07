@@ -4688,7 +4688,7 @@ import {
 	refusalLocksThread,
 	syncAgentThread,
 } from "@/lib/agentThread";
-import { STEP_LABELS, stepLabel, stepLabelFor } from "@/lib/toolLabels";
+import { recordLine, stepLabel, stepLabelFor, workingLine } from "@/lib/toolLabels";
 import {
 	summarize,
 	batchFromPreview,
@@ -6297,76 +6297,11 @@ const RUN_ENDED_STATES = new Set([
 // agent's own arg summary (tool_title, e.g. "get_list Sales Invoice") —
 // nothing is invented client-side.
 const statusPhase = ref(null); // 'model' | 'analyzing' | null
-const TOOL_PHRASES = {
-	...STEP_LABELS,
-	get_list: "Fetching {d} records",
-	get_doc: "Opening {d}",
-	get_schema: "Checking the {d} structure",
-	run_report: "Running the {d} report",
-	get_report_filters: "Checking report filters",
-	query: "Querying the database",
-	compute: "Working out the numbers",
-	summarize_dataset: "Summarizing the data",
-	get_stock_balance: "Checking stock balance",
-	get_balance_on: "Checking account balance",
-	get_customer_outstanding: "Checking outstanding",
-	add_tag: "Tagging {d}",
-	remove_tag: "Untagging {d}",
-	assign_to: "Assigning {d}",
-	share_doc: "Sharing {d}",
-	add_comment: "Adding a comment",
-	send_email: "Sending the email",
-	create_doc: "Drafting a {d}",
-	update_doc: "Updating {d}",
-	submit_doc: "Submitting {d}",
-	cancel_doc: "Cancelling {d}",
-	delete_doc: "Deleting {d}",
-	amend_doc: "Amending {d}",
-	preview_doc: "Previewing the draft",
-	export_excel: "Preparing your spreadsheet",
-	download_pdf: "Preparing your PDF",
-	download_vcard: "Preparing the contact card",
-	attach_to_doc: "Attaching the file",
-	read_file: "Reading the file",
-	get_file_pages: "Reading the document",
-	run_method: "Running the operation",
-	get_linked_docs: "Finding linked records",
-	bash: "Reading reference material",
-	exec: "Reading reference material",
-	browser: "Browsing the web",
-	canvas: "Drawing the canvas",
-	image_generate: "Generating your image",
-	video_generate: "Generating your video",
-	music_generate: "Generating your music",
-};
+// The words come from workingLine (@/lib/toolLabels): the tool's plain label, with the record
+// type when the call names one (BASE-3 moment 1).
 function toolPhrase(tool) {
 	if (!tool) return "";
-	const raw = String(tool.name || "");
-	const base = raw.replace(/^jarvis__/, "");
-	// agent's title is "<toolName> <arg summary>"; the remainder after the
-	// tool name is its own faithful description of the target.
-	let detail = "";
-	if (tool.title) {
-		const title = String(tool.title);
-		detail = (
-			title.startsWith(raw)
-				? title.slice(raw.length)
-				: title.startsWith(base)
-				? title.slice(base.length)
-				: ""
-		).trim();
-	}
-	if (detail.length > 60) detail = detail.slice(0, 57) + "…";
-	const tpl = TOOL_PHRASES[base];
-	if (!tpl) return `${stepLabel(base)}…`;
-	if (tpl.includes("{d}")) {
-		return (
-			(detail
-				? tpl.replace("{d}", detail)
-				: tpl.replace(/ ?\{d\}/, "").replace("the  report", "the report")) + "…"
-		);
-	}
-	return tpl + "…";
+	return workingLine(tool.name, { args: tool.args, title: tool.title });
 }
 // Recovery banner copy: compaction (context overflow, retrying) vs a connection
 // hiccup. Both mean "still working, in the background" — not an error.
@@ -7053,7 +6988,8 @@ function toolCallLabel(t) {
 		const text = args && typeof args.description === "string" ? args.description.trim() : "";
 		return text ? text.slice(0, 160) : stepLabelFor(bare, args);
 	}
-	return stepLabelFor(bare, _connectorRowArgs(t));
+	const rowArgs = _connectorRowArgs(t);
+	return recordLine(bare, rowArgs) || stepLabelFor(bare, rowArgs);
 }
 // The connector preset (for ConnectorLogo) behind a call_connector row, or ""
 // for every other tool, or one whose connector this device can't resolve.

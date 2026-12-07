@@ -1,8 +1,8 @@
 // The ONE place a tool name becomes words for a person: the live step line, the expanded
 // list of a finished turn, the chat card headline and the shared-chat tool row all read it.
 // A tool with no entry reads "Working", so a tool name (or a name with underscores) can
-// never reach the screen. Static wording only: the live line adds the record type itself
-// ("Fetching Sales Invoice records") on top of the templates in ChatView.
+// never reach the screen. The live line (workingLine, below) adds the record type
+// ("Fetching Sales Invoice records") to the same words.
 import { COMPUTER_STEP_LABELS } from "./computerSteps.js";
 
 export const GENERIC_STEP = "Working";
@@ -122,4 +122,103 @@ export function stepLabelFor(tool, args) {
 		return "Signing in";
 	}
 	return stepLabel(tool);
+}
+
+// The live "working" line (BASE-3 moment 1): ONE line of words made by code, never model text.
+// A tool that works on a record type says which ("Fetching Sales Invoice records"); {d} is that
+// record type (or the report name). With none known the line is the plain word of STEP_LABELS
+// ("Looking up records"), never a sentence with a hole in it.
+const RECORD_PHRASES = {
+	get_list: "Fetching {d} records",
+	get_doc: "Opening {d}",
+	get_schema: "Checking the {d} structure",
+	run_report: "Running the {d} report",
+	add_tag: "Tagging {d}",
+	remove_tag: "Untagging {d}",
+	assign_to: "Assigning {d}",
+	share_doc: "Sharing {d}",
+	create_doc: "Drafting a {d}",
+	update_doc: "Updating {d}",
+	submit_doc: "Submitting {d}",
+	cancel_doc: "Cancelling {d}",
+	delete_doc: "Deleting {d}",
+	amend_doc: "Amending {d}",
+};
+// Tools that only the live line words (the agent's own tools, never a jarvis__ tool).
+const LIVE_ONLY_LABELS = {
+	compute: "Working out the numbers",
+	bash: "Reading reference material",
+	exec: "Reading reference material",
+	browser: "Browsing the web",
+	canvas: "Drawing the canvas",
+	image_generate: "Generating your image",
+	video_generate: "Generating your video",
+	music_generate: "Generating your music",
+};
+// The argument that names the record type, by tool kind: a report tool carries a report name.
+const TYPE_KEYS = ["doctype", "reference_doctype", "ref_doctype", "dt"];
+const REPORT_KEYS = ["report_name", "report"];
+const REPORT_TOOLS = new Set(["run_report", "query_report"]);
+const SLOT_MAX = 60;
+
+// One short line of plain words, or "" (a value that is not a string, has braces or quotes, or
+// reads like data, is not a record type).
+function slotText(value) {
+	if (typeof value !== "string") return "";
+	const text = value.replace(/\s+/g, " ").trim();
+	if (!text || text.length > SLOT_MAX || /[{}[\]"=<>]/.test(text)) return "";
+	return text;
+}
+
+// The record type (or report name) a tool works on. The arguments win when they carry one
+// (a doctype, also inside a "doc" or "values" object); else what follows the tool name in the
+// agent's own title of the call ("get_list Sales Invoice").
+export function recordTypeOf(tool, args, title) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	const a = args && typeof args === "object" ? args : null;
+	if (a) {
+		const keys = REPORT_TOOLS.has(id) ? REPORT_KEYS : TYPE_KEYS;
+		for (const key of keys) {
+			const hit = slotText(a[key]);
+			if (hit) return hit;
+		}
+		if (!REPORT_TOOLS.has(id)) {
+			for (const inner of [a.doc, a.values]) {
+				const hit = inner && typeof inner === "object" ? slotText(inner.doctype) : "";
+				if (hit) return hit;
+			}
+		}
+	}
+	return titleDetail(tool, title);
+}
+
+function titleDetail(tool, title) {
+	if (!title) return "";
+	const raw = String(tool || "");
+	const base = raw.replace(/^jarvis__/, "");
+	const text = String(title);
+	const rest = text.startsWith(raw)
+		? text.slice(raw.length)
+		: text.startsWith(base)
+			? text.slice(base.length)
+			: "";
+	return slotText(rest);
+}
+
+// The words of a tool with its record type, no ending; "" when the tool has no record
+// template or no record type is known. A finished row reads its real arguments here.
+export function recordLine(tool, args, title) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	const template = RECORD_PHRASES[id];
+	const type = template ? recordTypeOf(tool, args, title) : "";
+	return type ? template.replace("{d}", type) : "";
+}
+
+// The whole live line for a running tool, with its trailing ellipsis. `args` is optional: the
+// live start event carries only the agent's title, a finished row carries its real arguments.
+export function workingLine(tool, { args, title } = {}) {
+	const id = String(tool || "").replace(/^jarvis__/, "");
+	if (!id) return "";
+	const words = recordLine(tool, args, title) || LIVE_ONLY_LABELS[id] || stepLabelFor(id, args);
+	return `${words}\u2026`;
 }

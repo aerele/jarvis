@@ -124,7 +124,12 @@ def _try(ctx: StepContext, row: dict, entry: dict, scratch: dict, errors: list) 
 		return _no_permission(tool, args)
 	if error.code in ("busy", "too_slow"):
 		# Not a verdict on the change: the site was slow or busy. Set aside, and one Error Log row.
-		errors.append((f"Routine trial busy: {ctx.run} step {entry.get('step')}", str(error.message)))
+		errors.append(
+			(
+				f"Routine trial busy: {ctx.run} step {entry.get('step')}",
+				getattr(error, "detail", "") or str(error.message),
+			)
+		)
 		return plain(_(NOT_CHECKED))
 	return plain(error.message)
 
