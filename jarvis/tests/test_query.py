@@ -3702,27 +3702,92 @@ class TestDatabaseRefusal(FrappeTestCase):
 				query(spec)
 		return str(cm.exception), log_err
 
-	def test_an_aggregate_in_where_is_an_argument_error_not_a_500(self):
-		# WHERE COUNT(...) > 0 is refused by MariaDB with 1111 "Invalid use of group function".
-		message, log_err = self._run(
-			{
-				"from": "DocType",
-				"alias": "dt",
-				"select": ["dt.module"],
-				"where": [
-					{"agg": "count", "field": "dt.name", "op": ">", "value": 0},
-					{"field": "dt.module", "op": "=", "value": "Secret Module 4711"},
-				],
-			}
-		)
+	def _refused_spec(self):
+		# An aggregate inside an EXISTS sub-spec's where is not caught by the top-level
+		# shape check, so MariaDB refuses it with 1111 "Invalid use of group function".
+		return {
+			"from": "DocType",
+			"alias": "dt",
+			"select": ["dt.module"],
+			"where": [
+				{"field": "dt.module", "op": "=", "value": "Secret Module 4711"},
+				{
+					"op": "exists",
+					"value": {
+						"from": "DocType",
+						"alias": "d2",
+						"where": [{"agg": "count", "field": "d2.name", "op": ">", "value": 0}],
+					},
+				},
+			],
+		}
+
+	def test_a_refused_query_is_an_argument_error_not_a_500(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		message, log_err = self._run(self._refused_spec())
 		self.assertIn("1111", message)
 		self.assertIn("having", message)
 		self.assertEqual(log_err.call_count, 1)
 		logged = log_err.call_args.kwargs["message"]
 		self.assertIn("MariaDB 1111", logged)
-		self.assertIn('"op": ">"', logged)
+		self.assertIn('"op": "exists"', logged)
 		self.assertIn("dt.module", logged)
-		self.assertNotIn("Secret Module 4711", logged)
+		self.assertIn("sql: SELECT", logged, "the generated SQL is logged")
+		self.assertNotIn("Secret Module 4711", logged, "values never reach the log")
+
+	def test_a_retried_refusal_logs_once(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		_message, first = self._run(self._refused_spec())
+		_message, second = self._run(self._refused_spec())
+		self.assertEqual((first.call_count, second.call_count), (1, 0))
+
+	def test_a_1064_does_not_blame_the_request(self):
+		frappe.cache.delete_keys("jarvis:query_refused:")
+		q = MagicMock()
+		q.run.side_effect = frappe.db.ProgrammingError(1064, "You have an error in your SQL syntax")
+		q.walk.return_value = ("SELECT `name` FROM `tabDocType` WHERE `module`=%(param1)s", {"param1": "x"})
+		with patch("frappe.log_error") as log_err, self.assertRaises(InvalidArgumentError) as cm:
+			query_mod._run_compiled(q, {"from": "DocType"})
+		self.assertIn("not a mistake in the request", str(cm.exception))
+		self.assertIn("%(param1)s", log_err.call_args.kwargs["message"])
+
+	def test_an_aggregate_in_where_is_refused_before_the_database(self):
+		with patch.object(query_mod, "_run_compiled") as run:
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(
+					{
+						"from": "DocType",
+						"alias": "dt",
+						"where": [{"agg": "count", "field": "dt.name", "op": ">", "value": 0}],
+					}
+				)
+		run.assert_not_called()
+		self.assertIn("having", str(cm.exception))
+
+	def test_a_non_string_op_or_non_dict_when_is_an_argument_error(self):
+		with patch("frappe.has_permission", return_value=True):
+			for spec in (
+				{"from": "DocType", "where": [{"field": "module", "op": ["="], "value": "Core"}]},
+				{
+					"from": "DocType",
+					"alias": "dt",
+					"select": [
+						{
+							"expr": {
+								"fn": "case",
+								"args": [
+									{"when": {"field": "dt.module", "op": ["="]}, "then": {"literal": 1}}
+								],
+							},
+							"as": "x",
+						}
+					],
+				},
+			):
+				with self.subTest(spec=spec), self.assertRaises(InvalidArgumentError):
+					query(spec)
+		with self.assertRaises(InvalidArgumentError):
+			query_mod._build_predicate(["not", "a", "dict"], {})
 
 	def test_other_database_errors_are_not_swallowed(self):
 		q = MagicMock()
