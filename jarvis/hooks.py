@@ -534,15 +534,17 @@ scheduler_events = {
 		# Skills-area rework (DESIGN.md section 3): daily backstops for the
 		# Personalise question bank. materialize_questions_daily mints questions
 		# for Proposed learned-pattern findings that missed the immediate
-		# lifecycle hook (per-user daily cap + dedupe); materialize_rule_questions
+		# lifecycle hook (per-user daily cap + dedupe; currently off, see
+		# questions.LEARNING_QUESTIONS_SHOWN); materialize_rule_questions
 		# fans admin-authored question rules out to in-scope users (uncapped).
 		"jarvis.learning.questions.materialize_questions_daily",
 		"jarvis.learning.questions.materialize_rule_questions",
-		# Daily chat-transcript question mining: mine recent conversations into
-		# learned-pattern candidates whose Personalise questions confirm the
-		# finding; answers ride the existing note -> wiki/skill pipeline
-		# (self-gating; see jarvis/learning/chat_mining.py).
+		# Daily chat habit mining: collect presentation habits (report format,
+		# answer length...) from recent chats as preference suggestions, offered
+		# later as an in-chat card (self-gating; see jarvis/learning/chat_mining.py).
 		"jarvis.learning.chat_mining.process_daily",
+		# Settle in-chat preference cards left unanswered for a day.
+		"jarvis.learning.preference_suggest.daily_housekeeping",
 		# Daily push of the User/Role/Org wiki-utilization graph to admin (the
 		# DB-only scope/role tiers; admin overlays telemetry activity). Not on
 		# every wiki save — too chatty for an analytics view.
@@ -716,6 +718,9 @@ doc_events["Jarvis Conversation"] = {
 	"on_update": "jarvis.chat.sharing.on_conversation_update",
 	"on_trash": [
 		"jarvis.chat.collaboration_lifecycle.on_conversation_trash",
+		# Drop preference evidence and card anchors that point at the chat, or
+		# every later save of those suggestions fails the link check.
+		"jarvis.learning.preference_suggest.on_conversation_trash",
 		"jarvis.chat.admission.on_conversation_trash",
 		# Slice B: delete the conversation's Jarvis Import Announcement rows so the
 		# Link never blocks deletion (LinkExistsError) or orphans the poll.
@@ -993,6 +998,9 @@ permission_query_conditions.update(
 		# Uploaders read their own Intake rows only; Script/LLM rows stay managers-only.
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.activity_query_conditions",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.personalise_question_query_conditions",
+		# Personal preferences + in-chat suggestions: own rows only, keyed on `user`.
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.preference_query_conditions",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.suggestion_query_conditions",
 	}
 )
 has_permission.update(
@@ -1000,6 +1008,8 @@ has_permission.update(
 		"Jarvis Custom Skill": "jarvis.chat.skill_permissions.has_skill_permission",
 		"Jarvis Trigger Activity": "jarvis.triggers.activity_permissions.has_activity_permission",
 		"Jarvis Personalise Question": "jarvis.chat.personalise_permissions.has_personalise_question_permission",
+		"Jarvis User Preference": "jarvis.chat.preference_permissions.has_preference_permission",
+		"Jarvis Preference Suggestion": "jarvis.chat.preference_permissions.has_suggestion_permission",
 	}
 )
 
