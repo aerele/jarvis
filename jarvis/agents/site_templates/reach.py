@@ -55,7 +55,8 @@ def _needs(routine: dict, write_needs: dict):
 		if not isinstance(step, dict):
 			continue
 		params = step.get("params") if isinstance(step.get("params"), dict) else {}
-		pairs.append((params.get("doctype"), ("read", *write_needs.get(step.get("step"), ()))))
+		extra = write_needs.get(step.get("step"), ()) if isinstance(step.get("step"), str) else ()
+		pairs.append((params.get("doctype"), ("read", *extra)))
 	return [
 		(doctype, ptypes)
 		for doctype, ptypes in pairs

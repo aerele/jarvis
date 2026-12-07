@@ -27,6 +27,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
+from jarvis._session import impersonate
 from jarvis.agents import own_skills
 from jarvis.agents.site_templates import sharing, store, strip
 
@@ -269,15 +270,12 @@ def _skip(path: Path, exc: Exception) -> None:
 
 @contextmanager
 def _as_owner():
-	"""Run as Administrator (the owner of a shipped row), then back as who was there."""
-	before = frappe.session.user
-	if before != OWNER:
-		frappe.set_user(OWNER)
-	try:
+	"""Run as Administrator (the owner of a shipped row), then back as who was there.
+	``impersonate`` also puts the caller's session id and data back, so ``restore``, which runs
+	inside a person's request, leaves their session as it was (a bare ``set_user`` round trip
+	would replace both)."""
+	with impersonate(OWNER):
 		yield
-	finally:
-		if before != OWNER:
-			frappe.set_user(before)
 
 
 __all__ = [

@@ -344,6 +344,19 @@ class TestRemovedStayRemoved(ShippedCase):
 		counts = shipped.sync_shipped()
 		self.assertEqual(counts, {"imported": 0, "updated": 0, "unchanged": 1, "skipped": 0})
 
+	def test_restore_leaves_the_admins_session_as_it_was(self):
+		"""It runs inside a person's request: a bare ``set_user`` round trip would replace the
+		session id and data, and the request's end would save the wrong session."""
+		row = self.imported()
+		self.take_down(row)
+		with _as(base.SM_USER):
+			frappe.local.session.sid = "a-real-session-id"
+			frappe.local.session.data = frappe._dict(csrf_token="token-1")
+			api.restore_shipped_template(self.ID)
+			self.assertEqual(frappe.session.user, base.SM_USER)
+			self.assertEqual(frappe.local.session.sid, "a-real-session-id")
+			self.assertEqual(frappe.local.session.data.csrf_token, "token-1")
+
 	def test_restore_is_for_a_jarvis_admin(self):
 		row = self.imported()
 		self.take_down(row)
