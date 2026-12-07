@@ -843,6 +843,7 @@ import {
 } from "@/api";
 import { brand } from "@/branding";
 import { errMessage, errHtml } from "@/lib/errors";
+import { copyToClipboard } from "@/lib/copyToClipboard";
 
 const props = defineProps({
 	modelValue: { type: Boolean, default: false },
@@ -1471,35 +1472,17 @@ async function saveStaticClient() {
 		savingClient.value = false;
 	}
 }
-function copyRedirectUri() {
+async function copyRedirectUri(event) {
 	const text = registerRedirectUri.value;
 	if (!text) return;
-	const done = () => {
+	if (await copyToClipboard(text, event?.currentTarget)) {
 		copied.value = true;
 		setTimeout(() => {
 			copied.value = false;
 		}, 1400);
-	};
-	if (navigator.clipboard && window.isSecureContext) {
-		navigator.clipboard
-			.writeText(text)
-			.then(done)
-			.catch(() => {});
-		return;
+	} else {
+		toast.error("Could not copy. Select the address and copy it.");
 	}
-	const ta = document.createElement("textarea");
-	ta.value = text;
-	ta.style.position = "fixed";
-	ta.style.left = "-9999px";
-	document.body.appendChild(ta);
-	ta.focus();
-	ta.select();
-	try {
-		if (document.execCommand("copy")) done();
-	} catch (e) {
-		/* best-effort - see the comment above */
-	}
-	document.body.removeChild(ta);
 }
 
 // ── Custom URL Check ─────────────────────────────────────────────────────

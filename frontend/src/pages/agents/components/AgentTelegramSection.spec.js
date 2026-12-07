@@ -48,6 +48,8 @@ describe("AgentTelegramSection row", () => {
 			value: { writeText },
 			configurable: true,
 		});
+		// A secure page, so the Clipboard API is used (plain http uses a textarea: copyToClipboard.spec).
+		Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
 		const w = mountRow(false);
 		await w.find("[data-label='Link Telegram']").trigger("click");
 		await flushPromises();
