@@ -48,11 +48,31 @@
 					</div>
 				</section>
 
-				<section v-if="can.length" data-part="can" class="flex flex-col gap-1">
+				<section
+					v-if="can.length || actions.length"
+					data-part="can"
+					class="flex flex-col gap-1"
+				>
 					<h3 class="text-sm text-ink-gray-7">What it can do</h3>
-					<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+					<ul v-if="can.length" class="list-disc pl-5 text-p-base text-ink-gray-8">
 						<li v-for="line in can" :key="line">{{ line }}</li>
 					</ul>
+					<!-- As the agent card (PendingCard): connector actions carry the orange badge -->
+					<template v-if="actions.length">
+						<div class="flex items-center justify-between text-p-base text-ink-gray-8">
+							<span>Connector actions</span>
+							<Badge
+								data-can-change
+								label="Can change or send"
+								theme="orange"
+								variant="subtle"
+								size="sm"
+							/>
+						</div>
+						<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+							<li v-for="line in actions" :key="line">{{ line }}</li>
+						</ul>
+					</template>
 				</section>
 
 				<section v-if="skills.length" data-part="skills" class="flex flex-col gap-1">
@@ -149,15 +169,20 @@ const skills = computed(() => (view.value && view.value.skills) || []);
 const instructions = computed(() => agent.value.instructions || "");
 const whenOf = templateRoutineWhen;
 
-// The apps, the connector actions and (an older agent's) tool list, one plain line each.
+// The apps, then an older agent's own tool list as one line: the agent settings say "A custom
+// set of N tools" (jarvis/agents/card.py ability_view), never the tool ids.
 const can = computed(() => {
 	const a = agent.value;
+	const n = (a.tools || []).length;
 	return [
 		...(a.apps || []).map((x) => `Uses ${x}`),
-		...(a.connector_actions || []).map((x) => `${x.app}: ${x.action}`),
-		...(a.tools || []).map((x) => `Tool: ${x}`),
+		...(n ? [`A custom set of ${n} tool${n === 1 ? "" : "s"}`] : []),
 	];
 });
+// The connector actions, as the agent card lists them ("app: action").
+const actions = computed(() =>
+	(agent.value.connector_actions || []).map((x) => `${x.app}: ${x.action}`)
+);
 
 let run = 0;
 async function load() {

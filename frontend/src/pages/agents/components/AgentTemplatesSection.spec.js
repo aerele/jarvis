@@ -231,6 +231,7 @@ describe("AgentTemplatesSection: read view", () => {
 					instructions: "Chase unpaid invoices.",
 					apps: ["gmail"],
 					connector_actions: [{ app: "gmail", action: "send" }],
+					tools: ["get_doc", "get_list", "propose_routine"],
 				},
 			})
 		);
@@ -243,7 +244,13 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(q.text()).toContain("A, B");
 		expect(w.find("[data-routine]").text()).toContain("Morning chase");
 		expect(w.find("[data-routine]").text()).toContain("Every day at 9:00 AM");
-		expect(w.find("[data-part='can']").text()).toContain("gmail");
+		const can = w.find("[data-part='can']");
+		expect(can.text()).toContain("Uses gmail");
+		expect(can.text()).toContain("A custom set of 3 tools");
+		expect(can.text()).toContain("gmail: send");
+		expect(can.find("[data-can-change]").text()).toContain("Can change or send");
+		// no tool id reaches the screen
+		expect(can.text()).not.toMatch(/get_doc|get_list|propose_routine|Tool:/);
 		expect(w.find("[data-part='instructions']").text()).toContain("Chase unpaid invoices.");
 		expect(w.find("[data-residual]").text()).toContain("Read it before you share.");
 	});
