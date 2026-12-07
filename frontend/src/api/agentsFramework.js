@@ -192,3 +192,29 @@ export const changeAgentStack = (agent, stack, { version, enabled } = {}) =>
 	});
 export const removeAgentStack = (agent, stack) =>
 	post(SK + "remove_agent_stack", { agent, stack });
+
+// ── site templates (S4; jarvis.agents.site_templates.api). The Templates list and its dialogs ──
+const TP = "jarvis.agents.site_templates.api.";
+// -> [TemplateCard], the person's own first, then the ones shared with them
+export const listTemplates = () => post(TP + "list_templates");
+// -> TemplateView: the card + {agent, skills, routines, questions, stripped, residual}; the
+// owner also gets {source_agent, access: [{principal_type, principal}], findings}
+export const getTemplate = (name) => post(TP + "get_template", { name });
+// access: [{type: "User" | "Role", principal}] (the share dialog's shape); the template
+// endpoint names the key principal_type. -> TemplateView
+export const setTemplateAccess = (name, visibility, access) =>
+	post(TP + "set_template_access", {
+		name,
+		visibility,
+		access: (access || []).map(({ type, principal }) => ({
+			principal_type: type,
+			principal,
+		})),
+	});
+// -> {name}. Owner only; agents made from it stay.
+export const deleteTemplate = (name) => post(TP + "delete_template", { name });
+// -> the portable form {format, template_id, template_name, summary, version, framework_version,
+// checksum, snapshot}. A System Manager who can read it.
+export const exportTemplate = (name) => post(TP + "export_template", { name });
+// -> {name}. A Jarvis admin takes any template down.
+export const removeTemplate = (name) => post(TP + "remove_template", { name });

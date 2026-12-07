@@ -1,0 +1,185 @@
+<template>
+	<Dialog
+		:modelValue="modelValue"
+		:options="{ title: template ? template.template_name : '', size: 'lg' }"
+		@update:modelValue="(v) => emit('update:modelValue', v)"
+	>
+		<template #body-content>
+			<div v-if="loading" class="text-sm text-ink-gray-7">Loading…</div>
+			<ErrorMessage v-else-if="error" :message="error" />
+			<div v-else-if="view" class="flex flex-col gap-4" data-template-view>
+				<div class="flex flex-col gap-1">
+					<div class="flex items-center gap-2 text-p-sm text-ink-gray-7">
+						<span>v{{ view.version }}</span>
+						<span v-if="!view.mine && view.by" data-by>by {{ view.by }}</span>
+						<Badge
+							variant="subtle"
+							theme="gray"
+							:label="view.visibility === 'Shared' ? 'Shared' : 'Only you'"
+						/>
+					</div>
+					<p v-if="view.summary" class="text-p-base text-ink-gray-9">
+						{{ view.summary }}
+					</p>
+				</div>
+
+				<section v-if="questions.length" data-part="questions" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">Questions it asks</h3>
+					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+						<div v-for="q in questions" :key="q.key" data-question class="px-4 py-3">
+							<div class="text-base text-ink-gray-9">{{ q.text }}</div>
+							<div class="text-p-sm text-ink-gray-7">
+								{{ TYPE_WORDS[q.type] || q.type
+								}}<template v-if="(q.choices || []).length">
+									: {{ q.choices.join(", ") }}</template
+								>
+							</div>
+						</div>
+					</div>
+				</section>
+
+				<section v-if="routines.length" data-part="routines" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">Routines</h3>
+					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+						<div v-for="r in routines" :key="r.key" data-routine class="px-4 py-3">
+							<div class="text-base text-ink-gray-9">{{ r.title }}</div>
+							<div class="text-p-sm text-ink-gray-7">{{ whenOf(r) }}</div>
+						</div>
+					</div>
+				</section>
+
+				<section v-if="can.length" data-part="can" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">What it can do</h3>
+					<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+						<li v-for="line in can" :key="line">{{ line }}</li>
+					</ul>
+				</section>
+
+				<section v-if="skills.length" data-part="skills" class="flex flex-col gap-1">
+					<h3 class="text-sm text-ink-gray-7">Skills</h3>
+					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
+						<div v-for="s in skills" :key="s.name" data-skill class="px-4 py-3">
+							<div class="text-base text-ink-gray-9">{{ s.name }}</div>
+							<div v-if="s.description" class="text-p-sm text-ink-gray-7">
+								{{ s.description }}
+							</div>
+						</div>
+					</div>
+				</section>
+
+				<!-- The brief: the owner reads it here. The API sends it to every reader, so it is
+				     shown only on the owner's own template. -->
+				<section
+					v-if="view.mine && instructions"
+					data-part="instructions"
+					class="flex flex-col gap-1"
+				>
+					<h3 class="text-sm text-ink-gray-7">Instructions</h3>
+					<p
+						class="whitespace-pre-wrap rounded-xl bg-surface-gray-1 px-4 py-3 text-p-base text-ink-gray-8"
+					>
+						{{ instructions }}
+					</p>
+				</section>
+
+				<p
+					v-if="view.mine && view.residual"
+					data-residual
+					class="text-p-sm text-ink-gray-7"
+				>
+					{{ view.residual }}
+				</p>
+			</div>
+		</template>
+		<template #actions>
+			<div class="flex justify-end gap-2">
+				<Button label="Close" @click="emit('update:modelValue', false)" />
+				<Button
+					v-if="template && template.mine"
+					label="Share"
+					data-share
+					@click="emit('share', template)"
+				/>
+				<Button
+					variant="solid"
+					label="Use"
+					data-use
+					:disabled="!template"
+					@click="emit('use', template)"
+				/>
+			</div>
+		</template>
+	</Dialog>
+</template>
+
+<script setup>
+// The read view of a template (U8): what get_template returns for this person. Read only.
+// The questions, routines and what it can do are shown for everyone who can see the template;
+// the instructions only for its owner. Use hands the sentence to the chat (the list does it);
+// Share is the owner's.
+import { computed, ref, watch } from "vue";
+import { Badge, Button, Dialog, ErrorMessage } from "frappe-ui";
+import * as api from "@/api/agentsFramework";
+import { errMessage } from "@/lib/errors";
+import { templateRoutineWhen } from "@/lib/agentTemplateWhen";
+
+const props = defineProps({
+	modelValue: { type: Boolean, default: false },
+	// the card of the row that was opened
+	template: { type: Object, default: null },
+});
+const emit = defineEmits(["update:modelValue", "use", "share"]);
+
+const TYPE_WORDS = {
+	number: "A number",
+	text: "Some text",
+	choice: "One of a list",
+	yesno: "Yes or no",
+	link: "A record",
+};
+
+const view = ref(null);
+const loading = ref(false);
+const error = ref("");
+
+const agent = computed(() => (view.value && view.value.agent) || {});
+const questions = computed(() => (view.value && view.value.questions) || []);
+const routines = computed(() => (view.value && view.value.routines) || []);
+const skills = computed(() => (view.value && view.value.skills) || []);
+const instructions = computed(() => agent.value.instructions || "");
+const whenOf = templateRoutineWhen;
+
+// The apps, the connector actions and (an older agent's) tool list, one plain line each.
+const can = computed(() => {
+	const a = agent.value;
+	return [
+		...(a.apps || []).map((x) => `Uses ${x}`),
+		...(a.connector_actions || []).map((x) => `${x.app}: ${x.action}`),
+		...(a.tools || []).map((x) => `Tool: ${x}`),
+	];
+});
+
+let run = 0;
+async function load() {
+	const mine = ++run;
+	view.value = null;
+	error.value = "";
+	loading.value = true;
+	try {
+		const res = await api.getTemplate(props.template.name);
+		if (mine === run) view.value = res;
+	} catch (e) {
+		if (mine === run) error.value = errMessage(e);
+	} finally {
+		if (mine === run) loading.value = false;
+	}
+}
+
+watch(
+	() => props.modelValue,
+	(open) => {
+		if (open && props.template) load();
+	},
+	{ immediate: true }
+);
+</script>
