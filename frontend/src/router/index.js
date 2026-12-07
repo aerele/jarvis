@@ -1,6 +1,9 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { isWorkspaceReady } from "@/onboarding/readiness.js";
-import { createPreloadErrorHandler } from "@/router/preloadGuard";
+import {
+	createPreloadErrorHandler,
+	isChunkLoadError as _isChunkLoadError,
+} from "@/router/preloadGuard";
 // STATIC import: the main chunk = shell + store + ChatView (chat is the app
 // home, D33); every other page is a route-level dynamic import.
 import ChatView from "@/views/ChatView.vue";
@@ -349,18 +352,6 @@ window.addEventListener("hashchange", applyLegacyHash);
 // chunk is genuinely missing (a real 404, not just a stale tab).
 const _RELOAD_STAMP = "jarvis:stale-chunk-reload-at";
 const _RELOAD_WINDOW_MS = 15000;
-
-function _isChunkLoadError(err) {
-	const msg = String((err && (err.message || err)) || "");
-	return (
-		/dynamically imported module/i.test(msg) ||
-		/Importing a module script failed/i.test(msg) ||
-		/error loading dynamically imported module/i.test(msg) ||
-		/ChunkLoadError/i.test(msg) ||
-		/Loading (CSS )?chunk .* failed/i.test(msg) ||
-		/Failed to fetch dynamically imported module/i.test(msg)
-	);
-}
 
 function _recoverFromStaleChunk(targetFullPath) {
 	let last = 0;

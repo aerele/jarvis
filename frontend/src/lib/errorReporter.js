@@ -37,6 +37,10 @@ const _BENIGN = [
 	/Failed to fetch dynamically imported module/i,
 	/Importing a module script failed/i,
 	/Loading chunk \d+ failed/i,
+	/Unable to preload CSS for /i,
+	// The route a stale tab was opening while the router reloads it: once Vite's preload
+	// error is handled, the import resolves to nothing and vue-router reports that.
+	/Couldn't resolve component/i,
 ];
 
 export function configure(opts = {}) {

@@ -95,6 +95,17 @@ test("benign browser noise is never sent", async () => {
 	assert.equal(calls.length, 0, "nothing queued -> no POST");
 });
 
+test("a stale tab's recovered chunk failures are never sent", async () => {
+	// Both are what a tab built before a deploy sees while the router reloads it: the
+	// stylesheet 404 itself, and the route resolving to nothing once Vite's preload error
+	// was handled (the import then yields undefined and vue-router says so).
+	const calls = installFetch("ok");
+	report({ message: "Unable to preload CSS for /assets/jarvis/frontend/assets/Chat-x1.css" });
+	report({ message: 'Couldn\'t resolve component "default" at "/c/:id"' });
+	await flush();
+	assert.equal(calls.length, 0, "nothing queued -> no POST");
+});
+
 test("the queue is capped at 50 per flush", async () => {
 	const calls = installFetch("ok");
 	for (let i = 0; i < 60; i++) {
