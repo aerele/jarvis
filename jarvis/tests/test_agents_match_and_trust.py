@@ -102,7 +102,7 @@ class MatchCase(EngineCase):
 		self.user = frappe.get_doc("User", OWNER)
 		self.user.add_roles(*ROLES)
 		self.addCleanup(lambda: frappe.get_doc("User", OWNER).remove_roles(*ROLES))
-		frappe.clear_cache(user=OWNER)
+		self._drop_permissions()
 		self.customer_group = _leaf(
 			"Customer Group", "customer_group_name", "parent_customer_group", "All Customer Groups"
 		)
@@ -113,6 +113,29 @@ class MatchCase(EngineCase):
 		self.customer = self.make_customer(self.customer_name)
 		self.shirt = self.make_item(f"SHIRT-{self.marker}", f"Blue Shirt {self.marker}")
 		self.cap = self.make_item(f"CAP-{self.marker}", f"Red Cap {self.marker}")
+
+	def allow(self, doctype: str, *names: str) -> None:
+		"""User Permissions so the owner may read only these records of ``doctype``. FrappeTestCase
+		rolls back once per CLASS, so a row made here would hide records from every later test of
+		the class: it is deleted again when this test ends."""
+		for name in names:
+			frappe.get_doc(
+				{
+					"doctype": "User Permission",
+					"user": OWNER,
+					"allow": doctype,
+					"for_value": name,
+					"apply_to_all_doctypes": 0,
+					"applicable_for": doctype,
+				}
+			).insert(ignore_permissions=True)
+		self.addCleanup(self._drop_permissions)
+		frappe.clear_cache(user=OWNER)
+
+	@staticmethod
+	def _drop_permissions() -> None:
+		frappe.db.delete("User Permission", {"user": OWNER})
+		frappe.clear_cache(user=OWNER)
 
 	def make_customer(self, name: str, email: str | None = None) -> str:
 		doc = frappe.get_doc(
@@ -507,17 +530,7 @@ class TestTheMatch(MatchCase):
 
 	def visible_only(self, name: str) -> bool:
 		"""A User Permission so the owner may read only this one Customer of the two."""
-		frappe.get_doc(
-			{
-				"doctype": "User Permission",
-				"user": OWNER,
-				"allow": "Customer",
-				"for_value": frappe.db.get_value("Customer", {"customer_name": name}, "name"),
-				"apply_to_all_doctypes": 0,
-				"applicable_for": "Customer",
-			}
-		).insert(ignore_permissions=True)
-		frappe.clear_cache(user=OWNER)
+		self.allow("Customer", frappe.db.get_value("Customer", {"customer_name": name}, "name"))
 		return True
 
 	def test_the_match_reads_with_get_list_and_never_get_all(self):
@@ -558,21 +571,6 @@ class TestALongerNameIsNotGuessedBetween(MatchCase):
 		return {
 			"mail": f"quote for {customer.lower()} please, 3 blue shirt {self.marker}, 10 red cap {self.marker}"
 		}
-
-	def allow(self, doctype: str, *names: str) -> None:
-		"""User Permissions so the owner may read only these records of ``doctype``."""
-		for name in names:
-			frappe.get_doc(
-				{
-					"doctype": "User Permission",
-					"user": OWNER,
-					"allow": doctype,
-					"for_value": name,
-					"apply_to_all_doctypes": 0,
-					"applicable_for": doctype,
-				}
-			).insert(ignore_permissions=True)
-		frappe.clear_cache(user=OWNER)
 
 	def direct(self, method: str, text: str, outside, key: str = "t"):
 		"""One item through the match as the owner, with ``outside`` as the run's raw text."""
