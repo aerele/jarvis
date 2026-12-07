@@ -37,7 +37,7 @@ APPROVAL = "Jarvis Approval Request"
 TEXT_CAP = 2000
 CUT_MARK = " [...cut]"
 # One page at most, in characters of serialized JSON (each row as ``json.dumps`` writes it,
-# escapes included). openclaw cuts a tool result at 16,000 characters on a model under 100k
+# escapes included). The agent runtime cuts a tool result at 16,000 characters on a model under 100k
 # tokens of context; this leaves room for the envelope and the other keys. One seq group larger
 # than this on its own is still returned whole (rows sharing a seq are never split).
 PAGE_CHARS = 12000
