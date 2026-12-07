@@ -2226,6 +2226,49 @@ class TestQueryExprDSLPhase3CaseWhen(FrappeTestCase):
 				)
 			self.assertIn("exists", str(cm.exception).lower())
 
+	def _case_with_when(self, when: dict) -> dict:
+		return {
+			"from": "DocType",
+			"alias": "dt",
+			"select": [
+				{
+					"expr": {"fn": "case", "args": [{"when": when, "then": {"literal": 1}}]},
+					"as": "x",
+				}
+			],
+		}
+
+	def test_case_rejects_when_without_op(self):
+		"""A ``when`` with no ``op`` is a fixable argument error, not a KeyError (HTTP 500)."""
+		with patch("frappe.has_permission", return_value=True):
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(self._case_with_when({"field": "dt.module", "value": "Core"}))
+		self.assertIn("op", str(cm.exception))
+
+	def test_case_rejects_when_without_value_for_a_comparison(self):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(self._case_with_when({"field": "dt.module", "op": "="}))
+		self.assertIn("value", str(cm.exception))
+
+	def test_where_rejects_a_comparison_without_value(self):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query({"from": "DocType", "where": [{"field": "module", "op": "like"}]})
+		self.assertIn("value", str(cm.exception))
+
+	def test_is_null_needs_no_value(self):
+		sql = self._build_sql(self._case_with_when({"field": "dt.module", "op": "is null"}))
+		self.assertIn("IS NULL", sql.upper())
+
 
 class TestQueryExprDSLPhase4StringHelpers(FrappeTestCase):
 	"""Expression DSL Phase 4: string + numeric helpers."""

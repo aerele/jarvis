@@ -102,6 +102,10 @@ MAX_OFFSET = 100_000
 # which fits comfortably under this cap.
 _MAX_SUBSPEC_DEPTH = 2
 
+# Operators that compare the left side with a literal ``value`` (the others take a
+# list, a sub-spec or nothing, and check their own ``value``).
+_VALUE_OPERATORS = {"=", "!=", "<", "<=", ">", ">=", "like", "not like"}
+
 # Operators allowed in ``where`` / ``having`` clauses. The dispatch
 # table below maps each to a callable that produces a pypika Criterion.
 _OPERATORS = {
@@ -1563,8 +1567,19 @@ def _build_predicate(p: dict, alias_map: dict, depth: int = 1) -> Criterion:
 
 	``depth`` tracks subquery nesting for the EXISTS recursion cap
 	(default 1 = outer query; each EXISTS nesting increments).
+
+	A predicate missing its ``op``, or the ``value`` its operator compares with,
+	is the caller's to fix: an ``InvalidArgumentError``, never a KeyError (an HTTP
+	500 the model cannot act on). ``where`` / ``having`` are shape-checked up
+	front, but a CASE ``when`` predicate reaches this function unchecked.
 	"""
-	op = p["op"]
+	op = p.get("op")
+	if not op:
+		raise InvalidArgumentError(
+			"predicate missing 'op', e.g. {'field': 'status', 'op': '=', 'value': 'Paid'}"
+		)
+	if op in _VALUE_OPERATORS and "value" not in p:
+		raise InvalidArgumentError(f"predicate with op {op!r} needs a 'value'")
 
 	# v0.2: EXISTS / NOT EXISTS take a sub-spec as ``value`` rather
 	# than a literal. Handle these BEFORE the lhs/rhs path since
