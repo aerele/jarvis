@@ -47,7 +47,9 @@ from jarvis.payment_calendar.v2 import (
 from jarvis.payment_calendar.v2.constants import DUCK_MISS_CODES, SYNC_ROWS_MAX
 from jarvis.payment_calendar.v2.overview import note_metrics
 from jarvis.tests import pcal_v2_fixtures
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 from jarvis.tests.test_pcal_v2_index_oracle import Scenarios
@@ -499,7 +501,7 @@ class TestDuckRead(TestCase):
 		self.assertEqual(result[MONTHS[0]].rows_spent, 2)
 
 	def test_every_miss_code_reaches_metrics_line(self):
-		with patch.object(frappe.local, "pcal_v2_metrics", {}, create=True):
+		with patch_local("pcal_v2_metrics", {}):
 			for code in DUCK_MISS_CODES:
 				with (
 					self.subTest(code=code),
@@ -623,6 +625,7 @@ class TestDuckReaderIntegration(TestCase):
 		frappe.db.commit()
 
 	def setUp(self):
+		use_test_key(self)
 		_reset_cache()
 		self.addCleanup(_reset_cache)
 		self.stack = ExitStack()
@@ -944,6 +947,7 @@ class TestDuckLiveParity(TestCase):
 	def setUp(self):
 		import duckdb
 
+		use_test_key(self)
 		_reset_cache()
 		self.addCleanup(_reset_cache)
 		frappe.db.savepoint("pcal_duck_live_test")

@@ -18,6 +18,7 @@ import frappe
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import constants, jobs, metrics, rebuild, state
+from jarvis.tests._frappe_local import patch_local
 
 KEY = "k" * 44
 PKG = "jarvis.payment_calendar.open_index"
@@ -267,7 +268,7 @@ class JobsCase(TestCase):
 	def test_continuation_from_own_running_job_skips_dedupe(self):
 		# The running job holds the id in state "started": frappe's dedupe would drop its own next step.
 		running = frappe._dict(method=jobs.METHODS["delta"], kwargs={"company": self.company})
-		with patch.object(frappe.local, "job", running, create=True):
+		with patch_local("job", running):
 			jobs.enqueue_delta(self.company)
 		self.assertNotIn("job_id", self._call().kwargs)
 		self.assertIsNot(self._call().kwargs.get("deduplicate"), True)
@@ -279,7 +280,7 @@ class JobsCase(TestCase):
 		running = frappe._dict(
 			method=jobs.METHODS["rebuild"], kwargs={"company": self.company, "build_version": 77}
 		)
-		with patch.object(frappe.local, "job", running, create=True):
+		with patch_local("job", running):
 			jobs.enqueue_rebuild_slice(self.company, 77, slice_seq=1)
 		kwargs = self._call().kwargs
 		self.assertEqual(kwargs["job_id"], f"{first_id}:1")
@@ -302,7 +303,7 @@ class JobsCase(TestCase):
 			frappe._dict(method=jobs.METHODS["delta"], kwargs={"company": _company()}),
 		):
 			self.enqueue.reset_mock()
-			with patch.object(frappe.local, "job", job, create=True):
+			with patch_local("job", job):
 				jobs.enqueue_delta(self.company)
 			kwargs = self._call().kwargs
 			self.assertTrue(kwargs["job_id"].startswith("pcal2:delta:"))
