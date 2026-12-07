@@ -487,9 +487,10 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertIn("their Telegram is linked", self.note(agent, OWNER)[0]["text"])
 		with patch("jarvis.agents.channels.is_linked", return_value=False):
 			self.assertIn("their Telegram is not linked", self.note(agent, OWNER)[0]["text"])
-		# no bot and no routines: nothing about Telegram at all
+		# no bot and no routines: nothing about the person's Telegram link (BASE-14 may still give
+		# the opening line of the "Want me on Telegram?" offer)
 		plain = self.make_agent(tools_json='["get_list"]', agent_name="No bot", routines_enabled=0)
-		self.assertNotIn("Telegram", self.note(plain, OWNER)[0]["text"])
+		self.assertNotIn("their Telegram is", self.note(plain, OWNER)[0]["text"])
 
 	def test_the_note_gives_the_full_arrival_sentence_in_each_telegram_case(self):
 		bot = self.make_agent(tools_json='["get_list"]', telegram_enabled=1, telegram_bot_token=TOKEN)

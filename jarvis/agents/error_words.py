@@ -107,6 +107,7 @@ CODE_KIND = {
 	"step_failed": FAILED,
 	# stopped on its own account, or a code that is for the log
 	"already": FAILED,
+	"duplicate": FAILED,  # C2 (run_checks): a second create of the same record in one run
 	"chain_stopped": FAILED,
 	"skipped": FAILED,
 	"internal": FAILED,

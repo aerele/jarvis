@@ -13,7 +13,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.agents import suggestions
+from jarvis.agents import api_agents, suggestions
 from jarvis.chat import agent_persona
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase, _as
 
@@ -176,7 +176,8 @@ class TestTheNoteInTheTurn(UserAgentCase):
 		self.assertTrue(text.endswith("; do not suggest sharing to them for now"), text)
 
 	def test_a_shared_person_gets_no_sharing_line(self):
-		self.share()
+		with _as(OWNER):
+			api_agents.set_access(self.agent.name, "Shared", [{"type": "User", "principal": OTHER}])
 		with patch("jarvis.chat.agent_persona.display_name", return_value="Pat"):
 			text = agent_persona.who_is_chatting(self.agent.agent_id, OTHER)
 		self.assertNotIn(suggestions.OFFERS["sharing"], text)
