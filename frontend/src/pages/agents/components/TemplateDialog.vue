@@ -7,7 +7,12 @@
 		<template #body-content>
 			<div v-if="loading" class="text-sm text-ink-gray-7">Loading…</div>
 			<ErrorMessage v-else-if="error" :message="error" />
-			<div v-else-if="view" class="flex flex-col gap-4" data-template-view>
+			<!-- Scrolls inside the dialog as the agent settings do, so the buttons stay in reach -->
+			<div
+				v-else-if="view"
+				class="flex max-h-[60vh] flex-col gap-4 overflow-y-auto px-1 pb-1"
+				data-template-view
+			>
 				<div class="flex flex-col gap-1">
 					<div class="flex items-center gap-2 text-p-sm text-ink-gray-7">
 						<span>v{{ view.version }}</span>
@@ -87,15 +92,24 @@
 					</div>
 				</section>
 
-				<!-- The brief: the owner reads it here. The API sends it to every reader, so it is
-				     shown only on the owner's own template. -->
-				<section
-					v-if="view.mine && instructions"
-					data-part="instructions"
-					class="flex flex-col gap-1"
-				>
-					<h3 class="text-sm text-ink-gray-7">Instructions</h3>
+				<!-- The brief: whoever installs a template can read it. Folded for a person who is
+				     not the owner (the fold copies "More options" of the agent settings). -->
+				<section v-if="instructions" data-part="instructions" class="flex flex-col gap-1">
+					<div class="flex items-center justify-between">
+						<h3 class="text-sm text-ink-gray-7">Instructions</h3>
+						<Button
+							v-if="!view.mine"
+							variant="ghost"
+							data-instructions-toggle
+							:label="instructionsOpen ? 'Hide' : 'Show'"
+							:iconLeft="instructionsOpen ? 'chevron-down' : 'chevron-right'"
+							:aria-expanded="instructionsOpen ? 'true' : 'false'"
+							@click="instructionsOpen = !instructionsOpen"
+						/>
+					</div>
 					<p
+						v-if="view.mine || instructionsOpen"
+						data-instructions-text
 						class="whitespace-pre-wrap rounded-xl bg-surface-gray-1 px-4 py-3 text-p-base text-ink-gray-8"
 					>
 						{{ instructions }}
@@ -134,8 +148,9 @@
 
 <script setup>
 // The read view of a template (U8): what get_template returns for this person. Read only.
-// The questions, routines and what it can do are shown for everyone who can see the template;
-// the instructions only for its owner. Use hands the sentence to the chat (the list does it);
+// The questions, routines, what it can do and the instructions are shown for everyone who can see
+// the template (the instructions folded for a person who is not the owner); the fixed residual
+// line is about sharing, so only its owner sees it. Use hands the sentence to the chat (the list does it);
 // Share is the owner's.
 import { computed, ref, watch } from "vue";
 import { Badge, Button, Dialog, ErrorMessage } from "frappe-ui";
@@ -161,6 +176,7 @@ const TYPE_WORDS = {
 const view = ref(null);
 const loading = ref(false);
 const error = ref("");
+const instructionsOpen = ref(false);
 
 const agent = computed(() => (view.value && view.value.agent) || {});
 const questions = computed(() => (view.value && view.value.questions) || []);
@@ -189,6 +205,7 @@ async function load() {
 	const mine = ++run;
 	view.value = null;
 	error.value = "";
+	instructionsOpen.value = false;
 	loading.value = true;
 	try {
 		const res = await api.getTemplate(props.template.name);

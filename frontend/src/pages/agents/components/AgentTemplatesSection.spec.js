@@ -255,7 +255,7 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(w.find("[data-residual]").text()).toContain("Read it before you share.");
 	});
 
-	it("hides the instructions and the residual line when it is not the person's own", async () => {
+	it("shows the instructions folded, and no residual line, when it is not the person's own", async () => {
 		const c = card("Theirs", { mine: false, by: "Priya" });
 		fw.listTemplates.mockResolvedValue([c]);
 		fw.getTemplate.mockResolvedValue(view(c));
@@ -263,9 +263,28 @@ describe("AgentTemplatesSection: read view", () => {
 		await w.find("[data-template='Theirs'] [data-open]").trigger("click");
 		await flushPromises();
 		expect(w.find("[data-template-view]").exists()).toBe(true);
-		expect(w.find("[data-part='instructions']").exists()).toBe(false);
+		expect(w.find("[data-part='instructions']").exists()).toBe(true);
+		expect(w.find("[data-instructions-text]").exists()).toBe(false);
+		await w.find("[data-instructions-toggle]").trigger("click");
+		expect(w.find("[data-instructions-text]").text()).toContain("Chase unpaid invoices.");
+		await w.find("[data-instructions-toggle]").trigger("click");
+		expect(w.find("[data-instructions-text]").exists()).toBe(false);
 		expect(w.find("[data-residual]").exists()).toBe(false);
 		expect(w.find("[data-share]").exists()).toBe(false);
+	});
+
+	it("the owner's instructions are open with no fold; the body scrolls inside the dialog", async () => {
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(view(c));
+		const w = await mountIt();
+		await w.find("[data-template='Mine'] [data-open]").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-instructions-toggle]").exists()).toBe(false);
+		expect(w.find("[data-instructions-text]").exists()).toBe(true);
+		const body = w.find("[data-template-view]");
+		expect(body.classes()).toContain("overflow-y-auto");
+		expect(body.classes()).toContain("max-h-[60vh]");
 	});
 
 	it("hides the instructions when the API sends none", async () => {
