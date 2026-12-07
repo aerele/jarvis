@@ -8,7 +8,7 @@
 """R1b-AC10, the masks and membership rules of contract sections 4.2 and 4.3."""
 
 import csv
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase
@@ -253,15 +253,12 @@ class TestMaskRules(TestCase):
 class TestMaskFixtures(TestCase):
 	@classmethod
 	def setUpClass(cls):
-		from freezegun import freeze_time
-
 		from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 		from jarvis.tests.pcal_v2_mask_fixtures import MaskFixtures
+		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		require_calendar_test_site()
-		clock = freeze_time(TODAY.isoformat())
-		clock.start()
-		cls.addClassCleanup(clock.stop)
+		cls.enterClassContext(freeze_site_time(datetime.combine(TODAY, time.min)))
 		original_user = frappe.session.user
 		cls.addClassCleanup(frappe.set_user, original_user)
 		frappe.set_user("Administrator")

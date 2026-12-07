@@ -8,9 +8,6 @@
 # the company hash with the other export arguments.
 # PLAN-QUESTION: D and the unrestricted row count are required before admission.
 # Apply the statement cap to both and use the examined-row budget for the CSV read.
-# PLAN-QUESTION: The activity contract test requires LOGGED for names that
-# contain "export". B14 requires SKIPPED with reason "poll" for get_export_status.
-
 """R1b-AC44 export request, CSV, and admission checks."""
 
 import csv
@@ -25,6 +22,7 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe import translate
 from frappe.tests import test_api as frappe_test_api
 from pymysql.err import OperationalError
@@ -32,7 +30,8 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from werkzeug.wrappers import Response
 
 from jarvis.payment_calendar import api_v2, pcal_gate
-from jarvis.payment_calendar.open_index import metrics
+from jarvis.payment_calendar.open_index import metrics, writer
+from jarvis.payment_calendar.open_index import state as index_state
 from jarvis.payment_calendar.open_index.constants import SIDES
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.v2 import (
@@ -176,8 +175,7 @@ class TestExportHttp(V2ApiCase, frappe_test_api.FrappeAPITestCase):
 		super().setUp()
 		require_calendar_test_site()
 		stamp = datetime.fromisoformat(F50_STAMP)
-		self.enterContext(freeze_site_time(stamp))
-		self.enterContext(patch.object(export, "now_datetime", return_value=stamp))
+		self.enterContext(freeze_site_time(stamp, frappe.utils, export))
 		self.company = f"_JPC2_{uuid4().hex[:10]}"
 		_clear_export_keys(("Administrator",))
 		self.addCleanup(_clear_export_keys, ("Administrator",))
@@ -247,7 +245,7 @@ class TestExportRequest(V2ApiCase, TestCase):
 		super().setUp()
 		require_calendar_test_site()
 		self.company = f"_JPC2_{uuid4().hex[:10]}"
-		self.enterContext(freeze_site_time(datetime.fromisoformat(F50_STAMP)))
+		self.enterContext(freeze_site_time(datetime.fromisoformat(F50_STAMP), export, export_job))
 		self.enterContext(patch.object(frappe.local, "response", frappe._dict(), create=True))
 		self.enterContext(patch.object(frappe.local, "pcal_v2_csv", None, create=True))
 		self.enterContext(patch.object(frappe, "are_emails_muted", return_value=True))
@@ -612,7 +610,7 @@ class TestExportLedger(V2ApiCase, TestCase):
 	def setUp(self):
 		super().setUp()
 		require_calendar_test_site()
-		self.enterContext(freeze_site_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, export, index_state, writer, item))
 		self.addCleanup(self.assert_user_restored)
 		self.addCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")

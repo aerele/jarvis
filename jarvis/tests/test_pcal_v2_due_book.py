@@ -16,6 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from frappe.model import naming
 
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
 
@@ -61,15 +62,14 @@ class TestDecimalShareSpike(TestCase):
 class TestDueBook(TestCase):
 	@classmethod
 	def setUpClass(cls):
-		from freezegun import freeze_time
+		from erpnext.stock.doctype.item import item
 
 		from jarvis.payment_calendar.v2 import due_book
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
+		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		require_calendar_test_site()
-		clock = freeze_time(CLOCK)
-		clock.start()
-		cls.addClassCleanup(clock.stop)
+		cls.enterClassContext(freeze_site_time(CLOCK, naming, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_due_book_class")
@@ -491,12 +491,9 @@ class TestDueBookTransitions(TestCase):
 		from jarvis.payment_calendar.open_index import metrics
 		from jarvis.payment_calendar.v2 import snapshot, sql_hints
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
-		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		require_calendar_test_site()
-		clock = freeze_site_time(CLOCK)
-		clock.start()
-		self.addCleanup(clock.stop)
+		self.enterContext(self._clock(CLOCK))
 		self.addCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		for clear in (metrics._reset_queue, snapshot.clear, sql_hints.clear):
@@ -525,7 +522,6 @@ class TestDueBookTransitions(TestCase):
 		from jarvis.payment_calendar.open_index import delta, rebuild
 		from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM
 		from jarvis.payment_calendar.v2 import due_book, open_reads
-		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		company = self.fx.company
 		other_side = "Payable" if side == "Receivable" else "Receivable"
@@ -536,7 +532,7 @@ class TestDueBookTransitions(TestCase):
 		snap = open_reads.snapshot(company)
 		self.assertIs(due_book.window_for(current, side, snap), due_book.Window.EMPTY)
 
-		with freeze_site_time(CLOCK + timedelta(seconds=1)):
+		with self._clock(CLOCK + timedelta(seconds=1)):
 			invoice = submit()
 			frappe.db.commit()
 			snap = open_reads.snapshot(company)
@@ -567,6 +563,38 @@ class TestDueBookTransitions(TestCase):
 			self.assertIsNot(window, due_book.Window.EMPTY)
 			days = due_book.due_days(company, side, START, END + timedelta(days=31), window, current)
 			self.assertEqual(sum(row.total for row in days.values()), Decimal(100))
+
+	@staticmethod
+	def _clock(moment):
+		from erpnext.stock.doctype.item import item
+
+		from jarvis.payment_calendar.open_index import (
+			book_month,
+			change_sources,
+			delta,
+			rebuild,
+			rebuild_flip,
+			state,
+			writer,
+		)
+		from jarvis.tests import pcal_v2_fixtures
+		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
+
+		# POS closing and its fixture both read now_datetime directly.
+		return freeze_site_time(
+			moment,
+			frappe.utils,
+			naming,
+			pcal_v2_fixtures,
+			book_month,
+			change_sources,
+			delta,
+			rebuild,
+			rebuild_flip,
+			state,
+			writer,
+			item,
+		)
 
 	def finish_rebuild(self):
 		from jarvis.payment_calendar.open_index import rebuild, state

@@ -14,10 +14,11 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from jarvis.payment_calendar import api_v2, lifecycle, pcal_gate, permissions
-from jarvis.payment_calendar.open_index import metrics, purge
+from jarvis.payment_calendar.open_index import metrics, purge, state, writer
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, SIDES
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.v2 import (
@@ -77,7 +78,7 @@ class TestRestrictedReadBatches(TestCase):
 class TestRestrictedRedis(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
-		self.enterContext(freeze_site_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, restricted))
 		original_user = frappe.session.user
 		self.addCleanup(frappe.set_user, original_user)
 		self.user = f"pcal2-restricted-{uuid4().hex[:12]}@example.com"
@@ -434,7 +435,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK))
+		cls.enterClassContext(freeze_site_time(CLOCK, restricted, state, writer, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = RestrictedFixtures(f"_JPC2_{uuid4().hex[:10]}")

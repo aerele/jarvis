@@ -1,5 +1,4 @@
 # PLAN-QUESTION: D5 owns the request reader. D4 tests its file meta contract and gate.usable.
-# PLAN-QUESTION: The v15 bench lacks freezegun. Freeze the refresh clock at its call site.
 """R1c-AC63. Refresh real files against committed Index State and invoice fixtures."""
 
 import multiprocessing
@@ -13,6 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe import deferred_insert
 from frappe.installer import update_site_config
 
@@ -26,6 +26,7 @@ from jarvis.payment_calendar.open_index.jobs import company_hash, major
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 NOW = datetime(2026, 12, 6, 12)
 W0 = NOW - timedelta(minutes=10)
@@ -64,7 +65,7 @@ def _freeze_time(moment):
 	def tick(delta):
 		clock.return_value += delta
 
-	with patch.object(refresh, "now_datetime", clock):
+	with patch.object(refresh, "now_datetime", clock), patch.object(state, "now_datetime", clock):
 		yield tick
 
 
@@ -110,6 +111,7 @@ def _writer(site, sites_path, root, company, names, written, resume):
 			patch.object(refresh, "BATCH_VOUCHERS", 1),
 			patch.object(refresh, "_apply_batch", side_effect=pause),
 			patch.object(frappe, "enqueue", return_value="job"),
+			freeze_site_time(NOW, refresh, state),
 		):
 			refresh.run_turn(company)
 	finally:
@@ -169,9 +171,7 @@ class TestDuckRefresh(JobsInTest, TestCase):
 		self.patch(gate, "identity", _identity)
 		self.site_ok = self.patch(gate, "site_ok", Mock(return_value=(True, None)))
 		self.patch(files, "free_ok", Mock(return_value=True))
-		self.patch(refresh, "now_datetime", Mock(return_value=NOW))
-		self.patch(jobs, "now_datetime", Mock(return_value=NOW))
-		self.patch(build, "now_datetime", Mock(return_value=NOW))
+		self.enterContext(freeze_site_time(NOW, refresh, jobs, build, state))
 		self.patch(source, "turn_watermark", Mock(return_value=W0))
 		self.actual_changed_set = changes.changed_set
 		self.scan = self.patch(changes, "changed_set", Mock(return_value=frozenset()))
@@ -646,6 +646,7 @@ class TestDuckRefresh(JobsInTest, TestCase):
 			frappe.db.commit()
 
 	def test_cancel_removed(self):
+		self.enterContext(freeze_site_time(NOW, item))
 		fx = V2Fixtures(f"_JPC2_{uuid4().hex[:12]}")
 		original_company = self.company
 		self.company = fx.company
