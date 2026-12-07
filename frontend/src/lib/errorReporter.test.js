@@ -13,6 +13,9 @@ import {
 	configure,
 	install,
 	vueErrorHandler,
+	markStaleChunkReload,
+	reportStaleChunkUnrecovered,
+	STALE_CHUNK_UNRECOVERED,
 	_resetForTests,
 } from "./errorReporter.js";
 
@@ -95,15 +98,52 @@ test("benign browser noise is never sent", async () => {
 	assert.equal(calls.length, 0, "nothing queued -> no POST");
 });
 
-test("a stale tab's recovered chunk failures are never sent", async () => {
-	// Both are what a tab built before a deploy sees while the router reloads it: the
-	// stylesheet 404 itself, and the route resolving to nothing once Vite's preload error
-	// was handled (the import then yields undefined and vue-router says so).
+// What a tab built before a deploy sees: the stylesheet 404 itself, the script 404, and
+// the route resolving to nothing once Vite's preload error was handled (the import then
+// yields undefined and vue-router says so).
+const STALE_CSS = "Unable to preload CSS for /assets/jarvis/frontend/assets/Chat-x1.css";
+const STALE_JS =
+	"Failed to fetch dynamically imported module: /assets/jarvis/frontend/assets/M-x1.js";
+const UNRESOLVED = 'Couldn\'t resolve component "default" at "/c/:id"';
+
+test("a stale tab's chunk failures are dropped while the router reloads it", async () => {
 	const calls = installFetch("ok");
-	report({ message: "Unable to preload CSS for /assets/jarvis/frontend/assets/Chat-x1.css" });
-	report({ message: 'Couldn\'t resolve component "default" at "/c/:id"' });
+	markStaleChunkReload();
+	report({ message: STALE_CSS });
+	report({ message: UNRESOLVED });
+	report({ message: STALE_JS });
+	reportStaleChunkUnrecovered({ message: STALE_JS }); // a late second failure: still reloading
 	await flush();
 	assert.equal(calls.length, 0, "nothing queued -> no POST");
+});
+
+test("a stale tab the router declined to reload is reported once, as unrecovered", async () => {
+	const calls = installFetch("ok");
+	reportStaleChunkUnrecovered({ error_class: "Error", message: STALE_CSS });
+	// The same failure then surfaces through vue-router and the global handlers.
+	report({ error_code: "vue", message: UNRESOLVED });
+	report({ error_code: "unhandledrejection", message: STALE_JS });
+	reportStaleChunkUnrecovered({ message: STALE_JS });
+	await flush();
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].body.errors.length, 1, "one report per page load");
+	const [e] = calls[0].body.errors;
+	assert.equal(e.error_code, STALE_CHUNK_UNRECOVERED);
+	assert.equal(e.error_code, "stale_chunk_unrecovered");
+	assert.equal(e.message, STALE_CSS);
+});
+
+test("with no reload under way, a missing stylesheet and an unresolved route are reported", async () => {
+	// Nothing recovered them, so they are real errors (a half-finished build, a bad route).
+	const calls = installFetch("ok");
+	report({ error_code: "vue", message: STALE_CSS });
+	report({ error_code: "vue", message: UNRESOLVED });
+	await flush();
+	assert.equal(calls.length, 1);
+	assert.deepEqual(
+		calls[0].body.errors.map((e) => e.error_code),
+		["vue", "vue"]
+	);
 });
 
 test("the queue is capped at 50 per flush", async () => {
