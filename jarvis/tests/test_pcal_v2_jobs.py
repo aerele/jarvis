@@ -15,9 +15,14 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import frappe
+from redis.exceptions import ConnectionError as RedisConnectionError
+from rq.exceptions import InvalidJobOperation
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import constants, jobs, metrics
+from jarvis.payment_calendar.v2 import jobs as v2_jobs
+from jarvis.payment_calendar.v2.args import Args
+from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.tests._frappe_local import patch_local
 
 KEY = "k" * 44
@@ -358,3 +363,23 @@ class JobsCase(TestCase):
 		self.assertNotIn("open_index", repr(hooks.scheduler_events))
 		with open(importlib.util.find_spec(jobs.__name__).origin) as handle:
 			self.assertNotIn("@frappe.whitelist", handle.read())
+
+
+class RestrictedJobsCase(TestCase):
+	def test_enqueue_restricted_tolerates_job_deleted_during_deduplication(self):
+		with patch.object(frappe, "enqueue", side_effect=InvalidJobOperation) as enqueue:
+			v2_jobs.enqueue_restricted(
+				"reader", "Company", "get_overview", Args(company="Company"), "key", "token"
+			)
+		enqueue.assert_called_once()
+		self.assertEqual(enqueue.call_args.kwargs["job_id"], "token")
+		self.assertIs(enqueue.call_args.kwargs["deduplicate"], True)
+
+	def test_enqueue_restricted_maps_redis_connection_error(self):
+		with (
+			patch.object(frappe, "enqueue", side_effect=RedisConnectionError),
+			self.assertRaises(TemporarilyUnavailable),
+		):
+			v2_jobs.enqueue_restricted(
+				"reader", "Company", "get_overview", Args(company="Company"), "key", "token"
+			)

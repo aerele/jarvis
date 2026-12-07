@@ -5,6 +5,7 @@ from frappe.utils.background_jobs import get_job_status
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from rq.exceptions import InvalidJobOperation
 
 from jarvis.payment_calendar.errors import TIMEOUTS
 from jarvis.payment_calendar.open_index import metrics
@@ -202,6 +203,9 @@ def enqueue_restricted(user, company, op, args, key, job_id):
 			args=args,
 			key=key,
 		)
+	except InvalidJobOperation:
+		# The old job can disappear between the deduplication lookup and delete.
+		pass
 	except (RedisConnectionError, RedisTimeoutError):
 		raise TemporarilyUnavailable from None
 

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import frappe
 from redis.exceptions import ConnectionError as RedisConnectionError
+from rq.exceptions import InvalidJobOperation
 
 from jarvis.payment_calendar import api_v2, lifecycle, pcal_gate, permissions
 from jarvis.payment_calendar.open_index import metrics, purge, state, writer
@@ -222,6 +223,18 @@ class TestRestrictedRedis(TestCase):
 		self.assertEqual(result["state"], "calculating")
 		self.assertTrue(result["job"]["queued"])
 		self.enqueue.assert_not_called()
+
+	def test_admit_keeps_calendar_queued_if_finished_job_disappears(self):
+		args = replace(self.args, ym="2026-11", view="posting")
+		key = restricted._result_key(self.gate, "get_calendar", args, TODAY)
+		self.enqueue.side_effect = InvalidJobOperation
+		with patch.object(restricted, "get_job_status", return_value="finished"):
+			job = restricted._admit(self.gate, "get_calendar", args, key)
+		self.enqueue.assert_called_once()
+		self.assertEqual(
+			job,
+			{"progress": None, "queued": True, "retry_after_ms": constants.RETRY_AFTER_MS["queued"]},
+		)
 
 	def test_slots_redis_down_unavailable(self):
 		with patch.object(restricted.leases, "hold_any", side_effect=RedisConnectionError):
