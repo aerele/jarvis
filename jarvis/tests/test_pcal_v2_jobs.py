@@ -12,9 +12,10 @@ import importlib.util
 import secrets
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import frappe
+from frappe.utils import CallbackManager, background_jobs
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rq.exceptions import InvalidJobOperation
 
@@ -365,16 +366,85 @@ class JobsCase(TestCase):
 			self.assertNotIn("@frappe.whitelist", handle.read())
 
 
-class RestrictedJobsCase(TestCase):
-	def test_enqueue_restricted_tolerates_job_deleted_during_deduplication(self):
-		with patch.object(frappe, "enqueue", side_effect=InvalidJobOperation) as enqueue:
-			v2_jobs.enqueue_restricted(
-				"reader", "Company", "get_overview", Args(company="Company"), "key", "token"
-			)
-		enqueue.assert_called_once()
-		self.assertEqual(enqueue.call_args.kwargs["job_id"], "token")
-		self.assertIs(enqueue.call_args.kwargs["deduplicate"], True)
+class FixedIdJobsCase(TestCase):
+	def _read_jobs(self):
+		company = "Company"
+		digest = jobs.company_hash(company)
+		return (
+			(
+				v2_jobs.enqueue_compute_month,
+				(company, "calendar", "2026-12", "posting"),
+				f"pcal2:compute:{digest}:calendar:2026-12:posting",
+			),
+			(v2_jobs.enqueue_updating, (company, 17), f"pcal2:updating:{digest}:17"),
+			(
+				v2_jobs.enqueue_restricted,
+				("reader", company, "get_overview", Args(company=company), "key", "token"),
+				"token",
+			),
+		)
 
+	def test_read_jobs_retry_if_finished_job_disappears(self):
+		with patch.object(frappe, "cache") as cache:
+			cache.make_key.return_value = b"failure-key"
+			cache.get.return_value = None
+			for submit, args, job_id in self._read_jobs():
+				with (
+					self.subTest(job=submit.__name__),
+					patch.object(frappe, "enqueue", side_effect=[InvalidJobOperation, None]) as enqueue,
+				):
+					result = submit(*args)
+					self.assertEqual(enqueue.call_count, 2)
+					first, second = enqueue.call_args_list
+					self.assertEqual(first, second)
+					self.assertEqual(first.kwargs["job_id"], job_id)
+					self.assertIs(first.kwargs["deduplicate"], True)
+					if submit is not v2_jobs.enqueue_restricted:
+						self.assertEqual(result, job_id)
+
+	def test_read_jobs_are_unavailable_if_retry_also_fails(self):
+		with patch.object(frappe, "cache") as cache:
+			cache.make_key.return_value = b"failure-key"
+			cache.get.return_value = None
+			for submit, args, _ in self._read_jobs():
+				with (
+					self.subTest(job=submit.__name__),
+					patch.object(
+						frappe, "enqueue", side_effect=[InvalidJobOperation, InvalidJobOperation]
+					) as enqueue,
+				):
+					with self.assertRaises(TemporarilyUnavailable):
+						submit(*args)
+					self.assertEqual(enqueue.call_count, 2)
+
+	def test_first_fill_retry_registers_one_after_commit_callback(self):
+		company = "Company"
+		job_id = f"pcal2:first_fill:{jobs.company_hash(company)}"
+		old_job = _job("finished")
+		old_job.delete.side_effect = InvalidJobOperation
+		queue = Mock(count=0)
+		with (
+			patch.object(frappe.db, "after_commit", CallbackManager()),
+			patch.object(background_jobs, "get_job", side_effect=[old_job, None]) as get_job,
+			patch.object(background_jobs, "get_queue", return_value=queue),
+			patch.object(background_jobs, "_check_queue_size"),
+		):
+			self.addCleanup(frappe.db.after_commit.reset)
+			v2_jobs.enqueue_first_fill(company)
+			self.assertEqual(get_job.call_count, 2)
+			get_job.assert_called_with(job_id)
+			old_job.delete.assert_called_once_with()
+			self.assertEqual(len(frappe.db.after_commit._functions), 1)
+			queue.enqueue_call.assert_not_called()
+			frappe.db.after_commit.run()
+		queue.enqueue_call.assert_called_once()
+		request = queue.enqueue_call.call_args.kwargs
+		self.assertEqual(request["job_id"], background_jobs.create_job_id(job_id))
+		self.assertEqual(request["kwargs"]["method"], v2_jobs.FIRST_FILL_METHOD)
+		self.assertEqual(request["kwargs"]["kwargs"], {"company": company})
+
+
+class RestrictedJobsCase(TestCase):
 	def test_enqueue_restricted_maps_redis_connection_error(self):
 		with (
 			patch.object(frappe, "enqueue", side_effect=RedisConnectionError),
