@@ -28,6 +28,27 @@
 					</p>
 				</div>
 
+				<!-- What this person cannot reach (the server's own lines). Copies the connector-actions
+				     block below: the orange badge. Use stays on: it is a heads-up, not a lock. -->
+				<section v-if="warnings.length" data-part="warnings" class="flex flex-col gap-1">
+					<div class="flex items-center justify-between text-p-base text-ink-gray-8">
+						<span>Before you use it</span>
+						<Badge
+							data-warnings-badge
+							label="Check your access"
+							theme="orange"
+							variant="subtle"
+							size="sm"
+						/>
+					</div>
+					<ul class="list-disc pl-5 text-p-base text-ink-gray-8">
+						<li v-for="line in warnings" :key="line" data-warning>{{ line }}</li>
+					</ul>
+					<p class="text-p-sm text-ink-gray-7">
+						Ask your administrator for access, then use it.
+					</p>
+				</section>
+
 				<section v-if="questions.length" data-part="questions" class="flex flex-col gap-1">
 					<h3 class="text-sm text-ink-gray-7">Questions it asks</h3>
 					<div class="divide-y divide-outline-gray-1 rounded-xl bg-surface-gray-1">
@@ -148,6 +169,8 @@
 
 <script setup>
 // The read view of a template (U8): what get_template returns for this person. Read only.
+// "warnings" (plain lines from the server: a record type a routine works on that this person
+// cannot open) show first, with the orange badge of the connector actions.
 // The questions, routines, what it can do and the instructions are shown for everyone who can see
 // the template (the instructions folded for a person who is not the owner); the fixed residual
 // line is about sharing, so only its owner sees it. Use hands the sentence to the chat (the list does it);
@@ -182,6 +205,7 @@ const agent = computed(() => (view.value && view.value.agent) || {});
 const questions = computed(() => (view.value && view.value.questions) || []);
 const routines = computed(() => (view.value && view.value.routines) || []);
 const skills = computed(() => (view.value && view.value.skills) || []);
+const warnings = computed(() => (view.value && view.value.warnings) || []);
 const instructions = computed(() => agent.value.instructions || "");
 const whenOf = templateRoutineWhen;
 

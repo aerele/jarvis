@@ -16,7 +16,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.site_templates import sharing, shipped, store, strip
+from jarvis.agents.site_templates import reach, sharing, shipped, store, strip
 from jarvis.chat import user_agents
 from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -75,8 +75,9 @@ def list_templates() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_template(name: str) -> dict:
-	"""``data``: TemplateView, the template's card and what it holds. The owner also gets
-	``source_agent``, ``access`` and ``findings``."""
+	"""``data``: TemplateView, the template's card and what it holds, with ``warnings`` (plain
+	lines: a record type a routine works on that this person cannot open, create or change). The
+	owner also gets ``source_agent``, ``access`` and ``findings``."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	user = frappe.session.user
@@ -86,6 +87,8 @@ def get_template(name: str) -> dict:
 	view = {**_card(row, mine=mine), **_contents(_json(row.snapshot_json, {}))}
 	view["stripped"] = _json(row.stripped_json, [])
 	view["residual"] = _(RESIDUAL)
+	# TPL-2 left L5: what this person cannot reach, said before they use it.
+	view["warnings"] = reach.warnings(view["routines"], user)
 	if mine:
 		doc = frappe.get_cached_doc(TEMPLATE, name)  # the owner's own row, with its access rows
 		view["source_agent"] = doc.source_agent or None
