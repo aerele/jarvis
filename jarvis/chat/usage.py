@@ -181,10 +181,13 @@ def get_or_create_user_settings(user: str):
 		except frappe.DuplicateEntryError:
 			# A racing turn/request created the row between our exists() and insert,
 			# and the unique constraint on ``user`` (the field:user autoname) caught
-			# it as an ordinary duplicate on OUR OWN still-valid snapshot (contrast
-			# the 1020 case above, which needs the rollback+rerun to see the
-			# winner). Read the winner's row directly, same snapshot.
-			return frappe.get_doc(USER_SETTINGS, {"user": user})
+			# it as an ordinary duplicate (the 1020 case above is the same race on a
+			# server with snapshot isolation). The unique check sees the committed
+			# row, but a plain read stays on this transaction's snapshot, taken
+			# before the winner committed, and finds nothing ("not found"). Read
+			# the winner's row with a locking read, which sees the latest commit.
+			name = frappe.db.get_value(USER_SETTINGS, {"user": user}, "name", for_update=True)
+			return frappe.get_doc(USER_SETTINGS, name or user, for_update=True)
 
 	return txn.replay_on_conflict(unit, label="usage.get_or_create_user_settings")
 
