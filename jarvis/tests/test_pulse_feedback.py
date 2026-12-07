@@ -298,6 +298,9 @@ class TestPulseContext(_PulseTestCase):
 			with self.subTest(origin=origin):
 				self._set_turns(0)
 				self._set_user_messages(self.conv, [datetime(2026, 9, 20, 12, 0)], origin=origin)
+				# Enough settled turns in all for the real-use gate; the message
+				# origin is what this case is about.
+				frappe.db.set_value(CONV, self.conv, "turn_count", 5, update_modified=False)
 				self.assertTrue(self._early_october_is_due())
 				self._set_pulse(None, 0)
 
