@@ -19,12 +19,13 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime, strip_html
+from frappe.utils import cint, now_datetime, strip_html
 
 from jarvis._session import impersonate
-from jarvis.agents import access, channels, draft_submit, telegram_buttons, telegram_out
+from jarvis.agents import access, channels, draft_submit, telegram_buttons, telegram_cards, telegram_out
 from jarvis.agents import steps as S
 from jarvis.agents import telegram_layouts as layout
+from jarvis.chat import user_agents
 
 RUN = "Jarvis Routine Run"
 ROUTINE = "Jarvis Routine"
@@ -79,23 +80,42 @@ def send_notice(run: str) -> None:
 	]
 	if total := draft_submit.total_line(found):
 		lines.append(layout.text(total))
-	rows = [_draft_row(run, d, who) for d in found[:MAX_ROWS]]
-	if len(found) > 1:
+	submits = not _write_refusal(routine.agent)
+	rows = [row for d in found[:MAX_ROWS] if (row := _draft_row(run, d, who, submits))]
+	if submits and len(found) > 1:
 		label = _("Submit all {0}").format(len(found))
 		rows.append([telegram_buttons.make("submit_all", label=label, run=run, **who)])
-	telegram_buttons.send_with(routine.agent, sender, lines, rows)
+	if rows:
+		# Telegram changes off: Open only, no Submit (the person submits in Jarvis)
+		telegram_buttons.send_with(routine.agent, sender, lines, rows)
 
 
-def _draft_row(run: str, draft: dict, who: dict) -> list:
-	"""``[Open X] [Submit X]`` for one draft (Open only on a public https site)."""
+def _draft_row(run: str, draft: dict, who: dict, submits: bool = True) -> list:
+	"""``[Open X] [Submit X]`` for one draft (Open only on a public https site; Submit only
+	while Telegram may make changes, ``_write_refusal``)."""
 	short = _plain(draft["name"])[:LABEL_NAME]
-	ref = json.dumps({"doctype": draft["doctype"], "name": draft["name"]})
-	row = [
-		telegram_buttons.make("submit_draft", label=_("Submit {0}").format(short), run=run, rest=ref, **who)
-	]
+	row = []
 	if link := telegram_out.url_button(_("Open {0}").format(short), draft["url"]):
-		row.insert(0, ("", link))
+		row.append(("", link))
+	if submits:
+		ref = json.dumps({"doctype": draft["doctype"], "name": draft["name"]})
+		label = _("Submit {0}").format(short)
+		row.append(telegram_buttons.make("submit_draft", label=label, run=run, rest=ref, **who))
 	return row
+
+
+def _write_refusal(agent: str) -> str | None:
+	"""A sentence unless a change from Telegram is allowed now: the same switches as the approve
+	cards (``telegram_cards.may_card``: the site's and this agent's ``telegram_changes``), and
+	the site's pause of all agents (BASE-7). A person's submit is a change like any other."""
+	changes_on = telegram_cards.site_on() and cint(
+		frappe.db.get_value(user_agents.DOCTYPE, agent, telegram_cards.AGENT_FIELD)
+	)
+	if not changes_on:
+		return _(user_agents.TELEGRAM_READ_ONLY)
+	if user_agents.is_paused():
+		return _(user_agents.PAUSED_TOOLS_SENTENCE)
+	return None
 
 
 def _asks_to_review(routine: str) -> bool:
@@ -120,10 +140,16 @@ def press(row, user: str) -> dict:
 	if not _run_is_theirs(row, user):
 		telegram_buttons._count_refusal(row.name, "run")
 		return telegram_buttons._release(telegram_buttons._reply(telegram_buttons.NEUTRAL))
-	if row.verb in PAIR:
+	if row.verb == "cancel_submit":
+		_use_pair(row)
+		return _edit(_(NOT_SUBMITTED))
+	if refusal := _write_refusal(row.agent):
+		# A switch turned off after the buttons were sent: nothing is asked or submitted.
+		return telegram_buttons._reply(refusal)
+	if row.verb == "confirm_submit":
 		# Yes and No are ONE question: whichever is pressed first uses up both.
 		_use_pair(row)
-		return _confirm(row, user) if row.verb == "confirm_submit" else _edit(_(NOT_SUBMITTED))
+		return _confirm(row, user)
 	return _ask(row, user)
 
 

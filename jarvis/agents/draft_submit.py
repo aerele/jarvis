@@ -103,7 +103,9 @@ def with_facts(drafts: list[dict]) -> list[dict]:
 			continue
 		for row in rows:
 			amount, currency = plan._read_amount(frappe._dict(row, meta=meta))
-			priced = any(meta.has_field(f) for f in plan.MONEY_FIELDS)
+			# the cap's own rule: a record type with a total, or a submittable one with any
+			# Currency field (Journal Entry, Stock Entry: its amount is not known, never 0)
+			priced = plan._has_money(doctype)
 			facts[(doctype, row.name)] = {
 				"modified": str(row.modified),
 				"total": amount,

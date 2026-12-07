@@ -23,12 +23,14 @@ from jarvis.agents import (
 	run_reply,
 	runner,
 	telegram_buttons,
+	telegram_cards,
 	telegram_commands,
 	telegram_drafts,
 	telegram_out,
 )
 from jarvis.agents import steps as S
 from jarvis.agents import telegram_layouts as layout
+from jarvis.chat import user_agents
 from jarvis.tests._user_agent_helpers import DOCTYPE, OTHER, OWNER, _as
 from jarvis.tests.test_agents_runner import TestRoutineRunner as _Runner
 
@@ -535,6 +537,9 @@ class TestTelegramExperience(_Runner):
 
 		self._start(patch.object(Document, "submit", fake))
 		self._start(patch.object(draft_submit, "_may_submit", return_value=True))
+		# a submit is a change: Telegram changes are on for the site and this agent
+		self._start(patch.dict(frappe.conf, {telegram_cards.SITE_FLAG: 1}))
+		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_changes", 1)
 
 	def drafts_run(self, count=2, review=True, trigger="manual"):
 		steps = [self.list_step(), *([("notify.owner", {"review_drafts": True})] if review else [])]
@@ -607,6 +612,33 @@ class TestTelegramExperience(_Runner):
 			run_reply.tell(run, "completed")
 			run_reply.tell(run, "failed")
 		send.assert_called_once_with(run)
+
+	def test_with_telegram_changes_off_the_message_has_open_only_and_no_submit(self):
+		self.stand_in_submit()
+		frappe.db.set_value(DOCTYPE, self.agent.name, "telegram_changes", 0)
+		run, names = self.drafts_run()
+		before = len(self.sends())
+		telegram_drafts.send_notice(run)
+		self.assertEqual(len(self.sends()), before, "no https site, no Open: nothing to add")
+		run, names = self.drafts_run()
+		with patch("jarvis.agents.telegram_out.get_url", side_effect=lambda p: f"https://erp.example.com{p}"):
+			telegram_drafts.send_notice(run)
+		self.assertEqual(list(self.buttons(self.sends()[-1])), [f"Open {n}" for n in names])
+
+	def test_a_switch_turned_off_after_the_buttons_were_sent_refuses_the_press(self):
+		self.stand_in_submit()
+		run, names, labels, message_id = self.notice()
+		out, asked, ask_id = self.question(labels, f"Submit {names[0]}", message_id)
+		before = len(self.sends())
+		with patch.dict(frappe.conf, {telegram_cards.SITE_FLAG: 0}):
+			self.refused(self.press(asked["Yes, submit"], ask_id), user_agents.TELEGRAM_READ_ONLY)
+			self.refused(self.press(labels["Submit all 2"], message_id), user_agents.TELEGRAM_READ_ONLY)
+		with patch.object(user_agents, "is_paused", return_value=True):
+			self.refused(self.press(asked["Yes, submit"], ask_id), user_agents.PAUSED_TOOLS_SENTENCE)
+		self.assertEqual(len(self.sends()), before)
+		self.assertEqual(self.submitted, [])
+		# the question was not used up: with the switch back on, Yes still works
+		self.assertEqual(self.press(asked["Yes, submit"], ask_id)["text"], f"Submitted ToDo {names[0]}.")
 
 	def test_submit_asks_first_and_yes_submits_as_the_person(self):
 		self.stand_in_submit()
