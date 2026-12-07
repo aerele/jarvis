@@ -25,6 +25,7 @@ from jarvis.agents import (
 	schedule_text,
 	start_controls,
 	step_registry,
+	step_words,
 )
 from jarvis.permissions import refuse_in_tool_dispatch, require_jarvis_user
 
@@ -845,6 +846,7 @@ def _when_words(row) -> str:
 
 def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 	is_owner = row.routine_owner == user
+	cards = step_words.step_cards(steps)
 	return {
 		"name": row.name,
 		"agent": row.agent,
@@ -871,6 +873,10 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 				"label": s["label"],
 				"out": s.get("out") or "",
 				"params": step_registry.params_of(s) or {},
+				# STEP-7: the step in plain words (never made in the SPA) and, for a calculation,
+				# its card {name, sentence, settings: [{label, value}], example}.
+				"words": cards.get(s["step_no"], {}).get("words") or "",
+				"calc": cards.get(s["step_no"], {}).get("calc"),
 			}
 			for s in steps
 		],
@@ -1136,7 +1142,7 @@ def _gates(rows: list) -> dict:
 		frappe.qb.from_(request)
 		.join(run)
 		.on(run.name == request.routine_run)
-		.select(request.name, request.status, run.state_json)
+		.select(request.name, request.status, request.creation, run.state_json)
 		.where(request.name.isin(list(waiting)) & (run.name.isin(list(waiting.values()))))
 		.run(as_dict=True)
 	)
@@ -1153,6 +1159,9 @@ def _gates(rows: list) -> dict:
 			"items": [e.get("shown") or {} for e in entries],
 			"labels": plan.entry_labels(entries),
 			"will": list(snapshot.get("will") or []),
+			# STEP-7 waiting card: how many changes it waits on and since when it has waited.
+			"total": len(snapshot.get("items") or []),
+			"since": g.creation,
 		}
 	return out
 

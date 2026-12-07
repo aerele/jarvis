@@ -123,6 +123,27 @@ describe("RoutineRunDrawer", () => {
 		expect(w.find("[data-label='Reject']").exists()).toBe(true);
 	});
 
+	it("the waiting card says what it waits on and since when", () => {
+		const w = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", {
+					approval: gate({ total: 3, since: "2026-11-27 09:00:00" }),
+				}),
+			},
+		});
+		expect(w.find("[data-gate-waiting]").text()).toBe(
+			"Waiting for your OK on 3 changes. Asked 5 minutes ago."
+		);
+		const one = mount(RoutineRunDrawer, {
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ total: 1 }) }),
+			},
+		});
+		expect(one.find("[data-gate-waiting]").text()).toBe("Waiting for your OK on 1 change.");
+	});
+
 	it("shows the will lines above the items, and each item's fields in full", () => {
 		const body = "Dear Acme,\n\nYour invoice is overdue.\nThanks";
 		const w = mount(RoutineRunDrawer, {

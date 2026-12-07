@@ -579,6 +579,46 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		expect(w.text()).toContain("How Routine r1 starts");
 	});
 
+	it("the More menu has What it does, which lists the steps in plain words", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", {
+				steps: [
+					{
+						step_no: 1,
+						step: "erp.list",
+						label: "",
+						params: {},
+						words: "Find ToDo records: name.",
+						calc: null,
+					},
+					{
+						step_no: 2,
+						step: "code.method",
+						label: "",
+						params: {},
+						words: "Calculate reorder_qty for the items of step 1.",
+						calc: {
+							name: "Reorder qty",
+							sentence: "How much to order.",
+							settings: [{ label: "Pack size", value: 5 }],
+							example: "Level 50, stock 12: order 40.",
+						},
+					},
+				],
+			}),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		await menu(w);
+		await w.find("[data-option='What it does']").trigger("click");
+		await flushPromises();
+		expect(w.find("[data-step='1']").text()).toBe("1. Find ToDo records: name.");
+		const calc = w.find("[data-calc]");
+		expect(calc.text()).toContain("Reorder qty");
+		expect(calc.text()).toContain("Pack size: 5");
+		expect(calc.text()).toContain("Example: Level 50, stock 12: order 40.");
+	});
+
 	it("switching a routine off keeps every row where it is", async () => {
 		const w = await mountTwo();
 		expect(rowTitles(w)).toEqual(["Alpha", "Beta"]);

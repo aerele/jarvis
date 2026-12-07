@@ -1008,9 +1008,6 @@ function tableNote(t) {
 				<span>Saved switched off</span>
 				<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
 			</div>
-			<div v-if="card.was_on" class="jv-pcard-warn">
-				It is on now. Test it again, then switch it on.
-			</div>
 			<div v-if="card.ask_first_off" class="jv-pcard-warn">
 				It asks you first now. After this change it runs by itself. Each run writes exactly
 				what its steps say, with no question.

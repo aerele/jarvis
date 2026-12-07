@@ -118,7 +118,9 @@ const ROUTINE_UPDATE = {
 	current_title: "Weekly overdue invoices",
 	title: "Weekly overdue invoices (fixed)",
 	before: "2 steps, Every Monday at 9:00 AM",
-	was_on: true,
+	// The server sends the fact as `on_now` and the sentence in `will` (FA2), never `was_on`.
+	on_now: true,
+	will: ["Saving switches it off. Test it, then switch it on."],
 };
 
 const CARDS = [
@@ -188,7 +190,8 @@ describe("a builder save card from the main chat is a confirmation card, not a d
 			expect(text).toContain("New title");
 			expect(text).toContain("Weekly overdue invoices (fixed)");
 			expect(text).toContain("2 steps, Every Monday at 9:00 AM");
-			expect(text).toContain("It is on now. Test it again, then switch it on.");
+			expect(text).toContain("Saving switches it off. Test it, then switch it on.");
+			expect(text).not.toContain("It is on now.");
 			expect(text).not.toContain("It asks you first now.");
 		});
 

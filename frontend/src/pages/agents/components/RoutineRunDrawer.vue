@@ -43,6 +43,7 @@
 
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
+					<p data-gate-waiting class="mt-1 text-sm text-ink-gray-6">{{ waiting }}</p>
 					<ul
 						v-if="gate.will && gate.will.length"
 						data-gate-will
@@ -224,6 +225,7 @@ import * as api from "@/api/agentsFramework";
 import RunChangeList from "./RunChangeList.vue";
 import { decideApproval } from "@/api";
 import { errHtml } from "@/lib/errors";
+import { timeAgo } from "@/utils/datetime";
 import {
 	runDuration,
 	runStatusLabel,
@@ -250,6 +252,16 @@ const gate = computed(() => {
 const exceptionLines = computed(() =>
 	((props.run && props.run.exceptions) || []).flatMap((x) => x.errors || [])
 );
+// The waiting card: what the run waits on and since when ("Waiting for your OK on 3 changes. Asked
+// 5 minutes ago."). The count and the time come from the approval request.
+const waiting = computed(() => {
+	const g = gate.value;
+	if (!g) return "";
+	const n = g.total || (g.items || []).length;
+	const what = n === 1 ? "1 change" : `${n} changes`;
+	const since = g.since ? timeAgo(g.since) : "";
+	return `Waiting for your OK on ${what}.${since ? ` Asked ${since}.` : ""}`;
+});
 const canStop = computed(
 	() => props.run && ["queued", "running", "waiting_approval"].includes(props.run.status)
 );
