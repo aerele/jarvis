@@ -123,6 +123,7 @@ TEST_NOT_WRITTEN = "A test run never writes."
 WAITS_FOR_ANSWER = "This routine has a run waiting for your answer. Answer it first, then try it again."
 ACTIVE = ("queued", "running", "waiting_approval")
 BUDGET = "The run used all its model calls, so it stopped."
+MODEL_BUSY = "Jarvis was busy with other work, so this run stopped. Run it again in a few minutes."
 INTERNAL = "This step stopped with an error. An administrator can read the Error Log."
 # M-114: a routine that fails this many runs in a row switches itself off and tells the owner.
 MAX_FAILED_RUNS = 3
@@ -680,6 +681,13 @@ def _run_step(ctx: S.StepContext, step_row: dict, spec=None) -> str:
 		_rollback_to(savepoint)
 		_record(ctx, base, "error", started, code="budget_used", message=_(BUDGET))
 		_finish(ctx.run, "stopped", _(BUDGET), ctx=ctx, label=ctx.label)
+		return "stopped"
+	except S.ModelBusy:
+		# R14: no model slot came free in time. Stopped, never failed, so it does not count
+		# toward the routine switching itself off; the owner is told and runs it again.
+		_rollback_to(savepoint)
+		_record(ctx, base, "error", started, code="model_busy", message=_(MODEL_BUSY))
+		_finish(ctx.run, "stopped", _(MODEL_BUSY), ctx=ctx, label=ctx.label)
 		return "stopped"
 	except S.StepError as e:
 		_rollback_to(savepoint)

@@ -101,6 +101,12 @@ class BudgetStop(Exception):
 	"""The run used its model calls."""
 
 
+class ModelBusy(Exception):
+	"""No model slot came free in time (``chat.admission.take_routine_model_slot``): the run
+	stops with a plain note and is not counted as a failure. Not a ``StepError``, so a
+	``for_each`` step never swallows it item by item."""
+
+
 class RunLost(Exception):
 	"""The run is no longer this job's (stopped, reaped or claimed by another job)."""
 

@@ -26,6 +26,7 @@ from jarvis.agents.steps import (
 	START_KEY,
 	STEPS_KEY,
 	TOO_MUCH,
+	ModelBusy,
 	StepContext,
 	StepError,
 	as_items,
@@ -88,9 +89,8 @@ def think_json(ctx: StepContext, params: dict):
 		answer, errors = None, []
 		try:
 			for _attempt in range(2):
-				ctx.charge_model_call()
 				try:
-					answer = _ask(ctx, prompt, unit, schema, model)
+					answer = _ask_in_slot(ctx, prompt, unit, schema, model)
 				except _BadAnswer as e:
 					answer, errors = None, [str(e)]
 					continue
@@ -242,6 +242,25 @@ def _without_nulls(value):
 	if isinstance(value, list):
 		return [_without_nulls(v) for v in value]
 	return value
+
+
+def _ask_in_slot(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
+	"""R14: one model call of a routine holds a model slot of the chat admission cap
+	(``chat.admission``) from before its charge until it ends, so routines firing together
+	cannot take every model slot from chat. With no slot free it waits a bounded time; then
+	``ModelBusy`` ends the run (stopped, not failed). No row is locked while it waits."""
+	from jarvis.agents import runner
+	from jarvis.chat import admission
+
+	try:
+		slot = admission.take_routine_model_slot(between=runner._commit, sleep=runner._sleep)
+	except admission.RoutineSlotBusy:
+		raise ModelBusy() from None
+	try:
+		ctx.charge_model_call()
+		return _ask(ctx, prompt, unit, schema, model)
+	finally:
+		admission.release_routine_model_slot(slot)
 
 
 def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
