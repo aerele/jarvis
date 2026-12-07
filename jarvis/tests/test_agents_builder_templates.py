@@ -47,6 +47,11 @@ class TemplateSaveCase(base.CardCase):
 		frappe.db.delete(ROUTINE)
 		# The portable check reads the site's real names; each test that checks names sets them.
 		self.names = self._start(patch("jarvis.agents.stacks.env.site_names", return_value=[]))
+		# The check rate limit counts per person per minute in the cache: a minute of its own per
+		# test, so tests never share a count.
+		self._start(
+			patch.object(builder_templates, "_minute", return_value=int(frappe.generate_hash(length=8), 16))
+		)
 		self.agent = self.make_agent(instructions=BRIEF)
 		self.routine_name = self.routine(self.agent.name)
 
@@ -87,6 +92,33 @@ class TemplateSaveCase(base.CardCase):
 
 	def rows(self):
 		return frappe.get_all(TEMPLATE, fields=["*"])
+
+	def set_brief(self, text: str, agent=None) -> None:
+		name = agent or self.agent.name
+		frappe.db.set_value(DOCTYPE, name, "instructions", text)
+		frappe.clear_document_cache(DOCTYPE, name)
+
+	def set_step(self, params: dict, routine=None, step_no: int = 1) -> None:
+		frappe.db.set_value(
+			"Jarvis Routine Step",
+			{"parent": routine or self.routine_name, "step_no": step_no},
+			"params_json",
+			json.dumps(params),
+		)
+
+	def plan(self, **template):
+		with _as(OWNER):
+			return builder_templates.Plan.build(
+				OWNER, {"agent": self.agent.name, "template": self.template(**template)}
+			)
+
+	def save_now(self, **template):
+		"""Park the card and confirm it; the saved row."""
+		_card, _sealed, token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(**template)}
+		)
+		self.assertTrue(self.confirm(token)["ok"])
+		return frappe.get_all(TEMPLATE, fields=["*"], order_by="modified desc")[0]
 
 
 class TestTheFlow(TemplateSaveCase):
@@ -226,11 +258,13 @@ class TestRefusals(TemplateSaveCase):
 		out = self.propose()
 		self.assertFalse(out["valid"])
 		shown = json.dumps(out)
+		# M1: "Acme Traders" is no record the owner can read here, so no name and no kind.
 		self.assertIn(
-			"The instructions name Acme Traders, a real name on this site. Take the name out, or turn it "
+			"The instructions name a real person or company of this site. Take the name out, or turn it "
 			"into a question.",
 			out["problems"],
 		)
+		self.assertNotIn("Acme Traders", shown)
 		self.assertIn(
 			"The instructions hold an email address. Take it out: a template must work for anyone.",
 			out["problems"],
@@ -241,7 +275,8 @@ class TestRefusals(TemplateSaveCase):
 		self.assertNotIn(email, shown)
 		self.assertNotIn(secret, shown)
 		message = self.refused("save_agent", {"agent": self.agent.name, "template": self.template()})
-		self.assertIn("Acme Traders", message)
+		self.assertIn("a real person or company of this site", message)
+		self.assertNotIn("Acme Traders", message)
 		self.assertNotIn(email, message)
 		self.assertNotIn(secret, message)
 		self.assertEqual(self.rows(), [])
@@ -319,21 +354,88 @@ class TestRefusals(TemplateSaveCase):
 		[row] = self.rows()
 		self.assertNotIn("Acme Traders", row.snapshot_json)
 
-	def test_a_name_says_what_record_it_is(self):
+	def test_a_name_says_what_record_it_is_only_when_the_owner_reads_it(self):
+		"""M1: the name and its kind only for the owner's own stored text and a record they can
+		read (``frappe.get_list`` applies their permissions); else no name and no kind."""
 		finding = {
 			"rule": "L6",
 			"where": "agent.instructions",
 			"message": "This names Acme Traders, a real name on this site. Remove it, or make it a question.",
 		}
-		with (
-			patch.object(frappe.db, "table_exists", return_value=True),
-			patch.object(frappe.db, "exists", side_effect=lambda doctype, *a, **k: doctype == "Customer"),
-		):
-			words = builder_templates._finding_words(finding, {})
+		readable = patch.object(
+			frappe, "get_list", side_effect=lambda doctype, **k: ["CUST-1"] if doctype == "Customer" else []
+		)
+		with readable, patch.object(frappe.db, "exists", return_value=True):
+			words = builder_templates._finding_words(finding, {}, {})
 		self.assertEqual(
 			words,
 			"The instructions name a customer: Acme Traders. Take the name out, or turn it into a question.",
 		)
+		with (
+			patch.object(frappe, "get_list", return_value=[]),
+			patch.object(frappe.db, "exists", return_value=True),
+		):
+			words = builder_templates._finding_words(finding, {}, {})
+		self.assertEqual(
+			words,
+			"The instructions name a real person or company of this site. Take the name out, or turn it "
+			"into a question.",
+		)
+		with (
+			patch.object(frappe, "get_list", side_effect=frappe.PermissionError),
+			patch.object(frappe.db, "exists", return_value=True),
+		):
+			words = builder_templates._finding_words(finding, {}, {})
+		self.assertNotIn("Acme", words)
+
+	def test_a_name_in_text_the_model_wrote_is_never_echoed_nor_looked_up(self):
+		"""M1: the template name, the summary and a question are the model's text: no name, no
+		kind, and no record lookup (no oracle)."""
+		for where, place in (
+			("questions.who.text", "The question who names"),
+			("summary", "The summary names"),
+			("template_name", "The template name names"),
+		):
+			finding = {
+				"rule": "L6",
+				"where": where,
+				"message": "This names Acme Traders, a real name on this site. Remove it, or make it a question.",
+			}
+			with self.subTest(where=where), patch.object(frappe, "get_list") as get_list:
+				words = builder_templates._finding_words(finding, {}, {})
+				get_list.assert_not_called()
+			self.assertEqual(words, f"{place} a real person or company of this site. Use other words.")
+
+	def test_template_checks_are_rate_limited_per_person(self):
+		"""M1: at most ``CHECKS_PER_MINUTE`` checks a minute; the refusal names the next call."""
+		with patch.object(builder_templates, "CHECKS_PER_MINUTE", 2):
+			self.assertTrue(self.propose()["valid"])
+			self.assertTrue(self.propose()["valid"])
+			out = self.propose()
+			message = self.refused("save_agent", {"agent": self.agent.name, "template": self.template()})
+		self.assertFalse(out["valid"])
+		self.assertIn("Too many template checks. Wait a minute", out["problems"][0])
+		self.assertIn(f"propose_agent(agent={self.agent.name}", out["problems"][0])
+		self.assertIn("Too many template checks", message)
+
+	def test_findings_past_the_cap_are_counted_not_looked_up(self):
+		"""L6: at most ``MAX_PROBLEMS`` findings are worded (and looked up); the rest are a count."""
+		many = [
+			{
+				"rule": "L6",
+				"where": "agent.instructions",
+				"message": f"This names Name{n}, a real name on this site. Remove it, or make it a question.",
+			}
+			for n in range(30)
+		]
+		with (
+			patch("jarvis.agents.site_templates.store.findings", return_value=many),
+			patch.object(builder_templates, "_readable_kind", return_value="") as lookup,
+		):
+			out = self.propose()
+		self.assertLessEqual(lookup.call_count, builder_templates.MAX_PROBLEMS)
+		self.assertEqual(len(out["problems"]), builder_templates.MAX_PROBLEMS + 1)
+		self.assertEqual(out["problems"][-1], "And 10 more like these.")
 
 	def test_an_untried_routine_blocks_and_names_try_routine(self):
 		fresh = self.routine(self.agent.name, tried=False, title="Daily notes")
@@ -404,24 +506,337 @@ class TestRefusals(TemplateSaveCase):
 		self.assertNotIn("zz-secret", row.snapshot_json)
 
 	def test_every_refusal_on_this_path_names_the_next_call(self):
+		"""Each refusal on its own: the propose answer, the save_agent refusal (precheck) and the
+		message the model reads. A refusal that names no call is a dead end for a model that
+		never loaded the builder guide."""
+		calls = ("propose_agent", "save_agent", "try_routine")
+		agent = self.agent.name
+
+		def both(template, **extra):
+			out = self.tool("propose_agent", agent=agent, template=template, **extra)
+			refused = self.refused("save_agent", {"agent": agent, "template": template, **extra})
+			return [out["problems"][0], refused]
+
 		cases = {
-			"no agent": self.tool("propose_agent", template={"save": True})["problems"][0],
-			"other keys": self.tool(
-				"propose_agent", agent=self.agent.name, instructions="x", template={"save": True}
-			)["problems"][0],
-			"use mode": self.tool("propose_agent", agent=self.agent.name, template={"use": "x"})["problems"][
-				0
+			"no agent": [
+				self.tool("propose_agent", template={"save": True})["problems"][0],
+				self.refused("save_agent", {"template": {"save": True}}),
 			],
-			"starter key": self.tool("propose_agent", agent=self.agent.name, template="daily_summary")[
-				"problems"
-			][0],
-			"again missing": self.propose(again="site.nope-0000")["problems"][0],
-			"routine missing": self.propose(routines=["nope"])["problems"][0],
+			"other keys": both({"save": True}, instructions="x"),
+			"use mode": both({"use": "x"}),
+			"starter key": both("daily_summary"),
+			"not an object": both(["save"]),
+			"again missing": both(self.template(again="site.nope-0000")),
+			"routine missing": both(self.template(routines=["nope"])),
+			"routines not a list": both(self.template(routines={"a": 1})),
+			"summary with < >": both(self.template(summary="<b>Hi</b>")),
+			"summary not text": both(self.template(summary=5)),
+			"name with < >": both(self.template(name="<i>N</i>")),
 		}
-		calls = ("propose_agent", "save_agent", "propose_routine", "try_routine")
-		for case, words in cases.items():
-			with self.subTest(case=case):
-				self.assertTrue(any(c in words for c in calls), words)
+		# A problem list item says what to fix; the answer's note and the save_agent refusal name
+		# the call.
+		short = self.template(questions=[{"key": "x", "text": "X?", "value": "a"}])
+		cases["a question problem"] = [
+			self.tool("propose_agent", agent=agent, template=short)["note"],
+			self.refused("save_agent", {"agent": agent, "template": short}),
+		]
+		frappe.db.set_value(DOCTYPE, agent, "is_draft", 1)
+		frappe.clear_document_cache(DOCTYPE, agent)
+		cases["draft agent"] = both(self.template())
+		frappe.db.set_value(DOCTYPE, agent, "is_draft", 0)
+		frappe.clear_document_cache(DOCTYPE, agent)
+		with patch.object(builder_templates, "CHECKS_PER_MINUTE", 0):
+			cases["rate limit"] = both(self.template())
+		for case, messages in cases.items():
+			for n, words in enumerate(messages):
+				with self.subTest(case=case, where=("propose", "save_agent")[n]):
+					self.assertTrue(any(c in words for c in calls), words)
+		# The fixed sentences each name their call on their own.
+		for constant in (
+			builder_templates.NEEDS_AGENT,
+			builder_templates.NOT_AN_OBJECT,
+			builder_templates.USE_LATER,
+			builder_templates.NOT_SAVE,
+			builder_templates.ONLY_TEMPLATE,
+			builder_templates.NOT_LIVE,
+			builder_templates.NOT_TRIED,
+			builder_templates.ROUTINE_MISSING,
+			builder_templates.NOT_A_LIST,
+			builder_templates.TOO_MANY_ROUTINES,
+			builder_templates.AGAIN_MISSING,
+			builder_templates.OTHER_SOURCE,
+			builder_templates.TOO_MANY_CHECKS,
+			builder_templates.FIX_THEN,
+			builder_templates.CHANGED_SINCE_CARD,
+			builder_templates.NOT_CARDED,
+			builder_templates.STORE_REFUSED,
+			builder_templates.THEN_AGAIN,
+		):
+			with self.subTest(constant=constant[:40]):
+				self.assertTrue(any(c in constant for c in calls), constant)
+
+
+class TestReviewFixes(TemplateSaveCase):
+	"""The review of TPL-2 S2 (plans/2026-12-06-build-waves/S2-save-as-template-review.md)."""
+
+	# H1
+	def test_choices_only_on_a_choice_question_and_the_card_shows_them(self):
+		self.set_brief("Use a firm tone. Warn me when more than 20 are open.")
+		text_q = {"key": "tone", "text": "Which tone?", "value": "firm", "choices": ["secret data"]}
+		out = self.propose(questions=[text_q])
+		self.assertFalse(out["valid"])
+		self.assertIn(
+			"The question tone: only a choice question has choices. Leave choices out.", out["problems"]
+		)
+		lost = self.propose(questions=[{**text_q, "type": "choice", "choices": ["soft", "kind"]}])
+		self.assertIn("The question tone: its value must be one of its choices.", lost["problems"])
+		limits = {"key": "tone", "text": "Which tone?", "value": "firm", "min": 1}
+		self.assertIn(
+			"The question tone: only a number question has min and max. Leave them out.",
+			self.propose(questions=[limits])["problems"],
+		)
+		choice = {**text_q, "type": "choice", "choices": ["firm", "soft"]}
+		number = {**QUESTION, "min": 1, "max": 500}
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(questions=[choice, number])}
+		)
+		by_key = {q["key"]: q for q in card["questions"]}
+		self.assertEqual(by_key["tone"]["choices"], ["firm", "soft"])
+		self.assertEqual(by_key["how_many"]["range"], "Between 1 and 500")
+		text = telegram_cards.self_card_text(card)
+		self.assertIn("Choices: firm, soft", text)
+		self.assertIn("Between 1 and 500", text)
+
+	# H2
+	def test_a_value_that_is_only_part_of_a_name_is_refused(self):
+		self.set_brief("Ask Jane Doe to approve. Warn me when more than 20 are open.")
+		self.names.return_value = ["Jane Doe"]
+		part = {"key": "who", "text": "Who approves?", "value": "Jane"}
+		out = self.propose(questions=[part])
+		self.assertFalse(out["valid"], out)
+		self.assertIn(
+			"The question who covers only part of a name in the instructions. Use the whole name.",
+			out["problems"],
+		)
+		self.assertNotIn("Doe", json.dumps(out["problems"]))
+		whole = self.propose(questions=[{**part, "value": "Jane Doe"}])
+		self.assertTrue(whole["valid"], whole)
+
+	# H3
+	def test_a_record_name_as_a_text_question_keeps_no_default(self):
+		# A literal record type in a filter on a Link field: a PROBLEM place (3c).
+		self.set_step(
+			{"doctype": "ToDo", "fields": ["name"], "limit": 20, "filters": {"reference_type": "Customer"}}
+		)
+		self.assertFalse(self.propose()["valid"])
+		question = {"key": "kind", "text": "Which record type?", "value": "Customer", "type": "text"}
+		out = self.propose(questions=[question])
+		self.assertTrue(out["valid"], out)
+		self.assertNotIn("default", out["questions"][0])
+		row = self.save_now(questions=[question])
+		stored = json.loads(row.snapshot_json)["questions"][0]
+		self.assertNotIn("default", stored)
+		self.assertNotIn("Customer", row.snapshot_json)
+
+	# M2
+	def test_a_value_left_in_a_place_the_fill_skips_is_refused(self):
+		routine = self.routine(self.agent.name, title="Notes over 20")
+		out = self.propose(routines=[routine], questions=[QUESTION])
+		self.assertFalse(out["valid"])
+		self.assertIn(
+			"The question how_many still stands in the title of routine 1: change it first.",
+			out["problems"],
+		)
+		# "5,000" in the brief is the value 5000 of the step limit.
+		self.set_brief("List open notes. Warn me above 5,000 of them.")
+		self.set_step({"doctype": "Note", "fields": ["name"], "limit": 5000})
+		big = {"key": "most", "text": "How many at most?", "value": 5000}
+		out = self.propose(routines=[self.routine_name], questions=[big])
+		self.assertIn("The question most still stands in the instructions: change it first.", out["problems"])
+		for p in out["problems"]:
+			self.assertNotIn("5,000", p)
+
+	# M3
+	def test_again_only_for_this_agents_own_template(self):
+		first = self.save_now()
+		other_agent = self.make_agent(agent_name="Other notes", instructions=BRIEF)
+		self.routine(other_agent.name)
+		out = self.tool(
+			"propose_agent", agent=other_agent.name, template=self.template(again=first.template_id)
+		)
+		self.assertFalse(out["valid"])
+		self.assertIn(store.OTHER_SOURCE, out["problems"][0])
+		self.assertIn(f"propose_agent(agent={other_agent.name}", out["problems"][0])
+		self.assertIn("without again", out["problems"][0])
+		# The store refuses it too, whoever calls it.
+		with _as(OWNER), self.assertRaises(frappe.ValidationError) as raised:
+			store.save(OWNER, other_agent.name, template_name="X", name=first.name)
+		self.assertIn(store.OTHER_SOURCE, str(raised.exception))
+
+	def test_again_on_someone_elses_template_reads_as_missing(self):
+		mine = self.save_now()
+		theirs = self.make_agent(OTHER, instructions=BRIEF)
+		out = self.tool(
+			"propose_agent", user=OTHER, agent=theirs.name, template=self.template(again=mine.template_id)
+		)
+		self.assertFalse(out["valid"])
+		self.assertIn(sharing.NOT_FOUND, out["problems"][0])
+		self.assertIn("propose_agent(", out["problems"][0])
+
+	def test_again_on_a_shared_template_says_who_sees_it_on_the_card_and_the_line(self):
+		first = self.save_now()
+		with _as(OWNER):
+			store.set_access(
+				OWNER, first.name, sharing.SHARED, [{"principal_type": "User", "principal": OTHER}]
+			)
+		card, sealed, token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(again=first.template_id)}
+		)
+		self.assertEqual(card["shared_with"], 1)
+		self.assertEqual(card["sharing"], builder_templates.SHARED_NOTE.format(count=1))
+		with _as(OWNER):
+			line = builder.describe_save("save_agent", sealed)
+		self.assertIn("shared with 1 people or roles: they see this version", line)
+		# L4: a share changed after the card changes the seal: Confirm refuses.
+		with _as(OWNER):
+			store.set_access(OWNER, first.name, sharing.PRIVATE, [])
+		result = self.confirm(token)
+		self.assertFalse(result.get("ok"), result)
+		self.assertIn("changed after the card", json.dumps(result, default=str))
+
+	# M4
+	def test_hidden_and_format_characters_are_cleaned_and_angles_refused(self):
+		hidden = "Warns\u202e about\u200b open\U000e0041 notes."
+		question = {**QUESTION, "text": "How\u200b many\u2066 notes?", "type": "number"}
+		plan = self.plan(summary=hidden, questions=[question])
+		self.assertEqual(plan.summary, "Warns about open notes.")
+		self.assertEqual(plan.questions[0]["text"], "How many notes?")
+		out = self.propose(questions=[{**QUESTION, "text": "How many <b>notes</b>?"}])
+		self.assertFalse(out["valid"])
+		self.assertTrue(any("cannot contain < or >" in p for p in out["problems"]), out["problems"])
+
+	# M5 and the phone versus amount rule
+	def test_a_minus_sign_or_a_fraction_does_not_hide_a_phone_in_min_or_max(self):
+		for field, value in (("min", -9876543210), ("max", 123456789012.5)):
+			with self.subTest(field=field):
+				out = self.propose(questions=[{**QUESTION, field: value}])
+				self.assertIn(
+					"The question how_many holds a phone number. Take it out: a template must work for anyone.",
+					out["problems"],
+				)
+
+	def test_an_amount_in_a_number_place_is_no_phone(self):
+		# A limit and a money cap are counts and amounts: 10 digits there is no phone.
+		self.set_step({"doctype": "Note", "fields": ["name"], "limit": 9876543210})
+		frappe.db.set_value(DOCTYPE, self.agent.name, "money_cap", 1500000000)
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		out = self.propose()
+		self.assertTrue(out["valid"], out)
+
+	# M6
+	def test_the_card_shows_apps_connector_actions_money_cap_steps_and_asks_first(self):
+		frappe.db.set_value(DOCTYPE, self.agent.name, "money_cap", 25000)
+		frappe.clear_document_cache(DOCTYPE, self.agent.name)
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template()}
+		)
+		self.assertEqual(card["money_cap"], "25000")
+		self.assertIsInstance(card["apps"], list)
+		self.assertIsInstance(card["connector_actions"], list)
+		line = card["routines"][0]
+		self.assertEqual(
+			(line["steps"], line["ask_first"]),
+			(2, bool(cint(frappe.db.get_value(ROUTINE, self.routine_name, "ask_first")))),
+		)
+		asked = self.propose(questions=[{"key": "cap", "text": "Spend at most?", "value": 25000}])
+		self.assertTrue(asked["valid"], asked)
+		card, _sealed, _token = self.parked(
+			"save_agent",
+			{
+				"agent": self.agent.name,
+				"template": self.template(
+					questions=[{"key": "cap", "text": "Spend at most?", "value": 25000}]
+				),
+			},
+		)
+		self.assertEqual(card["money_cap"], builder_templates.MONEY_CAP_ASKED)
+
+	# L1
+	def test_a_short_value_is_refused_and_the_card_counts_each_place(self):
+		out = self.propose(questions=[{"key": "x", "text": "X?", "value": "a"}])
+		self.assertIn("The question x: its value must be at least 2 characters.", out["problems"])
+		self.set_brief("List open notes. Warn at 20, and again at 20 more.")
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(questions=[QUESTION])}
+		)
+		self.assertIn("The instructions (2 times)", card["questions"][0]["where"])
+
+	# L2
+	def test_a_value_that_looks_private_is_never_shown_again(self):
+		email = "ravi@example.com"
+		self.set_brief(f"List open notes. Mail {email} when more than 20 are open.")
+		question = {"key": "mail", "text": "Which address?", "value": email}
+		out = self.propose(questions=[question])
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["questions"][0]["value"], builder_templates.HIDDEN)
+		card, _sealed, _token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(questions=[question])}
+		)
+		self.assertEqual(card["questions"][0]["now"], builder_templates.HIDDEN)
+		self.assertNotIn(email, json.dumps(card))
+		self.assertNotIn(email, json.dumps(out))
+
+	# L3
+	def test_model_text_in_a_refusal_is_escaped(self):
+		out = self.propose(routines=["<b>nope</b>"])
+		self.assertNotIn("<b>", out["problems"][0])
+		message = self.refused(
+			"save_agent", {"agent": self.agent.name, "template": self.template(routines=["<b>nope</b>"])}
+		)
+		self.assertNotIn("<b>", message)
+
+	# L5
+	def test_braces_in_a_value_are_refused_and_run_time_placeholders_kept(self):
+		out = self.propose(questions=[{"key": "x", "text": "X?", "value": "a{{b"}])
+		self.assertIn("The question x: its value cannot hold {{.", out["problems"])
+		self.set_brief("List open notes for {{today}}. Warn me when more than 20 are open today.")
+		plan = self.plan(questions=[{"key": "day", "text": "Which day?", "value": "today"}])
+		self.assertIn("{{today}}", plan.snapshot["agent"]["instructions"])
+		self.assertIn("are open {{ask.day}}.", plan.snapshot["agent"]["instructions"])
+
+	# A routine or a question changed after the card
+	def test_a_routine_changed_after_the_card(self):
+		_card, _sealed, token = self.parked(
+			"save_agent", {"agent": self.agent.name, "template": self.template(questions=[QUESTION])}
+		)
+		self.set_step({"doctype": "Note", "fields": ["name", "title"], "limit": 20})
+		result = self.confirm(token)
+		self.assertFalse(result.get("ok"), result)
+		self.assertIn("changed after the card", json.dumps(result, default=str))
+		self.assertEqual(self.rows(), [])
+
+	def test_the_sealed_call_is_still_a_fixed_point_with_every_new_field(self):
+		self.set_brief("Use a firm tone. Warn me when more than 20 are open.")
+		questions = [
+			{
+				"key": "tone",
+				"text": "Which\u200b tone?",
+				"value": "firm",
+				"type": "choice",
+				"choices": ["firm", " soft "],
+			},
+			{**QUESTION, "min": "1", "max": 500},
+		]
+		_card, sealed, token = self.parked(
+			"save_agent",
+			{
+				"agent": self.agent.name,
+				"template": self.template(summary="Warns\u200b.", questions=questions),
+			},
+		)
+		with _as(OWNER):
+			self.assertEqual(builder.precheck("save_agent", sealed), sealed)
+		self.assertTrue(self.confirm(token)["ok"])
 
 
 class TestTelegramText(unittest.TestCase):
