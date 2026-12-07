@@ -115,7 +115,8 @@ SCHEDULE_ONLY = (
 )
 # A routine that starts from a record's state, a web call or an app event keeps its start
 # settings on its own screen: a schedule from chat would leave them behind (and a web call's
-# secret), so the chat changes them no more than the builder does.
+# secret), so the chat does not change them. (The builder changes the steps and field names of a
+# web call routine, BO4, but never its kind.)
 SCREEN_ONLY = "{0} starts this way: {1}. Change how it starts on its screen in Jarvis."
 SCREEN_KINDS = ("state_reached", "webhook", "app_event")
 NOTHING_RUNNING = "This routine has no run in progress."

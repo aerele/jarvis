@@ -1150,8 +1150,10 @@ def _with_stored(spec: dict, target) -> dict:
 def _check_kind_kept(target, trigger) -> None:
 	"""An update never changes a start into a web call (the secret is made on the routine's screen)
 	nor a web call routine into another kind (its secret would stay behind)."""
+	if not isinstance(trigger, dict):
+		return  # ``_trigger_of`` gives the plain refusal
 	was = target.trigger_type or "manual"
-	now = (trigger or {}).get("type") or "manual"
+	now = trigger.get("type") or "manual"
 	if now == was or "webhook" not in (was, now):
 		return
 	frappe.throw(_(UPDATE_FROM_WEBHOOK if was == "webhook" else UPDATE_TO_WEBHOOK))

@@ -63,15 +63,17 @@ def look_up(doctype, name, fields=None, as_dict=False):
 class TestAWarehouseOfTheSameCompany(FrappeTestCase):
 	"""BO1: the save looks a fixed Warehouse or Company up."""
 
-	def check(self, defaults, owner="a@example.com", company="Demo Co"):
+	def check(self, defaults, owner="a@example.com", company="Demo Co", may_read=True):
 		params = {"doctype": "Sales Order", "defaults": defaults}
 		with (
 			patch.object(step_registry.frappe, "get_meta", return_value=ORDER_META),
 			patch.object(step_registry.frappe.db, "exists", return_value=True),
 			patch.object(step_registry.frappe.db, "get_value", side_effect=look_up),
 			patch.object(step_registry.frappe.defaults, "get_user_default", return_value=company),
+			patch.object(step_registry.frappe, "has_permission", return_value=may_read) as allowed,
 		):
 			step_registry._check_link_defaults(4, params, owner)
+		return allowed
 
 	def refused(self, defaults, **kw) -> str:
 		with self.assertRaises(frappe.ValidationError) as caught:
@@ -85,8 +87,10 @@ class TestAWarehouseOfTheSameCompany(FrappeTestCase):
 		# The live fault: "Stores - AT" belongs to another company.
 		message = self.refused({"set_warehouse": "Stores - AT"})
 		self.assertIn("Stores - AT", message)
-		self.assertIn("Other Co", message)
 		self.assertIn("Demo Co", message)
+		self.assertIn("is_group 0", message)
+		# The other company's name is a record the saver may not be allowed to see.
+		self.assertNotIn("Other Co", message)
 
 	def test_the_steps_own_company_default_is_the_company_it_is_compared_with(self):
 		message = self.refused({"set_warehouse": "Stores - ATD", "company": "Other Co"}, company="Demo Co")
@@ -109,7 +113,36 @@ class TestAWarehouseOfTheSameCompany(FrappeTestCase):
 		)
 
 	def test_with_no_known_company_only_existence_is_checked(self):
-		self.check({"set_warehouse": "Stores - AT"}, owner=None, company="")
+		self.check({"set_warehouse": "Stores - AT"}, company="")
+
+	def test_a_record_the_saver_may_not_read_gets_the_answer_of_a_missing_one(self):
+		missing = self.refused({"set_warehouse": "Nowhere - X"})
+		hidden = self.refused({"set_warehouse": "Stores - AT"}, may_read=False)
+		self.assertEqual(hidden.replace("Stores - AT", "N"), missing.replace("Nowhere - X", "N"))
+		self.assertNotIn("Other Co", hidden)
+		self.assertNotIn("Demo Co", hidden)
+
+	def test_the_read_is_asked_with_the_savers_own_permission(self):
+		allowed = self.check({"set_warehouse": "Stores - ATD"}, owner="a@example.com")
+		allowed.assert_called_once_with("Warehouse", "read", doc="Stores - ATD", user="a@example.com")
+
+	def test_a_run_has_no_owner_and_does_not_look_anything_up(self):
+		row = {
+			"step_no": 1,
+			"step": "erp.create_draft",
+			"params_json": json.dumps(
+				{"doctype": "Sales Order", "values_from": "x", "defaults": {"set_warehouse": "Nowhere - X"}}
+			),
+		}
+		with (
+			patch.object(step_registry, "check_shape"),
+			patch.object(step_registry, "_agent_level_and_tools", return_value=("change", {"create_doc"})),
+			patch.object(step_registry, "_check_link_defaults") as looked,
+		):
+			step_registry.check_steps([row], agent="x")
+			looked.assert_not_called()
+			step_registry.check_steps([row], agent="x", owner="a@example.com")
+			looked.assert_called_once()
 
 	def test_it_runs_at_save_and_not_at_each_run(self):
 		# check_filled (each run, after the placeholders) must not read the database for a warehouse.
@@ -263,7 +296,9 @@ class TestChangingAWebCallRoutine(OutsideCase):
 		self.assertEqual(self.stored().webhook_id, "afbohook0123456789ab")
 
 	def test_a_change_that_names_no_fields_keeps_the_stored_ones(self):
-		out = self.tool("propose_routine", agent=self.agent.name, routine=self.hook, ask_first=False)
+		out = self.tool(
+			"propose_routine", agent=self.agent.name, routine=self.hook, title="Order mail, changed"
+		)
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["trigger"]["type"], "webhook")
 		self.assertEqual(out["trigger"]["fields"], app_step_guide.FIELDS)
@@ -284,6 +319,11 @@ class TestChangingAWebCallRoutine(OutsideCase):
 		}
 		out = self.tool("propose_routine", agent=self.agent.name, routine=self.hook, steps=steps)
 		self.assertFalse(out["valid"], out)
+
+	def test_a_trigger_that_is_not_an_object_gets_the_plain_refusal(self):
+		out = self.tool("propose_routine", agent=self.agent.name, routine=self.hook, trigger="webhook")
+		self.assertFalse(out["valid"], out)
+		self.assertIn("must be an object", out["problems"][0])
 
 	def test_the_kind_is_still_never_changed_to_or_from_a_web_call(self):
 		self.assertEqual(
