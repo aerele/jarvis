@@ -25,7 +25,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from jarvis.agents import access
+from jarvis.agents import access, run_checks
 from jarvis.agents import steps as S
 
 RUN = "Jarvis Routine Run"
@@ -165,7 +165,7 @@ def report_lines(run: str, summary: str) -> list[str]:
 	steps = frappe.get_all(
 		RUN_STEP,
 		filters={"run": run, "status": "ok"},
-		fields=["step", "output_json"],
+		fields=["step", "step_no", "output_json"],
 		order_by="step_no asc, creation asc",
 	)
 	texts = [_text_of(r.output_json) for r in steps if r.step == "notify.owner"]
@@ -177,7 +177,20 @@ def report_lines(run: str, summary: str) -> list[str]:
 	if not body:
 		later = [_text_of(r.output_json) for r in steps]
 		body = [t for t in later[-1:] if t]
+		if body:
+			body = [*body, *_number_warning(run, steps[-1].step_no, body[0])]
 	return [line for t in [*body, *notes] for line in _plain(t).splitlines() if line.strip()]
+
+
+def _number_warning(run: str, step_no, text: str) -> list[str]:
+	"""C4 (``run_checks``): the warning line for the numbers of a think step's text that are not in
+	the run's data, as a list of zero or one line. The text is sent either way."""
+	state = _state(frappe.db.get_value(RUN, run, "state_json"))
+	return [
+		line
+		for line in [run_checks.warning_line(run_checks.unfound_numbers(state, text, step_no=step_no))]
+		if line
+	]
 
 
 # BASE-3 (base design section 4 "Run report", Q6, Q6b): what a write step did, counted by the app
