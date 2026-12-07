@@ -3684,3 +3684,82 @@ class TestNestedQueryValidationIntegration(FrappeTestCase):
 			result = query(spec)
 			self.assertIn("nonexistent-review-record", result["sql"])
 			self.assertIn("EXISTS", result["sql"].upper())
+
+
+class TestDatabaseRefusal(FrappeTestCase):
+	"""Production: MariaDB 1064 / 1111 out of ``q.run()`` reached the model as an HTTP 500
+	it cannot act on. A spec the compiler turns into SQL the database refuses is an
+	argument error with advice, plus one Error Log carrying the spec's shape only."""
+
+	def _run(self, spec):
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.database.query.Engine") as fake_engine,
+			patch("frappe.log_error") as log_err,
+		):
+			fake_engine.return_value.get_permission_conditions.return_value = None
+			with self.assertRaises(InvalidArgumentError) as cm:
+				query(spec)
+		return str(cm.exception), log_err
+
+	def test_an_aggregate_in_where_is_an_argument_error_not_a_500(self):
+		# WHERE COUNT(...) > 0 is refused by MariaDB with 1111 "Invalid use of group function".
+		message, log_err = self._run(
+			{
+				"from": "DocType",
+				"alias": "dt",
+				"select": ["dt.module"],
+				"where": [
+					{"agg": "count", "field": "dt.name", "op": ">", "value": 0},
+					{"field": "dt.module", "op": "=", "value": "Secret Module 4711"},
+				],
+			}
+		)
+		self.assertIn("1111", message)
+		self.assertIn("having", message)
+		self.assertEqual(log_err.call_count, 1)
+		logged = log_err.call_args.kwargs["message"]
+		self.assertIn("MariaDB 1111", logged)
+		self.assertIn('"op": ">"', logged)
+		self.assertIn("dt.module", logged)
+		self.assertNotIn("Secret Module 4711", logged)
+
+	def test_other_database_errors_are_not_swallowed(self):
+		q = MagicMock()
+		q.run.side_effect = frappe.db.ProgrammingError(1146, "Table doesn't exist")
+		with self.assertRaises(frappe.db.ProgrammingError):
+			query_mod._run_compiled(q, {"from": "DocType"})
+
+	def test_the_shape_keeps_names_and_drops_values(self):
+		spec = {
+			"from": "Sales Invoice",
+			"alias": "si",
+			"select": ["si.customer", {"expr": {"fn": "coalesce", "args": [{"literal": "n/a"}]}, "as": "c"}],
+			"where": [
+				{"field": "si.customer", "op": "in", "value": ["ACME", "Globex"]},
+				{
+					"op": "exists",
+					"value": {"from": "Item", "where": [{"field": "name", "op": "=", "value": "X1"}]},
+				},
+			],
+			"limit": 50,
+		}
+		self.assertEqual(
+			query_mod._spec_shape(spec),
+			{
+				"from": "Sales Invoice",
+				"alias": "si",
+				"select": [
+					"si.customer",
+					{"expr": {"fn": "coalesce", "args": [{"literal": "<str>"}]}, "as": "c"},
+				],
+				"where": [
+					{"field": "si.customer", "op": "in", "value": ["<str>", "<str>"]},
+					{
+						"op": "exists",
+						"value": {"from": "Item", "where": [{"field": "name", "op": "=", "value": "<str>"}]},
+					},
+				],
+				"limit": "<int>",
+			},
+		)
