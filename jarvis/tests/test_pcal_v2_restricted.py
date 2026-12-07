@@ -34,6 +34,7 @@ from jarvis.payment_calendar.v2 import (
 from jarvis.payment_calendar.v2.args import Args, validate
 from jarvis.payment_calendar.v2.errors import InvalidRequest, TemporarilyUnavailable
 from jarvis.payment_calendar.v2.updating import UpdatingSet
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -58,7 +59,7 @@ class TestRestrictedReadBatches(TestCase):
 			return rows[:1] if after is None else rows[1:] if after == "a" else []
 
 		with (
-			patch.object(frappe.local, "db", SimpleNamespace(sql=sql), create=True),
+			patch_local("db", SimpleNamespace(sql=sql)),
 			patch.object(constants, "RESTRICTED_READ_MAX_ROWS", 2),
 			patch.object(restricted, "PS_PARENT_CHUNK", 1),
 		):
@@ -479,14 +480,14 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		self.assertEqual(self.enqueue.call_args.args[0], jobs.RESTRICTED_METHOD)
 		with (
 			patch.object(frappe.db, "rollback"),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			restricted.run(*(kw[name] for name in ("user", "company", "op", "args", "key")))
 
 	def _poll(self, method, *args, **kwargs):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			response = method(self.company, *args, **kwargs)
 		self.assertTrue(response["ok"], response)
@@ -501,7 +502,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def _fingerprint(self):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			gate = pcal_gate.entry(self.company)
 			return restricted.fingerprint(self.user, self.company, gate)
@@ -729,7 +730,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def test_fingerprint_once_per_request(self):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 			patch.object(restricted, "_permission_data", wraps=restricted._permission_data) as reader,
 		):
 			gate = pcal_gate.entry(self.company)

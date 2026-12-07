@@ -51,6 +51,7 @@ from jarvis.payment_calendar.v2 import (
 	sql_hints,
 	states,
 )
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.pcal_v2_book_fixtures import BookFixtures
 from jarvis.tests.pcal_v2_contract import resolve
 from jarvis.tests.pcal_v2_fixtures import _delete_rows
@@ -320,8 +321,8 @@ class E2EFixtures(RestrictedFixtures, BookFixtures):
 			options.setdefault("company", self.company)
 		with (
 			self.as_mask_user(user or self.user),
-			patch.object(frappe.local, "response", frappe._dict(), create=True),
-			patch.object(frappe.local, "pcal_v2_csv", None, create=True),
+			patch_local("response", frappe._dict()),
+			patch_local("pcal_v2_csv", None),
 		):
 			return frappe.call(f"{METHOD}.{operation}", **options)
 
