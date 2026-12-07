@@ -569,7 +569,6 @@ class Use:
 				"summary",
 				"version",
 				"checksum",
-				"foreign_text",
 			],
 			as_dict=True,
 		)
@@ -577,8 +576,9 @@ class Use:
 		self.version = cint(self.row.version)
 		self.mine = self.row.owner == self.user
 		# Security review of F2: the person's own template saved from an agent that holds another
-		# person's text (``foreign_text``) is fenced and forced as another person's template.
-		self.own_text = self.mine and not cint(self.row.foreign_text)
+		# person's text (worked out live along the chain, ``store.foreign_templates``; unknown
+		# origin is foreign) is fenced and forced as another person's template.
+		self.own_text = self.mine and self.tid not in store.foreign_templates([self.tid], self.user)
 		# F3: the owner's name (their e-mail when they have none) as one plain line; it is not
 		# template text, so it is cleaned, never a reason to refuse.
 		self.by = "" if self.mine else strip.label_text(get_fullname(self.row.owner) or "")
@@ -627,7 +627,7 @@ class Use:
 			KeyError,
 		) as e:
 			clear_last_message()
-			if self.mine and isinstance(e, frappe.ValidationError | frappe.PermissionError):
+			if self.own_text and isinstance(e, frappe.ValidationError | frappe.PermissionError):
 				# The owner's own text: they read why (the store's words), then save it again.
 				frappe.throw(_(OWN_FAILS).format(reason=_plain(e)))
 			frappe.throw(_(FAILS_CHECKS))
@@ -751,13 +751,13 @@ class Use:
 		name = spec.get("agent_name")
 		self.name_given = name not in (None, "")
 		if not self.name_given:
-			if not self.mine:
+			if not self.own_text:
 				# Another person's default name is their text: it would reach the summary line and
 				# the receipt unfenced, so the person names the agent (``NAME_NEEDED``).
 				self.problems.append(("", _(NAME_NEEDED).format(tid=self.tid), False))
 				return
 			name = agent.get("agent_name")
-		elif REFUSE_TEMPLATE_NAME and not self.mine and isinstance(name, str):
+		elif REFUSE_TEMPLATE_NAME and not self.own_text and isinstance(name, str):
 			taken = {
 				strip.fold(t) for t in (self.row.template_name, agent.get("agent_name")) if isinstance(t, str)
 			}
@@ -916,7 +916,7 @@ class Use:
 			from jarvis.agents import builder
 
 			out["answers"] = dict(self.answers)
-			if self.mine or self.name_given:
+			if self.own_text or self.name_given:
 				# Another person's default name is template text: only a name the call gave.
 				out["agent_name"] = self.agent_name
 			out["connect"] = builder._to_connect(self.doc, self.user)
@@ -1007,14 +1007,8 @@ def _listed(user: str) -> list[dict]:
 		limit_page_length=MAX_LISTED,
 	)
 	cards = [api._card(row, mine=True) for row in own]
-	# system context: the person's own rows above; ``foreign_text`` is permlevel 1.
-	marked = set(
-		frappe.get_all(
-			TEMPLATE,
-			filters={"name": ["in", [r.name for r in own] or [""]], "foreign_text": 1},
-			pluck="name",
-		)
-	)
+	# The person's own templates whose text came from another person (along any chain).
+	marked = store.foreign_templates([r.template_id for r in own], user)
 	if len(cards) < MAX_LISTED and access.person_ok(user):
 		cards += [api._card(row, mine=False) for row in _shared_listed(user, MAX_LISTED - len(cards))]
 	out = []
@@ -1027,7 +1021,7 @@ def _listed(user: str) -> list[dict]:
 			"questions": c["counts"]["questions"],
 		}
 		about = {"name": c["template_name"], "summary": c["summary"]}
-		if c["mine"] and c["name"] not in marked:
+		if c["mine"] and c["template_id"] not in marked:
 			item.update(about)
 		else:
 			by = strip.label_text(c["by"] or "")

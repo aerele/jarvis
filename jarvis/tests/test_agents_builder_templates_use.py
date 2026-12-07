@@ -690,6 +690,8 @@ class TestBetweenCardAndConfirmForOthers(ReviewCase):
 
 	def test_owner_disabled_after_the_card(self):
 		token = self.park_other()
+		# The document cache is not rolled back with the database: clear it for later tests.
+		self.addCleanup(frappe.clear_document_cache, "User", OWNER)
 		frappe.db.set_value("User", OWNER, "enabled", 0)
 		frappe.clear_document_cache("User", OWNER)
 		self.assert_nothing_made(token)
@@ -715,6 +717,7 @@ class TestF14DisabledOwner(ReviewCase):
 	def test_a_disabled_owners_template_reads_as_missing_to_others(self):
 		self.share()
 		self.assertTrue(sharing.HIDE_WHEN_OWNER_DISABLED, "flip this one constant to keep it shared")
+		self.addCleanup(frappe.clear_document_cache, "User", OWNER)
 		frappe.db.set_value("User", OWNER, "enabled", 0)
 		frappe.clear_document_cache("User", OWNER)
 		out = self.ask(user=OTHER, template=self.use())
@@ -752,8 +755,13 @@ class TestF5F7TypeAndSize(ReviewCase):
 		snapshot = self.snapshot()
 		snapshot["agent"]["instructions"] = "{{ask.how_many}}"
 		with self.assertRaises(frappe.ValidationError) as raised:
-			store.check_snapshot(snapshot, "Notes watch", "Warns about open notes.")
+			store._check_text_slots(snapshot)
 		self.assertIn("where only text fits", str(raised.exception))
+		# A whole number in a step setting is fine (TB4), even one called title.
+		snapshot = self.snapshot()
+		snapshot["routines"][0]["steps"][0]["params"]["title"] = "{{ask.how_many}}"
+		store._check_text_slots(snapshot)
+		self.assertFalse(store.place_is("routines.r1.steps.1.params.title", "routines.*.title"))
 
 	def test_an_old_row_with_a_wrong_kind_is_a_problem_not_a_crash(self):
 		self.assertFalse(USE._text_slots_hold_text({"agent": {"instructions": 15}}))
@@ -900,7 +908,8 @@ class TestWave33(ReviewCase):
 
 
 class TestForeignTextAlongAChain(ReviewCase):
-	"""Security review of the F2 origin check: a re-save must not launder another person's text."""
+	"""Security review of the F2 origin check: a re-save must not launder another person's text.
+	The origin is worked out live from the stamps (``store.foreign_templates``), never stored."""
 
 	def stamp(self, agent: str, tid: str) -> None:
 		frappe.db.set_value(DOCTYPE, agent, "template_id", tid)
@@ -912,44 +921,63 @@ class TestForeignTextAlongAChain(ReviewCase):
 	def foreign(self, agent: str) -> bool:
 		return agent in store.foreign_agents([agent], OWNER)
 
+	def made_from(self, template_id: str, name: str) -> str:
+		made = self.make_agent(agent_name=name)
+		self.stamp(made.name, template_id)
+		return made.name
+
 	def test_a_fully_own_chain_stays_unfenced(self):
-		self.stamp(self.agent.name, self.tid)  # made from the person's own template
-		self.assertFalse(self.foreign(self.agent.name))
+		# setUp: self.agent is hand-built and saved as the person's own template (self.row).
+		first = self.made_from(self.tid, "From first")
+		self.assertFalse(self.foreign(first))
 		second = self.save_from_agent("Second")
-		self.assertEqual(cint(second.foreign_text), 0)
-		made = self.make_agent(agent_name="From second")
-		self.stamp(made.name, second.template_id)
-		self.assertFalse(self.foreign(made.name))
-		[row] = [r for r in self.ask()["reuse"] if r["agent"] == made.name]
+		self.assertFalse(self.foreign(self.made_from(second.template_id, "From second")))
+		[row] = [r for r in self.ask()["reuse"] if r["agent"] == first]
 		self.assertIn("job", row)
 
 	def test_two_hops_a_resave_of_a_foreign_agent_stays_foreign(self):
-		# The agent was made from another person's template (a stamp of a template it does not own).
+		# The source agent was made from another person's template (a stamp it does not own).
 		self.stamp(self.agent.name, "site.someone-elses-1a2b")
 		self.assertTrue(self.foreign(self.agent.name))
 		second = self.save_from_agent("Second")
-		self.assertEqual(cint(second.foreign_text), 1)
-		made = self.make_agent(agent_name="From second")
-		self.stamp(made.name, second.template_id)
-		self.assertTrue(self.foreign(made.name), "the person owns the template, but not its text")
-		[row] = [r for r in self.ask()["reuse"] if r["agent"] == made.name]
+		made = self.made_from(second.template_id, "From second")
+		self.assertTrue(self.foreign(made), "the person owns the template, but not its text")
+		[row] = [r for r in self.ask()["reuse"] if r["agent"] == made]
 		self.assertNotIn("job", row)
 		self.assertIn("<untrusted-data", row["about"])
 
 	def test_three_hops_stay_foreign(self):
 		self.stamp(self.agent.name, "site.someone-elses-1a2b")
 		second = self.save_from_agent("Second")
-		# Hop 2: the agent now carries the stamp of the person's own, marked template.
-		self.stamp(self.agent.name, second.template_id)
-		self.assertTrue(self.foreign(self.agent.name))
-		third = self.save_from_agent("Third")
-		self.assertEqual(cint(third.foreign_text), 1)
-		made = self.make_agent(agent_name="From third")
-		self.stamp(made.name, third.template_id)
-		self.assertTrue(self.foreign(made.name))
+		# Hop 2: a live agent made from the person's own template "Second", its routine tried.
+		hop2 = self.make_agent(agent_name="Hop two")
+		self.stamp(hop2.name, second.template_id)
+		self.routine(hop2.name)
+		self.assertTrue(self.foreign(hop2.name))
+		# Hop 3: that agent saved as the template "Third", and an agent made from it.
+		_card, _sealed, token = self.parked(
+			"save_agent", {"agent": hop2.name, "template": self.template(name="Third")}
+		)
+		self.assertTrue(self.confirm(token)["ok"])
+		third = frappe.db.get_value(TEMPLATE, {"owner": OWNER, "template_name": "Third"}, "template_id")
+		self.assertTrue(self.foreign(self.made_from(third, "From third")))
 
-	def test_a_marked_own_template_is_used_as_another_persons(self):
-		frappe.db.set_value(TEMPLATE, self.row.name, "foreign_text", 1)
+	def test_an_old_row_with_no_mark_fails_closed(self):
+		# A template saved before any mark existed: its source agent is foreign, so it is too.
+		self.stamp(self.agent.name, "site.someone-elses-1a2b")
+		self.assertEqual(store.foreign_templates([self.tid], OWNER), {self.tid})
+
+	def test_a_deleted_source_agent_or_template_reads_as_foreign(self):
+		made = self.made_from(self.tid, "Orphan")
+		self.assertFalse(self.foreign(made))
+		frappe.db.set_value(TEMPLATE, self.row.name, "source_agent", "gone-agent-id")
+		self.assertTrue(self.foreign(made), "unknown origin is foreign")
+		with _as(OWNER):
+			store.delete(OWNER, self.row.name)
+		self.assertTrue(self.foreign(made))
+
+	def test_a_foreign_own_template_is_used_as_another_persons(self):
+		self.stamp(self.agent.name, "site.someone-elses-1a2b")
 		out = self.ask(template=self.use())
 		self.assertIsInstance(out["details"], str)
 		self.assertIn("<untrusted-data", out["details"])
@@ -957,11 +985,19 @@ class TestForeignTextAlongAChain(ReviewCase):
 		self.assertTrue(card["routines"][0]["ask_first_forced"])
 		[item] = [t for t in self.ask()["templates"] if t["template"] == self.tid]
 		self.assertIn("about", item)
+		self.assertNotIn("name", item)
 
-	def test_a_deleted_template_reads_as_foreign(self):
-		made = self.make_agent(agent_name="Orphan")
-		self.stamp(made.name, self.tid)
-		self.assertFalse(self.foreign(made.name))
-		with _as(OWNER):
-			store.delete(OWNER, self.row.name)
-		self.assertTrue(self.foreign(made.name))
+	def test_saving_a_foreign_agent_as_a_template_fences_its_values(self):
+		self.stamp(self.agent.name, "site.someone-elses-1a2b")
+		out = self.propose(name="Second")
+		self.assertIn("<untrusted-data", out["details"])
+		self.assertEqual(out["details_note"], builder_templates.FOREIGN_NOTE)
+		for key in builder_templates.FOREIGN_FENCED:
+			if key != "problems":
+				self.assertNotIn(key, out)
+		self.assertNotIn("Weekly notes", json.dumps({k: v for k, v in out.items() if k != "details"}))
+		message = self.refused(
+			"save_agent",
+			{"agent": self.agent.name, "template": {"save": True, "name": "Second", "summary": "S"}},
+		)
+		self.assertNotIn("20", message.replace(self.agent.name, ""))

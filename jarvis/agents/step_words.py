@@ -180,31 +180,24 @@ def _short(text) -> str:
 # --------------------------------------------------------------------------- #
 # the full settings of each step, for a confirm card only (S3 review F1)
 # --------------------------------------------------------------------------- #
-# Params ``step_line`` prints in full (no cut). Every other param is printed in full below
-# (``_detail_lines``) or, when there are no words for it, as its raw value: nothing is hidden.
-WORDED_PARAMS = frozenset(
-	{
-		"doctype",
-		"fields",
-		"limit",
-		"input_from",
-		"values_from",
-		"name",
-		"name_from",
-		"for_each",
-		"method",
-		"inputs",
-		"keep",
-		"when_found",
-		"match_from",
-		"key",
-		"subject_from",
-		"body_from",
-		"to_from",
-		"review_drafts",
-		"from_write",
-	}
-)
+# Per step, the params ``step_line`` prints in full (no cut). Every other param is printed in
+# full below (``DETAIL_WORDS``) or, when there are no words for it, as its raw value: nothing
+# is hidden. Keyed by step, because ``_words`` prints different params for each.
+WORDED_PARAMS = {
+	"erp.list": frozenset({"doctype", "fields", "limit"}),
+	"erp.get": frozenset({"doctype", "name", "name_from", "fields"}),
+	"think.json": frozenset({"input_from", "for_each"}),
+	"check.rule": frozenset({"input_from"}),
+	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
+	"code.method": frozenset({"method", "input_from", "inputs", "keep"}),
+	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
+	"erp.upsert": frozenset(
+		{"doctype", "values_from", "key", "when_found", "fields", "name_from", "from_write"}
+	),
+	"erp.update": frozenset({"doctype", "name", "name_from", "values_from", "fields", "from_write"}),
+	"erp.send_email": frozenset({"doctype", "name", "to_from", "input_from", "subject_from", "body_from"}),
+	"notify.owner": frozenset({"body_from", "review_drafts"}),
+}
 # Params with their own full line on the card.
 DETAIL_WORDS = {
 	"prompt": "the prompt",
@@ -230,7 +223,7 @@ def full_details(rows: list[dict]) -> tuple[list[str], str]:
 	for n, row in enumerate(rows, start=1):
 		params = step_registry.params_of(row) or {}
 		for key, value in params.items():
-			if key in WORDED_PARAMS or value in (None, "", [], {}):
+			if key in WORDED_PARAMS.get(row.get("step"), ()) or value in (None, "", [], {}):
 				continue
 			if key in DETAIL_WORDS:
 				lines.append(_("Step {0}, {1}: {2}").format(n, DETAIL_WORDS[key], _detail_value(key, value)))

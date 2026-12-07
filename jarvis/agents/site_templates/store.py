@@ -105,7 +105,12 @@ ONE_LINE_PLACES = (
 	"agent.agent_name",
 	"skills.*.name",
 	"routines.*.title",
-	"routines.*.trigger.*",
+	"routines.*.trigger.type",
+	"routines.*.trigger.cron",
+	"routines.*.trigger.timezone",
+	"routines.*.trigger.holiday_list",
+	"routines.*.trigger.event_doctype",
+	"routines.*.trigger.event",
 	"routines.*.steps.*.step",
 	"routines.*.steps.*.out",
 	"routines.*.steps.*.label",
@@ -233,14 +238,19 @@ def read_snapshot(name: str) -> dict:
 	return snapshot
 
 
+# Security review of S3 F2: how far a chain of templates and agents is followed; a longer one
+# reads as another person's text (fail closed).
+MAX_ORIGIN_HOPS = 25
+
+
 def foreign_agents(agents, user: str) -> set[str]:
-	"""The agents among ``agents`` owned by ``user`` whose text comes from another person: made
-	from a template that another person owns, that is marked ``foreign_text`` (saved from such
-	an agent: the mark carries along a chain), or that is gone (unknown reads as foreign). An
-	agent made from the person's own unmarked template, or built by hand, is not. Two reads.
+	"""The agents among ``agents`` owned by ``user`` whose text may be another person's: stamped
+	with a template that is not ``user``'s own text (``foreign_templates``). A hand-built agent
+	(no stamp) is not. Worked out live from the stored stamps every time (no stored mark), so an
+	old row fails closed too.
 
 	System context (``get_all``): the filters are the rule. The agent rows are the person's own
-	(``owner``); the template rows are read by their stamp only, for their owner and mark."""
+	(``owner``); the template rows are read by their stamp only."""
 	names = [a for a in agents or () if isinstance(a, str) and a]
 	if not names:
 		return set()
@@ -251,13 +261,72 @@ def foreign_agents(agents, user: str) -> set[str]:
 	)
 	if not stamped:
 		return set()
-	rows = frappe.get_all(
-		TEMPLATE,
-		filters={"template_id": ["in", sorted({r.template_id for r in stamped})]},
-		fields=["template_id", "owner", "foreign_text"],
-	)
-	clean = {r.template_id for r in rows if r.owner == user and not cint(r.foreign_text)}
-	return {r.name for r in stamped if r.template_id not in clean}
+	foreign = foreign_templates({r.template_id for r in stamped}, user)
+	return {r.name for r in stamped if r.template_id in foreign}
+
+
+def foreign_templates(template_ids, user: str) -> set[str]:
+	"""The ``template_id`` s among ``template_ids`` whose text is not ``user``'s own. A template
+	is the person's own text only when it exists, ``user`` owns it, and the agent it was saved
+	from (``source_agent``) still exists, is ``user``'s, and is hand-built or itself made from a
+	template that is the person's own text, along the whole chain. Anything else (another
+	owner, a deleted template or source agent, no source agent, a chain too long) is foreign:
+	unknown origin fails closed. One read per hop for the whole set, never one per row.
+
+	System context (``get_all``): the template and agent rows are read for their owner, source
+	and stamp only; nothing of them is returned."""
+	wanted = {t for t in template_ids or () if isinstance(t, str) and t}
+	templates: dict[str, frappe._dict] = {}
+	agents: dict[str, frappe._dict] = {}
+	todo_t, todo_a = set(wanted), set()
+	for _hop in range(MAX_ORIGIN_HOPS):
+		if todo_t:
+			for row in frappe.get_all(
+				TEMPLATE,
+				filters={"template_id": ["in", sorted(todo_t)]},
+				fields=["template_id", "owner", "source_agent"],
+			):
+				templates[row.template_id] = row
+			for tid in todo_t:
+				templates.setdefault(tid, None)
+			todo_a = {
+				r.source_agent
+				for r in templates.values()
+				if r and r.owner == user and r.source_agent and r.source_agent not in agents
+			}
+			todo_t = set()
+		if not todo_a:
+			break
+		for row in frappe.get_all(
+			AGENT, filters={"agent_id": ["in", sorted(todo_a)]}, fields=["agent_id", "owner", "template_id"]
+		):
+			agents[row.agent_id] = row
+		for aid in todo_a:
+			agents.setdefault(aid, None)
+		todo_t = {
+			a.template_id for a in agents.values() if a and a.template_id and a.template_id not in templates
+		}
+		todo_a = set()
+	# A chain that did not end within MAX_ORIGIN_HOPS leaves rows unread: they read as foreign.
+
+	memo: dict[str, bool] = {}
+
+	def own(tid: str, seen: frozenset) -> bool:
+		if tid in memo:
+			return memo[tid]
+		if tid in seen:
+			return True  # a loop adds nothing foreign; the rest of the chain decides
+		row = templates.get(tid)
+		ok = bool(row) and row.owner == user and bool(row.source_agent)
+		if ok:
+			source = agents.get(row.source_agent)
+			ok = bool(source) and source.owner == user
+			if ok and source.template_id:
+				ok = source.template_id in templates and own(source.template_id, seen | {tid})
+		memo[tid] = ok
+		return ok
+
+	return {t for t in wanted if not own(t, frozenset())}
 
 
 def record_made(name: str) -> None:
@@ -333,10 +402,6 @@ def save(
 			"checksum": checksum(snapshot),
 			"framework_version": contract.FRAMEWORK_VERSION,
 			"source_agent": frappe.db.get_value(AGENT, agent, "agent_id"),
-			# Security review of S3 F2: the agent holds text from another person's template (or
-			# from a template that was), so every agent made from this one fences it too. Set on
-			# each save from the source agent, so the mark is carried along any chain.
-			"foreign_text": 1 if agent in foreign_agents([agent], user) else 0,
 			"version": cint(doc.version) + 1 if name else 1,
 		}
 	)
@@ -610,7 +675,16 @@ def hidden_in(text: str, *, one_line: bool = False) -> bool:
 
 
 def _one_line_place(where: str) -> bool:
-	return any(fnmatch.fnmatchcase(where, p) for p in ONE_LINE_PLACES)
+	return any(place_is(where, p) for p in ONE_LINE_PLACES)
+
+
+def place_is(where: str, pattern: str) -> bool:
+	"""Whether the dotted place ``where`` is ``pattern``, one segment per ``*`` (a ``*`` never
+	crosses a dot, so ``routines.*.title`` is not a step setting called title)."""
+	parts, wanted = where.split("."), pattern.split(".")
+	return len(parts) == len(wanted) and all(
+		fnmatch.fnmatchcase(a, b) for a, b in zip(parts, wanted, strict=True)
+	)
 
 
 def _check_text_slots(snapshot: dict) -> None:
@@ -622,7 +696,7 @@ def _check_text_slots(snapshot: dict) -> None:
 		if kind not in ("number", "yesno"):
 			continue
 		for where, whole in places:
-			if whole and any(fnmatch.fnmatchcase(where, p) for p in TEXT_ONLY_PLACES):
+			if whole and any(place_is(where, p) for p in TEXT_ONLY_PLACES):
 				frappe.throw(
 					_(NOT_TEXT_QUESTION).format(
 						key=escape_html(key),

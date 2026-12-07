@@ -14,7 +14,6 @@
   "version",
   "framework_version",
   "source_agent",
-  "foreign_text",
   "made_count",
   "sharing_section",
   "visibility",
@@ -84,16 +83,6 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "The id of the owner's agent it was saved from. Shown to the owner only."
-  },
-  {
-   "fieldname": "foreign_text",
-   "fieldtype": "Check",
-   "label": "Holds another person's text",
-   "default": "0",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1,
-   "description": "Set by the store: the agent it was saved from holds text from another person's template (S3 review), so agents made from it fence that text in the main chat."
   },
   {
    "fieldname": "made_count",
@@ -166,7 +155,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Agent Template",
