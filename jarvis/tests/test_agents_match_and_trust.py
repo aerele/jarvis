@@ -660,6 +660,42 @@ class TestALongerNameIsNotGuessedBetween(MatchCase):
 		one = self.direct("match_rows_to_items", f"cap-{self.marker}", {"m": f"2 cap-{self.marker}-xl"})
 		self.assertEqual(one.code, "ambiguous")
 
+	# Live match demo 3 (2026-12-07): a mail line "Coffee Mug (SKU006)" found no Item, because only the
+	# whole text was looked up. A name with its code in brackets now matches when both agree.
+	def test_a_name_with_its_code_in_brackets_matches(self):
+		for text in (
+			f"Blue Shirt {self.marker} (SHIRT-{self.marker})",
+			f"Blue Shirt {self.marker} [shirt-{self.marker}]",
+		):
+			with self.subTest(text=text):
+				one = self.direct("match_rows_to_items", text, {"m": f"send 1 {text}"})
+				self.assertEqual(one.code, "", one.sentence)
+				self.assertEqual(one.value[0]["item_code"], self.shirt)
+
+	def test_a_code_in_brackets_with_an_unknown_name_matches_the_code(self):
+		text = f"the shirts (SHIRT-{self.marker})"
+		one = self.direct("match_rows_to_items", text, {"m": f"send 1 {text}"})
+		self.assertEqual(one.value[0]["item_code"], self.shirt)
+
+	def test_an_unknown_code_in_brackets_falls_back_to_the_name(self):
+		text = f"Blue Shirt {self.marker} (OLD-{self.marker})"
+		one = self.direct("match_rows_to_items", text, {"m": f"send 1 {text}"})
+		self.assertEqual(one.value[0]["item_code"], self.shirt)
+
+	def test_a_name_and_a_code_of_two_items_are_not_picked_between(self):
+		text = f"Red Cap {self.marker} (SHIRT-{self.marker})"
+		one = self.direct("match_rows_to_items", text, {"m": f"send 1 {text}"})
+		self.assertEqual(one.code, "ambiguous")
+
+	def test_the_demo_order_mail_makes_a_card(self):
+		lines = [
+			{"text": f"Blue Shirt {self.marker} (SHIRT-{self.marker})", "qty": 2},
+			{"text": f"Red Cap {self.marker} (CAP-{self.marker})", "qty": 1},
+		]
+		mail = self.mail(None, *(f"{ln['qty']} {ln['text']}" for ln in lines))
+		row = self.run_mail(self.demo(), data=mail, reply=self.reply(lines=lines))
+		self.assertEqual(row.status, "waiting_approval", row.exceptions_json)
+
 	def test_a_longer_supplier_is_met_the_same_way(self):
 		roles = ("Purchase User",)
 		frappe.get_doc("User", OWNER).add_roles(*roles)

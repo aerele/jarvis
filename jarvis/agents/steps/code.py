@@ -326,7 +326,15 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 	from jarvis.agents.site_templates import strip
 
 	lines = [_lines_of(item, key) for item in items]
-	texts = sorted({_clean(ln["text"]) for got in lines if isinstance(got, list) for ln in got})
+	texts = sorted(
+		{
+			part
+			for got in lines
+			if isinstance(got, list)
+			for ln in got
+			for part in _line_parts(_clean(ln["text"]))
+		}
+	)
 	rows_by_code = (
 		_list_rows(ctx, "Item", ["name", "item_code", "item_name"], [["item_code", "in", texts]])
 		if texts
@@ -344,12 +352,7 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 			continue
 		rows, names, bad = [], [], None
 		for n, line in enumerate(got, start=1):
-			text = _clean(line["text"])
-			wanted = strip.fold(text)
-			by_code = {r["name"] for r in rows_by_code if strip.fold(str(r.get("item_code") or "")) == wanted}
-			by_name = {r["name"] for r in rows_by_name if strip.fold(str(r.get("item_name") or "")) == wanted}
-			found = sorted(by_code if by_code else by_name)
-			field = "item_code" if by_code else "item_name"
+			found, field, text = _pick_item(_clean(line["text"]), rows_by_code, rows_by_name)
 			if len(found) == 1 and _longer_named(ctx, "Item", (field,), text, found, cache):
 				one = _ambiguous("Item", _("that code or name"), found)
 			else:
@@ -361,6 +364,49 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 			rows.append({**_plain_values(line), "item_code": one.value})
 		out.append(bad or _Match(value=rows, read={"Item": sorted(set(names))}))
 	return out
+
+
+# "Coffee Mug (SKU006)" or "Coffee Mug [SKU006]": a name, then a code in brackets at the end.
+_CODE_IN_BRACKETS = re.compile(r"(.*?)\s*[(\[]\s*([^()\[\]]{1,60}?)\s*[)\]]")
+
+
+def _split_code(text: str) -> tuple[str, str] | None:
+	"""``(name, code)`` when the line ends with a code in brackets, else None. ``name`` may be ""."""
+	got = _CODE_IN_BRACKETS.fullmatch(text)
+	return (got.group(1).strip(), got.group(2).strip()) if got else None
+
+
+def _line_parts(text: str) -> list[str]:
+	"""The texts to look up for one line: the whole text, and its name and bracketed code."""
+	parts = [text]
+	split = _split_code(text)
+	if split:
+		parts += [part for part in split if part]
+	return parts
+
+
+def _pick_item(text: str, rows_by_code: list, rows_by_name: list) -> tuple[list, str, str]:
+	"""``(found, field, looked_up)`` for one line. The whole text first (code, then name). Else a line
+	"Name (CODE)" matches when the code is one Item and the name points to that same Item or to
+	none; when they point to different Items, both are found, so the line is ambiguous."""
+	from jarvis.agents.site_templates import strip
+
+	def by(rows, field, value):
+		wanted = strip.fold(value)
+		return {r["name"] for r in rows if strip.fold(str(r.get(field) or "")) == wanted}
+
+	by_code, by_name = by(rows_by_code, "item_code", text), by(rows_by_name, "item_name", text)
+	split = _split_code(text)
+	if by_code or by_name or not split:
+		return sorted(by_code or by_name), "item_code" if by_code else "item_name", text
+	name, code = split
+	code_found = by(rows_by_code, "item_code", code)
+	name_found = by(rows_by_name, "item_name", name) if name else set()
+	if not code_found:
+		return sorted(name_found), "item_name", name or text
+	if len(code_found) == 1 and name_found and name_found != code_found:
+		return sorted(code_found | name_found), "item_code", code
+	return sorted(code_found), "item_code", code
 
 
 def _lines_of(item, key: str) -> list | _Match:
