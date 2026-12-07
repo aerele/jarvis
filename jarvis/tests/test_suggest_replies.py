@@ -362,7 +362,20 @@ class TestBeforeMigrate(FrappeTestCase):
 
 	def test_the_job_skips_before_the_model_call(self):
 		hide_sql, hide_columns = self._unmigrated()
-		with hide_sql, hide_columns, patch.object(sr, "enabled", return_value=True):
+		with (
+			hide_sql,
+			hide_columns,
+			patch.object(sr, "enabled", return_value=True),
+			patch.object(sr, "_generate_via_gateway") as model_call,
+			patch("frappe.log_error") as log_err,
+			patch("frappe.logger") as logger,
+		):
 			self.assertEqual(
 				sr.skip_reason(self.conversation.name, self.reply, "Administrator"), "migrate_pending"
 			)
+			sr.job(self.conversation.name, self.reply, "Administrator")
+		model_call.assert_not_called()
+		log_err.assert_not_called()
+		# The skip is not silent: it leaves a warning naming the fix.
+		warned = " ".join(str(c) for c in logger.return_value.warning.call_args_list)
+		self.assertIn("run bench migrate", warned)
