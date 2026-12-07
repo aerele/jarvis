@@ -153,6 +153,7 @@ def export_template(name: str) -> dict:
 # --------------------------------------------------------------------------- #
 def _card(row, *, mine: bool) -> dict:
 	snapshot = _json(row.snapshot_json, {})
+	may_remove = has_jarvis_admin_access(frappe.session.user)
 	return {
 		"name": row.name,
 		"template_id": row.template_id,
@@ -164,12 +165,14 @@ def _card(row, *, mine: bool) -> dict:
 		"made_count": cint(row.made_count),
 		"framework_version": row.framework_version,
 		"mine": mine,
-		"owner": row.owner,
+		# Wave 33 A: the owner's e-mail only to the owner and to a person who may take a template
+		# down (a Jarvis admin); everyone else reads the display name (``by``) only.
+		"owner": row.owner if mine or may_remove else "",
 		"by": get_fullname(row.owner),
 		# Pure flags from the checks the endpoints already make (no new rule): the screen
 		# shows Export and Remove only when the endpoint would allow them.
 		"may_export": store.can_export(frappe.session.user),
-		"may_remove": has_jarvis_admin_access(frappe.session.user),
+		"may_remove": may_remove,
 		"counts": {
 			"skills": len(snapshot.get("skills") or []),
 			"routines": len(snapshot.get("routines") or []),

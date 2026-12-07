@@ -25,6 +25,7 @@ import json
 import math
 import re
 import secrets
+import unicodedata
 from contextlib import contextmanager
 
 import frappe
@@ -92,6 +93,52 @@ NOT_A_VALUE = ("format", "*_enabled", "skip_holidays", "max_items", "max_model_c
 # purpose (a 1 in 65,536 chance per name; the unique index refuses a clash and the save tries
 # one new suffix).
 ID_SUFFIX_BYTES = 2
+# S3 review F3: a stored text holds none of these Unicode categories (control, format, surrogate,
+# private use, unassigned), except a line break, a tab or a carriage return in long text. Format
+# (Cf) includes the zero-width joiners some scripts and emoji use: refused too, on purpose
+# (strict, one place to relax). Checked at save and on every read of a template (S3).
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+ALLOWED_CONTROLS = frozenset("\n\t\r")
+HIDDEN_TEXT = "The template holds hidden characters at {0}. Take them out, then save it again."
+# A one-line text of the template (no line break there either): titles, names, a start setting.
+ONE_LINE_PLACES = (
+	"agent.agent_name",
+	"skills.*.name",
+	"routines.*.title",
+	"routines.*.trigger.type",
+	"routines.*.trigger.cron",
+	"routines.*.trigger.timezone",
+	"routines.*.trigger.holiday_list",
+	"routines.*.trigger.event_doctype",
+	"routines.*.trigger.event",
+	"routines.*.steps.*.step",
+	"routines.*.steps.*.out",
+	"routines.*.steps.*.label",
+	"questions.*.default",
+)
+# S3 review F5: places where only text fits. A number or yes or no question that stands there as
+# the WHOLE value would put a number or a boolean into a text field when an agent is made.
+TEXT_ONLY_PLACES = (
+	"agent.agent_name",
+	"agent.description",
+	"agent.instructions",
+	"skills.*.name",
+	"skills.*.description",
+	"skills.*.body",
+	"routines.*.title",
+	"routines.*.trigger.cron",
+	"routines.*.trigger.timezone",
+	"routines.*.trigger.holiday_list",
+	"routines.*.trigger.event_doctype",
+	"routines.*.trigger.event",
+	"routines.*.steps.*.label",
+)
+NOT_TEXT_QUESTION = (
+	"The question {key} is a {kind} question, but it stands alone in {where}, where only text "
+	"fits. Make it a text question, or put words around it."
+)
+# S3 review F9: at most this many app actions on a template's agent.
+MAX_CONNECTOR_ACTIONS = 50
 
 
 # --------------------------------------------------------------------------- #
@@ -189,6 +236,97 @@ def read_snapshot(name: str) -> dict:
 	if not isinstance(snapshot, dict) or not row.checksum or checksum(snapshot) != row.checksum:
 		frappe.throw(_(DAMAGED))
 	return snapshot
+
+
+# Security review of S3 F2: how far a chain of templates and agents is followed; a longer one
+# reads as another person's text (fail closed).
+MAX_ORIGIN_HOPS = 25
+
+
+def foreign_agents(agents, user: str) -> set[str]:
+	"""The agents among ``agents`` owned by ``user`` whose text may be another person's: stamped
+	with a template that is not ``user``'s own text (``foreign_templates``). A hand-built agent
+	(no stamp) is not. Worked out live from the stored stamps every time (no stored mark), so an
+	old row fails closed too.
+
+	System context (``get_all``): the filters are the rule. The agent rows are the person's own
+	(``owner``); the template rows are read by their stamp only."""
+	names = [a for a in agents or () if isinstance(a, str) and a]
+	if not names:
+		return set()
+	stamped = frappe.get_all(
+		AGENT,
+		filters={"name": ["in", names], "owner": user, "template_id": ["is", "set"]},
+		fields=["name", "template_id"],
+	)
+	if not stamped:
+		return set()
+	foreign = foreign_templates({r.template_id for r in stamped}, user)
+	return {r.name for r in stamped if r.template_id in foreign}
+
+
+def foreign_templates(template_ids, user: str) -> set[str]:
+	"""The ``template_id`` s among ``template_ids`` whose text is not ``user``'s own. A template
+	is the person's own text only when it exists, ``user`` owns it, and the agent it was saved
+	from (``source_agent``) still exists, is ``user``'s, and is hand-built or itself made from a
+	template that is the person's own text, along the whole chain. Anything else (another
+	owner, a deleted template or source agent, no source agent, a chain too long) is foreign:
+	unknown origin fails closed. One read per hop for the whole set, never one per row.
+
+	System context (``get_all``): the template and agent rows are read for their owner, source
+	and stamp only; nothing of them is returned."""
+	wanted = {t for t in template_ids or () if isinstance(t, str) and t}
+	templates: dict[str, frappe._dict] = {}
+	agents: dict[str, frappe._dict] = {}
+	todo_t, todo_a = set(wanted), set()
+	for _hop in range(MAX_ORIGIN_HOPS):
+		if todo_t:
+			for row in frappe.get_all(
+				TEMPLATE,
+				filters={"template_id": ["in", sorted(todo_t)]},
+				fields=["template_id", "owner", "source_agent"],
+			):
+				templates[row.template_id] = row
+			for tid in todo_t:
+				templates.setdefault(tid, None)
+			todo_a = {
+				r.source_agent
+				for r in templates.values()
+				if r and r.owner == user and r.source_agent and r.source_agent not in agents
+			}
+			todo_t = set()
+		if not todo_a:
+			break
+		for row in frappe.get_all(
+			AGENT, filters={"agent_id": ["in", sorted(todo_a)]}, fields=["agent_id", "owner", "template_id"]
+		):
+			agents[row.agent_id] = row
+		for aid in todo_a:
+			agents.setdefault(aid, None)
+		todo_t = {
+			a.template_id for a in agents.values() if a and a.template_id and a.template_id not in templates
+		}
+		todo_a = set()
+	# A chain that did not end within MAX_ORIGIN_HOPS leaves rows unread: they read as foreign.
+
+	memo: dict[str, bool] = {}
+
+	def own(tid: str, seen: frozenset) -> bool:
+		if tid in memo:
+			return memo[tid]
+		if tid in seen:
+			return True  # a loop adds nothing foreign; the rest of the chain decides
+		row = templates.get(tid)
+		ok = bool(row) and row.owner == user and bool(row.source_agent)
+		if ok:
+			source = agents.get(row.source_agent)
+			ok = bool(source) and source.owner == user
+			if ok and source.template_id:
+				ok = source.template_id in templates and own(source.template_id, seen | {tid})
+		memo[tid] = ok
+		return ok
+
+	return {t for t in wanted if not own(t, frozenset())}
 
 
 def record_made(name: str) -> None:
@@ -388,11 +526,13 @@ def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "") -
 			)
 		)
 	check_numbers(snapshot)
+	check_hidden(snapshot)
 	_check_agent(snapshot.get("agent") or {})
 	_check_skills(snapshot.get("skills") or [])
 	_check_questions(snapshot.get("questions") or [])
 	_check_placeholders(snapshot)
 	_check_question_places(snapshot)
+	_check_text_slots(snapshot)
 	_check_routines(snapshot.get("routines") or [], snapshot.get("questions") or [])
 	found = findings(snapshot, template_name, summary)
 	if found:
@@ -430,7 +570,10 @@ def _check_agent(agent: dict) -> None:
 			not isinstance(values, list) or not all(strip.shape_ok(place, v) for v in values)
 		):
 			frappe.throw(_("The agent's {0} must be a list of plain keys.").format(key))
-	for row in agent.get("connector_actions") or []:
+	actions = agent.get("connector_actions")
+	if actions is not None and (not isinstance(actions, list) or len(actions) > MAX_CONNECTOR_ACTIONS):
+		frappe.throw(_("A template can hold at most {0} app actions.").format(MAX_CONNECTOR_ACTIONS))
+	for row in actions or []:
 		if not (
 			strip.shape_ok(("agent", "connector_actions", "*", "app"), row.get("app"))
 			and strip.shape_ok(("agent", "connector_actions", "*", "action"), row.get("action"))
@@ -507,6 +650,60 @@ def _check_label(value: str, label: str) -> None:
 		frappe.throw(_(PLAIN_WORDS).format(label))
 	if "<" in value or ">" in value:
 		frappe.throw(_(NO_ANGLES).format(label))
+
+
+def check_hidden(snapshot: dict) -> None:
+	"""F3: no hidden character in any text of the template (every string and every dict key):
+	no control, format, surrogate, private-use or unassigned character, and no line break in a
+	one-line place. Refused, never changed: a change would break the checksum and the seal."""
+	for where, value in strip.leaves(snapshot):
+		if isinstance(value, str) and hidden_in(value, one_line=_one_line_place(where)):
+			frappe.throw(_(HIDDEN_TEXT).format(escape_html(where)))
+
+
+def hidden_in(text: str, *, one_line: bool = False) -> bool:
+	"""Whether ``text`` holds a character a person cannot see (``HIDDEN_CATEGORIES``); a line
+	break, tab or carriage return counts too when ``one_line``."""
+	for ch in text:
+		if ch in ALLOWED_CONTROLS:
+			if one_line:
+				return True
+			continue
+		if unicodedata.category(ch) in HIDDEN_CATEGORIES:
+			return True
+	return False
+
+
+def _one_line_place(where: str) -> bool:
+	return any(place_is(where, p) for p in ONE_LINE_PLACES)
+
+
+def place_is(where: str, pattern: str) -> bool:
+	"""Whether the dotted place ``where`` is ``pattern``, one segment per ``*`` (a ``*`` never
+	crosses a dot, so ``routines.*.title`` is not a step setting called title)."""
+	parts, wanted = where.split("."), pattern.split(".")
+	return len(parts) == len(wanted) and all(
+		fnmatch.fnmatchcase(a, b) for a, b in zip(parts, wanted, strict=True)
+	)
+
+
+def _check_text_slots(snapshot: dict) -> None:
+	"""F5: a number or yes or no question never stands alone where only text fits."""
+	kinds = {q.get("key"): q.get("type") for q in snapshot.get("questions") or []}
+	asks = strip.ask_places(strip.texts_of(snapshot))
+	for key, places in asks.items():
+		kind = kinds.get(key)
+		if kind not in ("number", "yesno"):
+			continue
+		for where, whole in places:
+			if whole and any(place_is(where, p) for p in TEXT_ONLY_PLACES):
+				frappe.throw(
+					_(NOT_TEXT_QUESTION).format(
+						key=escape_html(key),
+						kind=_("number") if kind == "number" else _("yes or no"),
+						where=escape_html(where),
+					)
+				)
 
 
 def check_numbers(snapshot: dict) -> None:

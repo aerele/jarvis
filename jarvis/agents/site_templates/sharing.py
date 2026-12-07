@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import escape_html
+from frappe.utils import cint, escape_html
 
 from jarvis.agents import access as agent_access
 from jarvis.permissions import JARVIS_ACCESS_ROLES, has_jarvis_admin_access
@@ -47,6 +47,10 @@ TOO_MANY = "A template can be shared with at most {0} people and roles."
 # or is never a target, so the share dialog tells nobody which of these it was.
 TARGET_REFUSED = "You can share only with people and roles from the list."
 ROW_FIELDS = ("name", "owner", "visibility")
+# S3 review F14 (ASSUMED, an owner decision is pending): a template whose owner is disabled is
+# not listed and not usable by anyone else; they get NOT_FOUND, as for a missing one. The owner
+# is disabled, so their own access is moot. Set False to keep such a template shared.
+HIDE_WHEN_OWNER_DISABLED = True
 _READ_PTYPES = ("read", "select")
 
 
@@ -73,7 +77,14 @@ def row_allows(row, user: str) -> bool:
 		return False
 	if row.get("owner") == user:
 		return True
+	if HIDE_WHEN_OWNER_DISABLED and not owner_active(row.get("owner")):
+		return False
 	return row.get("visibility") == SHARED and _in_access(row.get("name"), user)
+
+
+def owner_active(owner) -> bool:
+	"""F14: whether the template's owner is an enabled user (a cached read)."""
+	return bool(owner) and bool(cint(frappe.get_cached_value("User", owner, "enabled")))
 
 
 def is_site_wide(principal_type: str, principal: str) -> bool:

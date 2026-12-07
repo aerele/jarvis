@@ -711,6 +711,17 @@ function tableNote(t) {
 					</li>
 				</ul>
 			</template>
+			<!-- S3 review F1: what the template sets that the person reads before Confirm. -->
+			<template v-if="card.description">
+				<div class="jv-pcard-kv"><span>Description</span></div>
+				<pre class="jv-pcard-body">{{ card.description }}</pre>
+			</template>
+			<div v-if="card.money_cap" class="jv-pcard-kv">
+				<span>Money cap</span><b>{{ card.money_cap }}</b>
+			</div>
+			<div v-if="card.routines_allowed !== undefined" class="jv-pcard-kv">
+				<span>Can run routines</span><b>{{ card.routines_allowed ? "Yes" : "No" }}</b>
+			</div>
 			<div v-if="card.shared_with > 0" class="jv-pcard-warn">
 				Shared with {{ card.shared_with }} people or roles
 			</div>
@@ -861,6 +872,16 @@ function tableNote(t) {
 			<div v-else-if="!card.skills.changed" class="jv-pcard-kv">
 				<span>Skills: unchanged ({{ card.skills.count }})</span>
 			</div>
+			<details v-if="card.skill_texts?.items?.length" class="jv-pcard-expand">
+				<summary>{{ card.skill_texts.label }}</summary>
+				<template v-for="(k, i) in card.skill_texts.items" :key="'sk' + i">
+					<div class="jv-pcard-sub">
+						<b>{{ k.name }}</b
+						><template v-if="k.description">: {{ k.description }}</template>
+					</div>
+					<pre v-if="k.body" class="jv-pcard-body">{{ k.body }}</pre>
+				</template>
+			</details>
 			<!-- BLD-5: the test questions the owner asks in the draft chat. -->
 			<template v-if="card.tests && card.tests.changed && card.tests.count">
 				<div class="jv-pcard-kv">
@@ -890,6 +911,13 @@ function tableNote(t) {
 								(the template ran it by itself)</template
 							>
 						</div>
+						<details v-if="r.details_label" class="jv-pcard-expand">
+							<summary>{{ r.details_label }}</summary>
+							<pre v-if="r.details?.length" class="jv-pcard-body">{{
+								r.details.join("\n")
+							}}</pre>
+							<pre v-if="r.raw" class="jv-pcard-body">{{ r.raw }}</pre>
+						</details>
 					</li>
 				</ul>
 				<div v-if="card.routines_off" class="jv-pcard-kv">
@@ -901,7 +929,7 @@ function tableNote(t) {
 				v-if="card.instructions.changed && card.instructions.folded"
 				class="jv-pcard-expand"
 			>
-				<summary>Instructions</summary>
+				<summary>{{ card.instructions.label || "Instructions" }}</summary>
 				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>
 			</details>
 			<template v-else-if="card.instructions.changed">

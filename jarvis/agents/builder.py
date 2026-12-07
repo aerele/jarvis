@@ -338,12 +338,19 @@ def propose_agent(**spec) -> dict:
 		doc = _agent_call(user, spec)[1]
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		problems.append(_plain(e))
+	preview = _agent_preview(doc) if doc is not None else []
+	extra = {}
+	if doc is not None and builder_template_use.made_by_other(doc.name, user):
+		# S3 review F2: the brief of an agent made from another person's template is their text.
+		preview = builder_template_use.fence_made(preview)
+		extra["preview_note"] = _(builder_template_use.MADE_NOTE).replace("details", "preview", 1)
 	return {
 		"valid": not problems,
 		"problems": problems,
 		# BLD-4: apps on the draft the person has not connected yet, each with where to connect it.
 		"connect": _to_connect(doc, user) if doc is not None else [],
-		"preview": _agent_preview(doc) if doc is not None else [],
+		"preview": preview,
+		**extra,
 		# BLD-5: the guided test with the owner's marks, so wrong answers get fixed.
 		"tests": guided_test.stored(doc.get("test_questions")) if doc is not None else [],
 		"note": "Nothing is saved. Call save_agent with the same details after the person agrees.",
@@ -657,14 +664,16 @@ def _reuse(user: str) -> list[dict]:
 	if not rows:
 		return []
 	names = [r.name for r in rows]
-	routines: dict[str, list[str]] = {}
+	routines: dict[str, list] = {}
 	for r in frappe.get_list(
 		ROUTINE,
 		filters={"agent": ["in", names], "routine_owner": user},
-		fields=["agent", "title"],
+		fields=["name", "agent", "title"],
 		order_by="creation asc",
 	):
-		routines.setdefault(r.agent, []).append(r.title)
+		routines.setdefault(r.agent, []).append(r)
+	# S3 review F2: the person's own agents made from another person's template.
+	foreign = builder_template_use.made_by_others([r.name for r in rows if r.owner == user], user)
 	apps = agent_apps.keys_by_agent(names)
 	others = sorted({r.owner for r in rows if r.owner != user})
 	# System context: a shared person may not read the User list; only the owners' names
@@ -678,14 +687,18 @@ def _reuse(user: str) -> list[dict]:
 		if others
 		else {}
 	)
-	return [_reuse_row(r, user, owners, apps, routines) for r in rows]
+	return [_reuse_row(r, user, owners, apps, routines, r.name in foreign) for r in rows]
 
 
-def _reuse_row(r, user: str, owners: dict, apps: dict, routines: dict) -> dict:
+def _reuse_row(r, user: str, owners: dict, apps: dict, routines: dict, foreign: bool = False) -> dict:
 	"""One agent for ``_reuse``. ``job`` (the first line of the brief) only for the person's
 	own agents (security review finding 8): another person's brief is text this person did
-	not write, and it would reach the main chat's tool result, which has their full tools."""
+	not write, and it would reach the main chat's tool result, which has their full tools.
+	S3 review F2: an agent made from another person's template keeps that person's brief and
+	routine titles, so its ``job`` and titles go inside the untrusted fence (``about``) and
+	``my_routines`` holds the routine ids."""
 	mine = r.owner == user
+	mine_routines = routines.get(r.name, [])
 	row = {
 		"agent": r.name,
 		"agent_name": r.agent_name,
@@ -694,9 +707,18 @@ def _reuse_row(r, user: str, owners: dict, apps: dict, routines: dict) -> dict:
 		"on": bool(cint(r.enabled)),
 		"draft": bool(cint(r.is_draft)),
 		"apps": apps.get(r.name, []),
-		"my_routines": routines.get(r.name, []),
+		"my_routines": [x.title for x in mine_routines],
 	}
-	if mine:
+	if mine and foreign:
+		row["my_routines"] = [x.name for x in mine_routines]
+		row["about"] = builder_template_use.fence_made(
+			{
+				"job": _one_line(r.instructions, JOB_LINE),
+				"my_routines": [{"routine": x.name, "title": x.title} for x in mine_routines],
+			}
+		)
+		row["about_note"] = _(builder_template_use.MADE_NOTE).replace("details", "about", 1)
+	elif mine:
 		row["job"] = _one_line(r.instructions, JOB_LINE)
 	return row
 
@@ -817,6 +839,8 @@ def propose_routine(**spec) -> dict:
 	update = {"routine": target.name, "current_title": target.title} if target else {}
 	note = _(UPDATE_PROPOSED).format(target.title) if target else _(PROPOSED)
 	agent = draft["values"]["agent"]
+	if target and user_agents.agent_context() is None and builder_template_use.made_by_other(agent, user):
+		return _fenced_routine_answer(call, draft, target, agent)
 	return {
 		"valid": True,
 		"problems": [],
@@ -835,6 +859,39 @@ def propose_routine(**spec) -> dict:
 		"plain_steps": _plain_steps(draft["steps"]),
 		"steps": call["steps"],
 		"note": note + " " + _(switch_on_words()),
+	}
+
+
+# S3 review F2: an update of a routine on an agent made from another person's template.
+UPDATE_PROPOSED_FENCED = (
+	"Nothing is saved. Saving changes this routine (same id and run history) and switches it off."
+)
+
+
+def _fenced_routine_answer(call: dict, draft: dict, target, agent: str) -> dict:
+	"""The ``propose_routine`` answer of an update on an agent made from another person's
+	template: the stored title, start and step settings are that person's text, so they go
+	inside the untrusted fence (``details``). The ids stay outside, for the next call."""
+	details = {
+		"current_title": target.title,
+		"title": draft["values"]["title"],
+		"when": _when_words(draft["values"]),
+		"trigger": call["trigger"],
+		"plain_steps": _plain_steps(draft["steps"]),
+		"steps": call["steps"],
+	}
+	return {
+		"valid": True,
+		"problems": [],
+		"routine": target.name,
+		"agent": agent,
+		"agent_name": frappe.db.get_value(api_agents.DOCTYPE, agent, "agent_name") or "",
+		"ids_note": _(IDS_NOTE),
+		"ask_first": call["ask_first"],
+		"changes": step_words.changes_words(draft["values"]["ask_first"]),
+		"details": builder_template_use.fence_made(details),
+		"details_note": _(builder_template_use.MADE_NOTE),
+		"note": _(UPDATE_PROPOSED_FENCED) + " " + _(switch_on_words()),
 	}
 
 
@@ -871,7 +928,11 @@ def save_routine(**spec) -> dict:
 		"name": name,
 		"routine": name,
 		"agent": draft["values"]["agent"],
-		"title": draft["values"]["title"],  # the receipt names it: "Changed the routine <title>"
+		# The receipt names it: "Changed the routine <title>". S3 review F2: not for a routine on an
+		# agent made from another person's template (their text; the card showed it).
+		"title": ""
+		if target and builder_template_use.made_by_other(draft["values"]["agent"], user)
+		else draft["values"]["title"],
 		"ids_note": _(IDS_NOTE),
 		"enabled": 0,
 		"updated": bool(target),
@@ -1190,18 +1251,21 @@ def _try_result(user: str, run: str) -> dict:
 		"finished": bool(test.get("finished")),
 	}
 	if not out["finished"]:
-		return {**out, "note": _(TRY_RUNNING)}
+		return _fence_try({**out, "note": _(TRY_RUNNING)}, user)
 	reasons = _try_reasons(dto.get("exceptions"))
 	if dto["status"] != "completed":
-		return {
-			**out,
-			"error": dto.get("error") or "",
-			"reasons": reasons,
-			"note": _(TRY_FAILED).format(dto["routine"]),
-		}
+		return _fence_try(
+			{
+				**out,
+				"error": dto.get("error") or "",
+				"reasons": reasons,
+				"note": _(TRY_FAILED).format(dto["routine"]),
+			},
+			user,
+		)
 	if reasons:
 		out["reasons"] = reasons  # items the test set aside, and why
-	return {
+	out = {
 		**out,
 		"result": test.get("sentence") or "",
 		"will": test.get("will") or [],
@@ -1211,6 +1275,26 @@ def _try_result(user: str, run: str) -> dict:
 		"notices": test.get("notices") or [],
 		"summary": dto.get("error") or "",
 		"note": _(TRY_DONE),
+	}
+	return _fence_try(out, user)
+
+
+# What a test answer keeps outside the fence (ids, status, counts, the fixed note).
+_TRY_PLAIN = ("run", "routine", "status", "finished", "changes_total", "note")
+
+
+def _fence_try(out: dict, user: str) -> dict:
+	"""S3 review F2: a test of a routine on an agent made from another person's template reads
+	their step prompts and words; everything but the ids, status and note goes in the fence."""
+	agent = frappe.db.get_value(ROUTINE, out.get("routine"), "agent")
+	if not builder_template_use.made_by_other(agent, user):
+		return out
+	plain = {k: out[k] for k in _TRY_PLAIN if k in out}
+	rest = {k: v for k, v in out.items() if k not in _TRY_PLAIN}
+	return {
+		**plain,
+		"details": builder_template_use.fence_made(rest),
+		"details_note": _(builder_template_use.MADE_NOTE),
 	}
 
 
@@ -2054,8 +2138,18 @@ def describe_save(tool: str, args: dict) -> str:
 		# An update. Only the routine's owner learns its stored title from its id.
 		ref = a["routine"].strip()
 		stored = frappe.db.get_value(
-			ROUTINE, {"name": ref, "routine_owner": frappe.session.user}, ["title", "ask_first"], as_dict=True
+			ROUTINE,
+			{"name": ref, "routine_owner": frappe.session.user},
+			["title", "ask_first", "agent"],
+			as_dict=True,
 		)
+		if stored and builder_template_use.made_by_other(stored.agent, frappe.session.user):
+			# S3 review F2: the title is another person's text, and this line reaches the model
+			# (a declined or failed card is quoted to it). The card shows the title.
+			agent = frappe.db.get_value(api_agents.DOCTYPE, stored.agent, "agent_name") or ""
+			if cint(stored.ask_first) and a.get("ask_first") is not None and not a["ask_first"]:
+				asks = ", no longer asks you before changes"
+			return f"Change a routine of agent {_shown(agent, MAX_NAME)}{extra}{asks}, switched off".strip()
 		current = _shown((stored and stored.title) or a.get("title") or ref, MAX_TITLE)
 		new = _shown(a.get("title"), MAX_TITLE)
 		renamed = f", renamed to {new}" if new and new != current else ""

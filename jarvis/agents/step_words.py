@@ -175,3 +175,97 @@ def _list(values) -> str:
 def _short(text) -> str:
 	text = " ".join(str(text or "").split())
 	return text if len(text) <= MAX_VALUE else text[: MAX_VALUE - 3].rstrip() + "..."
+
+
+# --------------------------------------------------------------------------- #
+# the full settings of each step, for a confirm card only (S3 review F1)
+# --------------------------------------------------------------------------- #
+# Per step, the params ``step_line`` prints in full (no cut). Every other param is printed in
+# full below (``DETAIL_WORDS``) or, when there are no words for it, as its raw value: nothing
+# is hidden. Keyed by step, because ``_words`` prints different params for each.
+WORDED_PARAMS = {
+	"erp.list": frozenset({"doctype", "fields", "limit"}),
+	"erp.get": frozenset({"doctype", "name", "name_from", "fields"}),
+	"think.json": frozenset({"input_from", "for_each"}),
+	"check.rule": frozenset({"input_from"}),
+	"check.exists": frozenset({"input_from", "doctype", "match_from", "when_found"}),
+	"code.method": frozenset({"method", "input_from", "inputs", "keep"}),
+	"erp.create_draft": frozenset({"doctype", "values_from", "fields", "name_from", "from_write"}),
+	"erp.upsert": frozenset(
+		{"doctype", "values_from", "key", "when_found", "fields", "name_from", "from_write"}
+	),
+	"erp.update": frozenset({"doctype", "name", "name_from", "values_from", "fields", "from_write"}),
+	"erp.send_email": frozenset({"doctype", "name", "to_from", "input_from", "subject_from", "body_from"}),
+	"notify.owner": frozenset({"body_from", "review_drafts"}),
+}
+# Params with their own full line on the card.
+DETAIL_WORDS = {
+	"prompt": "the prompt",
+	"template": "the message",
+	"rule": "the check",
+	"filters": "only records where",
+	"order_by": "in the order",
+	"to": "to",
+	"defaults": "sets",
+	"settings": "settings",
+	"validators": "checks",
+}
+
+
+def full_details(rows: list[dict]) -> tuple[list[str], str]:
+	"""``(lines, raw)`` for a confirm card: each step's full text settings in words (a think
+	step's prompt, a notice's words, filters, ``to``, values it sets), never cut; and, as JSON,
+	every setting there are no words for (``raw``, "" when none). Not for the model: only the
+	person reads a card."""
+	rows = step_registry.ordered(rows)
+	lines: list[str] = []
+	raw: dict = {}
+	for n, row in enumerate(rows, start=1):
+		params = step_registry.params_of(row) or {}
+		for key, value in params.items():
+			if key in WORDED_PARAMS.get(row.get("step"), ()) or value in (None, "", [], {}):
+				continue
+			if key in DETAIL_WORDS:
+				lines.append(_("Step {0}, {1}: {2}").format(n, DETAIL_WORDS[key], _detail_value(key, value)))
+			else:
+				raw.setdefault(_("Step {0}").format(n), {})[key] = value
+	text = json.dumps(raw, indent=1, ensure_ascii=False, sort_keys=True, default=str) if raw else ""
+	return lines, text
+
+
+def _detail_value(key: str, value) -> str:
+	if key == "filters":
+		return filter_words(value)
+	if key in ("defaults", "settings") and isinstance(value, dict):
+		return "; ".join(f"{k} = {_plain_value(v)}" for k, v in value.items())
+	if isinstance(value, list):
+		return ", ".join(_plain_value(v) for v in value)
+	return _plain_value(value)
+
+
+def filter_words(filters) -> str:
+	"""Filters in words: ``status = Open; grand_total > 1000``. A shape with no words is shown
+	as its JSON, never left out."""
+	parts = []
+	if isinstance(filters, dict):
+		for field, cond in filters.items():
+			if isinstance(cond, list | tuple) and len(cond) == 2 and isinstance(cond[0], str):
+				parts.append(f"{field} {cond[0]} {_plain_value(cond[1])}")
+			else:
+				parts.append(f"{field} = {_plain_value(cond)}")
+	elif isinstance(filters, list):
+		for item in filters:
+			if isinstance(item, list | tuple) and len(item) in (3, 4):
+				field, op, value = item[-3], item[-2], item[-1]
+				parts.append(f"{field} {op} {_plain_value(value)}")
+			else:
+				parts.append(_plain_value(item))
+	else:
+		return _plain_value(filters)
+	return "; ".join(parts)
+
+
+def _plain_value(value) -> str:
+	if isinstance(value, str):
+		return value
+	return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
