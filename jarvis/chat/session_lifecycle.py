@@ -250,14 +250,16 @@ def _report_unanswered_deletes(summary: dict) -> None:
 
 	A timed-out delete usually still finishes in the agent, and the next run confirms
 	it as "not found"; a busy refusal ("changed before deletion") is retried by the next
-	run. Neither is logged per key, so this one aggregated log is the only trace of a
-	key the agent refuses every hour."""
+	run. Neither is an Error Log per key. A busy key in a run where other deletes
+	succeed is therefore not in this log; each busy refusal writes one info line to the
+	``jarvis.session_lifecycle`` log instead (``_delete_gateway_session``)."""
 	timeouts = summary["timeouts"]
 	busy = summary.get("busy", 0)
 	done = summary["sessions_freed"] + summary["empty_reaped"] + summary["orphans_reaped"]
 	if (timeouts + busy) and (not done or summary.get("stopped") == "deadline"):
 		frappe.log_error(
-			title="session_lifecycle: sessions.delete timed out or busy",
+			# The title predates the busy count; ops filters match it, so it stays.
+			title="session_lifecycle: sessions.delete timed out",
 			message=(
 				f"{timeouts} delete(s) timed out, {busy} refused as busy, {done} succeeded, "
 				f"run stopped: {summary.get('stopped') or 'no'}."
@@ -536,6 +538,11 @@ def _delete_gateway_session(sess, session_key: str, summary: dict, deadline: flo
 			return False
 		if kind == "busy":
 			summary["busy"] = summary.get("busy", 0) + 1
+			# Not an Error Log (it is retried next run), but never silent: a key the
+			# agent refuses every hour while other keys are freed shows up here.
+			frappe.logger("jarvis.session_lifecycle").info(
+				"sessions.delete refused as busy, retried next run: session_key=%s", session_key
+			)
 			return False
 		frappe.log_error(
 			title="session_lifecycle: sessions.delete failed",
