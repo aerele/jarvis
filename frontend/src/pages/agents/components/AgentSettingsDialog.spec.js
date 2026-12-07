@@ -816,11 +816,21 @@ describe("AgentSettingsDialog apps", () => {
 		expect(w.find("[data-app='zoom'] .badge").text()).toBe("Not connected");
 	});
 
+	it("shows one Connect button in the header when apps are listed", async () => {
+		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
+		expect(w.find("[data-apps-empty]").exists()).toBe(false);
+		expect(w.findAll("[data-label='Connect apps']").length).toBe(1);
+		expect(w.find("[data-connect-apps-header]").exists()).toBe(true);
+	});
+
 	it("says there are no apps and links to the Connectors page", async () => {
 		api.listMyApps.mockResolvedValue({ apps: [], catalogue_route: "" });
 		const w = await mountAt("abilities", { agent: agent({ apps: [] }) });
 		const empty = w.find("[data-apps-empty]");
 		expect(empty.text()).toContain("No apps connected yet");
+		// One Connect button only: the header one hides while the empty box shows its own.
+		expect(w.findAll("[data-label='Connect apps']").length).toBe(1);
+		expect(w.find("[data-connect-apps-header]").exists()).toBe(false);
 		await empty.find("[data-label='Connect apps']").trigger("click");
 		expect(shell.openSettings).toHaveBeenCalledWith("connectors", { browse: true });
 		expect(w.emitted("update:modelValue").at(-1)).toEqual([false]);

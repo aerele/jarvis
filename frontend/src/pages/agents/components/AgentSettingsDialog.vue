@@ -265,11 +265,13 @@
 						<div v-if="!isCustom" data-section="apps" class="flex flex-col gap-2">
 							<div class="flex items-center justify-between px-1">
 								<span class="text-sm text-ink-gray-7">Apps it may use</span>
+								<!-- One Connect button at a time: the empty box below has its own. -->
 								<Button
-									v-if="agent.is_owner"
+									v-if="agent.is_owner && appRows.length"
 									variant="ghost"
 									label="Connect apps"
 									iconLeft="plus"
+									data-connect-apps-header
 									@click="openConnectors"
 								/>
 							</div>
