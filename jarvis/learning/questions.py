@@ -248,9 +248,12 @@ def _pattern_targets(pattern) -> tuple[list[str], str]:
 		if detector_id == "voice-context" or chat_provenance
 		else "Behavioural Learning"
 	)
-	users = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
-	if users:
-		return sorted(set(users)), origin
+	named = [u for u in (evidence.get("users") or []) if u and u not in _EXCLUDE_USERS]
+	if named:
+		# Evidence is history: a user deleted or disabled since is not asked (the
+		# insert would fail its User link check and log on every daily scan). A
+		# personal fact is never rerouted to the admins when its people are gone.
+		return sorted(u for u in set(named) if _is_enabled_user(u)), origin
 	return _admin_bank_users(), origin
 
 
