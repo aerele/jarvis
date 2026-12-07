@@ -76,7 +76,7 @@ REMOVE_REFUSED = "Only a Jarvis admin can take a template down."
 # M3: a save again writes over what every sharee reads, so only from the agent it came from.
 OTHER_SOURCE = "This template was saved from another agent. Save this agent as a new template."
 # M4: a label a person reads (name, summary, a question's words and choices) is plain text.
-NO_ANGLES = "{0} cannot contain < or >."
+NO_ANGLES = "{0} cannot contain angle brackets."
 PLAIN_WORDS = "{0} must be plain words, with no hidden characters."
 # H2, M2 (the fill of S2): each names the question and the place, never the value.
 PART_OF_NAME = "The question {key} covers only part of a name in {where}. Use the whole name."

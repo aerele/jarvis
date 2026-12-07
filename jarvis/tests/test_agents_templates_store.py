@@ -1899,7 +1899,7 @@ class TestReviewS2(TemplateCase):
 	def test_question_words_and_choices_must_be_plain(self):
 		for text, words in (
 			("Which​ one?", "must be plain words"),
-			("Which <b>one</b>?", "cannot contain < or >"),
+			("Which <b>one</b>?", "cannot contain angle brackets"),
 			("Which‮ one?", "must be plain words"),
 		):
 			with self.subTest(text=text):
@@ -1911,7 +1911,7 @@ class TestReviewS2(TemplateCase):
 	def test_name_and_summary_lose_hidden_characters_and_refuse_angles(self):
 		doc = self.save_with(template_name="Notes​ watch\U000e0041", summary="Warns‮ you.")
 		self.assertEqual((doc.template_name, doc.summary), ("Notes watch", "Warns you."))
-		self.assertIn("cannot contain < or >", self.refused_with(summary="<i>Hi</i>"))
+		self.assertIn("cannot contain angle brackets", self.refused_with(summary="<i>Hi</i>"))
 
 	# H3
 	def test_a_question_at_a_record_place_keeps_no_default(self):

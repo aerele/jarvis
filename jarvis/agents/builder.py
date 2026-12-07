@@ -1630,7 +1630,7 @@ def clean_label(value, limit: int, what: str) -> str:
 	)
 	text = " ".join(kept.split())
 	if "<" in text or ">" in text:
-		frappe.throw(_("{0} cannot contain < or >. Remove them and try again.").format(what))
+		frappe.throw(_("{0} cannot contain angle brackets. Remove them and try again.").format(what))
 	return text[:limit].strip()
 
 

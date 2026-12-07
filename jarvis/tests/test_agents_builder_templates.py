@@ -716,7 +716,7 @@ class TestReviewFixes(TemplateSaveCase):
 		self.assertEqual(plan.questions[0]["text"], "How many notes?")
 		out = self.propose(questions=[{**QUESTION, "text": "How many <b>notes</b>?"}])
 		self.assertFalse(out["valid"])
-		self.assertTrue(any("cannot contain < or >" in p for p in out["problems"]), out["problems"])
+		self.assertTrue(any("cannot contain angle brackets" in p for p in out["problems"]), out["problems"])
 
 	# M5 and the phone versus amount rule
 	def test_a_minus_sign_or_a_fraction_does_not_hide_a_phone_in_min_or_max(self):
