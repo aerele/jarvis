@@ -283,9 +283,9 @@ jobs:
   tests:
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && contains(fromJSON('["version-15", "version-16"]'), github.base_ref)) }}
     runs-on: ubuntu-latest
-    # Shards now cover about 4,000 tests each. The first shard can exceed
-    # 25 minutes on hosted runners; allow it to finish and upload coverage.
-    timeout-minutes: 35
+    # Allow 45 minutes because shard 3 hit the 35-minute limit on several
+    # runs in December 2026.
+    timeout-minutes: 45
 
     strategy:
       # Never fail-fast. The default cancels the surviving shards on the first failure, so
