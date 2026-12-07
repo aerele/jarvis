@@ -164,9 +164,14 @@ class TestTheFlow(TemplateSaveCase):
 			self.assertEqual(builder.precheck("save_agent", sealed), sealed)
 			line = builder.describe_save("save_agent", sealed)
 		self.assertEqual(line, f"Save agent {self.agent.agent_name} as the template Notes watch, private")
+		self.assertEqual(sealed["template"]["version"], 1)
 
 		result = self.confirm(token)
 		self.assertTrue(result["ok"], result)
+		with _as(OWNER):
+			self.assertEqual(
+				builder.describe_save("save_agent", sealed), line, "the same line after the save"
+			)
 		[row] = self.rows()
 		self.assertEqual((row.owner, row.visibility, row.version), (OWNER, sharing.PRIVATE, 1))
 		self.assertEqual((row.template_name, row.summary), (card["name"], card["summary"]))
@@ -208,9 +213,14 @@ class TestTheFlow(TemplateSaveCase):
 		with _as(OWNER):
 			line = builder.describe_save("save_agent", sealed)
 		self.assertIn("Save a new version of the template Notes watch (version 2)", line)
+		self.assertEqual(sealed["template"]["version"], 2)
 		self.assertTrue(self.confirm(token)["ok"])
 		[again] = self.rows()
 		self.assertEqual((again.name, again.version), (first.name, 2))
+		# Live wave 31 fault: the line drawn again after Confirm said "version 3". It describes
+		# the sealed call, so before and after the save it is the same line.
+		with _as(OWNER):
+			self.assertEqual(builder.describe_save("save_agent", sealed), line)
 
 
 class TestRefusals(TemplateSaveCase):

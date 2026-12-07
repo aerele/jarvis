@@ -52,7 +52,7 @@ from jarvis.exceptions import PermissionDeniedError
 ROUTINE = "Jarvis Routine"
 TEMPLATE = sharing.TEMPLATE
 # The keys of ``template`` in save mode. Any other key is dropped, never sealed.
-SAVE_KEYS = ("save", "name", "summary", "routines", "questions", "again", "seal")
+SAVE_KEYS = ("save", "name", "summary", "routines", "questions", "again", "version", "seal")
 # The keys of one question the model may give. ``default`` and ``used_in`` are the server's.
 QUESTION_IN_KEYS = ("key", "text", "type", "value", "choices", "doctype", "min", "max")
 # ASSUMED (design 3b leaves it open): with no ``routines``, every routine the person owns on the
@@ -371,8 +371,11 @@ def describe(args: dict) -> str:
 	again = tpl.get(AGAIN_KEY) if isinstance(tpl.get(AGAIN_KEY), str) else ""
 	if again:
 		row = _own_template(again, user)
-		current = builder._shown((row and row.template_name) or name, store.MAX_NAME)
-		version = cint(row.version) + 1 if row else 0
+		# Only the sealed call's words: after Confirm the stored row already holds the new
+		# version (and maybe the new name), and the line must still say what the card said.
+		current = name or builder._shown(row and row.template_name, store.MAX_NAME)
+		sealed = tpl.get("version")
+		version = cint(sealed) if isinstance(sealed, int) and not isinstance(sealed, bool) else 0
 		line = f"Save a new version of the template {current}"
 		if version:
 			line += f" (version {version})"
@@ -629,6 +632,9 @@ class Plan:
 		}
 		if self.again:
 			tpl[AGAIN_KEY] = self.again
+		# The version this card saves, for the summary line (``describe``): the line is drawn
+		# again after the save too, and must say what the card said, never a fresh count.
+		tpl["version"] = self.version
 		tpl["seal"] = self.seal()
 		return {"agent": self.agent, "template": tpl}
 
