@@ -14,6 +14,8 @@ from unittest import mock
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from jarvis.tests._role_guard import enforced_role_guards
+
 JLP = "Jarvis Learned Pattern"
 PFX = "skillcand-test"
 
@@ -146,7 +148,7 @@ class TestSkillCandidates(FrappeTestCase):
 
 		frappe.set_user("Guest")
 		try:
-			with self.assertRaises(frappe.PermissionError):
+			with enforced_role_guards(), self.assertRaises(frappe.PermissionError):
 				learned_api.list_skill_candidates()
 		finally:
 			frappe.set_user("Administrator")
