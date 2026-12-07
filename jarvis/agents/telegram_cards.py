@@ -247,16 +247,33 @@ def _template_text(card: dict) -> str:
 	skills = [s for s in card.get("skills") or [] if s]
 	if skills:
 		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	apps = [a for a in card.get("apps") or [] if a]
+	if apps:
+		lines.append(f"Apps: {esc(', '.join(map(str, apps)))}")
+	actions = [a for a in card.get("connector_actions") or [] if a]
+	if actions:
+		lines.append(f"Connector actions (can change or send): {esc(', '.join(map(str, actions)))}")
+	if card.get("money_cap"):
+		lines.append(f"Money cap: {esc(card['money_cap'])}")
 	for routine in card.get("routines") or []:
 		if isinstance(routine, dict):
 			when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
 			lines.append(f"Routine: {esc(routine.get('title'))}{when}")
+			steps = cint(routine.get("steps"))
+			if steps:
+				asks = "asks you first" if routine.get("ask_first") else "runs without asking"
+				lines.append(f"  {steps} step{'' if steps == 1 else 's'}, {asks}")
 	questions = [q for q in card.get("questions") or [] if isinstance(q, dict)]
 	if questions:
 		lines.append("Questions:")
 		for q in questions:
 			now = f" (now {esc(q.get('now'))})" if q.get("now") not in (None, "") else ""
 			lines.append(f"- {esc(q.get('text'))}{now}")
+			choices = [c for c in q.get("choices") or [] if c]
+			if choices:
+				lines.append(f"  Choices: {esc(', '.join(map(str, choices)))}")
+			if q.get("range"):
+				lines.append(f"  {esc(q['range'])}")
 	stripped = [line for line in card.get("stripped") or [] if line]
 	if stripped:
 		lines.append("Left out:")

@@ -97,14 +97,11 @@ def module_of(doctype: str) -> str | None:
 def site_names() -> list[str]:
 	"""Real names on this site a stack must not hold (L6). System context: lint reads names
 	the person saving may not see; a warning names only a name the person wrote themselves."""
+	# A share per record type (TPL-2 review L7), so a site with many companies or customers still
+	# checks its suppliers and employees; a share one type does not fill goes to the next.
+	sources = [(d, f) for d, f in _NAME_SOURCES if frappe.db.exists("DocType", d)]
 	names: list[str] = []
-	for doctype, fieldname in _NAME_SOURCES:
-		if len(names) >= MAX_PRIVATE_NAMES or not frappe.db.exists("DocType", doctype):
-			continue
-		names += frappe.get_all(
-			doctype,
-			pluck=fieldname,
-			limit_page_length=MAX_PRIVATE_NAMES - len(names),
-			order_by="modified desc",
-		)
+	for n, (doctype, fieldname) in enumerate(sources):
+		share = (MAX_PRIVATE_NAMES - len(names)) // (len(sources) - n)
+		names += frappe.get_all(doctype, pluck=fieldname, limit_page_length=share, order_by="modified desc")
 	return [n for n in names if isinstance(n, str) and len(n.strip()) >= 3]

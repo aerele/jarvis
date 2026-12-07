@@ -107,6 +107,62 @@ describe.each([
 		expect(text).toContain("Shared");
 	});
 
+	it("shows apps, connector actions, the money cap, steps per routine and asks-first", () => {
+		const card = templateCard({
+			apps: ["github", "gmail"],
+			connector_actions: ["github: create_issue"],
+			money_cap: "Set by a question",
+			routines: [
+				{ routine: "RT-1", title: "Weekly digest", when: "", steps: 3, ask_first: false },
+				{ routine: "RT-2", title: "Daily check", when: "", steps: 1, ask_first: true },
+			],
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Apps");
+		expect(text).toContain("gmail");
+		expect(text).toContain("Connector actions");
+		expect(text).toContain("github: create_issue");
+		expect(text).toContain("Can change or send");
+		expect(text).toContain("Money cap");
+		expect(text).toContain("Set by a question");
+		expect(text).toMatch(/3 steps\s*·\s*Runs without asking/);
+		expect(text).toMatch(/1 step\s*·\s*Asks you first/);
+	});
+
+	it("shows a question's choices and its lowest and highest answer", () => {
+		const card = templateCard({
+			questions: [
+				{
+					key: "tone",
+					text: "Which tone?",
+					now: "firm",
+					where: "The instructions",
+					choices: ["firm", "soft"],
+					range: "",
+				},
+				{
+					key: "days",
+					text: "After how many days?",
+					now: "30",
+					where: "Step 1 of Weekly digest",
+					choices: [],
+					range: "Between 1 and 90",
+				},
+			],
+		});
+		const text = mount(Card, { props: { card } }).text();
+		expect(text).toContain("Choices: firm, soft");
+		expect(text).toContain("Between 1 and 90");
+		expect(text.match(/Choices:/g)).toHaveLength(1);
+	});
+
+	it("an older card with none of the new fields shows no new lines", () => {
+		const text = mount(Card, { props: { card: templateCard() } }).text();
+		for (const word of ["Apps", "Connector actions", "Money cap", "Choices:", " step"]) {
+			expect(text).not.toContain(word);
+		}
+	});
+
 	it("an empty template still reads plainly: no lists, no fold", () => {
 		const card = templateCard({
 			skills: [],

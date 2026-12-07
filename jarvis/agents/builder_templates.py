@@ -22,8 +22,11 @@ object. This module is its ``save`` mode:
 
 What the model gives (``name``, ``summary``, ``questions``) is untrusted: only the keys read
 here are kept, every value passes ``strip.clean`` and the store checks, and every text passes
-the strict portable check (L6). Every refusal on this path names the next call, because the
-model often never loads the builder guide.
+the strict portable check (L6). Every check that protects what is STORED lives in the store
+(``store.findings``, ``store.fill_findings``, ``store.check_snapshot``), so a later caller gets it
+too; this module only words what they find and adapts the call (a default dropped) so the
+fix route ends valid. Every refusal on this path names the next call, because the model often
+never loads the builder guide.
 """
 
 from __future__ import annotations
@@ -31,7 +34,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
+import time
+from collections import Counter
 
 import frappe
 from frappe import _
@@ -67,6 +73,16 @@ FILL_PARAM_VALUE = ("limit", "settings", "filters", "to", "name", "defaults")
 FILL_PARAM_TEXT = ("prompt", "template")
 MAX_PROBLEMS = 20
 QUESTION_TYPES = strip.QUESTION_TYPES
+# L1: a text value this short would be put in place of every standalone match.
+MIN_TEXT_VALUE = 2
+# M1: at most this many template checks (propose_agent, save_agent) per person per minute: a
+# check answers whether a word is a real name of the site. Copied from
+# ``site_templates.api._rate_limit`` (itself the style of ``api_agents._rate_limit``): per
+# person, in the cache, Redis trouble never locks anyone out.
+CHECKS_PER_MINUTE = 30
+_CHECK_KEY = "jarvis:template_check:{user}:{minute}"
+# Every refusal on this path names one of these calls.
+NEXT_CALLS = ("propose_agent", "save_agent", "try_routine")
 
 # The words of this path. Each refusal says the next call.
 LIST_AGENTS = " propose_agent with no details lists your agents."
@@ -92,6 +108,10 @@ NOT_TRIED = store.NOT_TRIED + " Call try_routine(routine={routine}), or leave it
 ROUTINE_MISSING = (
 	"The routine {ref} was not found on this agent. " + AGAIN_CALL + " lists the agent's routines."
 )
+NOT_A_LIST = "template.routines must be a list of routine ids. " + AGAIN_CALL + " lists the agent's routines."
+THEN_AGAIN = " Then call " + AGAIN_CALL + " again."
+TOO_MANY_CHECKS = "Too many template checks. Wait a minute, then call " + AGAIN_CALL + " again."
+OTHER_SOURCE = store.OTHER_SOURCE + " Call " + AGAIN_CALL + " without again."
 TOO_MANY_ROUTINES = (
 	"This agent has {count} routines; a template holds at most {cap}. Give template.routines: the ids "
 	"or titles of at most {cap} of them (propose_agent with no details lists them as my_routines)."
@@ -105,6 +125,16 @@ NOT_IN_AGENT = (
 	"The question {key}: the value {value} is not in the agent. Use a value from candidates, or "
 	"leave the question out."
 )
+MORE_PROBLEMS = "And {count} more like these."
+# L2: a value that looks like a key, a phone or an address is never shown again.
+HIDDEN = "(hidden, looks like a key or phone)"
+# M1: a real name is echoed with its kind only from the person's own stored text, and only
+# when they can read that record. Text the model wrote (the template name, the summary, a
+# question) never says which name or what kind.
+NAMES_KIND = "{0} {1} {2}: {3}. Take the name out, or turn it into a question."
+NAMES_STORED = "{0} {1} a real person or company of this site. Take the name out, or turn it into a question."
+NAMES_GIVEN = "{0} {1} a real person or company of this site. Use other words."
+MONEY_CAP_ASKED = "Set by a question"
 CANNOT_YET = "This agent cannot be saved as a template yet ({count} to fix): {problems}"
 FIX_THEN = (
 	" Fix them with the person: a value they chose goes in template.questions as {{key, text, value}}; "
@@ -131,10 +161,14 @@ SHARE_NOTE = "Only you see it. Share it on the Agents page."
 SHARED_NOTE = "It is shared with {count} people or roles. They see this new version."
 SAVED = "Saved as a template. Only the person sees it until they share it on the Agents page."
 SAVED_AGAIN = "Saved as version {version} of the template. Anyone it is shared with sees this version."
+SHARED_LINE = ", shared with {count} people or roles: they see this version"
 # A finding's kind, from the portable check's own sentence (``strip.portable_findings``).
 _SECRET_RE = re.compile(r"^This looks like a password, key or token")
 _HOLDS_RE = re.compile(r"^This holds (.+?)\. ")
 _NAMES_RE = re.compile(r"^This names (.+), a real name on this site\.")
+# M1: the parts of the template built from the person's own stored rows. Everything else (the
+# template name, the summary, the questions) is text the model wrote.
+STORED_PLACES = ("agent", "skills", "routines")
 # The record types the site names come from (``stacks.env``), in plain words.
 NAME_KINDS = {
 	"Company": "a company",
@@ -155,13 +189,21 @@ def wanted(spec: dict) -> bool:
 def propose(user: str, spec: dict) -> dict:
 	"""The answer of ``propose_agent(agent=..., template={"save": true, ...})``. Never writes."""
 	try:
+		_rate_limit(user, _agent_ref(spec))
 		plan = Plan.build(user, spec)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		clear_last_message()
-		return {"valid": False, "problems": [_plain(e)], "note": _("Nothing is saved.")}
+		return {
+			"valid": False,
+			"problems": [_with_next_call(_plain(e), _agent_ref(spec))],
+			"note": _("Nothing is saved."),
+		}
+	problems = list(plan.problems)
+	if plan.more:
+		problems.append(_(MORE_PROBLEMS).format(count=plan.more))
 	out = {
-		"valid": not plan.problems,
-		"problems": plan.problems,
+		"valid": not problems,
+		"problems": problems,
 		"agent": plan.agent,
 		"agent_name": plan.agent_name,
 		"template": {
@@ -172,13 +214,17 @@ def propose(user: str, spec: dict) -> dict:
 		},
 		"routines": plan.routine_lines(),
 		"candidates": plan.open_candidates(),
-		"questions": plan.questions,
+		# L2: a value that looks like a key or a phone is not echoed back.
+		"questions": [
+			{**q, "value": HIDDEN, "default": None} if plan.private(q.get("value"), q.get("used_in")) else q
+			for q in plan.questions
+		],
 		"stripped": plan.built.stripped,
 		"residual": _(RESIDUAL),
 	}
 	if not plan.again:
 		out["saved_before"] = plan.saved_before()
-	if plan.problems:
+	if problems:
 		note = _("Nothing is saved.") + _(FIX_THEN).format(agent=plan.agent)
 	else:
 		note = _(PROPOSED).format(agent=plan.agent)
@@ -191,8 +237,16 @@ def propose(user: str, spec: dict) -> dict:
 def precheck(user: str, spec: dict) -> dict:
 	"""The sealed call of a ``save_agent`` in template mode, or a refusal that lists each
 	problem and the next call. Run again on the sealed call it gives the same call."""
-	plan = Plan.build(user, spec)
-	plan.refuse_problems()
+	try:
+		_rate_limit(user, _agent_ref(spec))
+		plan = Plan.build(user, spec)
+		plan.refuse_problems()
+	except (frappe.ValidationError, frappe.PermissionError) as e:
+		message = _plain(e)
+		if message == _with_next_call(message, _agent_ref(spec)):
+			raise
+		clear_last_message()
+		raise type(e)(_with_next_call(message, _agent_ref(spec))) from e
 	return plan.call()
 
 
@@ -201,6 +255,7 @@ def card(user: str, call: dict) -> dict:
 	plan = Plan.build(user, call)
 	plan.refuse_problems()
 	shared = plan.shared_with()
+	agent = plan.snapshot.get("agent") or {}
 	return {
 		"kind": "template",
 		# Never the key ``draft`` (see ``builder._agent_card``).
@@ -211,16 +266,25 @@ def card(user: str, call: dict) -> dict:
 		"current_name": plan.again_row.template_name if plan.again else "",
 		"summary": plan.summary,
 		"version": plan.version,
-		"brief": bool((plan.snapshot.get("agent") or {}).get("instructions")),
+		"brief": bool(agent.get("instructions")),
 		"skills": [s.get("name") for s in plan.snapshot.get("skills") or []],
+		# M6: what the new owner's agent can reach and spend.
+		"apps": [a for a in agent.get("apps") or [] if isinstance(a, str)],
+		"connector_actions": [
+			f"{c.get('app')}: {c.get('action')}" for c in agent.get("connector_actions") or []
+		],
+		"money_cap": _money_cap_words(agent.get("money_cap")),
 		"routines": plan.routine_lines(),
 		"questions": [
 			{
 				"key": q["key"],
 				"text": q["text"],
-				# A record question keeps no default: the new owner picks their own.
-				"now": "" if q["type"] == "link" else _shown_value(q.get("value")),
+				# A record question keeps no default: the new owner picks their own (L2: a value
+				# that looks like a key or a phone is never shown).
+				"now": "" if q["type"] == "link" else plan.safe_value(q.get("value"), q.get("used_in")),
 				"where": plan.used_words(q),
+				"choices": list(q.get("choices") or []),
+				"range": _range_words(q),
 			}
 			for q in plan.questions
 		],
@@ -267,6 +331,7 @@ def save(user: str, spec: dict) -> dict:
 				questions=plan.stored_questions(),
 				fill=fill,
 				name=plan.again or None,
+				values=plan.values(),
 			)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		message = _plain(e)
@@ -310,7 +375,12 @@ def describe(args: dict) -> str:
 		line = f"Save a new version of the template {current}"
 		if version:
 			line += f" (version {version})"
-		return f"{line} from agent {agent}".strip()
+		line += f" from agent {agent}"
+		# L9 / M3: an old client shows only this line, so it says who sees the new version.
+		shared = _shared_count(row) if row else 0
+		if shared:
+			line += SHARED_LINE.format(count=shared)
+		return line.strip()
 	return f"Save agent {agent} as the template {name}, private".strip()
 
 
@@ -325,6 +395,10 @@ class Plan:
 		self.questions: list[dict] = []
 		self.again = ""
 		self.again_row = None
+		# L6: findings past ``MAX_PROBLEMS`` are counted, never looked up or worded.
+		self.more = 0
+		self.counts: dict[str, Counter] = {}
+		self.kinds: dict[str, str] = {}
 
 	@classmethod
 	def build(cls, user: str, spec: dict) -> Plan:
@@ -342,13 +416,17 @@ class Plan:
 		# The snapshot from the stored rows: ``store.prepare`` without its first-refusal check,
 		# which ``_pick_routines`` ran routine by routine so each untried one is named.
 		plan.built = strip.build(plan.agent, user, plan.routines)
+		from jarvis.agents.stacks import env
+
+		plan.names = env.site_names()  # once per plan: the default check, the findings, the fill
 		plan._take_questions(tpl.get("questions"))
 		plan._private_defaults()
-		filled, used = plan.fill(plan.built.snapshot)
+		filled, used, plan.counts = plan.fill(plan.built.snapshot)
 		for q in plan.questions:
 			q["used_in"] = used.get(q["key"], [])
 			if not q["used_in"]:
-				plan.problems.append(_(NOT_IN_AGENT).format(key=q["key"], value=_shown_value(q.get("value"))))
+				plan.problems.append(_(NOT_IN_AGENT).format(key=q["key"], value=_safe_value(q.get("value"))))
+		plan._record_defaults(filled)
 		plan.snapshot = strip.clean({**filled, "questions": plan.stored_questions()})
 		plan._check()
 		return plan
@@ -371,7 +449,7 @@ class Plan:
 			if isinstance(given, str):
 				given = [given]
 			if not isinstance(given, list):
-				frappe.throw(_("template.routines must be a list of routine ids."))
+				frappe.throw(_(NOT_A_LIST).format(agent=self.agent))
 			names = []
 			for ref in given:
 				hit = next(
@@ -379,13 +457,16 @@ class Plan:
 				)
 				if not hit:
 					frappe.throw(
-						_(ROUTINE_MISSING).format(ref=_shown_value(ref), agent=self.agent),
+						_(ROUTINE_MISSING).format(ref=_no_tags(_shown_value(ref)), agent=self.agent),
 						frappe.PermissionError,
 					)
 				if hit not in names:
 					names.append(hit)
 			if len(names) > store.MAX_ROUTINES:
-				frappe.throw(_(TOO_MANY_ROUTINES).format(count=len(names), cap=store.MAX_ROUTINES))
+				frappe.throw(
+					_(TOO_MANY_ROUTINES).format(count=len(names), cap=store.MAX_ROUTINES)
+					+ _(THEN_AGAIN).format(agent=self.agent)
+				)
 		self.routines = names
 		self.titles = {r.name: r.title for r in mine}
 		for name in names:
@@ -403,6 +484,9 @@ class Plan:
 		row = _own_template(given, self.user) if isinstance(given, str) else None
 		if not row:
 			frappe.throw(_(AGAIN_MISSING).format(agent=self.agent), frappe.PermissionError)
+		if not self.agent_id or (row.source_agent or "") != self.agent_id:
+			# M3: a new version reaches every sharee, so only from the agent it came from.
+			frappe.throw(_(OTHER_SOURCE).format(agent=self.agent))
 		self.again, self.again_row = row.name, row
 
 	def _pick_texts(self, tpl: dict, row) -> None:
@@ -415,9 +499,8 @@ class Plan:
 		summary = tpl.get("summary")
 		if summary in (None, ""):
 			summary = (self.again_row.summary if self.again else row.description) or ""
-		if not isinstance(summary, str):
-			frappe.throw(_("The summary must be text."))
-		self.summary = " ".join(summary.split())
+		# M4: hidden and format characters out, < and > refused (as the name).
+		self.summary = builder.clean_label(summary, store.MAX_SUMMARY + 1, _("The summary"))
 		if not self.name:
 			self.problems.append(_("Give the template a name in template.name."))
 		elif len(self.name) > store.MAX_NAME:
@@ -463,22 +546,39 @@ class Plan:
 		texts = [(q["key"], q["default"]) for q in self.questions if isinstance(q.get("default"), str)]
 		if not texts:
 			return
-		from jarvis.agents.stacks import env
-
-		flagged = {f["where"] for f in strip.portable_findings(texts, env.site_names())}
+		flagged = {f["where"] for f in strip.portable_findings(texts, self.names)}
 		for q in self.questions:
 			if q["key"] in flagged:
 				q.pop("default", None)
 
+	def _record_defaults(self, filled: dict) -> None:
+		"""H3: a question whose ``{{ask.key}}`` stands where a record of this site goes (a holiday
+		list, a step's ``to`` or ``name``, a link field in ``defaults`` or ``filters``) keeps no
+		default, whatever type the model gave: the new owner picks their own record. The store
+		refuses such a default too (``store._check_question_places``)."""
+		records = strip.record_places(filled)
+		if not records:
+			return
+		asks = strip.ask_places(strip.texts_of(filled))
+		for q in self.questions:
+			if any(strip.under(where, records) for where, _whole in asks.get(q["key"], [])):
+				q.pop("default", None)
+
 	# -- fill: each question's value becomes {{ask.key}} where it stands ---- #
-	def fill(self, snapshot: dict) -> tuple[dict, dict[str, list[str]]]:
-		"""``(snapshot with {{ask.key}} in place of each question's value, {key: used_in})``."""
+	def fill(self, snapshot: dict) -> tuple[dict, dict[str, list[str]], dict[str, Counter]]:
+		"""``(snapshot with {{ask.key}} in place of each question's value, {key: used_in},
+		{key: {place: how many times}})``."""
 		snap = copy.deepcopy(snapshot)
 		used: dict[str, list[str]] = {}
 		for q in self.questions:
 			hits = used.setdefault(q["key"], [])
 			_fill_one(snap, q["value"], "{{ask." + q["key"] + "}}", hits)
-		return snap, {k: _used_in(v) for k, v in used.items()}
+		return snap, {k: _used_in(v) for k, v in used.items()}, {k: Counter(v) for k, v in used.items()}
+
+	def values(self) -> dict:
+		"""``{key: the value the person chose}``: sealed and checked (``store.fill_findings``),
+		never stored."""
+		return {q["key"]: q.get("value") for q in self.questions}
 
 	def stored_questions(self) -> list[dict]:
 		"""The questions as the template stores them (``strip.QUESTION_KEYS``; no ``value``)."""
@@ -488,14 +588,17 @@ class Plan:
 	def _check(self) -> None:
 		"""Every problem and every portable finding, each in words a person can act on, then
 		the store's own checks (caps, shapes, steps) when nothing else is wrong."""
-		for finding in store.findings(self.snapshot, self.name, self.summary):
-			self.problems.append(_finding_words(finding, self.snapshot))
-		# The portable check reads only strings (``strip.texts_of``). A number can carry a phone,
-		# card, account, chat or record number too: a question's default, min or max from the
-		# model, or a number in a step setting of the stored routine. Each is checked as text.
-		for finding in strip.portable_findings(_number_texts(self.snapshot), ()):
-			self.problems.append(_finding_words(finding, self.snapshot))
-		if self.problems:
+		# The store's own checks, the same ones ``store.save`` runs: the strip table, the portable
+		# check on every text and number (``strip.texts_of``), and what the fill left behind (a
+		# value still standing, a name only partly made a question). Here they are only worded.
+		found = store.findings(self.snapshot, self.name, self.summary, self.names) + store.fill_findings(
+			self.built.snapshot, self.snapshot, self.values(), self.names
+		)
+		room = max(0, MAX_PROBLEMS - len(self.problems))
+		self.more = max(0, len(found) - room)
+		for finding in found[:room]:
+			self.problems.append(_finding_words(finding, self.snapshot, self.kinds))
+		if self.problems or self.more:
 			return
 		try:
 			store.check_snapshot(self.snapshot, self.name, self.summary)
@@ -504,11 +607,12 @@ class Plan:
 			self.problems.append(_plain(e))
 
 	def refuse_problems(self) -> None:
-		if not self.problems:
+		if not self.problems and not self.more:
 			return
 		shown = self.problems[:MAX_PROBLEMS]
+		# L3: the problems hold stored titles and model text: escaped, as ``frappe.throw`` shows HTML.
 		frappe.throw(
-			_(CANNOT_YET).format(count=len(self.problems), problems=" ".join(shown))
+			_(CANNOT_YET).format(count=len(self.problems) + self.more, problems=_no_tags(" ".join(shown)))
 			+ _(FIX_THEN).format(agent=self.agent)
 		)
 
@@ -538,6 +642,9 @@ class Plan:
 			"version": self.version,
 			"again": self.again,
 			"values": [[q["key"], q.get("value")] for q in self.questions],
+			# L4: who reads the version this card saves.
+			"visibility": self.again_row.visibility if self.again else "",
+			"access": self.access_rows(),
 		}
 		return hashlib.sha256(strip.canonical(body).encode()).hexdigest()
 
@@ -547,7 +654,14 @@ class Plan:
 		for n, name in enumerate(self.routines, start=1):
 			routine = by_key.get(f"r{n}") or {}
 			lines.append(
-				{"routine": name, "title": routine.get("title") or "", "when": _when(routine.get("trigger"))}
+				{
+					"routine": name,
+					"title": routine.get("title") or "",
+					"when": _when(routine.get("trigger")),
+					# M6: how many steps, and whether each run asks first.
+					"steps": len(routine.get("steps") or []),
+					"ask_first": bool(routine.get("ask_first")),
+				}
 			)
 		return lines
 
@@ -560,15 +674,37 @@ class Plan:
 				continue
 			out.append(
 				{
-					"value": c.get("value"),
+					"value": HIDDEN
+					if self.private(c.get("value"), [_param_place(c.get("where"))])
+					else c.get("value"),
 					"where": c.get("where"),
 					"place": _place(c.get("where"), self.snapshot)[0],
 				}
 			)
 		return out
 
+	def private(self, value, places) -> bool:
+		"""L2: whether a value looks like a key, an address or a phone, read as the store reads
+		it at ``places``: a number that stands only in number places (a limit, the money cap) is
+		an amount there, so it stays shown and the model can make it a question."""
+		if not hasattr(self, "_numeric"):
+			self._numeric = strip.numeric_places(self.built.snapshot)
+		places = [p for p in places or () if p]
+		numeric = bool(places) and all(strip.under(p, self._numeric) for p in places)
+		return _looks_private(value, numeric)
+
+	def safe_value(self, value, places) -> str:
+		return HIDDEN if self.private(value, places) else _shown_value(value)
+
 	def used_words(self, q: dict) -> str:
-		return ", ".join(dict.fromkeys(_place(w, self.snapshot)[0] for w in q.get("used_in") or []))
+		"""Where a question stands, in plain places, each with how many times when more than
+		once (L1: "The instructions (3 times)")."""
+		times: Counter = Counter()
+		for place, n in (self.counts.get(q["key"]) or {}).items():
+			times[_place(place, self.snapshot)[0]] += n
+		for place in q.get("used_in") or []:
+			times.setdefault(_place(place, self.snapshot)[0], 1)
+		return ", ".join(w if n < 2 else _("{0} ({1} times)").format(w, n) for w, n in times.items())
 
 	def saved_before(self) -> list[dict]:
 		"""The person's own templates from this agent, for a save again (``again``)."""
@@ -588,9 +724,18 @@ class Plan:
 		]
 
 	def shared_with(self) -> int:
-		if not self.again or self.again_row.visibility != sharing.SHARED:
-			return 0
-		return frappe.db.count(sharing.ACCESS, {"parent": self.again, "parenttype": TEMPLATE})
+		return _shared_count(self.again_row) if self.again else 0
+
+	def access_rows(self) -> list[list[str]]:
+		if not self.again:
+			return []
+		# system context: ``access`` is permlevel 1; the template is the caller's own (``_pick_again``).
+		rows = frappe.get_all(
+			sharing.ACCESS,
+			filters={"parent": self.again, "parenttype": TEMPLATE},
+			fields=["principal_type", "principal"],
+		)
+		return sorted([r.principal_type or "", r.principal or ""] for r in rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -651,9 +796,44 @@ def _own_template(ref: str, user: str):
 	name = frappe.db.get_value(TEMPLATE, {"template_id": ref}, "name") or ref
 	if not sharing.may_edit(name, user):
 		return None
+	# ``source_agent`` is permlevel 1 (no role reads it on Desk); the caller owns this row.
 	return frappe.db.get_value(
-		TEMPLATE, name, ["name", "template_name", "summary", "version", "visibility"], as_dict=True
+		TEMPLATE,
+		name,
+		["name", "template_name", "summary", "version", "visibility", "source_agent"],
+		as_dict=True,
 	)
+
+
+def _shared_count(row) -> int:
+	"""How many people or roles read a template now (0 while it is Private)."""
+	if not row or row.visibility != sharing.SHARED:
+		return 0
+	return frappe.db.count(sharing.ACCESS, {"parent": row.name, "parenttype": TEMPLATE})
+
+
+def _rate_limit(user: str, agent: str = "") -> None:
+	"""At most ``CHECKS_PER_MINUTE`` template checks per person per minute (M1). A refusal is
+	a ``ValidationError`` so the tool gate answers it like any other."""
+	key = _CHECK_KEY.format(user=user, minute=_minute())
+	try:
+		count = cint(frappe.cache.get_value(key, expires=True)) + 1
+		frappe.cache.set_value(key, count, expires_in_sec=120)
+	except Exception:
+		return  # Redis trouble must not lock people out
+	if count > CHECKS_PER_MINUTE:
+		frappe.throw(_(TOO_MANY_CHECKS).format(agent=agent or "ID"))
+
+
+def _minute() -> int:
+	return int(time.time() // 60)
+
+
+def _with_next_call(message: str, agent: str) -> str:
+	"""``message``, ending with the next call when it names none yet."""
+	if any(call in message for call in NEXT_CALLS):
+		return message
+	return message + _(THEN_AGAIN).format(agent=agent or "ID")
 
 
 def _question(n: int, item, seen: set, problems: list) -> dict | None:
@@ -695,16 +875,97 @@ def _question(n: int, item, seen: set, problems: list) -> dict | None:
 			)
 		)
 		return None
+	if isinstance(value, str) and "{{" in value:
+		# L5: a value with ``{{`` would break the placeholders around it.
+		problems.append(_("The question {0}: its value cannot hold {1}.").format(key, "{{"))
+		return None
+	if isinstance(value, str) and len(value.strip()) < MIN_TEXT_VALUE:
+		# L1: a one-letter value would be put in place of every standalone match.
+		problems.append(
+			_("The question {0}: its value must be at least {1} characters.").format(key, MIN_TEXT_VALUE)
+		)
+		return None
 	q["type"], q["value"] = kind, value
+	if not _question_words(q, key, problems) or not _question_limits(q, key, problems):
+		return None
 	if kind != "link":
 		q["default"] = value
-	if not isinstance(q.get("text"), str) or not q["text"].strip():
+	return q
+
+
+def _question_words(q: dict, key: str, problems: list) -> bool:
+	"""M4 and H1: the words and the choices, cleaned as the store keeps them; choices only on a
+	choice question, and they hold its value."""
+	from jarvis.agents import builder
+
+	try:
+		text = builder.clean_label(
+			q.get("text"), store.MAX_QUESTION_TEXT + 1, _("The question {0}").format(key)
+		)
+		choices = q.get("choices")
+		if choices is not None and not isinstance(choices, list):
+			choices = [choices]
+		if choices is not None:
+			choices = [
+				builder.clean_label(c, store.MAX_CHOICE_TEXT + 1, _("A choice of question {0}").format(key))
+				for c in choices
+			]
+	except frappe.ValidationError as e:
+		clear_last_message()
+		problems.append(_plain(e))
+		return False
+	if not text:
 		problems.append(
 			_("The question {0} needs its words (text), as the person will read them.").format(key)
 		)
-		return None
-	q["text"] = " ".join(q["text"].split())
-	return q
+		return False
+	if len(text) > store.MAX_QUESTION_TEXT:
+		problems.append(
+			_("The words of question {0} can be at most {1} characters.").format(key, store.MAX_QUESTION_TEXT)
+		)
+		return False
+	q["text"] = text
+	q.pop("choices", None)
+	if q["type"] != "choice":
+		if choices:
+			problems.append(
+				_("The question {0}: only a choice question has choices. Leave choices out.").format(key)
+			)
+			return False
+		return True
+	choices = list(dict.fromkeys(c for c in choices or [] if c))
+	if (
+		not choices
+		or len(choices) > store.MAX_CHOICES
+		or any(len(c) > store.MAX_CHOICE_TEXT for c in choices)
+	):
+		problems.append(
+			_("The question {0} is a choice: give 1 to {1} short choices.").format(key, store.MAX_CHOICES)
+		)
+		return False
+	if q["value"] not in choices:
+		problems.append(_("The question {0}: its value must be one of its choices.").format(key))
+		return False
+	q["choices"] = choices
+	return True
+
+
+def _question_limits(q: dict, key: str, problems: list) -> bool:
+	"""``min`` and ``max``: numbers, and only on a number question."""
+	for side in ("min", "max"):
+		if side not in q:
+			continue
+		if q["type"] != "number":
+			problems.append(
+				_("The question {0}: only a number question has min and max. Leave them out.").format(key)
+			)
+			return False
+		limit = _number(q[side]) if isinstance(q[side], str) else q[side]
+		if not isinstance(limit, int | float) or isinstance(limit, bool):
+			problems.append(_("The question {0}: min and max must be numbers.").format(key))
+			return False
+		q[side] = limit
+	return True
 
 
 def _kind_of(value) -> str:
@@ -720,6 +981,8 @@ def _number(text: str):
 		number = float(text.strip())
 	except ValueError:
 		return text
+	if not math.isfinite(number):
+		return text  # "nan" and "1e999" are no number
 	return int(number) if number.is_integer() else number
 
 
@@ -740,7 +1003,7 @@ def _number_text(value) -> str:
 
 def _in_text(text: str, value, token: str) -> tuple[str, int]:
 	"""``text`` with each whole-word ``value`` made ``token``; text already inside a
-	``{{ask.*}}`` is never touched."""
+	``{{...}}`` is never touched."""
 	if isinstance(value, bool) or not isinstance(value, str | int | float):
 		return text, 0
 	needle = _number_text(value) if isinstance(value, int | float) else value
@@ -751,7 +1014,8 @@ def _in_text(text: str, value, token: str) -> tuple[str, int]:
 	else:
 		pattern = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
 	parts, count, last = [], 0, 0
-	for match in strip.ASK_RE.finditer(text):
+	# L5: text inside any ``{{...}}`` (a question, ``{{today}}``, ``{{person.x}}``) is never touched.
+	for match in strip.ANY_PLACEHOLDER_RE.finditer(text):
 		piece, n = pattern.subn(token, text[last : match.start()])
 		parts += [piece, match.group(0)]
 		count += n
@@ -767,8 +1031,7 @@ def _fill_one(snap: dict, value, token: str, hits: list) -> None:
 	for field in FILL_AGENT_TEXT:
 		if isinstance(agent.get(field), str):
 			agent[field], n = _in_text(agent[field], value, token)
-			if n:
-				hits.append(f"agent.{field}")
+			hits += [f"agent.{field}"] * n
 	for field in FILL_AGENT_VALUE:
 		if field in agent and _same(agent[field], value):
 			agent[field] = token
@@ -777,8 +1040,7 @@ def _fill_one(snap: dict, value, token: str, hits: list) -> None:
 		for field in FILL_SKILL_TEXT:
 			if isinstance(skill.get(field), str):
 				skill[field], n = _in_text(skill[field], value, token)
-				if n:
-					hits.append(f"skills.{i}.{field}")
+				hits += [f"skills.{i}.{field}"] * n
 	for routine in snap.get("routines") or []:
 		where = f"routines.{routine.get('key')}"
 		trigger = routine.get("trigger") or {}
@@ -789,16 +1051,14 @@ def _fill_one(snap: dict, value, token: str, hits: list) -> None:
 		for field in FILL_TRIGGER_TEXT:
 			if isinstance(trigger.get(field), str):
 				trigger[field], n = _in_text(trigger[field], value, token)
-				if n:
-					hits.append(f"{where}.trigger.{field}")
+				hits += [f"{where}.trigger.{field}"] * n
 		for n, step in enumerate(routine.get("steps") or [], start=1):
 			params = step.get("params") if isinstance(step.get("params"), dict) else {}
 			base = f"{where}.steps.{n}.params"
 			for name in FILL_PARAM_TEXT:
 				if isinstance(params.get(name), str):
 					params[name], count = _in_text(params[name], value, token)
-					if count:
-						hits.append(f"{base}.{name}")
+					hits += [f"{base}.{name}"] * count
 			for name in FILL_PARAM_VALUE:
 				if name in params:
 					params[name] = _walk(
@@ -832,23 +1092,6 @@ def _walk(node, value, token: str, where: str, hits: list, filters: bool = False
 		hits.append(where)
 		return token
 	return node
-
-
-def _number_texts(node, where: str = "") -> list[tuple[str, str]]:
-	"""``(where, text)`` for every number in ``node`` (not a boolean: ``True`` / ``False`` carry
-	nothing), named the way ``strip.texts_of`` names places (a list item by its key, else from 1).
-	Every other value a template holds is a string (scanned by the store's check) or a boolean."""
-	out: list[tuple[str, str]] = []
-	if isinstance(node, dict):
-		for key, value in node.items():
-			out += _number_texts(value, f"{where}.{key}" if where else str(key))
-	elif isinstance(node, list):
-		for n, value in enumerate(node, start=1):
-			key = value.get("key") if isinstance(value, dict) else None
-			out += _number_texts(value, f"{where}.{key if isinstance(key, str) and key else n}")
-	elif isinstance(node, int | float) and not isinstance(node, bool):
-		out.append((where, _number_text(node)))
-	return out
 
 
 _USED_IN_BAD = re.compile(r"[^A-Za-z0-9_.]")
@@ -942,11 +1185,21 @@ def _place(where, snapshot: dict) -> tuple[str, bool]:
 	return _("The template"), False
 
 
-def _finding_words(finding: dict, snapshot: dict) -> str:
+def _finding_words(finding: dict, snapshot: dict, kinds: dict | None = None) -> str:
 	"""One problem or portable finding in words a person can act on: the place and the kind.
-	Only a real name is shown (the person typed it, and must find it); an email, a number or a
-	secret is never repeated."""
+	A real name is shown (with what record it is) only when it stands in the person's own
+	stored agent or routine text AND they can read that record (M1); an email, a number, a
+	secret or a question's value is never repeated."""
 	message = str(finding.get("message") or "")
+	if finding.get("rule") == store.FILL_RULE:
+		# H2 / M2: the store's own sentence, with the place in plain words.
+		place = _place(finding.get("where"), snapshot)[0]
+		words = (
+			finding.get("words")
+			if finding.get("words") in (store.PART_OF_NAME, store.STILL_STANDS)
+			else store.STILL_STANDS
+		)
+		return _(words).format(key=finding.get("key"), where=place[:1].lower() + place[1:])
 	if finding.get("rule") != "L6":
 		# A strip-table problem ("Step 2 sends to a fixed address..."): named by its routine.
 		where = str(finding.get("where") or "")
@@ -970,28 +1223,92 @@ def _finding_words(finding: dict, snapshot: dict) -> str:
 		)
 	if match := _NAMES_RE.match(message):
 		verb = "name" if plural else "names"
+		head = str(finding.get("where") or "").split(".")[0]
+		if head not in STORED_PLACES:
+			# Text the model wrote: no name and no kind (it could probe the site's names).
+			return _(NAMES_GIVEN).format(place, verb)
 		name = match.group(1)
-		kind = _name_kind(name)
+		kind = _readable_kind(name, kinds if kinds is not None else {})
 		if kind:
-			return _("{0} {1} {2}: {3}. Take the name out, or turn it into a question.").format(
-				place, verb, kind, name
-			)
-		return _(
-			"{0} {1} {2}, a real name on this site. Take the name out, or turn it into a question."
-		).format(place, verb, name)
+			return _(NAMES_KIND).format(place, verb, kind, name)
+		return _(NAMES_STORED).format(place, verb)
 	return f"{place}: {message}"
 
 
-def _name_kind(name: str) -> str:
-	"""What a real name of the site is ("a customer"), from the record types the names come
-	from (``stacks.env``); "" when none matches."""
+def _readable_kind(name: str, kinds: dict) -> str:
+	"""What a real name of the site is ("a customer") when the person can read that record
+	(``frappe.get_list`` as the session user, so their permissions apply); "" otherwise.
+	``kinds`` caches each name for one plan."""
 	from jarvis.agents.stacks import env
 
+	if name in kinds:
+		return kinds[name]
+	kind = ""
 	for doctype, field in env._NAME_SOURCES:
-		# system context: one exists check per finding, on a name already in the owner's text
-		if frappe.db.table_exists(doctype) and frappe.db.exists(doctype, {field: name}):
-			return _(NAME_KINDS.get(doctype, ""))
+		if not frappe.db.exists("DocType", doctype):
+			continue
+		try:
+			hit = frappe.get_list(doctype, filters={field: name}, pluck="name", limit_page_length=1)
+		except frappe.PermissionError:
+			clear_last_message()
+			continue
+		if hit:
+			kind = _(NAME_KINDS.get(doctype, ""))
+			break
+	kinds[name] = kind
+	return kind
+
+
+def _looks_private(value, numeric: bool = False) -> bool:
+	"""L2: whether a value looks like a key, an email, a phone, a handle, a record or an
+	account number (a real name is not counted: the person typed it and must find it). A
+	number is read under the phone versus amount rule (``strip.number_text``)."""
+	if isinstance(value, bool):
+		return False
+	if isinstance(value, int | float):
+		text = strip.number_text(value, strip.NUMERIC if numeric else strip.STRICT)
+	else:
+		text = value
+	if not isinstance(text, str) or not text.strip():
+		return False
+	return bool(strip.portable_findings([("value", text)], ()))
+
+
+def _safe_value(value) -> str:
+	return HIDDEN if _looks_private(value) else _shown_value(value)
+
+
+def _param_place(where) -> str:
+	"""A candidate's place (``routines.r1.steps.1.limit``, as ``strip.build`` names it) in the
+	snapshot's own naming (``routines.r1.steps.1.params.limit``)."""
+	return re.sub(r"^(routines\.[^.]+\.steps\.\d+)\.", r"\1.params.", str(where or ""))
+
+
+def _range_words(q: dict) -> str:
+	"""A number question's lowest and highest answer, in words ("" when it has neither)."""
+	low, high = q.get("min"), q.get("max")
+	if low is not None and high is not None:
+		return _("Between {0} and {1}").format(_shown_value(low), _shown_value(high))
+	if low is not None:
+		return _("At least {0}").format(_shown_value(low))
+	if high is not None:
+		return _("At most {0}").format(_shown_value(high))
 	return ""
+
+
+def _money_cap_words(cap) -> str:
+	"""The money cap as the card shows it: "" when none, the number, or that a question sets it."""
+	if isinstance(cap, str) and strip.ASK_RE.search(cap):
+		return _(MONEY_CAP_ASKED)
+	if isinstance(cap, int | float) and not isinstance(cap, bool) and cap:
+		return _shown_value(cap)
+	return ""
+
+
+def _no_tags(text: str) -> str:
+	"""L3: model or stored text inside a refusal (``frappe.throw`` shows HTML): ``<`` and ``>``
+	escaped, so no tag runs; quotes and ``&`` stay readable for the model."""
+	return str(text).replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _plain(error: Exception) -> str:
