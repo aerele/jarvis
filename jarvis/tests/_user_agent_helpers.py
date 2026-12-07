@@ -19,8 +19,15 @@ AGENT_URL = "ws://127.0.0.1:1"
 class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 	"""Flag on, a gateway URL set, the device paired and the runtime push mocked."""
 
+	# W55: a routine that asks tries each change before its card (``agents.steps.trial``). Most tests
+	# plan changes the test site cannot really make (an Item Price with no price list), so it is
+	# passed through unless a test class sets this (``test_agents_precheck``).
+	real_trial_check = False
+
 	def setUp(self):
 		super().setUp()
+		if not self.real_trial_check:
+			self._start(patch("jarvis.agents.steps.trial.check", side_effect=lambda ctx, entries: entries))
 		_ensure_user(OWNER, ["Jarvis User"])
 		_ensure_user(OTHER, ["Jarvis User"])
 		frappe.db.set_single_value("Jarvis Settings", {"enable_user_agents": 1, "agent_url": AGENT_URL})

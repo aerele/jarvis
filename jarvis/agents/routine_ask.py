@@ -271,6 +271,24 @@ def decide_telegram(card, user: str, approve: bool) -> dict:
 	return {"ok": True, "action": "edit", "text": text}
 
 
+def record_apply(run: str, status: str, error: str | None) -> None:
+	"""How the approved write went, on the approval itself (``apply_status`` / ``apply_reason``,
+	the fields the wiki landing fills: ``approvals_api._land_and_record``): ``Applied`` when the run
+	completed, ``Failed`` with its plain error when it failed or stopped. Only an Approved request
+	(a rejected, dismissed or never asked one is left as it is). Inside the caller's transaction."""
+	request = frappe.db.get_value(RUN, run, "approval_request")
+	if not request:
+		return
+	applied = status == "completed"
+	reason = None if applied else S.plain(error or _("The run did not finish."))[:140]
+	# system context: the request of this run, server-written like the rest of its row
+	frappe.db.set_value(
+		APPROVAL,
+		{"name": request, "status": "Approved"},
+		{"apply_status": "Applied" if applied else "Failed", "apply_reason": reason},
+	)
+
+
 def close_card(run: str, status: str, text: str) -> None:
 	"""The run's live Telegram card leaves Pending now; its message is edited after the commit
 	(no network call inside the caller's transaction)."""
