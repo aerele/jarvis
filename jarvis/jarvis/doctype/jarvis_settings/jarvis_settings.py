@@ -976,6 +976,7 @@ class JarvisSettings(Document):
 		self._guard_admin_only_fields()
 		self._guard_pause_fields()
 		self._keep_goal_pool_fields()
+		self._keep_removed_shipped_templates()
 		self._refuse_new_kimi_sign_in()
 		# #731: a genuine ON -> OFF flip of the wiki toggle enqueues a container
 		# scrub in on_update. Capture the change here, the same way
@@ -1492,6 +1493,17 @@ class JarvisSettings(Document):
 			if self.meta.has_field(field):
 				stored = frappe.db.get_single_value(self.doctype, field, cache=False)
 				self.set(field, stored if isinstance(stored, str) else "")
+
+	def _keep_removed_shipped_templates(self):
+		"""The list of shipped templates an admin took down is written only by
+		``site_templates.shipped`` (``frappe.db.set_single_value``), never by a save: a Desk form
+		opened before a removal would otherwise bring the template back at the next migrate."""
+		from jarvis.agents.site_templates import shipped
+
+		field = shipped.REMOVED_FIELD
+		if self.meta.has_field(field):
+			stored = frappe.db.get_single_value(self.doctype, field, cache=False)
+			self.set(field, stored if isinstance(stored, str) else "")
 
 	def _agent_min_model_flip(self) -> str | None:
 		"""``"on"`` / ``"off"`` when this save flips enforce_agent_min_model, else None."""

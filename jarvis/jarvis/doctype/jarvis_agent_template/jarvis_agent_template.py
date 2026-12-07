@@ -56,6 +56,11 @@ class JarvisAgentTemplate(NotRenamable, Document):
 				frappe.throw(_(store.REMOVE_REFUSED), frappe.PermissionError)
 		elif user != self.owner:
 			frappe.throw(_(sharing.NOT_FOUND), frappe.PermissionError)
+		if self.origin == store.ORIGIN_AERELE:
+			# A shipped template that is taken down stays down at the next migrate.
+			from jarvis.agents.site_templates import shipped
+
+			shipped.mark_removed(self.template_id)
 
 	def _validate_owner(self):
 		owner = self.owner or frappe.session.user

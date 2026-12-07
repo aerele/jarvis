@@ -25,6 +25,7 @@ TEMPLATE = sharing.TEMPLATE
 RESIDUAL = (
 	"Jarvis checks for names, numbers and secrets, but cannot catch everything. Read it before you share."
 )
+RESTORE_REFUSED = "Only a Jarvis admin can put a shipped template back."
 # F11: at most this many share changes per person per minute (the style of
 # ``api_agents._rate_limit``: per person, in the cache, Redis trouble never locks anyone out).
 SHARES_PER_MINUTE = 20
@@ -135,6 +136,18 @@ def remove_template(name: str) -> dict:
 	refuse_in_tool_dispatch()
 	store.remove(frappe.session.user, name)
 	return _ok({"name": name})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def restore_shipped_template(template_id: str) -> dict:
+	"""A Jarvis admin brings back a shipped (Aerele) template that an admin took down with
+	``remove_template``: it is imported again now, and the next migrate keeps it. Works while
+	custom agents are off, as the removal does. ``data``: ``{template_id, result}``."""
+	refuse_in_tool_dispatch()
+	if not has_jarvis_admin_access(frappe.session.user):
+		frappe.throw(_(RESTORE_REFUSED), frappe.PermissionError)
+	return _ok(shipped.restore(template_id))
 
 
 @frappe.whitelist(methods=["POST"])
