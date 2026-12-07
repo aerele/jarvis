@@ -24,8 +24,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import frappe
+from frappe import _
 from frappe.utils import cint
 
+from jarvis._session import impersonate
 from jarvis.agents import own_skills
 from jarvis.agents.site_templates import sharing, store, strip
 
@@ -34,6 +36,14 @@ FOLDER = Path(__file__).resolve().parents[1] / "agent_templates"
 SKIPPED = "Shipped template skipped"
 SYNC_FAILED = "Shipped templates sync failed"
 OWNER = "Administrator"
+SETTINGS = "Jarvis Settings"
+# A hidden, read-only Long Text field of Jarvis Settings: the JSON list of the ids a Jarvis admin
+# took down. Written only here, with ``set_single_value`` (a settings save keeps what is stored).
+REMOVED_FIELD = "removed_shipped_templates"
+MAX_REMOVED = 200
+NOT_REMOVED = "This template was not taken down."
+NOT_SHIPPED = "This app does not ship that template."
+RESTORE_FAILED = "This shipped template cannot be put back on this site. The Error Log has the reason."
 AUDIENCE_ROLE = "Jarvis User"
 ID_PREFIX = store.AERELE + "."
 ID_RE = re.compile(r"\Aaerele\.[a-z0-9][a-z0-9-]{0,%d}\Z" % (store.MAX_ID_SLUG - 1))
@@ -94,14 +104,62 @@ def sync_shipped() -> dict:
 	counts = {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0}
 	if not FOLDER.is_dir():
 		return counts
+	removed = removed_ids()
 	with _as_owner():
 		for path in sorted(FOLDER.glob("*.json")):
+			if ID_PREFIX + path.stem in removed:
+				# A Jarvis admin took it down: it stays down (``restore`` brings it back). Not an
+				# error, so no Error Log row and no count.
+				continue
 			try:
 				counts[_import_file(path)] += 1
 			except Exception as exc:
 				counts["skipped"] += 1
 				_skip(path, exc)
 	return counts
+
+
+# --------------------------------------------------------------------------- #
+# removed ids: a template a Jarvis admin took down is not imported again
+# --------------------------------------------------------------------------- #
+def removed_ids() -> set[str]:
+	"""The ids (``aerele.<slug>``) an admin took down. System context; read fresh (no cache)."""
+	raw = frappe.db.get_single_value(SETTINGS, REMOVED_FIELD, cache=False)
+	try:
+		value = json.loads(raw) if isinstance(raw, str) and raw else []
+	except ValueError:
+		value = []
+	return {i for i in value if isinstance(i, str)} if isinstance(value, list) else set()
+
+
+def _write_removed(ids) -> None:
+	frappe.db.set_single_value(SETTINGS, REMOVED_FIELD, json.dumps(sorted(ids)[:MAX_REMOVED]))
+
+
+def mark_removed(template_id: str) -> None:
+	"""Called when an Aerele row is deleted (``on_trash``), in the delete's own transaction."""
+	if isinstance(template_id, str) and ID_RE.match(template_id):
+		_write_removed(removed_ids() | {template_id})
+
+
+def restore(template_id) -> dict:
+	"""A Jarvis admin brings a removed shipped template back: the id leaves the list and its file
+	is imported now (not at the next migrate). ``{template_id, result}``; ``result`` is what the
+	import did (``imported``). A refusal is one sentence; an import that fails changes nothing."""
+	removed = removed_ids()
+	if not isinstance(template_id, str) or template_id not in removed:
+		frappe.throw(_(NOT_REMOVED))
+	path = FOLDER / f"{template_id[len(ID_PREFIX) :]}.json"
+	if not ID_RE.match(template_id) or not path.is_file():
+		frappe.throw(_(NOT_SHIPPED))
+	try:
+		with _as_owner():
+			result = _import_file(path)
+	except Exception as exc:
+		_skip(path, exc)
+		frappe.throw(_(RESTORE_FAILED))
+	_write_removed(removed - {template_id})
+	return {"template_id": template_id, "result": result}
 
 
 def _import_file(path: Path) -> str:
@@ -212,15 +270,24 @@ def _skip(path: Path, exc: Exception) -> None:
 
 @contextmanager
 def _as_owner():
-	"""Run as Administrator (the owner of a shipped row), then back as who was there."""
-	before = frappe.session.user
-	if before != OWNER:
-		frappe.set_user(OWNER)
-	try:
+	"""Run as Administrator (the owner of a shipped row), then back as who was there.
+	``impersonate`` also puts the caller's session id and data back, so ``restore``, which runs
+	inside a person's request, leaves their session as it was (a bare ``set_user`` round trip
+	would replace both)."""
+	with impersonate(OWNER):
 		yield
-	finally:
-		if before != OWNER:
-			frappe.set_user(before)
 
 
-__all__ = ["FOLDER", "SKIPPED", "after_migrate", "export", "file_text", "shipped_id", "sync_shipped"]
+__all__ = [
+	"FOLDER",
+	"REMOVED_FIELD",
+	"SKIPPED",
+	"after_migrate",
+	"export",
+	"file_text",
+	"mark_removed",
+	"removed_ids",
+	"restore",
+	"shipped_id",
+	"sync_shipped",
+]

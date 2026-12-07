@@ -297,6 +297,47 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(w.find("[data-part='instructions']").exists()).toBe(false);
 	});
 
+	it("warns before Use when a routine needs a record type the person cannot open", async () => {
+		const c = card("Theirs", { mine: false });
+		fw.listTemplates.mockResolvedValue([c]);
+		fw.getTemplate.mockResolvedValue(
+			view(c, {
+				warnings: [
+					'Routine "Morning chase" works on Sales Invoice records, which you cannot open.',
+					'Routine "Fix it" works on Customer records, which you cannot change.',
+				],
+			})
+		);
+		const w = await mountIt();
+		await w.find("[data-template='Theirs'] [data-open]").trigger("click");
+		await flushPromises();
+		const part = w.find("[data-part='warnings']");
+		expect(part.exists()).toBe(true);
+		expect(part.text()).toContain("Before you use it");
+		expect(part.findAll("[data-warning]").map((x) => x.text())).toEqual([
+			'Routine "Morning chase" works on Sales Invoice records, which you cannot open.',
+			'Routine "Fix it" works on Customer records, which you cannot change.',
+		]);
+		expect(part.find("[data-warnings-badge]").attributes("data-theme")).toBe("orange");
+		// a heads-up, not a lock: Use is still there and still hands the sentence over
+		expect(w.find("[data-use]").attributes("disabled")).toBeUndefined();
+		await w.find("[data-use]").trigger("click");
+		expect(prefill.setChatPrefill).toHaveBeenCalled();
+	});
+
+	it("shows no warning block when the server sends none, or an older server sends no key", async () => {
+		const c = card("Mine");
+		fw.listTemplates.mockResolvedValue([c]);
+		for (const extra of [{ warnings: [] }, {}]) {
+			fw.getTemplate.mockResolvedValue(view(c, extra));
+			const w = await mountIt();
+			await w.find("[data-template='Mine'] [data-open]").trigger("click");
+			await flushPromises();
+			expect(w.find("[data-template-view]").exists()).toBe(true);
+			expect(w.find("[data-part='warnings']").exists()).toBe(false);
+		}
+	});
+
 	it("a refused read shows the sentence, and Use from the dialog hands the sentence", async () => {
 		const c = card("Theirs", { mine: false });
 		fw.listTemplates.mockResolvedValue([c]);

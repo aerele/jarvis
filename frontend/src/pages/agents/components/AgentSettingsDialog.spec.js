@@ -94,6 +94,42 @@ beforeEach(() => {
 	syncLoop.waitForAgentSync.mockResolvedValue("ready");
 });
 
+describe("AgentSettingsDialog: made from a template", () => {
+	it("shows a read-only Made from line with the template name and version", async () => {
+		const w = await mountDialog({
+			agent: agent({ made_from: { name: "Collections watch", version: 3 } }),
+		});
+		const line = w.find("[data-made-from]");
+		expect(line.text()).toBe("Collections watch (version 3)");
+		expect(line.element.tagName).toBe("P");
+		// read only: no field of its own, and a save of the dialog does not carry it
+		expect(w.find("input[value='Collections watch']").exists()).toBe(false);
+	});
+
+	it("says so in plain words when the template is gone or no longer shared", async () => {
+		const w = await mountDialog({ agent: agent({ made_from: { name: "", version: 2 } }) });
+		expect(w.find("[data-made-from]").text()).toBe(
+			"A template you can no longer open (version 2)",
+		);
+	});
+
+	it("shows no line for an agent that was not made from a template", async () => {
+		for (const made_from of [null, undefined]) {
+			const w = await mountDialog({ agent: agent({ made_from }) });
+			expect(w.find("[data-made-from]").exists()).toBe(false);
+		}
+	});
+
+	it("is on the About tab only, and the same for a person it is shared with", async () => {
+		const w = await mountDialog({
+			agent: agent({ is_owner: false, can_edit: false, made_from: { name: "T", version: 0 } }),
+		});
+		expect(w.find("[data-made-from]").text()).toBe("T");
+		await goTo(w, "abilities");
+		expect(w.find("[data-made-from]").exists()).toBe(false);
+	});
+});
+
 describe("AgentSettingsDialog tabs", () => {
 	it("has the tabs in order for the owner, with Start over and Delete at the bottom", async () => {
 		const w = await mountDialog({ agent: agent({ computer_available: true }) });

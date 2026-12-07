@@ -194,6 +194,7 @@ ENDPOINTS = {
 		"set_template_access",
 		"delete_template",
 		"remove_template",
+		"restore_shipped_template",
 		"export_template",
 	),
 }

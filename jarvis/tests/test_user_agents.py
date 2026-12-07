@@ -51,6 +51,32 @@ class TestUserAgentRules(UserAgentCase):
 			self.make_agent(agent_name="One too many")
 		self.make_agent(OTHER, agent_name="Another owner still has room")
 
+	def test_the_site_cap_refuses_the_next_agent_of_another_owner(self):
+		with patch.object(user_agents, "MAX_PER_SITE", 1):
+			self.make_agent(agent_name="The only seat")
+			with self.assertRaises(frappe.ValidationError) as raised:
+				self.make_agent(OTHER, agent_name="No seat left")
+		self.assertIn("most it can run", str(raised.exception))
+
+	def test_the_site_cap_is_counted_under_a_lock(self):
+		"""TPL-2 left: two agents made at once cannot both pass the per-site cap. The DocType's
+		row is locked, then the count is a locking read (``FOR UPDATE``)."""
+		from jarvis.jarvis.doctype.jarvis_user_agent import jarvis_user_agent as controller
+
+		self.make_agent(agent_name="One")
+		self.make_agent(OTHER, agent_name="Two")
+		with patch.object(frappe.db, "get_value", wraps=frappe.db.get_value) as get_value:
+			names = controller.locked_site_agents()
+		self.assertEqual(len(names), 2)
+		locks = [c for c in get_value.call_args_list if c.args[:2] == ("DocType", DOCTYPE)]
+		self.assertEqual(len(locks), 1)
+		self.assertTrue(locks[0].kwargs.get("for_update"))
+		self.assertIn("FOR UPDATE", controller.site_agents_query().get_sql())
+		# an insert takes the lock once
+		with patch.object(controller, "locked_site_agents", wraps=controller.locked_site_agents) as taken:
+			self.make_agent(agent_name="Three")
+		taken.assert_called_once_with()
+
 	def test_unpickable_or_private_tools_are_refused(self):
 		for tools in (["recall"], ["record_agent_run"], ["no_such_tool"], "not a list"):
 			with self.subTest(tools=tools), self.assertRaises(frappe.ValidationError):

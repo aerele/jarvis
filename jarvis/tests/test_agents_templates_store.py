@@ -1320,6 +1320,7 @@ class TestApi(TemplateCase):
 				"questions",
 				"stripped",
 				"residual",
+				"warnings",
 				"source_agent",
 				"access",
 				"findings",

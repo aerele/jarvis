@@ -8,6 +8,8 @@ plans/2026-12-07-templates-via-builder-design.md sections 2, 5a and 7).
   Error Log row; a Site row is never overwritten.
 - Only the import writes an ``aerele.`` id or origin Aerele.
 - A shipped template is foreign to everyone, its maker and Administrator included.
+- A shipped template a Jarvis admin takes down is not imported again (TPL-2 left L2); an admin
+  brings it back with ``restore_shipped_template``.
 - Every file committed under ``jarvis/agents/agent_templates`` keeps its checksum.
 
 Nothing is committed."""
@@ -39,6 +41,7 @@ class ShippedCase(base.TemplateCase):
 		super().setUp()
 		self.folder = Path(tempfile.mkdtemp(prefix="shipped-templates-"))
 		self._start(patch.object(shipped, "FOLDER", self.folder))
+		frappe.db.set_single_value(shipped.SETTINGS, shipped.REMOVED_FIELD, "")
 
 	# helpers
 
@@ -286,6 +289,151 @@ class TestSync(ShippedCase):
 		with patch.object(shipped, "FOLDER", self.folder / "missing"):
 			self.assertEqual(shipped.sync_shipped()["imported"], 0)
 		self.assertEqual(shipped.sync_shipped(), {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0})
+
+
+class TestRemovedStayRemoved(ShippedCase):
+	ID = "aerele.collections-watch"
+
+	def imported(self):
+		_doc, data = self.exported()
+		self.write(data)
+		shipped.sync_shipped()
+		return self.row(self.ID)
+
+	def take_down(self, row, user=base.SM_USER):
+		with _as(user):
+			return api.remove_template(row.name)
+
+	def test_a_removed_shipped_template_is_not_imported_again(self):
+		row = self.imported()
+		self.take_down(row)
+		self.assertEqual(shipped.removed_ids(), {self.ID})
+		with patch("frappe.log_error") as log:
+			counts = shipped.sync_shipped()
+		self.assertEqual(counts, {"imported": 0, "updated": 0, "unchanged": 0, "skipped": 0})
+		self.assertFalse(self.row(self.ID))
+		log.assert_not_called()  # a removed id is not a fault: no Error Log row at every migrate
+
+	def test_another_shipped_template_still_arrives(self):
+		row = self.imported()
+		_other_doc, other = self.exported(template_name="Stock watch")
+		self.write(other)
+		self.take_down(row)
+		counts = shipped.sync_shipped()
+		self.assertEqual(counts["imported"], 1)
+		self.assertTrue(self.row("aerele.stock-watch"))
+		self.assertFalse(self.row(self.ID))
+
+	def test_a_site_template_taken_down_records_nothing(self):
+		doc = self.make()
+		self.share(doc.name, [{"principal_type": "User", "principal": base.SM_USER}])
+		self.take_down(frappe._dict(name=doc.name))
+		self.assertEqual(shipped.removed_ids(), set())
+
+	def test_restore_brings_it_back_now_and_the_next_sync_keeps_it(self):
+		row = self.imported()
+		self.take_down(row)
+		shipped.sync_shipped()
+		self.assertFalse(self.row(self.ID))
+		with _as(base.SM_USER):
+			out = api.restore_shipped_template(self.ID)
+		self.assertEqual(out, {"ok": True, "data": {"template_id": self.ID, "result": "imported"}})
+		self.assertEqual(shipped.removed_ids(), set())
+		back = self.row(self.ID)
+		self.assertEqual((back.origin, back.owner, back.visibility), ("Aerele", "Administrator", "Shared"))
+		counts = shipped.sync_shipped()
+		self.assertEqual(counts, {"imported": 0, "updated": 0, "unchanged": 1, "skipped": 0})
+
+	def test_restore_leaves_the_admins_session_as_it_was(self):
+		"""It runs inside a person's request: a bare ``set_user`` round trip would replace the
+		session id and data, and the request's end would save the wrong session."""
+		row = self.imported()
+		self.take_down(row)
+		with _as(base.SM_USER):
+			frappe.local.session.sid = "a-real-session-id"
+			frappe.local.session.data = frappe._dict(csrf_token="token-1")
+			api.restore_shipped_template(self.ID)
+			self.assertEqual(frappe.session.user, base.SM_USER)
+			self.assertEqual(frappe.local.session.sid, "a-real-session-id")
+			self.assertEqual(frappe.local.session.data.csrf_token, "token-1")
+
+	def test_restore_is_for_a_jarvis_admin(self):
+		row = self.imported()
+		self.take_down(row)
+		for user in (base.STRANGER, OWNER):
+			with self.subTest(user=user), _as(user):
+				self.assertEqual(
+					self.refused(lambda: api.restore_shipped_template(self.ID)), api.RESTORE_REFUSED
+				)
+		self.assertEqual(shipped.removed_ids(), {self.ID})
+		self.assertFalse(self.row(self.ID))
+
+	def test_restore_refuses_an_id_that_was_not_taken_down(self):
+		self.imported()
+		for odd in (self.ID, "aerele.nothing", "site.abc-1234", "", None, 5, ["x"]):
+			with self.subTest(odd=odd), _as(base.SM_USER):
+				self.assertEqual(
+					self.refused(lambda o=odd: api.restore_shipped_template(o), frappe.ValidationError),
+					shipped.NOT_REMOVED,
+				)
+
+	def test_restore_of_a_template_the_app_no_longer_ships_keeps_the_id(self):
+		row = self.imported()
+		self.take_down(row)
+		(self.folder / "collections-watch.json").unlink()
+		with _as(base.SM_USER):
+			self.assertEqual(
+				self.refused(lambda: api.restore_shipped_template(self.ID), frappe.ValidationError),
+				shipped.NOT_SHIPPED,
+			)
+		self.assertEqual(shipped.removed_ids(), {self.ID})
+
+	def test_a_restore_whose_import_fails_changes_nothing(self):
+		row = self.imported()
+		self.take_down(row)
+		with (
+			patch.object(shipped, "_import_file", side_effect=shipped.ShippedError("bad")),
+			patch("frappe.log_error") as log,
+			_as(base.SM_USER),
+		):
+			message = self.refused(lambda: api.restore_shipped_template(self.ID), frappe.ValidationError)
+		self.assertEqual(message, shipped.RESTORE_FAILED)
+		self.assertEqual(self.skipped_titles(log), [shipped.SKIPPED])
+		self.assertEqual(shipped.removed_ids(), {self.ID})
+		self.assertFalse(self.row(self.ID))
+
+	def test_restore_is_refused_inside_a_tool_call(self):
+		row = self.imported()
+		self.take_down(row)
+		with (
+			patch.object(api, "refuse_in_tool_dispatch", side_effect=frappe.PermissionError("tool")),
+			_as(base.SM_USER),
+		):
+			self.refused(lambda: api.restore_shipped_template(self.ID))
+		self.assertEqual(shipped.removed_ids(), {self.ID})
+		self.assertFalse(self.row(self.ID))
+
+	def test_a_settings_save_keeps_the_list(self):
+		"""The field is hidden and read only, and a settings save (a form opened before the
+		removal) writes back what is stored, so a stale form cannot bring a template back."""
+		meta = frappe.get_meta(shipped.SETTINGS).get_field(shipped.REMOVED_FIELD)
+		self.assertEqual((meta.fieldtype, meta.hidden, meta.read_only), ("Long Text", 1, 1))
+		shipped.mark_removed(self.ID)
+		doc = frappe.get_doc(shipped.SETTINGS)  # to call a Document method, not to read
+		doc.set(shipped.REMOVED_FIELD, "")
+		doc._keep_removed_shipped_templates()
+		self.assertEqual(json.loads(doc.get(shipped.REMOVED_FIELD)), [self.ID])
+
+	def test_odd_stored_values_read_as_an_empty_list(self):
+		for raw in ("", "not json", '{"a": 1}', '["aerele.x", 3, null]'):
+			with self.subTest(raw=raw):
+				frappe.db.set_single_value(shipped.SETTINGS, shipped.REMOVED_FIELD, raw)
+				self.assertEqual(shipped.removed_ids(), {"aerele.x"} if "aerele.x" in raw else set())
+
+	def test_mark_removed_takes_only_an_aerele_id(self):
+		for odd in ("site.abc-1234", "aerele.", "", None, "aerele.A B"):
+			shipped.mark_removed(odd)
+		self.assertEqual(shipped.removed_ids(), set())
 
 
 class TestOnlyTheImportWritesAerele(ShippedCase):

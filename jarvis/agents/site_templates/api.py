@@ -16,7 +16,7 @@ from frappe import _
 from frappe.utils import cint, get_fullname
 
 from jarvis.agents import access as agent_access
-from jarvis.agents.site_templates import sharing, shipped, store, strip
+from jarvis.agents.site_templates import reach, sharing, shipped, store, strip
 from jarvis.chat import user_agents
 from jarvis.permissions import has_jarvis_admin_access, refuse_in_tool_dispatch, require_jarvis_user
 
@@ -25,6 +25,7 @@ TEMPLATE = sharing.TEMPLATE
 RESIDUAL = (
 	"Jarvis checks for names, numbers and secrets, but cannot catch everything. Read it before you share."
 )
+RESTORE_REFUSED = "Only a Jarvis admin can put a shipped template back."
 # F11: at most this many share changes per person per minute (the style of
 # ``api_agents._rate_limit``: per person, in the cache, Redis trouble never locks anyone out).
 SHARES_PER_MINUTE = 20
@@ -74,8 +75,9 @@ def list_templates() -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_jarvis_user
 def get_template(name: str) -> dict:
-	"""``data``: TemplateView, the template's card and what it holds. The owner also gets
-	``source_agent``, ``access`` and ``findings``."""
+	"""``data``: TemplateView, the template's card and what it holds, with ``warnings`` (plain
+	lines: a record type a routine works on that this person cannot open, create or change). The
+	owner also gets ``source_agent``, ``access`` and ``findings``."""
 	refuse_in_tool_dispatch()
 	user_agents.require_enabled()
 	user = frappe.session.user
@@ -85,6 +87,8 @@ def get_template(name: str) -> dict:
 	view = {**_card(row, mine=mine), **_contents(_json(row.snapshot_json, {}))}
 	view["stripped"] = _json(row.stripped_json, [])
 	view["residual"] = _(RESIDUAL)
+	# TPL-2 left L5: what this person cannot reach, said before they use it.
+	view["warnings"] = reach.warnings(view["routines"], user)
 	if mine:
 		doc = frappe.get_cached_doc(TEMPLATE, name)  # the owner's own row, with its access rows
 		view["source_agent"] = doc.source_agent or None
@@ -135,6 +139,18 @@ def remove_template(name: str) -> dict:
 	refuse_in_tool_dispatch()
 	store.remove(frappe.session.user, name)
 	return _ok({"name": name})
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def restore_shipped_template(template_id: str) -> dict:
+	"""A Jarvis admin brings back a shipped (Aerele) template that an admin took down with
+	``remove_template``: it is imported again now, and the next migrate keeps it. Works while
+	custom agents are off, as the removal does. ``data``: ``{template_id, result}``."""
+	refuse_in_tool_dispatch()
+	if not has_jarvis_admin_access(frappe.session.user):
+		frappe.throw(_(RESTORE_REFUSED), frappe.PermissionError)
+	return _ok(shipped.restore(template_id))
 
 
 @frappe.whitelist(methods=["POST"])

@@ -68,6 +68,7 @@ POST_ONLY = (
 	"jarvis.agents.site_templates.api.set_template_access",
 	"jarvis.agents.site_templates.api.delete_template",
 	"jarvis.agents.site_templates.api.remove_template",
+	"jarvis.agents.site_templates.api.restore_shipped_template",
 	"jarvis.agents.site_templates.api.export_template",
 )
 
@@ -478,6 +479,7 @@ class TestTemplateEndpointsInsideATool(FrappeTestCase):
 		("set_template_access", {"name": "zz-no-template", "visibility": "Private", "access": []}),
 		("delete_template", {"name": "zz-no-template"}),
 		("remove_template", {"name": "zz-no-template"}),
+		("restore_shipped_template", {"template_id": "aerele.zz-no-template"}),
 		("export_template", {"name": "zz-no-template"}),
 	)
 
