@@ -385,13 +385,18 @@ def create_card(
 	*,
 	computer_by_default: bool = False,
 	draft: bool = False,
+	description: str | None = None,
+	template_stamp: tuple[str, int] | None = None,
 ):
 	"""Insert the caller's new agent and return the document. It starts switched off,
 	private and standard (no tools named), unless ``fields`` (only ``UPDATE_KEYS``)
 	say otherwise. The card controller enforces the caps. Callers check the feature flag.
 	``computer_by_default``: when ``fields`` do not name ``computer``, the agent gets the
 	computer if the site offers it and the computer tools fit under the cap. ``draft``
-	(BLD-1, the builder): the agent starts as its owner's draft."""
+	(BLD-1, the builder): the agent starts as its owner's draft. ``description`` and
+	``template_stamp`` (``(template_id, template_version)``): set only by the builder's make from
+	a site template (TPL-2 S3); the stamp is a display stamp the controller keeps only on this
+	insert (``flags.template_stamp``)."""
 	name = (agent_name or "").strip()
 	fields = _checked_fields(fields or {})
 	doc = frappe.get_doc(
@@ -409,6 +414,11 @@ def create_card(
 	apply_fields(doc, fields)
 	if draft:
 		doc.is_draft = 1
+	if description is not None:
+		doc.description = description
+	if template_stamp is not None:
+		doc.template_id, doc.template_version = template_stamp
+		doc.flags.template_stamp = True
 	if computer_by_default and "computer" not in fields:
 		from jarvis.agents import computer
 

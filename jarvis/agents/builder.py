@@ -33,6 +33,7 @@ from jarvis.agents import (
 	access,
 	agent_apps,
 	api_agents,
+	builder_template_use,
 	builder_templates,
 	calculations,
 	card,
@@ -323,6 +324,9 @@ def propose_agent(**spec) -> dict:
 	"""Without any card field: what the interview needs (the guide, roles, tool choices,
 	starter routines, questions, limits). With card fields: check the draft and describe it."""
 	user = _begin()
+	if builder_template_use.wanted(spec):
+		# TPL-2 S3: make a new agent from a site template (``builder_template_use``).
+		return builder_template_use.propose(user, spec)
 	if builder_templates.wanted(spec):
 		# TPL-2 S2: save this agent as a site template (``builder_templates``).
 		return builder_templates.propose(user, spec)
@@ -358,6 +362,8 @@ def precheck(tool: str, args: dict) -> dict:
 		# Amendments 23: switch on, a new schedule or a delete of one of the agent's own routines.
 		return self_routines.precheck(action, args)
 	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
+	if tool == "save_agent" and builder_template_use.wanted(spec):
+		return builder_template_use.precheck(user, spec)
 	if tool == "save_agent" and builder_templates.wanted(spec):
 		return builder_templates.precheck(user, spec)
 	if tool == "save_agent":
@@ -386,6 +392,9 @@ def save_agent(**spec) -> dict:
 	sealed call the card was built from, which is already final, so what is written is
 	what the card showed."""
 	user = _begin()
+	if builder_template_use.wanted(spec):
+		# The sealed call of an agent card made from a template (TPL-2 S3), after the Confirm.
+		return builder_template_use.save(user, spec)
 	if builder_templates.wanted(spec):
 		# The sealed call of a ``template`` card (TPL-2 S2), after the person confirmed it.
 		return builder_templates.save(user, spec)
@@ -627,6 +636,8 @@ def _interview(user: str, role_hint) -> dict:
 		"reuse": _reuse(user),
 		"apps": _app_choices(),
 		"features": [dict(f) for f in FEATURES],
+		# TPL-2 S3: the site templates the person may make an agent from (others' text fenced).
+		"templates": builder_template_use.listed(user),
 	}
 
 
@@ -1366,30 +1377,8 @@ def _routine_draft(user: str, spec: dict) -> dict:
 		if spec.get("seen") is not None and spec["seen"] != str(target.modified):
 			frappe.throw(_(self_routines.CHANGED))
 		spec = _with_stored(spec, target)
-	steps, trigger, title, ask_first = _plan(spec)
-	_check_kind(trigger.get("type") or "manual")  # the model's, a template's or the stored one
-	rows = [
-		{
-			"step_no": n,
-			"step": s["step"],
-			"params_json": json.dumps(s["params"], sort_keys=True),
-			"out": s.get("out") or "",
-			"label": s.get("label") or "",
-		}
-		for n, s in enumerate(steps, start=1)
-	]
-	step_registry.check_steps(rows, agent=agent)
-	values = {
-		"agent": agent,
-		"title": title,
-		"steps": rows,
-		"ask_first": ask_first,
-		**_trigger_values(trigger),
-	}
-	if values["trigger_type"] == "document_event":
-		if not values.get("event_doctype") or not frappe.db.exists("DocType", values["event_doctype"]):
-			frappe.throw(_("Pick the document type that starts the routine."))
-		triggers.validate_condition(values["event_doctype"], values.get("event_condition"), user)
+	rows, values = routine_rows(user, spec, agent)
+	title = values["title"]
 	clash = {"agent": agent, "routine_owner": user, "title": title}
 	if target:
 		clash["name"] = ["!=", target.name]  # an update may keep its own title
@@ -1413,6 +1402,52 @@ def _routine_draft(user: str, spec: dict) -> dict:
 	with write_scope():
 		doc.validate()
 	return {"values": values, "steps": rows, "target": target}
+
+
+def routine_rows(user: str, spec: dict, agent: str, holder=None) -> tuple[list[dict], dict]:
+	"""``(rows, values)`` of a routine call: the steps, trigger, title and ``ask_first`` it
+	resolves to (``_plan``), the start kind, every step check and the record-change start's
+	checks. ``holder``: an agent not saved yet (a template make, TPL-2 S3), whose tools the
+	steps are checked against; else the steps are checked against the saved ``agent``."""
+	steps, trigger, title, ask_first = _plan(spec)
+	_check_kind(trigger.get("type") or "manual")  # the model's, a template's or the stored one
+	rows = [
+		{
+			"step_no": n,
+			"step": s["step"],
+			"params_json": json.dumps(s["params"], sort_keys=True),
+			"out": s.get("out") or "",
+			"label": s.get("label") or "",
+		}
+		for n, s in enumerate(steps, start=1)
+	]
+	if holder is None:
+		step_registry.check_steps(rows, agent=agent)
+	else:
+		_check_steps_for(rows, holder)
+	values = {
+		"agent": agent,
+		"title": title,
+		"steps": rows,
+		"ask_first": ask_first,
+		**_trigger_values(trigger),
+	}
+	if values["trigger_type"] == "document_event":
+		if not values.get("event_doctype") or not frappe.db.exists("DocType", values["event_doctype"]):
+			frappe.throw(_("Pick the document type that starts the routine."))
+		triggers.validate_condition(values["event_doctype"], values.get("event_condition"), user)
+	return rows, values
+
+
+def _check_steps_for(rows: list[dict], holder) -> None:
+	"""``step_registry.check_steps`` against an agent that is not saved yet: the same shape
+	checks, and the same tool rule read from the unsaved document (its level, its tools)."""
+	step_registry.check_shape(rows)
+	level, picked = user_agents.level_of(holder), set(user_agents.effective_tools(holder))
+	for n, row in enumerate(step_registry.ordered(rows), start=1):
+		missing = [t for t in step_registry.step_tools(row) if t not in picked]
+		if missing:
+			frappe.throw(step_registry.missing_tools_sentence(level, missing, n))
 
 
 def _require_agent(agent: str, user: str) -> str:
@@ -1642,6 +1677,8 @@ def confirm_card(tool: str, call: dict) -> dict:
 	(``precheck``'s result, which is what is sealed and what Confirm runs). Raises on a
 	call it cannot describe: the gate then refuses the park instead of showing less."""
 	user = frappe.session.user
+	if tool == "save_agent" and builder_template_use.wanted(call):
+		return builder_template_use.card(user, call)
 	if tool == "save_agent" and builder_templates.wanted(call):
 		return builder_templates.card(user, call)
 	if tool == "save_agent":
@@ -1658,6 +1695,14 @@ def _agent_card(user: str, call: dict) -> dict:
 	name = call.get("agent") or ""
 	doc = _agent_call(user, call)[1]  # refuses an agent the caller does not own
 	stored = doc.get_doc_before_save() if name else None  # the update target as stored now
+	return agent_card_of(doc, stored, call)
+
+
+def agent_card_of(doc, stored=None, call: dict | None = None) -> dict:
+	"""The ``agent`` card of a checked draft ``doc``: a new agent (``stored`` None) shows every
+	setting; an update (``stored``, the agent as stored now) shows what ``call`` changes."""
+	call = call or {}
+	name = stored.name if stored is not None else ""
 	keys = (*CARD_KEYS, TEST_KEY, "enabled", "ability")
 	after = {k: _stored_value(doc, k) for k in keys}
 	before = {k: _stored_value(stored, k) for k in keys} if stored else None
@@ -1953,6 +1998,8 @@ def _next_run_words(values: dict) -> str:
 def describe_save(tool: str, args: dict) -> str:
 	"""The plain line a parked save shows as its summary (the card says the rest)."""
 	a = args if isinstance(args, dict) else {}
+	if tool == "save_agent" and builder_template_use.wanted(a):
+		return builder_template_use.describe(a)
 	if tool == "save_agent" and a.get("template") is not None:
 		return builder_templates.describe(a)
 	if tool == "save_agent":

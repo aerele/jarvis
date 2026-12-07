@@ -558,7 +558,7 @@ class TestRefusals(TemplateSaveCase):
 		for constant in (
 			builder_templates.NEEDS_AGENT,
 			builder_templates.NOT_AN_OBJECT,
-			builder_templates.USE_LATER,
+			builder_templates.BOTH_MODES,
 			builder_templates.NOT_SAVE,
 			builder_templates.ONLY_TEMPLATE,
 			builder_templates.NOT_LIVE,

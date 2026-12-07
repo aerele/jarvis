@@ -541,6 +541,27 @@ function tableNote(t) {
 			>
 				<span>New name</span><b>{{ card.name }}</b>
 			</div>
+			<!-- TPL-2 S3: an agent made from a site template, and the person's answers. -->
+			<div v-if="card.from_template" class="jv-pc-kv">
+				<span>From template</span
+				><b
+					>{{ card.from_template.name }} (version
+					{{ card.from_template.version }})<template v-if="card.from_template.by">
+						by {{ card.from_template.by }}</template
+					></b
+				>
+			</div>
+			<template v-if="card.answers?.length">
+				<div class="jv-pc-kv">
+					<span>Your answers</span><b>{{ card.answers.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="a in card.answers" :key="'ans' + a.key">
+						{{ a.text }}
+						<div class="jv-pc-sub">{{ a.answer }}</div>
+					</li>
+				</ul>
+			</template>
 			<div v-if="card.shared_with > 0" class="jv-pc-warn">
 				Shared with {{ card.shared_with }} people or roles
 			</div>
@@ -700,7 +721,38 @@ function tableNote(t) {
 					</li>
 				</ul>
 			</template>
-			<template v-if="card.instructions.changed">
+			<template v-if="card.routines?.length">
+				<div class="jv-pc-kv">
+					<span>Routines</span><b>{{ card.routines.length }}</b>
+				</div>
+				<ul class="jv-pc-list">
+					<li v-for="(r, i) in card.routines" :key="'ar' + i">
+						{{ r.title }}
+						<div v-if="r.when" class="jv-pc-sub">{{ r.when }}</div>
+						<div v-for="(s, j) in r.steps" :key="'ars' + j" class="jv-pc-sub">
+							{{ s }}
+						</div>
+						<div class="jv-pc-sub">
+							{{ r.ask_first ? "Asks you first" : "Runs without asking"
+							}}<template v-if="r.ask_first_forced">
+								(the template ran it by itself)</template
+							>
+						</div>
+					</li>
+				</ul>
+				<div v-if="card.routines_off" class="jv-pc-kv">
+					<span>Routines saved switched off</span>
+					<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+				</div>
+			</template>
+			<details
+				v-if="card.instructions.changed && card.instructions.folded"
+				class="jv-pc-expand"
+			>
+				<summary>Instructions</summary>
+				<pre class="jv-pc-body">{{ card.instructions.text }}</pre>
+			</details>
+			<template v-else-if="card.instructions.changed">
 				<div class="jv-pc-kv"><span>Instructions</span></div>
 				<pre class="jv-pc-body">{{ card.instructions.text }}</pre>
 			</template>

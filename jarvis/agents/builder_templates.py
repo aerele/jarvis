@@ -91,9 +91,10 @@ NEEDS_AGENT = 'template={"save": true} needs agent: the id of the person\'s live
 NOT_AN_OBJECT = (
 	'template must be an object, like {"save": true}. Call propose_agent(agent=ID, template={"save": true}).'
 )
-USE_LATER = (
-	"Making an agent from a template is not ready yet. Build the agent with propose_agent and "
-	"save_agent instead."
+# TPL-2 S3: ``use`` is the other mode of ``template`` (``builder_template_use``); never both.
+BOTH_MODES = (
+	"template takes use or save, never both. To make an agent from a template call propose_agent("
+	'template={"use": <id>}); to save an agent as one call propose_agent(agent=ID, template={"save": true}).'
 )
 NOT_SAVE = (
 	'On propose_agent and save_agent, template is {"save": true, ...}: it saves the agent as a '
@@ -753,7 +754,7 @@ def _template_of(spec: dict) -> dict:
 	if not isinstance(tpl, dict):
 		frappe.throw(_(NOT_AN_OBJECT))
 	if "use" in tpl:
-		frappe.throw(_(USE_LATER))
+		frappe.throw(_(BOTH_MODES))
 	if tpl.get("save") is not True:
 		frappe.throw(_(NOT_SAVE))
 	return {k: tpl[k] for k in SAVE_KEYS if k in tpl}
@@ -812,9 +813,10 @@ def _shared_count(row) -> int:
 	return frappe.db.count(sharing.ACCESS, {"parent": row.name, "parenttype": TEMPLATE})
 
 
-def _rate_limit(user: str, agent: str = "") -> None:
-	"""At most ``CHECKS_PER_MINUTE`` template checks per person per minute (M1). A refusal is
-	a ``ValidationError`` so the tool gate answers it like any other."""
+def _rate_limit(user: str, agent: str = "", words: str | None = None) -> None:
+	"""At most ``CHECKS_PER_MINUTE`` template checks per person per minute (M1), save and use
+	(S3) counted together. A refusal is a ``ValidationError`` so the tool gate answers it like
+	any other; ``words`` replaces the save mode's sentence (it names the next call)."""
 	key = _CHECK_KEY.format(user=user, minute=_minute())
 	try:
 		count = cint(frappe.cache.get_value(key, expires=True)) + 1
@@ -822,7 +824,7 @@ def _rate_limit(user: str, agent: str = "") -> None:
 	except Exception:
 		return  # Redis trouble must not lock people out
 	if count > CHECKS_PER_MINUTE:
-		frappe.throw(_(TOO_MANY_CHECKS).format(agent=agent or "ID"))
+		frappe.throw(words or _(TOO_MANY_CHECKS).format(agent=agent or "ID"))
 
 
 def _minute() -> int:

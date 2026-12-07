@@ -163,6 +163,8 @@ def self_card_text(card) -> str:
 		return ""
 	if card.get("kind") == "template":
 		return _template_text(card)
+	if card.get("kind") == "agent" and isinstance(card.get("from_template"), dict):
+		return _from_template_text(card)
 	update = card.get("kind") == "routine" and card.get("action") == "update"
 	head = card.get("headline") or (
 		f"Change routine {card.get('current_title')}"
@@ -282,6 +284,58 @@ def _template_text(card: dict) -> str:
 		lines.append(esc(card["residual"]))
 	if card.get("sharing"):
 		lines.append(esc(card["sharing"]))
+	text = "\n".join(lines)
+	return text if len(text) <= MAX_TEXT else ""
+
+
+def _from_template_text(card: dict) -> str:
+	"""The Telegram text of an agent card made from a site template (TPL-2 S3), from the web
+	card of the sealed call: the same parts and words as the web card. No live path parks it
+	today (``save_agent`` is not a Telegram tool), so this only keeps the three surfaces in step."""
+	import html
+
+	from jarvis.agents.telegram_card_text import MAX_TEXT
+
+	def esc(value) -> str:
+		return html.escape(str(value or ""))
+
+	source = card.get("from_template") or {}
+	lines = [f"<b>Create agent {esc(card.get('name'))}</b>"]
+	made = f"From template: {esc(source.get('name'))} (version {esc(source.get('version'))})"
+	if source.get("by"):
+		made += f" by {esc(source['by'])}"
+	lines.append(made)
+	lines.append("Draft: only you can chat with it")
+	answers = [a for a in card.get("answers") or [] if isinstance(a, dict)]
+	if answers:
+		lines.append("Your answers:")
+		lines += [f"- {esc(a.get('text'))}: {esc(a.get('answer'))}" for a in answers]
+	apps = [
+		a.get("label") or a.get("key")
+		for a in (card.get("apps") or {}).get("items") or []
+		if isinstance(a, dict)
+	]
+	if apps:
+		lines.append(f"Apps: {esc(', '.join(map(str, apps)))}")
+	actions = [a for a in (card.get("connector_actions") or {}).get("items") or [] if isinstance(a, dict)]
+	if actions:
+		shown = ", ".join(f"{a.get('label')}: {a.get('action')}" for a in actions)
+		lines.append(f"Connector actions (can change or send): {esc(shown)}")
+	skills = [s for s in (card.get("skills") or {}).get("items") or [] if s]
+	if skills:
+		lines.append(f"Skills: {esc(', '.join(map(str, skills)))}")
+	for routine in card.get("routines") or []:
+		if not isinstance(routine, dict):
+			continue
+		when = f" ({esc(routine.get('when'))})" if routine.get("when") else ""
+		lines.append(f"Routine: {esc(routine.get('title'))}{when}")
+		lines += [f"  {esc(step)}" for step in routine.get("steps") or []]
+		lines.append("  Asks you first" if routine.get("ask_first") else "  Runs without asking")
+	if card.get("routines"):
+		lines.append("Routines are saved switched off.")
+	brief = (card.get("instructions") or {}).get("text")
+	if brief:
+		lines.append(f"Instructions: {esc(brief)}")
 	text = "\n".join(lines)
 	return text if len(text) <= MAX_TEXT else ""
 
