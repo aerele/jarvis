@@ -128,6 +128,13 @@ ARRIVES_NOT_LINKED = (
 ARRIVES_NOT_LINKED_SHARED = "It arrives in Jarvis. Your Telegram is not linked, so it does not arrive there."
 ARRIVES_ASK_NOTE = "Where a routine's message arrives: see the note about who you are talking to."
 ROUTINE_FIRST = "Run by name: check your routines first."
+# Live demo 3 (2026-12-07): "When a web call sends me an order mail, make a draft" was read as a task
+# for now ("paste the mail") in 2 of 2 runs, and the card was shown in words before the real one.
+ROUTINE_WHEN = (
+	'An ask that starts with "when", "whenever", "every time" or "each time" is a routine to build '
+	"now, not a task for now: never ask for a sample. After a clean check, save it in the same turn: "
+	"that shows the card. Never describe a card in words."
+)
 # BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
 # the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
 # the person (owner or not, the suggestions they turned down for 30 days) is in the per-turn note.
@@ -587,7 +594,7 @@ def self_block(row, have: set, *, computer: bool, web: str = "") -> str:
 	routines = user_agents.ROUTINE_TOOLS[0] in have
 	lines.append(_telegram_line(row, routines))
 	if routines:
-		lines.append(ROUTINE_FIRST)
+		lines.append(ROUTINE_FIRST + " " + ROUTINE_WHEN)
 	lines.append(suggest_line(row, have, computer))
 	lines.append(SUMMARY_LEAD + summary_line(row, have, computer, web=web))
 	return " ".join(line for line in lines if line)
