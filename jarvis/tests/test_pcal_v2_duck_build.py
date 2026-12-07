@@ -33,6 +33,7 @@ from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy, site_lock
 from jarvis.payment_calendar.v2 import book_sources
 from jarvis.payment_calendar.v2.constants import SYNC_ROWS_MAX
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 
 NOW = datetime(2026, 12, 6, 12)
@@ -353,7 +354,7 @@ class TestDuckBuild(TestCase):
 		self.addCleanup(_set_state, self.company, **{field: getattr(before, field) for field in window})
 		_set_state(self.company, **window)
 		with (
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 			patch.object(gate, "identity", self.real_identity),
 			patch.object(parity, "now_datetime", return_value=datetime(2027, 1, 15, 12)),
 			patch.object(read, "_host", return_value=f"pcal-build-{company_hash(self.company)}"),

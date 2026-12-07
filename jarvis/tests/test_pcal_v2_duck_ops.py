@@ -23,6 +23,7 @@ from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.lock import HeldLock, WriterBusy
 from jarvis.payment_calendar.v2 import book_sources, constants
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 
 ALERTS = tuple(kind for kind in metrics.ALERT_KINDS if kind.startswith("duck_"))
 RUNBOOK = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "payment-calendar.md"
@@ -86,6 +87,7 @@ class TestDuckOps(TestCase):
 		frappe.db.commit()
 
 	def setUp(self):
+		use_test_key(self)
 		frappe.db.rollback()
 		gate.clear()
 		metrics._reset_queue()
