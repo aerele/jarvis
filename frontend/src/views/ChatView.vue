@@ -2164,6 +2164,14 @@
 									@pick="chosenSuggestion = $event"
 									@send="sendSuggestion($event, m.name)"
 								/>
+								<!-- BASE-14: the agent made an offer (the server marked this reply):
+								     one small "Not now" under the latest reply only -->
+								<OfferNotNow
+									v-if="agentMode && m === _lastAssistant && m.offer"
+									:key="'offer-' + m.name"
+									:agent="agentThread.agentRow"
+									:offer="m.offer"
+								/>
 								<FeedbackBar
 									v-if="feedbackViewIsCurrent(m)"
 									@rate="onFeedbackRate($event, feedbackViewFor(m))"
@@ -4491,6 +4499,7 @@ import { chartsForSheet, tablePreviewFields } from "@/components/sheetCharts";
 import ModelEffortPicker from "@/components/chat/ModelEffortPicker.vue";
 import AskCard from "@/components/chat/AskCard.vue";
 import SuggestedReplies from "@/components/chat/SuggestedReplies.vue";
+import OfferNotNow from "@/components/chat/OfferNotNow.vue";
 import PreferenceSuggestionCard from "@/components/chat/PreferenceSuggestionCard.vue";
 import { getPendingSuggestion } from "@/api/preferences";
 import { suggestRepliesOn } from "@/lib/suggestRepliesPref";
