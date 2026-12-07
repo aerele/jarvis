@@ -734,7 +734,7 @@ class TestSessionLifecycle(FrappeTestCase):
 	def test_a_key_refused_as_busy_every_run_still_logs_once(self):
 		"""A key the agent refuses as busy on every run must not become invisible: when
 		nothing else got through, the run writes the one aggregated Error Log, with the
-		busy count in it. (The refusal text is openclaw's own wording.)"""
+		busy count in it. (The refusal text is the agent runtime's own wording.)"""
 		sess = _fake_sess(entries=self._orphans(2))
 		sess.delete_session.side_effect = RuntimeError(
 			"sessions.delete failed: The agent route was refused (HTTP 502): "
