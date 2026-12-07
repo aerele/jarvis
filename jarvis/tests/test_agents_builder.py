@@ -1143,7 +1143,7 @@ class TestAgentSaveCard(CardCase):
 		message = self.refused(
 			"save_agent", {"agent_name": "<img src=x onerror=alert(1)>", "tools": ["get_list"]}
 		)
-		self.assertIn("<", message)
+		self.assertIn("angle brackets", message)
 		self.assertEqual(self.agents(), 0)
 		card, sealed, _token = self.parked(
 			"save_agent", {"agent_name": "Line one\nLine‮ two\x07\t  end", "tools": ["get_list"]}
