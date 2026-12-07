@@ -188,7 +188,7 @@ def _fenced_error(result: dict, fence, label=None) -> dict:
 	if not message:
 		return result
 	key = plain_errors.code_of(error)
-	said = plain_errors.words(key, label or "The app", app_text=message)
+	said = plain_errors.words(key, label, app_text=message)
 	if key != plain_errors.TOOL_ERROR:
 		return {**result, "error": {**error, "message": said}}
 	return {**result, "error": {**error, "message": fence(said, FENCE_SOURCE)}}
