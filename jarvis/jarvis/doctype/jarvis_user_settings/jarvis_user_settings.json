@@ -18,6 +18,7 @@
     "support_context_copy_pref",
     "show_holiday_touches",
     "suggest_replies",
+    "suggest_preferences",
     "payment_calendar_preferences",
     "app_state_section",
     "business_greeting_state",
@@ -121,6 +122,13 @@
       "label": "Suggest follow-up replies",
       "default": "1",
       "description": "Show this user one to three likely next messages under a finished reply (jarvis.chat.suggest_replies). Their own switch; the site-wide one is Jarvis Settings > Suggest follow-up replies."
+    },
+    {
+      "fieldname": "suggest_preferences",
+      "fieldtype": "Check",
+      "label": "Suggest Preferences In Chat",
+      "default": "1",
+      "description": "Let Jarvis offer a habit it noticed as a small card under a reply ('Make PDF your default?'). Off: no cards for this user; saved preferences still apply. No row reads as ON."
     },
     {
       "fieldname": "app_state_section",

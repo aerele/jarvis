@@ -103,6 +103,7 @@ function harness(initial = "A") {
 		resyncQueuedTurn: noop,
 		refreshFileboxWaits: noop,
 		refreshReportRuns: noop,
+		loadPrefCard: noop,
 		promptsOf: () => [],
 		promptRows: (_recent, messages) => messages,
 		ensureCanvas: noop,

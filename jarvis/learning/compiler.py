@@ -253,6 +253,10 @@ def preview_bullet(pattern_name: str) -> str:
 # --------------------------------------------------------------------------- #
 # apply (writes: upsert managed rows, flip statuses, enqueue the learned push)
 # --------------------------------------------------------------------------- #
+class ApplyInProgressError(frappe.ValidationError):
+	"""Another Apply holds the lock. Callers may retry; every other error is real."""
+
+
 def apply_learned_skills() -> dict:
 	"""Recompile every domain, upsert the <=6 Administrator-owned managed rows
 	(deleting emptied domains), flip compiled Approved patterns to Active, then
@@ -269,7 +273,10 @@ def apply_learned_skills() -> dict:
 
 	with redis_lock(_APPLY_LOCK, timeout_s=_APPLY_LOCK_TTL, blocking_timeout_s=0) as acquired:
 		if not acquired:
-			frappe.throw(_("Another Apply is already in progress; wait for it to finish, then apply again."))
+			frappe.throw(
+				_("Another Apply is already in progress; wait for it to finish, then apply again."),
+				exc=ApplyInProgressError,
+			)
 		_set_apply_marker(True)
 		try:
 			return _apply_learned_skills_locked()

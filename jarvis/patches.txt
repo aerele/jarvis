@@ -98,3 +98,4 @@ jarvis.patches.v2_36_routines_deterministic
 jarvis.patches.v2_37_agent_own_skills
 jarvis.patches.v2_39_goal_pool_record
 jarvis.patches.v2_38_agent_goal_tools
+jarvis.patches.v2_34_retire_chat_questions

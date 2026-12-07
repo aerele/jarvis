@@ -100,6 +100,10 @@ def route_request(
 			stream=stream,
 			allow_redirects=False,
 		)
+	except requests.ConnectTimeout as e:
+		# Before the generic Timeout (its parent): no connection is a different fault
+		# from a slow reply, and the session sweep stops on it instead of retrying.
+		raise PluginRouteError("The agent route connect timed out.") from e
 	except requests.Timeout as e:
 		raise PluginRouteError("The agent route timed out.") from e
 	except requests.RequestException as e:

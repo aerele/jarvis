@@ -114,3 +114,17 @@ export const getLearningStatus = () => call(LR + "get_learning_status");
 // {pending_promotions, pending_patterns} so the tab's two queue-type chips
 // render their counts without a second round-trip.
 export const getReviewAccess = () => call(LR + "get_review_access");
+
+// ── Skill candidates (clean list: organisation-level findings only) ──────────
+// → { rows: [{ name, statement, area, company, evidence, strength, changed, changed_note }] }
+export const listSkillCandidates = () => call(LR + "list_skill_candidates");
+// Approve, then one background apply for a burst of clicks. → { ok, applied: false, queued: true }
+export const applyCandidateToSkills = (name) => call(LR + "apply_candidate_to_skills", { name });
+export const rejectCandidate = (name) => call(LR + "reject_candidate", { name });
+// → { rows: [{ name, statement, area, decision, by, at }], has_more }
+export const listCandidateHistory = (start = 0) =>
+	call(LR + "list_candidate_history", { start, page_length: 50 });
+
+// Analysis tab "Past runs": recent Behavioural Learning runs, newest first.
+// → { runs: [{ name, status, kind, trigger, started_at, ended_at, found, new, updated }] }
+export const listLearningRuns = (limit = 20) => call(LR + "list_learning_runs", { limit });

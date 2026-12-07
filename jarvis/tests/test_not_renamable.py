@@ -103,6 +103,8 @@ NOT_RENAMABLE = (
 	"Jarvis Site Login",
 	"Jarvis Site Login Agent",
 	"Jarvis Site Login Limit",
+	"Jarvis User Preference",
+	"Jarvis Preference Suggestion",
 )
 
 NOT_RENAMABLE_CHILD = (
@@ -130,6 +132,7 @@ NOT_RENAMABLE_CHILD = (
 	"Jarvis User Agent App",
 	"Jarvis User Agent Skill",
 	"Jarvis User Agent Stack Pin",
+	"Jarvis Preference Evidence",
 )
 
 # Doctypes whose definition allows renaming (System Manager, from Desk). Kept.

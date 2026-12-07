@@ -171,7 +171,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		sess = _fake_sess()
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 1)
-		sess.delete_session.assert_any_call("test-lc-dormant")
+		sess.delete_session.assert_any_call(
+			"test-lc-dormant", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		# The conversation stays Active and visible - only the session is freed.
 		self.assertEqual(self._get(name, "status"), "Active")
 		self.assertFalse(self._get(name, "session_key"))
@@ -185,7 +187,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		sess = _fake_sess()
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 1)
-		sess.delete_session.assert_any_call("test-lc-star")
+		sess.delete_session.assert_any_call(
+			"test-lc-star", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		self.assertEqual(self._get(name, "status"), "Active")
 		self.assertFalse(self._get(name, "session_key"))
 
@@ -381,7 +385,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		summary = self._run(sess)
 		self.assertEqual(summary["sessions_freed"], 0)  # 10 days < 30-day session window
 		self.assertEqual(summary["empty_reaped"], 1)
-		sess.delete_session.assert_any_call("test-lc-stray")
+		sess.delete_session.assert_any_call(
+			"test-lc-stray", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 		self.assertFalse(frappe.db.exists(CONV, name))
 		self.assertFalse(frappe.db.exists(CHAT_SESSION, {"session_key": "test-lc-stray"}))
 
@@ -452,7 +458,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		)
 		summary = self._run(sess)
 		self.assertEqual(summary["orphans_reaped"], 1)
-		sess.delete_session.assert_any_call("test-lc-orph:dashboard:o1")
+		sess.delete_session.assert_any_call(
+			"test-lc-orph:dashboard:o1", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+		)
 
 	def test_referenced_session_never_reaped(self):
 		self._conv(session_key="test-lc-ref:dashboard:live-1", idle_days=2, has_message=True)
@@ -516,7 +524,9 @@ class TestSessionLifecycle(FrappeTestCase):
 		summary = self._run(sess)
 		self.assertEqual(summary["orphans_reaped"], 3)
 		for k in ("pw", "ti", "po"):
-			sess.delete_session.assert_any_call(f"test-lc-orph:dashboard:{k}")
+			sess.delete_session.assert_any_call(
+				f"test-lc-orph:dashboard:{k}", timeout_s=session_lifecycle.SWEEP_DELETE_TIMEOUT_S
+			)
 
 	def test_throwaway_inside_the_short_grace_skipped(self):
 		sess = _fake_sess(
@@ -635,6 +645,74 @@ class TestSessionLifecycle(FrappeTestCase):
 		):
 			summary = session_lifecycle.rotate_dormant_sessions()
 		self.assertEqual(summary, {"skipped": "connect failed"})
+
+	# ---- failure handling and run limits ------------------------------
+
+	def _orphans(self, n):
+		return [
+			{
+				"key": f"test-lc-orph:dashboard:f{i}",
+				"label": f"jarvis-prewarm-{i}",
+				"hasActiveRun": False,
+				"updatedAt": THROWAWAY_OLD_MS,
+			}
+			for i in range(n)
+		]
+
+	def test_unreachable_agent_logs_once_and_stops_the_run(self):
+		"""A failure that repeats for every key (agent cannot reach its gateway, no
+		connection to the agent, the route refusing this site's signature) is one Error
+		Log and a stop, not one per key plus a job timeout. A refusal that may be about
+		one key (a 403 gate block, a 5xx) must not stop the run."""
+		prefix = "sessions.delete failed: The agent route "
+		for message, stops in (
+			("was refused (HTTP 502): gateway connect failed", True),
+			("connect timed out.", True),
+			("was refused (HTTP 401).", True),
+			("was refused (HTTP 403).", False),
+			("was refused (HTTP 502).", False),
+		):
+			with self.subTest(message=message):
+				sess = _fake_sess(entries=self._orphans(3))
+				sess.delete_session.side_effect = RuntimeError(prefix + message)
+				with patch("frappe.log_error") as log_err:
+					summary = self._run(sess)
+				self.assertEqual(sess.delete_session.call_count, 1 if stops else 3)
+				self.assertEqual(log_err.call_count, 1 if stops else 3)
+				self.assertEqual(summary.get("stopped"), "agent unreachable" if stops else None)
+
+	def test_timed_out_deletes_are_counted_not_logged_per_key(self):
+		"""A slow delete usually finishes in the agent, so it is not an Error Log per key.
+		The row keeps its key for the next run. Only a run where NOTHING got through logs,
+		and then once."""
+		kept = self._conv(session_key="test-lc-slow", idle_days=41, has_message=True)
+		self._conv(session_key="test-lc-fast", idle_days=40, has_message=True)
+		timed_out = RuntimeError("sessions.delete failed: The agent route timed out.")
+
+		sess = _fake_sess()
+		sess.delete_session.side_effect = [timed_out, None]
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual((summary["timeouts"], summary["sessions_freed"], summary["errors"]), (1, 1, 0))
+		log_err.assert_not_called()
+		self.assertEqual(self._get(kept, "session_key"), "test-lc-slow")
+
+		sess = _fake_sess()
+		sess.delete_session.side_effect = timed_out
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual((summary["timeouts"], summary["sessions_freed"]), (1, 0))
+		self.assertEqual(log_err.call_count, 1)
+
+	def test_no_delete_starts_past_the_deadline(self):
+		"""The job is killed at 300 s, so a long backlog must stop cleanly before that."""
+		name = self._conv(session_key="test-lc-late", idle_days=40, has_message=True)
+		sess = _fake_sess(entries=self._orphans(2))
+		with patch.object(session_lifecycle, "SWEEP_DEADLINE_S", 0):
+			summary = self._run(sess)
+		sess.delete_session.assert_not_called()
+		self.assertEqual(summary["stopped"], "deadline")
+		self.assertEqual(self._get(name, "session_key"), "test-lc-late")
 
 
 class TestRetentionSettingValidation(FrappeTestCase):

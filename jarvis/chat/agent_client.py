@@ -1273,8 +1273,9 @@ class AgentSession:
 		if not key:
 			raise AgentUnreachableError(f"sessions.create returned no key: {res}")
 		from jarvis.chat import session_claims
+		from jarvis.chat.session_lifecycle import is_throwaway_label
 
-		session_claims.claim(key)
+		session_claims.claim(key, throwaway=is_throwaway_label(label))
 		return key
 
 	def _created_before_timeout(self, label: str, timeout: AgentUnreachableError) -> str:
