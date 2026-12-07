@@ -1831,7 +1831,9 @@ class TestKeepIf(EngineCase):
 		"""W41 F2: ``1E5000`` made ``int()`` raise (4300 digits) and ``1E999999999`` run for minutes."""
 		started = time.monotonic()
 		for value in (*self.HOSTILE, 10**5000, -(10**5000), 10**15, 1e300, float("inf"), float("nan")):
-			with self.subTest(value=str(value)[:20]), self.assertRaises(calculations.Unanswerable):
+			# a huge int cannot be printed (4300 digit limit): label it by its type
+			label = f"int of {value.bit_length()} bits" if isinstance(value, int) else str(value)[:20]
+			with self.subTest(value=label), self.assertRaises(calculations.Unanswerable):
 				calculations.number(value, "v")
 		self.assertLess(time.monotonic() - started, 2)
 

@@ -699,7 +699,7 @@ class TestStripTable(TemplateCase):
 				}
 			],
 		}
-		return routine, [{"key": "days", "text": "How many days?", **question}]
+		return [routine], [{"key": "days", "text": "How many days?", **question}]
 
 	def test_a_nested_date_is_checked_with_every_answer_the_person_may_give(self):
 		"""W41 F4: one sample answer passed a template whose other legal answers failed at make time."""
@@ -728,7 +728,7 @@ class TestStripTable(TemplateCase):
 				store._check_routines(*self.nested_days(**question))
 
 	def test_only_a_question_inside_a_date_is_tried_with_more_answers(self):
-		routine, questions = self.nested_days(type="number", min=1, max=5000, default=7)
+		(routine,), questions = self.nested_days(type="number", min=1, max=5000, default=7)
 		routine["steps"][0]["params"]["filters"] = {"description": "{{ask.days}}"}
 		store._check_routines([routine], questions)  # not a date: the sample is enough
 
