@@ -160,10 +160,11 @@ def skip_reason(conversation: str, message: str, owner: str | None) -> str | Non
 	stores, since the user may have moved on while the model answered."""
 	if not enabled():
 		return "disabled"
-	# New code can run before migrate adds the column: the model call would be wasted
-	# on a write that fails with 1054 "Unknown column".
+	# Guard for code served before ``migrate`` adds the column: the model call would be
+	# wasted on a write that fails with 1054 "Unknown column". It only spares this job;
+	# an unmigrated site is detected and reported elsewhere.
 	if not frappe.db.has_column(MSG, "suggested_replies"):
-		return "not_migrated"
+		return "migrate_pending"
 	if not user_enabled(owner):
 		return "user_off"
 	from jarvis.chat.collaboration import is_collaborative
