@@ -18,6 +18,7 @@ from uuid import uuid4
 import frappe
 from frappe.model import naming
 
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
 
 
@@ -28,7 +29,7 @@ class TestDecimalShareSpike(TestCase):
 			settings = frappe._dict(rounding_method=method)
 			with (
 				self.subTest(method=method),
-				patch.object(frappe.local, "system_settings", settings, create=True),
+				patch_local("system_settings", settings),
 			):
 				self.assertEqual(frappe.get_system_settings("rounding_method"), method)
 				for total in ("100.01", "-100.01"):

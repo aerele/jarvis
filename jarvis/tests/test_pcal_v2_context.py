@@ -18,6 +18,7 @@ from pymysql.err import OperationalError
 from jarvis.payment_calendar import api_v2, pcal_gate
 from jarvis.payment_calendar.open_index import state, voucher_build
 from jarvis.payment_calendar.v2 import constants, formats, payload
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_majors import current_major, major_only
@@ -62,7 +63,7 @@ class TestContext(V2ApiCase, TestCase):
 		self.currency = "INR"
 		self.currencies = CURRENCIES.copy()
 		self.hidden_symbol_setting = None
-		self.enterContext(patch.object(frappe.local, "lang", "en", create=True))
+		self.enterContext(patch_local("lang", "en"))
 		self.enterContext(patch.object(api_v2, "refresh_actor_access"))
 		self.enterContext(patch.object(frappe, "get_system_settings", side_effect=self.settings.get))
 		self.enterContext(

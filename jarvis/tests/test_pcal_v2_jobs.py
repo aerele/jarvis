@@ -18,6 +18,7 @@ import frappe
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.open_index import constants, jobs, metrics
+from jarvis.tests._frappe_local import patch_local
 
 KEY = "k" * 44
 PKG = "jarvis.payment_calendar.open_index"
@@ -268,7 +269,7 @@ class JobsCase(TestCase):
 			with self.subTest(module=module):
 				self.enqueue.reset_mock()
 				running = frappe._dict(method=jobs.METHODS[module], kwargs={"company": self.company})
-				with patch.object(frappe.local, "job", running, create=True):
+				with patch_local("job", running):
 					call()
 				kwargs = self._call().kwargs
 				self.assertNotIn("job_id", kwargs)
@@ -280,7 +281,7 @@ class JobsCase(TestCase):
 			frappe._dict(method=jobs.METHODS["delta"], kwargs={"company": _company()}),
 		):
 			self.enqueue.reset_mock()
-			with patch.object(frappe.local, "job", job, create=True):
+			with patch_local("job", job):
 				jobs.enqueue_delta(self.company)
 			kwargs = self._call().kwargs
 			self.assertTrue(kwargs["job_id"].startswith("pcal2:delta:"))
