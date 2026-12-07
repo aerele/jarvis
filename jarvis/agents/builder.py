@@ -883,9 +883,9 @@ def _save_next(spec: dict, target) -> dict:
 
 
 def _outside_notes(draft: dict) -> list[str]:
-	"""Where a web call routine gets its address, and what text from outside means for asking
-	(``app_step_guide.notes``), for the answer of a propose or a save."""
-	return app_step_guide.notes(draft["steps"], draft["values"]["trigger_type"])
+	"""Where a web call routine gets its address (or that a changed one keeps it), and what text
+	from outside means for asking (``app_step_guide.notes``), for the answer of a propose or a save."""
+	return app_step_guide.notes(draft["steps"], draft["values"]["trigger_type"], bool(draft["target"]))
 
 
 # S3 review F2: an update of a routine on an agent made from another person's template.
@@ -1020,23 +1020,39 @@ SWITCH_ON_MAIN = (
 	"From the main chat it cannot be switched on: test it with try_routine, then tell the person: "
 	+ self_routines.SWITCH_ON_WHERE
 )
+# BO3 (live 2026-12-07): a second routine of the same design was met with "an identical one exists",
+# said of a routine that was OFF. The refusal now names the routine, says whether it runs, and gives
+# both next calls. The id is for the call, as ``IDS_NOTE`` says.
+TITLE_TAKEN = (
+	"You already have a routine with this title on this agent: {0} (id {1}, switched {2}). To change "
+	"that one, call again with routine {1} and only what changes. To make a new one, use another "
+	"title. A routine that is off does not run."
+)
 # An update that names the routine and changes nothing: no card (a card would switch it off).
 NOTHING_CHANGES = (
 	"This changes nothing. With routine, give only what changes: trigger, ask_first, title or steps. "
 	"propose_routine with agent and routine shows them as they are."
 )
-# Triggers the builder changes. A web call routine is only made here, never changed: its secret
-# and its field names live on its screen, and a change of kind must clear the secret there.
-UPDATE_TRIGGERS = ("manual", "schedule", "document_event")
+# Triggers the builder changes (BO4). A web call routine is changed here too: its web address and
+# secret are server fields that a save never touches, so a change keeps them, saves the routine
+# off, and shows a change of its field names on the card. Only the KIND of a start is never changed
+# to or from a web call here (the secret is made and cleared on the routine's screen).
+UPDATE_TRIGGERS = ("manual", "schedule", "document_event", "webhook")
 UPDATE_OTHER_TRIGGER = (
-	"The builder can change only a routine that runs by hand, on a schedule or when a record changes. "
-	"The person changes this one on its screen: open the agent, then its Routines, then How it starts. "
-	"To change its steps, make a new routine with propose_routine and the same trigger."
+	"The builder can change only a routine that runs by hand, on a schedule, when a record changes "
+	"or by a web call. The person changes this one on its screen: open the agent, then its Routines, "
+	"then How it starts. To change its steps, make a new routine with propose_routine and the same "
+	"trigger."
 )
 UPDATE_TO_WEBHOOK = (
 	"A routine is made with a web call start, never changed into one. Make a new routine "
 	"(propose_routine without routine), or the person changes the start on the routine's screen: "
 	"open the routine, How it starts."
+)
+UPDATE_FROM_WEBHOOK = (
+	"A web call routine keeps its web address and secret, so its start cannot be changed into another "
+	"kind here. Make a new routine (propose_routine without routine), or the person changes the start "
+	"on the routine's screen: open the routine, How it starts."
 )
 # An update that turns "ask first" off: the card says so plainly (as the own-chat by_itself card).
 ASK_FIRST_OFF = "It asks you first now. After this change it runs by itself. " + self_routines.BY_ITSELF_MEANS
@@ -1058,6 +1074,7 @@ _UPDATE_FIELDS = [
 	"event_doctype",
 	"event",
 	"event_condition",
+	"trigger_config",
 ]
 
 
@@ -1130,9 +1147,21 @@ def _with_stored(spec: dict, target) -> dict:
 	return spec
 
 
+def _check_kind_kept(target, trigger) -> None:
+	"""An update never changes a start into a web call (the secret is made on the routine's screen)
+	nor a web call routine into another kind (its secret would stay behind)."""
+	was = target.trigger_type or "manual"
+	now = (trigger or {}).get("type") or "manual"
+	if now == was or "webhook" not in (was, now):
+		return
+	frappe.throw(_(UPDATE_FROM_WEBHOOK if was == "webhook" else UPDATE_TO_WEBHOOK))
+
+
 def _stored_trigger(target) -> dict:
 	"""The stored routine's trigger as a call gives it. Only the settings of the stored kind: a
-	left-over setting of another kind does nothing and is not carried into the update."""
+	left-over setting of another kind does nothing and is not carried into the update. A web call
+	start keeps the names of the values the call sends (``trigger_config``), else a change of only
+	its steps would be saved with none and the call's text would be dropped."""
 	trigger = {
 		"type": target.trigger_type or "manual",
 		"cron": target.cron,
@@ -1142,6 +1171,7 @@ def _stored_trigger(target) -> dict:
 		"event_doctype": target.event_doctype,
 		"event": target.event,
 		"event_condition": target.event_condition,
+		"fields": _hook_fields({"trigger_config": target.get("trigger_config")}),
 	}
 	kept = KIND_KEYS.get(trigger["type"], ())
 	return {k: v for k, v in trigger.items() if (k == "type" or k in kept) and v not in (None, "", 0)}
@@ -1194,7 +1224,9 @@ def _same_start(values: dict) -> tuple:
 			condition = json.loads(condition)
 		except ValueError:
 			pass
-	return (*(values.get(k) or None for k in keys), condition or None)
+	# The names a web call sends: a change of them shows on the card as a change of "When".
+	hook = tuple(_hook_fields(values)) if values.get("trigger_type") == "webhook" else None
+	return (*(values.get(k) or None for k in keys), condition or None, hook)
 
 
 def _same_step(row: dict) -> tuple:
@@ -1524,18 +1556,15 @@ def _routine_draft(user: str, spec: dict) -> dict:
 		if spec.get("seen") is not None and spec["seen"] != str(target.modified):
 			frappe.throw(_(self_routines.CHANGED))
 		spec = _with_stored(spec, target)
+		_check_kind_kept(target, spec.get("trigger"))
 	rows, values = routine_rows(user, spec, agent)
 	title = values["title"]
 	clash = {"agent": agent, "routine_owner": user, "title": title}
 	if target:
 		clash["name"] = ["!=", target.name]  # an update may keep its own title
-	if frappe.db.exists(ROUTINE, clash):
-		frappe.throw(
-			_(
-				"You already have a routine with this title on this agent. Pick another title, or give "
-				"routine with this title to change that one."
-			)
-		)
+	# system context: the filter on agent and routine_owner is the row rule
+	if taken := frappe.db.get_value(ROUTINE, clash, ["name", "enabled"], as_dict=True):
+		frappe.throw(_(TITLE_TAKEN).format(title, taken.name, "on" if cint(taken.enabled) else "off"))
 	if target:
 		# A copy of the stored routine with the new values, never saved: the save's own rules,
 		# the ones that compare with the stored row included. Saved off (``save_routine``).
@@ -1677,9 +1706,7 @@ def _plan(spec: dict) -> tuple[list[dict], dict, str, int]:
 		# saved routine holds plain values. A question without an answer stays and is refused.
 		answers = _answers(spec.get("answers"))
 		steps = [{**s, "params": placeholders.fill_ask(s["params"], answers)} for s in steps]
-	trigger = _trigger_of(
-		spec.get("trigger"), template["trigger"] if template else {}, update=bool(spec.get("routine"))
-	)
+	trigger = _trigger_of(spec.get("trigger"), template["trigger"] if template else {})
 	title = spec.get("title")
 	if title is None or title == "":
 		title = (template or {}).get("title")
@@ -1730,7 +1757,7 @@ def _step(n: int, item) -> dict:
 	}
 
 
-def _trigger_of(given, base: dict, update: bool = False) -> dict:
+def _trigger_of(given, base: dict) -> dict:
 	if given is None:
 		return dict(base)
 	if not isinstance(given, dict):
@@ -1745,7 +1772,7 @@ def _trigger_of(given, base: dict, update: bool = False) -> dict:
 	if condition is not None and not isinstance(condition, str | dict):
 		frappe.throw(_('The condition must be a JSON object of field filters, like {"status": "Open"}.'))
 	kind = given.get("type") or "manual"
-	_check_kind(kind, update)
+	_check_kind(kind)
 	foreign = sorted(k for k, v in given.items() if k != "type" and k not in KIND_KEYS[kind] and v)
 	if foreign:
 		frappe.throw(
@@ -1772,13 +1799,11 @@ def _check_hook_fields(fields) -> None:
 			frappe.throw(_("Field name not allowed: {0}").format(str(field)[:64]))
 
 
-def _check_kind(kind, update: bool = False) -> None:
-	"""Refuse a trigger kind the builder does not write (state, app event, any other), and a
-	web call start on an update (see ``UPDATE_TRIGGERS``)."""
+def _check_kind(kind) -> None:
+	"""Refuse a trigger kind the builder does not write (state, app event, any other). A change of
+	a stored routine's kind to or from a web call is refused by ``_check_kind_kept``."""
 	if kind not in BUILDER_TRIGGERS:
 		frappe.throw(_(OTHER_TRIGGER_KIND))
-	if update and kind not in UPDATE_TRIGGERS:
-		frappe.throw(_(UPDATE_TO_WEBHOOK))
 
 
 def _trigger_values(trigger: dict) -> dict:
@@ -2136,6 +2161,7 @@ def _before_line(target) -> str:
 			"timezone": target.timezone,
 			"event_doctype": target.event_doctype,
 			"event": target.event,
+			"trigger_config": target.get("trigger_config"),
 		}
 	)
 	return f"{_count_words(count)}, {when}"

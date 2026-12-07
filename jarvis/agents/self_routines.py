@@ -94,6 +94,14 @@ MAIN_ROUTES = {
 	"run": MAIN_RUN,
 }
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
+# BO3 (live 2026-12-07): the agent told the person "an identical routine already exists, it is
+# running" of a routine that was off. Said once, in the list the model reads before it builds.
+LIST_NOTE = (
+	"A routine with on false is switched off and does not run. When the person asks for one like an "
+	"existing routine: if it is on, say so and ask if they want it changed; if it is off, offer to "
+	"change it (save_routine with routine) or to make a new one. Make a new one, with another title, "
+	"whenever they ask for one."
+)
 READ_WITH = "To read routines, call propose_routine with action {0}."
 CHANGE_WITH = "To do this, call save_routine with action {0}."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
@@ -245,7 +253,7 @@ def action_of(args) -> str | None:
 def read(action: str, routine=None) -> dict:
 	agent, user = chat_scope(action=action)
 	if action == "list":
-		return {"routines": list_routines(agent, user)}
+		return {"routines": list_routines(agent, user), "note": LIST_NOTE}
 	name = _own(agent, user, routine).name if routine else None
 	return {"runs": last_runs(agent, name)}
 

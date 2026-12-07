@@ -201,7 +201,7 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertEqual(len(self.steps_of(self.name)), 3)
 
 	def test_a_routine_started_another_way_is_not_changed_here(self):
-		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "webhook")
+		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "state_reached")
 		message = self.refused(
 			"save_routine", {"agent": self.agent.name, "routine": self.name, "steps": NOTE_STEPS}
 		)
@@ -601,7 +601,7 @@ class TestMainChatRefusalsTeachTheRoute(UpdateCase):
 		self.assertIn("propose_agent with no details", message)
 
 	def test_a_routine_started_another_way_says_where_to_change_it(self):
-		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "webhook")
+		frappe.db.set_value(ROUTINE, self.name, "trigger_type", "state_reached")
 		message = self.refused(
 			"save_routine", {"agent": self.agent.name, "routine": self.name, "ask_first": False}
 		)

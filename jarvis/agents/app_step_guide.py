@@ -94,7 +94,8 @@ STEPS = [
 GUIDE = {
 	"when": (
 		"The person wants something made from text that comes from outside: an order in a mail, a "
-		"web form, a message from an app. Use these steps, never a schedule that checks a mailbox."
+		"web form, a message from an app. Use these steps, never a schedule that checks a mailbox. "
+		"Build it now: never ask for a sample mail. The text comes later, when the web call is made."
 	),
 	"start": (
 		"Web call: trigger {type: 'webhook', fields: ['sender', 'subject', 'body']}. fields are the "
@@ -114,8 +115,18 @@ GUIDE = {
 		"DRAFT, and a routine that follows outside text always asks the person first on a card. "
 		"Use match_supplier and a Purchase Order the same way for a supplier's text. A Sales Order "
 		"needs defaults {delivery_date: '{{today+7}}'} and a Purchase Order {schedule_date: "
-		"'{{today+7}}'}, or ERPNext refuses the draft. Do not add erp.send_email, erp.update, or a "
-		"check of a mailbox."
+		"'{{today+7}}'}, or ERPNext refuses the draft; for stock items both also need set_warehouse "
+		"(see warehouse). Do not add erp.send_email, erp.update, or a check of a mailbox."
+	),
+	"warehouse": (
+		"A Sales Order of stock items needs defaults {set_warehouse: <a Warehouse>}, and a Purchase "
+		"Order needs it too: ERPNext refuses 'Source warehouse required' without one. The Warehouse "
+		"must belong to the same company as the order (the person's default company, or the "
+		"company in defaults). Look it up first with your read tools: Warehouse, filtered by "
+		"company and is_group 0, fields name and company. One Warehouse: use its exact name. "
+		"Several: ask the person which, once. Never guess a name, and never take one of another "
+		"company. Save refuses a fixed Warehouse or Company that does not exist or belongs to "
+		"another company."
 	),
 	"mail": (
 		"E-mail is not a mailbox check unless a mail app is connected to the agent (apps.connected "
@@ -147,6 +158,11 @@ GUIDE = {
 START_WEBHOOK = (
 	"Tell the person: open the agent, then its Routines, then this routine and How it starts, to get "
 	"its web address and secret. The secret shows only once. Then switch the routine on."
+)
+# BO4: a change of a saved web call routine keeps its secret and is saved off.
+KEPT_WEBHOOK = (
+	"This routine keeps its web address and its secret, so the sender needs no change. It is saved "
+	"switched off: after the person checks the change, they switch it on again."
 )
 ASKS_FIRST = (
 	"This routine follows text from outside, so it always asks the person first on a card. Offer "
@@ -200,12 +216,13 @@ def refusal_for(message: str, tool: str | None) -> str:
 	return f"{message} {hint}" if hint else message
 
 
-def notes(rows: list[dict], kind: str) -> list[str]:
-	"""The lines for the answer of a routine that starts by a web call (where its address is) or
-	that makes a change from text from outside (it asks first; when to offer no question)."""
+def notes(rows: list[dict], kind: str, update: bool = False) -> list[str]:
+	"""The lines for the answer of a routine that starts by a web call (where its address is, or
+	for a change of a saved one that it keeps its address and secret) or that makes a change from
+	text from outside (it asks first; when to offer no question)."""
 	out = []
 	if kind == "webhook":
-		out.append(_(START_WEBHOOK))
+		out.append(_(KEPT_WEBHOOK if update else START_WEBHOOK))
 	if _follows_outside_text(rows, kind):
 		out.append(_(ASKS_FIRST))
 	return out
