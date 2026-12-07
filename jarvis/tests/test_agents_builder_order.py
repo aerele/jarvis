@@ -232,7 +232,7 @@ class TestAWhenAskIsNotSearchedFirst(FrappeTestCase):
 
 		body = (base_skills.DIR / "missing-facts" / "SKILL.md").read_text(encoding="utf-8")
 		self.assertIn("never search mail, apps or records for an example", body)
-		self.assertIn('Not for a "when X happens, do Y" ask', body)
+		self.assertIn('Do not look for an example for a "when X happens, do Y" ask', body)
 
 	def test_the_guide_says_no_search_for_a_sample(self):
 		self.assertIn("never search a mailbox, an app or records for one", app_step_guide.GUIDE["when"])

@@ -15,7 +15,7 @@ Before you ask, check what you already have:
 1. The request and the earlier messages in this chat.
 2. The context line (date, company, fiscal year, formats).
 3. Your instructions and company notes.
-4. The records you can read. One quick look is better than a question. (Not for a "when X happens, do Y" ask: that is a routine, see the last row below.)
+4. The records you can read. One quick look is better than a question. (Do not look for an example for a "when X happens, do Y" ask: that is a routine, see the last row below.)
 
 ## Then decide
 
