@@ -522,14 +522,11 @@ def _has_answered_history(conversation: str, below_seq: int) -> bool:
 
 
 def _newest_compaction_id(entries: list) -> str:
-	try:
-		from jarvis.chat.runtime_profile import get_profile
+	from jarvis.chat.runtime_profile import get_profile
 
-		key = get_profile().message_metadata_key
-	except Exception:
-		key = "__openclaw"  # the runtime's metadata key on every supported version
+	key = get_profile().message_metadata_key  # raising means no hint (plan_hint fails open)
 	for entry in reversed(entries):
-		meta = entry.get(key) or entry.get("__openclaw") or {}
+		meta = entry.get(key) or {}
 		if isinstance(meta, dict) and meta.get("kind") == "compaction" and meta.get("id"):
 			return str(meta["id"])[:200]
 	return ""

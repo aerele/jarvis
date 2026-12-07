@@ -23,7 +23,10 @@ def setUpModule():
 
 
 def _compaction(cid: str) -> dict:
-	return {"role": "system", "content": "[Compaction]", "__openclaw": {"kind": "compaction", "id": cid}}
+	from jarvis.chat.runtime_profile import get_profile
+
+	key = get_profile().message_metadata_key
+	return {"role": "system", "content": "[Compaction]", key: {"kind": "compaction", "id": cid}}
 
 
 class HintCase(FrappeTestCase):
