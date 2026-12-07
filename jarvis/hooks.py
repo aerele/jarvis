@@ -282,6 +282,9 @@ after_migrate = [
 	# Holiday touch: rotate the cache generation so a release's matcher fixes apply at once
 	# (migrate clears the cache but not the persistent jarvis:holiday: prefix). Never raises.
 	"jarvis.holiday_touch.cache.on_after_migrate",
+	# Shipped site templates (TPL-2 S5): import jarvis/agents/agent_templates/*.json as read-only
+	# aerele.<slug> rows. A fault is logged, never raised. install.after_install runs it too.
+	"jarvis.agents.site_templates.shipped.after_migrate",
 ]
 
 # Scheduled Tasks

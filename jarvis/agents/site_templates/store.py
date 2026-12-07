@@ -284,7 +284,7 @@ def foreign_templates(template_ids, user: str) -> set[str]:
 			for row in frappe.get_all(
 				TEMPLATE,
 				filters={"template_id": ["in", sorted(todo_t)]},
-				fields=["template_id", "owner", "source_agent"],
+				fields=["template_id", "owner", "source_agent", "origin"],
 			):
 				templates[row.template_id] = row
 			for tid in todo_t:
@@ -317,7 +317,9 @@ def foreign_templates(template_ids, user: str) -> set[str]:
 		if tid in seen:
 			return True  # a loop adds nothing foreign; the rest of the chain decides
 		row = templates.get(tid)
-		ok = bool(row) and row.owner == user and bool(row.source_agent)
+		# A shipped (Aerele) template is never a person's own text, whoever owns the row: only
+		# a row stored as a Site template can be (an empty or unknown origin fails closed).
+		ok = bool(row) and row.origin == ORIGIN_SITE and row.owner == user and bool(row.source_agent)
 		if ok:
 			source = agents.get(row.source_agent)
 			ok = bool(source) and source.owner == user
@@ -515,9 +517,11 @@ def findings(snapshot: dict, template_name: str = "", summary: str = "", private
 	return strip.problems_of(snapshot) + strip.portable_findings(texts, private_names)
 
 
-def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "") -> None:
+def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "", private_names=None) -> None:
 	"""Refuse a snapshot that breaks a cap, a shape or a placeholder rule, or that has any
-	finding (strict). ``snapshot`` has passed ``strip.clean``."""
+	finding (strict). ``snapshot`` has passed ``strip.clean``. ``private_names``: the real names
+	of the site for the portable check (None = read them from the site; the shipped import
+	passes ``[]``, as Aerele's text holds no name of the site it lands on)."""
 	size = len(strip.canonical(snapshot).encode())
 	if size > MAX_SNAPSHOT_BYTES:
 		frappe.throw(
@@ -534,7 +538,7 @@ def check_snapshot(snapshot: dict, template_name: str = "", summary: str = "") -
 	_check_question_places(snapshot)
 	_check_text_slots(snapshot)
 	_check_routines(snapshot.get("routines") or [], snapshot.get("questions") or [])
-	found = findings(snapshot, template_name, summary)
+	found = findings(snapshot, template_name, summary, private_names)
 	if found:
 		frappe.throw(
 			_("Fix the template before you save it ({0} to fix). First: {1}").format(
