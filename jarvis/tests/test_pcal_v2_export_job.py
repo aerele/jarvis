@@ -608,7 +608,9 @@ class TestExportWorker(_FileCase, TestCase):
 		for doctypes in ((PI, JE), (PI,)):
 			with self.subTest(doctypes=doctypes):
 				self.types.return_value = [frappe._dict(voucher_type=doctype) for doctype in doctypes]
-				self.control.fetchmany.side_effect = self.one_chunk(_row("PI-visible"), _row("JE-hidden", JE))
+				self.control.fetchmany.side_effect = (
+					self.one_chunk(_row("PI-visible"), _row("JE-hidden", JE)) * 2
+				)
 				self.can_export.reset_mock()
 				with patch.object(
 					pcal_gate, "visible", side_effect=lambda _, names: (set(names) - {"JE-hidden"}, False)
@@ -621,17 +623,65 @@ class TestExportWorker(_FileCase, TestCase):
 				self.assertEqual(row[0], "PI-visible")
 				self.can_export.assert_called_once_with(PI)
 
+	def test_restricted_export_sort_ignores_hidden_types(self):
+		self.route.return_value = False, ["row_scope"]
+		self.args.update(sort="party", order="desc")
+		self.types.return_value = [frappe._dict(voucher_type=doctype) for doctype in (PI, JE)]
+		self.hidden.return_value = {"party": [JE]}
+		self.control.fetchmany.side_effect = self.one_chunk(_row("PI-visible"), _row("JE-hidden", JE)) * 2
+		with (
+			patch.object(
+				pcal_gate, "visible", side_effect=lambda _, names: (set(names) - {"JE-hidden"}, False)
+			),
+			patch.object(masks, "effective_sort", wraps=masks.effective_sort) as effective_sort,
+		):
+			export_id = self.run_export()
+		self.assertEqual(self.read(export_id, "state"), "complete")
+		effective_sort.assert_called_once()
+		self.assertEqual(effective_sort.call_args.args[:4], ("party", "desc", {}, {PI}))
+		self.hidden.assert_any_call(self.gate, "Payable", [PI])
+		self.can_export.assert_called_once_with(PI)
+
 	def test_restricted_visible_journal_without_export_permission_fails(self):
 		self.route.return_value = False, ["row_scope"]
 		self.types.return_value = [frappe._dict(voucher_type=JE)]
 		self.can_export.side_effect = lambda doctype: doctype != JE
-		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-visible", JE))
+		self.control.fetchmany.side_effect = self.one_chunk(_row("JE-visible", JE)) * 2
 		with patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)) as visible:
 			export_id = self.run_export()
 		self.assert_failed(export_id, "export_not_permitted")
 		visible.assert_any_call(JE, {"JE-visible"})
-		self.can_export.assert_called_once_with(JE)
+		self.assertEqual(self.can_export.call_args_list, [call(PI), call(JE)])
 		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_restricted_empty_export_requires_invoice_export_permission(self):
+		self.route.return_value = False, ["row_scope"]
+		self.control.fetchmany.side_effect = [[], []]
+		self.can_export.return_value = False
+		self.assert_failed(self.run_export(), "export_not_permitted")
+		self.can_export.assert_called_once_with(PI)
+		self.control.fetchmany.assert_not_called()
+		self.assertEqual(list(self.temp_stage.iterdir()), [])
+
+	def test_restricted_export_checks_heartbeat_during_prescan(self):
+		self.route.return_value = False, ["row_scope"]
+		self.control.fetchmany.side_effect = [[_row("PI-first")], [_row("PI-next")], []]
+		args = validate("export_list", **self.args)
+		with (
+			patch.object(export_job, "_Heartbeat") as heartbeat,
+			patch.object(export_job._ExportRun, "_write_csv") as write_csv,
+			patch.object(
+				restricted, "visible_rows", side_effect=lambda _company, _side, batch, _scope: (batch, False)
+			),
+		):
+			heartbeat.return_value.check.side_effect = [None, export_job._StopRun]
+			run = export_job._ExportRun("pcx-0000000000000001", self.user)
+			run.company = self.company
+			with self.assertRaises(export_job._StopRun):
+				run.write(args, 1)
+		self.assertEqual(heartbeat.return_value.check.call_args_list, [call(), call()])
+		self.assertEqual(self.control.fetchmany.call_args_list, [call(constants.EXPORT_CHUNK)] * 2)
+		write_csv.assert_not_called()
 
 	def test_two_exports_same_slug_distinct_files(self):
 		first = self.path_for(self.run_export())
@@ -787,7 +837,7 @@ class TestExportWorker(_FileCase, TestCase):
 		scope = restricted.SalesPersonScope(frozenset({"visible"}), frozenset())
 		row = _row("SI-visible", "Sales Invoice", party="visible", party_type="Customer")
 		hidden_row = _row("SI-hidden", "Sales Invoice", party="hidden", party_type="Customer")
-		self.control.fetchmany.side_effect = self.one_chunk(row, hidden_row)
+		self.control.fetchmany.side_effect = self.one_chunk(row, hidden_row) * 2
 		with (
 			patch.object(restricted, "sales_person_scope", return_value=scope) as sales_scope,
 			patch.object(pcal_gate, "visible", side_effect=lambda _, names: (set(names), False)),

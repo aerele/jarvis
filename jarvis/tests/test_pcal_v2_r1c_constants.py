@@ -49,7 +49,9 @@ class TestR1cConstants(TestCase):
 			"HEARTBEAT_EVERY_S": 60,
 			"BUILD_STALE": timedelta(minutes=20),
 			"BUILD_PENDING_TTL_S": 6 * 3600,
+			"BUILD_DISPATCH_GRACE_S": 30,
 			"PARITY_TRIES_MAX": 3,
+			"WRITER_RETRY_FOR_S": 1800,
 			"SITE_BUILDS": 1,
 			"BUILD_FAIL_BACKOFF": timedelta(hours=24),
 			"BUILD_RECOVERIES_MAX": 2,
@@ -57,9 +59,12 @@ class TestR1cConstants(TestCase):
 			"TURN_OWNER_TTL_S": 240,
 			"ACTIVE_FOR": timedelta(days=7),
 			"JANITOR_MIN_AGE": timedelta(hours=1),
+			"PARITY_DUE_AFTER": timedelta(days=6),
+			"PARITY_CATCHUP_AFTER": timedelta(days=8),
 			"PARITY_RANDOM_DUE_MONTHS": 2,
 			"PARITY_ROTATING_MONTHS": 12,
 			"FLIP_STALL_TURNS": 2,
+			"FLIP_MISS_TTL_S": 1200,
 			"FLIP_BACKOFF_S": (1, 2, 4),
 			"REPOST_WINDOW": timedelta(hours=2),
 			"COMPACT_FACTOR": 2,
@@ -138,6 +143,8 @@ class TestR1cConstants(TestCase):
 			"duck_lease_full",
 			"duck_lock_error",
 			"duck_read_error",
+			"duck_parity_retry_expired",
+			"duck_publish_retry_expired",
 		}
 		self.assertSetEqual({kind for kind in metrics.ALERT_KINDS if kind.startswith("duck_")}, expected)
 

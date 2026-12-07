@@ -45,7 +45,7 @@ def currency_block(code: str) -> dict:
 		show_symbol=not format_rules.hide_symbol(
 			frappe.defaults.get_global_default("hide_currency_symbol"), frappe_major=major
 		),
-		currency_precision=frappe.db.get_default("currency_precision"),
+		currency_precision=voucher_build._configured_precision(),
 	)
 
 

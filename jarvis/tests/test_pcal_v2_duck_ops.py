@@ -51,6 +51,21 @@ class TestDuckRunbook(TestCase):
 				self.assertIn(f"| `{code}` |", runbook)
 		self.assertIn('frappe.cache.execute_command("DEL", host_split_key("READER_HOST"))', runbook)
 
+	def test_runbook_describes_duck_retry_deadline_and_parity_cadence(self):
+		runbook = RUNBOOK.read_text(encoding="utf-8").split("## Payment Calendar v2 runbook", 1)[1]
+		for text in (
+			"`duck_pending`",
+			"`retry_expired`",
+			"`WRITER_RETRY_FOR_S` (1800 s)",
+			"at least 6 days old",
+			"at least 8 days old",
+			"| `duck_parity_retry_expired` |",
+			"| `duck_publish_retry_expired` |",
+		):
+			with self.subTest(text=text):
+				self.assertIn(text, runbook)
+		self.assertIn("schedule_idx_duplicate", runbook.split("| `duck_unusable` |", 1)[1].splitlines()[0])
+
 	def test_runbook_removes_duckdb_files_before_revert(self):
 		revert = RUNBOOK.read_text(encoding="utf-8").split("### Revert R1c", 1)[1]
 		remove_at = revert.index('rm -r -- "')
@@ -348,6 +363,25 @@ class TestDuckOps(TestCase):
 			with patch.object(jobs, "_restore", side_effect=lambda *args: frappe.db.commit() or "started"):
 				self.assertEqual(jobs.restore(self.company, "nonce", "host"), "started")
 			self.assertEqual(order.mock_calls, [call.commit(), call.rollback(), call.flush()])
+
+	def test_scheduled_error_titles_have_prefix(self):
+		with (
+			patch.object(gate, "stopped", return_value=False),
+			patch.object(gate, "site_ok", return_value=(True, None)),
+			patch.object(frappe.db, "sql", return_value=[(self.company,)]),
+			patch.object(build, "_committed", side_effect=ValueError(self.company)),
+			patch.object(frappe, "log_error") as log,
+		):
+			for job, operation in (
+				(jobs.scheduled_turns, "duck_scheduled_turns"),
+				(parity.weekly, "duck_parity_weekly"),
+			):
+				with self.subTest(operation=operation):
+					log.reset_mock()
+					job()
+					log.assert_called_once()
+					self.assertEqual(log.call_args.kwargs["title"], f"jarvis.payment_calendar.{operation}")
+					self.assertNotIn(self.company, log.call_args.kwargs["message"])
 
 	def _restore_fixtures(self):
 		self._delete_fixtures()

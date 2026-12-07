@@ -9,11 +9,11 @@ from jarvis.payment_calendar.v2.args import validate
 from jarvis.payment_calendar.v2.errors import InvalidRequest
 
 _LEGACY_FIELDS = {"company", "accounts"}
-_STORED_FIELDS = {"company", "basis", "amountBasis", "currency"}
+_STORED_FIELDS = {"company", "basis", "amountBasis", "currency", "accounts"}
 
 
 def normalize(value) -> dict | None:
-	"""Return the canonical storage shape, with defaults for older settings."""
+	"""Normalize v2 selections with defaults for older settings."""
 	value = decode(value)
 	if value is None:
 		return None
@@ -62,9 +62,22 @@ def save(company, view, amount_basis, currency) -> dict:
 	permissions.require_company(company)
 	value = normalize({"company": company, "basis": view, "amountBasis": amount_basis, "currency": currency})
 	doc = get_or_create_user_settings(frappe.session.user)
+	value["accounts"] = legacy_accounts(doc.get(preferences.FIELD), value["company"])
 	doc.set(preferences.FIELD, json.dumps(value, separators=(",", ":")))
 	doc.save()
 	return _wire(value)
+
+
+def legacy_accounts(value, company) -> list[str]:
+	"""Keep the stored v1 accounts for the selected company."""
+	try:
+		stored = decode(value)
+	except frappe.ValidationError:
+		return []
+	accounts = stored.get("accounts") if stored and stored.get("company") == company else None
+	if isinstance(accounts, list) and len(accounts) <= 50 and all(isinstance(item, str) for item in accounts):
+		return accounts
+	return []
 
 
 def decode(value):

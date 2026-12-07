@@ -13,7 +13,8 @@ from unittest.mock import patch
 from jarvis.payment_calendar.v2.constants import SCHEMA, SCHEMA_METHODS
 from jarvis.tests import pcal_v2_contract as contract
 
-_FIXTURE_PATH = Path(__file__).resolve().parents[2] / "frontend/src/api/paymentCalendarV2Fixtures.json"
+_ROOT = Path(__file__).resolve().parents[2]
+_FIXTURE_PATH = _ROOT / "frontend/src/api/paymentCalendarV2Fixtures.json"
 _SIDES = ("payable", "receivable")
 _BUCKETS = ("overdue", "this_month", "after_this_month", "no_due_date")
 
@@ -29,8 +30,12 @@ class TestContractLoader(TestCase):
 	def test_pinned_sha256(self):
 		self.assertEqual(
 			sha256(_FIXTURE_PATH.read_bytes()).hexdigest(),
-			"3cb66c7af003ff432afa2d11b2e3e0a016cc7bc83a7d9798169d3c46c137dcad",
+			"d3127f298e71449827e704563dcae46903d438540e735704d63853e560e334f6",
 		)
+
+	def test_duckdb_declared_with_frappe_range(self):
+		config = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+		self.assertIn('"duckdb~=1.4.3",', (line.strip() for line in config.splitlines()))
 
 	def test_every_overlay_resolves(self):
 		for fid, fixture in contract.load().items():

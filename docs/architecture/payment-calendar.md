@@ -2059,6 +2059,11 @@ under the row lock for a new activity stamp or a live page-open claim. It skips 
 continues with the next candidates. A reopen after 7 days
 idle requests a reconcile first. A reopen after a retention drop starts a first fill.
 
+`pcal_parity_due` checks active companies daily. A pair is due on its company weekday if its last
+parity check is at least 6 days old. When the check is at least 8 days old, the pair is due on any
+day. A pair with no parity timestamp is due on its company weekday and is visited before dated
+checks.
+
 #### Recovery triggers
 
 Jobs use stored timestamps to find due work. Frappe runs a missed cron once when the scheduler comes
@@ -2136,7 +2141,8 @@ bench set-config -g pcal_duckdb_disabled None
   emits `rebuild_failed reason=auto_retry`. Check that the resumed slice advances. If a queued chain
   job stopped at the gate and left a `chain_stopped` marker, its next resume uses no resume count.
 - **Stale DuckDB build.** Check `duck_build_status`, `duck_build_progress` and the job recorded in
-  `duck_pending`. A QUEUED or STARTED continuation is alive. If the job is gone and the heartbeat
+  `duck_pending`. A QUEUED or STARTED continuation is alive. A writer retry has a 30 s grace period
+  while the job is sent to RQ. If the job is gone and the heartbeat
   is stale, check the `long` worker and the file volume. After you restore them, allow `pcal_duck_turns`
   to run or reopen the page to request `recover_if_stale` through the recovery job. If the build
   failed, allow `BUILD_FAIL_BACKOFF` (24 h) for an automatic start. Reads use MariaDB when the pair
@@ -2464,11 +2470,16 @@ In Jarvis Payment Calendar Index State, compare `duck_bytes` with `duck_publishe
 file size and growth. Compare `duck_caught_up_at` with the current time to check age. Use turn
 outcomes and the company Redis key `duck_flip_misses` to check retries and consecutive misses.
 Use `duck_build_progress` and `duck_build_status` to check a build. A successful flip clears the
-miss count.
+miss count. The count also expires after 20 minutes without a new miss.
+
+Parity and publish carry the same writer retry deadline across their retries. The first attempt sets
+the deadline to `WRITER_RETRY_FOR_S` (1800 s) from its start. At the deadline the job returns
+`retry_expired`, queues its expiry alert and ends the retry chain. Publish releases its bench slot.
+Any verifying candidate then follows [stale build recovery](#recover-a-build).
 
 | Alert kind | Action |
 | --- | --- |
-| `duck_unusable` | Check `duck_pair_status`, `duck_reason` and the related alert before you rebuild. |
+| `duck_unusable` | Check `duck_pair_status`, `duck_reason` and the related alert before you rebuild. A refresh with duplicate Payment Schedule row indices marks the pair unusable with `schedule_idx_duplicate`. Check for two schedule rows with the same `idx` on one invoice. |
 | `duck_flip_stalled` | Check the turn retry outcomes and lock activity. Run a turn after the lock becomes available. |
 | `duck_low_disk` | Free space on the volume that contains the files and spill directory. Run the job again. |
 | `duck_parity` | Check the difference against MariaDB and start a manual build. Include any direct Payment Schedule edits in the check. |
@@ -2481,6 +2492,8 @@ miss count.
 | `duck_lease_full` | Check cache Redis and concurrent reads on the host. Check the related request times if all reader leases stay in use. |
 | `duck_lock_error` | Check the file reader and writer activity. Let the current job finish before you run a turn. |
 | `duck_read_error` | Check the Error Log and the directory ownership and access mode. Set the site stop key if the error repeats. |
+| `duck_parity_retry_expired` | Check for long waits on the company writer lock. After the lock clears, allow a candidate to recover or run an active parity check by hand. |
+| `duck_publish_retry_expired` | Check for long waits on the company writer lock. After the lock clears, check that stale build recovery resumes the candidate. |
 
 After you correct the volume, open `bench --site "$SITE" console`. Replace `READER_HOST` with the
 hostname of the affected reader. The key is `jpcal2:duck_host_split:<reader-host>` with the site's

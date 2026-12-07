@@ -1,4 +1,3 @@
-# PLAN-QUESTION: D4 owns changes.turn_watermark. D3 puts the R1a watermark and clock fallback in source.
 # PLAN-QUESTION: D6 owns parity results. D3 tests the publish handoff and a committed active failure.
 # PLAN-QUESTION: After recovery, record progress in the first batch's heartbeat before the next stop check.
 """R1c-AC62. The job and lock paths use committed rows on the disposable calendar test site."""
@@ -8,7 +7,7 @@ import json
 import multiprocessing
 import os
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -24,7 +23,7 @@ from frappe.installer import update_site_config
 from redis.exceptions import RedisError
 
 from jarvis.payment_calendar import read_log
-from jarvis.payment_calendar.duck import build, constants, files, gate, jobs, parity, read, source
+from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read, source
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.open_index import change_sources, keys, state
@@ -74,7 +73,7 @@ def _freeze_time(moment):
 	clock = Mock(return_value=moment)
 	with (
 		patch.object(build, "now_datetime", clock),
-		patch.object(source, "now_datetime", clock),
+		patch.object(changes, "now_datetime", clock),
 		patch.object(change_sources, "now_datetime", clock),
 	):
 		yield clock
@@ -106,6 +105,66 @@ def _paused_slice(site, sites_path, root, company, build_id, committed, resume):
 			build.run_build_slice(company, build_id)
 	finally:
 		frappe.destroy()
+
+
+class TestDuckRetryHandoff(TestCase):
+	def test_recovery_keeps_candidate_between_remember_and_dispatch(self):
+		company, build_id = "company", "candidate"
+		row = SimpleNamespace(
+			duck_build_status="verifying",
+			duck_build_id=build_id,
+			duck_build_heartbeat=NOW - 2 * constants.BUILD_STALE,
+			duck_build_recoveries=constants.BUILD_RECOVERIES_MAX,
+		)
+		pending_key = (company, "duck_pending", build_id)
+		values = {}
+		clock = 0
+
+		def redis_command(command, key, *args):
+			if command == "SET":
+				value, mode, ttl = args
+				self.assertEqual(mode, "EX")
+				values[key] = (value, clock + ttl)
+				return True
+			self.assertEqual(command, "GET")
+			value, expires = values.get(key, (None, 0))
+			return value if clock < expires else None
+
+		def dispatch(*args, job_id, **kwargs):
+			self.assertEqual(jobs.pending_build_job_id(company, build_id), job_id)
+			self.assertEqual(build.recover_if_stale(company, row), "running")
+			return True
+
+		retry = {"build_id": build_id, "delay_s": 15, "retry_until": 2800}
+		for enqueue, args, identity in (
+			(jobs.enqueue_publish, (company,), {"checked_nonce": "nonce"}),
+			(jobs.enqueue_parity, (company, "candidate"), {"name": "file", "nonce": "nonce"}),
+		):
+			with (
+				self.subTest(enqueue=enqueue.__name__),
+				patch.object(frappe, "cache", Mock(execute_command=redis_command)),
+				patch.object(keys, "key", side_effect=lambda *parts: parts),
+				patch.object(build, "now_datetime", return_value=NOW),
+				patch.object(build, "_job_transaction", side_effect=nullcontext),
+				patch.object(build, "_can_write", return_value=True),
+				patch.object(switches, "chain_stopped", return_value=False),
+				patch.object(build, "_fail_stale", return_value="failed") as fail,
+				patch.object(jobs.index_jobs, "check_backlog"),
+				patch.object(jobs.index_jobs, "chain_job_status", return_value=None) as status,
+				patch.object(jobs.index_jobs, "_dispatch", side_effect=dispatch),
+				patch.object(bench_slots, "renew"),
+			):
+				values.clear()
+				clock = 0
+				self.assertTrue(enqueue(*args, **identity, **retry))
+				fail.assert_not_called()
+				status.return_value = "finished"
+				self.assertFalse(build.alive(company, row, NOW))
+				status.return_value = None
+				clock = 60
+				self.assertIsNotNone(redis_command("GET", pending_key))
+				self.assertEqual(build.recover_if_stale(company, row), "failed")
+				fail.assert_called_once_with(company, row)
 
 
 class TestDuckBuild(JobsInTest, TestCase):
@@ -293,7 +352,7 @@ class TestDuckBuild(JobsInTest, TestCase):
 
 	def _publish(self, row):
 		self.addCleanup(
-			frappe.cache.execute_command, "DEL", keys.key(row.company, "duck_build_retry", row.duck_build_id)
+			frappe.cache.execute_command, "DEL", keys.key(row.company, "duck_pending", row.duck_build_id)
 		)
 		return build.publish(row.company, row.duck_build_id, row.duck_build_nonce)
 
@@ -702,9 +761,6 @@ class TestDuckBuild(JobsInTest, TestCase):
 
 	def test_duck_parity_retry_is_alive_and_checked_for_backlog_after_memo_expires(self):
 		row = self._verify()
-		self.addCleanup(
-			frappe.cache.execute_command, "DEL", keys.key(self.company, "duck_build_retry", row.duck_build_id)
-		)
 		with _freeze_time(NOW):
 			row = self._expire(row)
 			for _ in range(2):
@@ -716,7 +772,7 @@ class TestDuckBuild(JobsInTest, TestCase):
 						nonce=row.duck_build_nonce,
 						build_id=row.duck_build_id,
 						delay_s=jobs.PARITY_RETRY_DELAY_S,
-						writer_retry=True,
+						retry_until=2800,
 					)
 				)
 			first, second = self.enqueue.call_args_list[-2:]
@@ -724,7 +780,6 @@ class TestDuckBuild(JobsInTest, TestCase):
 			self.assertNotEqual(first.kwargs["job_id"], job_id)
 			self.assertEqual(jobs.pending_build_job_id(self.company, row.duck_build_id), job_id)
 			with (
-				patch.object(jobs, "build_retry_pending", return_value=False),
 				patch.object(jobs, "now_datetime", return_value=NOW),
 				patch.object(jobs.index_jobs, "check_backlog") as backlog,
 				patch.object(
@@ -897,16 +952,13 @@ class TestDuckBuild(JobsInTest, TestCase):
 		self.assertEqual(jobs.pending_build_job_id(self.company, row.duck_build_id), job_id)
 		with _freeze_time(NOW):
 			stale = self._expire(row)
-			self.assertEqual(build.recover_if_stale(self.company, stale), "running")
-			with (
-				patch.object(jobs, "build_retry_pending", return_value=False),
-				patch.object(
-					jobs.index_jobs,
-					"chain_job_status",
-					side_effect=lambda id_: "queued" if id_ == job_id else None,
-				),
-			):
+			with patch.object(
+				jobs.index_jobs,
+				"chain_job_status",
+				side_effect=lambda pending_id: "queued" if pending_id == job_id else None,
+			) as status:
 				self.assertEqual(build.recover_if_stale(self.company, stale), "running")
+		status.assert_called_once_with(job_id)
 		self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
 		self.assertIsNone(self._row().duck_build_failed_at)
 		with patch.object(build, "sleep") as pause:
@@ -916,10 +968,67 @@ class TestDuckBuild(JobsInTest, TestCase):
 					build_id=row.duck_build_id,
 					checked_nonce=row.duck_build_nonce,
 					delay_s=kwargs["delay_s"],
+					retry_until=kwargs["retry_until"],
 				),
 				"published",
 			)
 		pause.assert_called_once_with(kwargs["delay_s"])
+
+	def test_publish_writer_retry_stops_after_deadline(self):
+		row = self._verify()
+		clock = Mock(return_value=1000)
+		self.enqueue.reset_mock()
+		with (
+			patch.object(build, "time", clock),
+			patch.object(build, "writer_lock", side_effect=WriterBusy()),
+			patch.object(build, "sleep"),
+		):
+			self.assertEqual(self._publish(row), "retry")
+			first = self.enqueue.call_args
+			retry = {
+				key: first.kwargs[key]
+				for key in ("company", "build_id", "checked_nonce", "delay_s", "retry_until")
+			}
+			self.assertEqual(retry["retry_until"], 2800)
+			run = frappe.get_attr(first.args[0])
+			clock.return_value = 2000
+			self.assertEqual(run(**retry), "retry")
+			second = self.enqueue.call_args
+			self.assertEqual(second.kwargs["retry_until"], retry["retry_until"])
+			self.assertNotEqual(first.kwargs["job_id"], second.kwargs["job_id"])
+			self.assertEqual(
+				jobs.pending_build_job_id(self.company, row.duck_build_id), second.kwargs["job_id"]
+			)
+			self.assertTrue(bench_slots.renew(self.company, "duck"))
+			clock.side_effect = (2799, 2801)
+			self.assertEqual(run(**retry), "retry_expired")
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.alert.assert_called_once_with(
+			"duck_publish_retry_expired", self.company, "publish writer retry expired"
+		)
+		self.assertFalse(bench_slots.renew(self.company, "duck"))
+		with (
+			_freeze_time(NOW),
+			patch.object(jobs.index_jobs, "chain_job_status", return_value="finished"),
+		):
+			self.assertEqual(build.recover_if_stale(self.company, self._expire(row)), "resumed")
+
+	def test_publish_retry_already_expired_releases_slot_without_claiming(self):
+		row = self._verify()
+		self.assertTrue(bench_slots.renew(self.company, "duck"))
+		self.enqueue.reset_mock()
+		with (
+			patch.object(build, "time", return_value=2800),
+			patch.object(bench_slots, "claim") as claim,
+		):
+			outcome = build.publish(self.company, row.duck_build_id, row.duck_build_nonce, retry_until=2800)
+		self.assertEqual(outcome, "retry_expired")
+		claim.assert_not_called()
+		self.enqueue.assert_not_called()
+		self.assertFalse(bench_slots.renew(self.company, "duck"))
+		self.alert.assert_called_once_with(
+			"duck_publish_retry_expired", self.company, "publish writer retry expired"
+		)
 
 	def test_slices_use_captured_p_settings_change_between_slices(self):
 		with patch.object(gate, "identity", side_effect=lambda *args: replace(self._identity(*args), p=0)):

@@ -180,7 +180,12 @@ def _read_current(gate, args, side, invoice, allowed, version):
 
 	read = lists._ListRead(args, snap)
 	budget = constants.SYNC_ROWS_MAX
-	if read.examined_bound(budget) > budget:
+	try:
+		if read.examined_bound(budget) > budget:
+			return None, 0, version
+	except Exception as exc:
+		if not lists.statement_timeout(exc):
+			raise
 		return None, 0, version
 
 	voucher_types = _select_for_inline_export(source.voucher_types_sql, source.params)

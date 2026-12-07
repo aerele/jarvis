@@ -16,7 +16,7 @@ import frappe
 from frappe import deferred_insert
 from frappe.installer import update_site_config
 
-from jarvis.payment_calendar import redis_slots
+from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, refresh, source
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
@@ -177,6 +177,7 @@ class TestDuckRefresh(JobsInTest, TestCase):
 		self.scan = self.patch(changes, "changed_set", Mock(return_value=frozenset()))
 		self.measure = self.patch(changes, "turn_watermark", Mock(return_value=W1))
 		self.enqueue = self.patch(frappe, "enqueue", Mock(return_value="job"))
+		self.actual_queue_alert = metrics.queue_alert
 		self.alert = self.patch(metrics, "queue_alert", Mock())
 		self.actual_start_build = build.start_build
 		self.start = self.patch(build, "start_build", Mock(return_value="started"))
@@ -569,6 +570,45 @@ class TestDuckRefresh(JobsInTest, TestCase):
 		self.assertEqual(self.turn(), "flipped")
 		self.assertIsNone(frappe.cache.execute_command("GET", self.misses))
 		self.assertTrue(usable().ok)
+
+	def test_flip_miss_counter_expires(self):
+		refresh._flip_missed(self.company)
+		self.assertEqual(frappe.cache.execute_command("GET", self.misses), b"1")
+		ttl = frappe.cache.execute_command("TTL", self.misses)
+		tick_s = 8 * 60  # Worst scheduled gap on v16.
+		self.assertGreater(ttl, tick_s * constants.FLIP_STALL_TURNS)
+		self.assertLessEqual(ttl, 20 * 60)
+		# Advance the Redis expiry by one tick without waiting.
+		frappe.cache.execute_command("EXPIRE", self.misses, ttl - tick_s)
+		self.assertEqual(frappe.cache.execute_command("GET", self.misses), b"1")
+		refresh._flip_missed(self.company)
+		self.assertEqual(frappe.cache.execute_command("GET", self.misses), b"2")
+		self.assertGreater(frappe.cache.execute_command("TTL", self.misses), ttl - tick_s)
+		self.alert.assert_called_once_with("duck_flip_stalled", self.company, "duck_turn")
+
+	def test_turn_duplicate_schedule_idx_marks_unusable_once(self):
+		self.pair()
+		digest = read_log.company_digest(self.company)
+		window = read_log._window_key("pcal2:duck_unusable", digest)
+		self.addCleanup(frappe.cache.delete, window)
+		self.alert.side_effect = self.actual_queue_alert
+		with (
+			patch.object(source, "invoices", side_effect=source.DuplicateScheduleIndex),
+			patch.object(frappe, "log_error") as log,
+		):
+			for attempt in range(2):
+				if attempt:
+					_update(STATE_TABLE, self.company, duck_pair_status="ready")
+				self.assertEqual(self.turn((AR, self.first)), "unusable")
+				row = self.row()
+				self.assertEqual(
+					(row.duck_pair_status, row.duck_reason), ("unusable", "schedule_idx_duplicate")
+				)
+				self.assertEqual(row.duck_active, "a")
+		log.assert_called_once_with(
+			title=metrics.error_title("duck_unusable"), message=f"company={digest} schedule_idx_duplicate"
+		)
+		self.enqueue.assert_not_called()
 
 	def test_empty_turn_still_flips(self):
 		self.pair()

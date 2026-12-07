@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import frappe
 
-from jarvis.payment_calendar.duck import changes, gate
+from jarvis.payment_calendar.duck import changes, gate, source
 from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.open_index import change_sources, jobs
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
@@ -22,6 +22,25 @@ SI, PI = "Sales Invoice", "Purchase Invoice"
 AR, AP = "Receivable", "Payable"
 NOW = datetime(2097, 1, 2, 12)
 BEFORE = NOW - timedelta(hours=1)
+
+
+class TestDuckChangeLimits(TestCase):
+	def test_job_count_timeout_reraises(self):
+		meter = RowMeter(None)
+		scan = changes._Scan("fixture", NOW, 20, meter, None)
+		with self.assertRaises(frappe.QueryTimeoutError), scan._charge_on_timeout(10):
+			raise frappe.QueryTimeoutError
+		self.assertEqual(meter.spent, 0)
+
+	def test_request_count_timeout_still_overflow(self):
+		meter = RowMeter(100)
+		scan = changes._Scan("fixture", NOW, 20, meter, 10)
+		with self.assertRaises(changes.Overflow), scan._charge_on_timeout(10):
+			raise frappe.QueryTimeoutError
+		self.assertEqual(meter.spent, 10)
+
+	def test_one_turn_watermark(self):
+		self.assertIs(source.turn_watermark, changes.turn_watermark)
 
 
 class TestDuckChanges(TestCase):

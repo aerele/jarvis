@@ -13,8 +13,8 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq.job import JobStatus
 
+from jarvis.payment_calendar.open_index import book_month, metrics, rebuild
 from jarvis.payment_calendar.open_index import keys as index_keys
-from jarvis.payment_calendar.open_index import metrics, rebuild
 from jarvis.payment_calendar.open_index.constants import RECONCILE_INTERVAL
 from jarvis.payment_calendar.open_index.jobs import UNKNOWN, chain_job_active, stale_after
 from jarvis.payment_calendar.v2 import constants, jobs, keys, switches
@@ -35,6 +35,15 @@ return ARGV[2]
 _RESET_REFRESH = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
 	return redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+end
+"""
+_CLEAR_REFRESH = """
+local previous = redis.call('GET', KEYS[1])
+if previous then
+	local generation = tonumber(string.match(previous, '^([^|]+)|')) or -1
+	if generation <= tonumber(ARGV[1]) then
+		return redis.call('DEL', KEYS[1])
+	end
 end
 """
 
@@ -95,21 +104,50 @@ def empty_side_state(snap, side) -> str | None:
 
 
 def refresh_overdue(company, key: tuple[str, str], refreshing, *, now=None) -> bool:
-	"""Track a (month, basis) refresh. Pass False when the figures are ready."""
+	"""Track a (month, basis) refresh for the current book generation."""
+	month = date.fromisoformat(f"{key[0]}-01")
+	db = frappe.db
+	try:
+		rows = db.sql(
+			f"SELECT generation FROM `{book_month.TABLE}` WHERE name = %s AND company = %s",
+			(book_month.book_month_name(company, month), company),
+		)
+	except (
+		frappe.QueryTimeoutError,
+		frappe.QueryDeadlockError,
+		db.OperationalError,
+		db.SQLError,
+		db.InternalError,
+	):
+		return False
+	except Exception as exc:
+		if db.is_interface_error(exc):
+			return False
+		raise
+	generation = int(rows[0][0] or 0) if rows else 0
 	redis_key = index_keys.key(company, "refresh-since", *key)
 	try:
 		if not refreshing:
-			frappe.cache.delete(redis_key)
+			frappe.cache.eval(_CLEAR_REFRESH, 1, redis_key, generation)
 			return False
 		now = now if now is not None else now_datetime()
 		ttl = constants.REFRESH_SINCE_TTL_S
-		frappe.cache.set(redis_key, now.isoformat(), nx=True, ex=ttl)
-		since = frappe.cache.get(redis_key)
-		if since is None:
+		value = f"{generation}|{now.isoformat()}"
+		frappe.cache.set(redis_key, value, nx=True, ex=ttl)
+		previous = frappe.cache.get(redis_key)
+		if previous is None:
 			return False
-		elapsed = now - datetime.fromisoformat(since.decode())
+		recorded, separator, since = previous.decode().partition("|")
+		previous_generation = int(recorded) if separator else -1
+		if previous_generation > generation:
+			# An older database snapshot can finish after a poll for the new generation.
+			return False
+		if previous_generation < generation:
+			frappe.cache.eval(_RESET_REFRESH, 1, redis_key, previous, value, ttl)
+			return False
+		elapsed = now - datetime.fromisoformat(since)
 		if elapsed >= timedelta(seconds=ttl):
-			frappe.cache.eval(_RESET_REFRESH, 1, redis_key, since, now.isoformat(), ttl)
+			frappe.cache.eval(_RESET_REFRESH, 1, redis_key, previous, value, ttl)
 			return False
 	except _REDIS_ERRORS:
 		return False

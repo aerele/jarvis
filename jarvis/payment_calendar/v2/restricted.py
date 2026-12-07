@@ -304,8 +304,10 @@ def _answer(gate, op, args, today, key):
 					else result["data"]
 				)
 				if older:
-					_admit(gate, op, args, key)
-					if data["state"] == "ready":
+					job = _admit(gate, op, args, key, has_older=True)
+					if (op != "get_calendar" or data.get("month") is not None) and (
+						job is None or data["state"] == "ready"
+					):
 						data.update(state="refreshing", job=None)
 				return data
 
@@ -313,8 +315,13 @@ def _answer(gate, op, args, today, key):
 	return _pending_payload(gate, op, args, today, job)
 
 
-def _admit(gate, op, args, key):
-	jobs.require_read_job_available(_failure_key(gate.company, key))
+def _admit(gate, op, args, key, *, has_older=False):
+	try:
+		jobs.require_read_job_available(_failure_key(gate.company, key))
+	except errors.TemporarilyUnavailable:
+		if has_older:
+			return None
+		raise
 	token = _slot_token(key)
 	status = get_job_status(token)
 	if status not in ("queued", "started"):
@@ -709,7 +716,8 @@ class _RestrictedRead:
 				after = " AND (due_date IS NOT NULL OR (due_date IS NULL AND name > %(after_name)s))"
 			else:
 				after = (
-					" AND (due_date > %(after_date)s OR (due_date = %(after_date)s AND name > %(after_name)s))"
+					" AND (due_date > %(after_date)s"
+					" OR (due_date = %(after_date)s AND name > %(after_name)s))"
 				)
 
 	def overview(self):

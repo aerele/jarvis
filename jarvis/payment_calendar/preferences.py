@@ -9,6 +9,7 @@ from jarvis.payment_calendar.scope import normalize_scope
 
 FIELD = "payment_calendar_preferences"
 DOCTYPE = "Jarvis User Settings"
+_V2_FIELDS = {"basis", "amountBasis", "currency"}
 
 
 def normalize_preferences(value):
@@ -21,9 +22,14 @@ def normalize_preferences(value):
 			value = json.loads(value)
 		except ValueError as exc:
 			raise frappe.ValidationError("Choose a company and bank accounts.") from exc
-	if not isinstance(value, dict) or set(value) != {"company", "accounts"}:
+	if (
+		not isinstance(value, dict)
+		or "company" not in value
+		or not {"accounts", "basis"} & value.keys()
+		or value.keys() - ({"company", "accounts"} | _V2_FIELDS)
+	):
 		raise frappe.ValidationError("Only company and account selections can be saved.")
-	scope = normalize_scope(value["company"], value["accounts"])
+	scope = normalize_scope(value["company"], value.get("accounts", []))
 	return {key: scope[key] for key in ("company", "accounts")}
 
 
@@ -39,6 +45,8 @@ def validate_document(doc):
 		value = normalize_preferences(raw)
 	else:
 		value = prefs.normalize(raw)
+		if value is not None:
+			value["accounts"] = prefs.legacy_accounts(raw, value["company"])
 	doc.set(FIELD, json.dumps(value, separators=(",", ":")) if value else "")
 
 
@@ -53,10 +61,19 @@ def get_preferences() -> dict | None:
 
 def save_preferences(company: str, accounts: list[str] | str | None) -> dict:
 	from jarvis.chat.usage import get_or_create_user_settings
+	from jarvis.payment_calendar.v2 import prefs
 
 	actor = refresh_actor_access()
 	value = normalize_preferences({"company": company, "accounts": accounts})
 	doc = get_or_create_user_settings(actor)
-	doc.set(FIELD, json.dumps(value, separators=(",", ":")))
+	stored = value
+	try:
+		previous = prefs.decode(doc.get(FIELD))
+		if previous and "basis" in previous:
+			v2 = prefs.normalize(previous)
+			stored = {**value, **{key: v2[key] for key in _V2_FIELDS}}
+	except frappe.ValidationError:
+		pass
+	doc.set(FIELD, json.dumps(stored, separators=(",", ":")))
 	doc.save()
 	return value

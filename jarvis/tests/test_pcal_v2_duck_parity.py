@@ -1,12 +1,14 @@
 # PLAN-QUESTION: D1's read-only file API uses WEB settings. Use its hardened reader until it accepts JOB settings.
 # PLAN-QUESTION: The Due sample pool is unspecified. Sample the live posting span and known book months.
+# PLAN-QUESTION: For a NULL duck_parity_at, use the company weekday and queue it before dated checks.
 """R1c-AC65. Parity, compaction and janitor checks on the disposable calendar test site."""
 
 import os
-from contextlib import ExitStack, contextmanager
-from datetime import date, datetime, timedelta, timezone
+from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -16,7 +18,6 @@ from uuid import uuid4
 
 import frappe
 from frappe.installer import update_site_config
-from freezegun import freeze_time
 
 from jarvis.payment_calendar import read_log, redis_slots
 from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read
@@ -45,17 +46,25 @@ TOTAL = AMOUNT + Decimal("3")
 
 class TestParitySelection(TestCase):
 	def test_seed_stable_value_and_months(self):
-		with (
-			freeze_time(NOW.replace(tzinfo=timezone.utc)),
-			patch.object(read_log, "company_digest", return_value="fixed-digest"),
-		):
-			today = datetime.now().date()
+		with patch.object(read_log, "company_digest", return_value="fixed-digest"):
 			pool = {date(2026, month, 1) for month in range(8, 13)}
-			self.assertEqual(parity.seed("test", today), 0x2399372534AAD4CB)
+			self.assertEqual(parity.seed("test", TODAY), 0x2399372534AAD4CB)
 			self.assertEqual(
-				parity._due_months("test", today, pool),
+				parity._due_months("test", TODAY, pool),
 				(date(2026, 9, 1), date(2026, 11, 1), MONTH),
 			)
+
+	def test_weekly_uses_active_company_selection(self):
+		with (
+			patch.object(frappe, "db", Mock(sql=Mock(return_value=[]))),
+			patch.object(gate, "stopped", return_value=False),
+			patch.object(build, "_job_transaction", side_effect=nullcontext),
+			patch.object(parity, "now_datetime", return_value=NOW),
+			patch.object(jobs, "_active_companies", return_value=[]) as active_companies,
+		):
+			parity.weekly()
+			active_companies.assert_called_once_with(NOW, parity_due=NOW - timedelta(days=6))
+			frappe.db.sql.assert_not_called()
 
 
 class TestDuckParity(JobsInTest, TestCase):
@@ -258,9 +267,6 @@ class TestDuckParity(JobsInTest, TestCase):
 	def test_identity_flap_during_writer_wait_still_fails_candidate(self):
 		check = self._target("candidate")
 		row = self._row()
-		self.addCleanup(
-			frappe.cache.execute_command, "DEL", keys.key(self.company, "duck_build_retry", row.duck_build_id)
-		)
 		with patch.object(build, "start_build"), patch.object(read, "file_sums") as sums:
 			self._set(cache_token="changed")
 			with patch.object(parity, "writer_lock", side_effect=WriterBusy()), patch.object(build, "sleep"):
@@ -278,6 +284,7 @@ class TestDuckParity(JobsInTest, TestCase):
 					"build_id",
 					"attempt",
 					"delay_s",
+					"retry_until",
 					"identity_changed",
 				)
 			}
@@ -314,12 +321,6 @@ class TestDuckParity(JobsInTest, TestCase):
 		check = self._target("candidate")
 		build_id = self._row().duck_build_id
 		pending_key = keys.key(self.company, "duck_pending", build_id)
-		self.addCleanup(
-			frappe.cache.execute_command,
-			"DEL",
-			keys.key(self.company, "duck_build_retry", build_id),
-			pending_key,
-		)
 		self._set(duck_build_recoveries=constants.BUILD_RECOVERIES_MAX)
 		retry_uuid = uuid4()
 		with (
@@ -339,15 +340,92 @@ class TestDuckParity(JobsInTest, TestCase):
 		job_id = f"pcal2:duck_parity:{company_hash(self.company)}:{retry_uuid.hex}"
 		self.assertEqual(kwargs["job_id"], job_id)
 		self.assertEqual(frappe.cache.execute_command("GET", pending_key), job_id.encode())
+		self.assertEqual(jobs.pending_build_job_id(self.company, build_id), job_id)
 		self._set(duck_build_heartbeat=NOW - 2 * constants.BUILD_STALE)
-		self.assertEqual(build.recover_if_stale(self.company, self._row()), "running")
+		with patch.object(jobs.index_jobs, "chain_job_status", return_value="queued") as status:
+			self.assertEqual(build.recover_if_stale(self.company, self._row()), "running")
+		status.assert_called_once_with(job_id)
 		self.assertEqual(self._row().duck_build_recoveries, constants.BUILD_RECOVERIES_MAX)
 		self.assertIsNone(self._row().duck_build_failed_at)
 		with patch.object(jobs, "sleep") as pause:
-			retry = {key: kwargs[key] for key in ("name", "nonce", "build_id", "attempt", "delay_s")}
+			retry = {
+				key: kwargs[key] for key in ("name", "nonce", "build_id", "attempt", "delay_s", "retry_until")
+			}
 			self.assertEqual(frappe.get_attr(method.args[0])(self.company, "candidate", **retry), "pass")
 		pause.assert_called_once_with(kwargs["delay_s"])
 		self.assertEqual(self.enqueue.call_args.args[0], jobs.METHODS["publish"])
+
+	def test_parity_writer_retry_stops_after_deadline(self):
+		for target in ("active", "candidate"):
+			with self.subTest(target=target):
+				self._assert_parity_writer_retry_stops_after_deadline(target)
+
+	def _assert_parity_writer_retry_stops_after_deadline(self, target):
+		self.enqueue.reset_mock()
+		self.alert.reset_mock()
+		check = self._target(target)
+		build_id = check.keywords.get("build_id")
+		clock = Mock(return_value=1000)
+		with (
+			patch.object(parity, "time", clock),
+			patch.object(parity, "writer_lock", side_effect=WriterBusy()),
+			patch.object(build, "sleep"),
+			patch.object(jobs, "sleep"),
+		):
+			self.assertEqual(check(), "retry")
+			first = self.enqueue.call_args
+			retry = {
+				key: first.kwargs[key]
+				for key in (
+					"company",
+					"target",
+					"name",
+					"nonce",
+					"build_id",
+					"attempt",
+					"delay_s",
+					"retry_until",
+				)
+			}
+			self.assertEqual(retry["retry_until"], 2800)
+			run = frappe.get_attr(first.args[0])
+			clock.return_value = 2000
+			self.assertEqual(run(**retry), "retry")
+			second = self.enqueue.call_args
+			self.assertEqual(second.kwargs["retry_until"], retry["retry_until"])
+			if target == "candidate":
+				self.assertNotEqual(first.kwargs["job_id"], second.kwargs["job_id"])
+				self.assertEqual(jobs.pending_build_job_id(self.company, build_id), second.kwargs["job_id"])
+			else:
+				self.assertNotIn("job_id", first.kwargs)
+				self.assertNotIn("job_id", second.kwargs)
+			clock.side_effect = (2799, 2801)
+			self.assertEqual(run(**retry), "retry_expired")
+		self.assertEqual(self.enqueue.call_count, 2)
+		# The shared invoices have more decimal places than the configured precision.
+		retry_alerts = [entry for entry in self.alert.call_args_list if entry.args[0] != "precision_excess"]
+		self.assertEqual(
+			retry_alerts, [call("duck_parity_retry_expired", self.company, "parity writer retry expired")]
+		)
+		self.alert.reset_mock()
+		with (
+			patch.object(parity, "time", return_value=2800),
+			patch.object(jobs, "sleep"),
+			patch.object(parity, "_compare") as compare,
+			patch.object(metrics, "metrics_line") as metrics_line,
+		):
+			self.assertEqual(run(**retry), "retry_expired")
+		compare.assert_not_called()
+		metrics_line.assert_called_once()
+		self.assertEqual(metrics_line.call_args.kwargs["outcome"], "retry_expired")
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.alert.assert_called_once_with(
+			"duck_parity_retry_expired", self.company, "parity writer retry expired"
+		)
+		if target == "candidate":
+			self._set(duck_build_heartbeat=NOW - 2 * constants.BUILD_STALE)
+			with patch.object(jobs.index_jobs, "chain_job_status", return_value="finished"):
+				self.assertEqual(build.recover_if_stale(self.company, self._row()), "resumed")
 
 	def test_candidate_fail_keeps_old_pair(self):
 		self._target("active")
@@ -593,7 +671,7 @@ class TestDuckParity(JobsInTest, TestCase):
 	def test_weekly_error_in_one_company_next_enqueued(self):
 		for company in (self.company, self.peer):
 			self._target("active", company=company)
-			self._set(company, last_opened=NOW)
+			self._set(company, last_opened=NOW, duck_parity_at=NOW - timedelta(days=8))
 
 		def fail_first(company, *args, **kwargs):
 			if company == self.company:
@@ -608,6 +686,42 @@ class TestDuckParity(JobsInTest, TestCase):
 		self.assertEqual([entry.args[0] for entry in enqueue.call_args_list], [self.company, self.peer])
 		self.assertTrue(log.call_args.kwargs["defer_insert"])
 		self.assertNotIn(self.company, str(log.call_args))
+
+	def test_parity_due_on_company_weekday(self):
+		for company in (self.company, self.peer):
+			self._target("active", company=company)
+		digest = sha256((frappe.local.site + self.company).encode()).hexdigest()
+		today = NOW + timedelta(days=(int(digest, 16) % 7 - NOW.weekday()) % 7)
+		self._set(
+			self.company, last_opened=today - timedelta(days=1), duck_parity_at=today - timedelta(days=7)
+		)
+		with patch.object(parity, "now_datetime", return_value=today - timedelta(days=1)):
+			parity.weekly()
+		self.enqueue.assert_not_called()
+		self._set(self.company, duck_parity_at=today - timedelta(days=6))
+		with patch.object(parity, "now_datetime", return_value=today):
+			parity.weekly()
+		self.assertEqual([entry.kwargs["company"] for entry in self.enqueue.call_args_list], [self.company])
+
+	def test_parity_due_any_day_after_8_days(self):
+		for company in (self.company, self.peer):
+			self._target("active", company=company)
+		peer_digest = sha256((frappe.local.site + self.peer).encode()).hexdigest()
+		today = NOW + timedelta(days=(int(peer_digest, 16) % 7 - NOW.weekday()) % 7)
+		digest = sha256((frappe.local.site + self.company).encode()).hexdigest()
+		off_day = today + timedelta(days=int(digest, 16) % 7 == today.weekday())
+		self._set(self.company, last_opened=off_day, duck_parity_at=off_day - timedelta(days=8))
+		with patch.object(parity, "now_datetime", return_value=off_day):
+			parity.weekly()
+		self.assertEqual([entry.kwargs["company"] for entry in self.enqueue.call_args_list], [self.company])
+		self.enqueue.reset_mock()
+		self._set(self.peer, last_opened=today)
+		self._set(self.company, last_opened=today, duck_parity_at=today - timedelta(days=8))
+		with patch.object(parity, "now_datetime", return_value=today):
+			parity.weekly()
+		self.assertEqual(
+			[entry.kwargs["company"] for entry in self.enqueue.call_args_list], [self.peer, self.company]
+		)
 
 	def test_repost_window_both_sides_live_status(self):
 		live_parent = self.names[0]
@@ -645,7 +759,7 @@ class TestDuckParity(JobsInTest, TestCase):
 
 	def test_weekly_stop_key_first_active_ready_only(self):
 		self._target("active")
-		self._set(last_opened=NOW)
+		self._set(last_opened=NOW, duck_parity_at=NOW - timedelta(days=8))
 		self._target("active", company=self.peer)
 		self._set(self.peer, last_opened=NOW - 2 * constants.ACTIVE_FOR)
 		with self._stopped_site():
@@ -751,6 +865,8 @@ class TestDuckParity(JobsInTest, TestCase):
 		row = self._row(company)
 		identity = self._identity(company, row)
 		build_id, nonce, name = uuid4().hex, uuid4().hex, files.new_name()
+		if target == "candidate":
+			self.addCleanup(frappe.cache.execute_command, "DEL", keys.key(company, "duck_pending", build_id))
 		with duck_lock(name):
 			files.create(
 				name,

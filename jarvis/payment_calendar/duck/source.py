@@ -4,11 +4,11 @@ from datetime import date
 from decimal import Decimal
 
 import frappe
-from frappe.utils import now_datetime
 
+from jarvis.payment_calendar.duck.changes import turn_watermark as turn_watermark
 from jarvis.payment_calendar.duck.content import DuckHeader
 from jarvis.payment_calendar.duck.meter import RowMeter
-from jarvis.payment_calendar.open_index import change_sources, ledger_reads
+from jarvis.payment_calendar.open_index import ledger_reads
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE, PS_PARENT_CHUNK
 from jarvis.payment_calendar.open_index.open_amounts import TermInput
 from jarvis.payment_calendar.v2 import sql_hints
@@ -111,11 +111,6 @@ def last_posting_date(company: str, side: str, name: str, meter: RowMeter) -> da
 	meter.try_charge(len(rows))
 	[(posting_date,)] = rows
 	return posting_date
-
-
-def turn_watermark():
-	"""Use the site PLE watermark, or the current clock for an empty ledger."""
-	return change_sources.next_watermark(None, "ple") or now_datetime()
 
 
 def _amount(value: str | None) -> Decimal:

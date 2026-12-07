@@ -6,7 +6,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, timedelta
 from secrets import token_hex
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 
 import frappe
 from frappe.utils import now_datetime
@@ -26,6 +26,7 @@ from jarvis.payment_calendar.duck.constants import (
 	HEARTBEAT_EVERY_S,
 	MANUAL_REASON,
 	SITE_BUILDS,
+	WRITER_RETRY_FOR_S,
 )
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
@@ -65,7 +66,7 @@ class PendingWrites(RuntimeError):
 
 
 def alive(company: str, row: state.IndexState, now) -> bool:
-	"""Check the heartbeat, queued work, the parity lease and writer retries."""
+	"""Check the heartbeat, parity lease and pending build job, including dispatch."""
 	if row.duck_build_status not in _BUILDING:
 		return False
 	stamp = row.duck_build_heartbeat
@@ -76,10 +77,15 @@ def alive(company: str, row: state.IndexState, now) -> bool:
 		return False
 	try:
 		value = frappe.cache.execute_command("GET", keys.key(company, "duck_parity_alive"))
-		if value in (build_id, build_id.encode()) or jobs.build_retry_pending(company, build_id):
+		if value in (build_id, build_id.encode()):
 			return True
 		job_id = jobs.pending_build_job_id(company, build_id)
-		return bool(job_id and index_jobs.chain_job_status(job_id) in index_jobs.ACTIVE_CHAIN_STATUSES)
+		if not job_id:
+			return False
+		status = index_jobs.chain_job_status(job_id)
+		return status in index_jobs.ACTIVE_CHAIN_STATUSES or (
+			status is None and jobs.pending_build_job_in_grace(company, job_id)
+		)
 	except RedisError:
 		return True
 
@@ -220,8 +226,10 @@ def run_build_slice(company, build_id):
 	return outcome
 
 
-def publish(company, build_id, checked_nonce, *, delay_s=0) -> str:
+def publish(company, build_id, checked_nonce, *, delay_s=0, retry_until=None) -> str:
 	"""Copy the verified candidate and publish its slots in one state write."""
+	if retry_until is None:
+		retry_until = time() + WRITER_RETRY_FOR_S
 	if delay_s and not gate.stopped():
 		sleep(delay_s)
 	with _job_transaction():
@@ -231,10 +239,11 @@ def publish(company, build_id, checked_nonce, *, delay_s=0) -> str:
 		row = _committed(company)
 		if not _verifying(row, build_id, checked_nonce):
 			return "superseded"
+		if time() >= retry_until:
+			return _publish_retry_expired(company)
 		slot = bench_slots.claim(company, _BENCH_KIND)
 		if slot is None:
 			return "busy"
-		jobs.keep_build_retry_alive(company, build_id)
 		current = gate.identity(company, row)
 		try:
 			with slot.keep_alive() as check_slot:
@@ -249,11 +258,25 @@ def publish(company, build_id, checked_nonce, *, delay_s=0) -> str:
 		except WriterBusy:
 			if gate.stopped():
 				return "superseded"
-			jobs.enqueue_publish(company, build_id, checked_nonce, delay_s=jobs.WRITER_RETRY_DELAY_S)
+			if time() >= retry_until:
+				return _publish_retry_expired(company)
+			jobs.enqueue_publish(
+				company,
+				build_id,
+				checked_nonce,
+				delay_s=jobs.WRITER_RETRY_DELAY_S,
+				retry_until=retry_until,
+			)
 			return "retry"
 		if changed is not None:
 			_restart_after_identity_change(company, changed)
 		return outcome
+
+
+def _publish_retry_expired(company):
+	bench_slots.release(company, _BENCH_KIND)
+	metrics.queue_alert("duck_publish_retry_expired", company, "publish writer retry expired")
+	return "retry_expired"
 
 
 def _claim(company, row, reason, now, restore_nonce, rebuild_fp, slot):

@@ -24,12 +24,15 @@ from jarvis.payment_calendar.duck.constants import (
 	HEARTBEAT_EVERY_S,
 	JANITOR_MIN_AGE,
 	NAME_RE,
+	PARITY_CATCHUP_AFTER,
+	PARITY_DUE_AFTER,
 	PARITY_RANDOM_DUE_MONTHS,
 	PARITY_TRIES_MAX,
 	REPOST_JOB_PREFIX,
 	REPOST_WINDOW,
 	SIDECARS,
 	TURN_CHANGED_MAX,
+	WRITER_RETRY_FOR_S,
 )
 from jarvis.payment_calendar.duck.lock import duck_lock
 from jarvis.payment_calendar.duck.meter import RowMeter
@@ -48,12 +51,16 @@ _SIDES = {doctype: side for side, doctype in INVOICE_DOCTYPE.items()}
 _ZERO = BookSums(0, Decimal(0), Decimal(0), Decimal(0))
 
 
-def check(company, target, *, name, nonce, build_id=None, attempt=0, identity_changed=False) -> str:
+def check(
+	company, target, *, name, nonce, build_id=None, attempt=0, retry_until=None, identity_changed=False
+) -> str:
 	"""Compare one named file, then apply the result only to that same target."""
 	if gate.stopped():
 		return "incomplete"
 	if target not in ("active", "candidate"):
 		raise ValueError("Invalid DuckDB parity target.")
+	if retry_until is None:
+		retry_until = time() + WRITER_RETRY_FOR_S
 	started = monotonic()
 	stats = _Stats(RowMeter(None))
 	outcome = "incomplete"
@@ -68,6 +75,9 @@ def check(company, target, *, name, nonce, build_id=None, attempt=0, identity_ch
 				return outcome
 			if target == "candidate" and selected.build_id != build_id:
 				outcome = "stale_target"
+				return outcome
+			if time() >= retry_until:
+				outcome = _parity_retry_expired(company)
 				return outcome
 			with _liveness(company, build_id if target == "candidate" else None) as check_slot:
 				if identity_changed or not selected.current_identity(company, row):
@@ -84,7 +94,7 @@ def check(company, target, *, name, nonce, build_id=None, attempt=0, identity_ch
 								outcome = "stale_target"
 								return outcome
 					outcome = _compare(company, selected, stats)
-				outcome = _apply(company, selected, outcome, attempt, check_slot)
+				outcome = _apply(company, selected, outcome, attempt, check_slot, retry_until)
 			return outcome
 		except bench_slots.SlotLost:
 			outcome = "busy"
@@ -119,12 +129,13 @@ def compact_if_needed(company):
 
 
 def weekly():
-	"""Queue an active-pair check for each recently opened calendar."""
+	"""Queue due active-pair checks for recently opened calendars."""
 	if gate.stopped():
 		return
 	with build._job_transaction():
 		frappe.db.rollback()
-		companies = jobs._active_companies(now_datetime())
+		now = now_datetime()
+		companies = jobs._active_companies(now, parity_due=now - PARITY_DUE_AFTER)
 		if not companies or not gate.site_ok(write=True)[0]:
 			return
 		for company in companies:
@@ -132,7 +143,7 @@ def weekly():
 				return
 			try:
 				row = build._committed(company)
-				if not gate.pair_ready(row):
+				if not gate.pair_ready(row) or not _weekly_due(company, row.duck_parity_at, now):
 					continue
 				target = read.ActiveFile.from_state(company, row)
 				if target is not None:
@@ -449,7 +460,7 @@ def _repost_keys(company, now):
 	)
 
 
-def _apply(company, target, outcome, attempt, check_slot):
+def _apply(company, target, outcome, attempt, check_slot, retry_until):
 	if outcome == "stale_target":
 		return outcome
 	if gate.stopped():
@@ -465,6 +476,8 @@ def _apply(company, target, outcome, attempt, check_slot):
 	except WriterBusy:
 		if gate.stopped():
 			return "incomplete"
+		if time() >= retry_until:
+			return _parity_retry_expired(company)
 		if check_slot is not None:
 			check_slot()
 		jobs.enqueue_parity(
@@ -475,7 +488,7 @@ def _apply(company, target, outcome, attempt, check_slot):
 			build_id=target.build_id if target.kind == "candidate" else None,
 			attempt=attempt,
 			delay_s=jobs.WRITER_RETRY_DELAY_S,
-			writer_retry=True,
+			retry_until=retry_until,
 			identity_changed=outcome == "identity_changed",
 		)
 		return "retry"
@@ -507,6 +520,11 @@ def _apply(company, target, outcome, attempt, check_slot):
 		else:
 			metrics.queue_alert("duck_build_failed", company, "candidate parity incomplete")
 	return outcome
+
+
+def _parity_retry_expired(company):
+	metrics.queue_alert("duck_parity_retry_expired", company, "parity writer retry expired")
+	return "retry_expired"
 
 
 def _save_result(company, target, outcome, attempt, check_slot):
@@ -556,11 +574,21 @@ def _result_fields(kind, outcome, attempt):
 	return {"duck_build_heartbeat": now}
 
 
+def _weekly_due(company, stamp, now):
+	if stamp is not None:
+		if stamp <= now - PARITY_CATCHUP_AFTER:
+			return True
+		if stamp > now - PARITY_DUE_AFTER:
+			return False
+	digest = sha256((frappe.local.site + company).encode()).hexdigest()
+	return now.weekday() == int(digest, 16) % 7
+
+
 def _log_weekly_error(exc):
 	try:
 		trace = "".join(format_list(extract_tb(exc.__traceback__)))
 		frappe.log_error(
-			title="pcal2 duck parity weekly",
+			title=metrics.error_title("duck_parity_weekly"),
 			message=f"{trace}{type(exc).__name__}",
 			defer_insert=True,
 		)
