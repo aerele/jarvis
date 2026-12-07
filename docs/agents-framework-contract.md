@@ -2998,3 +2998,16 @@ Known limits of W48 (report, not rules): a web call keeps at most `trigger_webho
 field, so a long mail body is cut before the think step and later order lines vanish (the draft would be partial; the
 person sees it on the card). A saved web call routine cannot be changed from chat (BW2), and `try_routine` has no call
 text, so its test reads nothing. `how_to.outside_text` is about 3.2 KB of JSON.
+
+## Amendments: the first turn of the builder (2026-12-07, W53)
+
+App only. No schema change, no migrate, no plugin change. Files: `agents/builder.py`, `chat/agent_persona.py`,
+`agents/skills/agent-builder/SKILL.md`. Live fault (match-demo 3, 2026-12-07, 2 of 2 runs): in an agent's own chat the
+ask "When a web call sends me an order mail, ... make a draft Sales Order" was read as a task for now ("please paste the
+mail"), and after a clean design the card was described in words and a second turn ("please save it") made the real one.
+Tests: `test_agents_builder_outside.py` (`TestACleanCheckSaysSaveNow`), `test_agents_routine_names.py` (`TestPersonaRule`).
+
+| # | Rule | Who decided |
+|---|---|---|
+| FT1 | An ask that starts with "when", "whenever", "every time" or "each time" is a ROUTINE to build now, not a task for now. Taught where the model surely reads it: the persona of an agent that has the routine tools (`agent_persona.ROUTINE_WHEN`, one sentence after `ROUTINE_FIRST`, in the self-knowledge section; it names no tool and no forbidden word). Persona size: +242 characters, measured as the size tests do (`effective_tools`, 64 combinations, `computer_sites_mode` any and list): default agent 3,873 to 4,115 of the 4,500 budget, fullest combination 5,197 to 5,439 of the 6,000 ceiling. The builder skill carries the same rule in one sentence (`SKILL.md` 7,695 to 7,893 bytes of 8,000), for the main chat | W53 brief |
+| FT2 | After a clean `propose_routine` the model calls `save_routine` with the same arguments in the SAME turn: that makes the real card. Never describe a card in words. Held in the persona (`ROUTINE_WHEN`, second half), the skill, and a `next` key on every `valid: true` answer of `propose_routine` (create, update, and the fenced update): `builder.SAVE_NEXT` = "Now call save_routine with the same arguments. It shows the person the real card. Do not describe the card in words." An answer with problems (refusal, vague steps, no steps) has no `next`, and neither has a plain READ of one routine (`propose_routine` with `routine` and none of template, steps, trigger, title, ask_first: it returns the routine as it is, and saving that would card an unchanged update): `builder._save_next` | W53 brief; review (read gate) W53 brief |

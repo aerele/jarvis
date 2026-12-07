@@ -158,3 +158,18 @@ class TestPersonaRule(FrappeTestCase):
 		self.assertEqual(with_routines.count(agent_persona.ROUTINE_FIRST), 1)
 		self.assertNotIn(agent_persona.ROUTINE_FIRST, without)
 		self.assertNotIn("openclaw", agent_persona.ROUTINE_FIRST.lower())
+
+	def test_a_when_ask_is_a_routine_to_build_and_the_card_comes_in_the_same_turn(self):
+		# Live demo 3 (2026-12-07): the exact words are pinned; the persona budget is held by
+		# test_agents_self_knowledge.
+		self.assertEqual(
+			agent_persona.ROUTINE_WHEN,
+			'An ask that starts with "when", "whenever", "every time" or "each time" is a routine to '
+			"build now, not a task for now: never ask for a sample. After a clean check, save it in the "
+			"same turn: that shows the card. Never describe a card in words.",
+		)
+		with SiteOffers():
+			with_routines = framework_of(stand_in(routines_enabled=1))
+			without = framework_of(stand_in(routines_enabled=0))
+		self.assertEqual(with_routines.count(agent_persona.ROUTINE_WHEN), 1)
+		self.assertNotIn(agent_persona.ROUTINE_WHEN, without)

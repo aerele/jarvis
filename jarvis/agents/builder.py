@@ -847,7 +847,7 @@ def propose_routine(**spec) -> dict:
 	note = _(UPDATE_PROPOSED).format(target.title) if target else _(PROPOSED)
 	agent = draft["values"]["agent"]
 	if target and user_agents.agent_context() is None and builder_template_use.made_by_other(agent, user):
-		return _fenced_routine_answer(call, draft, target, agent)
+		return {**_fenced_routine_answer(call, draft, target, agent), **_save_next(spec, target)}
 	return {
 		"valid": True,
 		"problems": [],
@@ -866,7 +866,20 @@ def propose_routine(**spec) -> dict:
 		"plain_steps": _plain_steps(draft["steps"]),
 		"steps": call["steps"],
 		"note": " ".join([note, _(switch_on_words()), *_outside_notes(draft)]),
+		**_save_next(spec, target),
 	}
+
+
+ROUTINE_CHANGE_KEYS = ("template", "steps", "trigger", "title", "ask_first")
+
+
+def _save_next(spec: dict, target) -> dict:
+	"""``{"next": ...}`` for a clean check that has something to save: a new routine, or an update
+	that gives at least one change. A read of one routine (``routine`` only, which returns its
+	steps as they are) is not a draft: saving it would card an unchanged update."""
+	if target and all(spec.get(key) in (None, "", [], {}) for key in ROUTINE_CHANGE_KEYS):
+		return {}
+	return {"next": _(SAVE_NEXT)}
 
 
 def _outside_notes(draft: dict) -> list[str]:
@@ -994,6 +1007,12 @@ PROPOSED = "Nothing is saved. A saved routine is switched off."
 # and template paths pairs an id with its title and carries this one fixed note.
 IDS_NOTE = "Ids are for calls only. Tell the person names and titles, never an id."
 SAVED = "Saved and switched off."
+# Live demo 3 (2026-12-07): after a clean check the model described the card in words and waited
+# for "save it". Saving is what shows the real card, in the same turn.
+SAVE_NEXT = (
+	"Now call save_routine with the same arguments. It shows the person the real card. Do not "
+	"describe the card in words."
+)
 # Where a routine is switched on (``switch_on_words``). The main chat cannot: it says so, so the
 # model stops offering "say the word and I'll switch it on" (live 2026-12-07).
 SWITCH_ON_HERE = "When the person asks, switch it on with save_routine action on, or run it now."

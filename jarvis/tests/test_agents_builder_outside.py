@@ -217,3 +217,45 @@ class TestNoQuestionIsFindable(OutsideCase):
 		self.assertTrue(out["valid"], out)
 		self.assertNotIn("apps_by_itself", out["note"])
 		self.assertNotIn("How it starts", out["note"])
+
+
+class TestACleanCheckSaysSaveNow(OutsideCase):
+	"""Live demo 3 (2026-12-07): after the design the model described the card in words and needed
+	a second turn ("please save it"). A clean check now says: save in this turn."""
+
+	NEXT = (
+		"Now call save_routine with the same arguments. It shows the person the real card. Do not "
+		"describe the card in words."
+	)
+
+	def test_a_clean_propose_carries_the_next_note(self):
+		out = self.tool("propose_routine", **self.spec())
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["next"], self.NEXT)
+		self.assertEqual(builder.SAVE_NEXT, self.NEXT)
+
+	def test_an_update_check_carries_it_too(self):
+		plain = {"trigger": {"type": "manual"}, "steps": NOTE_STEPS}
+		name = self.save(**plain)["routine"]
+		out = self.tool("propose_routine", **self.spec(routine=name, title="Changed title", **plain))
+		self.assertTrue(out["valid"], out)
+		self.assertEqual(out["next"], self.NEXT)
+
+	def test_a_read_of_one_routine_has_no_next_note(self):
+		# propose_routine with only the routine shows it as it is; saving that would card a no-change
+		# update that switches the routine off.
+		plain = {"trigger": {"type": "manual"}, "steps": NOTE_STEPS}
+		name = self.save(**plain)["routine"]
+		out = self.tool("propose_routine", agent=self.agent.name, routine=name)
+		self.assertTrue(out["valid"], out)
+		self.assertNotIn("next", out)
+
+	def test_an_answer_with_errors_has_no_next_note(self):
+		steps = deepcopy(app_step_guide.STEPS)
+		steps[0]["params"]["validators"] = []
+		refused = self.tool("propose_routine", **self.spec(steps=steps))
+		self.assertFalse(refused["valid"])
+		self.assertNotIn("next", refused)
+		no_steps = self.tool("propose_routine", agent=self.agent.name)
+		self.assertFalse(no_steps["valid"])
+		self.assertNotIn("next", no_steps)
