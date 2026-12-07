@@ -58,7 +58,7 @@ from frappe.utils import cint, now_datetime
 
 from jarvis.agents import access, door, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
-from jarvis.agents.steps import code, erp, flow, placeholders, plan, think
+from jarvis.agents.steps import app, code, erp, flow, placeholders, plan, think
 from jarvis.chat import txn, user_agents
 
 ROUTINE = "Jarvis Routine"
@@ -96,6 +96,7 @@ HANDLERS = {
 	"check.rule": flow.check_rule,
 	"check.exists": flow.check_exists,
 	"code.method": code.code_method,
+	"app.read": app.app_read,
 	"erp.create_draft": erp.create_draft,
 	"erp.update": erp.update,
 	"erp.send_email": erp.send_email,

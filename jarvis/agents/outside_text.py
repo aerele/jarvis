@@ -53,6 +53,22 @@ def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
 	return None
 
 
+def raw_text(state: dict):
+	"""The run's RAW text from outside, what ``found_in_text`` and the match judge a value against:
+	``context.data`` (a web call's or an app message's data), and the answer of every ``app.read``
+	step that ran (``step_registry.OUTSIDE_STEPS``). ``context.data`` alone when no app step ran,
+	so a run without one is judged exactly as before. None when there is no text at all."""
+	data = (state.get(S.CONTEXT) or {}).get("data")
+	answers = []
+	for row in state.get(S.STEPS_KEY) or []:
+		out = (row.get("out") or "").strip()
+		if row.get("step") in step_registry.OUTSIDE_STEPS and out and out in state:
+			answers.append(state[out])
+	if not answers:
+		return data
+	return [data, *answers] if data is not None else answers
+
+
 def fed(state: dict, row: dict) -> bool:
 	"""True when this write step follows text from outside."""
 	return step_registry.outside_fed(
@@ -67,7 +83,19 @@ def source_words(state: dict, routine: str) -> str:
 		return _(WEB_CALL)
 	if start == "app_event":
 		return _app_label(routine) or _(APP_MESSAGE)
-	return _(PLAIN_TEXT)
+	return _read_label(state) or _(PLAIN_TEXT)
+
+
+def _read_label(state: dict) -> str | None:
+	"""The name of the app a routine's ``app.read`` step reads, for the first one."""
+	from jarvis.agents import agent_apps
+
+	for row in state.get(S.STEPS_KEY) or []:
+		if row.get("step") in step_registry.OUTSIDE_STEPS:
+			key = (step_registry.params_of(row) or {}).get("app")
+			if isinstance(key, str) and key:
+				return " ".join(str(agent_apps.labels([key]).get(key) or key).split())[:60] or None
+	return None
 
 
 def _app_label(routine: str) -> str | None:

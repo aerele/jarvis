@@ -290,7 +290,9 @@ class JarvisRoutine(NotRenamable, Document):
 			and _steps_of(before) == _steps_of(self)
 		):
 			return
-		step_registry.check_steps([row.as_dict() for row in self.steps or []], agent=self.agent)
+		step_registry.check_steps(
+			[row.as_dict() for row in self.steps or []], agent=self.agent, owner=self.routine_owner
+		)
 		self.needs_fix = None
 
 

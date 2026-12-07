@@ -127,8 +127,9 @@ class ConnectorSource(EventSource):
 		items = items if verdict == "ok" else []
 		return events_of(items, self.config), _next_cursor(items, self.config, cursor)
 
-	def read(self, cursor):
-		"""The app's answer as data (``_payload``). Raises ``SourceError`` when it did not work."""
+	def read(self, cursor, run_id: str | None = None):
+		"""The app's answer as data (``_payload``). Raises ``SourceError`` when it did not work.
+		``run_id``: the routine run that asks (``app.read`` step), written on the audit row."""
 		from jarvis.connectors import broker
 
 		args = dict(self.config.get("args") or {})
@@ -143,7 +144,8 @@ class ConnectorSource(EventSource):
 				raise SourceError("not_connected") from None
 			if not broker.is_safe_read(row, self.config["action"]):
 				raise SourceError("not_a_read_action")
-			answer = broker.call(self.config["app"], self.config["action"], args)
+			extra = {"run_id": run_id} if run_id else {}
+			answer = broker.call(self.config["app"], self.config["action"], args, **extra)
 		if not answer.get("ok"):
 			from jarvis.connectors import plain_errors
 
