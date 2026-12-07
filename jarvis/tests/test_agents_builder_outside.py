@@ -148,7 +148,9 @@ class TestAWebCallRoutine(OutsideCase):
 		out = self.tool("propose_routine", **self.spec(trigger={"type": "manual", "fields": ["body"]}))
 		self.assertIn("A manual trigger does not take fields", out["problems"][0])
 
-	def test_a_routine_is_never_changed_into_a_web_call_nor_a_web_call_changed_here(self):
+	def test_a_routine_is_never_changed_into_a_web_call_nor_a_web_call_into_another_kind(self):
+		# BO4: a web call routine's steps CAN be changed (test_agents_builder_order); its KIND cannot,
+		# in either direction, because its secret is made and cleared on the routine's screen.
 		name = self.tool(
 			"save_routine", **self.parked("save_routine", self.spec(trigger={"type": "manual"}))[1]
 		)["routine"]
@@ -159,9 +161,9 @@ class TestAWebCallRoutine(OutsideCase):
 		self.assertEqual(message, builder.UPDATE_TO_WEBHOOK)
 		hook = self.save(title="Another hook")["routine"]
 		message = self.refused(
-			"save_routine", {"agent": self.agent.name, "routine": hook, "steps": NOTE_STEPS}
+			"save_routine", {"agent": self.agent.name, "routine": hook, "trigger": {"type": "manual"}}
 		)
-		self.assertEqual(message, builder.UPDATE_OTHER_TRIGGER)
+		self.assertEqual(message, builder.UPDATE_FROM_WEBHOOK)
 
 	def test_a_change_the_web_call_may_not_make_is_still_refused(self):
 		steps = deepcopy(app_step_guide.STEPS)

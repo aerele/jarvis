@@ -24,6 +24,7 @@ Before you ask, check what you already have:
 | A person is in the chat and the value changes the result | Ask once |
 | A routine run, or nobody can answer now | Mark it and go on with the rest |
 | The value is optional for this job | Leave it out and say so in one line |
+| The request is "when X happens, do Y" (a routine) | Build the routine now. The text it works on comes when it runs: never ask for a sample or an example |
 
 ## Asking once
 

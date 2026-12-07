@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 from jarvis.agents import checks
 from jarvis.agents.steps import placeholders
@@ -309,7 +310,8 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 	input that no earlier step makes, a read or think step after a write, a tool that is not on
 	``agent``'s tool list, or an app step whose app is not on the agent's list. ``owner``: the
 	person who saves the routine; only then is the app step's connection and action checked
-	(``steps.app.check_agent``), never at a run's start (the run checks it itself)."""
+	(``steps.app.check_agent``) and a fixed Warehouse or Company default of a write step is looked
+	up (``_check_link_defaults``), never at a run's start (the run checks it itself)."""
 	rows = ordered(rows)
 	check_shape(rows)
 	level, picked = _agent_level_and_tools(agent)
@@ -321,6 +323,64 @@ def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 			from jarvis.agents.steps import app
 
 			app.check_agent(n, params_of(row), agent, owner)
+		# Only with an owner (the save and the switch-on): a run's own check (``runner``) has none.
+		if owner and (found := spec(row.get("step"))) is not None and found.writes:
+			_check_link_defaults(n, params_of(row) or {}, owner)
+
+
+# A fixed value of these Links is looked up when the routine is saved (BO1).
+LINK_DEFAULTS = ("Warehouse", "Company")
+NO_LINK = (
+	"Step {0}: {1} is set to {2}, but there is no {3} with that name. Read the {3} list for the "
+	"right name. Never guess one."
+)
+GROUP_WAREHOUSE = "Step {0}: the warehouse {1} is a group. Pick a warehouse that is not a group (is_group 0)."
+OTHER_COMPANY = (
+	"Step {0}: the warehouse {1} does not belong to the company this step makes its record for ({2}). "
+	"Look up a Warehouse of that company with is_group 0, and use its exact name."
+)
+
+
+def _plain_value(value) -> str:
+	"""``value`` when it is a fixed text (no run-time placeholder), else an empty text."""
+	return value.strip() if isinstance(value, str) and "{{" not in value else ""
+
+
+def _check_link_defaults(n: int, params: dict, owner: str) -> None:
+	"""BO1 (live 2026-12-07, a Sales Order with ``set_warehouse`` "Stores - AT" of another company):
+	a fixed Warehouse or Company in ``defaults`` must exist, a Warehouse must not be a group and
+	must belong to the company the record is made for (the step's own ``company`` default, else the
+	saving person's default company; unknown: only the first two checks). A run-time placeholder is
+	not looked at. Only at save and switch-on, with an ``owner`` (``check_steps``); a run does not
+	repeat it. The record is read with ``owner``'s permission: a record that is missing and one
+	``owner`` may not read get the same sentence, and the company of another record is never
+	named."""
+	defaults = params.get("defaults")
+	doctype = params.get("doctype")
+	if not isinstance(defaults, dict) or not isinstance(doctype, str):
+		return
+	if not frappe.db.exists("DocType", doctype):
+		return
+	meta = frappe.get_meta(doctype)
+	company = _plain_value(defaults.get("company"))
+	if not company and "company" not in defaults:
+		company = frappe.defaults.get_user_default("Company", owner) or ""
+	for key, value in defaults.items():
+		df = meta.get_field(key)
+		value = _plain_value(value)
+		if df is None or df.fieldtype != "Link" or df.options not in LINK_DEFAULTS or not value:
+			continue
+		fields = ["name", "company", "is_group"] if df.options == "Warehouse" else ["name"]
+		# system context to find the row; ``owner``'s read permission decides whether it is answered
+		found = frappe.db.get_value(df.options, value, fields, as_dict=True)
+		if not found or not frappe.has_permission(df.options, "read", doc=value, user=owner):
+			frappe.throw(_(NO_LINK).format(n, key, value, df.options))
+		if df.options != "Warehouse":
+			continue
+		if cint(found.get("is_group")):
+			frappe.throw(_(GROUP_WAREHOUSE).format(n, value))
+		if company and found.get("company") and found.company != company:
+			frappe.throw(_(OTHER_COMPANY).format(n, value, company))
 
 
 def check_shape(rows) -> None:

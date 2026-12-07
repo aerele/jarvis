@@ -94,6 +94,14 @@ MAIN_ROUTES = {
 	"run": MAIN_RUN,
 }
 NOT_FOUND = "I have no routine of yours by that name. Ask me to list them."
+# BO3 (live 2026-12-07): the agent told the person "an identical routine already exists, it is
+# running" of a routine that was off. Said once, in the list the model reads before it builds.
+LIST_NOTE = (
+	"A routine with on false is switched off and does not run. When the person asks for one like an "
+	"existing routine: if it is on, say so and ask if they want it changed; if it is off, offer to "
+	"change it (save_routine with routine) or to make a new one. Make a new one, with another title, "
+	"whenever they ask for one."
+)
 READ_WITH = "To read routines, call propose_routine with action {0}."
 CHANGE_WITH = "To do this, call save_routine with action {0}."
 TEMPLATE = "That routine belongs to my owner, so you cannot change it. I can set up the same routine for you."
@@ -107,7 +115,8 @@ SCHEDULE_ONLY = (
 )
 # A routine that starts from a record's state, a web call or an app event keeps its start
 # settings on its own screen: a schedule from chat would leave them behind (and a web call's
-# secret), so the chat changes them no more than the builder does.
+# secret), so the chat does not change them. (The builder changes the steps and field names of a
+# web call routine, BO4, but never its kind.)
 SCREEN_ONLY = "{0} starts this way: {1}. Change how it starts on its screen in Jarvis."
 SCREEN_KINDS = ("state_reached", "webhook", "app_event")
 NOTHING_RUNNING = "This routine has no run in progress."
@@ -245,7 +254,7 @@ def action_of(args) -> str | None:
 def read(action: str, routine=None) -> dict:
 	agent, user = chat_scope(action=action)
 	if action == "list":
-		return {"routines": list_routines(agent, user)}
+		return {"routines": list_routines(agent, user), "note": LIST_NOTE}
 	name = _own(agent, user, routine).name if routine else None
 	return {"runs": last_runs(agent, name)}
 

@@ -132,7 +132,11 @@ ROUTINE_FIRST = "Run by name: check your routines first."
 # for now ("paste the mail") in 2 of 2 runs, and the card was shown in words before the real one.
 # Kept short for the persona budget (4500 with web search on). "Save in the same turn, never describe a
 # card in words" reaches the model in every clean propose_routine answer (builder.SAVE_NEXT).
-ROUTINE_WHEN = '"When X, do Y" is a routine to build now.'
+# Live demo 4 (2026-12-07): the exact ask still got "paste the order mail" in 5 runs of 5; the second
+# sentence says no sample is needed (BO2). The skill base-missing-facts says it too.
+ROUTINE_WHEN = (
+	'"When X, do Y" is a routine to build now. Never ask for a sample: its text comes when it runs.'
+)
 # BASE-14 (M-132, step library design 3b): features are suggested later, by the agent, on a cue in
 # the person's words, at most one per chat (ASSUMED: the model keeps that count). What depends on
 # the person (owner or not, the suggestions they turned down for 30 days) is in the per-turn note.
