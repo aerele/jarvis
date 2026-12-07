@@ -704,6 +704,26 @@ class TestSessionLifecycle(FrappeTestCase):
 		self.assertEqual((summary["timeouts"], summary["sessions_freed"]), (1, 0))
 		self.assertEqual(log_err.call_count, 1)
 
+	def test_a_session_that_changed_mid_delete_is_retried_not_logged(self):
+		"""The agent refuses a delete for a session written to after the sweep listed it,
+		and says to retry. Production logged one Error Log per such key, every hour. It is
+		counted, the run goes on to the other keys, and the next run asks again."""
+		sess = _fake_sess(entries=self._orphans(3))
+		sess.delete_session.side_effect = [
+			RuntimeError(
+				"sessions.delete failed: The agent route was refused (HTTP 502): "
+				"Session agent:main:dashboard:f0 changed before deletion. Retry."
+			),
+			None,
+			None,
+		]
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		log_err.assert_not_called()
+		self.assertEqual(sess.delete_session.call_count, 3)
+		self.assertEqual((summary["busy"], summary["orphans_reaped"], summary["errors"]), (1, 2, 0))
+		self.assertIsNone(summary.get("stopped"))
+
 	def test_no_delete_starts_past_the_deadline(self):
 		"""The job is killed at 300 s, so a long backlog must stop cleanly before that."""
 		name = self._conv(session_key="test-lc-late", idle_days=40, has_message=True)
