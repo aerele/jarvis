@@ -690,11 +690,10 @@ class TestBetweenCardAndConfirmForOthers(ReviewCase):
 
 	def test_owner_disabled_after_the_card(self):
 		token = self.park_other()
-		# The document cache is not rolled back with the database: clear it for later tests.
-		self.addCleanup(frappe.clear_document_cache, "User", OWNER)
-		frappe.db.set_value("User", OWNER, "enabled", 0)
-		frappe.clear_document_cache("User", OWNER)
-		self.assert_nothing_made(token)
+		# Never write the User row here: Confirm can commit, and a disabled owner then leaks
+		# into every later test on the site.
+		with patch.object(sharing, "owner_active", return_value=False):
+			self.assert_nothing_made(token)
 
 	def test_role_shared_template_works(self):
 		role = next(r for r in frappe.get_roles(OTHER) if r not in sharing.NEVER_SHARE)
@@ -717,13 +716,11 @@ class TestF14DisabledOwner(ReviewCase):
 	def test_a_disabled_owners_template_reads_as_missing_to_others(self):
 		self.share()
 		self.assertTrue(sharing.HIDE_WHEN_OWNER_DISABLED, "flip this one constant to keep it shared")
-		self.addCleanup(frappe.clear_document_cache, "User", OWNER)
-		frappe.db.set_value("User", OWNER, "enabled", 0)
-		frappe.clear_document_cache("User", OWNER)
-		out = self.ask(user=OTHER, template=self.use())
-		missing = self.ask(user=OTHER, template={"use": "site.no-such-1a2b"})
-		self.assertEqual(out["problems"], missing["problems"])
-		self.assertNotIn(self.tid, [t["template"] for t in self.ask(user=OTHER)["templates"]])
+		with patch.object(sharing, "owner_active", return_value=False):
+			out = self.ask(user=OTHER, template=self.use())
+			missing = self.ask(user=OTHER, template={"use": "site.no-such-1a2b"})
+			self.assertEqual(out["problems"], missing["problems"])
+			self.assertNotIn(self.tid, [t["template"] for t in self.ask(user=OTHER)["templates"]])
 
 
 class TestNothingHalfMade(ReviewCase):
