@@ -159,14 +159,15 @@ OUTSIDE_REFUSALS = (
 	"judges a text the run started with",
 	"not set up for what this routine does",
 	"tool. Add it",
-	"has no setting",
-	"needs these inputs",
 )
+# The inputs and settings of a calculation: only the text matches belong to this pattern.
+MATCH_REFUSALS = ("needs these inputs", "has no setting")
 
 
 def hint_for(message: str) -> str:
 	"""The sentence to add after the engine's refusal ``message`` of a routine's steps, or ""."""
-	return _(POINTER) if any(words in message for words in OUTSIDE_REFUSALS) else ""
+	match = "match_" in message and any(words in message for words in MATCH_REFUSALS)
+	return _(POINTER) if match or any(words in message for words in OUTSIDE_REFUSALS) else ""
 
 
 def is_tool_refusal(message: str) -> bool:

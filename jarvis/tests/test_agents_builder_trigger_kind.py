@@ -1,7 +1,7 @@
 """The builder writes only the trigger kinds its card can show (security review, finding 1).
 
-``save_routine`` / ``propose_routine`` refuse a ``trigger.type`` of web call, state or app event
-(and any unknown text) on a create and on an update, before any card: those are set on the
+``save_routine`` / ``propose_routine`` refuse a ``trigger.type`` of state or app event
+(and any unknown text; a web call start is allowed since W48, see ``test_agents_builder_outside``) on a create and on an update, before any card: those are set on the
 routine's screen. The three kinds it writes (manual, schedule, document_event) each say on the
 card, on web and on Telegram, how the routine starts; a setting of another kind is refused, and
 no card line falls back to "runs by hand" for a start it does not know."""

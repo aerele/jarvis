@@ -93,7 +93,8 @@ class TestAWebCallRoutine(OutsideCase):
 		out = self.tool("propose_routine", **self.spec())
 		self.assertTrue(out["valid"], out)
 		self.assertEqual(out["when"], "When a web call arrives (it sends: sender, subject, body)")
-		self.assertEqual(out["trigger"], app_step_guide.TRIGGER)
+		self.assertEqual(out["trigger"]["type"], "webhook")
+		self.assertEqual(out["trigger"]["fields"], app_step_guide.FIELDS)
 		self.assertIn("How it starts", out["note"])
 		self.assertIn("web address", out["note"])
 		self.assertIn("apps_by_itself", out["note"])
@@ -103,7 +104,8 @@ class TestAWebCallRoutine(OutsideCase):
 		card, sealed, _token = self.parked("save_routine", self.spec())
 		self.assertEqual(card["trigger"]["type"], "webhook")
 		self.assertIn("web call", card["trigger"]["text"])
-		self.assertEqual(sealed["trigger"], app_step_guide.TRIGGER, "the seal keeps the field names")
+		self.assertEqual(sealed["trigger"]["type"], "webhook")
+		self.assertEqual(sealed["trigger"]["fields"], app_step_guide.FIELDS, "the seal keeps the field names")
 
 	def test_it_is_saved_off_with_the_fields_and_no_secret(self):
 		out = self.save()
@@ -185,6 +187,9 @@ class TestRefusalsNameTheNextCall(OutsideCase):
 
 	def test_a_refusal_that_has_nothing_to_do_with_outside_text_is_left_as_it_is(self):
 		self.assertEqual(app_step_guide.hint_for("Step 2 uses an unknown step type: x."), "")
+		# A calculation's inputs or settings: only the text matches belong to this pattern.
+		self.assertEqual(app_step_guide.hint_for("Step 2: the calculation days_late has no setting x."), "")
+		self.assertTrue(app_step_guide.hint_for("Step 2: the calculation match_customer has no setting x."))
 		self.assertEqual(app_step_guide.refusal_for("Plain.", None), "Plain.")
 
 	def test_the_other_start_kinds_are_refused_with_the_call_that_works(self):

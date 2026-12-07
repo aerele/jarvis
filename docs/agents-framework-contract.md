@@ -2696,7 +2696,7 @@ No wire change to admin or fleet in this part (the goal tool names reach the wir
 ## Amendments: the three newer start kinds end to end (2026-12-06, wave 10 track W10)
 
 App only: no wire change to admin, fleet or the plugin. The builder still writes only manual,
-schedule and document_event; a person sets the other three on the routine's screen (U11).
+schedule and document_event (W48 adds webhook, see the last amendment); a person sets the other three on the routine's screen (U11).
 
 | # | Rule | Who decided |
 |---|---|---|
@@ -2750,7 +2750,7 @@ wave 3. Spike: `plans/2026-12-06-goals-spike-result.md`.
 
 App only (`jarvis/agents/start_controls.py`, `api_routines`). No new DocType field, no migrate,
 no wire change to admin, fleet or the plugin. The builder still writes only manual, schedule and
-document_event (`builder.BUILDER_TRIGGERS`, unchanged); these shapes let a person set every kind
+document_event (`builder.BUILDER_TRIGGERS`; W48 later adds webhook, see the last amendment); these shapes let a person set every kind
 on the screen (U11). Everything here is additive: the raw `cron` and `condition` keys of TK4 still
 work. Every endpoint is POST, routine owner only; a missing routine and anyone else's (a person
 the agent is shared with included) get "Routine not found.".
@@ -2969,8 +2969,9 @@ App + SPA: `agents/draft_submit.py` (new), `agents/telegram_drafts.py` (new), `a
 App only, plus one plugin description change on its own branch (`w48/plugin-outside-text`, see BW6). No schema change, no
 migrate. Files: `agents/app_step_guide.py` (new), `agents/builder.py`, `agents/self_routines.py`,
 `agents/skills/agent-builder/SKILL.md`. Live fault (match-demo, 2026-12-07): the builder model built a mailbox check,
-answered "not allowed to send or handle e-mail" (the engine's "not set up for what this routine does", which the
-sales template's `erp.send_email` step meets on a standard agent), then said it cannot set a web call start.
+answered "not allowed to send or handle e-mail" (the sentence is not in the code; most likely the engine's "not set up
+for what this routine does", which a mail-sending step meets on a standard agent, or the guide's "Sending email is not
+set up"), then said it cannot set a web call start.
 Tests: `jarvis/tests/test_agents_builder_outside.py`; changed: `test_agents_builder_trigger_kind.py`, `test_agents_abilities.py`.
 
 | # | Rule | Who decided |
@@ -2981,3 +2982,8 @@ Tests: `jarvis/tests/test_agents_builder_outside.py`; changed: `test_agents_buil
 | BW4 | `routine_guide()` (the answer of `propose_routine` given no steps, also in an agent's own chat) has the key `outside_text`: `app_step_guide.GUIDE` (`when`, `start`, `steps`, `example`, `rules`, `mail`, `by_itself`). `steps` is `app_step_guide.STEPS`: the demo routine as real step dicts (think.json with `found_in_text` over `context.data`, `match_customer`, `match_rows_to_items`, `erp.create_draft`); a test saves exactly them with a web call start and with a manual start. `GUIDE_TRIGGER` lists `webhook`. `SKILL.md` gets two lines pointing at `outside_text` (7695 of 8000 characters). Persona: not touched | M-144 brief |
 | BW5 | Every answer of `propose_routine` / `save_routine` for a routine that starts by a web call or whose write steps follow outside text (`app_step_guide.notes`, same walk as `step_registry.outside_fed`) adds: where its web address is ("open the agent, then its Routines, then this routine and How it starts"; the secret shows once), and that it always asks first, to offer "no question" only if the person asks for no confirm. The refusals of the steps that such a routine meets are followed by the next call: a lookup fed by a think step, a `found_in_text` misuse, a missing tool, a wrong calculation input get `POINTER` ("call propose_routine with no steps: how_to.outside_text"); a missing `send_email` tool gets `NO_MAIL` (the agent cannot send mail; a routine that follows an order mail sends none: start by a web call). `_check_steps` / `_check_steps_for` add the sentence; every other refusal is the engine's own words | M-144 brief |
 | BW6 | `apps_by_itself` ("no question" for outside text, MT6): there is still no screen switch to turn it ON (the screen has "Always ask first" to turn it off), by design (MT6: switching on is the person's answer to a card). Found: the plugin's `save_routine` `action` enum lacked `apps_by_itself`, so the model could not call it even in the agent's own chat; the plugin branch adds it and says when to offer it. The main chat's refusal of the action is now `self_routines.MAIN_APPS_BY_ITSELF` (tells the person to open the agent and say there: let this routine change things from outside text with no question) | M-144 brief; ASSUMED (no screen switch) |
+
+Known limits of W48 (report, not rules): a web call keeps at most `trigger_webhook.MAX_VALUE_CHARS` (1000) characters of each
+field, so a long mail body is cut before the think step and later order lines vanish (the draft would be partial; the
+person sees it on the card). A saved web call routine cannot be changed from chat (BW2), and `try_routine` has no call
+text, so its test reads nothing. `how_to.outside_text` is about 3.2 KB of JSON.
