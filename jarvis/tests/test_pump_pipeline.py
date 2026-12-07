@@ -731,8 +731,23 @@ class TestFinalizeDoneWriteConflict(_PipelineCase):
 		rid = "pmp_fd_once"
 		self._settled_turn(rid)
 		losing, calls = self._finalize_done_losing(1)
-		with losing, patch("frappe.log_error") as log_err:
+		# Run it as the RQ job does: the job owns its transaction, so the unit starts on
+		# a fresh snapshot (fresh=True commits) and a lost race is replayed.
+		real_fresh = txn.fresh_snapshot
+		committed = []
+
+		def fresh_snapshot(**kwargs):
+			committed.append(real_fresh(**kwargs))
+			return committed[-1]
+
+		with (
+			losing,
+			patch.object(txn, "owns_transaction", return_value=True),
+			patch.object(txn, "fresh_snapshot", side_effect=fresh_snapshot),
+			patch("frappe.log_error") as log_err,
+		):
 			out = finalize.run_finalize(rid, self._target)
+		self.assertIn(True, committed, "the unit started on a fresh snapshot")
 		self.assertEqual(calls["n"], 2)
 		self.assertTrue(out["done"])
 		self.assertEqual(self._state(rid), "done")

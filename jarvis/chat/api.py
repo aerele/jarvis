@@ -803,9 +803,9 @@ def _conversation_history(doc, limit=0, before=0, refresh=None, after=0):
 	# Guard for code served before ``migrate``: until it runs, a column named above can
 	# be missing (``suggested_replies`` was, from minutes to days on some sites), and
 	# selecting it fails with 1054 "Unknown column", so no conversation opens at all.
-	# This query is guarded because it is the one that makes the app unusable; it is not
-	# the fix for an unmigrated site (that is detected and reported separately), so do
-	# not copy the pattern query by query. A missing column reads as absent.
+	# This query is guarded because it is the one that makes the app unusable. It is not
+	# the fix for an unmigrated site: detecting and reporting that state is a separate
+	# change, so do not copy this pattern query by query. A missing column reads as absent.
 	fields = _existing_columns(MSG, fields)
 	# hidden = internal system rows (e.g. the post-apply continuation prompt):
 	# they feed the agent transcript but never render in the chat UI, so this
