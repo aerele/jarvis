@@ -141,6 +141,10 @@ const CARD_KINDS = new Set([
 	// The root agent's builder saves (Amendments 9): jarvis.agents.builder.confirm_card.
 	"agent",
 	"routine",
+	// save_agent with template (TPL-2 S2): the agent saved as a site template,
+	// jarvis.agents.builder_templates.card. An older client without it shows the raw preview
+	// and the summary line ("Save agent X as the template Y, private").
+	"template",
 	// The agent reached a sign-in page and the person has no saved login for the site:
 	// {kind, headline, host, origin, page_title_untrusted, agent, conversation}. It never carries a secret; PendingCard asks in a Dialog.
 	"login_request",
@@ -563,6 +567,24 @@ function savedAgentLink(tool, args, data, doctype, names) {
 	const isAgent = tool === "save_agent" || doctype === AGENT_DOCTYPE;
 	const isRoutine = tool === "save_routine" || doctype === ROUTINE_DOCTYPE;
 	if (!isAgent && !isRoutine) return null;
+	if (isAgent && data.template_name) {
+		// Saved as a template (TPL-2 S2): the receipt names the template; the link opens the
+		// agent it was made from (the Templates list comes later).
+		const tname = String(data.template_name).trim();
+		const row = data.agent || args.agent || "";
+		const label = "Open the agent";
+		return {
+			subject: `the template ${tname}`,
+			target: {
+				name: label,
+				url: "",
+				to:
+					data.spa_route ||
+					(row ? `/agents?agent=${encodeURIComponent(row)}` : "/agents"),
+				label,
+			},
+		};
+	}
 	if (isAgent) {
 		const who = String(data.agent_name || args.agent_name || "").trim();
 		const row = data.agent || data.name || names[0] || args.agent || "";

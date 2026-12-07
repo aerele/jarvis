@@ -33,6 +33,7 @@ from jarvis.agents import (
 	access,
 	agent_apps,
 	api_agents,
+	builder_templates,
 	calculations,
 	card,
 	guided_test,
@@ -322,6 +323,9 @@ def propose_agent(**spec) -> dict:
 	"""Without any card field: what the interview needs (the guide, roles, tool choices,
 	starter routines, questions, limits). With card fields: check the draft and describe it."""
 	user = _begin()
+	if builder_templates.wanted(spec):
+		# TPL-2 S2: save this agent as a site template (``builder_templates``).
+		return builder_templates.propose(user, spec)
 	fields = _card_fields(spec)
 	if not (spec.get("agent_name") or spec.get("agent") or fields):
 		return _interview(user, spec.get("role_hint"))
@@ -354,6 +358,8 @@ def precheck(tool: str, args: dict) -> dict:
 		# Amendments 23: switch on, a new schedule or a delete of one of the agent's own routines.
 		return self_routines.precheck(action, args)
 	spec = {k: (args or {}).get(k) for k in SPEC_KEYS}
+	if tool == "save_agent" and builder_templates.wanted(spec):
+		return builder_templates.precheck(user, spec)
 	if tool == "save_agent":
 		return _agent_call(user, spec)[0]
 	# The gate seals the routine's state as it is now; a ``seen`` from the model never counts.
@@ -380,6 +386,9 @@ def save_agent(**spec) -> dict:
 	sealed call the card was built from, which is already final, so what is written is
 	what the card showed."""
 	user = _begin()
+	if builder_templates.wanted(spec):
+		# The sealed call of a ``template`` card (TPL-2 S2), after the person confirmed it.
+		return builder_templates.save(user, spec)
 	name = _text(spec.get("agent"), _("The agent"))
 	if name and not access.may_edit(name, user):
 		raise PermissionDeniedError("This agent was not found, or it belongs to someone else.")
@@ -1631,6 +1640,8 @@ def confirm_card(tool: str, call: dict) -> dict:
 	(``precheck``'s result, which is what is sealed and what Confirm runs). Raises on a
 	call it cannot describe: the gate then refuses the park instead of showing less."""
 	user = frappe.session.user
+	if tool == "save_agent" and builder_templates.wanted(call):
+		return builder_templates.card(user, call)
 	if tool == "save_agent":
 		return _agent_card(user, call)
 	if self_routines.action_of(call):
@@ -1940,6 +1951,8 @@ def _next_run_words(values: dict) -> str:
 def describe_save(tool: str, args: dict) -> str:
 	"""The plain line a parked save shows as its summary (the card says the rest)."""
 	a = args if isinstance(args, dict) else {}
+	if tool == "save_agent" and a.get("template") is not None:
+		return builder_templates.describe(a)
 	if tool == "save_agent":
 		new_name = _shown(a.get("agent_name"), MAX_NAME)
 		target = a.get("agent") if isinstance(a.get("agent"), str) else ""

@@ -23,6 +23,7 @@ def save_agent(
 	apps: list | None = None,
 	avatar_shape: str | None = None,
 	avatar_color: str | None = None,
+	template: dict | None = None,
 ) -> dict:
 	"""``skills``: the agent's own skills, a list of ``{name, description, body, copied_from?}``.
 	To copy a Jarvis skill pass ``{name, copied_from}`` (the Jarvis skill's name) and no body:
@@ -33,7 +34,10 @@ def save_agent(
 	list). ``memory_enabled``, ``web_enabled``: on or off. ``avatar_shape`` (circle, square,
 	hexagon, star) and ``avatar_color`` (#rrggbb): the look.
 	A new agent is saved as a draft (only its owner can chat with it); ``live=True`` with
-	``agent`` takes that draft live."""
+	``agent`` takes that draft live.
+	``template`` (TPL-2 S2): ``{"save": true, "name", "summary", "routines", "again", "questions":
+	[{key, text, value, type}]}`` with ``agent`` saves that live agent as a site template, on a
+	card (``jarvis.agents.builder_templates``). On the routine tools ``template`` is a starter key."""
 	return builder.save_agent(
 		agent_name=agent_name,
 		agent=agent,
@@ -51,4 +55,5 @@ def save_agent(
 		apps=apps,
 		avatar_shape=avatar_shape,
 		avatar_color=avatar_color,
+		template=template,
 	)
