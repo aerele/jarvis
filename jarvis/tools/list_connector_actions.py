@@ -201,9 +201,9 @@ def _with_action_notes(listing: dict) -> dict:
 def _noted(entry: dict) -> dict:
 	"""``entry`` with its action descriptions in one fenced ``action_notes``."""
 	notes = [(a["action"], a.get("description")) for a in entry["actions"] if a.get("description")]
-	if not notes:
-		return entry
 	bare = [{k: v for k, v in a.items() if k != "description"} for a in entry["actions"]]
+	if not notes:
+		return {**entry, "actions": bare}
 	return {**entry, "actions": bare, "action_notes": _action_notes(notes)}
 
 
