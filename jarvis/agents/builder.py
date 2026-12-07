@@ -638,6 +638,7 @@ def _interview(user: str, role_hint) -> dict:
 		"features": [dict(f) for f in FEATURES],
 		# TPL-2 S3: the site templates the person may make an agent from (others' text fenced).
 		"templates": builder_template_use.listed(user),
+		"ids_note": _(IDS_NOTE),
 	}
 
 
@@ -871,6 +872,7 @@ def save_routine(**spec) -> dict:
 		"routine": name,
 		"agent": draft["values"]["agent"],
 		"title": draft["values"]["title"],  # the receipt names it: "Changed the routine <title>"
+		"ids_note": _(IDS_NOTE),
 		"enabled": 0,
 		"updated": bool(target),
 		"spa_route": spa_route(draft["values"]["agent"]),
