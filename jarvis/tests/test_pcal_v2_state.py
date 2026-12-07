@@ -11,7 +11,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
-from freezegun import freeze_time
 
 from jarvis.payment_calendar.open_index import book_month, state
 from jarvis.payment_calendar.open_index.constants import (
@@ -207,7 +206,8 @@ class StateCase(TestCase):
 	def test_save_same_values_twice_is_not_lost(self):
 		"""MariaDB counts only changed rows: an identical save must still count as one."""
 		company = _seeded()
-		with writer_lock(company) as lock, freeze_time(NOW):  # the same `modified` every time
+		# Use stdlib mock because CI does not install freezegun.
+		with writer_lock(company) as lock, patch.object(state, "now_datetime", return_value=NOW):
 			row = state.begin_write(lock)
 			state.save(lock, row, {"build_version": 5})
 			state.save(lock, row, {"build_version": 5})
