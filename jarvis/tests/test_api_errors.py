@@ -477,6 +477,87 @@ class TestRealTracebacks(ApiErrorsBase):
 		self.assertEqual(row["kind"], "exception")
 
 
+def _long_traceback(*, with_variables: bool) -> str:
+	"""A Frappe request traceback whose outer frames alone overflow MAX_STACK: the
+	shape of the production rows whose raising frame was cut off."""
+	head = "Traceback with variables" if with_variables else "Traceback"
+	lines = [f"{head} (most recent call last):"]
+	outer = [("apps/frappe/frappe/app.py", "application"), ("apps/frappe/frappe/api/v1.py", "handle")]
+	outer += [(f"apps/frappe/frappe/handler_{i}.py", f"execute_cmd_{i}") for i in range(30)]
+	outer += [
+		("apps/jarvis/jarvis/api.py", "call_tool"),
+		("apps/jarvis/jarvis/chat/apply.py", "apply_action"),
+	]
+	for n, (path, func) in enumerate(outer, 1):
+		lines.append(f'  File "{path}", line {n}, in {func}')
+		lines.append(f"    result = {func}(args)")
+		if with_variables:
+			lines += [f"      local_{k} = 'some outer local value {k}'" for k in range(6)]
+	lines.append("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'")
+	return "\n".join(lines)
+
+
+class TestStackTail(ApiErrorsBase):
+	"""Production: 57 of 169 pushed stacks sat at the 2,000-character cap with only the
+	outer request frames in them, so the raising frame and the exception line never
+	left the bench. A long Python traceback keeps its head and its tail."""
+
+	def _row(self, tb: str) -> dict:
+		return api_errors._error_log_row(frappe._dict(error=tb, method="call_tool", owner="Administrator"))
+
+	def test_the_failing_frame_and_exception_line_survive(self):
+		for with_variables in (False, True):
+			with self.subTest(with_variables=with_variables):
+				tb = _long_traceback(with_variables=with_variables)
+				self.assertGreater(len(tb), api_errors.MAX_STACK)
+				stack = self._row(tb)["stack"]
+				self.assertLessEqual(len(stack), api_errors.MAX_STACK)
+				self.assertIn("in apply_action", stack)
+				self.assertIn("in call_tool", stack)
+				self.assertIn("TypeError: unsupported operand", stack)
+				self.assertIn("in application", stack, "the head is kept too")
+				self.assertRegex(stack, r"\n\.\.\. \[\d+ chars cut\] \.\.\.\n")
+
+	def test_only_the_last_two_frames_keep_their_variables(self):
+		tb = _long_traceback(with_variables=True)
+		kept = api_errors._drop_frame_variables(tb)
+		self.assertEqual(kept.count("local_0 ="), 2)
+		self.assertTrue(kept.endswith("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'"))
+		self.assertIn("    result = execute_cmd_0(args)", kept, "source lines stay")
+		self.assertEqual(
+			api_errors._drop_frame_variables(_long_traceback(with_variables=False)),
+			_long_traceback(with_variables=False),
+		)
+
+	def test_the_fingerprint_does_not_move(self):
+		tb = _long_traceback(with_variables=False)
+		exc_class, _message, frames = api_errors._parse_traceback(tb)
+		self.assertEqual(self._row(tb)["fingerprint"], api_errors._traceback_fingerprint(exc_class, frames))
+
+	def test_a_traceback_past_the_scrubber_window_still_keeps_its_tail(self):
+		tb = _long_traceback(with_variables=False).replace(
+			"    result = application(args)", "    result = application(args)" + "\n    x" * 5000, 1
+		)
+		self.assertGreater(len(tb), api_errors._SCRUB_MAX_CHARS)
+		stack = self._row(tb)["stack"]
+		self.assertLessEqual(len(stack), api_errors.MAX_STACK)
+		self.assertIn("in apply_action", stack)
+		self.assertIn("TypeError: unsupported operand", stack)
+
+	def test_a_browser_stack_keeps_its_head(self):
+		js = "TypeError: x is undefined\n" + "".join(f"    at fn{i} (app.js:1:{i})\n" for i in range(400))
+		self.assertEqual(
+			api_errors._stack_for_push(js), api_errors._scrub_error_text(js)[: api_errors.MAX_STACK]
+		)
+
+	def test_a_tagged_traceback_keeps_its_tag(self):
+		tb = _long_traceback(with_variables=False)
+		text = tb + '\n\nLogged from:\n  File "apps/jarvis/jarvis/chat/apply.py", line 9, in apply_action\n'
+		stack = self._row(text)["stack"]
+		self.assertTrue(stack.startswith("Logged from:"))
+		self.assertIn("TypeError: unsupported operand", stack)
+
+
 # --------------------------------------------------------------------------- #
 # Push job — self-gating + never-raise
 # --------------------------------------------------------------------------- #
