@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 
 import frappe
@@ -419,6 +420,23 @@ def as_items(value) -> list:
 	return [value]
 
 
+# A missing field, in the shapes Frappe and ERPNext word it: field labels and nothing else, so the
+# sentence cannot carry a name, an amount or a login. ERPNext throws "Please enter Delivery Date" as
+# a plain ``ValidationError`` (kind not_fixable), so the SHAPE of the sentence decides, not the kind.
+# Frappe's ``MandatoryError`` reads "[Sales Order, new-sales-order-ab12]: delivery_date" (a new,
+# unsaved record: its name is made up).
+_MANDATORY = re.compile(
+	r"^(?:(?:Error: )?(?:Please enter [A-Za-z][A-Za-z ,_()-]{0,80}|Value missing for:? [A-Za-z][A-Za-z :,_()-]{0,80})"
+	r"|[A-Za-z][A-Za-z _()-]{0,80} is (?:mandatory|required)"
+	r"|\[[A-Za-z ]{1,60}, new-[a-z0-9-]{1,80}\]: [a-z_][a-z0-9_, ]{0,160})\.?$"
+)
+
+
+def _mandatory_field(said: str) -> bool:
+	"""True when ``said`` only asks for a missing field (its shape, see ``_MANDATORY``)."""
+	return bool(said) and bool(_MANDATORY.match(said))
+
+
 def tool_error(envelope: dict) -> StepError:
 	error = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
 	data = envelope.get("data")
@@ -427,10 +445,12 @@ def tool_error(envelope: dict) -> StepError:
 	code = _TOOL_CODES.get(error.get("code"), "step_failed")
 	# BASE-3: the person reads the fixed words of the kind, never the ERP's own text (it can name
 	# a customer, an amount or a login); the text stays on the error for the Error Log. ONE
-	# exception: a request the person can fix ("Please enter Delivery Date") keeps the ERP's
-	# sentence, because the field it names is the next step and the fixed words cannot name it.
+	# exception: a mandatory-field request the person can fix ("Please enter Delivery Date")
+	# keeps the ERP's sentence, because the field it names is the next step and the fixed words
+	# cannot name it. Every other validation sentence (a credit limit, a closed period) is fixed
+	# words: ``InvalidArgumentError`` is the code of EVERY ``frappe.ValidationError``.
 	said = plain(error.get("message") or "")
-	fixable = code == "invalid_input" and bool(error.get("message"))
+	fixable = code == "invalid_input" and _mandatory_field(said)
 	failure = StepError(code, said if fixable else error_words.for_code(code))
 	failure.detail = said
 	return failure

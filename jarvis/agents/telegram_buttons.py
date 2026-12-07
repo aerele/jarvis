@@ -134,14 +134,25 @@ def send_with(
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the rows exist before a press can come
 	message_id = telegram_out.send(agent, sender, lines, keyboard or None)
 	if names:
-		values = {"status": LIVE, "message_id": str(message_id)} if message_id else {"status": NOT_SENT}
-		table = frappe.qb.DocType(DOCTYPE)
-		query = frappe.qb.update(table).where(table.name.isin(names))
-		for key, value in values.items():
-			query = query.set(table[key], value)
-		query.run()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the press reads the row in another request
+		try:
+			_mark_sent(names, message_id)
+		except Exception:
+			# Telegram has the message: the caller must hear its id, not an error (a caller that
+			# falls back to a second message on an error would send twice). The rows stay as
+			# they are; a press on them is refused as not live.
+			frappe.db.rollback()
+			frappe.log_error(title="Telegram button rows not marked sent")
 	return message_id
+
+
+def _mark_sent(names: list, message_id) -> None:
+	values = {"status": LIVE, "message_id": str(message_id)} if message_id else {"status": NOT_SENT}
+	table = frappe.qb.DocType(DOCTYPE)
+	query = frappe.qb.update(table).where(table.name.isin(names))
+	for key, value in values.items():
+		query = query.set(table[key], value)
+	query.run()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the press reads the row in another request
 
 
 def purge() -> None:

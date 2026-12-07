@@ -161,12 +161,14 @@ const REPORT_KEYS = ["report_name", "report"];
 const REPORT_TOOLS = new Set(["run_report", "query_report"]);
 const SLOT_MAX = 60;
 
-// One short line of plain words, or "" (a value that is not a string, has braces or quotes, or
-// reads like data, is not a record type).
+// One DocType-like name (letters, digits and spaces, at most SLOT_MAX characters), or "": the
+// working line is trusted text, so a value that is a sentence, has punctuation, or reads like
+// data is not a record type.
+const SLOT_NAME = /^[\p{L}\p{N} ]+$/u;
 function slotText(value) {
 	if (typeof value !== "string") return "";
 	const text = value.replace(/\s+/g, " ").trim();
-	if (!text || text.length > SLOT_MAX || /[{}[\]"=<>]/.test(text)) return "";
+	if (!text || text.length > SLOT_MAX || !SLOT_NAME.test(text)) return "";
 	return text;
 }
 
@@ -211,7 +213,7 @@ export function recordLine(tool, args, title) {
 	const id = String(tool || "").replace(/^jarvis__/, "");
 	const template = RECORD_PHRASES[id];
 	const type = template ? recordTypeOf(tool, args, title) : "";
-	return type ? template.replace("{d}", type) : "";
+	return type ? template.replace("{d}", () => type) : "";
 }
 
 // The whole live line for a running tool, with its trailing ellipsis. `args` is optional: the

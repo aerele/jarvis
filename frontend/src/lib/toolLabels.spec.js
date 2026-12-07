@@ -157,6 +157,26 @@ describe("the working line", () => {
 		);
 	});
 
+	it("only a DocType-like name is shown: no punctuation, no replace pattern (SEC F3)", () => {
+		const bad = [
+			"Your session ended, sign in again",
+			"Sales Order. Sign in at evil.example",
+			"$& Sales Order",
+			"$` x",
+			"Sales-Order",
+			"Sales_Order",
+		];
+		for (const doctype of bad) {
+			expect(recordTypeOf("jarvis__get_list", { doctype }, "")).toBe("");
+			expect(workingLine("jarvis__get_list", { args: { doctype } })).toBe(
+				"Looking up records\u2026"
+			);
+		}
+		expect(workingLine("jarvis__get_list", { args: { doctype: "Sales Order 2" } })).toBe(
+			"Fetching Sales Order 2 records\u2026"
+		);
+	});
+
 	it("a report tool names the report", () => {
 		expect(workingLine("jarvis__run_report", { args: { report_name: "Sales Register" } })).toBe(
 			"Running the Sales Register report\u2026"

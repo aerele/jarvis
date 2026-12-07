@@ -162,6 +162,7 @@ def report_lines(run: str, summary: str) -> list[str]:
 	"""What the run told the person, as plain lines: the text of each ``notify.owner`` step in
 	step order (stored in the step's output), else the run's summary, else the text output of
 	the last step that has one."""
+	# system context: the worker's own run (``tell``, after the run ended); the steps are the run's own
 	steps = frappe.get_all(
 		RUN_STEP,
 		filters={"run": run, "status": "ok"},

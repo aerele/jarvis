@@ -365,22 +365,38 @@ def _check_link_defaults(n: int, params: dict, owner: str) -> None:
 	company = _plain_value(defaults.get("company"))
 	if not company and "company" not in defaults:
 		company = frappe.defaults.get_user_default("Company", owner) or ""
+	wanted = []  # (key, value, link type), in the order of the defaults
 	for key, value in defaults.items():
 		df = meta.get_field(key)
 		value = _plain_value(value)
 		if df is None or df.fieldtype != "Link" or df.options not in LINK_DEFAULTS or not value:
 			continue
-		fields = ["name", "company", "is_group"] if df.options == "Warehouse" else ["name"]
-		# system context to find the row; ``owner``'s read permission decides whether it is answered
-		found = frappe.db.get_value(df.options, value, fields, as_dict=True)
-		if not found or not frappe.has_permission(df.options, "read", doc=value, user=owner):
-			frappe.throw(_(NO_LINK).format(n, key, value, df.options))
-		if df.options != "Warehouse":
+		wanted.append((key, value, df.options))
+	rows = _link_rows(wanted)
+	for key, value, options in wanted:
+		found = rows[options].get(value)
+		if not found or not frappe.has_permission(options, "read", doc=value, user=owner):
+			frappe.throw(_(NO_LINK).format(n, key, value, options))
+		if options != "Warehouse":
 			continue
 		if cint(found.get("is_group")):
 			frappe.throw(_(GROUP_WAREHOUSE).format(n, value))
 		if company and found.get("company") and found.company != company:
 			frappe.throw(_(OTHER_COMPANY).format(n, value, company))
+
+
+def _link_rows(wanted: list) -> dict:
+	"""``{link type: {name: row}}`` for the fixed values of ``wanted``: ONE read per link type
+	(at most two), not one per key."""
+	out = {}
+	for options in {w[2] for w in wanted}:
+		names = sorted({w[1] for w in wanted if w[2] == options})
+		fields = ["name", "company", "is_group"] if options == "Warehouse" else ["name"]
+		# system context to find the rows; the owner's read permission decides, per row, whether
+		# each is answered (``_check_link_defaults``)
+		rows = frappe.get_all(options, filters={"name": ["in", names]}, fields=fields)
+		out[options] = {r.name: r for r in rows}
+	return out
 
 
 def check_shape(rows) -> None:
