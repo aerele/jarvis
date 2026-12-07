@@ -1466,6 +1466,8 @@ class TestDatePlaceholders(EngineCase):
 		node = {"filters": {"modified": ["<", "{{today-{{ask.days}}}}"]}}
 		filled = placeholders.fill_ask(node, {"days": 7})
 		self.assertEqual(filled, {"filters": {"modified": ["<", "{{today-7}}"]}})
+		# A whole number sent as a float (JSON 7.0) fills the same text.
+		self.assertEqual(placeholders.fill_ask(node, {"days": 7.0}), filled)
 		self.shape(("erp.list", {"doctype": "ToDo", "fields": ["name"], **filled}, "todos"))
 		# Before the answer the question is still open.
 		with self.assertRaisesRegex(frappe.ValidationError, "still has the question"):

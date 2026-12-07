@@ -158,8 +158,16 @@ def is_known(name: str) -> bool:
 def fill_ask(node, answers: dict):
 	"""``node`` with every ``{{ask.x}}`` replaced by ``answers[x]`` (a whole value keeps its
 	type). A question with no answer is left as it is, so the save refuses it."""
-	values = {f"ask.{k}": v for k, v in (answers or {}).items()}
+	values = {f"ask.{k}": _whole(v) for k, v in (answers or {}).items()}
 	return _fill(node, lambda name: name in values, values)
+
+
+def _whole(value):
+	"""A whole float answer (7.0, as JSON may send a number) as an int, so a text fill gives
+	``{{today-7}}`` and not ``{{today-7.0}}``, which the save refuses."""
+	if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+		return int(value)
+	return value
 
 
 # The save check
