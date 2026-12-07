@@ -11,7 +11,6 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
-from freezegun import freeze_time
 from pymysql.err import OperationalError, ProgrammingError
 
 from jarvis.payment_calendar import api_v2, pcal_gate
