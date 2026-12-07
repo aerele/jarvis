@@ -34,7 +34,7 @@ import frappe
 from frappe.query_builder import Case, Order
 from frappe.utils import cint, flt
 
-from jarvis.agents import contract, step_registry
+from jarvis.agents import contract, date_forms, step_registry
 from jarvis.agents.stacks import lint
 
 AGENT = "Jarvis User Agent"
@@ -955,8 +955,11 @@ def _is_run_time(value) -> bool:
 	"""A whole ``{{today}}`` or ``{{person.x}}``: filled per run, for the installer."""
 	if not isinstance(value, str):
 		return False
-	match = lint.WHOLE_PLACEHOLDER_RE.match(value.strip())
-	return bool(match) and match.group(1) in ("today", "week_start", "month_start", "person")
+	text = value.strip()
+	if text.startswith("{{") and text.endswith("}}") and date_forms.is_date(text[2:-2].strip()):
+		return True
+	match = lint.WHOLE_PLACEHOLDER_RE.match(text)
+	return bool(match) and match.group(1) == "person"
 
 
 def _number_or_date_leaves(value, where: str):

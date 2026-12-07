@@ -38,7 +38,7 @@ _MAX_LENGTH_RE = re.compile(r"^max_length:([1-9][0-9]{0,5})$")
 KEEP_IF_PREFIX = "keep_if:"
 KEEP_IF_EXAMPLE = "keep_if:days_overdue>30"
 _KEEP_IF_RE = re.compile(
-	r"^keep_if:([A-Za-z_][A-Za-z0-9_]{0,63})(>=|<=|>|<)(-?[0-9]{1,15}(?:\.[0-9]{1,6})?)$"
+	r"\Akeep_if:([A-Za-z_][A-Za-z0-9_]{0,63})(>=|<=|>|<)(-?[0-9]{1,15}(?:\.[0-9]{1,6})?)\Z"
 )
 KEEP_IF_WORDS = {">": "above", ">=": "at least", "<": "below", "<=": "at most"}
 _TYPES = {

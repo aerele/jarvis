@@ -42,21 +42,29 @@ import re
 import frappe
 from frappe import _
 
+from jarvis.agents.date_forms import (
+	DATE_LIKE,
+	DATE_SHIFT_RE,
+	MONTH_START,
+	TODAY,
+	WEEK_START,
+	date_like,
+	is_date,
+)
+
 # ``{{ name }}`` or ``{{ root.key }}``. Text in double braces that is not such a name (a JSON
 # sample in a prompt) stays plain text.
 # A date placeholder is captured with whatever follows ``today`` (or ``week_start``,
 # ``month_start``), so a wrong form is refused at save instead of staying plain text.
+# The date part is one greedy class (``date_forms.DATE_LIKE``) that takes the trailing spaces
+# itself, and ``\}\}`` follows it with no ``\s*`` between: ``_name`` strips. A lazy class or a
+# ``\s*`` beside the greedy one is quadratic on a run of spaces (ReDoS).
 PLACEHOLDER_RE = re.compile(
-	r"\{\{\s*(today\s*[+-][^{}]*?|(?:week_start|month_start)\s*[+-][^{}]*?"
-	r"|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\s*\}\}"
+	r"\{\{\s*(" + DATE_LIKE + r"|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*)\}\}"
 )
 ROOTS = ("ask", "settings", "person")
-TODAY = "today"
-WEEK_START = "week_start"
-MONTH_START = "month_start"
-MAX_DAYS = 3650
-# ``today-7`` or ``today+30``: a whole number of days, no spaces, no leading zero.
-DATE_SHIFT_RE = re.compile(r"^today([+-])(0|[1-9][0-9]{0,3})$")
+# One step text longer than this is refused (``check``): a placeholder scan stays cheap.
+MAX_TEXT = 100_000
 DATE_FORMS = "{{today-7}}, {{today+7}}, {{week_start}} or {{month_start}} (days 0 to 3650, no spaces)"
 # What ``{{person.x}}`` may read: a fixed list, never any field of the User.
 PERSON_KEYS = ("full_name", "first_name", "email", "company", "currency", "country")
@@ -78,6 +86,7 @@ BAD_DATE = (
 	+ DATE_FORMS.replace("{", "{{").replace("}", "}}")
 	+ ". Write one of them exactly."
 )
+TOO_LONG = "Step {0} has a text in {1} that is too long. Shorten it."
 UNANSWERED = "Step {0} still has the question {1}. Answer it before you save."
 NO_SETTINGS = "Step {0} uses the setting {1}, but this routine has no settings."
 NOT_A_VALUE = (
@@ -88,20 +97,11 @@ NOT_A_VALUE = (
 
 def tokens(text: str) -> list[str]:
 	"""The placeholder names in ``text``: ``["today", "person.full_name"]``."""
-	return [m.group(1) for m in PLACEHOLDER_RE.finditer(text)] if isinstance(text, str) else []
+	return [_name(m) for m in PLACEHOLDER_RE.finditer(text)] if isinstance(text, str) else []
 
 
-def is_date(name: str) -> bool:
-	"""True for a run-time date: ``today``, ``today-N``, ``today+N`` (N 0 to 3650), ``week_start``,
-	``month_start``. Nothing else, no spaces."""
-	if name in (TODAY, WEEK_START, MONTH_START):
-		return True
-	match = DATE_SHIFT_RE.match(name)
-	return bool(match) and int(match.group(2)) <= MAX_DAYS
-
-
-def _date_like(name: str) -> bool:
-	return name.startswith((TODAY, WEEK_START, MONTH_START)) and name != TODAY
+def _name(match) -> str:
+	return match.group(1).strip()
 
 
 def date_value(name: str, today: str) -> str:
@@ -140,7 +140,7 @@ def date_words(name: str) -> str | None:
 def plain_words(text: str) -> str:
 	"""``text`` with each date placeholder made words: "created before {{today-7}}" reads
 	"created before 7 days ago". Other placeholders stay as they are."""
-	return PLACEHOLDER_RE.sub(lambda m: date_words(m.group(1)) or m.group(0), text)
+	return PLACEHOLDER_RE.sub(lambda m: date_words(_name(m)) or m.group(0), text)
 
 
 def is_known(name: str) -> bool:
@@ -177,6 +177,8 @@ def check(n: int, step: str, params: dict) -> None:
 	"""Refuse an unknown placeholder, an unanswered question, a setting this routine does
 	not have, and a run-time placeholder outside a value position. ``n`` is the step's place."""
 	for text, value_position, where in _strings(step, params):
+		if len(text) > MAX_TEXT:
+			frappe.throw(_(TOO_LONG).format(n, where))
 		for name in tokens(text):
 			_check_one(n, name, value_position, where)
 
@@ -184,7 +186,7 @@ def check(n: int, step: str, params: dict) -> None:
 def _check_one(n: int, name: str, value_position: bool, where: str) -> None:
 	shown = "{{" + name + "}}"
 	if not is_known(name):
-		frappe.throw(_(BAD_DATE if _date_like(name) else UNKNOWN).format(n, shown))
+		frappe.throw(_(BAD_DATE if date_like(name) else UNKNOWN).format(n, shown))
 	root = name.partition(".")[0]
 	if root == "ask":
 		frappe.throw(_(UNANSWERED).format(n, shown))
@@ -308,11 +310,9 @@ def run_values(user: str) -> dict:
 def _fill(node, wanted, values: dict):
 	if isinstance(node, str):
 		whole = PLACEHOLDER_RE.fullmatch(node)
-		if whole and wanted(whole.group(1)):
-			return values[whole.group(1)]
-		return PLACEHOLDER_RE.sub(
-			lambda m: _text(values[m.group(1)]) if wanted(m.group(1)) else m.group(0), node
-		)
+		if whole and wanted(_name(whole)):
+			return values[_name(whole)]
+		return PLACEHOLDER_RE.sub(lambda m: _text(values[_name(m)]) if wanted(_name(m)) else m.group(0), node)
 	if isinstance(node, list):
 		return [_fill(item, wanted, values) for item in node]
 	if isinstance(node, dict):

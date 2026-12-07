@@ -9,11 +9,24 @@ from __future__ import annotations
 
 import copy
 import json
+import time
+from decimal import Decimal
 from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import calculations, checks, door, routine_store, runner, step_registry, templates
+from jarvis.agents import (
+	calculations,
+	checks,
+	date_forms,
+	door,
+	routine_store,
+	runner,
+	step_registry,
+	templates,
+)
+from jarvis.agents.site_templates import strip
+from jarvis.agents.stacks import lint
 from jarvis.agents.steps import flow, placeholders, plan, think
 from jarvis.chat import approvals_api, plugin_routes, usage
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase, _as
@@ -1526,6 +1539,92 @@ class TestDatePlaceholders(EngineCase):
 		stored = frappe.db.get_value("Jarvis Routine Step", {"parent": name, "step_no": 1}, "params_json")
 		self.assertIn("{{today-7}}", stored)
 
+	def test_a_hostile_text_is_scanned_in_linear_time(self):
+		"""W41 F1: the date placeholder regex was quadratic on a run of spaces (50k spaces took
+		2.8 s, 200k about 40 s). A 200 KB hostile text must now be scanned in well under a second."""
+		for head in ("{{today-", "{{week_start+", "{{month_start-", "{{today", "{{ ", "{{a.b"):
+			text = head + " " * 200_000
+			with self.subTest(head=head):
+				started = time.monotonic()
+				self.assertEqual(placeholders.tokens(text), [])
+				self.assertEqual(placeholders.plain_words(text), text)
+				self.assertEqual(placeholders.fill_ask({"x": text}, {"k": 1}), {"x": text})
+				self.assertLess(time.monotonic() - started, 2)
+		repeated = ("{{today-" + " " * 50) * 3000
+		started = time.monotonic()
+		placeholders.tokens(repeated)
+		self.assertLess(time.monotonic() - started, 2)
+
+	def test_the_name_has_no_spaces_around_it(self):
+		self.assertEqual(
+			placeholders.tokens("{{today - 7 }} {{ today-7}} {{ask.k }} {{ person.email }}"),
+			["today - 7", "today-7", "ask.k", "person.email"],
+		)
+		self.assertEqual(placeholders.fill_ask("{{ask.k }}", {"k": 5}), 5)
+		self.assertEqual(placeholders.plain_words("before {{today-7 }}"), "before 7 days ago")
+
+	def test_a_text_over_the_cap_is_refused(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "too long"):
+			placeholders.check(1, "think.json", {"prompt": "x" * (placeholders.MAX_TEXT + 1)})
+		placeholders.check(1, "think.json", {"prompt": "x" * placeholders.MAX_TEXT})
+
+	def test_a_name_that_only_starts_like_a_date_is_unknown_not_a_wrong_date(self):
+		for text in ("{{today_total}}", "{{todays}}", "{{today.x}}", "{{week_starts}}"):
+			with self.subTest(text=text), self.assertRaises(frappe.ValidationError) as caught:
+				self.shape(self.todo_list(filters={"description": text}))
+			message = str(caught.exception)
+			self.assertIn("a placeholder Jarvis does not know", message)
+			self.assertNotIn("date placeholder", message)
+		for text in ("{{today -7}}", "{{today-}}", "{{week_start+1}}"):
+			with self.subTest(text=text), self.assertRaises(frappe.ValidationError) as caught:
+				self.shape(self.todo_list(filters={"description": text}))
+			self.assertIn("date placeholder Jarvis does not know", str(caught.exception))
+
+	def test_lint_and_strip_read_the_same_date_forms(self):
+		"""W41 F9: one helper (``date_forms``) says what a date is, for the step check, the stack
+		lint and the template strip."""
+		good = ("today", "today-7", "today+30", "today-0", "today-3650", "week_start", "month_start")
+		bad = (
+			"today-3651",
+			"today-9999",
+			"today-07",
+			"today - 7",
+			"today-7.5",
+			"week_start+1",
+			"month_start-1",
+			"person-1.email",
+			"today.x",
+		)
+		for name in good:
+			with self.subTest(name=name):
+				self.assertTrue(date_forms.is_date(name) and placeholders.is_date(name))
+				self.assertTrue(strip._is_run_time("{{" + name + "}}"))
+				self.assertTrue(lint.WHOLE_PLACEHOLDER_RE.match("{{" + name + "}}"))
+		for name in bad:
+			with self.subTest(name=name):
+				self.assertFalse(date_forms.is_date(name) or placeholders.is_date(name))
+				self.assertFalse(strip._is_run_time("{{" + name + "}}"))
+		self.assertTrue(strip._is_run_time("{{person.email}}"))
+		self.assertFalse(strip._is_run_time("{{settings.x}}"))
+		self.assertFalse(date_forms.date_like("today_total") or date_forms.date_like("todays"))
+		self.assertTrue(date_forms.date_like("today - 7") and date_forms.date_like("week_start+1"))
+
+	def test_lint_refuses_a_date_the_routine_save_would_refuse(self):
+		def found(text):
+			out = []
+			step = {"step": "erp.list", "params": {"doctype": "ToDo", "filters": {"modified": ["<", text]}}}
+			lint._l5_dates("playbooks/a.json", [step], lambda where, message, level=None: out.append(message))
+			return out
+
+		for text in ("{{today-9999}}", "{{week_start+1}}", "{{today-7.5}}", "{{today - 7}}"):
+			with self.subTest(text=text):
+				[message] = found(text)
+				self.assertIn("date placeholder Jarvis does not know", message)
+				self.assertIn("{{today-7}}", message)
+		for text in ("{{today-3650}}", "{{week_start}}", "{{person.email}}", "{{today_total}}"):
+			with self.subTest(text=text):
+				self.assertEqual(found(text), [])
+
 
 class TestKeepIf(EngineCase):
 	"""G7: ``check.rule`` with ``keep_if:<field><op><number>``."""
@@ -1700,3 +1799,65 @@ class TestKeepIf(EngineCase):
 		self.assertEqual([e["item"] for e in errors], [0, 1, 2, 3])
 		self.assertTrue(all("v is not a number" in e["errors"][0] for e in errors))
 		self.assertTrue(all("code" not in e for e in errors))
+
+	def test_a_trailing_newline_is_not_a_rule(self):
+		"""W41 F8: ``$`` let ``keep_if:x>30`` plus a newline through; the rule is the whole text."""
+		self.assertIsNone(checks.parse_keep_if("keep_if:x>30\n"))
+		self.assertIsNone(checks.keep_if_words("keep_if:x>30\n"))
+		self.assertEqual(checks.parse_keep_if("keep_if:x>30"), ("x", ">", "30"))
+
+	HOSTILE = (
+		"1E5000",
+		"-1E5000",
+		"1E999999999",
+		"-1E999999999",
+		"1E-999999999",
+		"NaN",
+		"-NaN",
+		"sNaN",
+		"Infinity",
+		"-Infinity",
+		True,
+		False,
+		"9" * 5000,
+		"0." + "0" * 5000 + "1",
+		"1" + "0" * 40,
+		"1" * 41,
+		" 1E5000 ",
+		"1,E5000",
+	)
+
+	def test_a_hostile_number_is_not_a_number_and_never_hangs(self):
+		"""W41 F2: ``1E5000`` made ``int()`` raise (4300 digits) and ``1E999999999`` run for minutes."""
+		started = time.monotonic()
+		for value in (*self.HOSTILE, 10**5000, -(10**5000), 10**15, 1e300, float("inf"), float("nan")):
+			with self.subTest(value=str(value)[:20]), self.assertRaises(calculations.Unanswerable):
+				calculations.number(value, "v")
+		self.assertLess(time.monotonic() - started, 2)
+
+	def test_a_number_inside_the_bounds_still_counts(self):
+		number = calculations.number
+		self.assertEqual(number("1,200.50", "v"), Decimal("1200.50"))
+		self.assertEqual(number("1E10", "v"), Decimal("1E10"))
+		self.assertEqual(number(999999999999999, "v"), Decimal(999999999999999))
+		self.assertEqual(number("-0", "v"), 0)
+		self.assertEqual(number("0E999999999", "v"), 0)
+		self.assertEqual(number(2.5, "v"), Decimal("2.5"))
+		self.assertEqual(calculations.plain_number(number("-0", "v")), 0)
+		# A huge Decimal that did not come through ``number`` is a float, never an int() of it.
+		self.assertEqual(calculations.plain_number(Decimal("1E999999999")), float("inf"))
+
+	def test_a_hostile_item_is_set_aside_and_the_run_goes_on(self):
+		good = {"v": 5, "n": "good"}
+		items = [{"v": value, "n": i} for i, value in enumerate(self.HOSTILE)] + [good]
+		for rule, kept in (("keep_if:v<30", [good]), ("keep_if:v>30", [])):
+			with self.subTest(rule=rule):
+				started = time.monotonic()
+				row = self.run_items(items, rule)
+				self.assertLess(time.monotonic() - started, 30)
+				self.assertEqual(row.status, "completed")
+				self.assertEqual(json.loads(row.state_json)["kept"], kept)
+				errors = {e["item"]: e for e in json.loads(row.exceptions_json)}
+				for i in range(len(self.HOSTILE)):
+					self.assertIn("v is not a number", errors[i]["errors"][0])
+					self.assertNotIn("code", errors[i])
