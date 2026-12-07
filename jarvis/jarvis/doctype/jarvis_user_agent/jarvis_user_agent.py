@@ -195,7 +195,7 @@ class JarvisUserAgent(NotRenamable, Document):
 					user_agents.MAX_PER_OWNER
 				)
 			)
-		if frappe.db.count(self.doctype) >= user_agents.MAX_PER_SITE:
+		if len(locked_site_agents()) >= user_agents.MAX_PER_SITE:
 			frappe.throw(
 				_("This workspace already has {0} agents, the most it can run.").format(
 					user_agents.MAX_PER_SITE
@@ -619,6 +619,22 @@ class JarvisUserAgent(NotRenamable, Document):
 # and the scheduler read in system context, and admin never reads these rows over Frappe.
 _ACCESS_TABLE = "Jarvis User Agent Access"
 _READ_PTYPES = ("read", "select")
+
+
+def site_agents_query():
+	"""Every agent name of the site, as a locking read (``FOR UPDATE``)."""
+	table = frappe.qb.DocType(user_agents.DOCTYPE)
+	return frappe.qb.from_(table).select(table.name).for_update()
+
+
+def locked_site_agents() -> list:
+	"""The agents of the site, counted under a lock so two inserts at once cannot both pass the
+	per-site cap. The DocType's own row is the lock (one row, always there: a gap lock on an
+	empty table would not hold); the count is then a locking read, which sees what is committed
+	now, not the snapshot the request took earlier. Taken last, after the person's User row and
+	the template row (``store.lock_owner``, ``store.lock_template``), the order of every write."""
+	frappe.db.get_value("DocType", user_agents.DOCTYPE, "name", for_update=True)
+	return site_agents_query().run()
 
 
 def get_permission_query_conditions(user=None, doctype=None) -> str:
