@@ -1020,11 +1020,11 @@ def _run_dtos(rows: list) -> list[dict]:
 	]
 
 
-_DRAFT_KEYS = ("doctype", "name", "url", "modified", "total", "currency", "priced")
+_DRAFT_KEYS = ("doctype", "name", "url", "modified", "total", "currency", "priced", "workflow", "can_submit")
 
 
 def _run_drafts(names: list) -> dict:
-	"""``{run name: [{doctype, name, url, modified, total, currency, priced}]}`` for the runs of
+	"""``{run name: [{doctype, name, url, modified, total, currency, priced, workflow, can_submit}]}`` for the runs of
 	``names`` that kept drafts (STEP-3):
 	only the ones still in draft that the session user may read (the same list the review notice
 	makes), at most ``MAX_DRAFTS`` per run. A run with none, or any error, gives no entry."""
