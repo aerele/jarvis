@@ -12,13 +12,24 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from frappe.email.doctype.email_account.email_account import EmailAccount
+from frappe.model import naming
 from frappe.sessions import Session, delete_session
 from frappe.utils import get_test_client, set_request
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import pcal_gate
-from jarvis.payment_calendar.open_index import delta, purge, rebuild, state
+from jarvis.payment_calendar.open_index import (
+	book_month,
+	change_sources,
+	delta,
+	purge,
+	rebuild,
+	rebuild_flip,
+	state,
+	writer,
+)
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
 	DOCTYPE_OPEN_DAY,
@@ -27,11 +38,15 @@ from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_STATE,
 )
 from jarvis.payment_calendar.v2 import (
+	book_sources,
+	calendar,
+	export,
 	export_job,
 	formats,
 	jobs,
 	keys,
 	lists,
+	overview,
 	restricted,
 	snapshot,
 	sql_hints,
@@ -52,6 +67,7 @@ SI = "Sales Invoice"
 JE = "Journal Entry"
 PS = "Payment Schedule"
 INDEX_DOCTYPES = (DOCTYPE_OPEN_DAY, DOCTYPE_OPEN_ITEM, DOCTYPE_OUTLIER, DOCTYPE_BOOK_MONTH, DOCTYPE_STATE)
+_DELTA_CLOCKS = (book_month, change_sources, delta, state, writer)
 
 
 class E2EFixtures(RestrictedFixtures, BookFixtures):
@@ -59,7 +75,27 @@ class E2EFixtures(RestrictedFixtures, BookFixtures):
 
 	@classmethod
 	def for_test(cls, test, *, export_access=False):
-		test.enterContext(freeze_site_time(CLOCK))
+		test.enterContext(
+			freeze_site_time(
+				CLOCK,
+				*_DELTA_CLOCKS,
+				frappe.utils,
+				naming,
+				rebuild,
+				rebuild_flip,
+				book_sources,
+				calendar,
+				export,
+				export_job,
+				lists,
+				overview,
+				restricted,
+				states,
+				item,
+				connection_clock=True,
+				epoch_module=export_job,
+			)
+		)
 		test.addCleanup(test.assert_user_restored)
 		test.enterContext(cls.as_mask_user("Administrator"))
 		for module in (formats, sql_hints, snapshot):
@@ -474,7 +510,7 @@ class E2EFixtures(RestrictedFixtures, BookFixtures):
 
 	def seed_due_day_list(self):
 		# Leave the journal on the overview date while these invoice terms use a separate day.
-		with freeze_site_time(CLOCK + timedelta(seconds=1)):
+		with freeze_site_time(CLOCK + timedelta(seconds=1), *_DELTA_CLOCKS, naming, item):
 			self.invoice(side="Payable", terms=2, posting_date=date(2026, 11, 18))
 			paid = self.invoice(side="Payable", terms=2, posting_date=date(2026, 11, 28), **self.usd_payable)
 			self.payment_entry(paid, amount=Decimal("50"), term=paid.payment_schedule[0].payment_term)

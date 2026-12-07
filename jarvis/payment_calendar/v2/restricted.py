@@ -715,10 +715,7 @@ class _RestrictedRead:
 			if last.due_date is None:
 				after = " AND (due_date IS NOT NULL OR (due_date IS NULL AND name > %(after_name)s))"
 			else:
-				after = (
-					" AND (due_date > %(after_date)s"
-					" OR (due_date = %(after_date)s AND name > %(after_name)s))"
-				)
+				after = " AND (due_date > %(after_date)s OR (due_date = %(after_date)s AND name > %(after_name)s))"
 
 	def overview(self):
 		info = states.overview_state(

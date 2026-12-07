@@ -15,13 +15,22 @@ from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from pymysql.err import OperationalError
 from redis.exceptions import ConnectionError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import api_v2, pcal_gate
+from jarvis.payment_calendar.open_index import (
+	book_month,
+	change_sources,
+	delta,
+	metrics,
+	rebuild,
+	state,
+	writer,
+)
 from jarvis.payment_calendar.open_index import jobs as index_jobs
-from jarvis.payment_calendar.open_index import metrics, rebuild, state
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
 	DOCTYPE_OPEN_DAY,
@@ -458,7 +467,22 @@ class TestLedgerReads(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK))
+		cls.enterClassContext(
+			freeze_site_time(
+				CLOCK,
+				book_month,
+				book_sources,
+				calendar,
+				change_sources,
+				delta,
+				overview,
+				restricted,
+				state,
+				states,
+				writer,
+				item,
+			)
+		)
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = OpenFixtures(f"_JPC2_{uuid4().hex[:10]}")

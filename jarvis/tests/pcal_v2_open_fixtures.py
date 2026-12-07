@@ -1,18 +1,20 @@
 """Open index seeds and a second database session for B6."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
-from datetime import datetime, timedelta
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta, timezone
 from threading import Event
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import frappe
-from freezegun import freeze_time
+from frappe.utils import data
 
 from jarvis.payment_calendar.open_index import delta, state, writer
 from jarvis.payment_calendar.open_index.change_sources import SOURCES
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE
 from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.payment_calendar.v2 import snapshot
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.test_pcal_v2_writer import _item, _result
 
@@ -101,8 +103,23 @@ class OpenFixtures(V2Fixtures):
 		return run
 
 
-def freeze_site_time(moment):
-	return freeze_time(moment.replace(tzinfo=ZoneInfo(frappe.utils.get_system_timezone())))
+@contextmanager
+def freeze_site_time(moment, *clock_modules, connection_clock=False, epoch_module=None):
+	"""Pin the site clock and the modules that import it by name."""
+	with ExitStack() as stack:
+		# Frappe date defaults and document creation/modified stamps reach this function.
+		for module in (data, *clock_modules):
+			stack.enter_context(patch.object(module, "now_datetime", return_value=moment))
+		if connection_clock or epoch_module is not None:
+			zone = ZoneInfo(frappe.utils.get_system_timezone())
+			utc = moment.replace(tzinfo=zone).astimezone(timezone.utc)
+			if connection_clock:
+				# Keep system_date's own timezone lookup on the dedicated connection.
+				clock = stack.enter_context(patch.object(snapshot, "datetime", wraps=datetime))
+				clock.now.return_value = utc
+			if epoch_module is not None:
+				stack.enter_context(patch.object(epoch_module, "time", return_value=utc.timestamp()))
+		yield
 
 
 @contextmanager

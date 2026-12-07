@@ -6,7 +6,7 @@
 # transaction. Check that the loser gets no lock-timeout error.
 """Page-open triggers and warm dispatcher (R1b-AC45)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from multiprocessing import get_context
 from types import SimpleNamespace
 from unittest import TestCase
@@ -15,7 +15,6 @@ from uuid import uuid4
 
 import frappe
 from frappe.utils import CallbackManager, background_jobs
-from freezegun import freeze_time
 
 from jarvis.payment_calendar.duck import build as duck_build
 from jarvis.payment_calendar.open_index import delta, metrics, rebuild, state
@@ -33,6 +32,7 @@ from jarvis.payment_calendar.v2 import (
 	warm,
 )
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 _NOW = datetime(2026, 12, 6, 12)
 _PREFIX = f"_JPC2_B15_{uuid4().hex}_"
@@ -47,8 +47,7 @@ class TestPageRecovery(TestCase):
 		self.enterContext(patch.object(frappe, "get_site_config", return_value=self.config))
 		self.enterContext(patch.dict(frappe.flags, in_test=True))
 		self.enterContext(switches.triggers_on_in_test())
-		self.enterContext(freeze_time(_NOW))
-		self.enterContext(patch("frappe.utils.data.get_system_timezone", return_value="UTC"))
+		self.enterContext(freeze_site_time(_NOW, triggers, rebuild, schedule))
 		self.db = self.enterContext(
 			patch.object(frappe.local, "db", Mock(), create=not hasattr(frappe.local, "db"))
 		)
@@ -186,8 +185,9 @@ class TestTriggers(TestCase):
 		require_calendar_test_site()
 		self.company = f"{_PREFIX}{uuid4().hex[:8]}"
 		self.gate = SimpleNamespace(company=self.company)
-		self.start_patch(freeze_time(_NOW))
-		self.start_patch(patch("frappe.utils.data.get_system_timezone", return_value="UTC"))
+		self.enterContext(freeze_site_time(_NOW, triggers, warm, state, delta))
+		stamp_ns = int(_NOW.replace(tzinfo=timezone.utc).timestamp()) * 1_000_000_000
+		self.start_patch(patch.object(warm, "time_ns", return_value=stamp_ns))
 		self.enterContext(switches.triggers_on_in_test())
 		self.start_patch(patch.object(state, "company_exists", return_value=True))
 		self.enqueue = self.start_patch(patch.object(frappe, "enqueue", return_value=object()))

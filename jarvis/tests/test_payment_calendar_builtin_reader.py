@@ -2956,6 +2956,11 @@ class TestReaderCallers(TestCase):
 			"payment_calendar/cache_shadow.py",
 			"payment_calendar/refresh_reader.py",
 		}
+		# R1a: the v2 gate reads the audited hook lists from eligibility; it never calls the reader.
+		self.assertEqual(
+			offenders.pop("payment_calendar/pcal_gate.py", None),
+			["jarvis.payment_calendar.eligibility"],
+		)
 		self.assertEqual(
 			set(offenders) - {"payment_calendar/routing.py", "payment_calendar/shadow.py"} - cache_builders,
 			set(),

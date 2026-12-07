@@ -20,15 +20,16 @@ import frappe
 from frappe.installer import update_site_config
 
 from jarvis.payment_calendar import read_log, redis_slots
-from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read
+from jarvis.payment_calendar.duck import build, changes, constants, files, gate, jobs, parity, read, source
 from jarvis.payment_calendar.duck.lock import duck_lock
-from jarvis.payment_calendar.open_index import keys, metrics, state, voucher_build
+from jarvis.payment_calendar.open_index import change_sources, keys, metrics, state, voucher_build
 from jarvis.payment_calendar.open_index.constants import STATE_TABLE
 from jarvis.payment_calendar.open_index.jobs import company_hash
 from jarvis.payment_calendar.open_index.lock import WriterBusy
 from jarvis.payment_calendar.v2 import bench_slots, month_book
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_jobs_in_test import JobsInTest
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 NOW = datetime(2026, 12, 6, 12)
 TODAY = NOW.date()
@@ -174,8 +175,7 @@ class TestDuckParity(JobsInTest, TestCase):
 		self.enterContext(patch.object(read_log, "company_digest", side_effect=company_hash))
 		self.enterContext(patch.object(gate, "identity", side_effect=self._identity))
 		self.enterContext(patch.object(voucher_build, "precisions", return_value=(2, 2)))
-		self.enterContext(patch.object(parity, "now_datetime", return_value=NOW))
-		self.enterContext(patch.object(build, "now_datetime", return_value=NOW))
+		self.enterContext(freeze_site_time(NOW, parity, build, state, change_sources))
 		self.enqueue = self.enterContext(patch.object(frappe, "enqueue", return_value="job"))
 		self.enterContext(patch.object(jobs.index_jobs, "_check_backlog"))
 		self.changed = self.enterContext(patch.object(changes, "changed_set", return_value=frozenset()))
@@ -654,7 +654,7 @@ class TestDuckParity(JobsInTest, TestCase):
 
 		self.enqueue.side_effect = enqueue
 		for attempt in range(constants.PARITY_TRIES_MAX):
-			with patch.object(parity, "now_datetime", return_value=NOW + timedelta(minutes=attempt)):
+			with freeze_site_time(NOW + timedelta(minutes=attempt), parity, state):
 				self.assertEqual(check(attempt=attempt), "incomplete")
 		self.assertEqual(heartbeats, [NOW, NOW + timedelta(minutes=1)])
 		self.assertEqual([entry.kwargs["attempt"] for entry in self.enqueue.call_args_list], [1, 2])
