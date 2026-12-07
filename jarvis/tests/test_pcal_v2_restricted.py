@@ -14,10 +14,12 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from redis.exceptions import ConnectionError as RedisConnectionError
+from rq.exceptions import InvalidJobOperation
 
 from jarvis.payment_calendar import api_v2, lifecycle, pcal_gate, permissions
-from jarvis.payment_calendar.open_index import metrics, purge
+from jarvis.payment_calendar.open_index import metrics, purge, state, writer
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, SIDES
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.v2 import (
@@ -30,10 +32,13 @@ from jarvis.payment_calendar.v2 import (
 	restricted,
 	snapshot,
 	sql_hints,
+	states,
+	updating,
 )
 from jarvis.payment_calendar.v2.args import Args, validate
 from jarvis.payment_calendar.v2.errors import InvalidRequest, TemporarilyUnavailable
 from jarvis.payment_calendar.v2.updating import UpdatingSet
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
@@ -58,7 +63,7 @@ class TestRestrictedReadBatches(TestCase):
 			return rows[:1] if after is None else rows[1:] if after == "a" else []
 
 		with (
-			patch.object(frappe.local, "db", SimpleNamespace(sql=sql), create=True),
+			patch_local("db", SimpleNamespace(sql=sql)),
 			patch.object(constants, "RESTRICTED_READ_MAX_ROWS", 2),
 			patch.object(restricted, "PS_PARENT_CHUNK", 1),
 		):
@@ -77,7 +82,7 @@ class TestRestrictedReadBatches(TestCase):
 class TestRestrictedRedis(TestCase):
 	def setUp(self):
 		require_calendar_test_site()
-		self.enterContext(freeze_site_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, restricted))
 		original_user = frappe.session.user
 		self.addCleanup(frappe.set_user, original_user)
 		self.user = f"pcal2-restricted-{uuid4().hex[:12]}@example.com"
@@ -219,6 +224,18 @@ class TestRestrictedRedis(TestCase):
 		self.assertEqual(result["state"], "calculating")
 		self.assertTrue(result["job"]["queued"])
 		self.enqueue.assert_not_called()
+
+	def test_admit_keeps_calendar_queued_if_finished_job_disappears(self):
+		args = replace(self.args, ym="2026-11", view="posting")
+		key = restricted._result_key(self.gate, "get_calendar", args, TODAY)
+		self.enqueue.side_effect = [InvalidJobOperation, None]
+		with patch.object(restricted, "get_job_status", return_value="finished"):
+			job = restricted._admit(self.gate, "get_calendar", args, key)
+		self.assertEqual(self.enqueue.call_count, 2)
+		self.assertEqual(
+			job,
+			{"progress": None, "queued": True, "retry_after_ms": constants.RETRY_AFTER_MS["queued"]},
+		)
 
 	def test_slots_redis_down_unavailable(self):
 		with patch.object(restricted.leases, "hold_any", side_effect=RedisConnectionError):
@@ -463,7 +480,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK))
+		cls.enterClassContext(freeze_site_time(CLOCK, restricted, state, writer, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = RestrictedFixtures(f"_JPC2_{uuid4().hex[:10]}")
@@ -508,14 +525,14 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		self.assertEqual(self.enqueue.call_args.args[0], jobs.RESTRICTED_METHOD)
 		with (
 			patch.object(frappe.db, "rollback"),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			restricted.run(*(kw[name] for name in ("user", "company", "op", "args", "key")))
 
 	def _poll(self, method, *args, **kwargs):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			response = method(self.company, *args, **kwargs)
 		self.assertTrue(response["ok"], response)
@@ -530,7 +547,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def _fingerprint(self):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 		):
 			gate = pcal_gate.entry(self.company)
 			return restricted.fingerprint(self.user, self.company, gate)
@@ -544,8 +561,6 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 		self.assertEqual(Decimal(result["outstanding"]["receivable"]["total"]["amount"]), Decimal("25"))
 
 	def test_restricted_pending_overview_rechecks_after_updating_resolves(self):
-		from jarvis.payment_calendar.v2 import states, updating
-
 		self.fx.indexed_invoice("25")
 		self.addCleanup(frappe.cache.delete, keys.updating_key(self.company, BUILD))
 		with (
@@ -758,7 +773,7 @@ class TestRestrictedLedger(V2ApiCase, TestCase):
 	def test_fingerprint_once_per_request(self):
 		with (
 			self.fx.as_mask_user(self.user),
-			patch.object(frappe.local, "request_cache", defaultdict(dict), create=True),
+			patch_local("request_cache", defaultdict(dict)),
 			patch.object(restricted, "_permission_data", wraps=restricted._permission_data) as reader,
 		):
 			gate = pcal_gate.entry(self.company)

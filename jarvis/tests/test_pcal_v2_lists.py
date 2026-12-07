@@ -10,10 +10,11 @@ from unittest.mock import MagicMock, Mock, call, patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
 from pymysql.cursors import SSDictCursor
 
 from jarvis.payment_calendar import api_v2, pcal_gate
-from jarvis.payment_calendar.open_index import metrics
+from jarvis.payment_calendar.open_index import metrics, state, writer
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM, DOCTYPE_STATE, SIDES
 from jarvis.payment_calendar.open_index.keys import company_prefix
 from jarvis.payment_calendar.v2 import (
@@ -123,7 +124,7 @@ class TestListLedger(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK))
+		cls.enterClassContext(freeze_site_time(CLOCK, lists, restricted, state, writer, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = ListFixtures(f"_JPC2_{uuid4().hex[:10]}")
@@ -446,7 +447,9 @@ class TestListLedger(V2ApiCase, TestCase):
 		with (
 			patch.object(constants, "DIRECT_LIST_MAX", 1),
 			patch.object(key_lists, "over_capacity", return_value=True),
-			patch.object(lists, "_keyset_page", side_effect=frappe.db.OperationalError(1969, "test deadline")),
+			patch.object(
+				lists, "_keyset_page", side_effect=frappe.db.OperationalError(1969, "test deadline")
+			),
 		):
 			result = self.request(kind="overdue_and_today")
 		self.assertEqual(result.get("code"), "temporarily_unavailable")

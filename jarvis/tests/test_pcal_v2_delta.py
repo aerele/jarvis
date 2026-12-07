@@ -1048,6 +1048,8 @@ class TestBigParty(DeltaBase):
 	def test_replay_defers_but_never_enqueues(self) -> None:
 		self.building_state()
 		invoice = self.invoice()
+		# Keep an active ledger row for this customer after the cancellation.
+		self.invoice(invoice.customer)
 		self.run_delta(target=BUILDING)
 		invoice.reload().cancel()
 		with patch.object(delta, "SOURCE3_PARTY_ROWS", 0):

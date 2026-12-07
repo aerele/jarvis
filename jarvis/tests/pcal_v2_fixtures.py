@@ -14,7 +14,12 @@ from frappe.model.document import Document
 from frappe.utils import add_days, getdate, now_datetime
 
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
-from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
+from jarvis.tests.payment_calendar_fixtures import (
+	ensure_gender,
+	ensure_group_root,
+	ensure_party_types,
+	require_calendar_test_site,
+)
 
 _COMPANY_ROWS = (
 	"Advance Payment Ledger Entry",
@@ -58,9 +63,10 @@ class V2Fixtures:
 
 	def __init__(self, prefix: str) -> None:
 		"""Accept a unique test prefix and set up INR accounting masters."""
-		require_calendar_test_site()
 		if not re.fullmatch(r"_JPC2_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*", prefix):
 			raise ValueError("Use a unique _JPC2_ prefix")
+		require_calendar_test_site()
+		ensure_party_types()
 		self.prefix = prefix
 		self.today = getdate()
 		self._serial = count(1)
@@ -344,7 +350,7 @@ class V2Fixtures:
 				first_name=self._next_name("Employee"),
 				company=self.company,
 				status="Active",
-				gender=frappe.db.get_value("Gender", {}, "name"),
+				gender=ensure_gender(),
 				date_of_birth=add_days(self.today, -10_000),
 				date_of_joining=self.today,
 			)
@@ -561,7 +567,9 @@ class V2Fixtures:
 			return name
 		key = frappe.scrub(doctype)
 		name = f"{self.prefix}-{key}"
-		return self._insert(frappe.new_doc(doctype, **{f"{key}_name": name}), name=name).name
+		root = ensure_group_root(doctype)
+		group = frappe.new_doc(doctype, **{f"{key}_name": name, f"parent_{key}": root})
+		return self._insert(group, name=name).name
 
 	def _terms_template(self, size: int) -> str:
 		"""Create a term template once per size, with a discount on the first term."""

@@ -46,6 +46,7 @@ from jarvis.payment_calendar.v2 import (
 	updating,
 )
 from jarvis.payment_calendar.v2.args import validate
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_majors import current_major
@@ -113,7 +114,7 @@ class _QueueCase(V2ApiCase):
 	def setUp(self):
 		require_calendar_test_site()
 		super().setUp()
-		self.enterContext(freeze_site_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, export_job, connection_clock=True, epoch_module=export_job))
 		self.user = "Administrator"
 		frappe.set_user(self.user)
 		self.addCleanup(self.assert_user_restored)
@@ -542,13 +543,10 @@ class TestExportWorker(_FileCase, TestCase):
 		export_id = self.run_export()
 		url = self.read(export_id, "file_url")
 		with (
-			patch.object(
-				frappe.local,
-				"request",
-				EnvironBuilder(path=url, headers={"X-Use-X-Accel-Redirect": "1"}).get_request(),
-				create=True,
+			patch_local(
+				"request", EnvironBuilder(path=url, headers={"X-Use-X-Accel-Redirect": "1"}).get_request()
 			),
-			patch.object(frappe.local, "form_dict", frappe._dict(), create=True),
+			patch_local("form_dict", frappe._dict()),
 			patch("frappe.utils.response.make_access_log"),
 		):
 			for user in ("_JPC2_other", "Guest", "_JPC2_system_manager", "Administrator"):

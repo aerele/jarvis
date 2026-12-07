@@ -5,11 +5,15 @@ import ast
 import re
 from importlib import import_module
 from importlib.util import resolve_name
+from inspect import signature, unwrap
 from pathlib import Path
 from unittest import TestCase
 
+from frappe.utils.typing_validations import validate_argument_types
+
 from jarvis import hooks
 from jarvis.payment_calendar.v2 import constants
+from jarvis.payment_calendar.v2.errors import InvalidRequest
 from jarvis.tests.share_endpoint_manifest import ENDPOINTS
 from jarvis.tests.test_pcal_v2_guard import scheduler_paths
 
@@ -95,7 +99,20 @@ class R1bGuardCase(TestCase):
 		self.assertEqual(sorted(methods - classification.keys()), [], "Missing CLASSIFICATION entries")
 		self.assertEqual(sorted(methods - ENDPOINTS.keys()), [], "Missing ENDPOINTS entries")
 
-	def test_api_v2_no_annotations(self):
+	def test_api_v2_uses_future_annotations(self):
+		self.assertTrue(
+			any(
+				isinstance(node, ast.ImportFrom)
+				and node.level == 0
+				and node.module == "__future__"
+				and any(alias.name == "annotations" for alias in node.names)
+				for node in _parse(API_FILE).body
+			),
+			"Use from __future__ import annotations so Frappe leaves request values intact",
+		)
+
+	def test_api_v2_parameters_are_annotated(self):
+		api = import_module(API_MODULE)
 		for function in _parse(API_FILE).body:
 			if (
 				not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
@@ -107,8 +124,18 @@ class R1bGuardCase(TestCase):
 				self.assertIsNone(function.type_comment)
 				for argument in ast.iter_child_nodes(function.args):
 					if isinstance(argument, ast.arg):
-						self.assertIsNone(argument.annotation, argument.arg)
+						self.assertIsNotNone(argument.annotation, argument.arg)
 						self.assertIsNone(argument.type_comment, argument.arg)
+				endpoint = getattr(api, function.name)
+				for parameter in signature(endpoint, follow_wrapped=True).parameters.values():
+					self.assertIsInstance(parameter.annotation, str, parameter.name)
+
+	def test_api_v2_validates_bad_argument_after_frappe(self):
+		api = import_module(API_MODULE)
+		# Skip the API wrapper that turns InvalidRequest into an error response.
+		get_context = validate_argument_types(unwrap(api.get_context))
+		with self.assertRaises(InvalidRequest):
+			get_context(company=[])
 
 	def test_flags_off_and_not_read_by_value(self):
 		self.assertIs(constants.API_ENABLED, False)

@@ -38,7 +38,9 @@ from jarvis.payment_calendar.duck.meter import RowMeter
 from jarvis.payment_calendar.open_index import jobs, keys, metrics
 from jarvis.payment_calendar.open_index.state import IndexState
 from jarvis.payment_calendar.v2 import formats, snapshot
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.payment_calendar_test_keys import use_test_key
 
 NOW = datetime(2026, 12, 6, 12)
 COMPANY = "_JPC2_gate"
@@ -165,6 +167,7 @@ assert "duckdb" not in sys.modules
 
 class TestDuckGate(TestCase):
 	def setUp(self):
+		use_test_key(self)
 		gate.clear()
 		self.addCleanup(gate.clear)
 		stack = ExitStack()
@@ -173,7 +176,7 @@ class TestDuckGate(TestCase):
 		self.alert = stack.enter_context(patch.object(metrics, "queue_alert"))
 		self.enqueue = stack.enter_context(patch.object(frappe, "enqueue"))
 		self.db = stack.enter_context(patch.object(frappe, "db", new=Mock()))
-		stack.enter_context(patch.object(frappe.local, "request_cache", defaultdict(dict), create=True))
+		stack.enter_context(patch_local("request_cache", defaultdict(dict)))
 
 	def test_write_gate_repairs_missing_spill_directory(self):
 		with TemporaryDirectory(prefix="_JPC2_gate_") as folder:
@@ -419,6 +422,7 @@ class TestDuckGate(TestCase):
 
 class TestDuckGateIdentity(TestCase):
 	def setUp(self):
+		use_test_key(self)
 		self.assertTrue(
 			is_calendar_test_site(), "Identity reads require the disposable local or CI test site"
 		)

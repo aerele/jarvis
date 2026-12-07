@@ -16,8 +16,25 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
+from erpnext.stock.doctype.item import item
+from frappe.model import naming
 
+from jarvis.payment_calendar.open_index import (
+	book_month,
+	change_sources,
+	delta,
+	rebuild,
+	rebuild_flip,
+	state,
+	writer,
+)
+from jarvis.payment_calendar.open_index.state import IndexState
+from jarvis.tests import pcal_v2_fixtures
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site, require_calendar_test_site
+from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
+from jarvis.tests.test_pcal_v2_rebuild import _wipe
 
 
 class TestDecimalShareSpike(TestCase):
@@ -27,7 +44,7 @@ class TestDecimalShareSpike(TestCase):
 			settings = frappe._dict(rounding_method=method)
 			with (
 				self.subTest(method=method),
-				patch.object(frappe.local, "system_settings", settings, create=True),
+				patch_local("system_settings", settings),
 			):
 				self.assertEqual(frappe.get_system_settings("rounding_method"), method)
 				for total in ("100.01", "-100.01"):
@@ -61,15 +78,13 @@ class TestDecimalShareSpike(TestCase):
 class TestDueBook(TestCase):
 	@classmethod
 	def setUpClass(cls):
-		from freezegun import freeze_time
+		from erpnext.stock.doctype.item import item
 
 		from jarvis.payment_calendar.v2 import due_book
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
 
 		require_calendar_test_site()
-		clock = freeze_time(CLOCK)
-		clock.start()
-		cls.addClassCleanup(clock.stop)
+		cls.enterClassContext(freeze_site_time(CLOCK, naming, item))
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		frappe.db.savepoint("pcal_due_book_class")
@@ -92,8 +107,6 @@ class TestDueBook(TestCase):
 		self.addCleanup(sql_hints.clear)
 
 	def test_fixture_imports_resolve(self):
-		from jarvis.tests.pcal_v2_fixtures import V2Fixtures
-
 		self.assertIsInstance(self.fx, V2Fixtures)
 
 	def test_fully_advanced_and_negative_return(self):
@@ -231,8 +244,6 @@ class TestDueBook(TestCase):
 		self.assertIsNone(self.window(first_fill))
 
 	def test_side_is_empty_one_limit_1_statement(self):
-		from jarvis.payment_calendar.open_index import state
-
 		current = self.empty()
 		invoice = self.fx.with_due_dates(DUE)
 		self.fx.outlier(invoice, DUE, BUILD)
@@ -273,7 +284,6 @@ class TestDueBook(TestCase):
 
 	def test_window_unknown_calculating(self):
 		self.assertIsNone(self.window(self.current(window_set=0)))
-		from jarvis.payment_calendar.open_index import rebuild
 
 		current = self.building()
 		with patch.object(rebuild, "start_watermark", return_value=None) as start:
@@ -306,8 +316,6 @@ class TestDueBook(TestCase):
 				invoice.cancel()
 				self.assertNotIn(invoice.name, {row.voucher_no for row in self.rows()})
 				# A delinked change still belongs to the source before the header rejects it.
-				from jarvis.payment_calendar.open_index import change_sources
-
 				frappe.db.set_value(
 					change_sources.PLE,
 					{"company": self.fx.company, "voucher_no": invoice.name},
@@ -380,8 +388,6 @@ class TestDueBook(TestCase):
 		self.assertEqual(self.days(), {START: (1, Decimal(-20), Decimal(-20), Decimal(-20))})
 
 	def current(self, **fields):
-		from jarvis.payment_calendar.open_index.state import IndexState
-
 		return IndexState(
 			**{
 				"company": self.fx.company,
@@ -491,12 +497,9 @@ class TestDueBookTransitions(TestCase):
 		from jarvis.payment_calendar.open_index import metrics
 		from jarvis.payment_calendar.v2 import snapshot, sql_hints
 		from jarvis.tests.pcal_v2_due_fixtures import DueFixtures
-		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		require_calendar_test_site()
-		clock = freeze_site_time(CLOCK)
-		clock.start()
-		self.addCleanup(clock.stop)
+		self.enterContext(self._clock(CLOCK))
 		self.addCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		for clear in (metrics._reset_queue, snapshot.clear, sql_hints.clear):
@@ -509,8 +512,6 @@ class TestDueBookTransitions(TestCase):
 		self.addCleanup(self.clean)
 
 	def test_fixture_imports_resolve(self):
-		from jarvis.tests.pcal_v2_fixtures import V2Fixtures
-
 		self.assertIsInstance(self.fx, V2Fixtures)
 
 	def test_empty_side_first_invoice_calculating_until_flip(self):
@@ -522,10 +523,8 @@ class TestDueBookTransitions(TestCase):
 		self.check_first_invoice("Receivable", lambda: self.fx.pos_consolidation()[1], paid=True)
 
 	def check_first_invoice(self, side, submit, *, paid=False):
-		from jarvis.payment_calendar.open_index import delta, rebuild
 		from jarvis.payment_calendar.open_index.constants import DOCTYPE_OPEN_ITEM
 		from jarvis.payment_calendar.v2 import due_book, open_reads
-		from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 		company = self.fx.company
 		other_side = "Payable" if side == "Receivable" else "Receivable"
@@ -536,7 +535,7 @@ class TestDueBookTransitions(TestCase):
 		snap = open_reads.snapshot(company)
 		self.assertIs(due_book.window_for(current, side, snap), due_book.Window.EMPTY)
 
-		with freeze_site_time(CLOCK + timedelta(seconds=1)):
+		with self._clock(CLOCK + timedelta(seconds=1)):
 			invoice = submit()
 			frappe.db.commit()
 			snap = open_reads.snapshot(company)
@@ -568,9 +567,25 @@ class TestDueBookTransitions(TestCase):
 			days = due_book.due_days(company, side, START, END + timedelta(days=31), window, current)
 			self.assertEqual(sum(row.total for row in days.values()), Decimal(100))
 
-	def finish_rebuild(self):
-		from jarvis.payment_calendar.open_index import rebuild, state
+	@staticmethod
+	def _clock(moment):
+		# POS closing and its fixture both read now_datetime directly.
+		return freeze_site_time(
+			moment,
+			frappe.utils,
+			naming,
+			pcal_v2_fixtures,
+			book_month,
+			change_sources,
+			delta,
+			rebuild,
+			rebuild_flip,
+			state,
+			writer,
+			item,
+		)
 
+	def finish_rebuild(self):
 		for _ in range(8):
 			frappe.db.rollback()
 			current = state.get(self.fx.company)
@@ -582,7 +597,6 @@ class TestDueBookTransitions(TestCase):
 
 	def clean(self):
 		from jarvis.payment_calendar.open_index.keys import company_prefix
-		from jarvis.tests.test_pcal_v2_rebuild import _wipe
 
 		_wipe(self.fx.company)
 		self.fx.cleanup()

@@ -19,6 +19,7 @@ from jarvis.exceptions import PermissionDeniedError
 from jarvis.payment_calendar import api_v2, preferences, read_log
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.v2 import args, constants, cursor, due_book, errors, prefs
+from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 
@@ -79,7 +80,7 @@ class TestApiBase(V2ApiCase, TestCase):
 		self.db = self.enterContext(patch.object(frappe.local, "db", Mock()))
 		self.db.OperationalError = OperationalError
 		self.db.is_statement_timeout.side_effect = lambda exc: exc.args[:1] == (1969,)
-		self.enterContext(patch.object(frappe.local, "response", frappe._dict(), create=True))
+		self.enterContext(patch_local("response", frappe._dict()))
 		self.enterContext(patch.object(read_log, "error_log_once"))
 
 	def _check_closed(self):
