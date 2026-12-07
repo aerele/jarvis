@@ -131,7 +131,10 @@ GUIDE = {
 		"input_from (for example the mail id in context.data). items is the dot path of the list in "
 		"the answer, else the answer is one item. fields: the keys it keeps, each text cut at "
 		"max_chars. Its output is text from outside, so a write after it always asks; read it with "
-		"think.json and found_in_text like context.data. It never changes the app."
+		"think.json and found_in_text like context.data. It never changes the app. On a schedule it "
+		"reads again each run: an item already handled is not made again, but a list that gains one "
+		"mail makes the older ones again in that run, so add check.exists to skip records already "
+		"made. A web call routine cannot take args_from from the call."
 	),
 	"by_itself": (
 		"It asks first on a card. Offer to remove that question only when the person asks for no "

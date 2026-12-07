@@ -16,8 +16,11 @@ breaker and audit row). Nothing of that is copied here. What this module adds:
   an action may have been switched off or marked as a change);
 * one call per step, at most ``MAX_STEPS`` such steps in a routine;
 * the answer is scrubbed of credentials, then cut: only ``fields`` are kept, each text value at
-  ``max_chars``, at most ``max_items`` items, and the whole under ``MAX_OUTPUT_BYTES``;
-* an id that came from outside text (``args_from``) must be a plain id (``ID_RE``);
+  ``max_chars``, at most ``max_items`` items, and the whole under ``MAX_OUTPUT_BYTES`` measured as
+  the runner measures it (``steps.dumps``): items are left off the end to fit, one item that is
+  too big alone fails with its own sentence. A lone surrogate in a text becomes "?";
+* an id that came from outside text (``args_from``) must be a plain id (``ID_RE``, ``_plain_id``);
+  a web call routine may not take it from the call at all (``trigger_webhook.steps_refusal``);
 * a failure in plain words (``connectors.plain_errors``), never the app's own text: a run failure
   line reaches chat and Telegram unfenced.
 
@@ -34,7 +37,7 @@ import re
 import frappe
 from frappe import _
 
-from jarvis.agents.steps import MAX_OUTPUT_BYTES, STEPS_KEY, TOO_MUCH, StepContext, StepError, as_items
+from jarvis.agents.steps import MAX_OUTPUT_BYTES, STEPS_KEY, StepContext, StepError, as_items, dumps
 
 MAX_STEPS = 3  # app.read steps in one routine, so at most this many calls a run
 MAX_ARGS_BYTES = 2048
@@ -42,10 +45,12 @@ MAX_FIELDS = 20
 MAX_NAME_CHARS = 140
 DEFAULT_CHARS = 4000
 MOST_CHARS = 8000
-# The id an outside item hands to an app (``args_from``): plain characters only.
-ID_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,200}$")
-KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,2}$")
+# The id an outside item hands to an app (``args_from``): plain characters only, a letter or digit
+# first (no ``-x`` that a command line reads as a flag, no ``..``). Always ``fullmatch``: ``$``
+# would let one trailing line break through.
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,199}")
+KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,2}")
 
 TOO_MANY_STEPS = "A routine can have at most {0} steps that read an app."
 NEEDS = "Step {0} must name the app and the action it reads, as text."
@@ -71,8 +76,22 @@ NOTHING = "{0} had nothing to read."
 # (or the broker's own code). ``plain_errors.words`` says the rest.
 NOT_ON_LIST_CODE = "app_not_on_agent"
 NOT_A_READ_CODE = "not_a_read_action"
-FIT_CODES = ("invalid_arguments", "action_unknown", "action_denied", "connector_disabled")
+FIT_CODES = ("invalid_arguments", "action_unknown", "action_denied")
 FIT = "{0} did not accept the settings of this step. Open the routine and check the app, the action and its arguments."
+TURNED_OFF_CODE = "connector_disabled"
+TURNED_OFF = "{0} is turned off. Turn it on in Settings, then run this again."
+# The broker's own codes for an action an agent may not use: a Custom agent without the pick, or an
+# action that changes things in a routine.
+NOT_PICKED_CODE = "action_not_on_agent"
+NOT_PICKED = "This agent may not use the {1} action of {0} yet. Add the action to the agent first."
+NOT_A_READ_CODES = (NOT_A_READ_CODE, "action_not_in_routine", "action_needs_change_level", "action_needs_web")
+BUSY = "{0} is busy. Try again in a few minutes."
+ITEM_TOO_BIG = "One item from {0} is too big to keep. Keep fewer fields or lower max_chars."
+LEFT_OUT = (
+	"Only the first {0} of {1} items from {2} fit, so the rest were left out. "
+	"Keep fewer fields or lower max_chars to fit more."
+)
+CUT_LINE = "Read {0} of {1} items from {2}. The rest did not fit."
 
 
 # Save checks
@@ -92,11 +111,11 @@ def check_shape(n: int, params: dict, before: list[dict]) -> None:
 		not isinstance(fields, list)
 		or not fields
 		or len(fields) > MAX_FIELDS
-		or not all(isinstance(f, str) and KEY_RE.match(f) for f in fields)
+		or not all(isinstance(f, str) and KEY_RE.fullmatch(f) for f in fields)
 	):
 		frappe.throw(_(BAD_FIELDS).format(n, MAX_FIELDS))
 	path = params.get("items")
-	if path is not None and not (isinstance(path, str) and PATH_RE.match(path)):
+	if path is not None and not (isinstance(path, str) and PATH_RE.fullmatch(path)):
 		frappe.throw(_(BAD_PATH).format(n))
 	chars = params.get("max_chars")
 	if chars is not None and (
@@ -117,7 +136,9 @@ def _check_from(n: int, params: dict) -> None:
 	if not isinstance(args_from, dict) or not args_from:
 		frappe.throw(_(BAD_FROM).format(n))
 	for arg, key in args_from.items():
-		if not (isinstance(arg, str) and KEY_RE.match(arg) and isinstance(key, str) and KEY_RE.match(key)):
+		if not (
+			isinstance(arg, str) and KEY_RE.fullmatch(arg) and isinstance(key, str) and KEY_RE.fullmatch(key)
+		):
 			frappe.throw(_(BAD_FROM).format(n))
 		if arg in (params.get("args") or {}):
 			frappe.throw(_(FROM_TWICE).format(n, arg))
@@ -188,19 +209,25 @@ def app_read(ctx: StepContext, params: dict) -> list:
 	source = trigger_apps.ConnectorSource(
 		ctx.run_user, ctx.agent, {"app": app, "action": action, "args": args}
 	)
+	# The broker wrote its audit row, and may have renewed the sign-in token, before it answered.
+	# A failed step rolls back to its savepoint: keep both (``trigger_apps.refresh``).
 	try:
 		payload = source.read(None, run_id=ctx.run)
 	except trigger_apps.SourceError as e:
+		_keep(failed=True)
 		raise StepError(e.code, _failure(e, label, action)) from None
-	finally:
-		# The broker wrote its audit row, and may have renewed the sign-in token, before it
-		# answered. A failed step rolls back to its savepoint: keep both (``trigger_apps.refresh``).
-		_keep_what_the_call_wrote()
+	except Exception:
+		_keep(failed=True)
+		raise
+	_keep(failed=False)
 	items = _items(payload, params, label)
-	kept = _shape(items[: ctx.max_items], params)
-	if len(json.dumps(kept, ensure_ascii=False).encode()) > MAX_OUTPUT_BYTES:
-		raise StepError("too_much_data", TOO_MUCH)
-	ctx.summary_line = _result_line(ctx, label, len(kept))
+	shaped = _shape(items[: ctx.max_items], params)
+	kept = _fit(shaped, label)
+	if len(kept) < len(shaped):
+		from jarvis.agents.steps import plan
+
+		plan.note(ctx.state, _(LEFT_OUT).format(len(kept), len(shaped), label))
+	ctx.summary_line = _result_line(ctx, label, len(kept), len(shaped))
 	return kept
 
 
@@ -221,10 +248,14 @@ def _args(ctx: StepContext, params: dict, label: str) -> dict | None:
 		value = item.get(key)
 		value = str(value) if isinstance(value, int) and not isinstance(value, bool) else value
 		# The value is outside text: a plain id or nothing, and never echoed back.
-		if not isinstance(value, str) or not ID_RE.match(value):
+		if not _plain_id(value):
 			raise StepError("invalid_input", _(NOT_AN_ID).format(key, label))
 		args[arg] = value
 	return args
+
+
+def _plain_id(value) -> bool:
+	return isinstance(value, str) and bool(ID_RE.fullmatch(value)) and ".." not in value
 
 
 def _ready(broker, app: str, label: str) -> None:
@@ -238,13 +269,29 @@ def _ready(broker, app: str, label: str) -> None:
 def _failure(error, label: str, action: str) -> str:
 	from jarvis.connectors import plain_errors
 
-	if error.plain == NOT_A_READ_CODE:
+	if error.plain in NOT_A_READ_CODES:
 		return _(NOT_A_READ).format(label, action)
 	if error.plain == NOT_ON_LIST_CODE:
 		return _(NOT_ON_LIST).format(label)
+	if error.plain == NOT_PICKED_CODE:
+		return _(NOT_PICKED).format(label, action)
+	if error.plain == TURNED_OFF_CODE:
+		return _(TURNED_OFF).format(label)
 	if error.plain in FIT_CODES:
 		return _(FIT).format(label)
+	if error.plain == plain_errors.BUSY:
+		return _(BUSY).format(label)  # a read: nothing was changed, so no "I will not repeat a change"
 	return plain_errors.words(error.plain, label)
+
+
+def _keep(failed: bool) -> None:
+	"""Keep what the call wrote. When the step already failed, a failure of the keep itself must not
+	hide that first error (it is the one the run reports)."""
+	try:
+		_keep_what_the_call_wrote()
+	except Exception:
+		if not failed:
+			raise
 
 
 def _keep_what_the_call_wrote() -> None:
@@ -297,7 +344,7 @@ def _shape(items: list, params: dict) -> list:
 			if isinstance(value, (dict, list)):
 				value = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 			if isinstance(value, str):
-				value = value[:limit]
+				value = _clean(value[:limit])
 			elif not isinstance(value, (bool, int, float)):
 				continue
 			row[field] = value
@@ -305,7 +352,27 @@ def _shape(items: list, params: dict) -> list:
 	return out
 
 
-def _result_line(ctx: StepContext, label: str, count: int) -> str | None:
+def _clean(text: str) -> str:
+	"""``text`` with each lone surrogate (an app's broken JSON escape) turned into "?": it would
+	not encode, so it would fail the hash, the model call and the write of the run."""
+	return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _fit(kept: list, label: str) -> list:
+	"""The items that fit under ``MAX_OUTPUT_BYTES``, measured as the runner measures the step's
+	output (``steps.dumps``: the escaped text, so a non-English text counts about 6 bytes a
+	character): the first items, the rest left off. One item that is too big alone is an error."""
+	size = 2  # the brackets
+	for n, item in enumerate(kept):
+		size += len(dumps(item).encode()) + (1 if n else 0)  # and the comma
+		if size > MAX_OUTPUT_BYTES:
+			if not n:
+				raise StepError("too_much_data", _(ITEM_TOO_BIG).format(label))
+			return kept[:n]
+	return kept
+
+
+def _result_line(ctx: StepContext, label: str, count: int, total: int | None = None) -> str | None:
 	"""The run's result line for a routine that ends here ("Read 3 items from Gmail."). Not set when
 	a step after this one writes or tells the person: that step ends the run in its own words, and
 	a ping for every read is noise."""
@@ -319,6 +386,8 @@ def _result_line(ctx: StepContext, label: str, count: int) -> str | None:
 			return ctx.summary_line
 	if not count:
 		return _(NOTHING).format(label)
+	if total is not None and total > count:
+		return _(CUT_LINE).format(count, total, label)
 	return _(ONE).format(label) if count == 1 else _(MANY).format(count, label)
 
 

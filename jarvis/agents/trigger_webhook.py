@@ -75,6 +75,10 @@ FIND_ONLY = (
 	"Step {0} changes a record or sends an email. A routine started by a web call may only "
 	"make new records and find records, because anyone with its address could send it values."
 )
+FROM_THE_CALL = (
+	"Step {0} reads an app with an id taken from the web call. Anyone with the web address could "
+	"choose what it reads. Use fixed arguments, or start this routine another way."
+)
 NO_SECRET = "Make the web address and secret for this routine first, then switch it on."
 NOT_YOURS = "This routine was not found."
 
@@ -114,11 +118,23 @@ def validate(doc) -> None:
 		frappe.throw(_(NO_SECRET))
 
 
+def _id_from_the_call(row: dict, before: list) -> bool:
+	"""An ``app.read`` whose ``args_from`` takes its values from the web call's own text (AR14): the
+	sender would choose which item of the owner's app is read."""
+	from jarvis.agents import step_registry
+
+	params = step_registry.params_of(row) or {}
+	return bool(params.get("args_from")) and step_registry.web_fed(before, params.get("input_from"))
+
+
 def steps_refusal(steps) -> str | None:
 	"""SQ14: the sentence for the first step a webhook routine may not have, else None."""
 	from jarvis.agents import step_registry
 
-	for row in step_registry.ordered(steps or []):
+	rows = step_registry.ordered(steps or [])
+	for index, row in enumerate(rows):
+		if row.get("step") == "app.read" and _id_from_the_call(row, rows[:index]):
+			return FROM_THE_CALL.format(row.get("step_no"))
 		spec = step_registry.spec(row.get("step"))
 		if spec is None or not spec.writes:
 			continue
