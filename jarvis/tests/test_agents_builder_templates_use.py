@@ -426,7 +426,7 @@ class TestEveryRefusalNamesTheNextCall(TemplateUseCase):
 		):
 			with self.subTest(name):
 				self.assert_next_call(getattr(USE, name))
-				self.assertNotIn("—", getattr(USE, name))
+				self.assertNotIn(chr(0x2014), getattr(USE, name))
 
 	def test_the_guide_teaches_the_template_flow_and_stays_short(self):
 		guide = builder.guide_text()
