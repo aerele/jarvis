@@ -7,6 +7,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from jarvis.chat import approvals_api, docmeta_api
+from jarvis.tests._collaboration_test_site import require_collaboration_test_site
 from jarvis.tests._pending_action_helpers import as_user, ensure_user
 
 AR = "Jarvis Approval Request"
@@ -40,7 +41,7 @@ def drop_class_users(prefix):
 def build_class_users(cls):
 	"""The four review users, built once per class and committed (the tests roll back and
 	commit freely). The class cleanup deletes them even if the class crashes half way."""
-	assert frappe.local.site in ("test_jarvis", "jarvis-ci.test")
+	require_collaboration_test_site(frappe.local.site)  # commits and deletes users
 	prefix = "qa756-" + cls.__name__.lower()
 	cls.addClassCleanup(drop_class_users, prefix)
 	drop_class_users(prefix)  # a crashed earlier run left these names behind
@@ -59,7 +60,10 @@ def reset_class_users(baseline):
 	for user in users:  # a rolled-back edit can leave a stale per-user role cache
 		frappe.clear_cache(user=user)
 	rows = {
-		r.name: r for r in frappe.get_all("User", filters={"name": ["in", users]}, fields=["name", "enabled"])
+		r.name: r
+		for r in frappe.get_all(
+			"User", filters={"name": ["in", users]}, fields=["name", "enabled", "user_type"]
+		)
 	}
 	roles = {user: set() for user in users}
 	for row in frappe.get_all(
@@ -67,10 +71,12 @@ def reset_class_users(baseline):
 	):
 		roles[row.parent].add(row.role)
 	for user, wanted in baseline.items():
-		if user in rows and rows[user].enabled and roles[user] == wanted:
+		row = rows.get(user)
+		if row and row.enabled and row.user_type == "System User" and roles[user] == wanted:
 			continue
 		with patch("frappe.enqueue"):
 			ensure_user(user, tuple(wanted))
+			frappe.db.set_value("User", user, "user_type", "System User")
 			extra = roles[user] - wanted
 			if extra:
 				doc = frappe.get_doc("User", user)

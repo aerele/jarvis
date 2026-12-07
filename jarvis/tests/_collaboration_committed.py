@@ -77,8 +77,16 @@ class CommittedCollaborationCase(FrappeTestCase):
 		leaked = frappe.get_all("Has Role", extra, pluck="parent")
 		if leaked:
 			frappe.db.delete("Has Role", extra)
-			for user in set(leaked):
-				frappe.clear_cache(user=user)
+		kept = frappe.get_all(
+			"Has Role",
+			{"parenttype": "User", "parent": ["in", people], "role": "Jarvis User"},
+			pluck="parent",
+		)
+		for user in set(people) - set(kept):
+			make_user(user)  # a no-op for an existing user, so add the role directly
+			frappe.get_doc("User", user).add_roles("Jarvis User")
+		for user in set(leaked) | (set(people) - set(kept)):
+			frappe.clear_cache(user=user)
 
 	def setUp(self):
 		super().setUp()
