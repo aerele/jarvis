@@ -242,7 +242,7 @@ describe("AgentTemplatesSection: read view", () => {
 		expect(q.text()).toContain("Which customer group?");
 		expect(q.text()).toContain("A, B");
 		expect(w.find("[data-routine]").text()).toContain("Morning chase");
-		expect(w.find("[data-routine]").text()).toContain("Daily");
+		expect(w.find("[data-routine]").text()).toContain("Every day at 9:00 AM");
 		expect(w.find("[data-part='can']").text()).toContain("gmail");
 		expect(w.find("[data-part='instructions']").text()).toContain("Chase unpaid invoices.");
 		expect(w.find("[data-residual]").text()).toContain("Read it before you share.");
