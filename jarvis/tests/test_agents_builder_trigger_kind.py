@@ -18,7 +18,6 @@ from jarvis.tests.test_agents_builder_routine_update import NOTE_STEPS, UpdateCa
 ROUTINE = "Jarvis Routine"
 HOLIDAYS = "AF Builder Holidays"
 REFUSED_KINDS = (
-	{"type": "webhook"},
 	{"type": "state_reached", "event_doctype": "Note", "event_condition": {"title": "Open"}},
 	{"type": "app_event"},
 	{"type": "on_cancel"},
@@ -58,11 +57,18 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 			agent=self.agent.name,
 			title="Hook",
 			steps=NOTE_STEPS,
-			trigger={"type": "webhook"},
+			trigger={"type": "app_event"},
 		)
 		self.assertFalse(out["valid"])
 		self.assertEqual(out["problems"], [builder.OTHER_TRIGGER_KIND])
-		for word in ("manual", "schedule", "document_event", "routine's screen"):
+		for word in (
+			"manual",
+			"schedule",
+			"document_event",
+			"webhook",
+			"routine's screen",
+			"how_to.outside_text",
+		):
 			self.assertIn(word, out["problems"][0])
 
 	def test_a_setting_of_another_kind_is_refused(self):
@@ -182,7 +188,7 @@ class TestOnlyTheBuilderKinds(UpdateCase):
 
 class TestNoSilentManual(base.BuilderCase):
 	def test_when_words_never_says_manual_for_another_kind(self):
-		for kind in ("webhook", "state_reached", "app_event", "on_cancel", "anything"):
+		for kind in ("state_reached", "app_event", "on_cancel", "anything"):
 			with self.subTest(kind=kind), self.assertRaises(frappe.ValidationError):
 				builder._when_words({"trigger_type": kind})
 		with self.assertRaises(frappe.ValidationError):

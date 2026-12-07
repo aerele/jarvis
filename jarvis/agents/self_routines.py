@@ -77,13 +77,19 @@ MAIN_RUNS = (
 	"Past runs show only in the agent's own chat. To test a routine from here, call try_routine with routine."
 )
 MAIN_OTHER = "This works only in the agent's own chat. Tell the person to open the agent and ask there."
+# Letting a routine that follows outside text run with no question is the person's answer in the
+# agent's own chat (a card). The main chat says where, so the person finds it.
+MAIN_APPS_BY_ITSELF = (
+	"This works only in the agent's own chat. Tell the person to open the agent and say there: "
+	"let this routine change things from outside text with no question. A card shows what it means."
+)
 MAIN_ROUTES = {
 	"list": MAIN_LIST,
 	"runs": MAIN_RUNS,
 	"schedule": MAIN_CHANGE,
 	"ask_first": MAIN_CHANGE,
 	"by_itself": MAIN_CHANGE,
-	"apps_by_itself": MAIN_OTHER,
+	"apps_by_itself": MAIN_APPS_BY_ITSELF,
 	"on": MAIN_ON,
 	"run": MAIN_RUN,
 }

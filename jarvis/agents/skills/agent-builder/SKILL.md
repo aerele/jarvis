@@ -92,7 +92,8 @@ example both say how to start or end a message), I point it out and ask which wi
 A routine is a list of steps the agent runs as the person. Routines are saved OFF.
 
 For the steps and their settings, I first call `jarvis__propose_routine(agent=...)`
-with no steps.
+with no steps. Its `outside_text` shows an order or other text from outside (a mail, a
+web form): a web call start, then the match steps and a draft. Never a mailbox check.
 
 Rules I follow:
 
