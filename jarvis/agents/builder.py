@@ -949,7 +949,9 @@ def _update_target(user: str, agent: str, ref):
 	# system context: the filter on agent and routine_owner is the row rule
 	row = frappe.db.get_value(ROUTINE, {**mine, "name": ref}, _UPDATE_FIELDS, as_dict=True)
 	if not row:
-		found = frappe.get_list(ROUTINE, filters={**mine, "title": ref}, fields=_UPDATE_FIELDS, limit=5)
+		# system context, as the read above: the filter on agent and routine_owner is the row
+		# rule. get_list would hide a routine whose row `owner` is not the person (if_owner).
+		found = frappe.get_all(ROUTINE, filters={**mine, "title": ref}, fields=_UPDATE_FIELDS, limit=5)
 		if len(found) > 1:
 			# Only the person's own routines are listed here, so their ids tell nobody else's.
 			frappe.throw(_(SAME_TITLE).format(ref, ", ".join(r.name for r in found)))

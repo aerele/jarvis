@@ -356,6 +356,7 @@ class TestStoredRoutineWords(KindsCase):
 		name, _secret = self.webhook_routine()
 		with (
 			patch("jarvis.agents.self_routines.chat_scope", return_value=(self.agent.name, OWNER)),
+			patch("jarvis.agents.self_routines.refuse_main_chat"),
 			_as(OWNER),
 			self.assertRaises(frappe.ValidationError) as raised,
 		):

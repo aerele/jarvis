@@ -352,6 +352,7 @@ class TestAppWatch(KindsCase):
 		self.call.reset_mock()
 		with (
 			patch("jarvis.agents.self_routines.chat_scope", return_value=(self.agent.name, OWNER)),
+			patch("jarvis.agents.self_routines.refuse_main_chat"),
 			_as(OWNER),
 		):
 			sealed = self_routines.precheck("on", {"routine": self.name})
