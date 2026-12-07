@@ -205,8 +205,29 @@ def run_finalize(run_id: str, relay_target_id: str | None = None, deps=None) -> 
 	# turn is already terminal; no finalize_done, no un-settling.
 	done = False
 	if state == "finalizing" and ts.all_required_effects_done(run_id):
-		v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
-		if ts.finalize_done(run_id, v):
+		# The version read and the CAS are one unit: another finalizer or the watchdog
+		# can move the turn row after our snapshot opened, and the CAS then fails with a
+		# write conflict (production: QueryDeadlockError out of this job). Nothing is
+		# uncommitted here, so a replay from a fresh snapshot is safe. If it still
+		# loses, the turn stays 'finalizing' and the watchdog requeues finalize, as for
+		# any lost CAS: answer instead of raising, as the docstring promises.
+		def flip_done() -> bool:
+			v = int(frappe.db.get_value(TURN, run_id, "version") or 0)
+			return ts.finalize_done(run_id, v)
+
+		try:
+			won = txn.replay_on_conflict(flip_done, label=f"finalize.done {run_id}", fresh=True)
+		except Exception as e:
+			txn.report_lost_race(e, title="finalize.done lost a write race")
+			return {
+				"ok": True,
+				"ran": ran,
+				"done": False,
+				"published": published,
+				"state": state,
+				"retry": "write_conflict",
+			}
+		if won:
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persist before publish
 			done = True
 			if not published and ts.claim_enrichment_publish(run_id):
