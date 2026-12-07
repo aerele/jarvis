@@ -20,7 +20,7 @@ from redis.exceptions import ConnectionError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import api_v2, pcal_gate
-from jarvis.payment_calendar.open_index import metrics
+from jarvis.payment_calendar.open_index import book_month, change_sources, delta, metrics, state, writer
 from jarvis.payment_calendar.open_index.constants import (
 	DOCTYPE_BOOK_MONTH,
 	DOCTYPE_OPEN_DAY,
@@ -41,6 +41,7 @@ from jarvis.payment_calendar.v2 import (
 	keys,
 	month_book,
 	open_reads,
+	overview,
 	restricted,
 	snapshot,
 	sql_hints,
@@ -411,7 +412,21 @@ class TestLedgerReads(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_site_time(CLOCK))
+		cls.enterClassContext(
+			freeze_site_time(
+				CLOCK,
+				book_month,
+				book_sources,
+				calendar,
+				change_sources,
+				delta,
+				overview,
+				restricted,
+				state,
+				states,
+				writer,
+			)
+		)
 		cls.addClassCleanup(frappe.set_user, frappe.session.user)
 		frappe.set_user("Administrator")
 		cls.fx = OpenFixtures(f"_JPC2_{uuid4().hex[:10]}")

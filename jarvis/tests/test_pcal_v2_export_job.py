@@ -113,7 +113,7 @@ class _QueueCase(V2ApiCase):
 	def setUp(self):
 		require_calendar_test_site()
 		super().setUp()
-		self.enterContext(freeze_site_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, export_job, connection_clock=True, epoch_module=export_job))
 		self.user = "Administrator"
 		frappe.set_user(self.user)
 		self.addCleanup(self.assert_user_restored)

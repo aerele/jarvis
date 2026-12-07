@@ -2,7 +2,7 @@
 # Use count/net/grand/total and an after pair of (posting_date, voucher_no).
 """Posting Date book checks on a disposable Frappe test site."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase
@@ -12,7 +12,7 @@ from uuid import uuid4
 import frappe
 from erpnext.accounts.report.purchase_register import purchase_register
 from erpnext.accounts.report.sales_register import sales_register
-from freezegun import freeze_time
+from frappe.model import naming
 
 from jarvis.payment_calendar.open_index import metrics
 from jarvis.payment_calendar.open_index.constants import INVOICE_DOCTYPE
@@ -20,6 +20,7 @@ from jarvis.payment_calendar.v2 import constants, month_book, sql_hints
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_book_fixtures import BookFixtures
 from jarvis.tests.pcal_v2_fixtures import V2Fixtures
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 START = date(2037, 3, 1)
 END = date(2037, 4, 1)
@@ -99,9 +100,7 @@ class TestMonthBookSite(TestCase):
 	@classmethod
 	def setUpClass(cls):
 		require_calendar_test_site()
-		clock = freeze_time("2037-03-20 12:00:00")
-		clock.start()
-		cls.addClassCleanup(clock.stop)
+		cls.enterClassContext(freeze_site_time(datetime(2037, 3, 20, 12), naming))
 		user = frappe.session.user
 		frappe.set_user("Administrator")
 		cls.addClassCleanup(frappe.set_user, user)

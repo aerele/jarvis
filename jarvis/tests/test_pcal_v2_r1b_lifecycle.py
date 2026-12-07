@@ -9,7 +9,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
-from freezegun import freeze_time
 
 from jarvis.payment_calendar import lifecycle
 from jarvis.payment_calendar.open_index import keys as index_keys
@@ -17,6 +16,7 @@ from jarvis.payment_calendar.open_index import metrics, purge, state
 from jarvis.payment_calendar.open_index.constants import DOCTYPE_STATE, REDIS_PREFIX
 from jarvis.payment_calendar.v2 import book_cache, export_job, keys, restricted, warm
 from jarvis.tests.payment_calendar_fixtures import is_calendar_test_site
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 CLOCK = datetime(2026, 3, 1, 8)
 YM = "2026-03"
@@ -27,7 +27,7 @@ class TestR1bLifecycle(TestCase):
 		self.assertTrue(is_calendar_test_site())
 		frappe.db.rollback()
 		self.addCleanup(frappe.db.rollback)
-		self.enterContext(freeze_time(CLOCK))
+		self.enterContext(freeze_site_time(CLOCK, state))
 		metrics._reset_queue()
 		self.addCleanup(metrics._reset_queue)
 		self.company = f"_JPC2_{uuid4().hex[:12]}"

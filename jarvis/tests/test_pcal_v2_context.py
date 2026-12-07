@@ -7,12 +7,12 @@
 # empty, and check the dropped schedule fields through the mask gate.
 """R1b-AC12 checks for Payment Calendar v2 context and formats."""
 
+from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 import frappe
-from freezegun import freeze_time
 from pymysql.err import OperationalError
 
 from jarvis.payment_calendar import api_v2, pcal_gate
@@ -22,11 +22,14 @@ from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
 from jarvis.tests.pcal_v2_majors import current_major, major_only
 from jarvis.tests.pcal_v2_mask_fixtures import MaskFixtures
+from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
 
 SI = "Sales Invoice"
 PI = "Purchase Invoice"
 PS = "Payment Schedule"
 FORBIDDEN_SIDE = {"status": "forbidden", "masked": [], "hidden": {}}
+CONTEXT_UTC = datetime(2026, 12, 4, 19, tzinfo=timezone.utc)
+CONTEXT_DAY = datetime(2026, 12, 5)
 CURRENCIES = {
 	"INR": ("₹", 0, "#,##,###.##", ".", ",", [3, 2], 2),
 	"USD": ("$", 0, "#,###.##", ".", ",", [3], 2),
@@ -82,8 +85,8 @@ class TestContext(V2ApiCase, TestCase):
 		if current_major() == "16":
 			self.enterContext(patch.object(frappe.client_cache, "get_doc", return_value=self.user_defaults))
 
-	@freeze_time("2026-12-04 19:00:00")
 	def test_f02_shape(self):
+		self.enterContext(self._utc_clock())
 		self.assertEqual(
 			api_v2.get_context(self.company),
 			{
@@ -116,15 +119,17 @@ class TestContext(V2ApiCase, TestCase):
 		)
 		self.gate.assert_called_once_with(self.company)
 
-	@freeze_time("2026-12-04 19:00:00")
 	def test_get_context_uses_contract_assembler(self):
-		with patch.object(payload, "context_payload", wraps=payload.context_payload) as assemble:
+		with (
+			self._utc_clock(),
+			patch.object(payload, "context_payload", wraps=payload.context_payload) as assemble,
+		):
 			result = api_v2.get_context(self.company)
 		assemble.assert_called_once()
 		self.assertTrue(result["ok"])
 
-	@freeze_time("2026-12-05")
 	def test_receivable_forbidden_f03(self):
+		self.enterContext(freeze_site_time(CONTEXT_DAY))
 		self.gate.return_value = self._gate(receivable="forbidden")
 		data = api_v2.get_context(self.company)["data"]
 		self.assertEqual(data["access"]["receivable"], FORBIDDEN_SIDE)
@@ -205,8 +210,8 @@ class TestContext(V2ApiCase, TestCase):
 		self.settings["currency_precision"] = "0" if current_major() == "16" else "1"
 		self.assertEqual(formats.share_precision(self.company), int(self.settings["currency_precision"]))
 
-	@freeze_time("2026-12-05")
 	def test_can_export_counts_index_voucher_types(self):
+		self.enterContext(freeze_site_time(CONTEXT_DAY))
 		self.gate.return_value = self._gate(voucher_doctypes=(SI, PI, "Journal Entry", "Journal Entry"))
 		self.can_export.side_effect = lambda doctype: doctype != "Journal Entry"
 		result = api_v2.get_context(self.company)
@@ -249,6 +254,13 @@ class TestContext(V2ApiCase, TestCase):
 		changed_format = formats.settings_fp(self.company)
 		self.currency = "USD"
 		self.assertNotEqual(formats.settings_fp(self.company), changed_format)
+
+	def _utc_clock(self):
+		# Keep the UTC-to-site date boundary in F02.
+		return patch(
+			"frappe.utils.data.now_datetime",
+			side_effect=lambda: frappe.utils.convert_utc_to_system_timezone(CONTEXT_UTC).replace(tzinfo=None),
+		)
 
 	def _gate(self, *, receivable="ok", voucher_doctypes=()):
 		return pcal_gate.Gate(
@@ -293,7 +305,7 @@ class TestContextMasks(V2ApiCase, TestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		require_calendar_test_site()
-		cls.enterClassContext(freeze_time("2026-12-05"))
+		cls.enterClassContext(freeze_site_time(CONTEXT_DAY))
 		cls.enterClassContext(MaskFixtures.as_mask_user("Administrator"))
 		frappe.db.savepoint("pcal_v2_context_company")
 		cls.addClassCleanup(frappe.db.value_cache.clear)
