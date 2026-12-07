@@ -331,10 +331,10 @@ class TestListRegistryIntegrity(FrappeTestCase):
 			"the migrated view set drifted from what this wave built — update "
 			"EXPECTED_MIGRATED in the SAME commit that migrates a view",
 		)
-		# Five migrated views and twenty-two pending views are active.
+		# Five migrated views and twenty-six pending views are active.
 		self.assertEqual(len(migrated), 5)
-		self.assertEqual(len(pending), 22)
-		self.assertEqual(len(active), 27)
+		self.assertEqual(len(pending), 26)
+		self.assertEqual(len(active), 31)
 
 	def test_migrated_views_actually_accept_filters_v2(self):
 		"""'migrated' is a claim; this checks the wiring behind it."""

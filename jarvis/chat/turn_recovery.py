@@ -339,6 +339,10 @@ def _finalize(
 			title="turn_recovery: wiki nudge enqueue failed",
 			message=frappe.get_traceback(),
 		)
+	# In-chat preference suggestion card (never raises; gates re-check in the job).
+	from jarvis.learning import preference_suggest
+
+	preference_suggest.enqueue_offer(conv, owner, "recovered")
 
 
 def _admission_settle_conv(conversation: str, state: str, error: str | None = None) -> None:
