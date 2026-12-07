@@ -97,6 +97,17 @@ class ReadCase(MatchCase):
 		step = ("app.read", params if params is not None else read_params(), "mail")
 		return self.routine(step, *more, **values)
 
+	def draft_routine(self, **values) -> str:
+		"""Read an app, then make a ToDo from what it said (the simplest write after a read)."""
+		self.execute.return_value = answer({"description": f"{self.marker} call the buyer"})
+		read = ("app.read", read_params(fields=["description"]), "mail")
+		write = (
+			"erp.create_draft",
+			{"doctype": "ToDo", "values_from": "mail", "fields": ["description"]},
+			"",
+		)
+		return self.routine(read, write, **values)
+
 	def read_run(self, name, **kw):
 		return self.run_row(self.run_now(name, **kw))
 
@@ -362,6 +373,62 @@ class TestCaps(ReadCase):
 				self.assertNotIn("passwd", row.error)
 		self.execute.assert_not_called()
 
+	def test_the_id_check_refuses_a_trailing_line_break_a_leading_dash_and_dots(self):
+		for bad in ("abc\n", "abc\n\n", "..", "-x", "a..b", ".hidden", "@x", "", "a" * 201, 5.5, True, None):
+			with self.subTest(bad=bad):
+				self.assertFalse(app_step._plain_id(bad))
+		for good in ("18f3.a@b-c_d", "a", "x" * 200, "A1"):
+			with self.subTest(good=good):
+				self.assertTrue(app_step._plain_id(good))
+		params = read_params(input_from="context.data", args_from={"message_id": "id"})
+		name = self.read_routine(params)
+		row = self.read_run(name, context={"event": "webhook", "data": {"id": "abc\n"}})
+		self.assertEqual(row.status, "failed")
+		self.assertIn("not a plain id", row.error)
+		self.execute.assert_not_called()
+
+	def test_the_other_name_checks_use_the_whole_text_too(self):
+		self.assertIsNone(app_step.KEY_RE.fullmatch("body\n"))
+		self.assertIsNone(app_step.PATH_RE.fullmatch("data.messages\n"))
+		self.assertTrue(app_step.PATH_RE.fullmatch("data.messages"))
+		with self.assertRaises(frappe.ValidationError):
+			self.read_routine(read_params(fields=["body\n"]))
+		with self.assertRaises(frappe.ValidationError):
+			self.read_routine(read_params(items="messages\n"))
+
+	def test_a_web_call_routine_may_not_take_an_id_from_the_call(self):
+		"""F7: the sender of a web call would choose which item of the owner's app is read."""
+		from jarvis.agents import trigger_webhook
+
+		def row(no, step, out, **params):
+			return {"step_no": no, "step": step, "out": out, "params_json": json.dumps(params)}
+
+		from_call = read_params(input_from="context.data", args_from={"message_id": "id"})
+		self.assertIn(
+			"taken from the web call",
+			trigger_webhook.steps_refusal([row(1, "app.read", "mail", **from_call)]),
+		)
+		# through a think step and a check step too
+		think = row(1, "think.json", "t", prompt="p", input_from="context.data", output_schema={})
+		check = row(2, "check.rule", "c", rule="required_fields", input_from="t")
+		later = row(3, "app.read", "mail", **read_params(input_from="c", args_from={"message_id": "id"}))
+		self.assertTrue(trigger_webhook.steps_refusal([think, check, later]))
+		# fixed arguments, or an id from the owner's own records or another app, are fine
+		self.assertIsNone(trigger_webhook.steps_refusal([row(1, "app.read", "mail", **read_params())]))
+		fetch = row(1, "erp.list", "todos", doctype="ToDo", fields=["name"])
+		own = row(2, "app.read", "mail", **read_params(input_from="todos", args_from={"message_id": "name"}))
+		self.assertIsNone(trigger_webhook.steps_refusal([fetch, own]))
+		first = row(1, "app.read", "list", **read_params(action="list_messages", fields=["id"]))
+		second = row(2, "app.read", "mail", **read_params(input_from="list", args_from={"message_id": "id"}))
+		self.assertIsNone(trigger_webhook.steps_refusal([first, second]))
+
+	def test_a_web_call_routine_with_such_a_step_is_refused_at_save(self):
+		params = read_params(input_from="context.data", args_from={"message_id": "id"})
+		with self.assertRaisesRegex(frappe.ValidationError, "taken from the web call"):
+			self.read_routine(params, trigger_type="webhook", trigger_config=json.dumps({"fields": ["id"]}))
+		# the same step in a routine an app message starts is the demo, and is saved
+		self.assertTrue(self.read_routine(params, trigger_type="manual"))
+
 	def test_a_number_id_is_sent_as_text(self):
 		seen = []
 		self.execute.side_effect = lambda row, action, args, schema_obj=None: (
@@ -411,12 +478,63 @@ class TestCaps(ReadCase):
 		row = self.read_run(self.read_routine(read_params(items="messages")))
 		self.assertEqual(len(json.loads(row.state_json)["mail"]), 50)
 
-	def test_an_answer_over_the_size_cap_fails_with_a_plain_sentence(self):
+	def test_an_answer_over_the_size_cap_keeps_the_first_items_and_says_so(self):
 		big = {**MAIL, "body": "word " * 1600}
-		self.execute.return_value = answer({"messages": [big for _ in range(50)]})
+		self.execute.return_value = answer({"messages": [{**big, "id": str(i)} for i in range(50)]})
 		row = self.read_run(self.read_routine(read_params(items="messages", max_chars=8000)))
+		self.assertEqual(row.status, "completed", row.error)
+		kept = json.loads(row.state_json)["mail"]
+		self.assertTrue(0 < len(kept) < 50)
+		self.assertLessEqual(len(S.dumps(kept).encode()), S.MAX_OUTPUT_BYTES)
+		self.assertEqual([k["subject"] for k in kept], ["Order"] * len(kept))
+		self.assertIn(f"Read {len(kept)} of 50 items from", row.error)
+
+	def test_the_cap_is_measured_the_way_the_runner_measures_it(self):
+		"""F5: 8000 Hindi letters are 24 KB as text but 48 KB as the runner counts them (escaped)."""
+		hindi = {**MAIL, "body": "\u0915" * 8000}
+		self.execute.return_value = answer({"messages": [hindi for _ in range(50)]})
+		row = self.read_run(self.read_routine(read_params(items="messages", max_chars=8000)))
+		self.assertEqual(row.status, "completed", row.error)
+		kept = json.loads(row.state_json)["mail"]
+		self.assertTrue(0 < len(kept) < 50)
+		self.assertLessEqual(len(S.dumps(kept).encode()), S.MAX_OUTPUT_BYTES)
+
+	def test_one_item_that_is_too_big_alone_fails_with_its_own_sentence(self):
+		huge = {k: "\u0915" * 8000 for k in ("a", "b", "c", "d", "e", "f")}
+		self.execute.return_value = answer(huge)
+		row = self.read_run(self.read_routine(read_params(fields=list(huge), max_chars=8000)))
 		self.assertEqual(row.status, "failed")
-		self.assertEqual(row.error, S.TOO_MUCH)
+		self.assertIn("too big to keep", row.error)
+		self.assertIn("max_chars", row.error)
+
+	def test_the_fit_drops_from_the_end_and_a_single_item_is_an_error(self):
+		items = [{"n": "x" * 100_000} for _ in range(4)]
+		self.assertEqual(len(app_step._fit(items, "Gmail")), 2)
+		with self.assertRaises(S.StepError):
+			app_step._fit([{"n": "x" * 300_000}], "Gmail")
+		self.assertEqual(app_step._fit([], "Gmail"), [])
+
+	def test_a_lone_surrogate_is_made_plain_and_no_error_log_is_written(self):
+		"""F3: the text would not encode, so it crashed the step on every run."""
+		self.assertEqual(app_step._clean("a\ud800b"), "a?b")
+		out = app_step._shape([{"body": "x\ud800y", "from": {"n": "\udc00"}}], read_params())
+		self.assertEqual(out, [{"body": "x?y", "from": '{"n":"?"}'}])
+		json.dumps(out, ensure_ascii=False).encode()  # what raised before
+		before = frappe.db.count("Error Log")
+		self.execute.return_value = answer({"description": f"{self.marker} bad \ud800 text"})
+		name = self.read_routine(read_params(fields=["description"]), ask_first=0)
+		row = self.read_run(name)
+		self.assertEqual(row.status, "completed", row.error)
+		self.assertEqual(frappe.db.count("Error Log"), before)
+		self.assertIn("bad ? text", json.loads(row.state_json)["mail"][0]["description"])
+
+	def test_a_lone_surrogate_does_not_break_the_never_twice_key(self):
+		state = {
+			S.START_KEY: "manual",
+			S.STEPS_KEY: [{"step": "app.read", "out": "mail"}],
+			"mail": [{"b": "\ud800"}],
+		}
+		self.assertEqual(len(outside_text.content_keys(state)), 1)
 
 	def test_nested_values_become_text_and_others_are_left_out(self):
 		items = [{"from": {"name": "A", "email": "a@b.c"}, "subject": 7, "body": None, "x": 1}]
@@ -456,17 +574,6 @@ class TestCaps(ReadCase):
 
 
 class TestOutsideText(ReadCase):
-	def draft_routine(self, **values) -> str:
-		"""Read an app, then make a ToDo from what it said (the simplest write after a read)."""
-		self.execute.return_value = answer({"description": f"{self.marker} call the buyer"})
-		read = ("app.read", read_params(fields=["description"]), "mail")
-		write = (
-			"erp.create_draft",
-			{"doctype": "ToDo", "values_from": "mail", "fields": ["description"]},
-			"",
-		)
-		return self.routine(read, write, **values)
-
 	def test_the_answer_of_an_app_read_is_outside_text_through_every_step(self):
 		def row(no, step, out, **params):
 			return {"step_no": no, "step": step, "out": out, "params_json": json.dumps(params)}
@@ -510,7 +617,27 @@ class TestOutsideText(ReadCase):
 		state = {S.START_KEY: "manual", S.STEPS_KEY: routine_steps(name)}
 		self.assertIn("afread", outside_text.source_words(state, name))
 		webhook = {S.START_KEY: "webhook", S.STEPS_KEY: routine_steps(name)}
-		self.assertEqual(outside_text.source_words(webhook, name), "the web call")
+		words = outside_text.source_words(webhook, name)
+		self.assertTrue(words.startswith("the web call and "), words)
+		self.assertIn("afread", words)
+		self.assertEqual(outside_text.source_words({S.START_KEY: "webhook"}, name), "the web call")
+
+	def test_the_card_names_the_app_that_was_read_and_not_the_same_app_twice(self):
+		"""F8: an app message of one app and a read of another names both; the same app once."""
+		name = self.draft_routine(ask_first=0)
+		steps = routine_steps(name)
+		frappe.db.set_value("Jarvis Routine", name, "trigger_config", json.dumps({"app": "other"}))
+		state = {S.START_KEY: "app_event", S.STEPS_KEY: steps}
+		with patch.object(agent_apps, "labels", side_effect=lambda keys: {k: k.title() for k in keys}):
+			self.assertEqual(outside_text.source_words(state, name), "Other and Afread")
+			frappe.db.set_value("Jarvis Routine", name, "trigger_config", json.dumps({"app": KEY}))
+			self.assertEqual(outside_text.source_words(state, name), "Afread")
+			twice = {S.START_KEY: "manual", S.STEPS_KEY: [*steps, *steps]}
+			self.assertEqual(outside_text.source_words(twice, name), "Afread")
+			self.assertEqual(
+				outside_text.line(outside_text.source_words(state, name)),
+				"This came from Afread. Check that you asked for it.",
+			)
 
 	def test_the_raw_text_is_the_context_data_and_the_answers_of_app_reads(self):
 		steps = [{"step": "app.read", "out": "mail"}, {"step": "erp.list", "out": "todos"}]
@@ -595,6 +722,110 @@ class TestOutsideText(ReadCase):
 		self.assertEqual(missed["item"], 0)
 		self.assertIn("is not in the text", " ".join(missed["errors"]))
 
+	def read_think_each(self, with_check: bool):
+		"""Read two mails, maybe keep some with a check step, then a think step per item."""
+		self.execute.return_value = answer(
+			{"messages": [{"body": "Alice wants caps."}, {"body": "Bob wants shirts."}]}
+		)
+		read = ("app.read", read_params(fields=["body"], items="messages"), "mail")
+		check = ("check.rule", {"rule": "required_fields", "fields": ["body"], "input_from": "mail"}, "kept")
+		schema = {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+		each = (
+			"think.json",
+			{
+				"prompt": "Give the name.",
+				"input_from": "kept" if with_check else "mail",
+				"output_schema": schema,
+				"validators": ["found_in_text"],
+				"for_each": True,
+			},
+			"names",
+		)
+		return self.routine(read, check, each) if with_check else self.routine(read, each)
+
+	def test_a_think_step_per_item_behind_a_check_step_still_judges_each_item_alone(self):
+		"""F2: the exact chain of the review. Mail A answers with a name that only mail B holds."""
+		from jarvis.agents.steps import think
+
+		name = self.read_think_each(with_check=True)
+		with patch.object(think, "_ask", return_value={"name": "Bob"}):
+			row = self.read_run(name)
+		self.assertEqual(json.loads(row.state_json)["names"], [{"name": "Bob"}])
+		(missed,) = json.loads(row.exceptions_json)
+		self.assertEqual(missed["item"], 0)
+		self.assertIn("is not in the text", " ".join(missed["errors"]))
+
+	def test_the_text_source_walks_back_through_check_steps(self):
+		def row(no, step, out, **params):
+			return {"step_no": no, "step": step, "out": out, "params_json": json.dumps(params)}
+
+		read = row(1, "app.read", "mail", **read_params())
+		check = row(2, "check.rule", "kept", rule="required_fields", input_from="mail")
+		exists = row(3, "check.exists", "fresh", input_from="kept")
+		think = row(4, "think.json", "t", prompt="p", input_from="fresh")
+		rows = [read, check, exists, think]
+		self.assertEqual(step_registry.text_source(rows, "kept"), "mail")
+		self.assertEqual(step_registry.text_source(rows, "fresh"), "mail")
+		self.assertTrue(step_registry.is_app_read(rows, "fresh"))
+		self.assertIsNone(step_registry.text_source(rows, "t"))  # a think step ends the walk
+		self.assertFalse(step_registry.is_app_read(rows, "t"))
+		ctx_check = row(1, "check.rule", "c", rule="required_fields", input_from="context.data")
+		self.assertEqual(step_registry.text_source([ctx_check], "c"), "context.data")
+		self.assertFalse(step_registry.is_app_read([ctx_check], "c"))
+		whole = row(1, "check.rule", "w", rule="required_fields", input_from="context")
+		self.assertEqual(step_registry.text_source([whole], "w"), "context")
+		self.assertIsNone(
+			step_registry.text_source([row(1, "check.rule", "x", input_from="context.doc")], "x")
+		)
+		self.assertIsNone(step_registry.text_source([], "nothing"))
+
+	def test_found_in_text_judges_a_value_against_the_one_app_it_read(self):
+		"""F6: a value that only the second app's answer holds does not pass a step that read the first."""
+		state = {
+			S.CONTEXT: {"data": {"id": "web text"}},
+			S.STEPS_KEY: [
+				{"step": "app.read", "out": "first"},
+				{"step": "app.read", "out": "second"},
+			],
+			"first": [{"body": "one"}],
+			"second": [{"body": "two"}],
+		}
+		self.assertEqual(outside_text.raw_text(state, "first"), [{"body": "one"}])
+		self.assertEqual(outside_text.raw_text(state, "second"), [{"body": "two"}])
+		self.assertEqual(outside_text.raw_text(state, "context.data"), {"id": "web text"})
+		# no source, the whole context, or an answer that has not run: the whole pool, as before
+		whole = [{"id": "web text"}, [{"body": "one"}], [{"body": "two"}]]
+		self.assertEqual(outside_text.raw_text(state), whole)
+		self.assertEqual(outside_text.raw_text(state, "context"), whole)
+		self.assertEqual(outside_text.raw_text(state, "later"), whole)
+
+	def test_a_think_step_over_the_first_app_does_not_pass_a_value_of_the_second(self):
+		from jarvis.agents.steps import think
+
+		self.execute.side_effect = [
+			answer({"messages": [{"body": "Alice wants caps."}]}),
+			answer({"messages": [{"body": "Bob wants shirts."}]}),
+		]
+		first = ("app.read", read_params(fields=["body"], items="messages"), "first")
+		second = ("app.read", read_params(fields=["body"], items="messages"), "second")
+		schema = {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+		each = (
+			"think.json",
+			{
+				"prompt": "Give the name.",
+				"input_from": "first",
+				"output_schema": schema,
+				"validators": ["found_in_text"],
+			},
+			"names",
+		)
+		with patch.object(think, "_ask", return_value={"name": "Bob"}):
+			row = self.read_run(self.routine(first, second, each))
+		self.assertIsNone(json.loads(row.state_json).get("names"))
+		self.assertIn(
+			"is not in the text", " ".join(e for x in json.loads(row.exceptions_json) for e in x["errors"])
+		)
+
 	def test_an_app_answer_is_never_read_data(self):
 		"""``app.read`` feeds no Link target: the walkers that follow ``input_from`` stop at it."""
 
@@ -649,6 +880,132 @@ class TestOutsideText(ReadCase):
 			step_registry.check_shape(other)  # a think step over another think step still fails
 
 
+class TestNeverTwice(ReadCase):
+	"""F1: a routine whose writes follow an app's answer makes the same change once, for every start."""
+
+	def routine_by_itself(self) -> str:
+		name = self.draft_routine(ask_first=0)
+		frappe.db.set_value("Jarvis Routine", name, "apps_by_itself", 1)
+		return name
+
+	def drafts(self, text: str) -> int:
+		return frappe.db.count("ToDo", {"description": text})
+
+	def test_a_manual_run_on_the_same_answer_makes_one_draft_and_a_new_mail_a_new_one(self):
+		name = self.routine_by_itself()
+		text = f"{self.marker} call the buyer"
+		first = self.read_run(name)
+		self.assertEqual(first.status, "completed", first.error)
+		self.assertEqual(self.drafts(text), 1)
+		again = self.read_run(name)
+		self.assertEqual(again.status, "completed", again.error)
+		self.assertIn(outside_text.ALREADY, again.error)
+		self.assertEqual(self.drafts(text), 1)
+		newer = f"{self.marker} a new mail"
+		self.execute.return_value = answer({"description": newer})
+		third = self.read_run(name)
+		self.assertEqual(third.status, "completed", third.error)
+		self.assertEqual(self.drafts(newer), 1)
+		self.assertEqual(self.drafts(text), 1)
+
+	def test_a_scheduled_run_is_held_to_the_same_rule(self):
+		name = self.routine_by_itself()
+		frappe.db.set_value("Jarvis Routine", name, "enabled", 1)  # a schedule start needs it on
+		text = f"{self.marker} call the buyer"
+		for _ in range(2):
+			row = self.read_run(name, trigger="schedule")
+			self.assertEqual(row.status, "completed", row.error)
+		self.assertEqual(self.drafts(text), 1)
+
+	def test_a_plan_that_only_asked_leaves_no_mark_so_the_next_run_asks_again(self):
+		name = self.draft_routine(ask_first=0)  # no apps_by_itself: it asks
+		first = self.read_run(name)
+		self.assertEqual(first.status, "waiting_approval", first.error)
+		self.assertFalse(frappe.db.get_value("Jarvis Routine", name, "outside_seen_json"))
+
+	def test_the_keys_of_a_web_call_stay_the_hash_of_its_data_whatever_the_app_says(self):
+		import hashlib
+
+		data = {"note": "x"}
+		body = json.dumps(data, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+		old = hashlib.sha256(body.encode()).hexdigest()[:32]
+		steps = [{"step": "app.read", "out": "mail"}]
+		state = {S.START_KEY: "webhook", S.CONTEXT: {"data": data}, S.STEPS_KEY: steps, "mail": [{"a": 1}]}
+		self.assertEqual(outside_text.content_keys(state), [old])
+		self.assertEqual(outside_text.content_key(state), old)
+		self.assertEqual(outside_text.content_keys({**state, "mail": [{"a": 2}]}), [old])
+		# a web call with no data keys the answer
+		self.assertEqual(len(outside_text.content_keys({**state, S.CONTEXT: {}})), 1)
+
+	def test_the_keys_of_the_other_starts_are_one_per_non_empty_answer_item(self):
+		steps = [
+			{"step": "app.read", "out": "a"},
+			{"step": "app.read", "out": "b"},
+			{"step": "erp.list", "out": "c"},
+		]
+		base = {
+			S.STEPS_KEY: steps,
+			S.CONTEXT: {"data": {"id": "m1"}},
+			"a": [{"x": 1}, {"x": 2}, {}],
+			"b": [{"x": 1}],
+			"c": [{"z": 9}],
+		}
+		for start in ("manual", "schedule", "app_event", "document_event"):
+			with self.subTest(start=start):
+				keys = outside_text.content_keys({**base, S.START_KEY: start})
+				self.assertEqual(
+					len(keys), 2
+				)  # {"x": 1} twice is one text, {} and the fetch count for nothing
+				self.assertTrue(all(len(k) == outside_text.ITEM_CHARS for k in keys))
+		self.assertEqual(
+			outside_text.content_keys({S.START_KEY: "schedule", S.STEPS_KEY: steps, "a": [], "b": []}), []
+		)
+		# an app message with no app read keeps its own once per message id
+		self.assertEqual(
+			outside_text.content_keys({S.START_KEY: "app_event", S.CONTEXT: {"data": {"id": "m1"}}}), []
+		)
+
+	def test_one_new_item_is_not_blocked_and_a_seen_answer_is_blocked_for_every_other_run(self):
+		name = self.routine_by_itself()
+		steps = routine_steps(name)
+		plan_marker = {S.GATE_KEY: {"2": {"outside": "Afread"}}}
+
+		def state(*items):
+			return {S.START_KEY: "schedule", S.STEPS_KEY: steps, "mail": list(items), **plan_marker}
+
+		a, b = {"description": "A"}, {"description": "B"}
+		self.assertFalse(outside_text.blocked(state(a), name, "RUN-1"))
+		outside_text.remember(state(a), name, "RUN-1")
+		self.assertTrue(outside_text.blocked(state(a), name, "RUN-2"))
+		self.assertFalse(outside_text.blocked(state(a), name, "RUN-1"))  # its own lineage
+		self.assertFalse(outside_text.blocked(state(a, b), name, "RUN-2"))  # B is new
+		outside_text.remember(state(a, b), name, "RUN-2")
+		self.assertFalse(outside_text.blocked(state(a, b), name, "RUN-2"))  # B's own item, not blocked
+		self.assertTrue(outside_text.blocked(state(a, b), name, "RUN-3"))
+		self.assertTrue(outside_text.blocked(state(b), name, "RUN-3"))  # a shorter list is still seen
+		self.assertFalse(
+			outside_text.blocked({**state(a), S.START_KEY: "schedule", "mail": []}, name, "RUN-3")
+		)
+
+	def test_the_mark_is_bounded_and_keeps_the_newest_keys(self):
+		name = self.routine_by_itself()
+		seen = {f"{i:016d}": "RUN-0" for i in range(outside_text.SEEN_MAX)}
+		frappe.db.set_value("Jarvis Routine", name, "outside_seen_json", json.dumps(seen))
+		state = {
+			S.START_KEY: "manual",
+			S.STEPS_KEY: routine_steps(name),
+			"mail": [{"description": f"item {i}"} for i in range(10)],
+			S.GATE_KEY: {"2": {"outside": "Afread"}},
+		}
+		outside_text.remember(state, name, "RUN-1")
+		kept = json.loads(frappe.db.get_value("Jarvis Routine", name, "outside_seen_json"))
+		self.assertEqual(len(kept), outside_text.SEEN_MAX)
+		keys = outside_text.content_keys(state)
+		self.assertEqual(list(kept)[-len(keys) :], keys)
+		self.assertNotIn(f"{0:016d}", kept)  # the oldest went first
+		self.assertLess(len(json.dumps(kept)), 100_000)
+
+
 class TestPlainErrors(ReadCase):
 	def fails_with(self, error: BaseException | None = None, result=None) -> frappe._dict:
 		if error is not None:
@@ -678,9 +1035,11 @@ class TestPlainErrors(ReadCase):
 		self.assertIn("has ended", row.error)
 		self.assertIn("Connect it again in Settings", row.error)
 
-	def test_a_busy_app_says_nothing_was_repeated(self):
+	def test_a_busy_app_says_to_try_again_and_does_not_talk_of_a_change(self):
 		row = self.fails_with(broker._BrokerError("at_capacity", "busy"))
 		self.assertIn("is busy", row.error)
+		self.assertIn("Try again", row.error)
+		self.assertNotIn("repeat", row.error)
 
 	def test_the_codes_the_step_words_itself(self):
 		from jarvis.agents import trigger_apps
@@ -691,11 +1050,31 @@ class TestPlainErrors(ReadCase):
 			("invalid_arguments", "did not accept the settings"),
 			("action_unknown", "did not accept the settings"),
 			("not_connected", "have not connected"),
+			("connector_disabled", "is turned off. Turn it on in Settings"),
+			("action_not_on_agent", "Add the action to the agent first"),
+			("action_needs_change_level", "only reads"),
+			("action_not_in_routine", "only reads"),
+			("action_needs_web", "only reads"),
 		):
 			with self.subTest(code):
 				text = app_step._failure(trigger_apps.SourceError(code), "Gmail", "get_message")
 				self.assertIn(expected, text)
 				self.assertNotIn(chr(0x2014), text)
+
+	def test_a_failure_of_the_keep_does_not_hide_the_first_error(self):
+		"""The commit after a failed call may itself fail: the run still reports the call's error."""
+		self.keep.side_effect = RuntimeError("commit failed")
+		self.execute.side_effect = broker._BrokerError("at_capacity", "busy")
+		row = self.read_run(self.read_routine())
+		self.assertEqual(row.status, "failed")
+		self.assertIn("is busy", row.error)
+		self.keep.side_effect = None
+
+	def test_a_failure_of_the_keep_after_a_good_call_is_an_error(self):
+		self.keep.side_effect = RuntimeError("commit failed")
+		row = self.read_run(self.read_routine())
+		self.assertEqual(row.status, "failed")
+		self.keep.side_effect = None
 
 	def test_a_failed_read_still_keeps_what_the_call_wrote(self):
 		self.fails_with(broker._BrokerError("at_capacity", "busy"))

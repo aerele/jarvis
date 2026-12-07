@@ -1173,11 +1173,58 @@ OUTSIDE_CONTEXT_KEYS = ("data",)
 OUTSIDE_STARTS = ("webhook", "app_event")
 
 
+def text_source(rows: list, ref) -> str | None:
+	"""Where the text of ``ref`` was read, through check steps (they keep items as they are): the
+	output name of an ``app.read`` step, ``"context.data"``, ``"context"`` (the whole context), or
+	None (anything else, a think step included). A think step per item (``for_each``) over
+	``context.data`` or over an app answer judges each item against that item's own text, also
+	when a check step keeps some of the items first (``outside_text.raw_text``)."""
+	for _hop in range(len(rows) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return f"{CONTEXT}.data" if key == "data" else (CONTEXT if not key else None)
+		found = _producer_row(rows, head)
+		if found is None:
+			return None
+		if found[1].get("step") in OUTSIDE_STEPS:
+			return head
+		if found[1].get("step") not in CHECK_STEPS:
+			return None
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return None
+
+
 def is_app_read(rows: list, ref) -> bool:
-	"""True when ``ref`` (an output name, no key) is the answer of an ``app.read`` step: each of its
-	items is a text from outside by itself (a think step per item judges against that item)."""
-	found = _producer_row(rows, ref or "")
-	return found is not None and found[1].get("step") in OUTSIDE_STEPS
+	"""True when ``ref`` (an output name) is the answer of an ``app.read`` step, or items of it that
+	check steps kept: each item is a text from outside by itself (a think step per item judges
+	against that item)."""
+	return text_source(rows, ref) not in (None, CONTEXT, f"{CONTEXT}.data")
+
+
+def web_fed(rows: list, ref) -> bool:
+	"""True when ``ref`` follows the run's own context (what a web call sent), through think steps,
+	check steps, calculations and the ``name_from`` of an ``erp.get``. An ``app.read`` answer or
+	any other fetch stops the walk: that is the owner's own data. Static, so it holds at save, at
+	every call and at the start of a run (``trigger_webhook.steps_refusal``)."""
+	for _hop in range(len(rows) + 1):
+		head, _sep, _key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return True
+		found = _producer_row(rows, head)
+		if found is None:
+			return False
+		step = found[1].get("step")
+		params = params_of(found[1]) or {}
+		if step == "erp.get":
+			name_from = params.get("name_from")
+			if not isinstance(name_from, str) or "." not in name_from:
+				return False
+			ref = name_from
+			continue
+		if step not in ("think.json", *CHECK_STEPS, "code.method"):
+			return False
+		ref = params.get("input_from")
+	return False
 
 
 def outside_fed(rows: list, ref, start: str | None = None) -> bool:

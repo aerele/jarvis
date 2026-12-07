@@ -11,10 +11,13 @@ by itself unless the owner said so:
 - ``by_itself``: the routine's ``apps_by_itself`` (set only by the owner's own answer,
   ``routine_store.set_apps_by_itself``). Off, such a plan always asks, even when the routine runs
   by itself. The money cap (``plan.over_cap``) asks on top of it, even when it is on.
-- ``already`` / ``remember``: never twice. The same web call text must not make a second draft,
-  even after the call's replay window, or under a new call id. The text is kept as a hash with the
-  run that first changed something, in the same transaction as that change. An app message is once
-  per message id already (``trigger_apps``: the run's unique key), and runs are never pruned.
+- ``already`` / ``remember``: never twice, for every start. The same web call text must not make a
+  second draft, even after the call's replay window, or under a new call id (key: the hash of
+  ``context.data``). A plan that follows an ``app.read`` answer is keyed on each item of the
+  kept answer (a schedule or a manual run reads the same mail again, ``content_keys``). The keys are
+  kept as hashes with the run that first changed something, in the same transaction as that
+  change, under the routine row lock. An app message without an app read is once per message id
+  already (``trigger_apps``: the run's unique key), and runs are never pruned.
 """
 
 from __future__ import annotations
@@ -38,9 +41,14 @@ WEB_CALL = "the web call"
 APP_MESSAGE = "an app message"
 PLAIN_TEXT = "the text this run started with"
 ALREADY = "This text was already handled by an earlier run, so nothing was made again."
-# The web calls remembered, newest last: one 32 character key each.
-SEEN_MAX = 200
+# The texts remembered, newest last: one short key each (a 32 character web call key, or a
+# 16 character key for one item of an app answer), about 40 bytes with its run, so at most ~40 KB.
+SEEN_MAX = 1000
 KEY_CHARS = 32
+ITEM_CHARS = 16
+# Most item keys one run adds (3 app reads of up to ``max_items`` items), so one run never pushes
+# its own keys out of ``SEEN_MAX``.
+RUN_KEYS_MAX = 300
 
 
 def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
@@ -53,12 +61,21 @@ def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
 	return None
 
 
-def raw_text(state: dict):
+def raw_text(state: dict, source: str | None = None):
 	"""The run's RAW text from outside, what ``found_in_text`` and the match judge a value against:
 	``context.data`` (a web call's or an app message's data), and the answer of every ``app.read``
 	step that ran (``step_registry.OUTSIDE_STEPS``). ``context.data`` alone when no app step ran,
-	so a run without one is judged exactly as before. None when there is no text at all."""
+	so a run without one is judged exactly as before. None when there is no text at all.
+
+	``source``: where the step being judged read its text (``step_registry.text_source``). Then
+	only that text is the pool: ``context.data``, or the answer of that one app read, so a value
+	found only in another app's answer does not pass. A source that is unknown, or an answer
+	that did not run, gives the whole pool."""
 	data = (state.get(S.CONTEXT) or {}).get("data")
+	if source == f"{S.CONTEXT}.data":
+		return data
+	if source and source != S.CONTEXT and source in state:
+		return state[source]
 	answers = []
 	for row in state.get(S.STEPS_KEY) or []:
 		out = (row.get("out") or "").strip()
@@ -77,25 +94,41 @@ def fed(state: dict, row: dict) -> bool:
 
 
 def source_words(state: dict, routine: str) -> str:
-	"""What the text is called on the card: the web call, or the app's name for an app message."""
+	"""What the text is called on the card: the web call, or the app's name for an app message,
+	and the app each ``app.read`` step reads ("the web call and Gmail"). The run's own start
+	words stand alone when no app is read, and the read apps alone for a start with no text."""
 	start = state.get(S.START_KEY)
+	names: list[str] = []
 	if start == "webhook":
-		return _(WEB_CALL)
-	if start == "app_event":
-		return _app_label(routine) or _(APP_MESSAGE)
-	return _read_label(state) or _(PLAIN_TEXT)
+		names.append(_(WEB_CALL))
+	elif start == "app_event":
+		names.append(_app_label(routine) or _(APP_MESSAGE))
+	for label in _read_labels(state):
+		if label.casefold() not in (n.casefold() for n in names):
+			names.append(label)
+	return _join(names) if names else _(PLAIN_TEXT)
 
 
-def _read_label(state: dict) -> str | None:
-	"""The name of the app a routine's ``app.read`` step reads, for the first one."""
+def _join(names: list[str]) -> str:
+	if len(names) == 1:
+		return names[0]
+	return _("{0} and {1}").format(", ".join(names[:-1]), names[-1])
+
+
+def _read_labels(state: dict) -> list[str]:
+	"""The names of the apps the routine's ``app.read`` steps read, in order, each once."""
 	from jarvis.agents import agent_apps
 
+	out: list[str] = []
 	for row in state.get(S.STEPS_KEY) or []:
-		if row.get("step") in step_registry.OUTSIDE_STEPS:
-			key = (step_registry.params_of(row) or {}).get("app")
-			if isinstance(key, str) and key:
-				return " ".join(str(agent_apps.labels([key]).get(key) or key).split())[:60] or None
-	return None
+		if row.get("step") not in step_registry.OUTSIDE_STEPS:
+			continue
+		key = (step_registry.params_of(row) or {}).get("app")
+		if isinstance(key, str) and key:
+			label = " ".join(str(agent_apps.labels([key]).get(key) or key).split())[:60]
+			if label and label not in out:
+				out.append(label)
+	return out
 
 
 def _app_label(routine: str) -> str | None:
@@ -131,12 +164,43 @@ def by_itself(routine: str) -> bool:
 
 
 def content_key(state: dict) -> str | None:
-	"""The key of the run's outside text: its hash, or None when the run has none."""
+	"""The key of the run's ``context.data``: its hash, or None when there is none."""
 	data = (state.get(S.CONTEXT) or {}).get("data")
 	if data in (None, "", {}, []):
 		return None
-	body = json.dumps(data, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
-	return hashlib.sha256(body.encode()).hexdigest()[:KEY_CHARS]
+	return _hash(data, KEY_CHARS)
+
+
+def content_keys(state: dict) -> list[str]:
+	"""The keys of the outside text the run follows, for never twice. A web call: the hash of its
+	``context.data`` (as always, even when the routine also reads an app, so a replayed call stays
+	one call whatever the app says now). Any other start, or a web call with no data: one key for
+	each non-empty item of the kept answer of each ``app.read`` step (what the plan actually
+	followed). An app message with no app read has none: its run key is the message id. Empty when
+	the run has no such text."""
+	if state.get(S.START_KEY) == "webhook":
+		key = content_key(state)
+		if key:
+			return [key]
+	keys: list[str] = []
+	for row in state.get(S.STEPS_KEY) or []:
+		out = (row.get("out") or "").strip()
+		if row.get("step") not in step_registry.OUTSIDE_STEPS or not out or out not in state:
+			continue
+		for item in S.as_items(state[out]):
+			if item in (None, "", {}, []):
+				continue
+			key = _hash(item, ITEM_CHARS)
+			if key not in keys:
+				keys.append(key)
+	return keys[:RUN_KEYS_MAX]
+
+
+def _hash(value, chars: int) -> str:
+	body = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+	# ``backslashreplace``: an answer with a lone surrogate must not raise here (the bytes are the
+	# same for any valid text, so the web call keys stay as they were)
+	return hashlib.sha256(body.encode("utf-8", "backslashreplace")).hexdigest()[:chars]
 
 
 def _origin(state: dict, run: str) -> str:
@@ -164,15 +228,18 @@ def _seen(routine: str, lock: bool = False) -> dict:
 
 
 def already(state: dict, routine: str, run: str, lock: bool = False) -> bool:
-	"""True when a web call run of ANOTHER lineage (not this run, not its retries) already made a
-	change from this same text. Only a web call: an app message has its own once per id.
+	"""True when a run of ANOTHER lineage (not this run, not its retries) already made a change
+	from this same outside text: the web call's data, or every item the run read from an app
+	(``content_keys``). A run with one new item is not blocked (the new item is a new text; the
+	items already handled in the same answer are made again, see AR11).
 	``lock``: take the routine row lock first, so a parallel run of the same text waits here until
 	this one's change is committed (see ``blocked``)."""
-	key = content_key(state)
-	if state.get(S.START_KEY) != "webhook" or key is None:
+	keys = content_keys(state)
+	if not keys:
 		return False
-	first = _seen(routine, lock).get(key)
-	return bool(first) and first != _origin(state, run)
+	seen = _seen(routine, lock)
+	mine = _origin(state, run)
+	return all(seen.get(key) and seen[key] != mine for key in keys)
 
 
 def blocked(state: dict, routine: str, run: str) -> bool:
@@ -194,15 +261,17 @@ def remember(state: dict, routine: str, run: str) -> None:
 	change was written, so a plan that was only asked or rejected leaves no mark. Does nothing for
 	a run whose plan does not follow outside text."""
 	_no, snap = plan.snapshot(state)
-	key = content_key(state)
-	if state.get(S.START_KEY) != "webhook" or key is None or not (snap or {}).get("outside"):
+	keys = content_keys(state)
+	if not keys or not (snap or {}).get("outside"):
 		return
 	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
 		return
 	seen = _seen(routine, lock=True)  # the row is held since ``blocked``; read the committed mark
-	if key in seen:
+	if all(key in seen for key in keys):
 		return
-	seen[key] = _origin(state, run)
+	mine = _origin(state, run)
+	for key in keys:  # newest last, and the first run that handled a text stays its origin
+		seen[key] = seen.pop(key, mine)
 	seen = dict(list(seen.items())[-SEEN_MAX:])
 	# system context: the run's own routine, written in the run's transaction with the change.
 	# The write acts on the row this run locked, which may be newer than its snapshot (1020).
