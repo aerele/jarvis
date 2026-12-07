@@ -631,6 +631,57 @@ class TestStripTable(TemplateCase):
 		kept, _out = self.params("erp.list", params)
 		self.assertEqual(kept["filters"], params["filters"])
 
+	def test_date_placeholders_are_kept_and_never_a_real_value(self):
+		params = {
+			"doctype": "ToDo",
+			"filters": {
+				"date": ["between", ["{{week_start}}", "{{today+3}}"]],
+				"modified": ["<", "{{today-7}}"],
+			},
+		}
+		kept, _out = self.params("erp.list", params)
+		self.assertEqual(kept["filters"], params["filters"])
+		from jarvis.agents.stacks import lint
+
+		for text in ("{{today-7}}", "{{today+30}}", "{{week_start}}", "{{month_start}}"):
+			with self.subTest(text=text):
+				self.assertTrue(strip._is_run_time(text))
+				self.assertEqual(lint.PLACEHOLDER_RE.sub(" ", text).strip(), "")
+		self.assertFalse(strip._is_run_time("{{ask.days}}"))
+
+	def test_a_template_question_can_give_the_days_of_a_date(self):
+		"""The save check fills each question with its default (or a sample) and checks the steps:
+		``{{today-{{ask.days}}}}`` becomes ``{{today-7}}``, and a default that is no valid
+		number of days is refused when the template is saved."""
+		routine = {
+			"key": "r1",
+			"title": "Old notes",
+			"trigger": {"type": "manual"},
+			"steps": [
+				{
+					"step": "erp.list",
+					"out": "todos",
+					"params": {
+						"doctype": "ToDo",
+						"fields": ["name"],
+						"filters": {"modified": ["<", "{{today-{{ask.days}}}}"]},
+					},
+				}
+			],
+		}
+		question = {
+			"key": "days",
+			"type": "number",
+			"text": "How many days?",
+			"default": 7,
+			"min": 1,
+			"max": 365,
+		}
+		store._check_routines([routine], [question])
+		store._check_routines([routine], [{**question, "default": None}])  # the sample is min: 1
+		with self.assertRaisesRegex(frappe.ValidationError, "date placeholder Jarvis does not know"):
+			store._check_routines([routine], [{**question, "default": 4000, "max": 5000}])
+
 
 # --------------------------------------------------------------------------- #
 # the allow-list

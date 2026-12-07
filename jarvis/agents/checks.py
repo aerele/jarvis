@@ -32,6 +32,15 @@ PRICE_PROMISES = (
 _PRICE_RE = re.compile("|".join(PRICE_PROMISES), re.IGNORECASE)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MAX_LENGTH_RE = re.compile(r"^max_length:([1-9][0-9]{0,5})$")
+# ``keep_if:days_overdue>30``: a ``check.rule`` rule that keeps the items whose number field is
+# above (>), at least (>=), below (<) or at most (<=) a plain number. It judges one item against a
+# number, never an output, so it is not a ``RULES`` entry and a think step cannot list it.
+KEEP_IF_PREFIX = "keep_if:"
+KEEP_IF_EXAMPLE = "keep_if:days_overdue>30"
+_KEEP_IF_RE = re.compile(
+	r"^keep_if:([A-Za-z_][A-Za-z0-9_]{0,63})(>=|<=|>|<)(-?[0-9]{1,15}(?:\.[0-9]{1,6})?)$"
+)
+KEEP_IF_WORDS = {">": "above", ">=": "at least", "<": "below", "<=": "at most"}
 _TYPES = {
 	"string": str,
 	"object": dict,
@@ -69,6 +78,22 @@ def _parse(name) -> tuple[str | None, int | None]:
 	if match:
 		return "max_length", int(match.group(1))
 	return (name, None) if name in RULES and name != "max_length" else (None, None)
+
+
+def parse_keep_if(rule) -> tuple[str, str, str] | None:
+	"""``("days_overdue", ">", "30")`` for ``keep_if:days_overdue>30``, None for any other text.
+	The number stays text, so ``30.50`` is read exactly (the runner compares as Decimal)."""
+	match = _KEEP_IF_RE.match(rule) if isinstance(rule, str) else None
+	return match.groups() if match else None
+
+
+def keep_if_words(rule: str) -> str | None:
+	"""``"days overdue above 30"`` for ``keep_if:days_overdue>30``; None for any other rule."""
+	parsed = parse_keep_if(rule)
+	if parsed is None:
+		return None
+	field, op, number = parsed
+	return f"{field.replace('_', ' ')} {KEEP_IF_WORDS[op]} {number}"
 
 
 # Schema

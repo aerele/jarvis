@@ -11,7 +11,8 @@ import json
 
 from frappe import _
 
-from jarvis.agents import step_registry
+from jarvis.agents import checks, step_registry
+from jarvis.agents.steps import placeholders
 
 CHANGES_BY_ITSELF = "Changes: runs by itself"
 CHANGES_ASKS_FIRST = "Changes: asks you first"
@@ -52,6 +53,10 @@ def _words(step: str, params: dict, before: list[dict]) -> str:
 			else _(" from {0}").format(_out(params.get("input_from"), before))
 		)
 		return _("The model writes {0}{1} (values only).").format(_list(props), each)
+	if step == "check.rule" and checks.keep_if_words(params.get("rule")):
+		return _("Keep the items of {0} with {1}.").format(
+			_out(params.get("input_from"), before), checks.keep_if_words(params["rule"])
+		)
 	if step == "check.rule":
 		return _("Keep the items of {0} that pass the check {1}.").format(
 			_out(params.get("input_from"), before), params.get("rule") or ""
@@ -236,8 +241,10 @@ def full_details(rows: list[dict]) -> tuple[list[str], str]:
 def _detail_value(key: str, value) -> str:
 	if key == "filters":
 		return filter_words(value)
+	if key == "rule" and checks.keep_if_words(value):
+		return checks.keep_if_words(value)
 	if key in ("defaults", "settings") and isinstance(value, dict):
-		return "; ".join(f"{k} = {_plain_value(v)}" for k, v in value.items())
+		return "; ".join(f"{k} = {_dated(v)}" for k, v in value.items())
 	if isinstance(value, list):
 		return ", ".join(_plain_value(v) for v in value)
 	return _plain_value(value)
@@ -250,19 +257,26 @@ def filter_words(filters) -> str:
 	if isinstance(filters, dict):
 		for field, cond in filters.items():
 			if isinstance(cond, list | tuple) and len(cond) == 2 and isinstance(cond[0], str):
-				parts.append(f"{field} {cond[0]} {_plain_value(cond[1])}")
+				parts.append(f"{field} {cond[0]} {_dated(cond[1])}")
 			else:
-				parts.append(f"{field} = {_plain_value(cond)}")
+				parts.append(f"{field} = {_dated(cond)}")
 	elif isinstance(filters, list):
 		for item in filters:
 			if isinstance(item, list | tuple) and len(item) in (3, 4):
 				field, op, value = item[-3], item[-2], item[-1]
-				parts.append(f"{field} {op} {_plain_value(value)}")
+				parts.append(f"{field} {op} {_dated(value)}")
 			else:
-				parts.append(_plain_value(item))
+				parts.append(_dated(item))
 	else:
-		return _plain_value(filters)
+		return _dated(filters)
 	return "; ".join(parts)
+
+
+def _dated(value) -> str:
+	"""``_plain_value`` with a date placeholder in its words ("7 days ago"): for a value that is a
+	date or a date in a sentence, never for a prompt, which is shown as written."""
+	text = _plain_value(value)
+	return placeholders.plain_words(text) if isinstance(value, str) else text
 
 
 def _plain_value(value) -> str:

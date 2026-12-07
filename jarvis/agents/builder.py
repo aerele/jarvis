@@ -1334,7 +1334,9 @@ GUIDE_STEPS = (
 	"from an earlier output (the model fills values only; output_schema is a full JSON Schema "
 	"of an object; add the validator names_and_numbers_from_input when its records feed a "
 	"change, each repeating an input key such as name); check.rule {rule, input_from, fields} checks each item "
-	"(rule: required_fields, no_price_promises or max_length:<n>). Changes, always explicit: "
+	"(rule: required_fields, no_price_promises, max_length:<n> or keep_if:<field><op><number>, for "
+	"example keep_if:days_overdue>30; op is >, >=, < or <=; keeps the items whose number field "
+	"passes). Changes, always explicit: "
 	"erp.create_draft {doctype, values_from, fields, defaults}; erp.update {doctype, values_from, "
 	"name or name_from, fields, defaults}; erp.send_email {doctype, input_from, to or to_from, "
 	"name or name_from, subject_from, body_from}. values_from/input_from is the step whose items it "
@@ -1359,7 +1361,9 @@ GUIDE_NEW_STEPS = (
 )
 GUIDE_PLACEHOLDERS = (
 	"{{ask.key}} may stand anywhere and is filled from answers {key: value} when checked: use it "
-	"for each value the person chose. {{today}} and {{person.full_name}} (also first_name, email, "
+	"for each value the person chose. {{today}}, {{today-7}} (7 days ago), {{today+7}}, {{week_start}} "
+	"(Monday), {{month_start}} (days 0 to 3650, no spaces; {{today-{{ask.days}}}} works) and "
+	"{{person.full_name}} (also first_name, email, "
 	"company, currency, country) are filled at each run, only in filter values, prompts, defaults, "
 	"notice words and calculation settings. A target (name_from, to_from, an upsert key that "
 	"updates, a lookup's input) comes from records a step read or a chained change, never from a "

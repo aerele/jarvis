@@ -100,3 +100,9 @@ class TestRoutineChecks(FrappeTestCase):
 		self.assertFalse(checks.rule_ok("drop_tables"))
 		self.assertTrue(checks.rule_ok("max_length:40"))
 		self.assertFalse(checks.rule_ok("max_length:x"))
+
+	def test_keep_if_is_a_rule_for_one_item_only(self):
+		# ``check.rule`` judges an item against a number; a think step may not list it as a check.
+		self.assertFalse(checks.rule_ok("keep_if:days_quiet>30"))
+		self.assertEqual(checks.parse_keep_if("keep_if:days_quiet>30"), ("days_quiet", ">", "30"))
+		self.assertIn("unknown check", checks.validate(_good(), SCHEMA, ["keep_if:days_quiet>30"], INPUT)[0])

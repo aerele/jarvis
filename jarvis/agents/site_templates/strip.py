@@ -956,7 +956,7 @@ def _is_run_time(value) -> bool:
 	if not isinstance(value, str):
 		return False
 	match = lint.WHOLE_PLACEHOLDER_RE.match(value.strip())
-	return bool(match) and match.group(1) in ("today", "person")
+	return bool(match) and match.group(1) in ("today", "week_start", "month_start", "person")
 
 
 def _number_or_date_leaves(value, where: str):

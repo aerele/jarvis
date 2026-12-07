@@ -67,9 +67,11 @@ REQUIRED = ("id", "name", "description", "version", "tools", "skills")
 REQUIRED_AERELE = ("author", "base", "needs")
 NEEDS_KEYS = frozenset({"apps", "jarvis", "modules", "roles"})
 FORKED_FROM_RE = re.compile(r"^aerele\.[a-z0-9]+(?:-[a-z0-9]+)*@\d+\.\d+\.\d+$")
-PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z]+)(?:\.([A-Za-z0-9_]+))?\s*\}\}")
-WHOLE_PLACEHOLDER_RE = re.compile(r"^\{\{\s*([a-z]+)(?:\.([A-Za-z0-9_]+))?\s*\}\}$")
-RUN_TIME = ("settings", "person", "today")
+# The date forms ``{{today-7}}``, ``{{today+7}}``, ``{{week_start}}`` and ``{{month_start}}`` read
+# as the scope ``today`` / ``week_start`` / ``month_start`` (the offset is not part of the scope).
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_]+)(?:[+-][0-9]{1,4})?(?:\.([A-Za-z0-9_]+))?\s*\}\}")
+WHOLE_PLACEHOLDER_RE = re.compile(r"^\{\{\s*([a-z_]+)(?:[+-][0-9]{1,4})?(?:\.([A-Za-z0-9_]+))?\s*\}\}$")
+RUN_TIME = ("settings", "person", "today", "week_start", "month_start")
 # Step params a run-time value may never fill (design 1f): it would pick a target or a field.
 TARGET_PARAMS = ("doctype", "name", "to", "fields", "app", "action")
 # A description says what AND when (Agent Skills spec); a "when" clue is one of these.

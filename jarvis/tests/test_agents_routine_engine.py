@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import frappe
 
-from jarvis.agents import calculations, door, routine_store, runner, step_registry, templates
+from jarvis.agents import calculations, checks, door, routine_store, runner, step_registry, templates
 from jarvis.agents.steps import flow, placeholders, plan, think
 from jarvis.chat import approvals_api, plugin_routes, usage
 from jarvis.tests._user_agent_helpers import OTHER, OWNER, UserAgentCase, _as
@@ -1327,3 +1327,374 @@ class TestActionWrites(EngineCase):
 		}
 		self.assertIn("changes a found record", plan.match_saved(up_row, update))
 		self.assertIn("another action", plan.match_saved(up_row, {**update, "action": "use"}))
+
+
+class TestDatePlaceholders(EngineCase):
+	"""G7: ``{{today-N}}``, ``{{today+N}}``, ``{{week_start}}`` and ``{{month_start}}``, all counted
+	from the one ``today`` a run starts with."""
+
+	def shape(self, *steps):
+		rows = [
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
+			for i, s in enumerate(steps)
+		]
+		step_registry.check_shape(rows)
+
+	def todo_list(self, **params):
+		return ("erp.list", {"doctype": "ToDo", "fields": ["name", "description"], **params}, "todos")
+
+	def test_only_the_exact_forms_are_dates(self):
+		for name in ("today", "today-7", "today+30", "today-0", "today-3650", "week_start", "month_start"):
+			with self.subTest(name=name):
+				self.assertTrue(placeholders.is_date(name) and placeholders.is_known(name))
+		for name in (
+			"today-3651",
+			"today-07",
+			"today - 7",
+			"today-7.5",
+			"today--7",
+			"today-",
+			"today-x",
+			"week_start+1",
+			"month_start-1",
+			"yesterday",
+		):
+			with self.subTest(name=name):
+				self.assertFalse(placeholders.is_date(name))
+
+	def test_dates_count_from_one_today(self):
+		value = placeholders.date_value
+		self.assertEqual(value("today", "2026-12-07"), "2026-12-07")
+		self.assertEqual(value("today-7", "2026-12-07"), "2026-11-30")
+		self.assertEqual(value("today+30", "2026-12-07"), "2027-01-06")
+		self.assertEqual(value("today-0", "2026-12-07"), "2026-12-07")
+		self.assertEqual(value("today-365", "2026-12-07"), "2025-12-07")
+		# The week starts on Monday: a Sunday is the end of the week, a Monday its start.
+		self.assertEqual(value("week_start", "2026-12-06"), "2026-11-30")
+		self.assertEqual(value("week_start", "2026-12-07"), "2026-12-07")
+		self.assertEqual(value("week_start", "2026-12-09"), "2026-12-07")
+		self.assertEqual(value("month_start", "2026-12-31"), "2026-12-01")
+		self.assertEqual(value("month_start", "2026-12-01"), "2026-12-01")
+
+	def test_dates_are_allowed_where_a_run_time_value_is_and_refused_elsewhere(self):
+		self.shape(self.todo_list(filters={"modified": ["<", "{{today-7}}"]}))
+		self.shape(self.todo_list(filters=[["date", ">=", "{{week_start}}"], ["date", "<", "{{today+3}}"]]))
+		self.shape(
+			self.todo_list(),
+			("notify.owner", {"template": "Since {{month_start}}: {count}", "input_from": "todos"}),
+		)
+		for bad in (
+			self.todo_list(order_by="{{today-7}}"),
+			("erp.list", {"doctype": "ToDo", "fields": ["{{week_start}}"]}, "todos"),
+			self.todo_list(filters={"date": ["{{today-7}}", "x"]}),
+		):
+			with (
+				self.subTest(step=bad),
+				self.assertRaisesRegex(frappe.ValidationError, "value filled at run time"),
+			):
+				self.shape(bad)
+
+	def test_a_wrong_date_form_is_refused_and_names_the_forms(self):
+		for text in (
+			"{{today - 7}}",
+			"{{today-7.5}}",
+			"{{today-3651}}",
+			"{{today-07}}",
+			"{{today-}}",
+			"{{today-x}}",
+			"{{week_start+1}}",
+			"{{month_start-1}}",
+		):
+			with (
+				self.subTest(text=text),
+				self.assertRaisesRegex(
+					frappe.ValidationError, r"date placeholder Jarvis does not know.*\{\{today-7\}\}"
+				),
+			):
+				self.shape(self.todo_list(filters={"modified": ["<", text]}))
+		# Not a date at all stays as before: plain text, or the old refusal.
+		self.shape(self.todo_list(filters={"description": "{{ today is a word }}"}))
+		with self.assertRaisesRegex(frappe.ValidationError, "does not know"):
+			self.shape(self.todo_list(filters={"description": "{{todya}}"}))
+
+	def test_fill_run_fills_every_date_from_the_one_today(self):
+		rows = [
+			{
+				"step_no": 1,
+				"step": "erp.list",
+				"params_json": json.dumps(
+					{
+						"doctype": "ToDo",
+						"fields": ["name"],
+						"filters": {
+							"modified": ["<", "{{today-7}}"],
+							"date": ["between", ["{{week_start}}", "{{today+2}}"]],
+							"description": "like {{month_start}}%",
+						},
+					}
+				),
+			},
+			# A row whose only placeholder is a new date must still be filled.
+			{
+				"step_no": 2,
+				"step": "erp.list",
+				"params_json": json.dumps(
+					{"doctype": "ToDo", "fields": ["name"], "filters": {"date": "{{week_start}}"}}
+				),
+			},
+		]
+		values = {"today": "2026-12-09", "person.email": OWNER}
+		with patch("jarvis.agents.steps.placeholders.run_values", return_value=values):
+			first, second = placeholders.fill_run(rows, OWNER)
+		self.assertEqual(
+			json.loads(first["params_json"])["filters"],
+			{
+				"modified": ["<", "2026-12-02"],
+				"date": ["between", ["2026-12-07", "2026-12-11"]],
+				"description": "like 2026-12-01%",
+			},
+		)
+		self.assertEqual(json.loads(second["params_json"])["filters"], {"date": "2026-12-07"})
+		self.assertNotIn("{{", json.dumps([first, second]))
+
+	def test_a_question_gives_the_number_of_days(self):
+		node = {"filters": {"modified": ["<", "{{today-{{ask.days}}}}"]}}
+		filled = placeholders.fill_ask(node, {"days": 7})
+		self.assertEqual(filled, {"filters": {"modified": ["<", "{{today-7}}"]}})
+		self.shape(("erp.list", {"doctype": "ToDo", "fields": ["name"], **filled}, "todos"))
+		# Before the answer the question is still open.
+		with self.assertRaisesRegex(frappe.ValidationError, "still has the question"):
+			self.shape(("erp.list", {"doctype": "ToDo", "fields": ["name"], **node}, "todos"))
+		# A wrong answer (a fraction, a negative number, too many days) is refused at save.
+		for answer in (7.5, -7, 4000):
+			with self.subTest(answer=answer), self.assertRaisesRegex(frappe.ValidationError, "does not know"):
+				self.shape(
+					(
+						"erp.list",
+						{
+							"doctype": "ToDo",
+							"fields": ["name"],
+							**placeholders.fill_ask(node, {"days": answer}),
+						},
+						"todos",
+					)
+				)
+
+	def test_a_template_question_fills_the_days(self):
+		template = {
+			"title": "Old notes",
+			"questions": [{"key": "days", "text": "How many days?", "default": 7, "min": 1, "max": 365}],
+			"steps": [
+				{
+					"step": "erp.list",
+					"params": {
+						"doctype": "ToDo",
+						"fields": ["name"],
+						"filters": {"modified": ["<", "{{today-{{ask.days}}}}"]},
+					},
+				}
+			],
+		}
+		self.assertEqual(
+			templates.render(template)["steps"][0]["params"]["filters"], {"modified": ["<", "{{today-7}}"]}
+		)
+		self.assertEqual(
+			templates.render(template, {"days": 30})["steps"][0]["params"]["filters"],
+			{"modified": ["<", "{{today-30}}"]},
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "whole number from 1 to 365"):
+			templates.render(template, {"days": 4000})
+
+	def test_a_routine_with_a_date_runs_with_the_date_of_its_start(self):
+		with _as(OWNER):
+			frappe.get_doc({"doctype": "ToDo", "description": f"{self.marker} item"}).insert()
+		name = self.routine(
+			self.todo_list(
+				filters={"description": ["like", f"{self.marker}%"], "creation": [">=", "{{today-7}}"]}
+			)
+		)
+		run = self.run_now(name)
+		self.assertEqual(self.run_row(run).status, "completed")
+		self.assertEqual(len(json.loads(self.run_row(run).state_json)["todos"]), 1)
+		stored = frappe.db.get_value("Jarvis Routine Step", {"parent": name, "step_no": 1}, "params_json")
+		self.assertIn("{{today-7}}", stored)
+
+
+class TestKeepIf(EngineCase):
+	"""G7: ``check.rule`` with ``keep_if:<field><op><number>``."""
+
+	def shape(self, *steps):
+		rows = [
+			{
+				"step_no": i + 1,
+				"step": s[0],
+				"params_json": json.dumps(s[1]),
+				"out": s[2] if len(s) > 2 else "",
+			}
+			for i, s in enumerate(steps)
+		]
+		step_registry.check_shape(rows)
+
+	def files(self):
+		return (
+			"erp.list",
+			{"doctype": "File", "fields": ["name", "file_size", "file_name", "creation"]},
+			"files",
+		)
+
+	def keep(self, rule, input_from="files"):
+		return ("check.rule", {"rule": rule, "input_from": input_from}, "kept")
+
+	def test_the_rule_is_read_exactly(self):
+		parse = checks.parse_keep_if
+		self.assertEqual(parse("keep_if:days_overdue>30"), ("days_overdue", ">", "30"))
+		self.assertEqual(parse("keep_if:a>=-5.25"), ("a", ">=", "-5.25"))
+		self.assertEqual(parse("keep_if:a<=0"), ("a", "<=", "0"))
+		self.assertEqual(parse("keep_if:a<10"), ("a", "<", "10"))
+		for bad in (
+			"keep_if:a=5",
+			"keep_if:a > 5",
+			"keep_if:a>five",
+			"keep_if:a>1e3",
+			"keep_if:a>",
+			"keep_if:>5",
+			"keep_if:1a>5",
+			"keep_if:a>5;b>3",
+			"max_length:5",
+			None,
+			5,
+		):
+			with self.subTest(rule=bad):
+				self.assertIsNone(parse(bad))
+		# It judges one item, so a think step cannot name it as a check on its answer.
+		self.assertFalse(checks.rule_ok("keep_if:a>5"))
+
+	def test_words(self):
+		self.assertEqual(checks.keep_if_words("keep_if:days_overdue>30"), "days overdue above 30")
+		self.assertEqual(checks.keep_if_words("keep_if:qty<=5"), "qty at most 5")
+		self.assertEqual(checks.keep_if_words("keep_if:total>=1000"), "total at least 1000")
+		self.assertEqual(checks.keep_if_words("keep_if:total<1000"), "total below 1000")
+		self.assertIsNone(checks.keep_if_words("required_fields"))
+
+	def test_a_good_rule_saves_on_a_read_field_and_on_a_calculated_key(self):
+		self.shape(self.files(), self.keep("keep_if:file_size>1000"))
+		self.shape(
+			self.files(),
+			(
+				"code.method",
+				{
+					"method": "days_overdue",
+					"input_from": "files",
+					"inputs": {"due_date": "creation"},
+					"keep": "days_old",
+				},
+				"aged",
+			),
+			self.keep("keep_if:days_old>=30", input_from="aged"),
+		)
+
+	def test_a_bad_rule_is_refused_with_the_rules_and_an_example(self):
+		for rule in ("keep_if:file_size=5", "keep_if:file_size > 5", "keep_if:file_size>big", "keep_if:"):
+			with (
+				self.subTest(rule=rule),
+				self.assertRaisesRegex(
+					frappe.ValidationError,
+					r"keep_if with a field, a sign and a number.*keep_if:days_overdue>30",
+				),
+			):
+				self.shape(self.files(), self.keep(rule))
+
+	def test_a_field_the_items_do_not_have_is_refused_with_the_next_call(self):
+		with self.assertRaisesRegex(
+			frappe.ValidationError, r"step 1 does not give days_overdue.*Calculate step.*keep days_overdue"
+		):
+			self.shape(self.files(), self.keep("keep_if:days_overdue>30"))
+
+	def test_a_field_that_is_not_a_number_is_refused(self):
+		with self.assertRaisesRegex(
+			frappe.ValidationError, r"file_name of File is not a number \(it is Data\)"
+		):
+			self.shape(self.files(), self.keep("keep_if:file_name>3"))
+
+	def test_a_calculation_that_answers_with_a_record_is_not_a_number(self):
+		items = ("erp.list", {"doctype": "Item", "fields": ["name", "item_code"]}, "items")
+		match = (
+			"code.method",
+			{
+				"method": "match_items_by_code",
+				"input_from": "items",
+				"inputs": {"code": "item_code"},
+				"keep": "item",
+			},
+			"matched",
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "is not a number"):
+			self.shape(items, match, self.keep("keep_if:item>1", input_from="matched"))
+
+	def test_a_think_step_cannot_list_it_as_its_check(self):
+		think_step = (
+			"think.json",
+			{
+				"prompt": "Write.",
+				"input_from": "files",
+				"output_schema": {"type": "object", "properties": {"a": {"type": "string"}}},
+				"validators": ["keep_if:file_size>1"],
+			},
+			"words",
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "unknown check"):
+			self.shape(self.files(), think_step)
+
+	def run_items(self, items, rule):
+		run = self.run_now(
+			self.routine(self.keep(rule, input_from="context.items")), context={"items": items}
+		)
+		return self.run_row(run)
+
+	def test_the_run_keeps_the_items_that_pass(self):
+		items = [
+			{"n": "a", "days_overdue": 31},
+			{"n": "b", "days_overdue": 30},
+			{"n": "c", "days_overdue": "45"},
+			{"n": "d", "days_overdue": 2.5},
+		]
+		row = self.run_items(items, "keep_if:days_overdue>30")
+		self.assertEqual(row.status, "completed")
+		self.assertEqual(json.loads(row.state_json)["kept"], [items[0], items[2]])
+		skipped = {e["item"]: e for e in json.loads(row.exceptions_json)}
+		self.assertEqual(set(skipped), {1, 3})
+		self.assertEqual(skipped[1]["code"], "skipped")
+		self.assertEqual(skipped[1]["errors"], ["days_overdue is 30, not above 30."])
+
+	def test_each_operator(self):
+		items = [{"v": 1}, {"v": 5}, {"v": 10}]
+		cases = {
+			"keep_if:v>5": [10],
+			"keep_if:v>=5": [5, 10],
+			"keep_if:v<5": [1],
+			"keep_if:v<=5": [1, 5],
+			"keep_if:v>-1": [1, 5, 10],
+		}
+		steps = [
+			("check.rule", {"rule": rule, "input_from": "context.items"}, f"kept{n}")
+			for n, rule in enumerate(cases, start=1)
+		]
+		run = self.run_now(self.routine(*steps), context={"items": items})
+		state = json.loads(self.run_row(run).state_json)
+		for n, (rule, expected) in enumerate(cases.items(), start=1):
+			with self.subTest(rule=rule):
+				self.assertEqual([i["v"] for i in state[f"kept{n}"]], expected)
+
+	def test_an_item_with_no_number_is_an_exception_not_a_pass(self):
+		items = [{"v": None}, {"v": "soon"}, {"v": True}, {"other": 1}, {"v": "1,200.50"}]
+		row = self.run_items(items, "keep_if:v>1000")
+		self.assertEqual(json.loads(row.state_json)["kept"], [{"v": "1,200.50"}])
+		errors = json.loads(row.exceptions_json)
+		self.assertEqual([e["item"] for e in errors], [0, 1, 2, 3])
+		self.assertTrue(all("v is not a number" in e["errors"][0] for e in errors))
+		self.assertTrue(all("code" not in e for e in errors))
