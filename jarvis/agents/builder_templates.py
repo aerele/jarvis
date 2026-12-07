@@ -52,7 +52,20 @@ from jarvis.exceptions import PermissionDeniedError
 ROUTINE = "Jarvis Routine"
 TEMPLATE = sharing.TEMPLATE
 # The keys of ``template`` in save mode. Any other key is dropped, never sealed.
-SAVE_KEYS = ("save", "name", "summary", "routines", "questions", "again", "version", "seal")
+# ``agent_name`` and ``shared_with`` are the server's (S3 review F12): the summary line reads them
+# from the sealed call, never from live rows; a model value is overwritten.
+SAVE_KEYS = (
+	"save",
+	"name",
+	"summary",
+	"routines",
+	"questions",
+	"again",
+	"version",
+	"agent_name",
+	"shared_with",
+	"seal",
+)
 # The keys of one question the model may give. ``default`` and ``used_in`` are the server's.
 QUESTION_IN_KEYS = ("key", "text", "type", "value", "choices", "doctype", "min", "max")
 # ASSUMED (design 3b leaves it open): with no ``routines``, every routine the person owns on the
@@ -98,7 +111,8 @@ BOTH_MODES = (
 )
 NOT_SAVE = (
 	'On propose_agent and save_agent, template is {"save": true, ...}: it saves the agent as a '
-	"template. A starter routine (a template key) goes on propose_routine."
+	"template. A starter routine (a template key) goes on propose_routine. To make an agent from "
+	'a template: template={"use": ID}.'
 )
 ONLY_TEMPLATE = (
 	"Save as template takes only agent and template. Change the agent first with save_agent(agent={agent}, ...), "
@@ -392,8 +406,12 @@ def describe(args: dict) -> str:
 	tpl = args.get("template") if isinstance(args.get("template"), dict) else {}
 	target = args.get("agent") if isinstance(args.get("agent"), str) else ""
 	user = frappe.session.user
-	mine = bool(target) and access.may_edit(target, user)
-	agent_name = frappe.db.get_value(api_agents.DOCTYPE, target, "agent_name") if mine else None
+	# F12: the sealed call's own name and share count, so the line says what the card said.
+	# An older sealed call without them reads the live rows, as before.
+	agent_name = tpl.get("agent_name") if isinstance(tpl.get("agent_name"), str) else None
+	if agent_name is None:
+		mine = bool(target) and access.may_edit(target, user)
+		agent_name = frappe.db.get_value(api_agents.DOCTYPE, target, "agent_name") if mine else None
 	agent = builder._shown(agent_name or target, builder.MAX_NAME)
 	name = builder._shown(tpl.get("name"), store.MAX_NAME)
 	again = tpl.get(AGAIN_KEY) if isinstance(tpl.get(AGAIN_KEY), str) else ""
@@ -409,7 +427,11 @@ def describe(args: dict) -> str:
 			line += f" (version {version})"
 		line += f" from agent {agent}"
 		# L9 / M3: an old client shows only this line, so it says who sees the new version.
-		shared = _shared_count(row) if row else 0
+		sealed_shared = tpl.get("shared_with")
+		if isinstance(sealed_shared, int) and not isinstance(sealed_shared, bool):
+			shared = sealed_shared
+		else:
+			shared = _shared_count(row) if row else 0
 		if shared:
 			line += SHARED_LINE.format(count=shared)
 		return line.strip()
@@ -689,6 +711,9 @@ class Plan:
 		# The version this card saves, for the summary line (``describe``): the line is drawn
 		# again after the save too, and must say what the card said, never a fresh count.
 		tpl["version"] = self.version
+		# F12: the agent's name and how many read the version, as the card shows them.
+		tpl["agent_name"] = self.agent_name
+		tpl["shared_with"] = self.shared_with()
 		tpl["seal"] = self.seal()
 		return {"agent": self.agent, "template": tpl}
 
@@ -1177,12 +1202,15 @@ def _value_key(value) -> str:
 	return f"s:{value}"
 
 
-def _shown_value(value) -> str:
+SHOWN_VALUE = 140
+
+
+def _shown_value(value, limit: int = SHOWN_VALUE) -> str:
 	if isinstance(value, bool):
 		return "Yes" if value else "No"
 	if isinstance(value, int | float):
 		return _number_text(value)
-	return " ".join(str(value if value is not None else "").split())[:140]
+	return " ".join(str(value if value is not None else "").split())[:limit]
 
 
 def _when(trigger) -> str:

@@ -175,3 +175,104 @@ def _list(values) -> str:
 def _short(text) -> str:
 	text = " ".join(str(text or "").split())
 	return text if len(text) <= MAX_VALUE else text[: MAX_VALUE - 3].rstrip() + "..."
+
+
+# --------------------------------------------------------------------------- #
+# the full settings of each step, for a confirm card only (S3 review F1)
+# --------------------------------------------------------------------------- #
+# Params ``step_line`` prints in full (no cut). Every other param is printed in full below
+# (``_detail_lines``) or, when there are no words for it, as its raw value: nothing is hidden.
+WORDED_PARAMS = frozenset(
+	{
+		"doctype",
+		"fields",
+		"limit",
+		"input_from",
+		"values_from",
+		"name",
+		"name_from",
+		"for_each",
+		"method",
+		"inputs",
+		"keep",
+		"when_found",
+		"match_from",
+		"key",
+		"subject_from",
+		"body_from",
+		"to_from",
+		"review_drafts",
+		"from_write",
+	}
+)
+# Params with their own full line on the card.
+DETAIL_WORDS = {
+	"prompt": "the prompt",
+	"template": "the message",
+	"rule": "the check",
+	"filters": "only records where",
+	"order_by": "in the order",
+	"to": "to",
+	"defaults": "sets",
+	"settings": "settings",
+	"validators": "checks",
+}
+
+
+def full_details(rows: list[dict]) -> tuple[list[str], str]:
+	"""``(lines, raw)`` for a confirm card: each step's full text settings in words (a think
+	step's prompt, a notice's words, filters, ``to``, values it sets), never cut; and, as JSON,
+	every setting there are no words for (``raw``, "" when none). Not for the model: only the
+	person reads a card."""
+	rows = step_registry.ordered(rows)
+	lines: list[str] = []
+	raw: dict = {}
+	for n, row in enumerate(rows, start=1):
+		params = step_registry.params_of(row) or {}
+		for key, value in params.items():
+			if key in WORDED_PARAMS or value in (None, "", [], {}):
+				continue
+			if key in DETAIL_WORDS:
+				lines.append(_("Step {0}, {1}: {2}").format(n, DETAIL_WORDS[key], _detail_value(key, value)))
+			else:
+				raw.setdefault(_("Step {0}").format(n), {})[key] = value
+	text = json.dumps(raw, indent=1, ensure_ascii=False, sort_keys=True, default=str) if raw else ""
+	return lines, text
+
+
+def _detail_value(key: str, value) -> str:
+	if key == "filters":
+		return filter_words(value)
+	if key in ("defaults", "settings") and isinstance(value, dict):
+		return "; ".join(f"{k} = {_plain_value(v)}" for k, v in value.items())
+	if isinstance(value, list):
+		return ", ".join(_plain_value(v) for v in value)
+	return _plain_value(value)
+
+
+def filter_words(filters) -> str:
+	"""Filters in words: ``status = Open; grand_total > 1000``. A shape with no words is shown
+	as its JSON, never left out."""
+	parts = []
+	if isinstance(filters, dict):
+		for field, cond in filters.items():
+			if isinstance(cond, list | tuple) and len(cond) == 2 and isinstance(cond[0], str):
+				parts.append(f"{field} {cond[0]} {_plain_value(cond[1])}")
+			else:
+				parts.append(f"{field} = {_plain_value(cond)}")
+	elif isinstance(filters, list):
+		for item in filters:
+			if isinstance(item, list | tuple) and len(item) in (3, 4):
+				field, op, value = item[-3], item[-2], item[-1]
+				parts.append(f"{field} {op} {_plain_value(value)}")
+			else:
+				parts.append(_plain_value(item))
+	else:
+		return _plain_value(filters)
+	return "; ".join(parts)
+
+
+def _plain_value(value) -> str:
+	if isinstance(value, str):
+		return value
+	return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
