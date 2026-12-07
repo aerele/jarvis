@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { report } from "@/lib/errorReporter";
 import PaymentCalendarV2Page from "./PaymentCalendarV2Page.vue";
 
@@ -27,9 +27,11 @@ vi.mock("@/components/payment-calendar-v2/ListDialog.vue", () => ({
 }));
 
 let wrapper;
+beforeEach(() => vi.stubEnv("VITE_PCAL_V2_STUB", "1"));
 afterEach(() => {
 	wrapper?.unmount();
 	window.history.replaceState({}, "", "/");
+	vi.unstubAllEnvs();
 });
 
 async function render(query = "", fixture = "") {

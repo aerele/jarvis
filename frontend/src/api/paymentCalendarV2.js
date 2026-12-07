@@ -62,7 +62,7 @@ export const getExportStatus = ({ export_id }) => request("get_export_status", {
 async function request(method, args = {}) {
 	const payload = Object.fromEntries(Object.entries(args).filter(([, value]) => value != null));
 	try {
-		const result = import.meta.env.DEV
+		const result = import.meta.env.DEV && import.meta.env.VITE_PCAL_V2_STUB === "1"
 			? await (await import("./paymentCalendarV2Stub.js")).stubRequest(method, payload)
 			: await send(method, payload);
 		return checked(method, result);

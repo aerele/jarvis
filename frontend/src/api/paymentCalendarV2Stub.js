@@ -1,5 +1,6 @@
-// Dev-only stand-in for the nine methods, over the contract fixtures (section 13). The API client loads
-// it only when import.meta.env.DEV is true, so no production chunk holds it.
+// Stand-in for the nine methods, using the contract fixtures (section 13).
+// The API client loads the stub only when import.meta.env.DEV is true and VITE_PCAL_V2_STUB === "1".
+// In frontend/, run `VITE_PCAL_V2_STUB=1 npx vite`, or set `VITE_PCAL_V2_STUB=1` in frontend/.env.local.
 import fixtures from "./paymentCalendarV2Fixtures.json";
 import { createListStub } from "./paymentCalendarV2ListStub.js";
 import { addDays, addMonths } from "@/lib/paymentCalendar/dates";
