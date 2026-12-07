@@ -29,14 +29,19 @@ def build(state: dict, exceptions: list) -> dict:
 	sentence naming the earlier change whose record this one uses."""
 	state = state if isinstance(state, dict) else {}
 	steps = _steps(state)
+	write_steps = {no for no, r in steps.items() if r.get("step") in plan.WRITE_TOOLS}
 	chains = _chain_outs(steps)
 	_no, snap = plan.snapshot(state)
 	rows = [_planned(e, steps, chains) for e in (snap or {}).get("items") or [] if isinstance(e, dict)]
 	rows += [_set_aside(x, steps) for x in exceptions or [] if _is_item(x)]
+	rows.sort(key=lambda r: (r["step"], r["item"]))
 	if any(r["uses"] for r in rows):
-		rows.sort(key=lambda r: (r["item"], r["step"]))  # one item's chain reads together
-	else:
-		rows.sort(key=lambda r: (r["step"], r["item"]))
+		# An item's chain reads together. Only write rows share an item list: a check or think
+		# step's item number counts in its own list, so those rows stay in step order, first.
+		writes = [r for r in rows if r["step"] in write_steps]
+		rows = [r for r in rows if r["step"] not in write_steps] + sorted(
+			writes, key=lambda r: (r["item"], r["step"])
+		)
 	return {"rows": rows[:MAX_ROWS], "total": len(rows)}
 
 

@@ -44,6 +44,13 @@
 				<div v-if="gate" data-gate class="mt-4 rounded-lg border p-3">
 					<div class="text-base font-medium text-ink-gray-8">Approve these changes?</div>
 					<p data-gate-waiting class="mt-1 text-sm text-ink-gray-6">{{ waiting }}</p>
+					<RunOutcomeTable
+						v-if="gate.outcome && gate.outcome.rows.length"
+						data-gate-outcome
+						class="mt-3"
+						:rows="gate.outcome.rows"
+						:total="gate.outcome.total"
+					/>
 					<ul
 						v-if="gate.will && gate.will.length"
 						data-gate-will

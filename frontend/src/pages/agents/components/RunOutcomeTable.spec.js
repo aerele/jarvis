@@ -23,9 +23,15 @@ describe("RunOutcomeTable", () => {
 		const w = mount(RunOutcomeTable, {
 			props: { rows: [row(), row({ item: 2, name: "T-1", action: "Update" })], total: 2 },
 		});
-		expect(w.find(".cell-record").text()).toBe("ToDo");
-		expect(w.findAll(".cell-name").map((c) => c.text())).toEqual(["new", "T-1"]);
-		expect(w.findAll(".cell-action").map((c) => c.text())).toEqual(["Create", "Update"]);
+		expect(w.find("td").text()).toBe("ToDo");
+		expect(w.findAll("tr[data-outcome-row]").map((r) => r.findAll("td")[1].text())).toEqual([
+			"new",
+			"T-1",
+		]);
+		expect(w.findAll("tr[data-outcome-row]").map((r) => r.findAll("td")[2].text())).toEqual([
+			"Create",
+			"Update",
+		]);
 		expect(w.find(".badge").text()).toBe("Would do");
 		expect(w.find("[data-outcome-cut]").exists()).toBe(false);
 	});
@@ -65,8 +71,8 @@ describe("RunOutcomeTable", () => {
 		const w = mount(RunOutcomeTable, {
 			props: { rows: [row({ record: "", name: "" })], total: 60 },
 		});
-		expect(w.find(".cell-record").text()).toBe("-");
-		expect(w.find(".cell-name").text()).toBe("-");
+		expect(w.find("td").text()).toBe("-");
+		expect(w.findAll("td")[1].text()).toBe("-");
 		expect(w.find("[data-outcome-cut]").text()).toBe("Showing 1 of 60");
 	});
 

@@ -179,6 +179,18 @@ class TestOutcomeTable(FrappeTestCase):
 		self.assertEqual(rows[1]["uses"], "Uses the Customer made in step 3.")
 		self.assertEqual(rows[0]["uses"], "")
 
+	def test_a_check_step_skip_stays_out_of_an_items_chain(self):
+		# step 2's item 2 counts in its own list: it must not sit inside the chain of write item 2
+		skip = {"step_no": 2, "item": 1, "errors": ["Not enough stock."]}
+		entries = [
+			{**self.CUST_NEW, "i": 0},
+			{**self.ORDER_NEW, "i": 0},
+			{**self.CUST_NEW, "i": 1},
+			{**self.ORDER_NEW, "i": 1},
+		]
+		rows = outcome_table.build(state_of(*entries), [skip])["rows"]
+		self.assertEqual([(r["step"], r["item"]) for r in rows], [(2, 2), (3, 1), (4, 1), (3, 2), (4, 2)])
+
 	def test_a_target_made_by_an_earlier_write_reads_as_the_new_record(self):
 		entry = {
 			"step": 4,

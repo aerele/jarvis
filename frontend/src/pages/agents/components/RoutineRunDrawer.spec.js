@@ -144,6 +144,42 @@ describe("RoutineRunDrawer", () => {
 		expect(one.find("[data-gate-waiting]").text()).toBe("Waiting for your OK on 1 change.");
 	});
 
+	it("the approval shows the same outcome table, so a chain reads per item", () => {
+		const base = {
+			record: "Customer",
+			name: "new",
+			action: "Create",
+			outcome: "Would do",
+			status: "would_do",
+			reason: "",
+			uses: "",
+		};
+		const outcome = {
+			total: 2,
+			rows: [
+				{ ...base, step: 3, item: 1 },
+				{
+					...base,
+					step: 4,
+					item: 1,
+					record: "Sales Order",
+					uses: "Uses the Customer made in step 3.",
+				},
+			],
+		};
+		const waiting = (o) => ({
+			props: {
+				modelValue: true,
+				run: run("waiting_approval", { approval: gate({ outcome: o }) }),
+			},
+		});
+		const text = mount(RoutineRunDrawer, waiting(outcome)).find("[data-gate-outcome]").text();
+		expect(text).toContain("Sales Order");
+		expect(text).toContain("Uses the Customer made in step 3.");
+		const none = mount(RoutineRunDrawer, waiting(null));
+		expect(none.find("[data-gate-outcome]").exists()).toBe(false);
+	});
+
 	it("shows the will lines above the items, and each item's fields in full", () => {
 		const body = "Dear Acme,\n\nYour invoice is overdue.\nThanks";
 		const w = mount(RoutineRunDrawer, {

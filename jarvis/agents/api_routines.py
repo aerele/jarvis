@@ -1131,7 +1131,7 @@ def _unsent_notice(step) -> str:
 
 
 def _gates(rows: list) -> dict:
-	"""``{run name: {name, status, can_act, items, labels, will}}`` for the runs waiting for
+	"""``{run name: {name, status, can_act, items, labels, will, total, since, outcome}}`` for the runs waiting for
 	their owner's answer ("Ask me first"). ``items`` are the changes exactly as the card shows
 	them (``shown`` of the run's plan, the same plan the write steps replay, at most
 	``MAX_GATE_ITEMS``); ``will`` is the plain words of what approving does; ``labels`` maps
@@ -1147,7 +1147,7 @@ def _gates(rows: list) -> dict:
 		frappe.qb.from_(request)
 		.join(run)
 		.on(run.name == request.routine_run)
-		.select(request.name, request.status, request.creation, run.state_json)
+		.select(request.name, request.status, request.creation, run.state_json, run.exceptions_json)
 		.where(request.name.isin(list(waiting)) & (run.name.isin(list(waiting.values()))))
 		.run(as_dict=True)
 	)
@@ -1167,6 +1167,10 @@ def _gates(rows: list) -> dict:
 			# STEP-7 waiting card: how many changes it waits on and since when it has waited.
 			"total": len(snapshot.get("items") or []),
 			"since": g.creation,
+			# The table of the plan (SLC-RC2): only for a plan that belongs to this request.
+			"outcome": outcome_table.build(_loads(g.state_json), _loads(g.exceptions_json) or [])
+			if snapshot
+			else None,
 		}
 	return out
 
