@@ -415,6 +415,8 @@ class TestPartialChangeFromTheMainChat(UpdateCase):
 		self.assertEqual(card["diff"][0]["to"], self.when("0 10 * * *", tz))
 		line = f"When: {card['diff'][0]['from']} → {card['diff'][0]['to']}"
 		self.assertIn(line, telegram_cards.self_card_text(card))
+		# Wave 31: the diff line only, never a second plain "When:" line.
+		self.assertEqual(telegram_cards.self_card_text(card).count("When:"), 1)
 
 	def test_an_ask_first_only_change(self):
 		before = self.stored()

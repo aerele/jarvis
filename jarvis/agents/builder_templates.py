@@ -52,7 +52,7 @@ from jarvis.exceptions import PermissionDeniedError
 ROUTINE = "Jarvis Routine"
 TEMPLATE = sharing.TEMPLATE
 # The keys of ``template`` in save mode. Any other key is dropped, never sealed.
-SAVE_KEYS = ("save", "name", "summary", "routines", "questions", "again", "seal")
+SAVE_KEYS = ("save", "name", "summary", "routines", "questions", "again", "version", "seal")
 # The keys of one question the model may give. ``default`` and ``used_in`` are the server's.
 QUESTION_IN_KEYS = ("key", "text", "type", "value", "choices", "doctype", "min", "max")
 # ASSUMED (design 3b leaves it open): with no ``routines``, every routine the person owns on the
@@ -91,9 +91,10 @@ NEEDS_AGENT = 'template={"save": true} needs agent: the id of the person\'s live
 NOT_AN_OBJECT = (
 	'template must be an object, like {"save": true}. Call propose_agent(agent=ID, template={"save": true}).'
 )
-USE_LATER = (
-	"Making an agent from a template is not ready yet. Build the agent with propose_agent and "
-	"save_agent instead."
+# TPL-2 S3: ``use`` is the other mode of ``template`` (``builder_template_use``); never both.
+BOTH_MODES = (
+	"template takes use or save, never both. To make an agent from a template call propose_agent("
+	'template={"use": ID}); to save an agent as one call propose_agent(agent=ID, template={"save": true}).'
 )
 NOT_SAVE = (
 	'On propose_agent and save_agent, template is {"save": true, ...}: it saves the agent as a '
@@ -126,6 +127,28 @@ NOT_IN_AGENT = (
 	"leave the question out."
 )
 MORE_PROBLEMS = "And {count} more like these."
+# Live wave 31: a save_agent with no name parked a card under the AGENT's name, and the summary
+# was stored empty. A first save needs the name the person asked for; a summary is needed too
+# (``REQUIRE_SUMMARY``, flip it to let an empty one through).
+REQUIRE_SUMMARY = True
+NAME_NEEDED = (
+	"Give template.name: the name the person asked for, or ask them. Then call "
+	'save_agent(agent={agent}, template={{"save": true, "name": ..., "summary": ...}}).'
+)
+SUMMARY_NEEDED = (
+	"Give template.summary: one short line on what the agent does (write it from the brief, at most "
+	'{cap} characters). Then call save_agent(agent={agent}, template={{"save": true, "name": ..., '
+	'"summary": ...}}).'
+)
+# The values that can become questions, in a refusal too, so a save_agent without propose_agent
+# first does not lose the questions step.
+CANDIDATES_LINE = " Values the person chose that can become questions ({count}): {values}."
+MAX_CANDIDATES_SHOWN = 5
+QUESTIONS_FIRST = (
+	"Nothing is saved. Ask the person which of these values the template should ask a new owner, "
+	'then call save_agent(agent={agent}, template={{..., "questions": [{{key, text, value, type}}]}}). '
+	'To ask nothing, give "questions": [].'
+)
 # L2: a value that looks like a key, a phone or an address is never shown again.
 HIDDEN = "(hidden, looks like a key or phone)"
 # M1: a real name is echoed with its kind only from the person's own stored text, and only
@@ -151,11 +174,12 @@ NOT_CARDED = (
 STORE_REFUSED = " Nothing was saved. Call propose_agent(agent={agent}, template={{...}}) again."
 PROPOSED = (
 	"Nothing is saved. Show the person what is left out and the questions, then call "
-	"save_agent(agent={agent}, template=...) with the same template: the person confirms on a card."
+	"save_agent(agent={agent}, template=...) with the same template (questions: [] when they want "
+	"none): the person confirms on a card."
 )
 ASK_CANDIDATES = (
-	" Make at most 5 candidates the person chose into template.questions as {key, text, value, type}; "
-	"the server puts each in its place (used_in)."
+	" Make at most 5 candidates the person chose into template.questions as {key, text, value, type}, "
+	"or give questions: [] for none; the server puts each in its place (used_in)."
 )
 SHARE_NOTE = "Only you see it. Share it on the Agents page."
 SHARED_NOTE = "It is shared with {count} people or roles. They see this new version."
@@ -188,6 +212,8 @@ def wanted(spec: dict) -> bool:
 
 def propose(user: str, spec: dict) -> dict:
 	"""The answer of ``propose_agent(agent=..., template={"save": true, ...})``. Never writes."""
+	from jarvis.agents import builder
+
 	try:
 		_rate_limit(user, _agent_ref(spec))
 		plan = Plan.build(user, spec)
@@ -221,6 +247,7 @@ def propose(user: str, spec: dict) -> dict:
 		],
 		"stripped": plan.built.stripped,
 		"residual": _(RESIDUAL),
+		"ids_note": _(builder.IDS_NOTE),
 	}
 	if not plan.again:
 		out["saved_before"] = plan.saved_before()
@@ -241,6 +268,7 @@ def precheck(user: str, spec: dict) -> dict:
 		_rate_limit(user, _agent_ref(spec))
 		plan = Plan.build(user, spec)
 		plan.refuse_problems()
+		plan.refuse_skipped_questions(spec)
 	except (frappe.ValidationError, frappe.PermissionError) as e:
 		message = _plain(e)
 		if message == _with_next_call(message, _agent_ref(spec)):
@@ -351,6 +379,7 @@ def save(user: str, spec: dict) -> dict:
 		"agent": plan.agent,
 		"agent_name": plan.agent_name,
 		"spa_route": builder.spa_route(plan.agent),
+		"ids_note": _(builder.IDS_NOTE),
 		"note": _(SAVED_AGAIN).format(version=cint(doc.version)) if plan.again else _(SAVED),
 	}
 
@@ -370,8 +399,11 @@ def describe(args: dict) -> str:
 	again = tpl.get(AGAIN_KEY) if isinstance(tpl.get(AGAIN_KEY), str) else ""
 	if again:
 		row = _own_template(again, user)
-		current = builder._shown((row and row.template_name) or name, store.MAX_NAME)
-		version = cint(row.version) + 1 if row else 0
+		# Only the sealed call's words: after Confirm the stored row already holds the new
+		# version (and maybe the new name), and the line must still say what the card said.
+		current = name or builder._shown(row and row.template_name, store.MAX_NAME)
+		sealed = tpl.get("version")
+		version = cint(sealed) if isinstance(sealed, int) and not isinstance(sealed, bool) else 0
 		line = f"Save a new version of the template {current}"
 		if version:
 			line += f" (version {version})"
@@ -493,8 +525,8 @@ class Plan:
 		from jarvis.agents import builder
 
 		name = tpl.get("name")
-		if name in (None, ""):
-			name = self.again_row.template_name if self.again else row.agent_name
+		if name in (None, "") and self.again:
+			name = self.again_row.template_name
 		self.name = builder.clean_label(name, store.MAX_NAME + 1, _("The template name"))
 		summary = tpl.get("summary")
 		if summary in (None, ""):
@@ -502,9 +534,12 @@ class Plan:
 		# M4: hidden and format characters out, < and > refused (as the name).
 		self.summary = builder.clean_label(summary, store.MAX_SUMMARY + 1, _("The summary"))
 		if not self.name:
-			self.problems.append(_("Give the template a name in template.name."))
+			# Never the agent's name by default: the person names the template (wave 31).
+			self.problems.append(_(NAME_NEEDED).format(agent=self.agent))
 		elif len(self.name) > store.MAX_NAME:
 			self.problems.append(_("The template name can be at most {0} characters.").format(store.MAX_NAME))
+		if REQUIRE_SUMMARY and not self.summary:
+			self.problems.append(_(SUMMARY_NEEDED).format(agent=self.agent, cap=store.MAX_SUMMARY))
 		if len(self.summary) > store.MAX_SUMMARY:
 			self.problems.append(
 				_("The summary can be at most {0} characters. Give a shorter template.summary.").format(
@@ -614,7 +649,30 @@ class Plan:
 		frappe.throw(
 			_(CANNOT_YET).format(count=len(self.problems) + self.more, problems=_no_tags(" ".join(shown)))
 			+ _(FIX_THEN).format(agent=self.agent)
+			+ _no_tags(self.candidates_line())
 		)
+
+	def refuse_skipped_questions(self, spec: dict) -> None:
+		"""A first ``save_agent`` with no ``questions`` key at all (``propose_agent`` skipped)
+		while the person chose values that could be questions: refused with those values, so
+		the questions step is never lost (wave 31). The sealed call always holds the key."""
+		if self.again or _template_of(spec).get("questions") is not None:
+			return
+		line = self.candidates_line()
+		if line:
+			frappe.throw(_(QUESTIONS_FIRST).format(agent=self.agent) + _no_tags(line))
+
+	def candidates_line(self) -> str:
+		"""The values the person chose that are not a question yet, in one line for a refusal
+		(at most ``MAX_CANDIDATES_SHOWN``; a key or phone stays hidden). "" when there are none
+		or questions were given."""
+		if self.questions:
+			return ""
+		values = self.open_candidates()
+		if not values:
+			return ""
+		shown = "; ".join(f"{_shown_value(c['value'])} ({c['place']})" for c in values[:MAX_CANDIDATES_SHOWN])
+		return _(CANDIDATES_LINE).format(count=len(values), values=shown)
 
 	# -- what is sealed, shown and answered ------------------------------------ #
 	def call(self) -> dict:
@@ -628,6 +686,9 @@ class Plan:
 		}
 		if self.again:
 			tpl[AGAIN_KEY] = self.again
+		# The version this card saves, for the summary line (``describe``): the line is drawn
+		# again after the save too, and must say what the card said, never a fresh count.
+		tpl["version"] = self.version
 		tpl["seal"] = self.seal()
 		return {"agent": self.agent, "template": tpl}
 
@@ -753,7 +814,7 @@ def _template_of(spec: dict) -> dict:
 	if not isinstance(tpl, dict):
 		frappe.throw(_(NOT_AN_OBJECT))
 	if "use" in tpl:
-		frappe.throw(_(USE_LATER))
+		frappe.throw(_(BOTH_MODES))
 	if tpl.get("save") is not True:
 		frappe.throw(_(NOT_SAVE))
 	return {k: tpl[k] for k in SAVE_KEYS if k in tpl}
@@ -812,9 +873,10 @@ def _shared_count(row) -> int:
 	return frappe.db.count(sharing.ACCESS, {"parent": row.name, "parenttype": TEMPLATE})
 
 
-def _rate_limit(user: str, agent: str = "") -> None:
-	"""At most ``CHECKS_PER_MINUTE`` template checks per person per minute (M1). A refusal is
-	a ``ValidationError`` so the tool gate answers it like any other."""
+def _rate_limit(user: str, agent: str = "", words: str | None = None) -> None:
+	"""At most ``CHECKS_PER_MINUTE`` template checks per person per minute (M1), save and use
+	(S3) counted together. A refusal is a ``ValidationError`` so the tool gate answers it like
+	any other; ``words`` replaces the save mode's sentence (it names the next call)."""
 	key = _CHECK_KEY.format(user=user, minute=_minute())
 	try:
 		count = cint(frappe.cache.get_value(key, expires=True)) + 1
@@ -822,7 +884,7 @@ def _rate_limit(user: str, agent: str = "") -> None:
 	except Exception:
 		return  # Redis trouble must not lock people out
 	if count > CHECKS_PER_MINUTE:
-		frappe.throw(_(TOO_MANY_CHECKS).format(agent=agent or "ID"))
+		frappe.throw(words or _(TOO_MANY_CHECKS).format(agent=agent or "ID"))
 
 
 def _minute() -> int:

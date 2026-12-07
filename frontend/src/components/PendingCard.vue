@@ -77,6 +77,9 @@ async function signInNow() {
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
+// An update card's diff line for this label (the routine card shows it there, not twice).
+const inDiff = (label) =>
+	props.card.action === "update" && (props.card.diff || []).some((d) => d && d.label === label);
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
 const warning = computed(() => cardWarningOf(props.card));
@@ -687,6 +690,27 @@ function tableNote(t) {
 			>
 				<span>New name</span><b>{{ card.name }}</b>
 			</div>
+			<!-- TPL-2 S3: an agent made from a site template, and the person's answers. -->
+			<div v-if="card.from_template" class="jv-pcard-kv">
+				<span>From template</span
+				><b
+					>{{ card.from_template.name }} (version
+					{{ card.from_template.version }})<template v-if="card.from_template.by">
+						by {{ card.from_template.by }}</template
+					></b
+				>
+			</div>
+			<template v-if="card.answers?.length">
+				<div class="jv-pcard-kv">
+					<span>Your answers</span><b>{{ card.answers.length }}</b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="a in card.answers" :key="'ans' + a.key">
+						{{ a.text }}
+						<div class="jv-pcard-sub">{{ a.answer }}</div>
+					</li>
+				</ul>
+			</template>
 			<div v-if="card.shared_with > 0" class="jv-pcard-warn">
 				Shared with {{ card.shared_with }} people or roles
 			</div>
@@ -849,7 +873,38 @@ function tableNote(t) {
 					</li>
 				</ul>
 			</template>
-			<template v-if="card.instructions.changed">
+			<template v-if="card.routines?.length">
+				<div class="jv-pcard-kv">
+					<span>Routines</span><b>{{ card.routines.length }}</b>
+				</div>
+				<ul class="jv-pcard-list">
+					<li v-for="(r, i) in card.routines" :key="'ar' + i">
+						{{ r.title }}
+						<div v-if="r.when" class="jv-pcard-sub">{{ r.when }}</div>
+						<div v-for="(s, j) in r.steps" :key="'ars' + j" class="jv-pcard-sub">
+							{{ s }}
+						</div>
+						<div class="jv-pcard-sub">
+							{{ r.ask_first ? "Asks you first" : "Runs without asking"
+							}}<template v-if="r.ask_first_forced">
+								(the template ran it by itself)</template
+							>
+						</div>
+					</li>
+				</ul>
+				<div v-if="card.routines_off" class="jv-pcard-kv">
+					<span>Routines saved switched off</span>
+					<b><Badge label="Off" theme="gray" variant="subtle" size="sm" /></b>
+				</div>
+			</template>
+			<details
+				v-if="card.instructions.changed && card.instructions.folded"
+				class="jv-pcard-expand"
+			>
+				<summary>Instructions</summary>
+				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>
+			</details>
+			<template v-else-if="card.instructions.changed">
 				<div class="jv-pcard-kv"><span>Instructions</span></div>
 				<pre class="jv-pcard-body">{{ card.instructions.text }}</pre>
 			</template>
@@ -885,7 +940,8 @@ function tableNote(t) {
 			<div v-if="card.agent_owner" class="jv-pcard-kv">
 				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
 			</div>
-			<div class="jv-pcard-kv">
+			<!-- A label the diff already shows (before → after) is not shown again. -->
+			<div v-if="!inDiff('When')" class="jv-pcard-kv">
 				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
 			</div>
 			<div

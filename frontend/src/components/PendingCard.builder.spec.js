@@ -321,4 +321,30 @@ describe.each([
 		const old = mount(Card, { props: { card: routineCard(update) } }).text();
 		expect(old).toContain("3 steps, Every Monday at 9:00 AM");
 	});
+
+	it("shows When once on an update whose diff has it (wave 31: When showed twice)", () => {
+		const card = routineCard({
+			action: "update",
+			routine: "r1",
+			current_title: "Overdue digest",
+			diff: [
+				{
+					label: "When",
+					from: "Every Monday at 9:00 AM",
+					to: "Every weekday at 10:00 AM",
+				},
+			],
+		});
+		const w = mount(Card, { props: { card } });
+		const labels = w.findAll("span").filter((s) => s.text() === "When");
+		expect(labels).toHaveLength(1);
+		const other = routineCard({
+			action: "update",
+			routine: "r1",
+			current_title: "Overdue digest",
+			diff: [{ label: "Changes", from: "Runs by itself", to: "Asks you first" }],
+		});
+		const kept = mount(Card, { props: { card: other } }).findAll("span");
+		expect(kept.filter((s) => s.text() === "When")).toHaveLength(1);
+	});
 });
