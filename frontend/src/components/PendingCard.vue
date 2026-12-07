@@ -77,6 +77,9 @@ async function signInNow() {
 
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
+// An update card's diff line for this label (the routine card shows it there, not twice).
+const inDiff = (label) =>
+	props.card.action === "update" && (props.card.diff || []).some((d) => d && d.label === label);
 // A sensitive card opens every record: nothing it changes hides behind a click.
 const sensitive = computed(() => props.card.risk === "sensitive");
 const warning = computed(() => cardWarningOf(props.card));
@@ -937,7 +940,8 @@ function tableNote(t) {
 			<div v-if="card.agent_owner" class="jv-pcard-kv">
 				<span>Agent owner</span><b>{{ card.agent_owner }}</b>
 			</div>
-			<div class="jv-pcard-kv">
+			<!-- A label the diff already shows (before → after) is not shown again. -->
+			<div v-if="!inDiff('When')" class="jv-pcard-kv">
 				<span>When</span><b>{{ card.trigger.schedule_text || card.trigger.text }}</b>
 			</div>
 			<div

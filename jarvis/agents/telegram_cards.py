@@ -191,7 +191,8 @@ def self_card_text(card) -> str:
 	if card.get("kind") == "routine":
 		trigger = card.get("trigger") or {}
 		when = trigger.get("text") or ""
-		if when:
+		# A label the diff already shows (before -> after) is not shown again (wave 31).
+		if when and not any(d.get("label") == "When" for d in diff):
 			lines.append(f"When: {html.escape(str(when))}")
 		# Every trigger setting that changes when it runs, as on the web card.
 		if trigger.get("schedule_custom") and trigger.get("cron"):
