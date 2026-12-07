@@ -101,7 +101,9 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		routine_store.set_enabled(self.name, True, owner=OWNER)
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 1)
 		card, _sealed, _result = self.update(routine=self.name, steps=NOTE_STEPS)
-		self.assertIs(card["was_on"], True)
+		self.assertIs(card["on_now"], True)
+		self.assertNotIn("was_on", card, "the renderers turn it into 'It is on now' (FA2)")
+		self.assertEqual(card["will"][-1], builder.SAVING_SWITCHES_OFF)
 		self.assertEqual(frappe.db.get_value(ROUTINE, self.name, "enabled"), 0)
 
 	def test_the_card_says_it_changes_the_routine_and_what_it_was(self):
@@ -114,7 +116,8 @@ class TestUpdateFromTheMainChat(UpdateCase):
 		self.assertEqual((card["action"], card["routine"]), ("update", self.name))
 		self.assertEqual((card["current_title"], card["title"]), ("Quotation follow-up", "Quotes, fixed"))
 		self.assertEqual(card["before"], "3 steps, Every weekday at 9:00 AM")
-		self.assertIs(card["was_on"], False)
+		self.assertIs(card["on_now"], False)
+		self.assertNotIn(builder.SAVING_SWITCHES_OFF, card["will"], "only a routine that is on now")
 		self.assertIs(card["enabled"], False)
 		self.assertEqual(len(card["steps"]), 1)
 		# The summary is built in the person's own request (the park and the resync): only the
@@ -462,7 +465,8 @@ class TestPartialChangeFromTheMainChat(UpdateCase):
 	def test_a_routine_that_was_on_is_saved_off(self):
 		routine_store.set_enabled(self.name, True, owner=OWNER)
 		card, _sealed, _r = self.update(routine=self.name, trigger={"cron": "0 10 * * 1-5"})
-		self.assertIs(card["was_on"], True)
+		self.assertIs(card["on_now"], True)
+		self.assertIn(builder.SAVING_SWITCHES_OFF, card["will"])
 		self.assertEqual(self.stored().enabled, 0)
 
 	def test_a_call_that_changes_nothing_parks_no_card(self):

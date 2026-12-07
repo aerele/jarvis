@@ -532,6 +532,24 @@ class TestWhoIsChatting(AbilityCase):
 			self.assertNotIn("their Telegram is", text)
 			self.assertFalse(set(text) & {chr(0x2013), chr(0x2014)})
 
+	def test_the_note_says_a_when_ask_is_a_routine_and_is_never_searched_for_an_example(self):
+		# FA1 (live demo 5): with the Gmail app connected the exact ask searched the mailbox. The
+		# note is per turn, after the apps line, so it wins over "you can use these apps".
+		agent = self.make_agent(tools_json='["get_list"]', agent_name="Order mail")
+		for person in (OWNER, OTHER):
+			with self.subTest(person=person):
+				text = self.note(agent, person)[0]["text"]
+				self.assertIn(
+					"a when ask (when, whenever, every time X, do Y) is a routine: build it now. Search no "
+					"mail, apps or records for an example and ask for none: it comes when the routine runs",
+					text,
+				)
+				self.assertEqual(text.count(agent_persona.WHEN_NOTE), 1)
+				self.assertNotRegex(text, r"[\[\]`]")
+		# an agent without routines has nothing to build
+		plain = self.make_agent(tools_json='["get_list"]', agent_name="No routines", routines_enabled=0)
+		self.assertNotIn(agent_persona.WHEN_NOTE, self.note(plain, OWNER)[0]["text"])
+
 	def test_the_note_follows_the_switch_once_the_owner_turns_the_bot_on(self):
 		agent = self.make_agent(tools_json='["get_list"]', agent_name="Bot later")
 		self.assertIn("Telegram is off", self.note(agent, OWNER)[0]["text"])
