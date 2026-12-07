@@ -65,7 +65,8 @@ class TestTurnBackOn(base.TestTelegramExperience):
 		self.assertLessEqual(len(data.encode()), 64)
 		# the bell is still there
 		notes = frappe.get_all(
-			"Notification Log", filters={"for_user": OWNER, "subject": ["like", "%Stock report is off%"]}
+			"Notification Log",
+			filters={"for_user": OWNER, "document_type": ROUTINE, "document_name": routine},
 		)
 		self.assertEqual(len(notes), 1)
 
@@ -106,8 +107,13 @@ class TestTurnBackOn(base.TestTelegramExperience):
 		self.assertEqual(self.sends(), [])
 
 	def test_to5_a_failed_send_never_fails_the_run(self):
-		with patch.object(telegram_turn_on, "_send", side_effect=RuntimeError("bot down")):
+		# the send's own rollback is checked, not run: the test's rows are not committed
+		with (
+			patch.object(telegram_turn_on, "_send", side_effect=RuntimeError("bot down")),
+			patch.object(frappe.db, "rollback") as rollback,
+		):
 			routine, run = self.switch_off()
+		rollback.assert_called()
 		self.assertEqual(frappe.db.get_value(base.RUN, run, "status"), "failed")
 		self.assertEqual(self.enabled(routine), 0)
 		self.assertEqual(
