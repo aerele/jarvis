@@ -2205,7 +2205,8 @@ def _taint_after_confirmed_app_call(record: dict, envelope) -> None:
 	if not isinstance(envelope, dict):
 		return
 	error = envelope.get("error")
-	if envelope.get("ok") is False and not (isinstance(error, dict) and error.get("code") in APP_ERROR_CODES):
+	code = error.get("code") if isinstance(error, dict) else None
+	if envelope.get("ok") is False and not (isinstance(code, str) and code in APP_ERROR_CODES):
 		return
 	args = record.get("args") if isinstance(record.get("args"), dict) else {}
 	app_taint.mark_conversation(record.get("conversation"), args.get("connector"))
