@@ -78,7 +78,7 @@ class TestAnswer(FrappeTestCase):
 
 	def test_the_endpoint_is_guest_and_post_only(self):
 		self.assertIn(answer, frappe.guest_methods)
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[answer], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[answer]), ["POST"])
 
 	def test_malformed_requests_get_the_same_bare_refusal(self):
 		bad = [
