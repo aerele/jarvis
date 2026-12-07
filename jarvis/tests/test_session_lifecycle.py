@@ -724,6 +724,23 @@ class TestSessionLifecycle(FrappeTestCase):
 		self.assertEqual((summary["busy"], summary["orphans_reaped"], summary["errors"]), (1, 2, 0))
 		self.assertIsNone(summary.get("stopped"))
 
+	def test_a_key_refused_as_busy_every_run_still_logs_once(self):
+		"""A key the agent refuses as busy on every run must not become invisible: when
+		nothing else got through, the run writes the one aggregated Error Log, with the
+		busy count in it. (The refusal text is openclaw's own wording.)"""
+		sess = _fake_sess(entries=self._orphans(2))
+		sess.delete_session.side_effect = RuntimeError(
+			"sessions.delete failed: The agent route was refused (HTTP 502): "
+			"Session agent:main:dashboard:f0 changed before deletion. Retry."
+		)
+		with patch("frappe.log_error") as log_err:
+			summary = self._run(sess)
+		self.assertEqual((summary["busy"], summary["timeouts"], summary["orphans_reaped"]), (2, 0, 0))
+		self.assertEqual(log_err.call_count, 1)
+		message = log_err.call_args.kwargs["message"]
+		self.assertIn("2 refused as busy", message)
+		self.assertIn("0 succeeded", message)
+
 	def test_no_delete_starts_past_the_deadline(self):
 		"""The job is killed at 300 s, so a long backlog must stop cleanly before that."""
 		name = self._conv(session_key="test-lc-late", idle_days=40, has_message=True)
