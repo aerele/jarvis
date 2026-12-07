@@ -147,8 +147,9 @@ class JarvisRoutine(NotRenamable, Document):
 		"""``apps_by_itself`` (a change that follows text from outside runs with no question) is
 		raised only by the owner's own answer (``routine_store.set_apps_by_itself`` sets
 		``flags.apps_by_itself_confirmed``). A new routine has it off, any other save keeps the
-		stored value, and a change of the steps puts it off again: what the person allowed was
-		the steps they saw."""
+		stored value, and a change of the steps, of how the routine starts (the trigger and its
+		settings: other senders) or of the agent (other limits) puts it off again: what the person
+		allowed was what they saw."""
 		before = self.get_doc_before_save()
 		if not before:
 			self.apps_by_itself = 0
@@ -157,7 +158,8 @@ class JarvisRoutine(NotRenamable, Document):
 		if self.apps_by_itself and not cint(before.get("apps_by_itself")):
 			if not self.flags.apps_by_itself_confirmed:
 				self.apps_by_itself = 0
-		if _behaviour_of(before)["steps"] != _behaviour_of(self)["steps"]:
+		was, now = _behaviour_of(before), _behaviour_of(self)
+		if any(was[part] != now[part] for part in ("steps", "start", "agent")):
 			self.apps_by_itself = 0
 
 	def _bump_version(self):

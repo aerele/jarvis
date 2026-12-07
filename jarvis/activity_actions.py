@@ -146,6 +146,13 @@ CLASSIFICATION = {
 	"jarvis.agents.api_routines.make_routine_secret": ("LOGGED", "name", "action", "Jarvis Routine", 0),
 	"jarvis.agents.api_routines.retry_run": ("LOGGED", "name", "action", "Jarvis Routine Run", 0),
 	"jarvis.agents.api_routines.run_routine_now": ("LOGGED", "name", "action", "Jarvis Routine", 0),
+	"jarvis.agents.api_routines.set_routine_apps_by_itself_off": (
+		"LOGGED",
+		"name",
+		"action",
+		"Jarvis Routine",
+		0,
+	),
 	"jarvis.agents.api_routines.set_routine_enabled": ("LOGGED", "name", "action", "Jarvis Routine", 0),
 	"jarvis.agents.api_routines.set_routine_start": ("LOGGED", "name", "action", "Jarvis Routine", 0),
 	"jarvis.agents.api_routines.stop_run": ("LOGGED", "name", "action", "Jarvis Routine Run", 0),

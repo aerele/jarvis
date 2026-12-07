@@ -1133,28 +1133,41 @@ def _context_only(rows_before: list, ref) -> bool:
 
 # What a value is made of when it comes from text outside the site (routine app steps design 4).
 OUTSIDE_STEPS = ("app.read",)
-# ``context.data`` is what a web call or an app message sent; "" is the whole context.
-OUTSIDE_CONTEXT_KEYS = ("data", "")
+# ``context.data`` is what a web call or an app message sent. Nothing else in the context is
+# outside text: the doc of a document event, the run person, a schedule's time are the site's own.
+OUTSIDE_CONTEXT_KEYS = ("data",)
+# The starts whose context can carry outside text, so the whole context (key "") may hold it.
+OUTSIDE_STARTS = ("webhook", "app_event")
 
 
-def outside_fed(rows: list, ref) -> bool:
+def outside_fed(rows: list, ref, start: str | None = None) -> bool:
 	"""True when the items of ``ref`` follow text from outside: the run's context ``data`` (what a
-	web call or an app message sent; the whole context holds it too), or the answer of an app
-	read, through think steps, check steps and calculations. Fetched data stops the
-	walk (the owner's own records). Static, so it holds at save and at run."""
+	web call or an app message sent), the whole context when ``start`` is a web call or an app
+	event (it holds that data; for any other start it is the site's own), or the answer of an app
+	read, through think steps, check steps and calculations. An ``erp.get`` follows its
+	``name_from`` when that is an earlier output (the record to open was chosen by that output);
+	any other fetch stops the walk (the owner's own records). Static, so it holds at save and at
+	run."""
 	for _hop in range(len(rows) + 1):
 		head, _sep, key = (ref or "").partition(".")
 		if head == CONTEXT:
-			return key in OUTSIDE_CONTEXT_KEYS
+			return key in OUTSIDE_CONTEXT_KEYS or (key == "" and start in OUTSIDE_STARTS)
 		found = _producer_row(rows, head)
 		if found is None:
 			return False
 		step = found[1].get("step")
 		if step in OUTSIDE_STEPS:
 			return True
+		params = params_of(found[1]) or {}
+		if step == "erp.get":
+			name_from = params.get("name_from")
+			if not isinstance(name_from, str) or "." not in name_from:
+				return False
+			ref = name_from
+			continue
 		if step in FETCH_STEPS or step not in ("think.json", *CHECK_STEPS, "code.method"):
 			return False
-		ref = (params_of(found[1]) or {}).get("input_from")
+		ref = params.get("input_from")
 	return False
 
 

@@ -231,21 +231,40 @@ def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
 
 
 _NUMBER_TOKEN_RE = re.compile(r"(?<![\w.,-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+# A text is read as tokens: a number (digits with thousands commas and a decimal part) is one
+# token, a run of letters, digits and underscores is one, any other mark is one, a line break
+# is one (``_BREAK``). Spaces are never tokens.
+_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*(?!\w)|\w+|[^\w\s]")
+_NUMERIC_STRING_RE = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?\Z")
+_BREAK = "\n"
+MIN_TEXT = 2  # a string shorter than this is found only when it is a whole text
 
 
 def _found_in_text(output, outside, _arg, _schema) -> list[str]:
 	"""Every string and number in ``output`` is in the text ``outside`` (``context.data``, its
-	strings and numbers at any depth). A string is found when, read as the portable check reads
-	text (NFKC, hidden characters out, spaces collapsed, case folded: ``strip.fold``), it is part
-	of one text. A number is found when the same number is a whole number in the text
-	("1,200.50" is 1200.5; 2 is not in 2026). Booleans and null say nothing. So the model cannot
-	invent a name, a quantity or a rate: it can only copy what was sent."""
-	from jarvis.agents.site_templates import strip
+	strings and numbers at any depth). The rule for a string (MT3), read as the portable check
+	reads text (NFKC, hidden characters out, spaces collapsed, case folded):
 
-	texts, numbers = [], set()
+	- it holds no hidden character (control, format such as bidi or zero-width, private use,
+	  unassigned): refused, never cleaned, because the answer is stored as it is;
+	- its tokens are WHOLE tokens of one text, next to each other, in order: "a" is not in
+	  "banana", "10" is not in "1000", "Acme" is not in "Acmeland";
+	- a name that starts with a capital letter and has no digit must not be the start of a longer
+	  run of capitalized words on the same line: "Acme" is not found in "Acme Corporation" (it is
+	  found in "Customer: Acme" and in a text that names "Acme" alone elsewhere);
+	- a string under ``MIN_TEXT`` characters is found only when it is a whole text;
+	- a string that is a number ("1200.5") is also found as the same number in the text
+	  ("1,200.50"); a number is found when it is a whole number token of the text (2 is not in
+	  2026). Booleans and null say nothing.
+
+	So the model cannot invent a name, a quantity or a rate: it can only copy what was sent."""
+	from jarvis.agents.site_templates import store, strip
+
+	texts, numbers, wholes = [], set(), set()
 	for value in _scalars(outside):
 		if isinstance(value, str):
-			texts.append(strip.fold(value))
+			texts.append(_tokens(value))
+			wholes.add(strip.fold(value))
 			for token in _NUMBER_TOKEN_RE.findall(strip.plain_text(value)):
 				_add_number(numbers, token)
 		elif _is_number(value):
@@ -253,12 +272,59 @@ def _found_in_text(output, outside, _arg, _schema) -> list[str]:
 	errors = []
 	for path, value in _leaves(output, "output"):
 		if isinstance(value, str):
-			wanted = strip.fold(value)
-			if wanted and not any(wanted in text for text in texts):
+			if store.hidden_in(value):
+				errors.append(f"{path} {value[:60]!r} has a hidden character")
+			elif not _string_found(value, texts, numbers, wholes):
 				errors.append(f"{path} {value[:60]!r} is not in the text")
 		elif _is_number(value) and not _in_numbers(numbers, value):
 			errors.append(f"{path} number {value!r} is not in the text")
 	return errors
+
+
+def _tokens(text: str) -> list[tuple[str, bool]]:
+	"""``(folded token, starts with a capital)`` of ``text``, a line break as ``_BREAK``."""
+	import unicodedata
+
+	from jarvis.agents.site_templates import strip
+
+	text = unicodedata.normalize("NFKC", text)
+	out = []
+	for line in text.splitlines() or [""]:
+		if out and out[-1][0] != _BREAK:
+			out.append((_BREAK, False))
+		for token in _TOKEN_RE.findall(strip.plain_text(line)):
+			out.append((token.casefold(), token[0].isupper()))
+	return out
+
+
+def _string_found(value: str, texts: list, numbers: set, wholes: set) -> bool:
+	from jarvis.agents.site_templates import strip
+
+	wanted = strip.fold(value)
+	if not wanted:
+		return True
+	if _NUMERIC_STRING_RE.match(wanted) and _in_numbers(numbers, wanted):
+		return True
+	if len(wanted) < MIN_TEXT:
+		return wanted in wholes
+	words = [t for t, _cap in _tokens(value)]
+	return any(_has_run(text, words) for text in texts)
+
+
+def _has_run(text: list, words: list) -> bool:
+	"""``words`` are next to each other in ``text`` (tokens, so whole words), and when they are
+	a name (a capital first, no digit) at least one place is not the start of a longer name."""
+	n = len(words)
+	name = not any(any(ch.isdigit() for ch in w) for w in words)
+	for i in range(len(text) - n + 1):
+		if [t for t, _cap in text[i : i + n]] != words:
+			continue
+		if not (name and text[i][1]):
+			return True
+		after = text[i + n] if i + n < len(text) else None
+		if not (after and after[1] and (after[0][0].isalpha())):
+			return True
+	return False
 
 
 def _add_number(numbers: set, value) -> None:

@@ -4,6 +4,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 const api = vi.hoisted(() => ({
 	listRoutines: vi.fn(),
 	setRoutineEnabled: vi.fn(),
+	setRoutineAppsByItselfOff: vi.fn(),
 	runRoutineNow: vi.fn(),
 	tryRoutine: vi.fn(),
 	getRun: vi.fn(),
@@ -518,6 +519,42 @@ describe("AgentRoutinesSection: how it starts and a steady order", () => {
 		expect(w.text()).toContain("When its web address is called");
 		expect(w.text()).toContain("When a Task is created");
 		expect(w.text()).not.toContain("custom schedule");
+	});
+
+	it("a routine that acts on its own on outside text says so and offers Always ask first", async () => {
+		api.listRoutines.mockResolvedValue([
+			routine("r1", { enabled: true, apps_by_itself: 1 }),
+			routine("r2", { apps_by_itself: 0 }),
+		]);
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		expect(w.text()).toContain("When you run it. Acts on its own");
+		let m = await menu(w, 0);
+		expect(w.find("[data-option='Always ask first']").exists()).toBe(true);
+		api.setRoutineAppsByItselfOff.mockResolvedValue(
+			routine("r1", { enabled: true, apps_by_itself: 0 }),
+		);
+		await w.find("[data-option='Always ask first']").trigger("click");
+		await flushPromises();
+		expect(api.setRoutineAppsByItselfOff).toHaveBeenCalledWith("r1");
+		expect(toast.success).toHaveBeenCalledWith("It will ask you first.");
+		expect(w.text()).not.toContain("Acts on its own");
+		// the second routine does not act on its own: no such item in its menu
+		m = await menu(w, 1);
+		expect(w.find("[data-option='Always ask first']").exists()).toBe(false);
+		expect(m.runNow().exists()).toBe(true);
+	});
+
+	it("Always ask first shows the server's refusal and keeps the line", async () => {
+		api.listRoutines.mockResolvedValue([routine("r1", { enabled: true, apps_by_itself: 1 })]);
+		api.setRoutineAppsByItselfOff.mockRejectedValue(new Error("Not yours"));
+		const w = mount(AgentRoutinesSection, { props: { agent: { name: "a1" } } });
+		await flushPromises();
+		await menu(w, 0);
+		await w.find("[data-option='Always ask first']").trigger("click");
+		await flushPromises();
+		expect(toast.error).toHaveBeenCalled();
+		expect(w.text()).toContain("Acts on its own");
 	});
 
 	it("the More menu has How it starts, which opens its Dialog for that routine", async () => {

@@ -61,6 +61,7 @@ _ROUTINE_FIELDS = (
 	"max_model_calls",
 	"next_run_at",
 	"ask_first",
+	"apps_by_itself",
 	"needs_fix",
 )
 # What a copy takes from the template (never the owner, the switch or server fields).
@@ -194,6 +195,16 @@ def set_routine_enabled(name: str, enabled: int | str | bool) -> dict:
 	out = get_routine(name)
 	out["data"]["watch"] = watch
 	return out
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def set_routine_apps_by_itself_off(name: str) -> dict:
+	"""Routine owner only. Put "Acts on its own" off: changes that follow text from outside ask
+	again. Off only and never on, so no card is needed (switching on stays the card's answer,
+	``self_routines``). ``data``: RoutineDTO."""
+	routine_store.set_apps_by_itself(name, False, owner=frappe.session.user)
+	return get_routine(name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -843,6 +854,9 @@ def _routine_dto(row, steps: list, last_run, user: str) -> dict:
 		"is_template": not is_owner,
 		# M-104: "Run by itself" (0) or "Ask me first" (1) for ERP changes.
 		"ask_first": cint(row.get("ask_first")),
+		# 1 when the owner let changes that follow text from outside (a web call, an app message)
+		# run with no question (MT6); only the owner sees it, a template shows 0.
+		"apps_by_itself": cint(row.get("apps_by_itself")) if is_owner else 0,
 		# A plain note when the routine was switched off for a step that is not clear.
 		"needs_fix": row.get("needs_fix") or "",
 	}

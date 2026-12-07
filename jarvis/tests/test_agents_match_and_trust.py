@@ -39,7 +39,7 @@ from jarvis.agents import steps as S
 from jarvis.agents.site_templates import strip
 from jarvis.agents.steps import plan
 from jarvis.tests._user_agent_helpers import OWNER, _as
-from jarvis.tests.test_agents_routine_engine import ROUTINE, EngineCase
+from jarvis.tests.test_agents_routine_engine import ROUTINE, TOOLS, EngineCase
 
 SCHEMA = {
 	"type": "object",
@@ -67,6 +67,30 @@ def _model(*replies):
 	return patch("jarvis.triggers.llm_task_client._call_route", side_effect=fake), calls
 
 
+def _leaf(doctype: str, name_field: str, parent_field: str, root: str) -> str:
+	"""A record of a tree doctype a Customer or Item may point at (a leaf, not a group): any
+	existing one, else a new one under the root (made too when the site has none). Read first, so a
+	site with its own groups is left as it is; what is made here rolls back with the test."""
+	found = frappe.db.get_value(doctype, {"is_group": 0}, "name")
+	if found:
+		return found
+	if not frappe.db.exists(doctype, root):
+		frappe.get_doc({"doctype": doctype, name_field: root, "is_group": 1}).insert(ignore_permissions=True)
+	name = f"Test {doctype} Leaf"
+	frappe.get_doc({"doctype": doctype, name_field: name, "is_group": 0, parent_field: root}).insert(
+		ignore_permissions=True
+	)
+	return name
+
+
+def _uom() -> str:
+	""" "Nos" when the site has it, else any UOM, else a new "Nos"."""
+	found = frappe.db.get_value("UOM", "Nos", "name") or frappe.db.get_value("UOM", {}, "name")
+	if found:
+		return found
+	return frappe.get_doc({"doctype": "UOM", "uom_name": "Nos"}).insert(ignore_permissions=True).name
+
+
 class MatchCase(EngineCase):
 	"""An agent that may read and create, a Customer and two Items, and the steps of the demo:
 	think the mail, match the customer, match the lines, make a draft Sales Order."""
@@ -78,6 +102,12 @@ class MatchCase(EngineCase):
 		self.user.add_roles(*ROLES)
 		self.addCleanup(lambda: frappe.get_doc("User", OWNER).remove_roles(*ROLES))
 		frappe.clear_cache(user=OWNER)
+		self.customer_group = _leaf(
+			"Customer Group", "customer_group_name", "parent_customer_group", "All Customer Groups"
+		)
+		self.territory = _leaf("Territory", "territory_name", "parent_territory", "All Territories")
+		self.item_group = _leaf("Item Group", "item_group_name", "parent_item_group", "All Item Groups")
+		self.uom = _uom()
 		self.customer_name = f"Acme {self.marker}"
 		self.customer = self.make_customer(self.customer_name)
 		self.shirt = self.make_item(f"SHIRT-{self.marker}", f"Blue Shirt {self.marker}")
@@ -89,8 +119,8 @@ class MatchCase(EngineCase):
 				"doctype": "Customer",
 				"customer_name": name,
 				"customer_type": "Company",
-				"customer_group": "All Customer Groups",
-				"territory": "All Territories",
+				"customer_group": self.customer_group,
+				"territory": self.territory,
 			}
 		).insert(ignore_permissions=True)
 		if email:
@@ -103,8 +133,8 @@ class MatchCase(EngineCase):
 				"doctype": "Item",
 				"item_code": code,
 				"item_name": name,
-				"item_group": "All Item Groups",
-				"stock_uom": "Nos",
+				"item_group": self.item_group,
+				"stock_uom": self.uom,
 				"is_stock_item": 0,
 			}
 		).insert(ignore_permissions=True)
@@ -280,6 +310,70 @@ class TestFoundInText(MatchCase):
 		errors = checks.validate({"c": "Acme"}, {}, ["found_in_text"], [{"c": "Acme"}])
 		self.assertEqual(len(errors), 1)
 
+	def test_a_string_is_found_at_word_boundaries_only(self):
+		# MT3 (F1): "a" is not in "banana", "10" is not in "1000", a cut name is not the name.
+		self.assertEqual(len(self.validate({"c": "a"}, {"mail": "banana"})), 1)
+		self.assertEqual(len(self.validate({"c": "10"}, {"mail": "order 1000"})), 1)
+		self.assertEqual(len(self.validate({"c": "100"}, {"mail": "order 1000"})), 1)
+		self.assertEqual(len(self.validate({"c": "ban"}, {"mail": "banana"})), 1)
+		self.assertEqual(self.validate({"c": "10"}, {"mail": "order 10 pieces"}), [])
+		self.assertEqual(self.validate({"c": "1200.5"}, {"mail": "total 1,200.50 rupees"}), [])
+
+	def test_a_name_is_not_found_as_the_start_of_a_longer_name(self):
+		text = {"mail": "Please invoice Acme Corporation today."}
+		self.assertEqual(len(self.validate({"c": "Acme"}, text)), 1)
+		self.assertEqual(self.validate({"c": "Acme Corporation"}, text), [])
+		# Alone on its line, after a colon or a comma, or named alone somewhere else, it is found.
+		self.assertEqual(self.validate({"c": "Acme"}, {"mail": "Customer: Acme\nItems: 3 shirts"}), [])
+		self.assertEqual(self.validate({"c": "Acme"}, {"mail": "Dear Acme, thanks."}), [])
+		self.assertEqual(self.validate({"c": "Acme"}, {"a": "Acme Corporation", "b": "ship to Acme."}), [])
+		# A code with a digit or a hyphen is not a name: a capitalized word after it does not matter.
+		self.assertEqual(self.validate({"c": "ITEM-001"}, {"mail": "ITEM-001 Blue Widget"}), [])
+
+	def test_a_one_letter_string_is_found_only_as_a_whole_text(self):
+		self.assertEqual(self.validate({"c": "a"}, {"mail": "a"}), [])
+		self.assertEqual(len(self.validate({"c": "a"}, {"mail": "a b c"})), 1)
+
+	def test_a_hidden_character_in_the_answer_is_refused(self):
+		text = {"mail": "This is Acme Traders."}
+		for value in (
+			"\u202eAcme Traders\u202c",
+			"Acme\u200b Traders",
+			"Acme\u00adTraders",
+			"Acme Traders\ufeff",
+		):
+			with self.subTest(value=value):
+				errors = self.validate({"c": value}, text)
+				self.assertEqual(len(errors), 1)
+				self.assertIn("hidden character", errors[0])
+
+	def test_each_item_is_judged_against_its_own_text(self):
+		# F7: with for_each over ``context.data`` the answer for item 1 may not use item 2's value.
+		step = (
+			"think.json",
+			{
+				"prompt": "Name the customer.",
+				"input_from": "context.data",
+				"for_each": True,
+				"output_schema": {
+					"type": "object",
+					"required": ["name"],
+					"properties": {"name": {"type": "string"}},
+				},
+				"validators": ["found_in_text"],
+			},
+			"named",
+		)
+		name = self.routine(step)
+		data = [{"t": "Acme Traders"}, {"t": "Zeta Works"}]
+		wrong, right = {"name": "Zeta Works"}, {"name": "Zeta Works"}
+		patcher, _calls = _model(wrong, wrong, right)
+		with patcher:
+			row = self.run_row(self.run_now(name, context={"event": "webhook", "data": data}))
+		self.assertEqual(len(self.exceptions(row)), 1)
+		self.assertEqual(self.exceptions(row)[0]["item"], 0)
+		self.assertIn("is not in the text", row.exceptions_json)
+
 	def test_the_think_step_uses_the_runs_context_data(self):
 		name = self.routine(self.think(), self.match_customer(), self.match_rows(), self.sales_order())
 		# A name the mail never said: the answer is refused, asked again, then set aside.
@@ -339,11 +433,16 @@ class TestTheMatch(MatchCase):
 		self.assertEqual(row.status, "completed")
 		(set_aside,) = self.exceptions(row)
 		self.assertEqual(set_aside["code"], "no_match")
-		self.assertEqual(set_aside["errors"], ["No Customer has the name Nobody Ltd."])
+		self.assertEqual(set_aside["errors"], ["No Customer has that name."])
 		self.assertNotIn(self.customer, row.exceptions_json + (row.error or ""))
 		self.assertEqual(self.snapshot(row)["items"], [])
 		# The owner reads it in the run result, not only in the exception rows.
-		self.assertIn("No Customer has the name Nobody Ltd.", (row.error or "") + row.state_json)
+		self.assertIn("No Customer has that name.", (row.error or "") + row.state_json)
+		# F8: the sentence never echoes the outside text (the owner reads it in the exception's input).
+		self.assertNotIn("Nobody Ltd", set_aside["errors"][0])
+		self.assertNotIn(
+			"Nobody Ltd", (row.error or "") + json.dumps(json.loads(row.state_json).get(S.NOTES_KEY))
+		)
 
 	def test_two_customers_with_one_name_are_not_picked_between(self):
 		twin = f"Twin {self.marker}"
@@ -361,7 +460,7 @@ class TestTheMatch(MatchCase):
 		row = self.run_mail(self.demo(), data=mail, reply=self.reply(lines=lines))
 		self.assertEqual(row.status, "completed")
 		(set_aside,) = self.exceptions(row)
-		self.assertTrue(set_aside["errors"][0].startswith("Line 2: No Item has the code or name Green Hat"))
+		self.assertTrue(set_aside["errors"][0].startswith("Line 2: No Item has that code or name"))
 		self.assertEqual(self.snapshot(row)["items"], [])
 
 	def test_two_items_with_one_name_are_not_picked_between(self):
@@ -400,10 +499,10 @@ class TestTheMatch(MatchCase):
 		for label, text in (("hidden", hidden), ("missing", f"Missing {self.marker}")):
 			row = self.run_mail(self.demo(), data=self.mail(text), reply=self.reply(text))
 			(set_aside,) = self.exceptions(row)
-			sentences[label] = set_aside["errors"][0].replace(text, "X")
+			sentences[label] = set_aside["errors"][0]
 			self.assertEqual(set_aside["code"], "no_match")
 		self.assertEqual(sentences["hidden"], sentences["missing"])
-		self.assertEqual(sentences["hidden"], "No Customer has the name X.")
+		self.assertEqual(sentences["hidden"], "No Customer has that name.")
 
 	def visible_only(self, name: str) -> bool:
 		"""A User Permission so the owner may read only this one Customer of the two."""
@@ -526,6 +625,74 @@ class TestAppsByItself(MatchCase):
 			copy = api_routines.copy_routine(name)["data"]["name"]
 		self.assertEqual(frappe.db.get_value(ROUTINE, copy, "apps_by_itself"), 0)
 
+	def test_a_change_of_trigger_or_agent_resets_it_too(self):
+		# F6: the steps are not the only thing the owner saw: the senders (trigger) and the limits (agent).
+		name = self.demo()
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		routine_store.save_routine(
+			{"trigger_type": "schedule", "cron": "0 9 * * *", "timezone": "UTC"}, owner=OWNER, name=name
+		)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 0)
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		routine_store.save_routine({"cron": "0 10 * * *"}, owner=OWNER, name=name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 0, "trigger settings")
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		other = self.make_agent(tools_json=TOOLS, schedule_prompt="")
+		routine_store.save_routine({"agent": other.name}, owner=OWNER, name=name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 0, "agent")
+		# a title or a limit still keeps it
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		routine_store.save_routine({"title": "Renamed"}, owner=OWNER, name=name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 1)
+
+	def test_the_routine_dto_shows_it_to_the_owner(self):
+		name = self.demo()
+		with _as(OWNER):
+			self.assertEqual(api_routines.get_routine(name)["data"]["apps_by_itself"], 0)
+			routine_store.set_apps_by_itself(name, True, owner=OWNER)
+			self.assertEqual(api_routines.get_routine(name)["data"]["apps_by_itself"], 1)
+			listed = {r["name"]: r for r in api_routines.list_routines(self.agent.name)["data"]}
+			self.assertEqual(listed[name]["apps_by_itself"], 1)
+
+	def test_the_owner_turns_it_off_with_no_card_and_only_off(self):
+		name = self.demo()
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		# off only: the endpoint takes no value, so it cannot raise it
+		self.assertEqual(
+			list(inspect.signature(api_routines.set_routine_apps_by_itself_off).parameters), ["name"]
+		)
+		with _as(OWNER):
+			out = api_routines.set_routine_apps_by_itself_off(name)
+			self.assertEqual(out["data"]["apps_by_itself"], 0)
+			self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 0)
+			# off again stays off, and never turns it on
+			self.assertEqual(api_routines.set_routine_apps_by_itself_off(name)["data"]["apps_by_itself"], 0)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 0)
+
+	def test_another_person_cannot_turn_it_off(self):
+		from jarvis.tests._user_agent_helpers import OTHER
+
+		name = self.demo()
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		with _as(OTHER), self.assertRaises(frappe.PermissionError):
+			api_routines.set_routine_apps_by_itself_off(name)
+		self.assertEqual(frappe.db.get_value(ROUTINE, name, "apps_by_itself"), 1)
+
+	def test_the_card_says_what_it_is_now(self):
+		name = self.demo()
+		call = {"action": "apps_by_itself", "routine": name, "agent": self.agent.name}
+		call["seen"] = str(frappe.db.get_value(ROUTINE, name, "modified"))
+
+		def now():
+			with _as(OWNER):
+				rows = self_routines.card(call)["rows"]
+			return next(r["value"] for r in rows if r["label"] == "Now")
+
+		self.assertEqual(now(), "Asks you first")
+		routine_store.set_apps_by_itself(name, True, owner=OWNER)
+		call["seen"] = str(frappe.db.get_value(ROUTINE, name, "modified"))
+		self.assertEqual(now(), "No question")
+
 	def test_the_card_action_sets_it_and_a_stale_card_does_nothing(self):
 		name = self.demo()
 		call = {
@@ -641,8 +808,70 @@ class TestOutsidePlanAsksFirst(MatchCase):
 		self.assertFalse(step_registry.outside_fed(rows, "context.docname"))
 		# Only ``data`` is outside text: other keys a caller or a test puts in the context are not.
 		self.assertFalse(step_registry.outside_fed(rows, "context.items"))
-		self.assertTrue(step_registry.outside_fed(rows, "context"))
+		self.assertFalse(step_registry.outside_fed(rows, "context"))
+		self.assertTrue(step_registry.outside_fed(rows, "context", "webhook"))
 		self.assertTrue(step_registry.outside_fed(rows, "context.data"))
+
+	def test_the_walk_follows_every_param_that_carries_an_earlier_output(self):
+		# F2: erp.get takes its record from ``name_from`` (an earlier output); the walk follows it.
+		def row(no, step, out, **params):
+			return {"step_no": no, "step": step, "out": out, "params_json": json.dumps(params)}
+
+		think = row(1, "think.json", "t", input_from="context.data")
+
+		def get(**p):
+			return row(2, "erp.get", "rec", doctype="Customer", fields=["name"], **p)
+
+		# text -> think -> erp.get(name_from t.customer) -> write(values_from rec)
+		self.assertTrue(step_registry.outside_fed([think, get(name_from="t.customer")], "rec"))
+		self.assertTrue(step_registry.outside_fed([think, get(name_from="t.customer")], "t"))
+		# name_from straight from the run's text, from a check step, from a calculation
+		self.assertTrue(step_registry.outside_fed([get(name_from="context.data")], "rec"))
+		check = row(2, "check.rule", "c", rule="required_fields", input_from="t", fields=["customer"])
+		after_check = row(3, "erp.get", "rec", doctype="Customer", fields=["name"], name_from="c.customer")
+		self.assertTrue(step_registry.outside_fed([think, check, after_check], "rec"))
+		calc = row(2, "code.method", "m", method="match_customer", input_from="t", keep="customer")
+		after_calc = row(3, "erp.get", "rec", doctype="Customer", fields=["name"], name_from="m.customer")
+		self.assertTrue(step_registry.outside_fed([think, calc, after_calc], "rec"))
+		# an app read feeds a get the same way
+		app = row(1, "app.read", "mail")
+		self.assertTrue(step_registry.outside_fed([app, get(name_from="mail.id")], "rec"))
+		# a fixed name, an item key of the owner's own fetch, or a get fed by owner's data is not outside
+		self.assertFalse(step_registry.outside_fed([get(name="CUST-1")], "rec"))
+		self.assertFalse(step_registry.outside_fed([get(name_from="customer")], "rec"))
+		fetched = row(1, "erp.list", "todos", doctype="ToDo", fields=["name"])
+		self.assertFalse(step_registry.outside_fed([fetched, get(name_from="todos.name")], "rec"))
+		# a get fed by an earlier get that is fed by text
+		again = row(3, "erp.get", "rec2", doctype="Customer", fields=["name"], name_from="rec.name")
+		self.assertTrue(step_registry.outside_fed([think, get(name_from="t.customer"), again], "rec2"))
+
+	def test_only_the_context_data_of_a_web_call_or_an_app_message_is_outside_text(self):
+		# B: the whole context is the site's own for a document event, a schedule or a manual start.
+		rows = []
+		for start in (None, "manual", "schedule", "document_event", "state_reached"):
+			with self.subTest(start=start):
+				self.assertFalse(step_registry.outside_fed(rows, "context", start))
+				self.assertFalse(step_registry.outside_fed(rows, "context.doc", start))
+				self.assertTrue(step_registry.outside_fed(rows, "context.data", start))
+		for start in ("webhook", "app_event"):
+			with self.subTest(start=start):
+				self.assertTrue(step_registry.outside_fed(rows, "context", start))
+				self.assertFalse(step_registry.outside_fed(rows, "context.doc", start))
+
+	def test_a_document_event_write_from_the_context_stays_automatic(self):
+		write = {
+			"step_no": 1,
+			"step": "erp.create_draft",
+			"out": "",
+			"params_json": json.dumps({"doctype": "ToDo", "values_from": "context", "defaults": {}}),
+		}
+		for start, expected in (("document_event", None), ("manual", None), ("schedule", None)):
+			state = {S.STEPS_KEY: [write], S.START_KEY: start}
+			self.assertEqual(outside_text.plan_source(state, "R", 0), expected, start)
+			self.assertFalse(outside_text.fed(state, write))
+		state = {S.STEPS_KEY: [write], S.START_KEY: "webhook"}
+		self.assertEqual(outside_text.plan_source(state, "R", 0), outside_text.WEB_CALL)
+		self.assertTrue(outside_text.fed(state, write))
 
 	def test_apps_by_itself_lets_a_small_plan_run_and_the_money_cap_still_asks(self):
 		# Allowed and under any cap: nothing asks. Allowed with a cap the order is over (or cannot
@@ -755,6 +984,23 @@ class TestNeverTwice(MatchCase):
 			self.assertFalse(outside_text.blocked(state, name, "RUN-A"))  # not its own lineage
 		# Every read that decides takes the row lock (a plain read could miss the other run's mark).
 		self.assertTrue(reads and all(reads), reads)
+
+	def test_the_lock_and_the_mark_read_the_row_as_committed_now(self):
+		# F5: under MariaDB snapshot isolation a locking read or a write of a row another connection
+		# changed after the run's snapshot fails with 1020. ``txn.current_reads`` is the way out.
+		name = self.note_routine()
+		state = {
+			S.START_KEY: "webhook",
+			S.CONTEXT: {"data": {"note": f"{self.marker} snap"}},
+			S.GATE_KEY: {"2": {"outside": "the web call"}},
+		}
+		with patch.object(outside_text.txn, "current_reads", wraps=outside_text.txn.current_reads) as spy:
+			outside_text._seen(name)  # a plain read: no lock, no switch
+			self.assertEqual(spy.call_count, 0)
+			outside_text.blocked(state, name, "RUN-A")
+			self.assertEqual(spy.call_count, 1)
+			outside_text.remember(state, name, "RUN-A")
+			self.assertGreaterEqual(spy.call_count, 3)  # the locked read and the write
 
 	def test_a_plan_that_only_asked_leaves_no_mark(self):
 		name = self.demo()

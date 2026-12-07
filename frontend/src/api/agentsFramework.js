@@ -73,6 +73,9 @@ export const getRoutine = (name) => post(RT + "get_routine", { name });
 export const copyRoutine = (name) => post(RT + "copy_routine", { name });
 export const setRoutineEnabled = (name, enabled) =>
 	post(RT + "set_routine_enabled", { name, enabled: enabled ? 1 : 0 });
+// Owner only; "Acts on its own" off (off is always safe, on stays the card's answer) -> the routine
+export const setRoutineAppsByItselfOff = (name) =>
+	post(RT + "set_routine_apps_by_itself_off", { name });
 export const deleteRoutine = (name) => post(RT + "delete_routine", { name });
 export const runRoutineNow = (name) => post(RT + "run_routine_now", { name });
 export const tryRoutine = (name) => post(RT + "try_routine", { name });
