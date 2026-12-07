@@ -18,15 +18,19 @@ export const pulseFeedbackContext = ref(null); // {period_label, period_key, per
 // (module state, not persisted), which is the intended boundary.
 let _dismissedThisLoad = false;
 
-export async function maybeOpenPulseFeedback() {
-	if (_dismissedThisLoad) return;
+// `isIdle` (optional) says the chat is quiet: the composer has no focus and no
+// text. It is checked BEFORE asking the server (an offer is burned when the
+// server answers due) and again after the await, so typing is never taken over
+// by the dialog. A skipped check is retried on the next chat open.
+export async function maybeOpenPulseFeedback(isIdle = () => true) {
+	if (_dismissedThisLoad || !isIdle()) return;
 	try {
 		const ctx = await pulseContext();
 		// Re-check after the await: two chat opens in quick succession both pass
 		// the gate above before either request returns. If the first one's
 		// survey was dismissed while the second request was still in flight, the
 		// second must not reopen it on top of the dismissal.
-		if (_dismissedThisLoad) return;
+		if (_dismissedThisLoad || !isIdle()) return;
 		if (ctx && ctx.due) {
 			pulseFeedbackContext.value = ctx;
 			pulseFeedbackOpen.value = true;

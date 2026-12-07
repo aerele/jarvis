@@ -267,6 +267,11 @@ _PULSE_WINDOW_DAYS = 30
 #: Through this day of the month the survey reviews the PREVIOUS month: on the
 #: 1st the user has barely used Jarvis yet this month.
 _PULSE_PREVIOUS_MONTH_DAYS = 10
+#: A person with no real use yet is never surveyed: the account must be at
+#: least this many days old and have this many settled turns in all, so a
+#: brand new user's first chat is never met by a feedback dialog.
+PULSE_MIN_ACCOUNT_DAYS = 7
+PULSE_MIN_TURNS = 3
 #: Bound on the free-text "is Jarvis solving your business use case?" answer.
 _MAX_USE_CASE = 1000
 
@@ -302,6 +307,22 @@ def _pulse_window_end(now=None):
 	if now.day <= _PULSE_PREVIOUS_MONTH_DAYS:
 		return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 	return None
+
+
+def _has_real_use(user: str, now) -> bool:
+	"""True once the account is old enough and has enough settled turns (all
+	time, own conversations) to have an opinion. Runs only after the cheaper
+	period and window gates have passed."""
+	from frappe.query_builder.functions import Sum
+
+	created = frappe.db.get_value("User", user, "creation")
+	if not created or created > frappe.utils.add_to_date(now, days=-PULSE_MIN_ACCOUNT_DAYS):
+		return False
+	conv = frappe.qb.DocType(CONV)
+	rows = (frappe.qb.from_(conv).select(Sum(conv.turn_count).as_("total")).where(conv.owner == user)).run(
+		as_dict=True
+	)
+	return int((rows[0].total if rows else 0) or 0) >= PULSE_MIN_TURNS
 
 
 def _stored_key_is_ahead(stored: str | None, current: str) -> bool:
@@ -532,7 +553,7 @@ def pulse_context() -> dict:
 		return {"due": False}
 	since = _pulse_window_start(now)
 	until = _pulse_window_end(now)
-	if _turns_since(user, since, until) < 1:
+	if _turns_since(user, since, until) < 1 or not _has_real_use(user, now):
 		return {"due": False}
 	from jarvis.chat.feature_usage import get_used_features
 

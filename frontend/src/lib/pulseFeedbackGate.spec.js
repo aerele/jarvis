@@ -100,4 +100,21 @@ describe("pulseFeedbackGate", () => {
 
 		expect(fresh.pulseFeedbackOpen.value).toBe(false);
 	});
+
+	it("does not call the server while the chat is not idle", async () => {
+		apiModule.pulseContext.mockResolvedValue({ due: true, features_offered: [] });
+		await maybeOpenPulseFeedback(() => false);
+		expect(apiModule.pulseContext).not.toHaveBeenCalled();
+		expect(pulseFeedbackOpen.value).toBe(false);
+	});
+
+	it("does not open when the person starts typing while the check is in flight", async () => {
+		let idle = true;
+		apiModule.pulseContext.mockImplementation(async () => {
+			idle = false; // focus lands in the composer during the request
+			return { due: true, features_offered: [] };
+		});
+		await maybeOpenPulseFeedback(() => idle);
+		expect(pulseFeedbackOpen.value).toBe(false);
+	});
 });
