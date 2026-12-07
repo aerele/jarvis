@@ -95,6 +95,25 @@ def connected_apps() -> list[dict]:
 	]
 
 
+def connect_rows(app_keys: list) -> list[dict]:
+	"""BLD-4 (U22): the apps in ``app_keys`` the session user cannot use yet, as
+	``[{connector, label, ready: False}]`` for a confirm card. ``connector`` is the app KEY
+	(the same one an agent's list and ``list_my_apps`` use), never a connector row name, so the
+	card never names another person's connection. Readiness is the caller's own
+	(``connected_apps``). It never raises: a card that cannot read the connectors shows none."""
+	wanted = list(dict.fromkeys(k for k in app_keys or [] if isinstance(k, str) and k))[:MAX_APPS]
+	if not wanted:
+		return []
+	try:
+		ready = {app["key"] for app in connected_apps()}
+		missing = [k for k in wanted if k not in ready]
+		names = labels(missing)
+	except Exception:
+		frappe.log_error(title="jarvis.agent_apps.connect_rows", message=frappe.get_traceback())
+		return []
+	return [{"connector": k, "label": names[k], "ready": False} for k in missing]
+
+
 def agent_scope(agent: str | None) -> set[str] | None:
 	"""The keys the agent ``agent`` (row name) may use, or None when no list applies (a
 	legacy Custom agent: its picks decide, in the broker). An agent that cannot be found

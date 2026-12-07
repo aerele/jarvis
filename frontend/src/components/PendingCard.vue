@@ -15,7 +15,7 @@
 // structural change) first, then ONE warning line from the trial; a verb's
 // consequence line; and on a sensitive card the record in full (a ``multiline``
 // value in its own block, an update's ``lines`` diff beside the full texts).
-import { computed, getCurrentInstance, ref } from "vue";
+import { computed, defineAsyncComponent, getCurrentInstance, ref } from "vue";
 import { Badge, Button, Checkbox, ErrorMessage } from "frappe-ui";
 import * as agentsApi from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
@@ -29,6 +29,9 @@ import {
 } from "@/lib/actionSummary";
 import PlanOutline from "./PlanOutline.vue";
 import SiteLoginDialog from "@/pages/agents/components/SiteLoginDialog.vue";
+
+// BLD-4: loaded only for a card that needs an app (it reads the shell store).
+const PendingCardConnect = defineAsyncComponent(() => import("./PendingCardConnect.vue"));
 
 const props = defineProps({
 	card: { type: Object, required: true },
@@ -768,6 +771,7 @@ function tableNote(t) {
 					</li>
 				</ul>
 			</template>
+			<PendingCardConnect v-if="card.connect?.length" :connect="card.connect" />
 			<template v-if="card.tools.changed">
 				<!-- A level (Amendments 15): its label and plain lines, never tool names.
 				     The level fully determines the tools, and the call carries the level. -->
@@ -992,6 +996,7 @@ function tableNote(t) {
 			<ol class="jv-pcard-list">
 				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
 			</ol>
+			<PendingCardConnect v-if="card.connect?.length" :connect="card.connect" />
 			<ul v-if="card.will.length" class="jv-pcard-list">
 				<li v-for="(w, i) in card.will" :key="'wl' + i">{{ w }}</li>
 			</ul>
