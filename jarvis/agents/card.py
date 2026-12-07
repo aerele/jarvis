@@ -223,6 +223,8 @@ def _build(row, user: str, extras: dict) -> dict:
 				**_group_fields(row, is_owner),
 			},
 			"is_owner": is_owner,
+			# TPL-2 left: "Made from <template>", the owner's only; None when not made from one.
+			"made_from": extras["made_from"].get(row.name),
 			# BLD-1: a draft is seen by its owner only ("Draft, only you"; Go live).
 			"draft": bool(cint(row.get("is_draft"))),
 			# BLD-5: the guided test, the owner's only (questions, expected answers, marks).
@@ -334,6 +336,34 @@ def _extras(rows: list, user: str) -> dict:
 		"threads": _threads(ids, user),
 		"computer_available": _computer_available(rows),
 		"web": _web_available(rows),
+		"made_from": _made_from(rows, user),
+	}
+
+
+def _made_from(rows: list, user: str) -> dict:
+	"""``{agent row name: {name, version}}`` for the caller's OWN agents made from a site template
+	(the stamp ``template_id`` / ``template_version``), one query for every row. ``name`` is the
+	template's name while the caller can still read it, else "": a deleted or unshared template
+	never gives its name away. Display only; a template change never changes the agent."""
+	stamped = {r.name: r for r in rows if r.owner == user and r.get("template_id")}
+	if not stamped:
+		return {}
+	from jarvis.agents.site_templates import sharing  # lazy: sharing reads the agent access rules
+
+	table = frappe.qb.DocType(sharing.TEMPLATE)
+	ids = sorted({r.template_id for r in stamped.values()})
+	# system context: the caller cannot read a template that was unshared; ``row_allows`` decides
+	# whether its name may be shown, and nothing else of the row is returned.
+	found = (
+		frappe.qb.from_(table)
+		.select(table.template_id, table.template_name, table.name, table.owner, table.visibility)
+		.where(table.template_id.isin(ids))
+		.run(as_dict=True)
+	)
+	names = {f.template_id: f.template_name for f in found if sharing.row_allows(f, user)}
+	return {
+		name: {"name": names.get(r.template_id, ""), "version": cint(r.get("template_version"))}
+		for name, r in stamped.items()
 	}
 
 

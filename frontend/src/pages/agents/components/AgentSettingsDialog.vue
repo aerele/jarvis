@@ -69,6 +69,14 @@
 								{{ agent.agent_name }}
 							</p>
 						</div>
+						<!-- Provenance, read only. The server sends it to the owner only. Same label and
+						     value block as the read-only Name above. -->
+						<div v-if="madeFrom" class="flex flex-col gap-1.5">
+							<span class="text-xs text-ink-gray-7">Made from</span>
+							<p data-made-from class="text-p-base text-ink-gray-9">
+								{{ madeFrom }}
+							</p>
+						</div>
 						<FormControl
 							v-if="editable"
 							type="textarea"
@@ -990,6 +998,14 @@ const showFooter = computed(() => editable.value && SAVED_TABS.includes(activeKe
 const modelLabel = computed(
 	() => modelOptions.value.find((o) => o.value === draft.model_ref)?.label || "",
 );
+// "Made from <template>": the name and the version it was made at. The server sends the name
+// only while the owner can still read the template; a gone or unshared one says so in plain words.
+const madeFrom = computed(() => {
+	const m = props.agent.made_from;
+	if (!m) return "";
+	const version = m.version > 0 ? ` (version ${m.version})` : "";
+	return m.name ? `${m.name}${version}` : `A template you can no longer open${version}`;
+});
 // Discard: the draft goes back to the stored agent.
 function discard() {
 	Object.assign(draft, fromAgent(props.agent));
