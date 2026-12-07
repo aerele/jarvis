@@ -337,3 +337,218 @@ def _json(value) -> dict:
 	except (TypeError, ValueError):
 		return {}
 	return parsed if isinstance(parsed, dict) else {}
+
+
+# --------------------------------------------------------------------------- #
+# The one-line hint: tells the model its session lost (or summarised) earlier turns,
+# so it reaches for get_conversation_history instead of guessing. Fixed strings only.
+# --------------------------------------------------------------------------- #
+
+HINT_EMPTY = (
+	"Earlier messages of this chat are not in your context. If the user refers to them, call "
+	"jarvis__get_conversation_history (if it is unavailable, ask the user)."
+)
+HINT_COMPACTED = (
+	"Older turns of this chat were summarised. For an exact earlier detail, call "
+	"jarvis__get_conversation_history (if it is unavailable, ask the user)."
+)
+# Both prefixes are in hooks.persistent_cache_keys, so the watchdog's cache clear keeps them.
+HINT_KEY = "jarvis:history_hint:"
+COMPACTED_KEY = "jarvis:history_compacted:"
+MARK_TTL_S = 30 * 86400
+# The session read the hint checks (also the pre-send watermark read): wide enough that a
+# compaction followed by a few tool messages is still in view.
+SESSION_READ_LIMIT = 10
+HINT_FLAG = "jarvis_history_hint_enabled"
+HINT_FAILED = "jarvis.chat.history_recall.hint_failed"
+
+
+def hint_enabled() -> bool:
+	"""On unless the site config sets ``jarvis_history_hint_enabled`` to an explicit off value
+	(the same reading as the pump switch: absent means on)."""
+	from jarvis.chat.pump import _pump_flag_explicit_off
+
+	return not _pump_flag_explicit_off(frappe.conf.get(HINT_FLAG))
+
+
+def plan_hint(
+	conversation: str, session_key: str, messages, seed_message: str, *, path: str, run_id: str = ""
+) -> tuple[str, dict]:
+	"""``(hint, marks)`` for one turn, from the session read taken before the send.
+
+	``messages`` is that read (None when it failed: no hint). ``seed_message`` is the turn's
+	own user row: only rows before it count. ``marks`` is stored by :func:`store_marks` once
+	the send is accepted. Never raises: any failure means no hint."""
+	try:
+		if messages is None or not session_key or not hint_enabled():
+			return "", {}
+		entries = [m for m in messages if isinstance(m, dict)]
+		lines: list[str] = []
+		marks: dict = {}
+		if messages == []:  # the locked empty predicate (spike S(e): 9.3 and 11.10)
+			seed_seq = frappe.db.get_value(MSG, seed_message, "seq") if seed_message else None
+			if seed_seq is not None and _has_answered_history(conversation, int(seed_seq)):
+				token = _session_token(session_key)
+				if _get_mark(HINT_KEY + conversation) == token:
+					_log("suppressed", path, run_id, conversation)
+				else:
+					lines.append(HINT_EMPTY)
+					marks["hint"] = token
+		compaction = _newest_compaction_id(entries)
+		if compaction and _get_mark(COMPACTED_KEY + conversation) != compaction:
+			lines.append(HINT_COMPACTED)
+			marks["compacted"] = compaction
+		return " ".join(lines), marks
+	except Exception:
+		frappe.log_error(title=HINT_FAILED, message=frappe.get_traceback())
+		return "", {}
+
+
+def apply_hint(
+	message: str,
+	split,
+	conversation: str,
+	session_key: str,
+	messages,
+	seed_message: str,
+	*,
+	path: str,
+	run_id: str = "",
+) -> tuple[str, dict]:
+	"""Plan and place this turn's hint: ``(message to send, marks to store once the send is
+	accepted)``. Logs ``kind=empty`` / ``kind=compacted`` only for a line actually placed,
+	``kind=unplaced`` when a planned line could not be placed (then no marks)."""
+	if split is None:
+		return message, {}
+	hint, marks = plan_hint(conversation, session_key, messages, seed_message, path=path, run_id=run_id)
+	if not hint:
+		return message, {}
+	sent = place_hint(message, split, hint)
+	if sent == message:
+		_log("unplaced", path, run_id, conversation)
+		return message, {}
+	for mark, kind in (("hint", "empty"), ("compacted", "compacted")):
+		if mark in marks:
+			_log(kind, path, run_id, conversation)
+	return sent, marks
+
+
+def _log(kind: str, path: str, run_id: str, conversation: str) -> None:
+	"""One INFO line per decision (no session key, no content). Runbook: more than one
+	``kind=empty`` line per conversation per day means the repeat guard is not holding."""
+	from jarvis.chat import latency
+
+	try:
+		latency.get_logger().info(
+			f"history_hint kind={kind} path={path} run_id={run_id or '-'} conversation={conversation}"
+		)
+	except Exception:
+		pass
+
+
+def place_hint(message: str, split, hint: str) -> str:
+	"""``message`` with ``hint`` on its own line after the ``[Context:]`` bracket, or
+	``message`` unchanged when there is no hint or no safe split. ``split`` is the raw
+	``(head, rest)`` pair ``assemble_prompt`` kept; each part is cleaned the way the whole
+	message was, and used only when they join back to exactly ``message``."""
+	if not hint:
+		return message
+	try:
+		from jarvis.chat import directive_filter
+
+		raw_head, raw_rest = split or (None, None)
+		if raw_head is None:
+			return message
+		head, rest = directive_filter.clean_added(raw_head), directive_filter.clean_added(raw_rest)
+		if head + rest != message:
+			return message
+		return directive_filter.assert_clean(head + "\n\n" + hint + rest)
+	except Exception:
+		frappe.log_error(title=HINT_FAILED, message=frappe.get_traceback())
+		return message
+
+
+def store_marks(conversation: str, marks) -> None:
+	"""After the send was accepted: remember what was hinted so the next turn does not
+	repeat it. Best-effort; losing a mark costs at most one repeated line."""
+	if not conversation or not isinstance(marks, dict) or not marks:
+		return
+	try:
+		if marks.get("hint"):
+			_set_mark(HINT_KEY + conversation, str(marks["hint"]))
+		if marks.get("compacted"):
+			_set_mark(COMPACTED_KEY + conversation, str(marks["compacted"]))
+	except Exception:
+		frappe.log_error(title=HINT_FAILED, message=frappe.get_traceback())
+
+
+def _has_answered_history(conversation: str, below_seq: int) -> bool:
+	"""Whether a person's message (origin blank, human or delegated) was answered (a finished,
+	non-error, non-empty reply after it), before ``below_seq``. The reply's bound covers both:
+	a reply below ``below_seq`` after the first person's message."""
+	from frappe.query_builder.functions import IfNull, Min
+
+	m = frappe.qb.DocType(MSG)
+	first = (
+		frappe.qb.from_(m)
+		.select(Min(m.seq))
+		.where(
+			(m.conversation == conversation)
+			& (m.role == "user")
+			& (m.hidden == 0)
+			& (IfNull(m.origin, "").isin(["", "human", "delegated"]))
+		)
+		.run()
+	)
+	first_seq = first[0][0] if first else None
+	if first_seq is None:
+		return False
+	return bool(
+		frappe.qb.from_(m)
+		.select(m.name)
+		.where(
+			(m.conversation == conversation)
+			& (m.role == "assistant")
+			& (m.hidden == 0)
+			& (m.streaming == 0)
+			& (IfNull(m.error, "") == "")
+			& (IfNull(m.content, "") != "")
+			& (m.seq > first_seq)
+			& (m.seq < below_seq)
+		)
+		.limit(1)
+		.run()
+	)
+
+
+def _newest_compaction_id(entries: list) -> str:
+	try:
+		from jarvis.chat.runtime_profile import get_profile
+
+		key = get_profile().message_metadata_key
+	except Exception:
+		key = "__openclaw"  # the runtime's metadata key on every supported version
+	for entry in reversed(entries):
+		meta = entry.get(key) or entry.get("__openclaw") or {}
+		if isinstance(meta, dict) and meta.get("kind") == "compaction" and meta.get("id"):
+			return str(meta["id"])[:200]
+	return ""
+
+
+def _session_token(session_key: str) -> str:
+	import hashlib
+
+	return hashlib.sha1(session_key.encode()).hexdigest()
+
+
+def _get_mark(key: str) -> str | None:
+	cache = frappe.cache()
+	raw = cache.get(cache.make_key(key))
+	if raw is None:
+		return None
+	return raw.decode() if isinstance(raw, bytes) else str(raw)
+
+
+def _set_mark(key: str, value: str) -> None:
+	cache = frappe.cache()
+	cache.set(cache.make_key(key), value, ex=MARK_TTL_S)

@@ -1778,6 +1778,69 @@ class TestTerminalBeforeAckPoll(_PipelineCase):
 		self.assertEqual(self._state(rid), "dispatching")
 		self.assertIn(rid, ctx.pending_acks)
 
+	def test_a_won_ack_stores_the_history_hint_marks(self):
+		from jarvis.chat import history_recall
+
+		rid = "pmp_ack_hint"
+		ctx, rs = self._dispatching(rid)
+		marks = {"hint": "tok", "compacted": "cmp-1"}
+		pa = pump._PendingAck(fut=None, deadline=0, rs=rs, drained_note_ids=None, history_marks=marks)
+		with patch.object(history_recall, "store_marks") as store:
+			pump._on_ack_success(ctx, pa, {"payload": {"runId": rid}})
+		store.assert_called_once_with(rs.conversation, marks)
+
+	def test_marks_in_the_dispatch_payload_reach_the_store_on_an_accepted_send(self):
+		# End to end from the prepare handoff: dispatch_payload JSON -> _load_dispatch ->
+		# _PendingAck -> _on_ack_success. A key _load_dispatch drops never reaches the store.
+		from jarvis.chat import history_recall
+
+		conv = self._mk_conv()
+		rid = "pmp_ack_hint_e2e"
+		seed = self._mk_msg(conv)
+		amsg = self._mk_msg(conv, role="assistant", content="", streaming=1)
+		marks = {"hint": "tok", "compacted": "cmp-1"}
+		self._mk_turn(
+			conv,
+			rid,
+			seed,
+			"ready",
+			version=2,
+			reserved=1,
+			assistant_message=amsg,
+			ready_at=frappe.utils.now(),
+			dispatch_payload=json.dumps(
+				{"session_key": f"sess-{rid}", "message": "hi", "history_marks": marks}
+			),
+		)
+		double = self._double()
+		ctx = self._make_ctx(self._deps(double=double))
+		with patch.object(history_recall, "store_marks") as store:
+			pump._dispatch_ready(ctx)
+			self._pump_until(ctx, lambda: store.called or self._state(rid) not in ("ready", "dispatching"))
+		store.assert_called_once_with(conv, marks)
+
+	def test_load_dispatch_keeps_only_dict_marks(self):
+		row = {"dispatch_payload": json.dumps({"session_key": "s", "history_marks": {"hint": "t"}})}
+		self.assertEqual(pump._load_dispatch(row)["history_marks"], {"hint": "t"})
+		for bad in (None, "x", ["hint"]):
+			row = {"dispatch_payload": json.dumps({"session_key": "s", "history_marks": bad})}
+			self.assertEqual(pump._load_dispatch(row)["history_marks"], {})
+		self.assertEqual(pump._load_dispatch({})["history_marks"], {})
+
+	def test_a_lost_ack_cas_stores_no_marks(self):
+		from jarvis.chat import history_recall
+
+		rid = "pmp_ack_hint_lost"
+		ctx, rs = self._dispatching(rid)
+		pa = pump._PendingAck(fut=None, deadline=0, rs=rs, drained_note_ids=None, history_marks={"hint": "t"})
+		with (
+			patch.object(pump.ts, "mark_streaming", return_value=False),
+			patch.object(pump, "_epoch_lost", return_value=False),
+			patch.object(history_recall, "store_marks") as store,
+		):
+			pump._on_ack_success(ctx, pa, {"payload": {"runId": rid}})
+		store.assert_not_called()
+
 
 class TestRedispatchKeyAcrossAHandOff(_PipelineCase):
 	"""A hop that takes over a re-sent turn must re-attach its lane under the key the
