@@ -186,6 +186,18 @@ def get_or_create_user_settings(user: str):
 			# row, but a plain read stays on this transaction's snapshot, taken
 			# before the winner committed, and finds nothing ("not found"). Read
 			# the winner's row with a locking read, which sees the latest commit.
+			#
+			# The lock: an exclusive lock on the caller's own settings row (primary key
+			# and ``user`` index) until this transaction commits or rolls back. It is
+			# taken only on this lost-race path; any writer to the row would lock it
+			# anyway, and plain reads do not wait on it. Accepted risk: the failed
+			# duplicate INSERT leaves a shared lock on that index record, so two
+			# simultaneous losers of the same race (a three-way race on one user) can
+			# both ask to upgrade it and one gets a deadlock (1213). That is a write
+			# conflict for ``replay_on_conflict`` below, replayed when it is safe and
+			# re-raised otherwise, which is no worse than the "not found" it replaces.
+			# A shared locking read would avoid it, but ``get_doc`` has no shared mode
+			# and a plain read after it would hit the old snapshot again.
 			name = frappe.db.get_value(USER_SETTINGS, {"user": user}, "name", for_update=True)
 			return frappe.get_doc(USER_SETTINGS, name or user, for_update=True)
 
