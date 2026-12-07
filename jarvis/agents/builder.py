@@ -2016,7 +2016,35 @@ def agent_card_of(doc, stored=None, call: dict | None = None) -> dict:
 			"changed": changed("instructions"),
 			"text": after["instructions"] if changed("instructions") else "",
 		},
+		**_connect_part(after["apps"]),
 	}
+
+
+def _connect_part(app_keys: list) -> dict:
+	"""BLD-4 (U22): ``{"connect": [{connector, label, ready}]}`` for the apps a card needs that the
+	person has not connected yet, else nothing (the key is absent). The SPA draws a Connect
+	button for each and flips ``ready`` when they finish; Telegram says to connect in Jarvis."""
+	rows = agent_apps.connect_rows(app_keys)
+	return {"connect": rows} if rows else {}
+
+
+def _routine_app_keys(values: dict, steps: list[dict]) -> list[str]:
+	"""The apps a routine needs: each app step's ``app`` and an app event start's ``app``."""
+	keys = [
+		_json_app(row.get("params_json")) for row in steps if str(row.get("step") or "").startswith("app.")
+	]
+	if values.get("trigger_type") == "app_event":
+		keys.append(_json_app(values.get("trigger_config")))
+	return keys
+
+
+def _json_app(text) -> str | None:
+	"""The ``app`` key in a stored params or trigger text, None when there is none."""
+	try:
+		data = json.loads(text or "{}")
+	except (TypeError, ValueError):
+		return None
+	return data.get("app") if isinstance(data, dict) else None
 
 
 def _section(is_changed: bool, count: int, **lists) -> dict:
@@ -2158,6 +2186,7 @@ def _routine_card(user: str, call: dict) -> dict:
 		"max_items": MAX_ITEMS,
 		"max_model_calls": MAX_MODEL_CALLS,
 		"enabled": False,
+		**_connect_part(_routine_app_keys(values, draft["steps"])),
 	}
 
 

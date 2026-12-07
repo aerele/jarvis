@@ -138,3 +138,29 @@ describe("phone PendingCard: the round-2 card parts", () => {
 		expect(w.find(".jv-pc-rec .jv-pc-table td").text()).toBe("a⟦U+000D⟧b");
 	});
 });
+
+describe("phone PendingCard: BLD-4 apps still to connect", () => {
+	const routine = (extra) => ({
+		kind: "routine",
+		action: "create",
+		title: "Mail follow-up",
+		agent_name: "Helper",
+		trigger: { type: "manual", text: "When you run it" },
+		steps: ["Read the mail"],
+		will: [],
+		...extra,
+	});
+
+	it("says to connect the app in Jarvis, with no button", () => {
+		const connect = [{ connector: "slack", label: "Slack", ready: false }];
+		const w = mount(PwaPendingCard, { props: { card: routine({ connect }) } });
+		expect(w.text()).toContain("Needs Slack");
+		expect(w.text()).toContain("Connect it in Jarvis");
+		expect(w.find("button").exists()).toBe(false);
+	});
+
+	it("says nothing when there is no list", () => {
+		const w = mount(PwaPendingCard, { props: { card: routine({}) } });
+		expect(w.text()).not.toContain("Needs");
+	});
+});

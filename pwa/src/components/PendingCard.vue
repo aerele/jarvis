@@ -35,6 +35,13 @@ const props = defineProps({
 	details: { type: String, default: "" },
 });
 
+// BLD-4: the apps a builder card needs that are not connected yet (server: card.connect).
+const needsApps = computed(() =>
+	(props.card.connect || [])
+		.filter((c) => !c.ready)
+		.map((c) => c.label)
+		.join(", ")
+);
 const sentence = computed(() => (props.card.kind === "verb" ? verbSentence(props.card) : ""));
 const banner = computed(() => cardBannerOf(props.card));
 // An update card's diff line for this label (the routine card shows it there, not twice).
@@ -622,6 +629,11 @@ function tableNote(t) {
 					</li>
 				</ul>
 			</template>
+			<!-- BLD-4: the phone has no Connect button; it says where to connect. -->
+			<div v-if="needsApps" class="jv-pc-kv">
+				<span>Needs {{ needsApps }}</span
+				><b>Connect it in Jarvis</b>
+			</div>
 			<template v-if="card.tools.changed">
 				<!-- A level (Amendments 15): its label and plain lines, never tool names.
 				     The level fully determines the tools, and the call carries the level. -->
@@ -843,6 +855,11 @@ function tableNote(t) {
 			<ol class="jv-pc-list">
 				<li v-for="(s, i) in card.steps" :key="'st' + i">{{ s }}</li>
 			</ol>
+			<!-- BLD-4: the phone has no Connect button; it says where to connect. -->
+			<div v-if="needsApps" class="jv-pc-kv">
+				<span>Needs {{ needsApps }}</span
+				><b>Connect it in Jarvis</b>
+			</div>
 			<ul v-if="card.will.length" class="jv-pc-list">
 				<li v-for="(w, i) in card.will" :key="'wl' + i">{{ w }}</li>
 			</ul>

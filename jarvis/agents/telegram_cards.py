@@ -236,6 +236,14 @@ def self_card_text(card) -> str:
 			)
 	if card.get("text"):
 		lines.append(html.escape(str(card["text"])))
+	needs = [
+		str(c.get("label") or "")
+		for c in card.get("connect") or []
+		if isinstance(c, dict) and not c.get("ready")
+	]
+	if any(needs):
+		# BLD-4: Telegram has no Connect button; the person connects the app in Jarvis.
+		lines.append(f"Needs {html.escape(', '.join(n for n in needs if n))}: connect it in Jarvis.")
 	text = "\n".join(line for line in lines if line)
 	return text if text and len(text) <= MAX_TEXT else ""
 
