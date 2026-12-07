@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from frappe import _
 
 from jarvis.agents import calculations, checks
-from jarvis.agents.steps import CONTEXT, StepContext, StepError, plain, plan
+from jarvis.agents.steps import StepContext, StepError, plain, plan
 
 LOOKUP_PAGE = 200
 TOO_MANY = "There are too many {0} records with these codes. Narrow the items first."
@@ -232,9 +232,10 @@ def _longer_named(ctx: StepContext, doctype: str, fields: tuple, text: str, foun
 	break ("acme corporation" for "Acme"). Only records the run person can read are asked for (a
 	``like`` on the name fields, at most ``MAX_LONGER``); a page that may be cut counts as a yes, so
 	the item asks instead of guessing. No raw text (a start without outside text) means no."""
+	from jarvis.agents.outside_text import raw_text
 	from jarvis.agents.site_templates import strip
 
-	outside = (ctx.state.get(CONTEXT) or {}).get("data")
+	outside = raw_text(ctx.state)
 	stem = re.split(r"[%_\\]", text)[0]
 	if outside is None or not stem:
 		return False

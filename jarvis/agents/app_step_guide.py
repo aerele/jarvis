@@ -120,6 +120,15 @@ GUIDE = {
 		"tell the person to open the routine, How it starts, and pick the app. Never say the agent "
 		"may not handle e-mail: this routine does not send any."
 	),
+	"read_app": (
+		"app.read {app, action, fields} reads ONE action of an app on the agent's list (copy app and "
+		"action exactly from list_connector_actions; only an action that does not change anything). "
+		"args are fixed values; args_from {app argument: key} takes a plain id from the ONE item of "
+		"input_from (for example the mail id in context.data). items is the dot path of the list in "
+		"the answer, else the answer is one item. fields: the keys it keeps, each text cut at "
+		"max_chars. Its output is text from outside, so a write after it always asks; read it with "
+		"think.json and found_in_text like context.data. It never changes the app."
+	),
 	"by_itself": (
 		"It asks first on a card. Offer to remove that question only when the person asks for no "
 		"confirm. It is the person's answer, never yours: in the agent's own chat, call save_routine "

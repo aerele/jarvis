@@ -1389,7 +1389,9 @@ GUIDE_STEPS = (
 	"works on; name_from and to_from are fields of the records an erp.list or erp.get found (never "
 	"of a think answer); fields are what it sets from each item; defaults are fixed values. "
 	"notify.owner {template, body_from} tells the person who made the routine: body_from is "
-	"'out.key' of an earlier step's text. Each step may have out (its name) and label."
+	"'out.key' of an earlier step's text. app.read {app, action, fields, args, input_from, "
+	"args_from, items} reads ONE read-only action of an app on the agent's list: see outside_text. "
+	"Each step may have out (its name) and label."
 )
 # The step library after STEP-1, STEP-2 and STEP-4 (design 1d, 1e, 1i): plain, a few lines each.
 GUIDE_NEW_STEPS = (

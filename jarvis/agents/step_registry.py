@@ -174,6 +174,24 @@ STEPS: dict[str, StepSpec] = {
 			"list",
 		),
 		StepSpec(
+			"app.read",
+			"fetch",
+			"Read an app",
+			_params(
+				("app", "action", "fields"),
+				app=_STR,
+				action=_STR,
+				args=_OBJ,
+				input_from=_STR,
+				args_from=_OBJ,
+				items=_STR,
+				fields=_STRS,
+				max_chars=_INT,
+			),
+			"list",
+			tools=("call_connector",),
+		),
+		StepSpec(
 			"erp.create_draft",
 			"commit",
 			"Create drafts",
@@ -285,11 +303,13 @@ def ordered(rows) -> list:
 	return sorted(rows or [], key=lambda r: (int(r.get("step_no") or 0), int(r.get("idx") or 0)))
 
 
-def check_steps(rows, *, agent: str) -> None:
+def check_steps(rows, *, agent: str, owner: str | None = None) -> None:
 	"""Refuse a step list a routine cannot run, with plain sentences: a vague write step
 	(``VagueSteps``, every question at once), an unknown or retired step type, bad params, an
-	input that no earlier step makes, a read or think step after a write, or a tool that is
-	not on ``agent``'s tool list."""
+	input that no earlier step makes, a read or think step after a write, a tool that is not on
+	``agent``'s tool list, or an app step whose app is not on the agent's list. ``owner``: the
+	person who saves the routine; only then is the app step's connection and action checked
+	(``steps.app.check_agent``), never at a run's start (the run checks it itself)."""
 	rows = ordered(rows)
 	check_shape(rows)
 	level, picked = _agent_level_and_tools(agent)
@@ -297,6 +317,10 @@ def check_steps(rows, *, agent: str) -> None:
 		missing = [t for t in step_tools(row) if t not in picked]
 		if missing:
 			frappe.throw(missing_tools_sentence(level, missing, n))
+		if row.get("step") == "app.read":
+			from jarvis.agents.steps import app
+
+			app.check_agent(n, params_of(row), agent, owner)
 
 
 def check_shape(rows) -> None:
@@ -340,6 +364,10 @@ def check_shape(rows) -> None:
 			_check_notice_key(n, params, rows[: n - 1])
 		if step.name == "code.method":
 			_check_calculation(n, params, rows[: n - 1])
+		if step.name == "app.read":
+			from jarvis.agents.steps import app
+
+			app.check_shape(n, params, rows[: n - 1])
 		if step.writes:
 			_check_chain(n, step.name, params, rows[: n - 1])
 		if params.get("rows") is not None:
@@ -592,6 +620,9 @@ def item_source(rows_before: list, ref) -> dict:
 			return {"keys": None, "root": None, "label": label}
 		root = {"no": no, "doctype": params.get("doctype"), "fields": fields}
 		return {"keys": fields, "root": root, "label": label}
+	if step == "app.read":
+		# The kept fields are the keys; an app's answer is no record of the site (no root).
+		return {"keys": None if key else set(_strings(params.get("fields"))), "root": None, "label": label}
 	if step in CHECK_STEPS and not key:
 		return {**item_source(rows_before[: no - 1], params.get("input_from")), "label": label}
 	if step == "code.method" and not key:
@@ -1108,7 +1139,7 @@ def _text_fed(rows_before: list, ref) -> bool:
 		if found is None:
 			return False
 		step = found[1].get("step")
-		if step in FETCH_STEPS:
+		if step in FETCH_STEPS or step in OUTSIDE_STEPS:
 			return True
 		if step == "think.json":
 			return FOUND_RULE in ((params_of(found[1]) or {}).get("validators") or [])
@@ -1125,6 +1156,8 @@ def _context_only(rows_before: list, ref) -> bool:
 		if head == CONTEXT:
 			return key not in TRUSTED_CONTEXT_KEYS
 		found = _producer_row(rows_before, head)
+		if found is not None and found[1].get("step") in OUTSIDE_STEPS:
+			return True  # an app's answer is text from outside too (``outside_text.raw_text``)
 		if found is None or found[1].get("step") not in CHECK_STEPS:
 			return False
 		ref = (params_of(found[1]) or {}).get("input_from")
@@ -1138,6 +1171,13 @@ OUTSIDE_STEPS = ("app.read",)
 OUTSIDE_CONTEXT_KEYS = ("data",)
 # The starts whose context can carry outside text, so the whole context (key "") may hold it.
 OUTSIDE_STARTS = ("webhook", "app_event")
+
+
+def is_app_read(rows: list, ref) -> bool:
+	"""True when ``ref`` (an output name, no key) is the answer of an ``app.read`` step: each of its
+	items is a text from outside by itself (a think step per item judges against that item)."""
+	found = _producer_row(rows, ref or "")
+	return found is not None and found[1].get("step") in OUTSIDE_STEPS
 
 
 def outside_fed(rows: list, ref, start: str | None = None) -> bool:
