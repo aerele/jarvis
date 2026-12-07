@@ -21,6 +21,7 @@ from jarvis.payment_calendar.v2 import constants, formats, payload
 from jarvis.tests._frappe_local import patch_local
 from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 from jarvis.tests.pcal_v2_api_case import V2ApiCase
+from jarvis.tests.pcal_v2_fixtures import V2Fixtures
 from jarvis.tests.pcal_v2_majors import current_major, major_only
 from jarvis.tests.pcal_v2_mask_fixtures import MaskFixtures
 from jarvis.tests.pcal_v2_open_fixtures import freeze_site_time
@@ -323,8 +324,6 @@ class TestContextMasks(V2ApiCase, TestCase):
 		self.addCleanup(frappe.db.rollback, save_point="pcal_v2_context_masks")
 
 	def test_fixture_imports_resolve(self):
-		from jarvis.tests.pcal_v2_fixtures import V2Fixtures
-
 		self.assertIsInstance(self.fx, V2Fixtures)
 
 	@major_only("16", pair="single:v15 has no native masks")

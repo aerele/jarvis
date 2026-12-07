@@ -404,8 +404,6 @@ class TestKeyListLedger(V2ApiCase, TestCase):
 			frappe.cache.delete(key)
 
 	def test_restricted_list_per_user_and_fingerprint(self):
-		from jarvis.payment_calendar.v2 import restricted
-
 		args = validate("get_list", company=self.company, kind="overdue_and_today", side="receivable")
 		with patch.object(restricted, "fingerprint", side_effect=("first", "second", "first")):
 			first = restricted._result_key(self.gate, "get_list", args, TODAY)
