@@ -36,6 +36,10 @@ _NOT_SETTABLE = (
 	"next_run_at",
 	"needs_fix",
 	"failed_runs",
+	# Raised only by the owner's own answer (``set_apps_by_itself``), never by a values dict:
+	# not from the builder, a template, a copy or a model's arguments.
+	"apps_by_itself",
+	"outside_seen_json",
 )
 
 
@@ -91,6 +95,19 @@ def set_enabled(name: str, enabled: bool, *, owner: str) -> None:
 	``validate`` saves every new routine off and the role row is read-only."""
 	doc = _owned(name, owner)
 	doc.enabled = 1 if cint(enabled) else 0
+	doc.flags.from_agents_api = True
+	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
+	doc.save(ignore_permissions=True)
+
+
+def set_apps_by_itself(name: str, value: bool, *, owner: str) -> None:
+	"""Let the owner's routine make changes that follow outside text with no question (``True``),
+	or ask again (``False``). The only path that can raise it: call it only from the owner's own
+	confirm (a card in the agent's chat, or the routine's screen), never from tool input. The
+	controller keeps the stored value for every other save and resets it when the steps change."""
+	doc = _owned(name, owner, for_update=True)
+	doc.apps_by_itself = 1 if cint(value) else 0
+	doc.flags.apps_by_itself_confirmed = True
 	doc.flags.from_agents_api = True
 	# system context: owner checked by the caller and again by _owned; Jarvis User has no write role on purpose
 	doc.save(ignore_permissions=True)

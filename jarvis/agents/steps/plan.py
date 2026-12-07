@@ -197,7 +197,12 @@ def field_labels(doctype: str | None, keys) -> dict:
 
 def entry_labels(entries: list[dict]) -> dict:
 	"""Labels for every key the changes show (``shown``), from each change's record type."""
-	out = {"change": _("Change"), "subject": _("Subject"), "text": _("Text")}
+	out = {
+		"change": _("Change"),
+		"subject": _("Subject"),
+		"text": _("Text"),
+		"from_outside": _("Came from outside text"),
+	}
 	for entry in entries:
 		doctype = (entry.get("args") or {}).get("doctype")
 		keys = [k for k in entry.get("shown") or {} if k not in out]
@@ -302,8 +307,15 @@ def build(ctx: StepContext) -> list[dict]:
 	entries: list[dict] = []
 	over = 0
 	chains = chain_outs(ctx.state)
+	from jarvis.agents import outside_text
+
+	words = None  # where outside text came from, found once the first write step follows it
 	for row in write_rows(ctx.state, ctx.step_no):
 		no, params = int(row["step_no"]), _params(row)
+		outside = None
+		if outside_text.fed(ctx.state, row):
+			words = words or outside_text.source_words(ctx.state, ctx.routine)
+			outside = outside_text.from_words(words)
 		source = source_of(row)
 		src = sources(ctx, source)
 		caps = _caps(row)
@@ -313,6 +325,7 @@ def build(ctx: StepContext) -> list[dict]:
 			pointers = src[i] if src and i < len(src) else []
 			plan = _Item(row["step"], no, params, item, _record_of(ctx, pointers), caps)
 			plan.chains = chains
+			plan.outside = outside
 			plan.names = _origin(ctx, pointers, metas) | _read_of(ctx, source, i)
 			plan.source = _source_check(ctx, pointers, plan.record)
 			entry = plan.build()
@@ -378,6 +391,8 @@ class _Item:
 		self.args: dict = {}
 		# ``{out: doctype}`` of the write steps a value may be chained from (``chain_outs``).
 		self.chains: dict = {}
+		# "from the web call" when this step follows text from outside: the card marks each value.
+		self.outside: str | None = None
 
 	def build(self) -> dict | None:
 		if not isinstance(self.item, dict):
@@ -616,10 +631,18 @@ class _Item:
 			check = {"doctype": self.doctype, "name": target, "modified": None}
 		else:
 			check = {**self.source, "modified": None} if self.source else None
+		shown = {"change": head, **values}
+		if self.outside:
+			# Every value the item brings follows the outside text; only the step's fixed
+			# ``defaults`` are the person's own. Named per value, so the card never says "all fine".
+			fixed = self.params.get("defaults") or {}
+			marked = [k for k in values if k not in fixed]
+			if marked:
+				shown["from_outside"] = f"{', '.join(marked)} ({self.outside})"
 		return {
 			"tool": self.tool,
 			"args": self.args,
-			"shown": {"change": head, **values},
+			"shown": shown,
 			"target": target,
 			"check": check,
 		}

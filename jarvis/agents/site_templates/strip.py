@@ -152,6 +152,10 @@ ROUTINE_RULES = (
 	Rule(("agent", "routine_owner"), STRIP),
 	Rule(("enabled",), STRIP),  # a made routine is saved off
 	Rule(("ask_first",), KEEP),  # forced on at make when the installer is not the maker (S3)
+	# The owner's own allowance for outside text (routine app steps D1) and the web calls already
+	# handled: never in a template, off on every routine made from one (the controller and
+	# ``routine_store`` also refuse them from any values dict).
+	Rule(("apps_by_itself", "outside_seen_json"), STRIP),
 	Rule(("deliver_to_group",), STRIP, "{title}: sending to a Telegram group is left out."),
 	Rule(("needs_fix", "failed_runs", "version", "next_run_at", "trigger_state"), STRIP),
 	Rule(("trigger_type",), KEEP),  # manual, schedule, document_event; other kinds become manual

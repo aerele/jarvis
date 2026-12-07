@@ -13,6 +13,7 @@
   "enabled",
   "deliver_to_group",
   "ask_first",
+  "apps_by_itself",
   "needs_fix",
   "failed_runs",
   "version",
@@ -31,6 +32,7 @@
   "trigger_config",
   "webhook_id",
   "webhook_secret_hash",
+  "outside_seen_json",
   "limits_section",
   "max_items",
   "max_model_calls",
@@ -86,6 +88,15 @@
    "fieldtype": "Check",
    "label": "Ask me before changes",
    "description": "Off: the routine makes its ERP changes by itself, exactly as its saved steps say. On: each run prepares its changes and asks you once (Jarvis and Telegram) before it writes anything."
+  },
+  {
+   "default": "0",
+   "fieldname": "apps_by_itself",
+   "fieldtype": "Check",
+   "label": "Changes from outside text by itself",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Off: a change that follows text from outside (a web call, a message from an app) always asks you first, even when the routine runs by itself. Set only by the owner's own answer on a card or the routine's screen. Never copied, never in a template, and reset to off when the steps change."
   },
   {
    "fieldname": "needs_fix",
@@ -221,6 +232,15 @@
    "description": "Server only: SHA-256 of the web call secret. The secret itself is never kept."
   },
   {
+   "fieldname": "outside_seen_json",
+   "fieldtype": "Long Text",
+   "label": "Outside text already handled",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Server only: the web calls whose text already made a change, so the same text never makes a second draft."
+  },
+  {
    "fieldname": "limits_section",
    "fieldtype": "Section Break",
    "label": "Limits"
@@ -258,7 +278,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 18:00:00.000000",
+ "modified": "2026-12-07 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Jarvis",
  "name": "Jarvis Routine",

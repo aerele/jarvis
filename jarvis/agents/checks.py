@@ -15,8 +15,12 @@ small part of JSON Schema a routine uses: ``type``, ``required``, ``properties``
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 
 MAX_ERRORS = 20
+# ``found_in_text``: every string and number the model answers must be in the text the run
+# started with (a web call's or an app message's ``context.data``), never in another answer.
+FOUND_RULE = "found_in_text"
 # Two numbers are the same amount when they differ by less than half a paisa or cent.
 _AMOUNT_TOLERANCE = 0.005
 # Words that promise a price, a discount or a guarantee nobody approved.
@@ -49,11 +53,13 @@ _TYPES = {
 }
 
 
-def validate(output, schema: dict, validators: list, input_items: list) -> list[str]:
+def validate(output, schema: dict, validators: list, input_items: list, outside_text=None) -> list[str]:
 	"""The errors in ``output``: first the schema shape, then each rule in
 	``validators`` (names from ``RULES``). An empty list means the output may be used.
 	``input_items`` is what the model was given: one item for a step that runs per
-	item, else the whole list."""
+	item, else the whole list. ``outside_text`` is the RAW text the run started with
+	(``context.data``): ``found_in_text`` compares against it and against nothing else, so
+	without it every value fails (it never falls back to the model's input)."""
 	errors = schema_errors(output, schema or {})
 	if errors:
 		return errors[:MAX_ERRORS]
@@ -62,7 +68,10 @@ def validate(output, schema: dict, validators: list, input_items: list) -> list[
 		if rule is None:
 			errors.append(f"unknown check {name}")
 			continue
-		errors.extend(RULES[rule](output, input_items or [], arg, schema or {}))
+		source = [] if rule == FOUND_RULE and outside_text is None else input_items or []
+		if rule == FOUND_RULE and outside_text is not None:
+			source = [outside_text]
+		errors.extend(RULES[rule](output, source, arg, schema or {}))
 	return errors[:MAX_ERRORS]
 
 
@@ -221,6 +230,68 @@ def _names_and_numbers(output, inputs, _arg, _schema) -> list[str]:
 	return errors
 
 
+_NUMBER_TOKEN_RE = re.compile(r"(?<![\w.,-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def _found_in_text(output, outside, _arg, _schema) -> list[str]:
+	"""Every string and number in ``output`` is in the text ``outside`` (``context.data``, its
+	strings and numbers at any depth). A string is found when, read as the portable check reads
+	text (NFKC, hidden characters out, spaces collapsed, case folded: ``strip.fold``), it is part
+	of one text. A number is found when the same number is a whole number in the text
+	("1,200.50" is 1200.5; 2 is not in 2026). Booleans and null say nothing. So the model cannot
+	invent a name, a quantity or a rate: it can only copy what was sent."""
+	from jarvis.agents.site_templates import strip
+
+	texts, numbers = [], set()
+	for value in _scalars(outside):
+		if isinstance(value, str):
+			texts.append(strip.fold(value))
+			for token in _NUMBER_TOKEN_RE.findall(strip.plain_text(value)):
+				_add_number(numbers, token)
+		elif _is_number(value):
+			_add_number(numbers, value)
+	errors = []
+	for path, value in _leaves(output, "output"):
+		if isinstance(value, str):
+			wanted = strip.fold(value)
+			if wanted and not any(wanted in text for text in texts):
+				errors.append(f"{path} {value[:60]!r} is not in the text")
+		elif _is_number(value) and not _in_numbers(numbers, value):
+			errors.append(f"{path} number {value!r} is not in the text")
+	return errors
+
+
+def _add_number(numbers: set, value) -> None:
+	number = _decimal(value)
+	if number is not None:
+		numbers.add(number)
+
+
+def _in_numbers(numbers: set, value) -> bool:
+	number = _decimal(value)
+	return number is not None and number in numbers
+
+
+def _decimal(value) -> Decimal | None:
+	try:
+		number = Decimal(str(value).replace(",", "").strip())
+	except InvalidOperation, ValueError:
+		return None
+	return number.normalize() if number.is_finite() else None
+
+
+def _leaves(value, path):
+	"""Every string and number of ``value`` with its path (dict keys are not values)."""
+	if isinstance(value, dict):
+		for k, v in value.items():
+			yield from _leaves(v, f"{path}.{k}")
+	elif isinstance(value, list):
+		for i, v in enumerate(value):
+			yield from _leaves(v, f"{path}[{i}]")
+	elif isinstance(value, str) or _is_number(value):
+		yield path, value
+
+
 def _foreign_texts(path: str, key: str, value, texts: set) -> list[str]:
 	"""Email-like and name-like values under ``key`` that the input item does not have."""
 	errors = []
@@ -329,4 +400,5 @@ RULES = {
 	"names_and_numbers_from_input": _names_and_numbers,
 	"max_length": _max_length,
 	"no_price_promises": _no_price_promises,
+	FOUND_RULE: _found_in_text,
 }

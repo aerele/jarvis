@@ -43,7 +43,7 @@ READ_ACTIONS = ("list", "runs")
 NO_CARD = ("run", "off", "stop", "ask_first")
 # ``send_to`` (Amendments 29, slice 2): also send each run's message to a registered Telegram
 # group of the agent (``deliver_to`` "group:<title>"), or only to the owner again ("me").
-CARD = ("on", "schedule", "delete", "send_to", "by_itself")
+CARD = ("on", "schedule", "delete", "send_to", "by_itself", "apps_by_itself")
 CHANGE_ACTIONS = NO_CARD + CARD
 MAX_RUNS = 5
 MAX_LIST = 20
@@ -83,6 +83,7 @@ MAIN_ROUTES = {
 	"schedule": MAIN_CHANGE,
 	"ask_first": MAIN_CHANGE,
 	"by_itself": MAIN_CHANGE,
+	"apps_by_itself": MAIN_OTHER,
 	"on": MAIN_ON,
 	"run": MAIN_RUN,
 }
@@ -108,6 +109,14 @@ ASKS_NOW = "Done. From the next change on, this routine asks you once per run be
 # What "runs by itself" means, on the own-chat card and the builder's update card.
 BY_ITSELF_MEANS = "Each run writes exactly what its steps say, with no question."
 BY_ITSELF_NOW = "Done. This routine now makes its changes by itself, exactly as its steps say."
+# ``apps_by_itself`` (routine app steps design D1): a change that follows text from outside (a web
+# call, a message from an app) always asks, until the owner allows it here. Setting it back off
+# needs no card: it only narrows (the routine's screen does that).
+APPS_BY_ITSELF_MEANS = (
+	"A change that follows text from outside (a web call or a message from an app) will run with "
+	"no question. Anyone who can send that text can steer it."
+)
+APPS_BY_ITSELF_NOW = "Done. Changes that follow text from outside now run with no question."
 STARTED = "Started. The result will appear in this chat."
 STATE_WORDS = {
 	"queued": "Waiting to start.",
@@ -353,7 +362,7 @@ def precheck(action: str, args: dict) -> dict:
 		_draft(row.name, _trigger_fields(call["trigger"]))
 	elif action == "send_to":
 		call["group"] = _group_of(agent, user, args.get("deliver_to"))
-	elif action == "by_itself":
+	elif action in ("by_itself", "apps_by_itself"):
 		pass  # nothing to check beyond the owner: the card shows the change
 	elif routine_store.run_in_progress([row.name]):
 		frappe.throw(_(routine_store.IN_PROGRESS))
@@ -398,6 +407,9 @@ def apply(call: dict) -> dict:
 		if action == "by_itself":
 			routine_store.save_routine({"ask_first": 0}, owner=user, name=row.name)
 			return {"name": row.name, "ask_first": 0, "note": BY_ITSELF_NOW}
+		if action == "apps_by_itself":
+			routine_store.set_apps_by_itself(row.name, True, owner=user)
+			return {"name": row.name, "apps_by_itself": 1, "note": APPS_BY_ITSELF_NOW}
 		if action == "schedule":
 			routine_store.save_routine(_trigger_fields(call["trigger"]), owner=user, name=row.name)
 			fields = frappe.db.get_value(ROUTINE, row.name, ["enabled", "next_run_at"], as_dict=True)
@@ -436,6 +448,11 @@ def card(call: dict) -> dict:
 				"value": BY_ITSELF_MEANS,
 			}
 		)
+	elif action == "apps_by_itself":
+		headline = f"Let {row.title} change things from outside text with no question?"
+		rows.append({"label": "Now", "value": "Asks you first"})
+		rows.append({"label": "New", "value": "No question"})
+		rows.append({"label": "What it means", "value": APPS_BY_ITSELF_MEANS})
 	elif action == "send_to":
 		group = call.get("group") or ""
 		title = frappe.db.get_value("Jarvis Channel Group", group, "title") if group else ""
@@ -475,6 +492,7 @@ def describe(call: dict) -> str:
 		"send_to": "Change where it sends the message of routine",
 		"ask_first": "Ask before changes in routine",
 		"by_itself": "Let it make its changes by itself in routine",
+		"apps_by_itself": "Let it change things from outside text with no question in routine",
 	}
 	return f"{verb.get(call.get('action'), 'Change routine')} {title}".strip()
 

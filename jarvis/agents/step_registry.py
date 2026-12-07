@@ -53,8 +53,11 @@ BAD_RULE = (
 	"required_fields, no_price_promises, max_length:30 (any number) and keep_if with a field, a "
 	"sign and a number, no spaces, for example {2}. The sign can be >, >=, <, <=."
 )
-# A think step whose output reaches a write step must carry this validator.
+# A think step whose output reaches a write step must carry one of these validators: the names
+# check (the answer repeats a key of fetched records) or, for text from outside, ``found_in_text``
+# (every value is in the text the run started with; only on a step that reads ``context``).
 NAMES_RULE = "names_and_numbers_from_input"
+FOUND_RULE = checks.FOUND_RULE
 # Check steps: their output is the items of their input that passed, one to one.
 CHECK_STEPS = ("check.rule", "check.exists")
 # The field types that hold a number (``keep_if`` compares only these).
@@ -272,7 +275,7 @@ def params_of(row) -> dict:
 		return {}
 	try:
 		value = json.loads(raw)
-	except (TypeError, ValueError):
+	except TypeError, ValueError:
 		return None
 	return value if isinstance(value, dict) else None
 
@@ -357,7 +360,7 @@ def check_shape(rows) -> None:
 		out = (row.get("out") or "").strip()
 		reads = (params.get("input_from") or "").split(".", 1)[0]
 		if out and (
-			(step.name == "think.json" and NAMES_RULE not in (params.get("validators") or []))
+			(step.name == "think.json" and not _checked_think(params))
 			or ((step.kind == "check" or step.name == "code.method") and reads in unchecked)
 		):
 			unchecked.add(out)
@@ -900,6 +903,11 @@ def _check_exists_keys(n: int, params: dict, before: list) -> None:
 			frappe.throw(_(ASK_NOT_GIVEN).format(n, key, found.get("label") or _("an earlier step")))
 
 
+def _checked_think(params: dict) -> bool:
+	"""True when a think step carries a check that lets a write use its answer."""
+	return any(rule in (params.get("validators") or []) for rule in (NAMES_RULE, FOUND_RULE))
+
+
 def _check_think(n: int, params: dict, before: list) -> None:
 	"""``think.json``: ``output_schema`` is the full JSON Schema of an object (a short form such
 	as ``{text: string}`` shows the model no keys and checks nothing, so ``summary.text`` is
@@ -928,6 +936,13 @@ def _check_think(n: int, params: dict, before: list) -> None:
 		)
 	if NAMES_RULE in (params.get("validators") or []) and props:
 		_check_names_rule(n, params, props, before)
+	if FOUND_RULE in (params.get("validators") or []) and not _context_only(before, params.get("input_from")):
+		frappe.throw(
+			_(
+				"Step {0} uses the check {1}, which judges a text the run started with. Give it input "
+				"from the run's own context (a web call's or an app message's data), not from another step."
+			).format(n, FOUND_RULE)
+		)
 
 
 def _check_names_rule(n: int, params: dict, props: dict, before: list) -> None:
@@ -1028,7 +1043,11 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 	keep = params.get("keep")
 	if not FIELD_RE.match(keep or "") or plan.is_system_field(keep) or (keys is not None and keep in keys):
 		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))
-	if calc.returns.startswith("records_of") and not _from_read_data(before, params.get("input_from")):
+	if (
+		calc.returns.startswith("records_of")
+		and not _from_read_data(before, params.get("input_from"))
+		and not (calc.from_text and _text_fed(before, params.get("input_from")))
+	):
 		frappe.throw(
 			_("Step {0}: {1} must look up codes the routine read, not codes a think step wrote.").format(
 				n, calc.name
@@ -1070,6 +1089,68 @@ def _from_read_data(rows_before: list, ref) -> bool:
 		if step in FETCH_STEPS:
 			return True
 		if step not in (*CHECK_STEPS, "code.method") or key:
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False
+
+
+def _text_fed(rows_before: list, ref) -> bool:
+	"""True when the items of ``ref`` may feed a text match (``match_customer``, ``match_supplier``,
+	``match_rows_to_items``): the run's own context (what a web call or an app message sent),
+	fetched data, or a think step that checks every value against that text (``found_in_text``),
+	through check steps and calculations. A think step without that check never counts: the
+	model must not choose the record. ``match_items_by_code`` never takes this way."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, _key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return True
+		found = _producer_row(rows_before, head)
+		if found is None:
+			return False
+		step = found[1].get("step")
+		if step in FETCH_STEPS:
+			return True
+		if step == "think.json":
+			return FOUND_RULE in ((params_of(found[1]) or {}).get("validators") or [])
+		if step not in (*CHECK_STEPS, "code.method"):
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False
+
+
+def _context_only(rows_before: list, ref) -> bool:
+	"""True when ``ref`` is the run's own context (or items of it that check steps kept)."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return key not in TRUSTED_CONTEXT_KEYS
+		found = _producer_row(rows_before, head)
+		if found is None or found[1].get("step") not in CHECK_STEPS:
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False
+
+
+# What a value is made of when it comes from text outside the site (routine app steps design 4).
+OUTSIDE_STEPS = ("app.read",)
+
+
+def outside_fed(rows: list, ref) -> bool:
+	"""True when the items of ``ref`` follow text from outside: the run's context other than what
+	the engine set from a record event (a web call's or an app message's ``data``), or the answer
+	of an app read, through think steps, check steps and calculations. Fetched data stops the
+	walk (the owner's own records). Static, so it holds at save and at run."""
+	for _hop in range(len(rows) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		if head == CONTEXT:
+			return key not in TRUSTED_CONTEXT_KEYS
+		found = _producer_row(rows, head)
+		if found is None:
+			return False
+		step = found[1].get("step")
+		if step in OUTSIDE_STEPS:
+			return True
+		if step in FETCH_STEPS or step not in ("think.json", *CHECK_STEPS, "code.method"):
 			return False
 		ref = (params_of(found[1]) or {}).get("input_from")
 	return False

@@ -56,7 +56,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
 
-from jarvis.agents import access, door, routine_ask, run_reply, step_registry
+from jarvis.agents import access, door, outside_text, routine_ask, run_reply, step_registry
 from jarvis.agents import steps as S
 from jarvis.agents.steps import code, erp, flow, placeholders, plan, think
 from jarvis.chat import txn, user_agents
@@ -307,7 +307,7 @@ def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
 		doc.insert(ignore_permissions=True)
 		frappe.db.set_value(RUN, doc.name, "owner", values["run_user"], update_modified=False)
 		_enqueue("jarvis.agents.runner.execute", run=doc.name)
-	except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
+	except frappe.DuplicateEntryError, frappe.UniqueValidationError:
 		frappe.db.rollback(save_point=savepoint)
 		_refund(receipt)
 		existing = frappe.db.get_value(RUN, {"dedupe_key": key}, "name") if key else None
@@ -578,26 +578,34 @@ def _prepare(ctx: S.StepContext, params: dict) -> dict:
 	change: the writes write nothing and the run ends "Nothing to change."."""
 	# A test run never asks: it ends right after this step (SLC-RC2).
 	ask = not ctx.test and bool(cint(frappe.db.get_value(ROUTINE, ctx.routine, "ask_first")))
+	# Routine app steps (slice 2): a plan that follows text from outside (a web call's or an app
+	# message's data) always asks, unless the owner allowed it (``apps_by_itself``).
+	outside = outside_text.plan_source(ctx.state, ctx.routine, ctx.step_no)
+	if outside and not ctx.test and not outside_text.by_itself(ctx.routine):
+		ask = True
 	before = len(ctx.exceptions)
-	entries = plan.build(ctx)
+	repeat = bool(outside and not ctx.test and outside_text.already(ctx.state, ctx.routine, ctx.run))
+	entries = [] if repeat else plan.build(ctx)
 	# BASE-6: a change above the agent's money cap always asks, even in "Run by itself" (never a
 	# silent block). Its line goes on the card, which the approval's digest covers.
 	over = plan.over_cap(entries, plan.money_cap(ctx.agent))
 	if over and not ctx.test:
 		ask = True
+	taint = [outside_text.line(outside)] if outside and entries else []
 	snapshot = {
 		"run": ctx.run,
 		"ask": bool(ask and entries),
 		"request": None,
 		"items": entries,
 		"digest": None,
-		"will": [*plan.will(ctx.state, entries, ctx.step_no), *over],
+		"will": [*plan.will(ctx.state, entries, ctx.step_no), *taint, *over],
 		"skipped": [],
+		"outside": outside if entries else None,
 	}
 	ctx.state.setdefault(S.GATE_KEY, {})[str(ctx.step_no)] = snapshot
 	if not entries:
 		# Every item the run set aside counts here, the ones before this step too.
-		ctx.summary_line = _nothing(len(ctx.exceptions))
+		ctx.summary_line = _(outside_text.ALREADY) if repeat else _nothing(len(ctx.exceptions))
 	elif snapshot["ask"]:
 		routine_ask.ask(ctx, snapshot, len(ctx.exceptions) - before)
 	return {"changes": len(entries), "ask": snapshot["ask"], "will": snapshot["will"]}
@@ -1236,7 +1244,7 @@ def _loads(raw):
 		return raw
 	try:
 		return json.loads(raw)
-	except (TypeError, ValueError):
+	except TypeError, ValueError:
 		return None
 
 

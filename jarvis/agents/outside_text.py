@@ -1,0 +1,159 @@
+"""A routine that follows text from outside (routine app steps design 4, slice 2).
+
+A web call or a message from an app can start a routine with text nobody on the site wrote
+(``context.data``). The routine may read it with a think step and make a DRAFT from it, but never
+by itself unless the owner said so:
+
+- ``plan_source``: the words for where the text came from when a write step of the run follows it
+  (``step_registry.outside_fed``), else None. Static, from the saved steps.
+- ``LINE``: the taint line on the run's card, the same wording as the chat card
+  (``chat.app_taint``): "This came from the web call. Check that you asked for it."
+- ``by_itself``: the routine's ``apps_by_itself`` (set only by the owner's own answer,
+  ``routine_store.set_apps_by_itself``). Off, such a plan always asks, even when the routine runs
+  by itself. The money cap (``plan.over_cap``) asks on top of it, even when it is on.
+- ``already`` / ``remember``: never twice. The same web call text must not make a second draft,
+  even after the call's replay window, or under a new call id. The text is kept as a hash with the
+  run that first changed something, in the same transaction as that change. An app message is once
+  per message id already (``trigger_apps``: the run's unique key), and runs are never pruned.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import cint
+
+from jarvis.agents import step_registry
+from jarvis.agents import steps as S
+from jarvis.agents.steps import plan
+
+ROUTINE = "Jarvis Routine"
+LINE = "This came from {0}. Check that you asked for it."
+FROM_WORDS = "from {0}"
+WEB_CALL = "the web call"
+APP_MESSAGE = "an app message"
+PLAIN_TEXT = "the text this run started with"
+ALREADY = "This text was already handled by an earlier run, so nothing was made again."
+# The web calls remembered, newest last: one 32 character key each.
+SEEN_MAX = 200
+KEY_CHARS = 32
+
+
+def plan_source(state: dict, routine: str, from_no: int = 0) -> str | None:
+	"""Where the text came from, in words, when a write step from ``from_no`` on follows text from
+	outside; None when none does."""
+	rows = state.get(S.STEPS_KEY) or []
+	for row in plan.write_rows(state, from_no):
+		if step_registry.outside_fed(rows, plan.source_of(row)):
+			return source_words(state, routine)
+	return None
+
+
+def fed(state: dict, row: dict) -> bool:
+	"""True when this write step follows text from outside."""
+	return step_registry.outside_fed(state.get(S.STEPS_KEY) or [], plan.source_of(row))
+
+
+def source_words(state: dict, routine: str) -> str:
+	"""What the text is called on the card: the web call, or the app's name for an app message."""
+	start = state.get(S.START_KEY)
+	if start == "webhook":
+		return _(WEB_CALL)
+	if start == "app_event":
+		return _app_label(routine) or _(APP_MESSAGE)
+	return _(PLAIN_TEXT)
+
+
+def _app_label(routine: str) -> str | None:
+	from jarvis.agents import agent_apps
+
+	config = frappe.db.get_value(ROUTINE, routine, "trigger_config")
+	try:
+		key = (json.loads(config) if config else {}).get("app")
+	except ValueError:
+		return None
+	if not isinstance(key, str) or not key:
+		return None
+	return " ".join(str(agent_apps.labels([key]).get(key) or key).split())[:60] or None
+
+
+def line(words: str) -> str:
+	return _(LINE).format(words)
+
+
+def from_words(words: str) -> str:
+	return _(FROM_WORDS).format(words)
+
+
+def by_itself(routine: str) -> bool:
+	"""The owner allowed outside text to change things with no question. Read fresh, and off when
+	the column is not there yet (code before migrate: nobody could have allowed it)."""
+	if not frappe.get_meta(ROUTINE).has_field("apps_by_itself"):
+		return False
+	return bool(cint(frappe.db.get_value(ROUTINE, routine, "apps_by_itself")))
+
+
+# Never twice
+
+
+def content_key(state: dict) -> str | None:
+	"""The key of the run's outside text: its hash, or None when the run has none."""
+	data = (state.get(S.CONTEXT) or {}).get("data")
+	if data in (None, "", {}, []):
+		return None
+	body = json.dumps(data, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+	return hashlib.sha256(body.encode()).hexdigest()[:KEY_CHARS]
+
+
+def _origin(state: dict, run: str) -> str:
+	return state.get(S.ORIGIN_KEY) or run
+
+
+def _seen(routine: str) -> dict:
+	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
+		return {}
+	raw = frappe.db.get_value(ROUTINE, routine, "outside_seen_json")
+	try:
+		got = json.loads(raw) if raw else {}
+	except ValueError:
+		return {}
+	return got if isinstance(got, dict) else {}
+
+
+def already(state: dict, routine: str, run: str) -> bool:
+	"""True when a web call run of ANOTHER lineage (not this run, not its retries) already made a
+	change from this same text. Only a web call: an app message has its own once per id."""
+	key = content_key(state)
+	if state.get(S.START_KEY) != "webhook" or key is None:
+		return False
+	first = _seen(routine).get(key)
+	return bool(first) and first != _origin(state, run)
+
+
+def blocked(state: dict, routine: str, run: str) -> bool:
+	"""``already`` for a run whose plan follows outside text: asked again right before each change,
+	so two runs of the same text that both waited for the owner still make one draft."""
+	_no, snap = plan.snapshot(state)
+	return bool((snap or {}).get("outside")) and already(state, routine, run)
+
+
+def remember(state: dict, routine: str, run: str) -> None:
+	"""Keep this run's text as handled, in the transaction of the change just made. Called after a
+	change was written, so a plan that was only asked or rejected leaves no mark. Does nothing for
+	a run whose plan does not follow outside text."""
+	_no, snap = plan.snapshot(state)
+	key = content_key(state)
+	if state.get(S.START_KEY) != "webhook" or key is None or not (snap or {}).get("outside"):
+		return
+	if not frappe.get_meta(ROUTINE).has_field("outside_seen_json"):
+		return
+	seen = _seen(routine)
+	if key in seen:
+		return
+	seen[key] = _origin(state, run)
+	seen = dict(list(seen.items())[-SEEN_MAX:])
+	# system context: the run's own routine, written in the run's transaction with the change
+	frappe.db.set_value(ROUTINE, routine, "outside_seen_json", json.dumps(seen), update_modified=False)
