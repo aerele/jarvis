@@ -11,6 +11,7 @@ Nothing is committed."""
 from __future__ import annotations
 
 import json
+import unittest
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -107,6 +108,15 @@ class TestTheFlow(TemplateUseCase):
 		self.assertEqual((q["key"], q["type"], q["default"]), ("how_many", "number", 20))
 		self.assertIn(f'propose_agent(template={{"use": "{self.tid}", "answers"', out["note"])
 		self.assertNotIn("brief", json.dumps(out))
+		# The ready-made ask: the name first, then each open question; a number is a typed answer.
+		self.assertEqual(
+			out["ask"],
+			[
+				{"q": USE.NAME_QUESTION, "type": "text"},
+				{"q": "How many notes at most?", "type": "text"},
+			],
+		)
+		self.assertIn("Copy `ask`", out["note"])
 
 		# 3. The answers, checked as the person.
 		out = self.ask(**self.make_args())
@@ -218,6 +228,57 @@ class TestWhoMayUseIt(TemplateUseCase):
 		self.assertIn(sharing.NOT_FOUND, message)
 		self.assertEqual(frappe.db.count(DOCTYPE, {"owner": OTHER}), 0)
 
+	def test_the_ask_is_fenced_like_details_for_another_persons_template(self):
+		self.share()
+		out = self.ask(user=OTHER, template=self.use())
+		self.assertIsInstance(out["ask"], str)
+		self.assertIn("<untrusted-data", out["ask"])
+		self.assertIn("How many notes at most?", out["ask"])
+		self.assertNotIn(
+			"How many notes at most?",
+			json.dumps({k: v for k, v in out.items() if k not in ("ask", "details")}),
+		)
+
+	def test_the_name_is_asked_again_when_it_is_the_templates_own_name(self):
+		self.share()
+		args = {"agent_name": "Notes watch", "template": self.use()}
+		out = self.ask(user=OTHER, **args)
+		self.assertIn(USE.NAME_QUESTION, out["ask"])
+		# A name of the person's own choosing is not asked again.
+		out = self.ask(user=OTHER, agent_name="Priya notes", template=self.use())
+		self.assertNotIn(USE.NAME_QUESTION, out["ask"])
+		self.assertIn("How many notes at most?", out["ask"])
+
+	def test_a_template_without_questions_still_asks_the_name(self):
+		def drop(value):
+			if isinstance(value, dict):
+				return {k: drop(v) for k, v in value.items()}
+			if isinstance(value, list):
+				return [drop(v) for v in value]
+			if isinstance(value, str) and "{{ask.how_many}}" in value:
+				return 20 if value == "{{ask.how_many}}" else value.replace("{{ask.how_many}}", "20")
+			return value
+
+		snapshot = drop(self.snapshot())
+		snapshot["questions"] = []
+		self.store_snapshot(snapshot)
+		self.share()
+		# Another person's template: the problem names the name, and the ask holds only it.
+		out = self.ask(user=OTHER, template=self.use(answers={}))
+		self.assertIn(USE.NAME_NEEDED.format(tid=self.tid), out["problems"])
+		self.assertIn(USE.NAME_QUESTION, out["ask"])
+		self.assertIn("what to call it", out["note"])
+		# Before any answer the ask is the one note.
+		out = self.ask(user=OTHER, template=self.use())
+		self.assertIn(USE.NAME_QUESTION, out["ask"])
+		self.assertIn("Copy `ask`", out["note"])
+		# The person's own template: ready, but the model still asks the name first.
+		out = self.ask(template=self.use(answers={}))
+		self.assertEqual(out["ask"], [{"q": USE.NAME_QUESTION, "type": "text"}])
+		self.assertIn("what to call it", out["note"])
+		# Named: no ask at all.
+		self.assertNotIn("ask", self.ask(**{"agent_name": "Mine", "template": self.use(answers={})}))
+
 	def test_a_shared_template_is_fenced_and_its_routines_ask_first(self):
 		self.share()
 		[item] = [t for t in self.ask(user=OTHER)["templates"] if t["template"] == self.tid]
@@ -312,7 +373,9 @@ class TestStoreChecksOnRead(TemplateUseCase):
 		[problem] = out["problems"]
 		self.assertTrue(problem.startswith("Your template does not pass today's checks"), problem)
 		self.assertNotIn("<b>", json.dumps(out))
-		self.assertIn("Your template does not pass today's checks", self.refused("save_agent", self.make_args()))
+		self.assertIn(
+			"Your template does not pass today's checks", self.refused("save_agent", self.make_args())
+		)
 
 	def test_a_key_outside_the_allow_list_is_refused(self):
 		snapshot = self.snapshot()
@@ -1002,3 +1065,31 @@ class TestForeignTextAlongAChain(ReviewCase):
 			{"agent": self.agent.name, "template": {"save": True, "name": "Second", "summary": "S"}},
 		)
 		self.assertNotIn("20", message.replace(self.agent.name, ""))
+
+
+class TestAskCards(unittest.TestCase):
+	"""``_ask_card``: a template question in the exact jarvis-ask shape."""
+
+	def test_each_question_type(self):
+		card = USE._ask_card
+		self.assertEqual(
+			card({"key": "a", "text": "How many?", "type": "number"}), {"q": "How many?", "type": "text"}
+		)
+		self.assertEqual(card({"key": "a", "text": "Name?", "type": "text"}), {"q": "Name?", "type": "text"})
+		self.assertEqual(
+			card({"key": "a", "text": "Send?", "type": "yesno"}), {"q": "Send?", "type": "yesno"}
+		)
+		self.assertEqual(
+			card({"key": "a", "text": "Which?", "type": "choice", "choices": ["A", "B"]}),
+			{"q": "Which?", "type": "single", "options": ["A", "B"]},
+		)
+		many = [f"c{i}" for i in range(USE.MAX_PICK_OPTIONS + 1)]
+		self.assertEqual(
+			card({"key": "a", "text": "Which?", "type": "choice", "choices": many}),
+			{"q": "Which?", "type": "select", "options": many},
+		)
+		self.assertEqual(
+			card({"key": "a", "text": "Who?", "type": "link", "doctype": "Customer"}),
+			{"q": "Who?", "type": "link", "doctype": "Customer"},
+		)
+		self.assertEqual(card({"key": "a", "text": "Who?", "type": "link"}), {"q": "Who?", "type": "text"})
