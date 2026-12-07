@@ -14,8 +14,8 @@ from dataclasses import dataclass
 
 from frappe import _
 
-from jarvis.agents import calculations
-from jarvis.agents.steps import StepContext, StepError, plain, plan
+from jarvis.agents import calculations, checks
+from jarvis.agents.steps import CONTEXT, StepContext, StepError, plain, plan
 
 LOOKUP_PAGE = 200
 TOO_MANY = "There are too many {0} records with these codes. Narrow the items first."
@@ -130,10 +130,18 @@ def _keep_lineage(ctx: StepContext, ref: str, kept: list[int]) -> None:
 # they cannot read is never found, named or counted: its answer reads like a record that does not
 # exist. A text with no match, or with more than one, is not guessed: the item is set aside with a
 # plain sentence in the run result (the exception and a note), and nothing is written for it.
+#
+# An exact match on "Acme" is also not enough when the outside text names a LONGER record that
+# starts with it ("acme corporation"): in a lowercase text ``found_in_text`` cannot tell where a
+# name ends. So after one exact match, the match asks (as the run person) for other records whose
+# name starts with the matched one and a break, and when the run's own raw text (``context.data``)
+# names one of them whole, the item is set aside as ambiguous, with the ordinary sentence that
+# names only the matched record (never the longer one: no oracle for a record the person cannot read).
 
 PARTIES = {"match_customer": ("Customer", "customer_name"), "match_supplier": ("Supplier", "supplier_name")}
 MAX_TEXT = 140
 MAX_CANDIDATES = 5
+MAX_LONGER = 50
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -186,22 +194,69 @@ def _aside(code: str, sentence: str) -> _Match:
 	return _Match(code=code, sentence=sentence)
 
 
-def _list_rows(ctx: StepContext, doctype: str, fields: list, filters: list) -> list:
-	"""The rows of one page of ``get_list`` as the run person; a page that may be cut is an error."""
+def _read_page(ctx: StepContext, doctype: str, fields: list, filters: list, limit: int) -> tuple[list, bool]:
+	"""``(rows, cut)`` of one page of ``get_list`` as the run person; ``cut`` when more rows exist."""
 	data = ctx.read(
 		"get_list",
 		{
 			"doctype": doctype,
 			"fields": fields,
 			"filters": [*filters, ["disabled", "=", 0]],
-			"limit": LOOKUP_PAGE,
+			"limit": limit,
 			"list_mode": "list-page-v1",
 		},
 	)
 	coverage = data.get("coverage") if isinstance(data, dict) else None
-	if not isinstance(coverage, dict) or coverage.get("has_more"):
+	cut = not isinstance(coverage, dict) or bool(coverage.get("has_more"))
+	return [r for r in data.get("rows") or [] if isinstance(r, dict)], cut
+
+
+def _list_rows(ctx: StepContext, doctype: str, fields: list, filters: list) -> list:
+	"""The rows of one page of ``get_list`` as the run person; a page that may be cut is an error."""
+	rows, cut = _read_page(ctx, doctype, fields, filters, LOOKUP_PAGE)
+	if cut:
 		raise StepError("too_much_data", _(TOO_MANY).format(doctype))
-	return [r for r in data.get("rows") or [] if isinstance(r, dict)]
+	return rows
+
+
+def _starts_longer(value, wanted: str) -> bool:
+	"""``value`` is longer than ``wanted`` and starts with it, then a break (a space or a mark)."""
+	from jarvis.agents.site_templates import strip
+
+	name = strip.fold(str(value or ""))
+	return len(name) > len(wanted) and name.startswith(wanted) and not name[len(wanted)].isalnum()
+
+
+def _longer_named(ctx: StepContext, doctype: str, fields: tuple, text: str, found: list, cache: dict) -> bool:
+	"""True when the run's raw outside text names another record that starts with ``text`` and a
+	break ("acme corporation" for "Acme"). Only records the run person can read are asked for (a
+	``like`` on the name fields, at most ``MAX_LONGER``); a page that may be cut counts as a yes, so
+	the item asks instead of guessing. No raw text (a start without outside text) means no."""
+	from jarvis.agents.site_templates import strip
+
+	outside = (ctx.state.get(CONTEXT) or {}).get("data")
+	stem = re.split(r"[%_\\]", text)[0]
+	if outside is None or not stem:
+		return False
+	wanted = strip.fold(text)
+	key = (doctype, wanted, fields)
+	if key not in cache:
+		rows, any_cut = {}, False
+		for field in dict.fromkeys(("name", *fields)):
+			page, cut = _read_page(ctx, doctype, ["name", *fields], [[field, "like", f"{stem}%"]], MAX_LONGER)
+			any_cut = any_cut or cut
+			rows.update({r["name"]: r for r in page if r.get("name")})
+		cache[key] = (rows, any_cut)
+	rows, cut = cache[key]
+	if cut:
+		return True
+	for name, row in rows.items():
+		if name in found:
+			continue
+		for value in (name, *(row.get(f) for f in fields)):
+			if _starts_longer(value, wanted) and checks.names_in_text(outside, str(value)):
+				return True
+	return False
 
 
 def _match_parties(ctx: StepContext, method: str, items: list, key: str) -> list[_Match]:
@@ -220,7 +275,7 @@ def _match_parties(ctx: StepContext, method: str, items: list, key: str) -> list
 		if names
 		else []
 	)
-	out = []
+	out, cache = [], {}
 	for item, text in zip(items, texts, strict=True):
 		if not isinstance(item, dict):
 			out.append(_aside("no_match", _("The item is not a record.")))
@@ -239,6 +294,9 @@ def _match_parties(ctx: StepContext, method: str, items: list, key: str) -> list
 				if wanted in (strip.fold(str(r["name"])), strip.fold(str(r.get(name_field) or "")))
 			}
 			what = _("that name")
+			if len(found) == 1 and _longer_named(ctx, doctype, (name_field,), text, sorted(found), cache):
+				out.append(_ambiguous(doctype, what, sorted(found)))
+				continue
 		out.append(_one(doctype, what, sorted(found)))
 	return out
 
@@ -250,6 +308,10 @@ def _one(doctype: str, what: str, found: list) -> _Match:
 		return _Match(value=found[0], read={doctype: [found[0]]})
 	if not found:
 		return _aside("no_match", _("No {0} has {1}.").format(doctype, what))
+	return _ambiguous(doctype, what, found)
+
+
+def _ambiguous(doctype: str, what: str, found: list) -> _Match:
 	return _aside(
 		"ambiguous",
 		_("More than one {0} has {1}: {2}. Say which one.").format(
@@ -275,7 +337,7 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 		if texts
 		else []
 	)
-	out = []
+	out, cache = [], {}
 	for got in lines:
 		if isinstance(got, _Match):
 			out.append(got)
@@ -287,7 +349,11 @@ def _match_lines(ctx: StepContext, items: list, key: str) -> list[_Match]:
 			by_code = {r["name"] for r in rows_by_code if strip.fold(str(r.get("item_code") or "")) == wanted}
 			by_name = {r["name"] for r in rows_by_name if strip.fold(str(r.get("item_name") or "")) == wanted}
 			found = sorted(by_code if by_code else by_name)
-			one = _one("Item", _("that code or name"), found)
+			field = "item_code" if by_code else "item_name"
+			if len(found) == 1 and _longer_named(ctx, "Item", (field,), text, found, cache):
+				one = _ambiguous("Item", _("that code or name"), found)
+			else:
+				one = _one("Item", _("that code or name"), found)
 			if one.code:
 				bad = _aside(one.code, _("Line {0}: {1}").format(n, one.sentence))
 				break

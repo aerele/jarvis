@@ -311,6 +311,24 @@ def _string_found(value: str, texts: list, numbers: set, wholes: set) -> bool:
 	return any(_has_run(text, words) for text in texts)
 
 
+def names_in_text(outside, name: str) -> bool:
+	"""True when ``name`` stands in the outside text (``context.data``, its strings at any depth) as
+	whole tokens next to each other, in order, in any case ("acme corporation" names "Acme
+	Corporation"). No capital rule: the record match asks it of a longer record name that a
+	lowercase text hides from ``found_in_text``."""
+	words = [t for t, _cap in _tokens(name or "")]
+	if not words:
+		return False
+	n = len(words)
+	for value in _scalars(outside):
+		if not isinstance(value, str):
+			continue
+		text = [t for t, _cap in _tokens(value)]
+		if any(text[i : i + n] == words for i in range(len(text) - n + 1)):
+			return True
+	return False
+
+
 def _has_run(text: list, words: list) -> bool:
 	"""``words`` are next to each other in ``text`` (tokens, so whole words), and when they are
 	a name (a capital first, no digit) at least one place is not the start of a longer name."""
