@@ -275,7 +275,7 @@ def _in_numbers(numbers: set, value) -> bool:
 def _decimal(value) -> Decimal | None:
 	try:
 		number = Decimal(str(value).replace(",", "").strip())
-	except InvalidOperation, ValueError:
+	except (InvalidOperation, ValueError):
 		return None
 	return number.normalize() if number.is_finite() else None
 

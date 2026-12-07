@@ -221,7 +221,7 @@ class JarvisRoutine(NotRenamable, Document):
 		if self.timezone:
 			try:
 				ZoneInfo(self.timezone)
-			except ValueError, ZoneInfoNotFoundError:
+			except (ValueError, ZoneInfoNotFoundError):
 				frappe.throw(_("The time zone is not known. Use a name like Asia/Kolkata."))
 		if cint(self.skip_holidays) and not self.holiday_list:
 			frappe.throw(_("Pick the holiday list to skip, or turn off Skip holidays."))

@@ -240,7 +240,7 @@ def number(value, what: str) -> Decimal:
 		if len(text) > MAX_TEXT:
 			raise ValueError("too long")
 		result = Decimal(text)
-	except InvalidOperation, ValueError:
+	except (InvalidOperation, ValueError):
 		raise Unanswerable(_("{0} is not a number.").format(what)) from None
 	if not result.is_finite():
 		raise Unanswerable(_("{0} is not a number.").format(what))

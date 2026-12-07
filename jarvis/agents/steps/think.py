@@ -255,7 +255,7 @@ def _ask(ctx: StepContext, prompt: str, unit, schema: dict, model: dict | None):
 		raise StepError("model_failed", NO_ANSWER)
 	try:
 		payload = json.loads(raw.decode("utf-8")) if raw else {}
-	except UnicodeDecodeError, ValueError:
+	except (UnicodeDecodeError, ValueError):
 		record_usage(ctx, args, None, raw)
 		raise _BadAnswer("the answer was not JSON") from None
 	if not isinstance(payload, dict):

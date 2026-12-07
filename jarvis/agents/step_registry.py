@@ -275,7 +275,7 @@ def params_of(row) -> dict:
 		return {}
 	try:
 		value = json.loads(raw)
-	except TypeError, ValueError:
+	except (TypeError, ValueError):
 		return None
 	return value if isinstance(value, dict) else None
 
@@ -1133,17 +1133,19 @@ def _context_only(rows_before: list, ref) -> bool:
 
 # What a value is made of when it comes from text outside the site (routine app steps design 4).
 OUTSIDE_STEPS = ("app.read",)
+# ``context.data`` is what a web call or an app message sent; "" is the whole context.
+OUTSIDE_CONTEXT_KEYS = ("data", "")
 
 
 def outside_fed(rows: list, ref) -> bool:
-	"""True when the items of ``ref`` follow text from outside: the run's context other than what
-	the engine set from a record event (a web call's or an app message's ``data``), or the answer
-	of an app read, through think steps, check steps and calculations. Fetched data stops the
+	"""True when the items of ``ref`` follow text from outside: the run's context ``data`` (what a
+	web call or an app message sent; the whole context holds it too), or the answer of an app
+	read, through think steps, check steps and calculations. Fetched data stops the
 	walk (the owner's own records). Static, so it holds at save and at run."""
 	for _hop in range(len(rows) + 1):
 		head, _sep, key = (ref or "").partition(".")
 		if head == CONTEXT:
-			return key not in TRUSTED_CONTEXT_KEYS
+			return key in OUTSIDE_CONTEXT_KEYS
 		found = _producer_row(rows, head)
 		if found is None:
 			return False

@@ -307,7 +307,7 @@ def _insert_run(values: dict, state: dict, key: str | None, receipt) -> str:
 		doc.insert(ignore_permissions=True)
 		frappe.db.set_value(RUN, doc.name, "owner", values["run_user"], update_modified=False)
 		_enqueue("jarvis.agents.runner.execute", run=doc.name)
-	except frappe.DuplicateEntryError, frappe.UniqueValidationError:
+	except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
 		frappe.db.rollback(save_point=savepoint)
 		_refund(receipt)
 		existing = frappe.db.get_value(RUN, {"dedupe_key": key}, "name") if key else None
@@ -1244,7 +1244,7 @@ def _loads(raw):
 		return raw
 	try:
 		return json.loads(raw)
-	except TypeError, ValueError:
+	except (TypeError, ValueError):
 		return None
 
 

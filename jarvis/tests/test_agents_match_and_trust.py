@@ -639,6 +639,9 @@ class TestOutsidePlanAsksFirst(MatchCase):
 		self.assertTrue(step_registry.outside_fed(rows, "b"))
 		self.assertFalse(step_registry.outside_fed(rows, "d"))
 		self.assertFalse(step_registry.outside_fed(rows, "context.docname"))
+		# Only ``data`` is outside text: other keys a caller or a test puts in the context are not.
+		self.assertFalse(step_registry.outside_fed(rows, "context.items"))
+		self.assertTrue(step_registry.outside_fed(rows, "context"))
 		self.assertTrue(step_registry.outside_fed(rows, "context.data"))
 
 	def test_apps_by_itself_lets_a_small_plan_run_and_the_money_cap_still_asks(self):
