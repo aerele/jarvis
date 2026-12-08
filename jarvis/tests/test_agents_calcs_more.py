@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -565,9 +564,10 @@ class TestCreditCheck(MatchCase):
 		doc.save(ignore_permissions=True)
 		self.addCleanup(self.drop_limits, name)
 
-	def owes(self, customer: str, amount) -> None:
+	def owes(self, customer: str, amount, **extra) -> None:
 		frappe.get_doc(
 			{
+				**extra,
 				"doctype": "Sales Invoice",
 				"name": f"SINV-{frappe.generate_hash(length=8)}",
 				"customer": customer,
@@ -631,11 +631,33 @@ class TestCreditCheck(MatchCase):
 		self.assertEqual(out, [])
 		self.assertEqual(len(exceptions), 1)
 
-	def test_a_scoped_view_of_the_invoices_is_never_within_limit(self):
+	def test_a_person_who_sees_every_invoice_gets_an_answer(self):
 		self.limit("Customer", self.customer, 1000)
-		self.owes(self.customer, 5000)
-		with patch.object(code, "_invoices_scoped", return_value=True):
-			out, exceptions = self.check(self.order(self.customer, 1))
+		self.owes(self.customer, 800)
+		out, exceptions = self.check(self.order(self.customer, 300))
+		self.assertEqual([o["over"] for o in out], [100])
+		self.assertEqual(exceptions, [])
+
+	def test_an_invoice_the_person_cannot_see_is_never_within_limit(self):
+		self.limit("Customer", self.customer, 1000)
+		centre = frappe.db.get_value("Cost Center", {}, "name")
+		if not centre:
+			self.skipTest("the test site has no Cost Center")
+		self.owes(self.customer, 100, cost_center=centre)
+		self.owes(self.customer, 5000, cost_center=f"Hidden {self.marker}")
+		# One User Permission on every doctype with a Cost Center link: the second invoice is hidden.
+		frappe.get_doc(
+			{
+				"doctype": "User Permission",
+				"user": OWNER,
+				"allow": "Cost Center",
+				"for_value": centre,
+				"apply_to_all_doctypes": 1,
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(self._drop_permissions)
+		frappe.clear_cache(user=OWNER)
+		out, exceptions = self.check(self.order(self.customer, 1))
 		self.assertEqual(out, [])
 		self.assertEqual(exceptions[0]["errors"], ["I cannot see all invoices of this customer."])
 
