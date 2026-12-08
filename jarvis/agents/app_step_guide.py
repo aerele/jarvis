@@ -102,7 +102,7 @@ GUIDE = {
 		"Web call: trigger {type: 'webhook', fields: ['sender', 'subject', 'body']}. fields are the "
 		"names of the values the call sends; name each one the steps read. Save it as it is: the "
 		"web address and its secret are made by the person, on the routine. A connected app starts it "
-		"too: {type: 'app_event', app: 'gmail', action: <a read action>}, no address needed."
+		"too: {type: 'app_event', app: 'gmail', action: 'one of its read actions'}, no address needed."
 	),
 	"steps": STEPS,
 	"example": (

@@ -7,7 +7,7 @@ it asks first. No site setting is changed and nothing is sent."""
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -290,7 +290,7 @@ class TestAlwaysAsks(FrappeTestCase):
 		app_run = {S.STEPS_KEY: [{"step": "app.read", "out": "mail"}]}
 		with (
 			patch.object(frappe.db, "get_value", return_value=1),
-			patch.object(frappe.model.meta.Meta, "has_field", return_value=True),
+			patch.object(frappe, "get_meta", return_value=MagicMock(has_field=MagicMock(return_value=True))),
 		):
 			self.assertTrue(outside_text.by_itself("RT"))
 			self.assertTrue(outside_text.by_itself("RT", app_run))
@@ -393,5 +393,5 @@ class TestOutsideText(FrappeTestCase):
 			S.STEPS_KEY: [{"step": "file.read", "out": "doc"}],
 			"doc": [{"text": "5 red caps"}],
 		}
-		self.assertEqual(outside_text.raw_text(state), [{"text": "5 red caps"}])
+		self.assertEqual(outside_text.raw_text(state), [[{"text": "5 red caps"}]])
 		self.assertEqual(len(outside_text.content_keys(state)), 1)

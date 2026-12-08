@@ -233,7 +233,7 @@ OTHER_TRIGGER_KIND = (
 APP_START_NEEDS = (
 	"A start by an app needs app and action: the key of an app on the agent's list that the person "
 	"has connected, and one of its read actions, for example {type: 'app_event', app: 'gmail', "
-	"action: <a read action>}. Call propose_routine with no steps: how_to.outside_text has it."
+	"action: 'one of its read actions'}. Call propose_routine with no steps: how_to.outside_text has it."
 )
 APP_START_NOTE = (
 	"This routine starts when the app shows something new, checked every {0} minutes. It is saved "
