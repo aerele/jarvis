@@ -11,30 +11,34 @@
 				<ThreadSkeleton offset />
 			</div>
 		</template>
-		<template v-if="active" #agent-strip>
-			<!-- The agents are not read yet: the strip's room is held, so nothing jumps. -->
-			<div v-if="!roster.loaded.value" data-strip-hold class="h-[45px] shrink-0 border-b" />
-			<div v-else class="flex shrink-0 items-center border-b">
-				<AgentStrip
-					class="min-w-0 flex-1 !border-b-0"
-					:agents="roster.agents.value"
-					:selected="agentThread.agentRow"
-					:unread="unreadRows"
-					:disabled="!roster.limits.value.can_create"
-					:disabled-reason="roster.limitReason.value"
-					@select="pick"
-					@create="createOpen = true"
+		<!-- In the middle of the chat header (it shows no title for an agent): every agent as a small
+		     face to switch, "+" for a new one. -->
+		<template v-if="active" #agent-center>
+			<AgentStrip
+				v-if="roster.loaded.value"
+				:agents="roster.agents.value"
+				:selected="agentThread.agentRow"
+				:unread="unreadRows"
+				:disabled="!roster.limits.value.can_create"
+				:disabled-reason="roster.limitReason.value"
+				@select="pick"
+				@create="createOpen = true"
+			/>
+		</template>
+		<!-- The panel's one show/hide button, at the right end of the header. -->
+		<template v-if="active" #agent-actions>
+			<Tooltip v-if="current" :text="panelShown ? 'Hide agent panel' : 'Show agent panel'">
+				<Button
+					data-panel-toggle
+					:variant="panelShown ? 'subtle' : 'ghost'"
+					icon="sidebar"
+					:label="panelShown ? 'Hide agent panel' : 'Show agent panel'"
+					:aria-pressed="String(panelShown)"
+					@click="togglePanel"
 				/>
-				<Tooltip v-if="current" text="Agent panel">
-					<Button
-						class="mx-3 shrink-0"
-						variant="ghost"
-						icon="sidebar"
-						label="Agent panel"
-						@click="togglePanel"
-					/>
-				</Tooltip>
-			</div>
+			</Tooltip>
+		</template>
+		<template v-if="active" #agent-strip>
 			<AgentCreateDialog
 				v-if="roster.loaded.value"
 				v-model="createOpen"
@@ -75,10 +79,6 @@
 				</template>
 			</div>
 		</template>
-		<!-- The agent's small avatar before its name in the page header. -->
-		<template v-if="active && themeAvatar" #agent-title>
-			<AgentAvatar data-header-avatar :avatar="themeAvatar" size="xs" />
-		</template>
 		<template
 			v-if="active && !shell.mobile && panelOpen && (current || !roster.loaded.value)"
 			#agent-panel
@@ -87,9 +87,7 @@
 				<AgentPanel
 					v-if="current"
 					:agent="current"
-					collapsible
 					:refresh-key="activityKey"
-					@collapse="togglePanel"
 					@updated="roster.upsert"
 					@deleted="onDeleted"
 					@restarted="onRestarted"
@@ -102,8 +100,8 @@
 
 <script setup>
 // Wraps ChatView for /c/:id and /. For an agent thread (the caller's one chat with an agent)
-// it adds the Agents chrome around the chat: strip above, panel on the right (a Dialog on a
-// narrow screen). ChatView keeps its own route handling; it only tells this frame which agent
+// it adds the Agents chrome around the chat: the agents' faces and the panel's show/hide button
+// in the chat header, the panel on the right (a Dialog on a narrow screen). ChatView keeps its own route handling; it only tells this frame which agent
 // the loaded conversation belongs to, through lib/agentThread.
 import {
 	computed,
@@ -142,7 +140,6 @@ import { enterAgentsScreen, leaveAgentsScreen } from "@/lib/agentsScreen";
 import { errMessage } from "@/lib/errors";
 import { isNotReady } from "@/lib/agentStartLoop";
 import { useShellStore } from "@/stores/shell";
-import AgentAvatar from "./components/AgentAvatar.vue";
 import { useAgentRefresh, useAgentRoster } from "./useAgentRoster";
 
 // The Agents chrome stays out of the main chunk: it loads the first time an agent thread opens.
@@ -200,7 +197,9 @@ const themeVars = computed(() =>
 );
 const themed = computed(() => !!themeVars.value);
 
-// Agents with a reply the person has not looked at yet: a dot on their pill.
+// The panel is on screen: the side column on a wide screen, the sheet on a phone.
+const panelShown = computed(() => (shell.mobile ? sheetOpen.value : panelOpen.value));
+// Agents with a reply the person has not looked at yet: a dot on their face.
 const unreadRows = computed(() =>
 	roster.agents.value.filter((a) => isAgentUnread(a.name)).map((a) => a.name)
 );

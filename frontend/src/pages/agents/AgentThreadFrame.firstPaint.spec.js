@@ -22,7 +22,7 @@ vi.mock("frappe-ui", async () => (await import("./components/frappeUiStubs.js"))
 vi.mock("@/views/ChatView.vue", () => ({
 	default: {
 		template:
-			"<div class='chat'><header><slot name='agent-title' /></header><slot name='agent-strip' /><main /><slot name='agent-sync-note' /><slot name='agent-panel' /><slot name='agent-pending' /><i class='jarvis-mark' /></div>",
+			"<div class='chat'><header><slot name='agent-center' /><slot name='agent-actions' /></header><slot name='agent-strip' /><main /><slot name='agent-sync-note' /><slot name='agent-panel' /><slot name='agent-pending' /><i class='jarvis-mark' /></div>",
 	},
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
@@ -160,9 +160,7 @@ describe("first paint of /c/<id> on a reload", () => {
 		expect(w.find("[data-agent-pending]").exists()).toBe(false);
 		expect(w.classes()).toContain("agent-themed");
 		expect(w.attributes("style")).toContain("--agent-accent");
-		expect(w.find("[data-header-avatar]").exists()).toBe(true);
-		// the room of the strip and of the panel is held while the agents load
-		expect(w.find("[data-strip-hold]").exists()).toBe(true);
+		// the room of the panel is held while the agents load
 		expect(w.find("[data-agent-panel]").exists()).toBe(true);
 	});
 

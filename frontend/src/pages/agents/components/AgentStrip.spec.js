@@ -13,23 +13,31 @@ const agent = (name) => ({
 });
 
 describe("AgentStrip", () => {
-	it("shows every agent as a face; only the selected one shows its name", () => {
+	it("shows every agent as a face only, no name on screen (the chat header has none)", () => {
 		const w = mount(AgentStrip, {
 			props: { agents: [agent("a"), agent("b"), agent("c")], selected: "b" },
 		});
 		expect(w.findAll("[data-agent]")).toHaveLength(3);
 		expect(w.findAll(".agent-avatar")).toHaveLength(3);
-		expect(w.find("[data-agent='b'] [data-agent-label]").text()).toBe("Agent b");
-		expect(w.find("[data-agent='a'] [data-agent-label]").exists()).toBe(false);
+		expect(w.find("[data-agent-label]").exists()).toBe(false);
+		expect(w.find(".tooltip[data-text='Agent b'] [data-agent='b']").exists()).toBe(true);
 		// a face carries its name for screen readers and in a Tooltip
 		expect(w.find("[data-agent='a']").attributes("aria-label")).toBe("Agent a");
 		expect(w.find(".tooltip[data-text='Agent a'] [data-agent='a']").exists()).toBe(true);
 	});
 
-	it("tints the selected agent in its own colour", () => {
-		const w = mount(AgentStrip, { props: { agents: [agent("a")], selected: "a" } });
-		const style = w.find("[data-agent='a']").attributes("style") || "";
+	it("rings the selected face along its own outline, in its own colour", () => {
+		const w = mount(AgentStrip, {
+			props: { agents: [agent("a"), agent("b")], selected: "a" },
+		});
+		const ringed = w.find("[data-agent='a'] .agent-avatar").element.parentElement;
+		const style = ringed.getAttribute("style") || "";
+		// a drop-shadow outline follows the face's shape; a box-shadow circle would cut into it
+		expect(style).toContain("drop-shadow");
 		expect(style).toContain("#2563eb");
+		expect(style).not.toContain("box-shadow");
+		const plain = w.find("[data-agent='b'] .agent-avatar").element.parentElement;
+		expect(plain.getAttribute("style") || "").not.toContain("drop-shadow");
 	});
 
 	it("a turned-off agent sleeps and says so in its Tooltip", () => {
@@ -118,20 +126,15 @@ describe("AgentStrip unread mark", () => {
 });
 
 describe("AgentStrip long names", () => {
-	it("ends a long name in an ellipsis and gives the full name in a Tooltip", () => {
+	it("gives the full name in the face's Tooltip and aria-label, never on screen", () => {
 		const long = {
 			...agent("a"),
 			agent_name: "Overdue invoices follow up for the northern region",
 		};
-		const other = agent("b");
-		const w = mount(AgentStrip, { props: { agents: [long, other], selected: "a" } });
-		const label = w.find("[data-agent='a'] [data-agent-label]");
-		expect(label.classes()).toContain("truncate");
-		expect(label.text()).toBe(long.agent_name);
-		// an unselected face has its full name in the Tooltip
-		const w2 = mount(AgentStrip, { props: { agents: [long, other], selected: "b" } });
-		expect(w2.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
+		const w = mount(AgentStrip, { props: { agents: [long, agent("b")], selected: "a" } });
+		expect(w.find(`.tooltip[data-text='${long.agent_name}'] [data-agent='a']`).exists()).toBe(
 			true
 		);
+		expect(w.find("[data-agent='a']").attributes("aria-label")).toBe(long.agent_name);
 	});
 });

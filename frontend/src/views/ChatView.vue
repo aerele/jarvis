@@ -30,6 +30,7 @@
 			<header
 				class="jv-chat-header"
 				style="
+					position: relative;
 					height: 52px;
 					flex: none;
 					border-bottom: 1px solid var(--border);
@@ -74,9 +75,24 @@
 						<path d="M3 6h18M3 12h18M3 18h18" />
 					</svg>
 				</button>
-				<!-- Agents frame: the agent's small avatar before its name in the title (agent thread only). -->
-				<slot name="agent-title" />
+				<!-- Agents frame: an agent thread has no title here. The agents' faces sit in the
+				     middle of the header instead; the ringed face says which one is open. -->
 				<div
+					v-if="$slots['agent-center']"
+					data-agent-center
+					style="
+						position: absolute;
+						left: 50%;
+						top: 50%;
+						transform: translate(-50%, -50%);
+						max-width: 50%;
+						display: flex;
+					"
+				>
+					<slot name="agent-center" />
+				</div>
+				<div
+					v-else
 					style="display: flex; flex-direction: column; line-height: 1.15; min-width: 0"
 				>
 					<span
@@ -93,6 +109,8 @@
 					<span style="font-size: 11.5px; color: var(--text-3)">{{ headerSub }}</span>
 				</div>
 				<div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+					<!-- Agents frame: the agent panel's show/hide button (agent thread only). -->
+					<slot name="agent-actions" />
 					<!-- Release-nudge version pill (Slice 3b): always-on "how current is
 					     my Jarvis" status; click opens What's-new. Hidden when the target
 					     version is unknown (VersionPill's own v-if). -->
@@ -505,7 +523,7 @@
 					</button>
 				</div>
 			</header>
-			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the agent strip, only for an agent thread. -->
+			<!-- Agents frame (pages/agents/AgentThreadFrame.vue): the panel sheet on a phone, only for an agent thread. -->
 			<slot name="agent-strip" />
 
 			<!-- recurring every-third-new-chat business-note banner. Lives at the top of

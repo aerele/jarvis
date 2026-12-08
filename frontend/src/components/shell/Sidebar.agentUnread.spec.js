@@ -110,3 +110,27 @@ describe("Sidebar dot on Agents", () => {
 		expect(fw.listAgents).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("Sidebar Agents link, pinned under the logo", () => {
+	it("shows New until the person opens Agents once, then never again", async () => {
+		const w = mount(Sidebar);
+		await flushPromises();
+		expect(w.find(".link[data-label='Agents'] [data-agents-new]").exists()).toBe(true);
+		route.path = "/agents";
+		await flushPromises();
+		expect(w.find(".link[data-label='Agents'] [data-agents-new]").exists()).toBe(false);
+		expect(localStorage.getItem("jarvis-agents-visited")).toBe("1");
+		route.path = "/skills";
+		const again = mount(Sidebar);
+		await flushPromises();
+		expect(again.find(".link[data-label='Agents'] [data-agents-new]").exists()).toBe(false);
+	});
+
+	it("sits first, outside the reorderable list, so a saved order can never move it", async () => {
+		const w = mount(Sidebar);
+		await flushPromises();
+		const labels = w.findAll(".link").map((l) => l.attributes("data-label"));
+		expect(labels[0]).toBe("Agents");
+		expect(labels.filter((l) => l === "Agents")).toHaveLength(1);
+	});
+});

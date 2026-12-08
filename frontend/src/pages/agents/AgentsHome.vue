@@ -83,15 +83,17 @@
 		<!-- The agent could not open its chat (it is off, or not synced yet): say why and keep the
 		     panel, which holds the Enabled switch. -->
 		<div v-else-if="current" class="flex min-h-0 flex-1 flex-col">
-			<AgentStrip
-				:agents="agents"
-				:selected="current.name"
-				:unread="unreadRows"
-				:disabled="!limits.can_create"
-				:disabled-reason="limitReason"
-				@select="open"
-				@create="openCreate()"
-			/>
+			<div class="flex shrink-0 items-center border-b px-5 py-2">
+				<AgentStrip
+					:agents="agents"
+					:selected="current.name"
+					:unread="unreadRows"
+					:disabled="!limits.can_create"
+					:disabled-reason="limitReason"
+					@select="open"
+					@create="openCreate()"
+				/>
+			</div>
 			<div
 				class="flex shrink-0 items-center gap-3 border-b px-5 py-3 text-p-base text-ink-gray-7"
 			>

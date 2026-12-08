@@ -1,6 +1,6 @@
 <template>
 	<div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-		<!-- The agent: a large avatar and its name centred, the gear and the collapse control at the
+		<!-- The agent: a large avatar and its name centred, the gear at the
 		     top right, Share under the name for the owner. -->
 		<div
 			data-panel-head
@@ -13,14 +13,6 @@
 						icon="settings"
 						label="Agent settings"
 						@click="openSettings"
-					/>
-				</Tooltip>
-				<Tooltip v-if="collapsible" text="Hide panel">
-					<Button
-						variant="ghost"
-						icon="chevrons-right"
-						label="Hide panel"
-						@click="emit('collapse')"
 					/>
 				</Tooltip>
 			</div>
@@ -164,11 +156,10 @@ const props = defineProps({
 	agent: { type: Object, required: true },
 	thread: { type: Boolean, default: true },
 	// the side column of a thread: it offers a control to hide itself
-	collapsible: { type: Boolean, default: false },
 	// the frame bumps this when a card in the chat was settled: the routines and runs read again
 	refreshKey: { type: Number, default: 0 },
 });
-const emit = defineEmits(["updated", "deleted", "restarted", "ask", "collapse"]);
+const emit = defineEmits(["updated", "deleted", "restarted", "ask"]);
 
 // The Activity column reads its routines and runs again on a signal from the frame, when the
 // page regains focus and every 30 s while the panel is open (a routine saved from the chat shows).

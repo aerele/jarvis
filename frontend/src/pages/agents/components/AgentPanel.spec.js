@@ -176,18 +176,13 @@ describe("AgentPanel head", () => {
 		expect(head.html().indexOf("agent-avatar")).toBeLessThan(head.html().indexOf("Sales bot"));
 	});
 
-	it("keeps the gear and the hide control as icon buttons with tooltips, the hide one only in a thread column", async () => {
+	it("keeps the gear as an icon button with a tooltip, and no hide control (the chat header has the one)", async () => {
 		const w = mountPanel();
 		expect(
 			w.find(".tooltip[data-text='Agent settings'] [data-icon='settings']").exists()
 		).toBe(true);
 		expect(w.find("[data-label='Hide panel']").exists()).toBe(false);
-		const col = mountPanel({ collapsible: true });
-		expect(
-			col.find(".tooltip[data-text='Hide panel'] [data-icon='chevrons-right']").exists()
-		).toBe(true);
-		await col.find("[data-label='Hide panel']").trigger("click");
-		expect(col.emitted("collapse")).toHaveLength(1);
+		expect(w.find("[data-icon='chevrons-right']").exists()).toBe(false);
 	});
 
 	it("keeps Share visible to the owner under the name", () => {

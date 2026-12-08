@@ -1,53 +1,40 @@
 <template>
-	<div data-agent-strip class="flex shrink-0 items-center gap-2 border-b px-5 py-2">
-		<!-- Faces only: every agent is its face, the selected one also shows its name. The row
-		     scrolls; New agent stays pinned at the end, always in view. -->
-		<div data-agent-scroll class="flex min-w-0 items-center gap-1 overflow-x-auto">
-			<template v-for="a in agents" :key="a.name">
+	<div data-agent-strip class="flex min-w-0 items-center gap-1">
+		<!-- Faces only: the name of the open agent is already in the chat header beside them. The
+		     open one has a ring in its own colour; the row scrolls, "+" stays in view. -->
+		<div data-agent-scroll class="flex min-w-0 items-center gap-0.5 overflow-x-auto p-0.5">
+			<Tooltip
+				v-for="a in agents"
+				:key="a.name"
+				:text="off(a) ? `${a.agent_name} (off)` : a.agent_name"
+			>
 				<Button
-					v-if="a.name === selected"
-					class="shrink-0 !rounded-full"
+					class="relative !size-8 shrink-0 !rounded-full !p-0 [&>span]:!overflow-visible"
+					:class="off(a) && a.name !== selected ? 'opacity-60' : ''"
 					variant="ghost"
-					aria-pressed="true"
+					:aria-pressed="String(a.name === selected)"
+					:aria-label="a.agent_name"
 					:data-agent="a.name"
-					:style="pickedStyle(a)"
 					@click="emit('select', a.name)"
 				>
-					<template #prefix>
-						<span class="relative inline-flex">
+					<span class="relative inline-flex">
+						<span
+							class="inline-flex"
+							:style="a.name === selected ? pickedStyle(a) : null"
+						>
 							<AgentAvatar :avatar="a.avatar" size="sm" :sleeping="off(a)" />
-							<span v-if="unread.includes(a.name)" data-unread v-bind="DOT" />
 						</span>
-					</template>
-					<span
-						data-agent-label
-						class="block max-w-[10rem] truncate font-medium text-ink-gray-9"
-						>{{ a.agent_name }}</span
-					>
+						<span v-if="unread.includes(a.name)" data-unread v-bind="DOT" />
+					</span>
 				</Button>
-				<Tooltip v-else :text="off(a) ? `${a.agent_name} (off)` : a.agent_name">
-					<Button
-						class="relative !size-8 shrink-0 !rounded-full !p-0"
-						:class="off(a) ? 'opacity-60' : ''"
-						variant="ghost"
-						aria-pressed="false"
-						:aria-label="a.agent_name"
-						:data-agent="a.name"
-						@click="emit('select', a.name)"
-					>
-						<span class="relative inline-flex">
-							<AgentAvatar :avatar="a.avatar" size="chat" :sleeping="off(a)" />
-							<span v-if="unread.includes(a.name)" data-unread v-bind="DOT" />
-						</span>
-					</Button>
-				</Tooltip>
-			</template>
+			</Tooltip>
 		</div>
-		<Tooltip :text="disabledReason" :disabled="!disabled || !disabledReason">
+		<Tooltip :text="disabled && disabledReason ? disabledReason : 'New agent'">
 			<Button
-				class="shrink-0"
-				variant="subtle"
-				iconLeft="plus"
+				data-new-agent
+				class="shrink-0 !rounded-full"
+				variant="ghost"
+				icon="plus"
 				label="New agent"
 				:disabled="disabled"
 				@click="emit('create')"
@@ -57,23 +44,29 @@
 </template>
 
 <script setup>
-// The agents of the Agents page as one horizontal strip under the page header: each agent is
-// its face (the name in a Tooltip), the selected one a pill with its name, tinted in its own
-// colour, and New agent at the end. A turned-off agent sleeps. The app sidebar stays the only
-// side navigation.
+// The agents as small faces in the chat header (the name in a Tooltip), to switch between
+// them; the open one has a ring in its own colour, "+" makes a new one. A turned-off agent
+// sleeps. The app sidebar only links to the Agents page: it never lists the agents.
 import { Button, Tooltip } from "frappe-ui";
 import AgentAvatar from "./AgentAvatar.vue";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const off = (a) => a.enabled === 0 || a.enabled === false;
 
-// The selected pill: a soft tint and a thin ring in the agent's colour (neutral without one).
+// The open agent: a ring that follows the face's own outline (a circle would cut into the
+// bubble): a 1.5px gap in the page colour, then 1.5px in the agent's colour (neutral without one).
+const outline = (c, w) =>
+	[
+		[w, 0],
+		[-w, 0],
+		[0, w],
+		[0, -w],
+	]
+		.map(([x, y]) => `drop-shadow(${x}px ${y}px 0 ${c})`)
+		.join(" ");
 function pickedStyle(a) {
 	const c = a.avatar && HEX.test(a.avatar.color || "") ? a.avatar.color : "#4b5563";
-	return {
-		backgroundColor: `color-mix(in srgb, ${c} 14%, transparent)`,
-		boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${c} 35%, transparent)`,
-	};
+	return { filter: `${outline("var(--surface, #fff)", 1.5)} ${outline(c, 1.5)}` };
 }
 
 // A reply not looked at yet: a dark dot with a ring, readable on every agent colour.

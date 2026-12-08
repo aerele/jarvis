@@ -34,11 +34,20 @@ describe("ChatView agent mode", () => {
 		expect(template).not.toContain("{{ currentTitle }}</span");
 	});
 
-	it("offers a title slot for the agent's avatar, before the title, in the header only", () => {
-		const slot = template.indexOf('<slot name="agent-title" />');
-		expect(slot).toBeGreaterThan(template.indexOf("<header"));
-		expect(slot).toBeLessThan(template.indexOf("{{ headerTitle }}"));
-		expect(slot).toBeLessThan(template.indexOf("</header>"));
+	it("puts the agents' faces in the middle of the header, in place of the title, and the panel button among the actions", () => {
+		const center = template.indexOf('<slot name="agent-center" />');
+		const actions = template.indexOf('<slot name="agent-actions" />');
+		expect(center).toBeGreaterThan(template.indexOf("<header"));
+		expect(center).toBeLessThan(template.indexOf("</header>"));
+		expect(template).toMatch(
+			/v-if="\$slots\['agent-center'\]"[\s\S]*transform: translate\(-50%, -50%\)/
+		);
+		// the title shows only when no faces take its place
+		expect(template.indexOf("v-else", center)).toBeLessThan(
+			template.indexOf("{{ headerTitle }}")
+		);
+		expect(actions).toBeGreaterThan(center);
+		expect(actions).toBeLessThan(template.indexOf("</header>"));
 	});
 
 	it("words the composer placeholder 'Message <agent>' in an agent thread, after the special states", () => {

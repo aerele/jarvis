@@ -9,6 +9,36 @@
 			<UserMenu :is-collapsed="collapsed" />
 		</div>
 
+		<!-- 1b. Agents, pinned under the logo and a line: outside the reorderable list, so everyone
+		     sees it first. A dot while an agent has an unread reply; "New" until the first visit. -->
+		<div class="mx-3 mb-1 border-t border-outline-gray-2" />
+		<div class="relative flex flex-col">
+			<SidebarLink
+				:label="AGENTS_LINK.label"
+				:icon="AGENTS_LINK.icon"
+				:to="AGENTS_LINK.to"
+				:is-active="AGENTS_LINK.isActive()"
+				class="mx-2 my-[1.5px]"
+				:is-collapsed="collapsed"
+			>
+				<template v-if="!collapsed && (anyAgentUnread || !agentsVisited)" #right>
+					<span
+						v-if="anyAgentUnread"
+						class="size-1.5 rounded-full bg-blue-500"
+						role="img"
+						:aria-label="__('New agent replies')"
+					/>
+					<Badge v-else data-agents-new label="New" theme="blue" variant="subtle" />
+				</template>
+			</SidebarLink>
+			<div
+				v-if="collapsed && (anyAgentUnread || !agentsVisited)"
+				class="absolute size-1.5 translate-x-6 translate-y-1 rounded-full bg-blue-500"
+				role="img"
+				:aria-label="anyAgentUnread ? __('New agent replies') : __('New')"
+			/>
+		</div>
+
 		<!-- 2. action links -->
 		<nav class="flex flex-col">
 			<SidebarLink
@@ -71,14 +101,10 @@
 				>
 					<template v-if="!collapsed && badgeCount(link)" #right>
 						<span
-							v-if="link.badge === 'shared' || link.badge === 'agents'"
+							v-if="link.badge === 'shared'"
 							class="size-1.5 rounded-full bg-blue-500"
 							role="img"
-							:aria-label="
-								link.badge === 'agents'
-									? __('New agent replies')
-									: __('Unseen shared chats')
-							"
+							:aria-label="__('Unseen shared chats')"
 						/><Badge v-else :label="badgeLabel(link)" theme="red" variant="subtle" />
 					</template>
 				</SidebarLink>
@@ -87,18 +113,8 @@
 				<div
 					v-if="collapsed && badgeCount(link)"
 					class="absolute size-1.5 translate-x-6 translate-y-1 rounded-full"
-					:class="
-						link.badge === 'shared' || link.badge === 'agents'
-							? 'bg-blue-500'
-							: 'bg-surface-red-5'
-					"
-					:aria-label="
-						link.badge === 'shared'
-							? __('Unseen shared chats')
-							: link.badge === 'agents'
-							? __('New agent replies')
-							: undefined
-					"
+					:class="link.badge === 'shared' ? 'bg-blue-500' : 'bg-surface-red-5'"
+					:aria-label="link.badge === 'shared' ? __('Unseen shared chats') : undefined"
 				/>
 			</div>
 			<!-- trailing drop zone: the only way to drop an item into the LAST slot
@@ -349,7 +365,7 @@
 // user menu · New Chat/Search · nav links (Approvals badge, D12) · recent
 // chats (starred pinned, capped 50, D6/D7) · collapse toggle (persisted via
 // the store; ≤820px auto-collapse, D8).
-import { computed, ref, onBeforeUnmount } from "vue";
+import { computed, ref, onBeforeUnmount, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { Badge, FeatherIcon, KeyboardShortcut } from "frappe-ui";
 import { useShellStore } from "@/stores/shell";
@@ -422,6 +438,38 @@ function resetWidth() {
 }
 onBeforeUnmount(stopResize);
 
+// Agents is pinned under the logo, not in the reorderable list. An agent thread lives at /c/:id:
+// Agents stays highlighted while it is open.
+const AGENTS_LINK = {
+	label: "Agents",
+	icon: "cpu",
+	to: { name: "AgentsList" },
+	isActive: () => route.path.startsWith("/agents") || isAgentThreadOn(route.params?.id),
+};
+// "New" on the Agents link until the person has opened it once (kept in this browser).
+const VISITED_KEY = "jarvis-agents-visited";
+const readVisited = () => {
+	try {
+		return localStorage.getItem(VISITED_KEY) === "1";
+	} catch {
+		return true; // no storage: no pill that could never go away
+	}
+};
+const agentsVisited = ref(readVisited());
+watch(
+	() => AGENTS_LINK.isActive(),
+	(on) => {
+		if (!on || agentsVisited.value) return;
+		agentsVisited.value = true;
+		try {
+			localStorage.setItem(VISITED_KEY, "1");
+		} catch {
+			// storage can be blocked: the pill then goes for this visit only
+		}
+	},
+	{ immediate: true }
+);
+
 const TOP_DEFS = [
 	{
 		label: "File Box",
@@ -450,15 +498,6 @@ const TOP_DEFS = [
 		badge: "review",
 	},
 	{
-		label: "Agents",
-		icon: "cpu",
-		to: { name: "AgentsList" },
-		// An agent thread lives at /c/:id: Agents stays highlighted while it is open.
-		isActive: () => route.path.startsWith("/agents") || isAgentThreadOn(route.params?.id),
-		badge: "agents", // a dot while an agent has a reply the person has not looked at
-	},
-
-	{
 		label: __("Shared with me"),
 		icon: "users",
 		to: { name: "SharedChats" },
@@ -485,7 +524,6 @@ const MORE_DEFS = [
 // "review" is only ever non-zero for skill reviewers (store gates the poll).
 const BADGE_COUNTS = {
 	shared: () => (store.hasUnseenShares ? 1 : 0),
-	agents: () => (anyAgentUnread.value ? 1 : 0),
 	approvals: () => store.approvalsCount,
 	review: () => store.reviewCount,
 };

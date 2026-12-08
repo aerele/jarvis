@@ -23,7 +23,7 @@ vi.mock("frappe-ui", async () => (await import("./components/frappeUiStubs.js"))
 vi.mock("@/views/ChatView.vue", () => ({
 	default: {
 		template:
-			"<div class='chat'><header><slot name='agent-title' /></header><slot name='agent-strip' /><main /><slot name='agent-sync-note' /><slot name='agent-panel' /></div>",
+			"<div class='chat'><header><slot name='agent-center' /><slot name='agent-actions' /></header><slot name='agent-strip' /><main /><slot name='agent-sync-note' /><slot name='agent-panel' /></div>",
 	},
 }));
 vi.mock("./components/AgentPanel.vue", () => ({
@@ -270,12 +270,12 @@ describe("AgentThreadFrame, an agent thread", () => {
 		expect(w.find("[data-agent-strip]").exists()).toBe(true);
 	});
 
-	it("collapses and brings back the panel with a Button", async () => {
+	it("hides and brings back the panel with the one header Button, which says what it will do", async () => {
 		thread();
 		const w = await mountFrame();
-		await w.find("[data-label='Agent panel']").trigger("click");
+		await w.find("header [data-label='Hide agent panel']").trigger("click");
 		expect(w.find(".panel").exists()).toBe(false);
-		await w.find("[data-label='Agent panel']").trigger("click");
+		await w.find("header [data-label='Show agent panel']").trigger("click");
 		expect(w.find(".panel").exists()).toBe(true);
 	});
 
@@ -285,7 +285,7 @@ describe("AgentThreadFrame, an agent thread", () => {
 		const w = await mountFrame();
 		expect(w.find("[data-agent-panel]").exists()).toBe(false);
 		expect(w.find(".dialog").exists()).toBe(false);
-		await w.find("[data-label='Agent panel']").trigger("click");
+		await w.find("header [data-label='Show agent panel']").trigger("click");
 		await flushPromises();
 		expect(w.find(".dialog .panel").exists()).toBe(true);
 	});
@@ -392,28 +392,24 @@ describe("AgentThreadFrame, the composer and the header", () => {
 		);
 	});
 
-	it("puts the agent's small avatar in the page header, only in an agent thread", async () => {
+	it("puts the agents' faces in the middle of the header and no avatar or title of its own", async () => {
 		thread("C1", "b");
 		const w = await mountFrame();
-		expect(w.find("header [data-header-avatar]").exists()).toBe(true);
-		expect(w.find("header [data-header-avatar]").classes()).toContain("size-5");
+		expect(w.find("header [data-agent-strip]").exists()).toBe(true);
+		expect(w.find("[data-header-avatar]").exists()).toBe(false);
 		w.unmount();
 		route.params = { id: "C1" };
 		syncAgentThread("C1", { agent_thread: false });
 		const plain = await mountFrame();
-		expect(plain.find("[data-header-avatar]").exists()).toBe(false);
+		expect(plain.find("header [data-agent-strip]").exists()).toBe(false);
 	});
 
-	it("hides the panel from the panel's own control, and keeps the strip control to open it", async () => {
+	it("the panel has no hide control of its own: the header Button is the only one", async () => {
 		thread("C1", "b");
 		const w = await mountFrame();
-		expect(w.find("[data-label='Agent panel']").exists()).toBe(true);
 		const panel = w.findComponent({ name: "AgentPanel" });
-		expect(panel.props("collapsible")).toBe(true);
-		panel.vm.$emit("collapse");
-		await flushPromises();
-		expect(w.find(".panel").exists()).toBe(false);
-		expect(w.find("[data-label='Agent panel']").exists()).toBe(true);
+		expect(panel.props("collapsible")).not.toBe(true);
+		expect(w.findAll("[data-label='Hide agent panel']")).toHaveLength(1);
 	});
 });
 
