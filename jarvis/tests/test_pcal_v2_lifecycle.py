@@ -644,7 +644,9 @@ class JanitorWiringCase(LifecycleBase):
 		):
 			self.assertEqual(purge.janitor_job("Co"), 7)
 		self.assertEqual([call[0] for call in order.mock_calls], ["company", "sweep", "flush"])
-		order.company.assert_called_once_with("Co")
+		order.company.assert_called_once()
+		self.assertEqual(order.company.call_args.args, ("Co",))
+		self.assertIs(order.company.call_args.kwargs["requeue"], order.sweep.call_args.kwargs["requeue"])
 
 	def test_janitor_job_resumes_a_dead_rebuild_first(self):
 		"""A janitor run restarts a dead rebuild chain of a company that has a building build."""

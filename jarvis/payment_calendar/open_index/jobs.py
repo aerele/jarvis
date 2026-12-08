@@ -12,7 +12,8 @@ slice of a purged build cannot hide the first slice of the build that replaces i
 
 A job that queues its own next step (a delta continuation, the next rebuild slice) runs while its own id is
 still in state `started`, so frappe's deduplication would drop the new job and the chain would stop. Such a call
-is detected from `frappe.local.job` and sent without a job id and without deduplication.
+is detected from `frappe.local.job` and sent without a job id and without deduplication. Janitor jobs
+alternate two IDs per company so a running job can queue one retry.
 
 An enqueue never passes a user. `frappe.enqueue` stores the session user of the caller, so a job runs as the user
 whose action queued it: index code does not depend on that user (S-7), and every row it writes is stamped
@@ -26,7 +27,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import frappe
-from frappe.utils.background_jobs import get_job
+from frappe.utils.background_jobs import create_job_id, get_job, get_redis_conn
+from rq import get_current_job
 
 from jarvis.payment_calendar import read_log
 from jarvis.payment_calendar.errors import TIMEOUTS
@@ -46,6 +48,7 @@ LONG_QUEUE = "long"
 # Seconds. Both are shorter than the queue defaults (1,500 s on long) and longer than the job's own budget.
 DEFAULT_TIMEOUT_S = 150
 LONG_TIMEOUT_S = 300
+JANITOR_RETRY_S = 30
 JOB_ID_PREFIX = "pcal2:"
 # A queued job counts as waiting only in this state of the RQ job.
 QUEUED = "queued"
@@ -101,9 +104,46 @@ def enqueue_purge_rows(company: str, versions) -> bool:
 	)
 
 
-def enqueue_janitor(company: str) -> bool:
+def enqueue_janitor(company: str, *, retry: bool = False) -> bool:
 	"""Queue the janitor: the stale builds of `company`, then the orphan sweep (after a flip, T12/T13)."""
-	return _enqueue("janitor", "janitor", company, LONG_QUEUE, LONG_TIMEOUT_S)
+	job_id = f"{JOB_ID_PREFIX}janitor:{company_hash(company)}"
+	next_id = f"{job_id}:next"
+	try:
+		current = get_current_job()
+		current_id = current.id if current else None
+		rq_id = create_job_id(job_id)
+		# Frappe's dedupe checks status and writes the queue in separate calls.
+		with get_redis_conn().lock(f"{rq_id}:enqueue", timeout=30, blocking_timeout=5):
+			if current_id == rq_id:
+				job_id = next_id
+			elif current_id != create_job_id(next_id):
+				other = get_job(next_id)
+				if other is not None and _status(other) in (QUEUED, "started"):
+					_check_backlog(next_id, company)
+					return False
+			_check_backlog(job_id, company)
+			kwargs = {"company": company}
+			if retry:
+				kwargs["retry"] = True
+			return _dispatch(
+				"janitor",
+				METHODS["janitor"],
+				company,
+				LONG_QUEUE,
+				LONG_TIMEOUT_S,
+				job_id=job_id,
+				kwargs=kwargs,
+			)
+	except TIMEOUTS:
+		raise
+	except Exception as exc:
+		_report_enqueue_failure("janitor", company, exc)
+		return False
+
+
+def enqueue_janitor_retry(company: str) -> bool:
+	"""Queue a janitor retry that pauses before it looks for work."""
+	return enqueue_janitor(company, retry=True)
 
 
 def enqueue_sitewide_purge() -> bool:
@@ -165,13 +205,15 @@ def _dispatch(op: str, method: str, company: str, queue: str, timeout: int, *, j
 	except TIMEOUTS:
 		raise
 	except Exception as exc:
-		# The class only: the text of a queue error may hold a company name.
-		frappe.logger("payment_calendar").warning(
-			"pcal2_enqueue failed op=%s class=%s", op, type(exc).__name__
-		)
-		_alert_enqueue_failed(op, company)
+		_report_enqueue_failure(op, company, exc)
 		return False
 	return queued is not None
+
+
+def _report_enqueue_failure(op: str, company: str, exc: Exception) -> None:
+	# The class only: the text of a queue error may hold a company name.
+	frappe.logger("payment_calendar").warning("pcal2_enqueue failed op=%s class=%s", op, type(exc).__name__)
+	_alert_enqueue_failed(op, company)
 
 
 def _alert_enqueue_failed(op: str, company: str) -> None:

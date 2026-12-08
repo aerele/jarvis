@@ -42,12 +42,12 @@ from jarvis.payment_calendar.open_index import (
 	rebuild_reads as reads,
 )
 from jarvis.payment_calendar.open_index.constants import (
-	DOCTYPE_STATE,
 	INDEX_FORMAT,
 	INVOICE_DOCTYPE,
 	LARGE_REBUILD_ROWS,
 	REBUILD_SLICE_S,
 	SIDES,
+	STATE_TABLE,
 )
 from jarvis.payment_calendar.open_index.lock import LockLost, WriterBusy, site_lock, writer_lock
 from jarvis.payment_calendar.open_index.rebuild_flip import (
@@ -71,7 +71,6 @@ RESUME_CAP = 3  # automatic resumes of one build before the chain is left to the
 SLOT_LOCK = "large_rebuild"
 SLOT_STALE_S = 2 * REBUILD_SLICE_S  # a holder whose heartbeat is older than two slices is dead
 SLOT_RETRY_S = 5  # a waiting slice sleeps this long before it queues itself again
-STATE_TABLE = f"tab{DOCTYPE_STATE}"
 
 
 # -- public API -------------------------------------------------------------------------------
@@ -157,10 +156,12 @@ def resume_if_dead(company: str, row: state.IndexState | None = None) -> bool:
 	"""Queue the next slice of a rebuild whose chain is dead; True when a job was queued (RES-M1).
 
 	Dead: `building_version` is set and `building_heartbeat` is older than two slices (every unit, a waiting
-	slice and a replay slice touch it). The job id is the dedup key: a live chain makes the queue refuse a
-	second job, so a wrong guess is harmless. At most `RESUME_CAP` resumes are made for one build (counted in
-	`rebuild_checkpoint["resumes"]`): then a deterministic failure stops here, the state keeps
-	`last_rebuild_outcome = "failed"` and one `rebuild_failed ... reason=resume_cap` alert is queued.
+	slice and a replay slice touch it). A first or resumed slice has an ID for deduplication. A running
+	slice queues its next slice without an ID because Frappe rejects reuse of its running job's ID.
+	A resume can duplicate an id-less slice that is still queued. The writer lock serializes the work,
+	and each slice checks the build and its committed checkpoint. After `RESUME_CAP` resumes for one build
+	(counted in `rebuild_checkpoint["resumes"]`), the state keeps `last_rebuild_outcome = "failed"` and the
+	job queues one `rebuild_failed ... reason=resume_cap` alert.
 	`row` is the state when the caller has it.
 	"""
 	row = row or state.get(company)

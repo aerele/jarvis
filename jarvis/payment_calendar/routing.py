@@ -140,6 +140,7 @@ OTHER_MODULES = (
 	"__init__",
 	"access",
 	"api",
+	"api_v2",
 	"balances",
 	"bank_labels",
 	"cache",
