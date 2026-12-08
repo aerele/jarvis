@@ -1,0 +1,76 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-05 00:00:00.000000",
+ "custom": 0,
+ "description": "A payment term outside the lag window of one index build. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "build_version",
+  "side",
+  "invoice",
+  "term_idx",
+  "due_date",
+  "posting_date"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Data",
+   "label": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "build_version",
+   "fieldtype": "Long Int",
+   "label": "Build Version",
+   "reqd": 1
+  },
+  {
+   "fieldname": "side",
+   "fieldtype": "Data",
+   "label": "Side",
+   "length": 12
+  },
+  {
+   "fieldname": "invoice",
+   "fieldtype": "Data",
+   "label": "Invoice"
+  },
+  {
+   "fieldname": "term_idx",
+   "fieldtype": "Int",
+   "label": "Term Idx"
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date"
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-05 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Payment Calendar Outlier Term",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

@@ -1,0 +1,753 @@
+"""R1a-AC130: purge and inert lifecycle handlers of the open-item index (design 5 Purge, G-3a, A6, B4; plan T13,
+BN-17, BN-37).
+
+The handlers run in the caller's transaction (a Company delete, a Transaction Deletion Record). The rows of these
+tests are committed (the writer lock and the forked child see them only then); they carry the `_JPC2_` prefix and
+every test removes what it made. `frappe.enqueue` is replaced by a recorder: no test starts a worker or queues a
+real job.
+
+Run: bench --site test_jarvis run-tests --module jarvis.tests.test_pcal_v2_lifecycle
+"""
+
+import json
+import os
+import time
+import traceback
+from datetime import date
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+import frappe
+from frappe.utils import add_days, now_datetime
+
+from jarvis.payment_calendar import cache_state, cache_store, lifecycle, read_log
+from jarvis.payment_calendar.open_index import (
+	book_month,
+	jobs,
+	keys,
+	metrics,
+	purge,
+	rebuild,
+	rebuild_flip,
+	state,
+)
+from jarvis.payment_calendar.open_index.constants import (
+	DOCTYPE_BOOK_MONTH,
+	DOCTYPE_OPEN_DAY,
+	DOCTYPE_OPEN_ITEM,
+	DOCTYPE_OUTLIER,
+	DOCTYPE_STATE,
+)
+from jarvis.payment_calendar.open_index.lock import writer_lock
+from jarvis.tests import payment_calendar_acceptance_support as acceptance
+
+PREFIX = "_JPC2_"
+KEY = "k" * 44
+TDR = "Transaction Deletion Record"
+STATE_TABLE = f"tab{DOCTYPE_STATE}"
+MONTH_TABLE = f"tab{DOCTYPE_BOOK_MONTH}"
+ITEM_TABLE = f"tab{DOCTYPE_OPEN_ITEM}"
+DAY_TABLE = f"tab{DOCTYPE_OPEN_DAY}"
+OUTLIER_TABLE = f"tab{DOCTYPE_OUTLIER}"
+INDEX_TABLES = (ITEM_TABLE, DAY_TABLE, OUTLIER_TABLE)
+ALL_TABLES = (*INDEX_TABLES, MONTH_TABLE)
+OLD, NEW, BUILDING = 7_400_000_000_000_001, 7_400_000_000_000_002, 7_400_000_000_000_003
+OFF = cache_state.CacheSettings("off", (), False)
+PKG = "jarvis.payment_calendar.open_index"
+
+
+def _count(table: str, company: str, build_version: int | None = None) -> int:
+	frappe.db.rollback()
+	sql, values = f"SELECT COUNT(*) FROM `{table}` WHERE company = %s", [company]
+	if build_version is not None:
+		sql += " AND build_version = %s"
+		values.append(build_version)
+	return frappe.db.sql(sql, values)[0][0]
+
+
+def _state_count(company: str) -> int:
+	frappe.db.rollback()
+	return frappe.db.sql(f"SELECT COUNT(*) FROM `{STATE_TABLE}` WHERE name = %s", (company,))[0][0]
+
+
+def _remaining(company: str) -> dict:
+	"""Rows left of the company in each of the five tables."""
+	found = {table: _count(table, company) for table in ALL_TABLES}
+	found[STATE_TABLE] = _state_count(company)
+	return found
+
+
+def _doc(company: str, status: str = "Queued"):
+	return frappe._dict(doctype=TDR, name=f"TDR-{uuid4().hex[:6]}", company=company, status=status)
+
+
+class LifecycleBase(TestCase):
+	def setUp(self):
+		frappe.db.rollback()
+		patcher = patch.dict(frappe.conf, {"encryption_key": frappe.conf.get("encryption_key") or KEY})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.enqueue = patch.object(frappe, "enqueue", return_value=MagicMock()).start()
+		# The old cache hooks are not under test: the cache is off and no real head is touched.
+		self.old_purge = patch.object(cache_store, "purge_company", return_value=True).start()
+		patch.object(cache_state, "cache_settings", side_effect=lambda **_: OFF).start()
+		patch.object(state, "company_exists", return_value=True).start()  # made-up companies
+		self.addCleanup(patch.stopall)
+		self.companies: set[str] = set()
+		self.addCleanup(self._wipe)
+
+	def _wipe(self):
+		frappe.db.rollback()
+		for company in self.companies:
+			for table in INDEX_TABLES + (MONTH_TABLE,):
+				frappe.db.sql(f"DELETE FROM `{table}` WHERE company = %s", (company,))
+			frappe.db.sql(f"DELETE FROM `{STATE_TABLE}` WHERE name = %s", (company,))
+		frappe.db.commit()
+
+	def company(self, name: str | None = None) -> str:
+		company = name or f"{PREFIX}Lc{uuid4().hex[:10]}"
+		self.companies.add(company)
+		return company
+
+	def seed(self, company: str, build_version: int = NEW, *, rows: int = 2, **state_columns) -> None:
+		"""Rows of every table; the Index State and Book Month rows only when the build is the current one."""
+		self.companies.add(company)
+		stamp = now_datetime()
+		stamps = (stamp, stamp, "Administrator", "Administrator")
+		day = [
+			(f"{company}-{build_version}-{n}", company, build_version, "Receivable", "due", add_days(stamp, n), "term", *stamps)
+			for n in range(rows)
+		]  # fmt: skip
+		frappe.db.bulk_insert(
+			DOCTYPE_OPEN_DAY,
+			["name", "company", "build_version", "side", "date_basis", "day", "kind", "creation", "modified", "modified_by", "owner"],
+			day,
+		)  # fmt: skip
+		columns = ["name", "company", "build_version", "side", "creation", "modified", "modified_by", "owner"]
+		for doctype, suffix in ((DOCTYPE_OPEN_ITEM, "i"), (DOCTYPE_OUTLIER, "o")):
+			frappe.db.bulk_insert(
+				doctype, columns, [(f"{row[0]}-{suffix}", *row[1:4], *stamps) for row in day]
+			)
+		frappe.db.commit()
+
+	def seed_state(self, company: str, **columns) -> None:
+		self.companies.add(company)
+		state.create(company)
+		frappe.db.commit()
+		if columns:
+			assignments = ", ".join(f"`{name}` = %s" for name in columns)
+			frappe.db.sql(
+				f"UPDATE `{STATE_TABLE}` SET {assignments} WHERE name = %s", (*columns.values(), company)
+			)
+		self.seed_months(company)
+		frappe.db.commit()
+
+	def seed_months(self, company: str) -> None:
+		stamp = now_datetime()
+		for month in (date(2026, 11, 1), date(2026, 12, 1)):
+			frappe.db.sql(
+				f"INSERT INTO `{MONTH_TABLE}` (name, company, month, generation, creation, modified, owner, modified_by) "
+				"VALUES (%s, %s, %s, 1, %s, %s, 'Administrator', 'Administrator')",
+				(book_month.book_month_name(company, month), company, month, stamp, stamp),
+			)
+
+	def full(self, company: str, **columns) -> None:
+		"""A company that has a state, a current build with rows, and Book Month rows."""
+		self.seed_state(company, build_version=NEW, **columns)
+		self.seed(company, NEW)
+
+	def commit(self) -> None:
+		"""The caller's commit: it runs the after-commit callbacks of the purge."""
+		frappe.db.commit()
+
+	def row_jobs(self) -> list:
+		return [call for call in self.enqueue.call_args_list if call.args[0].endswith("purge_rows_job")]
+
+	def run_row_jobs(self) -> None:
+		for call in self.row_jobs():
+			purge.purge_rows_job(call.kwargs["company"], call.kwargs["versions"])
+
+
+class InertCase(LifecycleBase):
+	def test_inert_without_index_state(self):
+		company = self.company()
+		frappe.db.table_exists(DOCTYPE_STATE)  # warm the table cache: the handler may use it
+		before = len(frappe.db.after_commit._functions)
+		real = frappe.db.sql
+		with patch.object(frappe.db, "sql", wraps=real) as sql:
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			self.assertEqual(sql.call_count, 1)  # one PK read
+			query = str(sql.call_args.args[0]).upper()
+			self.assertTrue(query.lstrip().startswith("SELECT"))
+			self.assertIn("WHERE NAME", query)
+			self.assertNotIn(
+				"FOR UPDATE", query
+			)  # a locking read of a missing row would gap-lock its neighbours
+			sql.reset_mock()
+			lifecycle.on_company_rename(frappe._dict(name="New"), "after_rename", old=company, new="New")
+			self.assertEqual(sql.call_count, 1)
+		self.assertEqual(len(frappe.db.after_commit._functions), before)  # no after-commit work, so no job
+		frappe.db.commit()
+		self.enqueue.assert_not_called()
+
+	def test_inert_when_tables_missing(self):
+		company = self.company()
+		with (
+			patch.object(frappe.db, "table_exists", return_value=False) as exists,
+			patch.object(lifecycle, "_is_site_wide", return_value=True),
+			patch.object(frappe.db, "sql", side_effect=AssertionError("no query")) as sql,
+		):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			lifecycle.on_company_rename(frappe._dict(name="New"), "after_rename", old=company, new="New")
+			lifecycle.on_deletion_record(_doc(company), "on_submit")
+		sql.assert_not_called()
+		self.assertIn(DOCTYPE_STATE, [call.args[0] for call in exists.call_args_list])
+		frappe.db.commit()
+		self.enqueue.assert_not_called()
+
+	def test_missing_company_name_is_inert(self):
+		with patch.object(frappe.db, "sql", side_effect=AssertionError("no query")):
+			lifecycle.on_company_rename(frappe._dict(name="New"), "after_rename", old=None, new="New")
+			self.assertIsNone(purge.purge_in_transaction(""))
+
+
+class PurgeCase(LifecycleBase):
+	def test_company_trash_purges_all_five(self):
+		company = self.company()
+		self.full(company)
+		before = _remaining(company)
+		self.assertTrue(all(before.values()), before)
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		# In the caller's transaction: the state and the books are gone; the rows wait for the job.
+		self.assertEqual(_remaining_in_txn(company), {**before, STATE_TABLE: 0, MONTH_TABLE: 0})
+		self.commit()
+		self.assertEqual(len(self.row_jobs()), 1)
+		self.run_row_jobs()
+		self.assertEqual(_remaining(company), dict.fromkeys(ALL_TABLES + (STATE_TABLE,), 0))
+
+	def test_company_rename_purges_old_name(self):
+		old, new = self.company(), self.company()
+		self.full(old)
+		self.full(new)
+		lifecycle.on_company_rename(frappe._dict(name=new), "after_rename", old=old, new=new)
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(sum(_remaining(old).values()), 0)
+		self.assertTrue(all(_remaining(new).values()))
+
+	def test_company_rename_with_merge_purges_the_survivor_too(self):
+		"""SEC-m2: the ledger rows of `old` moved into `new`; the index of `new` misses them and is rebuilt."""
+		old, new, other = self.company(), self.company(), self.company()
+		for company in (old, new, other):
+			self.full(company)
+		lifecycle.on_company_rename(frappe._dict(name=new), "after_rename", old=old, new=new, merge=True)
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(sum(_remaining(old).values()), 0)
+		self.assertEqual(sum(_remaining(new).values()), 0)
+		self.assertTrue(all(_remaining(other).values()))
+
+	def test_tdr_own_company(self):
+		own, other = self.company(), self.company()
+		self.full(own)
+		self.full(other)
+		with patch.object(lifecycle, "_is_site_wide", return_value=False):
+			lifecycle.on_deletion_record(_doc(own), "on_change")
+			lifecycle.on_deletion_record(_doc(own), "on_submit")  # a second event finds nothing to purge
+		self.commit()
+		self.assertEqual(len(self.row_jobs()), 1)
+		self.assertEqual([c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()], [])
+		self.run_row_jobs()
+		self.assertEqual(sum(_remaining(own).values()), 0)
+		self.assertTrue(all(_remaining(other).values()))
+
+	def test_tdr_status_that_does_not_purge_changes_nothing(self):
+		company = self.company()
+		self.full(company)
+		with patch.object(lifecycle, "_is_site_wide", return_value=False):
+			lifecycle.on_deletion_record(_doc(company, "Failed"), "on_change")
+		self.commit()
+		self.assertTrue(all(_remaining(company).values()))
+		self.enqueue.assert_not_called()
+
+	def test_tdr_sitewide_all_companies(self):
+		own, second, third = self.company(), self.company(), self.company()
+		for company in (own, second, third):
+			self.full(company)
+		with patch.object(lifecycle, "_is_site_wide", return_value=True):
+			lifecycle.on_deletion_record(_doc(own), "on_submit")
+			lifecycle.on_deletion_record(_doc(own, "Running"), "on_change")
+		self.assertEqual(
+			_remaining_in_txn(own)[STATE_TABLE], 0
+		)  # the own company: in the caller's transaction
+		self.assertEqual(_remaining_in_txn(second)[STATE_TABLE], 1)  # the others wait for the job
+		self.commit()
+		sitewide = [c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()]
+		self.assertEqual(len(sitewide), 2)  # both events queue it; the shared id makes the queue keep one
+		self.assertEqual(
+			{c.kwargs["job_id"] for c in sitewide}, {f"pcal2:purge_sitewide:{read_log.SITE_DIGEST}"}
+		)
+		self.assertTrue(
+			all(c.kwargs["deduplicate"] is True and c.kwargs["queue"] == "long" for c in sitewide)
+		)
+		self.assertEqual(sitewide[0].kwargs.get("company"), None)
+		self.assertGreaterEqual(purge.purge_sitewide_job(), 2)  # commits per company: the row jobs queue then
+		# The job takes every company of the site: the three here, and any other Index State of the test site.
+		self.assertEqual(
+			{c.kwargs["company"] for c in self.row_jobs()} & {own, second, third}, {own, second, third}
+		)
+		self.run_row_jobs()
+		for company in (own, second, third):
+			self.assertEqual(sum(_remaining(company).values()), 0, company)
+
+	def test_tdr_sitewide_enqueue_failure_alerts(self):
+		"""CDX-6: a lost site-wide job leaves the other companies' state; the operator is told."""
+		own, second = self.company(), self.company()
+		self.full(own)
+		self.full(second)
+		self.enqueue.side_effect = ConnectionError(f"redis down for {own}")
+		queued = {}
+		with (
+			patch.object(lifecycle, "_is_site_wide", return_value=True),
+			patch.object(metrics, "flush_alerts", side_effect=lambda: queued.update(metrics._queue())),
+		):
+			lifecycle.on_deletion_record(_doc(own), "on_submit")
+			self.commit()
+		self.assertIn(("enqueue_failed", read_log.SITE_DIGEST), queued)
+		self.assertEqual(queued[("enqueue_failed", read_log.SITE_DIGEST)], "enqueue_failed op=purge_sitewide")
+		self.assertEqual(_state_count(second), 1)  # still there: the alert is the recovery path
+
+	def test_tdr_sitewide_without_any_other_state_queues_no_job(self):
+		own = self.company()
+		self.full(own)
+		with (
+			patch.object(lifecycle, "_is_site_wide", return_value=True),
+			patch.object(purge, "has_other_states", return_value=False),
+		):
+			lifecycle.on_deletion_record(_doc(own), "on_submit")
+		self.commit()
+		self.assertEqual([c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()], [])
+		self.assertEqual(len(self.row_jobs()), 1)  # the own company is purged all the same
+
+	def test_has_other_states(self):
+		first, second = self.company(), self.company()
+		self.seed_state(first)
+		self.assertTrue(purge.has_other_states(second))  # `first` is another company's state
+		self.assertTrue(purge.has_other_states(""))
+		with patch.object(frappe.db, "sql", return_value=()) as sql:
+			self.assertFalse(purge.has_other_states(first))
+		self.assertIn("name !=", str(sql.call_args.args[0]))
+
+	def test_tdr_sitewide_with_no_company_queues_the_job(self):
+		other = self.company()
+		self.full(other)
+		with patch.object(lifecycle, "_is_site_wide", return_value=True):
+			lifecycle.on_deletion_record(_doc(""), "on_submit")
+		self.commit()
+		self.assertEqual(
+			len([c for c in self.enqueue.call_args_list if c.args[0] == purge_sitewide_method()]), 1
+		)
+
+	def test_other_company_untouched(self):
+		"""Names that a LIKE pattern would match (`_` is one character, `%` any run) keep their rows."""
+		stem = f"{PREFIX}Q{uuid4().hex[:8]}"
+		target, lookalike, percent = (
+			self.company(f"{stem}_x"),
+			self.company(f"{stem}Yx"),
+			self.company(f"{stem}%"),
+		)
+		for company in (target, lookalike, percent):
+			self.full(company)
+		lifecycle.on_company_trash(frappe._dict(name=target))
+		self.commit()
+		self.run_row_jobs()
+		self.assertEqual(sum(_remaining(target).values()), 0)
+		for company in (lookalike, percent):
+			self.assertEqual(_state_count(company), 1)
+			self.assertEqual(_count(MONTH_TABLE, company), 2)
+			self.assertEqual([_count(table, company) for table in INDEX_TABLES], [2, 2, 2])
+
+	def test_purge_job_spares_recreated_company_build(self):
+		company = self.company()
+		self.full(company)
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		self.commit()
+		versions = self.row_jobs()[0].kwargs["versions"]
+		self.assertEqual(versions, [NEW])
+		# The company is created again before the job runs: its new build must stay.
+		self.seed_state(company, build_version=BUILDING)
+		self.seed(company, BUILDING)
+		purge.purge_rows_job(company, versions)
+		self.assertEqual([_count(table, company, NEW) for table in INDEX_TABLES], [0, 0, 0])
+		self.assertEqual([_count(table, company, BUILDING) for table in INDEX_TABLES], [2, 2, 2])
+		self.assertEqual(_state_count(company), 1)
+
+	def test_versions_are_pointers_and_row_versions(self):
+		company = self.company()
+		self.seed_state(company, build_version=NEW, building_version=BUILDING)
+		self.seed(company, OLD)  # a stale build the janitor has not removed yet
+		self.seed(company, NEW)
+		self.assertEqual(purge.purge_in_transaction(company), [OLD, NEW, BUILDING])
+		self.commit()
+		self.assertEqual(self.row_jobs()[0].kwargs["versions"], [OLD, NEW, BUILDING])
+
+	def test_versions_exclude_zero(self):
+		company = self.company()
+		self.seed_state(company)  # a fresh state: no build, no rows
+		self.assertEqual(purge.purge_in_transaction(company), [])
+		self.commit()
+		# No rows to delete, but the job also clears the company's Redis keys (it never runs in the request).
+		self.assertEqual([call.kwargs["versions"] for call in self.row_jobs()], [[]])
+		self.assertEqual(_remaining(company), dict.fromkeys(ALL_TABLES + (STATE_TABLE,), 0))
+
+	def test_rolled_back_purge_queues_nothing_and_keeps_rows(self):
+		company = self.company()
+		self.full(company)
+		lifecycle.on_company_trash(frappe._dict(name=company))
+		frappe.db.rollback()
+		self.assertEqual(_state_count(company), 1)
+		self.assertEqual(_count(MONTH_TABLE, company), 2)
+		self.enqueue.assert_not_called()
+
+	def test_purge_db_error_fails_delete(self):
+		company = self.company()
+		self.full(company)
+		real = frappe.db.sql
+
+		def fail_on_book_month(query, *args, **kwargs):
+			if str(query).lstrip().upper().startswith("DELETE") and MONTH_TABLE in str(query):
+				# A statement error that keeps the transaction (an unknown column): it must still fail the delete.
+				raise frappe.db.ProgrammingError(1054, "Unknown column")
+			return real(query, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "sql", side_effect=fail_on_book_month),
+			self.assertRaises(frappe.db.ProgrammingError),
+		):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+		frappe.db.rollback()
+		self.assertEqual(_state_count(company), 1)
+		self.enqueue.assert_not_called()
+
+	def test_a_non_database_error_is_logged_and_the_action_goes_on(self):
+		company = self.company()
+		self.full(company)
+		logger = MagicMock()
+		with (
+			patch.object(purge, "purge_in_transaction", side_effect=RuntimeError(f"boom {company}")),
+			patch.object(frappe, "logger", return_value=logger),
+		):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+		message = " ".join(str(part) for part in logger.warning.call_args.args)
+		self.assertIn("RuntimeError", message)
+		self.assertNotIn(company, message)
+
+	def test_old_cache_off_v2_still_purged(self):
+		company = self.company()
+		self.full(company)
+		with patch.object(cache_state, "cache_settings", side_effect=lambda **_: OFF):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			self.assertEqual(_remaining_in_txn(company)[STATE_TABLE], 0)
+			other = self.company()
+			self.full(other)
+			with patch.object(lifecycle, "_is_site_wide", return_value=False):
+				lifecycle.on_deletion_record(_doc(other), "on_submit")
+			self.assertEqual(_remaining_in_txn(other)[STATE_TABLE], 0)
+		self.old_purge.assert_not_called()
+
+	def test_old_cache_still_purged_when_on(self):
+		company = self.company()
+		with patch.object(
+			cache_state,
+			"cache_settings",
+			side_effect=lambda **_: cache_state.CacheSettings("on", (company,), False),
+		):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+		self.old_purge.assert_called_once_with(company)
+
+	def test_site_wide_detection_is_kept(self):
+		self.assertTrue(lifecycle._is_site_wide(frappe._dict(doctype=TDR, company="")))
+
+
+class PurgeConcurrencyCase(LifecycleBase):
+	def test_purge_concurrent_with_bump(self):
+		"""The delta holds the Index State row after its Book Month bump: the purge waits, then both finish."""
+		company = self.company()
+		self.full(company)
+		token = state.get(company).cache_token
+
+		def purge_elsewhere():
+			with patch.object(frappe, "enqueue", return_value=MagicMock()):
+				lifecycle.on_company_trash(frappe._dict(name=company))
+				frappe.db.commit()
+			return {"purged": True}
+
+		with writer_lock(company) as lock:
+			state.begin_write(lock)  # FOR UPDATE on the Index State row
+			book_month.bump(company, {date(2026, 12, 1)}, None, token)
+			pid, read_fd = _spawn(purge_elsewhere)
+			time.sleep(1.5)
+			self.assertEqual(os.waitpid(pid, os.WNOHANG), (0, 0), "the purge must wait for the delta")
+			# A purge that took the books before the state row would hold these two and wait for the delta:
+			# a deadlock. It waits on the state row first, so the delta goes on to bump more books.
+			book_month.bump(company, {date(2026, 11, 1), date(2027, 1, 1)}, None, token)
+			frappe.db.commit()  # the delta commits: the lock on the state row ends
+		self.assertEqual(_join(pid, read_fd), {"purged": True})
+		self.assertEqual(_state_count(company), 0)
+		self.assertEqual(_count(MONTH_TABLE, company), 0)  # also the month the bump created
+
+
+class RedisCase(LifecycleBase):
+	def test_redis_scan_not_keys(self):
+		company = self.company("Acme *")
+		fake = MagicMock()
+		fake.make_key = frappe.cache.make_key  # the prefix is the real one
+		fake.scan.side_effect = [(17, [b"a", b"b"]), (0, [b"c"])]
+		with patch.object(frappe, "cache", fake):
+			deleted = purge.purge_redis(company)
+		self.assertEqual(deleted, 3)
+		pattern = keys.company_prefix(company) + ":*"
+		self.assertEqual([call.kwargs["match"] for call in fake.scan.call_args_list], [pattern, pattern])
+		self.assertEqual([call.kwargs["cursor"] for call in fake.scan.call_args_list], [0, 17])
+		self.assertEqual([call.args for call in fake.unlink.call_args_list], [(b"a", b"b"), (b"c",)])
+		for banned in ("keys", "get_keys", "delete_keys", "delete_value"):
+			getattr(fake, banned).assert_not_called()
+
+	def test_purge_redis_deletes_only_the_company_keys(self):
+		company, other = self.company(), self.company(f"{PREFIX}Other{uuid4().hex[:6]}")
+		mine = [keys.key(company, "book", n) for n in ("a", "b")]
+		theirs = [keys.key(other, "book", "a"), "jarvis:pcal2:unrelated"]
+		for name in mine + theirs:
+			frappe.cache.set(name, 1)
+		self.addCleanup(lambda: frappe.cache.unlink(*theirs))
+		self.assertEqual(purge.purge_redis(company), 2)
+		# The names are full keys already: `shared=True` keeps `exists` from adding the site prefix again.
+		self.assertEqual([frappe.cache.exists(name, shared=True) for name in mine], [0, 0])
+		self.assertEqual([frappe.cache.exists(name, shared=True) for name in theirs], [1, 1])
+
+	def test_redis_down_purge_rows_still_go(self):
+		"""RES-m7: Redis is cleared in the job, not in the request; a Redis outage alerts and the rows still go."""
+		company = self.company()
+		self.full(company)
+		logger = MagicMock()
+		with (
+			patch.object(
+				frappe.cache, "scan", side_effect=ConnectionError(f"redis down for {company}")
+			) as scan,
+			patch.object(frappe, "logger", return_value=logger),
+		):
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			self.commit()  # the after-commit callbacks run: no Redis call in the request
+			scan.assert_not_called()
+			self.assertEqual(len(self.row_jobs()), 1)
+			with patch.object(metrics, "flush_alerts") as flush:
+				queued = {}
+				flush.side_effect = lambda: queued.update(metrics._queue())
+				self.run_row_jobs()
+		message = " ".join(str(part) for part in logger.warning.call_args_list[0].args)
+		self.assertIn("ConnectionError", message)
+		self.assertNotIn(company, message)
+		self.assertEqual(queued, {("purge_failed", read_log.company_digest(company)): "purge_redis_failed"})
+		self.assertEqual(sum(_remaining(company).values()), 0)
+
+	def test_job_deadline_in_redis_purge_is_not_swallowed(self):
+		with (
+			patch.object(frappe.cache, "scan", side_effect=TimeoutError("deadline")),
+			self.assertRaises(TimeoutError),
+		):
+			purge.purge_redis(self.company())
+
+
+class PurgeRowsJobCase(LifecycleBase):
+	def test_rows_go_in_primary_key_chunks_by_version(self):
+		company = self.company()
+		self.seed(company, OLD, rows=5)
+		self.seed(company, NEW, rows=2)
+		with patch.object(purge, "DELETE_CHUNK", 2):
+			deleted = purge.purge_rows_job(company, [OLD])
+		self.assertEqual(deleted, 15)
+		self.assertEqual([_count(table, company, OLD) for table in INDEX_TABLES], [0, 0, 0])
+		self.assertEqual([_count(table, company, NEW) for table in INDEX_TABLES], [2, 2, 2])
+
+	def test_job_flushes_alerts_after_its_commit(self):
+		with patch.object(purge.metrics, "flush_alerts") as flush:
+			purge.purge_rows_job(self.company(), [OLD])
+		flush.assert_called_once_with()
+
+	def test_job_writes_one_purge_metrics_line(self):
+		company = self.company()
+		self.seed(company, OLD)
+		with (
+			patch.object(purge.metrics, "metrics_line") as line,
+			patch.object(purge, "purge_redis", return_value=4),
+		):
+			purge.purge_rows_job(company, [OLD, NEW])
+		line.assert_called_once_with("purge", company, rows=6, versions=2, redis_deleted=4, requeued=False)
+
+	def test_job_past_its_budget_queues_itself_for_the_same_versions(self):
+		"""RES-m4: a long purge stops at the budget and goes on in the next job; what is deleted stays deleted."""
+		company = self.company()
+		self.seed(company, OLD, rows=5)
+		with (
+			patch.object(purge, "DELETE_CHUNK", 2),
+			patch.object(purge, "PURGE_SLICE_S", -1),
+			patch.object(purge.jobs, "enqueue_purge_rows") as again,
+			patch.object(purge.metrics, "metrics_line") as line,
+		):
+			first = purge.purge_rows_job(company, [OLD])
+		again.assert_called_once_with(company, [OLD])
+		self.assertEqual(first, 2)  # one chunk, then the budget check
+		self.assertEqual(line.call_args.kwargs["requeued"], True)
+		with patch.object(purge, "DELETE_CHUNK", 2):
+			self.assertEqual(purge.purge_rows_job(company, [OLD]), 13)
+		self.assertEqual([_count(table, company, OLD) for table in INDEX_TABLES], [0, 0, 0])
+
+	def test_job_that_finishes_queues_nothing(self):
+		company = self.company()
+		self.seed(company, OLD)
+		with patch.object(purge.jobs, "enqueue_purge_rows") as again:
+			purge.purge_rows_job(company, [OLD])
+		again.assert_not_called()
+
+	def test_after_commit_queues_the_job_and_flushes_a_refusal(self):
+		company = self.company()
+		self.full(company)
+		self.enqueue.side_effect = ConnectionError("down")
+		with patch.object(metrics, "flush_alerts") as flush:
+			lifecycle.on_company_trash(frappe._dict(name=company))
+			flush.assert_not_called()  # nothing in the request before the commit
+			queued = {}
+			flush.side_effect = lambda: queued.update(metrics._queue())
+			self.commit()
+		flush.assert_called_once_with()
+		self.assertEqual(
+			queued, {("enqueue_failed", read_log.company_digest(company)): "enqueue_failed op=purge_rows"}
+		)
+
+	def test_job_takes_text_versions_too(self):
+		company = self.company()
+		self.seed(company, OLD)
+		self.assertEqual(purge.purge_rows_job(company, [str(OLD)]), 6)
+
+
+class JanitorWiringCase(LifecycleBase):
+	def test_janitor_job_runs_the_company_then_the_orphan_sweep(self):
+		order = MagicMock()
+		order.company.return_value = 4
+		order.sweep.return_value = 3
+		with (
+			patch.object(rebuild, "janitor_company", order.company),
+			patch.object(rebuild, "sweep_orphans", order.sweep),
+			patch.object(purge.metrics, "flush_alerts", order.flush),
+		):
+			self.assertEqual(purge.janitor_job("Co"), 7)
+		self.assertEqual([call[0] for call in order.mock_calls], ["company", "sweep", "flush"])
+		order.company.assert_called_once_with("Co")
+
+	def test_janitor_job_resumes_a_dead_rebuild_first(self):
+		"""A janitor run restarts a dead rebuild chain of a company that has a building build."""
+		order = MagicMock()
+		order.company.return_value = 1
+		order.sweep.return_value = 2
+		building = SimpleNamespace(building_version=9)
+		with (
+			patch.object(purge.state, "get", return_value=building),
+			patch.object(rebuild, "resume_if_dead", order.resume),
+			patch.object(rebuild, "janitor_company", order.company),
+			patch.object(rebuild, "sweep_orphans", order.sweep),
+			patch.object(purge.metrics, "flush_alerts", order.flush),
+		):
+			purge.janitor_job("Co")
+		self.assertEqual([call[0] for call in order.mock_calls], ["resume", "company", "sweep", "flush"])
+		order.resume.assert_called_once_with("Co", building)
+
+	def test_janitor_job_does_not_resume_without_a_building_build(self):
+		for row in (None, SimpleNamespace(building_version=0)):
+			with (
+				patch.object(purge.state, "get", return_value=row),
+				patch.object(rebuild, "resume_if_dead") as resume,
+				patch.object(rebuild, "janitor_company", return_value=0),
+				patch.object(rebuild, "sweep_orphans", return_value=0),
+			):
+				purge.janitor_job("Co")
+			resume.assert_not_called()
+
+	def test_flip_queues_the_janitor_after_its_commit(self):
+		order = MagicMock()
+		flip = rebuild_flip._Flip.__new__(rebuild_flip._Flip)
+		flip.lock, flip.row = SimpleNamespace(assert_held=order.held), SimpleNamespace(company="Co")
+		flip.checkpoint = {}
+		with (
+			patch.object(flip, "_fields", return_value={"x": 1}),
+			patch.object(rebuild_flip.state, "save", order.save),
+			patch.object(frappe.db, "commit", order.commit),
+			patch.object(rebuild_flip.jobs, "enqueue_janitor", order.janitor),
+		):
+			flip.run()
+		self.assertEqual([call[0] for call in order.mock_calls], ["save", "held", "commit", "janitor"])
+		order.janitor.assert_called_once_with("Co")
+
+	def test_a_failed_flip_queues_no_janitor(self):
+		flip = rebuild_flip._Flip.__new__(rebuild_flip._Flip)
+		flip.lock = SimpleNamespace(assert_held=MagicMock(side_effect=RuntimeError("lost")))
+		flip.row = SimpleNamespace(company="Co")
+		with (
+			patch.object(flip, "_fields", return_value={}),
+			patch.object(rebuild_flip.state, "save"),
+			patch.object(frappe.db, "commit") as commit,
+			patch.object(rebuild_flip.jobs, "enqueue_janitor") as janitor,
+			self.assertRaises(RuntimeError),
+		):
+			flip.run()
+		commit.assert_not_called()
+		janitor.assert_not_called()
+
+
+# --- helpers that need the test classes' names --------------------------------------------------
+
+
+def purge_sitewide_method() -> str:
+	return jobs.METHODS["purge_sitewide"]
+
+
+def _remaining_in_txn(company: str) -> dict:
+	"""The counts of `_remaining` inside the open transaction (no rollback: the purge is not committed)."""
+	found = {
+		table: frappe.db.sql(f"SELECT COUNT(*) FROM `{table}` WHERE company = %s", (company,))[0][0]
+		for table in ALL_TABLES
+	}
+	found[STATE_TABLE] = frappe.db.sql(f"SELECT COUNT(*) FROM `{STATE_TABLE}` WHERE name = %s", (company,))[
+		0
+	][0]
+	return found
+
+
+def _spawn(work):
+	"""Fork a child that runs `work()` on a connection of its own; the parent reads the result with `_join`."""
+	read_fd, write_fd = os.pipe()
+	pid = os.fork()
+	if pid == 0:
+		code = 1
+		try:
+			os.close(read_fd)
+			payload = acceptance._child_run(work, True)
+			with os.fdopen(write_fd, "w") as pipe:
+				pipe.write(json.dumps(payload["work"], default=str))
+			code = 0
+		except BaseException:
+			traceback.print_exc()
+		finally:
+			os._exit(code)
+	os.close(write_fd)
+	return pid, read_fd
+
+
+def _join(pid: int, read_fd: int) -> dict:
+	with os.fdopen(read_fd) as pipe:
+		data = pipe.read()
+	_, status = os.waitpid(pid, 0)
+	if status != 0 or not data:
+		raise RuntimeError(f"the child failed (wait status {status})")
+	return json.loads(data)

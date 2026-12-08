@@ -1,0 +1,300 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "Prompt",
+ "creation": "2026-12-05 00:00:00.000000",
+ "custom": 0,
+ "description": "Durable state of the open-item index of one company: writer epoch, build pointer, watermarks and cursors. Derived data written only by jarvis.payment_calendar.open_index with SQL; no user but Administrator may read it.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "index_format",
+  "code_version",
+  "writer_epoch",
+  "build_version",
+  "building_version",
+  "building_large",
+  "building_started",
+  "building_heartbeat",
+  "rebuild_start",
+  "rebuild_checkpoint",
+  "rebuild_reason",
+  "cache_token",
+  "system_timezone",
+  "precisions",
+  "ple_wm",
+  "invoice_wm",
+  "unreconcile_wm",
+  "ral_wm",
+  "ple_cursor",
+  "invoice_cursor",
+  "seen_set",
+  "lmin_receivable",
+  "lmax_receivable",
+  "lmin_payable",
+  "lmax_payable",
+  "window_set",
+  "building_lmin_receivable",
+  "building_lmax_receivable",
+  "building_lmin_payable",
+  "building_lmax_payable",
+  "building_window_set",
+  "index_rows",
+  "last_delta_at",
+  "last_delta_outcome",
+  "last_rebuild_at",
+  "last_rebuild_outcome",
+  "last_reconcile_at",
+  "last_reconcile_outcome",
+  "last_full_reconcile_at",
+  "reconcile_mark",
+  "last_opened",
+  "error_code"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Data",
+   "label": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "index_format",
+   "fieldtype": "Data",
+   "label": "Index Format",
+   "length": 32
+  },
+  {
+   "fieldname": "code_version",
+   "fieldtype": "Data",
+   "label": "Code Version",
+   "length": 64
+  },
+  {
+   "fieldname": "writer_epoch",
+   "fieldtype": "Long Int",
+   "label": "Writer Epoch"
+  },
+  {
+   "fieldname": "build_version",
+   "fieldtype": "Long Int",
+   "label": "Build Version"
+  },
+  {
+   "fieldname": "building_version",
+   "fieldtype": "Long Int",
+   "label": "Building Version"
+  },
+  {
+   "fieldname": "building_large",
+   "fieldtype": "Check",
+   "label": "Building Large"
+  },
+  {
+   "fieldname": "building_started",
+   "fieldtype": "Datetime",
+   "label": "Building Started"
+  },
+  {
+   "fieldname": "building_heartbeat",
+   "fieldtype": "Datetime",
+   "label": "Building Heartbeat"
+  },
+  {
+   "fieldname": "rebuild_start",
+   "fieldtype": "JSON",
+   "label": "Rebuild Start"
+  },
+  {
+   "fieldname": "rebuild_checkpoint",
+   "fieldtype": "JSON",
+   "label": "Rebuild Checkpoint"
+  },
+  {
+   "fieldname": "rebuild_reason",
+   "fieldtype": "Data",
+   "label": "Rebuild Reason",
+   "length": 32
+  },
+  {
+   "fieldname": "cache_token",
+   "fieldtype": "Data",
+   "label": "Cache Token",
+   "length": 32
+  },
+  {
+   "fieldname": "system_timezone",
+   "fieldtype": "Data",
+   "label": "System Timezone",
+   "length": 64
+  },
+  {
+   "fieldname": "precisions",
+   "fieldtype": "Data",
+   "label": "Precisions",
+   "length": 16
+  },
+  {
+   "fieldname": "ple_wm",
+   "fieldtype": "Datetime",
+   "label": "Ple WM"
+  },
+  {
+   "fieldname": "invoice_wm",
+   "fieldtype": "Datetime",
+   "label": "Invoice WM"
+  },
+  {
+   "fieldname": "unreconcile_wm",
+   "fieldtype": "Datetime",
+   "label": "Unreconcile WM"
+  },
+  {
+   "fieldname": "ral_wm",
+   "fieldtype": "Datetime",
+   "label": "Ral WM"
+  },
+  {
+   "fieldname": "ple_cursor",
+   "fieldtype": "JSON",
+   "label": "Ple Cursor"
+  },
+  {
+   "fieldname": "invoice_cursor",
+   "fieldtype": "JSON",
+   "label": "Invoice Cursor"
+  },
+  {
+   "fieldname": "seen_set",
+   "fieldtype": "Long Text",
+   "label": "Seen Set"
+  },
+  {
+   "fieldname": "lmin_receivable",
+   "fieldtype": "Int",
+   "label": "Lmin Receivable"
+  },
+  {
+   "fieldname": "lmax_receivable",
+   "fieldtype": "Int",
+   "label": "Lmax Receivable"
+  },
+  {
+   "fieldname": "lmin_payable",
+   "fieldtype": "Int",
+   "label": "Lmin Payable"
+  },
+  {
+   "fieldname": "lmax_payable",
+   "fieldtype": "Int",
+   "label": "Lmax Payable"
+  },
+  {
+   "fieldname": "window_set",
+   "fieldtype": "Check",
+   "label": "Window Set"
+  },
+  {
+   "fieldname": "building_lmin_receivable",
+   "fieldtype": "Int",
+   "label": "Building Lmin Receivable"
+  },
+  {
+   "fieldname": "building_lmax_receivable",
+   "fieldtype": "Int",
+   "label": "Building Lmax Receivable"
+  },
+  {
+   "fieldname": "building_lmin_payable",
+   "fieldtype": "Int",
+   "label": "Building Lmin Payable"
+  },
+  {
+   "fieldname": "building_lmax_payable",
+   "fieldtype": "Int",
+   "label": "Building Lmax Payable"
+  },
+  {
+   "fieldname": "building_window_set",
+   "fieldtype": "Check",
+   "label": "Building Window Set"
+  },
+  {
+   "fieldname": "index_rows",
+   "fieldtype": "Long Int",
+   "label": "Index Rows"
+  },
+  {
+   "fieldname": "last_delta_at",
+   "fieldtype": "Datetime",
+   "label": "Last Delta At"
+  },
+  {
+   "fieldname": "last_delta_outcome",
+   "fieldtype": "Data",
+   "label": "Last Delta Outcome",
+   "length": 32
+  },
+  {
+   "fieldname": "last_rebuild_at",
+   "fieldtype": "Datetime",
+   "label": "Last Rebuild At"
+  },
+  {
+   "fieldname": "last_rebuild_outcome",
+   "fieldtype": "Data",
+   "label": "Last Rebuild Outcome",
+   "length": 32
+  },
+  {
+   "fieldname": "last_reconcile_at",
+   "fieldtype": "Datetime",
+   "label": "Last Reconcile At"
+  },
+  {
+   "fieldname": "last_reconcile_outcome",
+   "fieldtype": "Data",
+   "label": "Last Reconcile Outcome",
+   "length": 32
+  },
+  {
+   "fieldname": "last_full_reconcile_at",
+   "fieldtype": "Datetime",
+   "label": "Last Full Reconcile At"
+  },
+  {
+   "fieldname": "reconcile_mark",
+   "fieldtype": "JSON",
+   "label": "Reconcile Mark"
+  },
+  {
+   "fieldname": "last_opened",
+   "fieldtype": "Datetime",
+   "label": "Last Opened"
+  },
+  {
+   "fieldname": "error_code",
+   "fieldtype": "Data",
+   "label": "Error Code",
+   "length": 64
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-05 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jarvis",
+ "name": "Jarvis Payment Calendar Index State",
+ "naming_rule": "Set by user",
+ "owner": "Administrator",
+ "permissions": [],
+ "read_only": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}
