@@ -10,12 +10,13 @@ fields. Everything is rolled back."""
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from jarvis.agents import builder, calculations, step_words
+from jarvis.agents import builder, calculations, step_registry, step_words
 from jarvis.agents import steps as S
 from jarvis.agents.steps import StepError, code
 from jarvis.tests._user_agent_helpers import OWNER, _as
@@ -312,8 +313,48 @@ class TestSaveRules(MatchCase):
 			(*self.reads(), self.join_step(join_from=None)),
 		):
 			with self.subTest(join_from=steps[-1][1].get("join_from")):
-				with self.assertRaisesRegex(frappe.ValidationError, "join_from|reads|bad"):
+				with self.assertRaisesRegex(frappe.ValidationError, "needs join_from"):
 					self.routine(*steps)
+
+	def test_join_from_must_trace_back_to_a_list(self):
+		def row(step, params, out):
+			return {"step": step, "params_json": json.dumps(params), "out": out}
+
+		think = row("think.json", {"input_from": "context.data"}, "order")
+		picked = row(
+			"erp.get", {"doctype": "Purchase Receipt", "name_from": "order.ref", "fields": ["name"]}, "one"
+		)
+		listed = row("erp.list", {"doctype": "Purchase Receipt", "fields": ["name"]}, "all")
+		kept = row("check.rule", {"input_from": "all", "rule": "keep_if:total_qty>0"}, "some")
+		from_think = row("check.rule", {"input_from": "order", "rule": "keep_if:total_qty>0"}, "bad")
+		rows = [think, picked, listed, kept, from_think]
+		self.assertFalse(step_registry.listed(rows, "one"))
+		self.assertFalse(step_registry.listed(rows, "order"))
+		self.assertFalse(step_registry.listed(rows, "bad"))
+		self.assertFalse(step_registry.listed(rows, "context"))
+		self.assertFalse(step_registry.listed(rows, "all.name"))
+		self.assertTrue(step_registry.listed(rows, "all"))
+		self.assertTrue(step_registry.listed(rows, "some"))
+
+	def test_the_answer_key_must_not_clash_with_a_key_the_calculation_makes(self):
+		fields = ["customer", "delivery_date", "grand_total"]
+		read = ("erp.list", {"doctype": "Sales Order", "fields": fields}, "orders")
+		for method, inputs, keep in (
+			(
+				"ageing_buckets",
+				{"party": "customer", "date": "delivery_date", "amount": "grand_total"},
+				"bucket_1",
+			),
+			("group_sum", {"key": "customer", "value": "grand_total"}, "customer"),
+		):
+			with self.subTest(method=method):
+				step = (
+					"code.method",
+					{"method": method, "input_from": "orders", "inputs": inputs, "keep": keep},
+					"x",
+				)
+				with self.assertRaisesRegex(frappe.ValidationError, "new key"):
+					self.routine(read, step)
 
 	def test_only_join_rows_takes_join_from(self):
 		step = (
@@ -441,8 +482,10 @@ class TestLookupsFindOneRecord(LookupCase):
 	def test_an_amended_copy_named_in_the_text_makes_it_ambiguous(self):
 		po = self.make("match_purchase_order", "Amend")
 		self.header("Purchase Order", f"{po}-1", supplier="x", company=self.company)
-		self.assertEqual(self.lookup("match_purchase_order", po, raw=f"please see {po}-1").code, "ambiguous")
-		self.assertEqual(self.lookup("match_purchase_order", po, raw=f"please see {po}").value, po)
+		self.assertEqual(
+			self.lookup("match_purchase_order", po, raw={"mail": f"please see {po}-1"}).code, "ambiguous"
+		)
+		self.assertEqual(self.lookup("match_purchase_order", po, raw={"mail": f"please see {po}"}).value, po)
 
 	def test_the_lookup_never_writes_and_reads_only_with_get_list(self):
 		self.assertNotIn("get_all", code._match_records.__code__.co_names)
@@ -472,7 +515,9 @@ class TestALookupNeverSaysAHiddenRecordExists(LookupCase):
 		po = self.make("match_purchase_order", "Keep")
 		self.header("Purchase Order", f"{po}-1", supplier="x", company=self.company)
 		self.allow("Purchase Order", po)
-		self.assertEqual(self.lookup("match_purchase_order", po, raw=f"please see {po}-1").value, po)
+		self.assertEqual(
+			self.lookup("match_purchase_order", po, raw={"mail": f"please see {po}-1"}).value, po
+		)
 
 	def test_without_read_on_users_the_step_fails_and_names_nobody(self):
 		frappe.get_doc("User", OWNER).remove_roles("System Manager")

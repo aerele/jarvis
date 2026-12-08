@@ -1155,7 +1155,14 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 	if problem:
 		frappe.throw(_("Step {0}: {1}").format(n, problem))
 	keep = params.get("keep")
-	if not FIELD_RE.match(keep or "") or plan.is_system_field(keep) or (keys is not None and keep in keys):
+	made = (calculations.added_keys(calc.name, inputs, keep) or set()) - {keep}
+	if (
+		not FIELD_RE.match(keep or "")
+		or plan.is_system_field(keep)
+		or (keys is not None and keep in keys)
+		or keep in made
+		or (calc.per_item and keys is not None and made & keys)
+	):
 		frappe.throw(_("Step {0}: put the answer under a new key, not {1}.").format(n, keep))
 	if (
 		calc.returns.startswith("records_of")
@@ -1170,27 +1177,40 @@ def _check_calculation(n: int, params: dict, before: list) -> None:
 
 
 def _check_join_from(n: int, calc, params: dict, before: list) -> dict:
-	"""``join_from`` of ``join_rows``: a whole earlier output (no ``.key``) of read data only (a
-	fetch, through checks and calculations; never a think step, an app's answer or what a web call
-	sent), because the taint walks follow ``input_from`` alone. Any other calculation has none.
-	Returns ``item_source`` of it (``{}`` when the calculation takes none)."""
+	"""``join_from`` of ``join_rows``: a whole earlier output (no ``.key``) that an ``erp.list``
+	read (through checks and calculations; never a think step, an app's answer, what a web call
+	sent, or an ``erp.get`` whose record an earlier output picked), because the taint walks follow
+	``input_from`` alone. Any other calculation has none. Returns ``item_source`` of it (``{}``
+	when the calculation takes none)."""
 	join_from = params.get("join_from")
 	if not calc.other_inputs:
 		if join_from is not None:
 			frappe.throw(_("Step {0}: the calculation {1} takes no join_from.").format(n, calc.name))
 		return {}
-	if (
-		not isinstance(join_from, str)
-		or not OUT_RE.match(join_from)
-		or _producer_row(before, join_from) is None
-		or not _from_read_data(before, join_from)
-	):
+	if not isinstance(join_from, str) or not OUT_RE.match(join_from) or not listed(before, join_from):
 		frappe.throw(
-			_("Step {0}: {1} needs join_from, the output of an earlier step that read records.").format(
+			_("Step {0}: {1} needs join_from, the output of an earlier step that lists records.").format(
 				n, calc.name
 			)
 		)
 	return item_source(before, join_from)
+
+
+def listed(rows_before: list, ref) -> bool:
+	"""True when the items of ``ref`` (a whole output) are rows an ``erp.list`` read, through check
+	steps and calculations only."""
+	for _hop in range(len(rows_before) + 1):
+		head, _sep, key = (ref or "").partition(".")
+		found = _producer_row(rows_before, head)
+		if found is None or key:
+			return False
+		step = found[1].get("step")
+		if step == "erp.list":
+			return True
+		if step not in (*CHECK_STEPS, "code.method"):
+			return False
+		ref = (params_of(found[1]) or {}).get("input_from")
+	return False
 
 
 def _check_calculation_settings(n: int, calc, settings: dict) -> None:

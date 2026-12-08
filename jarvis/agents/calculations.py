@@ -425,7 +425,7 @@ CALCULATIONS: dict[str, Calculation] = {
 			("key", "value", "other_key", "other_value"),
 			{"tolerance": {"above": -1, "default": 0}},
 			other_inputs=("other_key", "other_value"),
-			example="Bill line qty 10, received 8 for that PO line: kept, difference 2.",
+			example="Bank line UTR-7 for 500, payments with UTR-7 for 400: kept, difference 100.",
 		),
 		Calculation(
 			"match_purchase_order",
