@@ -539,13 +539,15 @@ def _session_token(session_key: str) -> str:
 
 
 def _get_mark(key: str) -> str | None:
-	cache = frappe.cache()
-	raw = cache.get(cache.make_key(key))
-	if raw is None:
+	# ``expires=True``: a miss is not kept in the request-local cache, so a mark another
+	# worker writes is seen. A value that does not unpickle (an older raw write) reads as no
+	# mark: at worst the hint shows once more, and the next write replaces it.
+	try:
+		value = frappe.cache().get_value(key, expires=True)
+	except Exception:
 		return None
-	return raw.decode() if isinstance(raw, bytes) else str(raw)
+	return None if value is None else str(value)
 
 
 def _set_mark(key: str, value: str) -> None:
-	cache = frappe.cache()
-	cache.set(cache.make_key(key), value, ex=MARK_TTL_S)
+	frappe.cache().set_value(key, value, expires_in_sec=MARK_TTL_S)
