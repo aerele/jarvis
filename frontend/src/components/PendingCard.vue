@@ -16,7 +16,7 @@
 // consequence line; and on a sensitive card the record in full (a ``multiline``
 // value in its own block, an update's ``lines`` diff beside the full texts).
 import { computed, defineAsyncComponent, getCurrentInstance, ref } from "vue";
-import { Badge, Button, Checkbox, ErrorMessage } from "frappe-ui";
+import { Badge, Button, Checkbox, ErrorMessage, FormControl } from "frappe-ui";
 import * as agentsApi from "@/api/agentsFramework";
 import { errMessage } from "@/lib/errors";
 
@@ -75,6 +75,33 @@ async function signInNow() {
 		consentError.value = errMessage(e);
 	} finally {
 		consentBusy.value = false;
+	}
+}
+
+// w71: the model's name for a NEW agent is a suggestion; the person confirms or changes it here
+// before Confirm. Only a card that knows its token (the chat) can rename.
+const nameEditable = computed(
+	() =>
+		props.card.kind === "agent" &&
+		props.card.action === "create" &&
+		props.card.name_suggested &&
+		!!props.itemId
+);
+const nameDraft = ref(props.card.name || "");
+const nameShown = ref(props.card.name || "");
+const nameBusy = ref(false);
+const nameError = ref("");
+async function saveName() {
+	nameBusy.value = true;
+	nameError.value = "";
+	try {
+		const res = await agentsApi.renameAgentCard({ token: props.itemId, name: nameDraft.value });
+		nameShown.value = res.name;
+		nameDraft.value = res.name;
+	} catch (e) {
+		nameError.value = errMessage(e);
+	} finally {
+		nameBusy.value = false;
 	}
 }
 
@@ -685,7 +712,30 @@ function tableNote(t) {
 		<template v-else-if="card.kind === 'agent'">
 			<div class="jv-pcard-head">
 				{{ card.action === "update" ? "Update agent" : "Create agent" }} ·
-				{{ card.action === "update" ? card.current_name : card.name }}
+				{{
+					card.action === "update"
+						? card.current_name
+						: nameEditable
+							? nameShown
+							: card.name
+				}}
+			</div>
+			<!-- w71: a new agent's name, as a suggestion the person can change before Confirm. -->
+			<div v-if="nameEditable" class="jv-pcard-name" data-agent-name>
+				<FormControl
+					type="text"
+					label="Agent name"
+					v-model="nameDraft"
+					:disabled="nameBusy"
+					@keydown.enter.prevent="saveName"
+				/>
+				<Button
+					label="Use this name"
+					:loading="nameBusy"
+					:disabled="nameBusy || !nameDraft.trim() || nameDraft.trim() === nameShown"
+					@click="saveName"
+				/>
+				<ErrorMessage v-if="nameError" :message="nameError" />
 			</div>
 			<div
 				v-if="card.action === 'update' && card.name !== card.current_name"
@@ -1569,6 +1619,12 @@ html[data-theme="dark"] .jv-pcard {
 .jv-pcard-empty {
 	color: var(--pc-text-3);
 	font-style: italic;
+}
+.jv-pcard-name {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 4px 0 8px;
 }
 .jv-pcard-kv {
 	display: flex;

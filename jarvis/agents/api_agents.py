@@ -665,3 +665,15 @@ def _role_targets(txt: str, limit: int) -> list[dict]:
 	if txt:
 		query = query.where(role.name.like(f"%{txt}%"))
 	return [{"type": "Role", "principal": r["name"], "label": r["name"]} for r in query.run(as_dict=True)]
+
+
+@frappe.whitelist(methods=["POST"])
+@require_jarvis_user
+def rename_agent_card(token: str, name: str) -> dict:
+	"""The person's own name for the NEW agent on their waiting builder card ``token`` (the card
+	shows the model's name as a suggestion). Changes only the name; the checks are those of a
+	proposal. ``data``: ``{card, name}``."""
+	from jarvis.agents import builder_rename
+
+	refuse_in_tool_dispatch()
+	return _ok(builder_rename.rename(token, name, frappe.session.user))

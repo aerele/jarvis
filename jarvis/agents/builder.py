@@ -2060,6 +2060,9 @@ def agent_card_of(doc, stored=None, call: dict | None = None) -> dict:
 		"kind": "agent",
 		"action": "update" if name else "create",
 		"agent": name,
+		# w71: a NEW agent's name is the model's suggestion until the person confirms or changes it
+		# on the card (``builder_rename``); the card draws it as an editable field.
+		"name_suggested": not name,
 		"name": doc.agent_name,
 		"current_name": stored.agent_name if stored else "",
 		"shared_with": len(stored.access or []) if stored and stored.visibility == "Shared" else 0,

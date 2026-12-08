@@ -372,3 +372,27 @@ def waiters(name: str) -> list[frappe._dict]:
 		{"p": name},
 		as_dict=True,
 	)
+
+
+def reseal_agent_name(row, *, args: dict, targets, card, preview, summary: str) -> bool:
+	"""The person's own new name on a waiting ``save_agent`` create card (``builder_rename``):
+	re-seal ``args`` over the new card, preview and summary, written only while ``row`` is still
+	Pending and its sealed call is the one read (a CAS). True iff written."""
+	from jarvis.chat.pending_actions import _seal
+
+	fresh = frappe._dict(row, card=_seal.json_text(card), preview=_seal.json_text(preview), summary=summary)
+	frappe.db.sql(
+		"UPDATE `tabJarvis Pending Action` SET sealed_call=%(new)s, card=%(card)s, preview=%(preview)s,"
+		" summary=%(summary)s, modified=%(now)s"
+		" WHERE name=%(n)s AND status='Pending' AND sealed_call=%(old)s",
+		{
+			"n": row.name,
+			"old": row.sealed_call,
+			"new": _seal.seal_call(fresh, args, targets),
+			"card": fresh.card,
+			"preview": fresh.preview,
+			"summary": summary,
+			"now": frappe.utils.now_datetime(),
+		},
+	)
+	return rowcount() == 1

@@ -72,6 +72,12 @@ UNREADABLE = "{0} sent back something Jarvis cannot read."
 ONE = "Read 1 item from {0}."
 MANY = "Read {0} items from {1}."
 NOTHING = "{0} had nothing to read."
+NO_FIELDS = "None of the fields this step keeps are in what {0} sent back. It has these keys: {1}. Change the fields of this step to some of them."
+# Words a builder uses for a mail's parts, and the mail header or key that holds each. Gmail puts
+# sender, subject and date in a list of {name, value} headers, not in keys of their own.
+HEADER_WORDS = {"sender": "from", "from": "from", "subject": "subject", "date": "date", "to": "to"}
+TEXT_WORDS = ("snippet", "body", "text")
+MAX_KEYS_LISTED = 30
 # The sentences of a failure the broker or the app gave, by the key of ``connectors.plain_errors``
 # (or the broker's own code). ``plain_errors.words`` says the rest.
 NOT_ON_LIST_CODE = "app_not_on_agent"
@@ -222,6 +228,8 @@ def app_read(ctx: StepContext, params: dict) -> list:
 	_keep(failed=False)
 	items = _items(payload, params, label)
 	shaped = _shape(items[: ctx.max_items], params)
+	if shaped and not any(shaped):
+		raise StepError("no_fields", _(NO_FIELDS).format(label, _keys_of(items)))
 	kept = _fit(shaped, label)
 	if len(kept) < len(shaped):
 		from jarvis.agents.steps import plan
@@ -338,9 +346,9 @@ def _shape(items: list, params: dict) -> list:
 	for item in scrubbed:
 		row = {}
 		for field in fields:
-			if field not in item or item[field] is None:
+			value = _value_of(item, field)
+			if value is None:
 				continue
-			value = item[field]
 			if isinstance(value, (dict, list)):
 				value = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 			if isinstance(value, str):
@@ -350,6 +358,47 @@ def _shape(items: list, params: dict) -> list:
 			row[field] = value
 		out.append(row)
 	return out
+
+
+def _value_of(item: dict, field: str):
+	"""The item's value for ``field``: the key itself, then the same key in other letter case, then
+	(for a mail item) the common word mapped to a header or to the snippet."""
+	if item.get(field) is not None:
+		return item[field]
+	low = field.lower()
+	for key, value in item.items():
+		if isinstance(key, str) and key.lower() == low and value is not None:
+			return value
+	header = HEADER_WORDS.get(low)
+	if header:
+		found = _header(item, header)
+		if found is not None:
+			return found
+	if low in TEXT_WORDS:
+		for key in ("snippet", "body", "text"):
+			if isinstance(item.get(key), str):
+				return item[key]
+	return None
+
+
+def _header(item: dict, name: str):
+	"""The value of mail header ``name`` in ``item.headers`` or ``item.payload.headers`` (a list of
+	{name, value}), or None."""
+	payload = item.get("payload")
+	for headers in (item.get("headers"), payload.get("headers") if isinstance(payload, dict) else None):
+		if not isinstance(headers, list):
+			continue
+		for h in headers:
+			if isinstance(h, dict) and str(h.get("name", "")).lower() == name:
+				return h.get("value")
+	return None
+
+
+def _keys_of(items: list) -> str:
+	"""The key names of the first item (names only, never values), for the plain failure line."""
+	first = next((i for i in items if isinstance(i, dict)), {})
+	keys = [k for k in first if isinstance(k, str) and KEY_RE.fullmatch(k)][:MAX_KEYS_LISTED]
+	return ", ".join(keys) or _("none")
 
 
 def _clean(text: str) -> str:
