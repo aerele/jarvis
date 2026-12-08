@@ -271,7 +271,8 @@ class TestOutsideFedFailsClosed(FrappeTestCase):
 		fetch = _row(1, "erp.list", "todos", doctype="ToDo", fields=["name"])
 		think = _row(2, "think.json", "t", input_from="todos")
 		self.assertFalse(step_registry.outside_fed([fetch, think], "t"))
-		self.assertTrue(step_registry.outside_fed([_row(1, "app.read", "mail", app="gmail"), think], "t"))
+		from_mail = _row(2, "think.json", "t", input_from="mail")
+		self.assertTrue(step_registry.outside_fed([_row(1, "app.read", "mail", app="gmail"), from_mail], "t"))
 
 
 class TestMoneyCapPricesInTheSandbox(FrappeTestCase):

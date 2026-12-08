@@ -17,7 +17,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, today
 
-from jarvis.agents import runner
+from jarvis.agents import error_words, runner
 from jarvis.agents import steps as S
 from jarvis.agents.steps import plan, trial
 from jarvis.tests._user_agent_helpers import OWNER, _as
@@ -118,7 +118,11 @@ class TestPrecheckOfChanges(_Base):
 		self.assertIn(f"{self.marker} draft 3", card)
 		(set_aside,) = json.loads(row.exceptions_json)
 		self.assertEqual((set_aside["step_no"], set_aside["item"], set_aside["code"]), (1, 1, "precheck"))
-		self.assertIn("riority", set_aside["errors"][0])
+		# ST (TG-F1): a non-mandatory error shows the fixed invalid sentence, never the ERP's own words.
+		self.assertEqual(
+			set_aside["errors"][0],
+			error_words.WORDS[error_words.INVALID].format(error_words.SLOT_OF[error_words.INVALID]),
+		)
 		notes = json.loads(row.state_json)[S.NOTES_KEY]
 		self.assertTrue(notes[0].startswith("Item 2: "))
 		self.assertEqual(self.made(), 0)  # nothing of the trial is left
@@ -172,17 +176,19 @@ class TestPrecheckOfChanges(_Base):
 		self.assertEqual(frappe.db.count("Error Log", titles), before + 1)
 
 	def test_the_trial_is_capped_at_the_plan_cap(self):
-		ctx, entries = self.planned(self.rows("Low", "Low", "Low"))
+		# SE: the cap is trial.TRIAL_MAX (20); the one past it passes untried.
+		extra = trial.TRIAL_MAX + 1
+		ctx, entries = self.planned(self.rows(*["Low"] * extra))
 		seen = []
 
 		def ok(tool, args, run):
 			seen.append(args)
 			return {"ok": True, "data": {"name": f"T-{len(seen)}"}}
 
-		with patch.object(plan, "MAX_CHANGES", 2), patch("jarvis.agents.runner._trial_write", side_effect=ok):
+		with patch("jarvis.agents.runner._trial_write", side_effect=ok):
 			kept = trial.check(ctx, entries)
-		self.assertEqual(len(seen), 2)  # the third passes untried
-		self.assertEqual(len(kept), 3)
+		self.assertEqual(len(seen), trial.TRIAL_MAX)
+		self.assertEqual(len(kept), extra)
 
 	# nothing is left behind
 
@@ -272,6 +278,33 @@ class TestPrecheckSalesOrder(_MatchCase):
 	approved, and then refused by ERPNext's validate."""
 
 	real_trial_check = True
+
+	def setUp(self):
+		super().setUp()
+		reason = self.cannot_make_a_sales_order()
+		if reason:
+			self.skipTest(reason)
+
+	@staticmethod
+	def cannot_make_a_sales_order() -> str:
+		""" "" when the site can really make a Sales Order, else the plain reason it cannot: a Company,
+		a selling price list (the Company's own, or the Selling Settings one) and a Fiscal Year that
+		covers today."""
+		company = frappe.db.get_value("Company", {}, "name")
+		if not company:
+			return "the test site has no Company"
+		price_list = frappe.db.get_single_value("Selling Settings", "selling_price_list")
+		if not price_list and frappe.get_meta("Company").has_field("default_price_list"):
+			price_list = frappe.db.get_value("Company", company, "default_price_list")
+		if not price_list:
+			return "the test site has no selling price list"
+		try:
+			from erpnext.accounts.utils import get_fiscal_year
+
+			get_fiscal_year(today(), company=company)
+		except Exception:
+			return "the test site has no Fiscal Year that covers today"
+		return ""
 
 	def order_routine(self, *, dated: bool) -> str:
 		# The test user has no default company, so the step names the site's own (a fixed value of
