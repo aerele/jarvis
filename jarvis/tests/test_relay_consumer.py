@@ -261,7 +261,8 @@ class TestRelayTurnEvents(FrappeTestCase):
 	def test_final_empty_content_without_error_stop_reason_stays_final(self):
 		# A genuinely successful turn that produced only rich outputs (no prose)
 		# has empty text and a non-error stopReason. It must stay a normal
-		# empty-text relay:final, never be misclassified as a failure.
+		# relay:final, never be misclassified as a failure. Since e6cc2aeca a turn that
+		# ended normally with nothing to say stores the neutral line, not empty text.
 		sess = self._sess(
 			[
 				_chat_frame(
@@ -273,20 +274,34 @@ class TestRelayTurnEvents(FrappeTestCase):
 			]
 		)
 		out = list(sess.relay_turn_events("sk", "r1"))
-		self.assertEqual(out, [{"kind": "relay:final", "text": None}])
+		self.assertEqual(out, [{"kind": "relay:final", "text": "Okay."}])
 
 	def test_final_with_no_message_at_all_yields_relay_error(self):
 		# #543, the LIVE failure shape. the runtime's relay emitters omit ``message``
 		# entirely when the turn produced no assistant text, so a failed turn
 		# arrives as a bare {"state": "final"}. Both live reproductions settled
 		# this way and wrote an assistant row with no content AND no error.
-		from jarvis.chat.agent_client import FAILED_FINAL_ERROR
+		# Since e6cc2aeca a bare final after a NORMAL lifecycle end is a silent turn (see
+		# test_bare_final_after_a_normal_lifecycle_end_...); it is a failure when the run
+		# did not end normally: a lifecycle error frame, or no ``end`` frame at all.
+		from jarvis.chat.agent_client import failed_final_error
 
-		sess = self._sess([_chat_frame("r1", "sk", "final")])
+		sess = self._sess(
+			[
+				_agent_frame("r1", "lifecycle", {"phase": "error", "error": "provider down (503)"}),
+				_chat_frame("r1", "sk", "final"),
+			]
+		)
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(
 			out,
-			[{"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}],
+			[
+				{
+					"kind": "relay:error",
+					"state": "failed_final",
+					"error": failed_final_error("provider down (503)"),
+				}
+			],
 		)
 
 	def _end_frames(self):
@@ -435,20 +450,28 @@ class TestRelayTurnEvents(FrappeTestCase):
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(out[-1], {"kind": "relay:error", "state": "aborted", "text": ""})
 
-	def test_bare_final_with_no_media_tool_stays_failed_final(self):
-		from jarvis.chat.agent_client import FAILED_FINAL_ERROR
+	def test_bare_final_with_no_media_tool_is_never_a_yield(self):
+		# A non-media tool does not make a bare final a yield: a failed run stays failed_final
+		# (a normal end is the silent "Okay." line since e6cc2aeca).
+		from jarvis.chat.agent_client import failed_final_error
 
 		sess = self._sess(
 			[
 				_agent_frame(
 					"r1", "item", {"kind": "tool", "phase": "start", "name": "get_list", "toolCallId": "c1"}
 				),
+				_agent_frame("r1", "lifecycle", {"phase": "error", "error": "provider down (503)"}),
 				_chat_frame("r1", "sk", "final"),
 			]
 		)
 		out = list(sess.relay_turn_events("sk", "r1"))
 		self.assertEqual(
-			out[-1], {"kind": "relay:error", "state": "failed_final", "error": FAILED_FINAL_ERROR}
+			out[-1],
+			{
+				"kind": "relay:error",
+				"state": "failed_final",
+				"error": failed_final_error("provider down (503)"),
+			},
 		)
 
 	def test_failed_final_names_the_provider_reason_from_the_lifecycle_frame(self):

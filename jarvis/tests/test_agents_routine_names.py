@@ -162,11 +162,8 @@ class TestPersonaRule(FrappeTestCase):
 	def test_a_when_ask_is_a_routine_to_build_and_the_card_comes_in_the_same_turn(self):
 		# Live demo 3 (2026-12-07): the exact words are pinned; the persona budget is held by
 		# test_agents_self_knowledge.
-		self.assertEqual(
-			agent_persona.ROUTINE_WHEN,
-			'"When", "whenever" or "every time X, do Y" is a routine to build now. Never search mail, apps '
-			"or records for an example, and never ask for one: it comes when it runs.",
-		)
+		# FT3: the persona keeps the 41-character form (the budget); the rest rides in the per-turn note.
+		self.assertEqual(agent_persona.ROUTINE_WHEN, '"When X, do Y" is a routine to build now.')
 		with SiteOffers():
 			with_routines = framework_of(stand_in(routines_enabled=1))
 			without = framework_of(stand_in(routines_enabled=0))

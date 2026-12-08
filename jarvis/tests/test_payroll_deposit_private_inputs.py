@@ -1608,7 +1608,12 @@ class TestPayrollDepositPrivateAuditRedaction(TestCase):
 
 		self.assertFalse(result["ok"])
 		self.assertEqual(result["error"]["code"], api.RunHaltedError.__name__)
-		self.assertEqual([call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token"])
+		# The early route reads only the token. The wrapper then reads the session header once, after
+		# the refusal, to make a user agent's failed answer plain (agent_errors.plain_for_session):
+		# it only rewrites the message and gates nothing. The call id header is never read.
+		self.assertEqual(
+			[call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token", "X-Jarvis-Session"]
+		)
 		for call in (dispatch, audit_record, receipt, step, realtime):
 			call.assert_not_called()
 		for surface in (result, error_capture.call_args_list):
@@ -1647,7 +1652,12 @@ class TestPayrollDepositPrivateAuditRedaction(TestCase):
 
 		self.assertFalse(result["ok"])
 		self.assertEqual(result["error"]["code"], api.RunHaltedError.__name__)
-		self.assertEqual([call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token"])
+		# The early route reads only the token. The wrapper then reads the session header once, after
+		# the refusal, to make a user agent's failed answer plain (agent_errors.plain_for_session):
+		# it only rewrites the message and gates nothing. The call id header is never read.
+		self.assertEqual(
+			[call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token", "X-Jarvis-Session"]
+		)
 		resolve_binding.assert_not_called()
 		for call in (audit_record, receipt, step, realtime):
 			call.assert_not_called()
@@ -1837,7 +1847,12 @@ class TestPayrollDepositPrivateAuditRedaction(TestCase):
 		)
 		self.assertFalse(result["ok"])
 		self.assertEqual(result["error"]["code"], api.RunHaltedError.__name__)
-		self.assertEqual([call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token"])
+		# The early route reads only the token. The wrapper then reads the session header once, after
+		# the refusal, to make a user agent's failed answer plain (agent_errors.plain_for_session):
+		# it only rewrites the message and gates nothing. The call id header is never read.
+		self.assertEqual(
+			[call.args[0] for call in get_header.call_args_list], ["X-Jarvis-Token", "X-Jarvis-Session"]
+		)
 		for call in (receipt, audit_record, step, realtime, artifact, error_log):
 			call.assert_not_called()
 		for surface in (result, error_capture.call_args_list):
