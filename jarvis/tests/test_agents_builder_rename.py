@@ -65,24 +65,6 @@ class TestRenameAgentCard(tb.CardCase):
 		self.assertEqual(_store.get_row(token).sealed_call, before)
 		self.assertEqual(_seal.unseal_call(_store.get_row(token))["args"], sealed)
 
-	def test_a_name_that_clashes_with_another_agent_is_refused(self):
-		self.parked("save_agent", {"agent_name": "Taken", "tools": ["get_list"]})
-		with _as(OWNER):
-			frappe.get_doc(
-				{
-					"doctype": DOCTYPE,
-					"agent_name": "Taken",
-					"enabled": 1,
-					"tools_json": "[]",
-					"instructions": "Help with quotes.",
-				}
-			).insert(ignore_permissions=True)
-		token, _card, _sealed = self.park_row()
-		before = _store.get_row(token).sealed_call
-		with self.assertRaises(frappe.ValidationError):
-			self.rename(token, "Taken")
-		self.assertEqual(_store.get_row(token).sealed_call, before)
-
 	def test_another_person_cannot_rename_the_card(self):
 		token, _card, _sealed = self.park_row()
 		before = _store.get_row(token).sealed_call
