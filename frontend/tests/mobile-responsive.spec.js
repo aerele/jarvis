@@ -24,6 +24,9 @@ const ALLOWLIST = new Set([
 	// The table sits in .table-wrap (overflow: auto in the scoped CSS), which the
 	// .vue-only scan cannot see.
 	"src/pages/payment-calendar/InvoiceDetailsDialog.vue :: table-without-overflow-scroller :: <table>",
+	// The Payment Calendar v2 tables sit in .pcal2-table-wrap (overflow: auto in the plain CSS files).
+	"src/pages/payment-calendar-v2/CalendarGrid.vue :: table-without-overflow-scroller :: <table>",
+	"src/components/payment-calendar-v2/ListTable.vue :: table-without-overflow-scroller :: <table>",
 ]);
 
 // Each rule returns the offending substrings for a file's source (empty = ok).
