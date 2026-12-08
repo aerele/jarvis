@@ -393,7 +393,7 @@ class TestRoutineSentenceForLevels(CoreCase):
 	def test_a_level_agent_is_told_plainly_when_a_routine_needs_more_than_it_has(self):
 		from jarvis.agents import step_registry
 
-		sentence = step_registry.missing_tools_sentence(CHANGE, ["send_email"], 4)
+		sentence = step_registry.missing_tools_sentence(CHANGE, ["create_doc"], 4)
 		self.assertNotIn("send_email", sentence)
 		self.assertNotRegex(sentence, "[\u2013\u2014]")
 		self.assertIn("main Jarvis chat", sentence)

@@ -1365,7 +1365,9 @@ class TestRoutineSaveCard(CardCase):
 
 	def test_an_ambiguous_agent_name_is_not_found(self):
 		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin")
-		self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin")
+		# Old data can still hold two of one name (w74 has no database key): set it straight in the row.
+		twin = self.make_agent(tools_json=MAIL_TOOLS, enabled=1, agent_name="Twin Other")
+		frappe.db.set_value(DOCTYPE, twin.name, "agent_name", "Twin")
 		out = self.tool("propose_routine", agent="Twin", **SALES_ARGS)
 		self.assertEqual(out["problems"], [builder.ROUTINE_AGENT_NOT_FOUND])
 
