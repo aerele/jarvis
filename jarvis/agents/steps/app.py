@@ -406,7 +406,7 @@ def _keys_of(items: list) -> str:
 
 
 def _secretish(key: str) -> bool:
-	low = key.lower()
+	low = key.lower().replace("_", "").replace("-", "")  # pass_word, api-key and the like
 	return any(word in low for word in SECRET_WORDS)
 
 

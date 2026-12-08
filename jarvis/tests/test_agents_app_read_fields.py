@@ -59,6 +59,6 @@ class TestAppReadFields(FrappeTestCase):
 
 	def test_credential_looking_and_too_many_keys_are_left_out(self):
 		items = [{"api_key": "1", "access_token": "2", "Authorization": "3", "pass_word": "4", "id": "5"}]
-		self.assertEqual(app_step._keys_of(items), "pass_word, id")
+		self.assertEqual(app_step._keys_of(items), "id")
 		many = [{f"k{n}": n for n in range(50)}]
 		self.assertEqual(len(app_step._keys_of(many).split(", ")), 20)
