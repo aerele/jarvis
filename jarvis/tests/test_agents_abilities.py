@@ -587,8 +587,12 @@ class TestRoutineCopy(AbilityCase):
 	def test_a_routine_on_a_standard_agent_speaks_without_a_level_word(self):
 		for level in (READ, CHANGE):
 			self.assertEqual(
-				step_registry.missing_tools_sentence(level, ["send_email"], 4),
+				step_registry.missing_tools_sentence(level, ["create_doc"], 4),
 				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead.",
+			)
+			# W76: when the one missing tool is email, the sentence names the email switch instead.
+			self.assertEqual(
+				step_registry.missing_tools_sentence(level, ["send_email"], 4), user_agents.EMAIL_OFF
 			)
 		self.assertEqual(
 			step_registry.missing_tools_sentence(CUSTOM, ["send_email"], 4),
@@ -643,8 +647,7 @@ class TestBuilderLevels(CardCase):
 		self.assertFalse(out["valid"])
 		self.assertEqual(
 			out["problems"][0],
-			"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead. "
-			+ app_step_guide.NO_MAIL,
+			user_agents.EMAIL_OFF + " " + app_step_guide.NO_MAIL,
 		)
 
 
@@ -797,10 +800,7 @@ class TestRoutinesFromTheAgentThread(CardCase):
 		out = self.tool("propose_routine", **SALES_ARGS)
 		self.assertEqual(
 			out["problems"],
-			[
-				"This agent is not set up for what this routine does. Make the routine in the main Jarvis chat instead. "
-				+ app_step_guide.NO_MAIL
-			],
+			[user_agents.EMAIL_OFF + " " + app_step_guide.NO_MAIL],
 		)
 
 	def test_a_custom_agent_gets_the_routine_tools_from_the_switch(self):

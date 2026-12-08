@@ -14,6 +14,7 @@ DOCTYPE = "Jarvis User Agent"
 OWNER = "ua-owner@example.com"
 OTHER = "ua-other@example.com"
 AGENT_URL = "ws://127.0.0.1:1"
+DEFAULT_NAME = "Overdue invoices"
 
 
 class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
@@ -59,11 +60,25 @@ class UserAgentCase(JarvisSettingsSnapshot, FrappeTestCase):
 	def flag(self, on: bool) -> None:
 		frappe.db.set_single_value("Jarvis Settings", "enable_user_agents", 1 if on else 0)
 
+	def _free_default_name(self, owner: str, values: dict) -> str:
+		"""W76: a person cannot own two agents of one name (w74). A test that gives no name gets the
+		default, and a numbered default when that one is already taken by the same owner."""
+		if "agent_name" in values:
+			return values["agent_name"]
+		from jarvis.agents.agent_names import name_taken
+
+		taken = DEFAULT_NAME
+		n = 1
+		while name_taken(taken, owner):
+			n += 1
+			taken = f"{DEFAULT_NAME} {n}"
+		return taken
+
 	def make_agent(self, owner: str = OWNER, *, synced: bool = True, **values) -> frappe._dict:
 		"""An agent owned by ``owner``, inserted through the normal permission path."""
 		fields = {
 			"doctype": DOCTYPE,
-			"agent_name": "Overdue invoices",
+			"agent_name": self._free_default_name(owner, values),
 			"instructions": "List overdue Sales Invoices and draft reminders.",
 			"tools_json": '["get_list", "get_doc"]',
 			**values,

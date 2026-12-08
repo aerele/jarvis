@@ -72,6 +72,8 @@ CODE_KIND = {
 	"unreadable": NOT_FOUND,
 	"action_unknown": NOT_FOUND,
 	"not_prepared": NOT_FOUND,
+	"no_file": NOT_FOUND,  # W76: the file read step (files.py)
+	"no_record": NOT_FOUND,
 	# what was given does not fit
 	"invalid_input": INVALID,
 	"invalid_arguments": INVALID,
@@ -80,9 +82,15 @@ CODE_KIND = {
 	"precheck": INVALID,
 	"readback": INVALID,
 	"test_run": INVALID,
+	"bad_type": INVALID,  # W76: the file read step
+	"locked": INVALID,
+	"no_text": INVALID,
+	"outside_named": INVALID,
+	"no_fields": INVALID,  # W76: the app read step
 	# too much, or used up
 	"too_much_data": LIMIT,
 	"too_many": LIMIT,
+	"too_big": LIMIT,
 	"budget_used": LIMIT,
 	# not reachable now
 	"model_failed": UNAVAILABLE,

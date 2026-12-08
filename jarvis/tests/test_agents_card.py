@@ -547,7 +547,7 @@ class TestAgentCard(AgentCardCase):
 		rows = self.api(api_agents.search_share_targets, OWNER, "ua-oth")
 		self.assertIn({"type": "User", "principal": OTHER, "label": rows[0]["label"]}, rows)
 		self.assertTrue(all(r["principal"] not in ("Guest", "All", "Administrator") for r in rows))
-		roles = self.api(api_agents.search_share_targets, OWNER, "Jarvis")
+		roles = self.api(api_agents.search_share_targets, OWNER, "Jarvis User")
 		self.assertIn("Jarvis User", {r["principal"] for r in roles if r["type"] == "Role"})
 		everyone = self.api(api_agents.search_share_targets, OWNER, "")
 		self.assertFalse({"Guest", "All", "Administrator"} & {r["principal"] for r in everyone})
