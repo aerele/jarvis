@@ -9,7 +9,6 @@
 		<div
 			data-brand
 			class="flex h-[52px] shrink-0 items-center border-b px-2"
-			style="border-color: var(--border)"
 		>
 			<UserMenu class="w-full" :is-collapsed="collapsed" />
 		</div>
