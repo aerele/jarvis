@@ -16,6 +16,7 @@ from jarvis.payment_calendar.duck import build, changes, content, files, gate, j
 from jarvis.payment_calendar.duck.constants import (
 	BATCH_VOUCHERS,
 	FLIP_BACKOFF_S,
+	FLIP_MISS_TTL_S,
 	FLIP_STALL_TURNS,
 	TURN_CHANGED_MAX,
 	TURN_OWNER_TTL_S,
@@ -220,6 +221,15 @@ class _Turn:
 					return self._apply(conn, meta)
 			except TIMEOUTS:
 				raise
+			except source.DuplicateScheduleIndex as exc:
+				outcome = self.owner.check()
+				if outcome:
+					return outcome
+				fields = {"duck_pair_status": "unusable", "duck_reason": exc.reason}
+				if not build._save(self.company, self.target.matches, fields):
+					return "superseded"
+				metrics.queue_alert("duck_unusable", self.company, exc.reason)
+				return "unusable"
 			except Exception as exc:
 				if gate.stopped():
 					return "stopped"
@@ -376,8 +386,12 @@ def _attempts(deadline):
 
 
 def _flip_missed(company):
+	key = keys.key(company, "duck_flip_misses")
 	try:
-		count = frappe.cache.execute_command("INCR", keys.key(company, "duck_flip_misses"))
+		with frappe.cache.pipeline() as pipe:
+			pipe.incr(key)
+			pipe.expire(key, FLIP_MISS_TTL_S)
+			count, _ = pipe.execute()
 	except RedisError:
 		return
 	if count >= FLIP_STALL_TURNS:

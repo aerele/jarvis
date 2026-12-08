@@ -40,6 +40,7 @@ def changed_set(
 
 
 def turn_watermark() -> datetime:
+	"""Use the site PLE watermark, or the current clock for an empty ledger."""
 	return change_sources.next_watermark(None, "ple") or now_datetime()
 
 
@@ -209,7 +210,7 @@ class _Scan:
 		try:
 			yield
 		except Exception as exc:
-			if not _statement_timeout(exc):
+			if self.scan_cap is None or not _statement_timeout(exc):
 				raise
 			self.meter.try_charge(rows)
 			raise Overflow from None

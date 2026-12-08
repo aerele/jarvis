@@ -57,6 +57,8 @@ ALERT_KINDS = (
 	"duck_lock_error",
 	"duck_read_error",
 	"slot_wait",
+	"duck_parity_retry_expired",
+	"duck_publish_retry_expired",
 )
 TITLE_PREFIX = "jarvis.payment_calendar."
 # One Error Log row per (kind, company digest) in one day.

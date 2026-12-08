@@ -294,7 +294,13 @@ def admit(user, export_id):
 def cancel_admission(user, export_id):
 	"""Clear a request whose admission failed before the caller received its ID."""
 	queue = (*_queue_keys(keys.export_status_key(export_id)), keys.export_user_key(user))
-	_best_effort(_eval, _CANCEL_ADMISSION, queue, export_id, user)
+	try:
+		_eval(_CANCEL_ADMISSION, queue, export_id, user)
+	except _REDIS_ERRORS:
+		# The command can be retried after a lost response. It checks which export owns each key.
+		_best_effort(_eval, _CANCEL_ADMISSION, queue, export_id, user)
+	except Exception as exc:
+		_warn("cancel_admission", exc)
 
 
 def unhand(export_id, *, attempt=None):
@@ -715,7 +721,8 @@ class _ExportRun:
 			snap = open_reads.snapshot(self.company, conn=conn)
 			if snap.build_version != current or not isinstance(snap.updating, updating.UpdatingSet):
 				raise TemporarilyUnavailable
-			return self._write_csv(_ExportRows(gate, args, snap, conn, allowed), estimated)
+			rows = _ExportRows(gate, args, snap, conn, allowed, check_heartbeat=self.heartbeat.check)
+			return self._write_csv(rows, estimated)
 
 	def _write_csv(self, rows, estimated):
 		rand = token_hex(8)
@@ -803,7 +810,7 @@ class _ExportRun:
 
 
 class _ExportRows:
-	def __init__(self, gate, args, snap, conn, allowed):
+	def __init__(self, gate, args, snap, conn, allowed, *, check_heartbeat):
 		from jarvis.payment_calendar.v2 import export
 
 		self.gate = gate
@@ -811,6 +818,7 @@ class _ExportRows:
 		self.snap = snap
 		self.stream = _list_connection(conn)
 		self.allowed = allowed
+		self.check_heartbeat = check_heartbeat
 		self.read = lists._ListRead(args, snap)
 		self.side = self.read.side
 		self.scope = (
@@ -818,24 +826,27 @@ class _ExportRows:
 		)
 		self.currency = export._company_currency(gate.company) if args.currency == "company" else None
 		self.source = lists.list_source(gate, args, snap)
-		self.types = {
-			row["voucher_type"]
-			for row in snapshot.select(self.source.voucher_types_sql, self.source.params, conn=conn)
-		}
-		self.types.add(self.read.invoice)
 		if allowed:
+			self.types = {
+				row["voucher_type"]
+				for row in snapshot.select(self.source.voucher_types_sql, self.source.params, conn=conn)
+			}
+			self.types.add(self.read.invoice)
 			export._check_export_types(self.types - {self.read.invoice})
-		# Restricted jobs use candidate types for masks and visible types for export checks.
-		self.checked_types = self.types.copy() if allowed else set()
-		self.hidden = export._hidden_map(gate, self.side, self.types)
-		self._refuse_mask()
+			self.checked_types = self.types.copy()
+			self.hidden = export._hidden_map(gate, self.side, self.types)
+			export._refuse_mask(gate, args, self.side, snap, self.hidden)
+		else:
+			self.checked_types = {self.read.invoice}
+			export._check_export_types(self.checked_types)
+			self.types = {row["voucher_type"] for batch in self._prescan(self.source) for row in batch}
+			self._refuse_restricted_mask(export._hidden_map(gate, self.side, self.types))
+			self.hidden = {
+				field: [doctype for doctype in doctypes if doctype in self.types]
+				for field, doctypes in masks.hidden_map(gate, self.side, sorted(self.types)).items()
+				if self.types.intersection(doctypes)
+			}
 		self.sort = self.read.sort(self.hidden, self.types)
-		if not allowed and self.hidden.keys() & {"party", *masks.MEMBERSHIP_IDS}:
-			# Use gated types for the sort when the field's visibility depends on the row.
-			visible_types = set()
-			for batch in self.source.execute(self.stream, constants.EXPORT_CHUNK):
-				visible_types.update(row["voucher_type"] for row in self._visible(batch))
-			self.sort = self.read.sort(self.hidden, visible_types)
 		if self.sort != (args.sort, args.order):
 			self.source = lists.list_source(gate, replace(args, sort=self.sort[0], order=self.sort[1]), snap)
 
@@ -851,6 +862,8 @@ class _ExportRows:
 				self.checked_types.update(unchecked)
 			new_types = row_types - self.types
 			if new_types:
+				if not self.allowed:
+					raise ExportNotPermitted
 				self.types.update(new_types)
 				self.hidden = export._hidden_map(self.gate, self.side, self.types)
 				# An unexpected doctype was outside the permission and sort checks.
@@ -862,6 +875,11 @@ class _ExportRows:
 			if self.allowed:
 				rows = self._check_extra(rows)
 			yield [self._cells(row) for row in rows]
+
+	def _prescan(self, source):
+		for batch in source.execute(self.stream, constants.EXPORT_CHUNK):
+			self.check_heartbeat()
+			yield self._visible(batch)
 
 	def _visible(self, batch):
 		rows, partial = restricted.visible_rows(self.gate.company, self.side, batch, self.scope)
@@ -876,24 +894,20 @@ class _ExportRows:
 			raise ExportNotPermitted
 		return batch
 
-	def _refuse_mask(self):
-		from jarvis.payment_calendar.v2 import export
-
-		if not self.hidden.keys() & masks.MEMBERSHIP_IDS:
+	def _refuse_restricted_mask(self, hidden):
+		if not hidden.keys() & masks.MEMBERSHIP_IDS:
 			return
-		if self.allowed:
-			export._refuse_mask(self.gate, self.args, self.side, self.snap, self.hidden)
-			return
-		candidates = self._visible_candidates()
+		# A masked date must be checked against the whole visible source, even for an empty selection.
+		candidates = self._visible_candidates(hidden)
 		_, sources = payload._scope(
-			{"hidden": self.hidden},
+			{"hidden": hidden},
 			{self.args.side: candidates},
 			self.args.side,
 			view=self.args.view,
 		)
-		masks.refuse(self.args.kind, self.args.view, self.side, self.hidden, sources)
+		masks.refuse(self.args.kind, self.args.view, self.side, hidden, sources)
 
-	def _visible_candidates(self):
+	def _visible_candidates(self, hidden):
 		index = lists.ListSource(
 			f"""SELECT voucher_type, voucher_no, party_type, party, kind, posting_date, due_date
 			FROM `tab{DOCTYPE_OPEN_ITEM}` WHERE company = %s AND build_version = %s AND side = %s""",
@@ -903,8 +917,8 @@ class _ExportRows:
 		)
 		candidates = {name: set() for name in ("open", "el_placement", "due", "posting", "due_returns")}
 		if self.args.view != "posting":
-			for batch in index.execute(self.stream, constants.EXPORT_CHUNK):
-				for row in self._visible(batch):
+			for batch in self._prescan(index):
+				for row in batch:
 					doctype = row["voucher_type"]
 					candidates["open"].add(doctype)
 					if row["kind"] == "due":
@@ -913,7 +927,7 @@ class _ExportRows:
 							candidates["el_placement"].add(doctype)
 		basis = "posting" if self.args.view == "posting" else "due"
 		fields = ("posting_basis",) if basis == "posting" else ("due_basis", "posting_basis")
-		if any(self.read.invoice in self.hidden.get(field, ()) for field in fields):
+		if any(self.read.invoice in hidden.get(field, ()) for field in fields):
 			self._invoice_candidates(basis, candidates)
 		return candidates
 
@@ -932,8 +946,8 @@ class _ExportRows:
 			"",
 		)
 		# A dark date field must not reveal membership through different month selections.
-		for batch in source.execute(self.stream, constants.EXPORT_CHUNK):
-			for row in self._visible(batch):
+		for batch in self._prescan(source):
+			for row in batch:
 				candidates[basis].add(invoice)
 				if row["is_return"]:
 					candidates["due_returns"].add(invoice)

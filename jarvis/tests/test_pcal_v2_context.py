@@ -1,8 +1,6 @@
 # PLAN-QUESTION: F02 gives nav two null bounds. Use that shape for OP-4.
 # PLAN-QUESTION: Gate.voucher_doctypes covers the whole build. Check the non-invoice
 # types for both open sides, since the gate does not give their side.
-# PLAN-QUESTION: R1a treats share precision "0" as unset on v15. Keep the shared
-# precision equal to Index State p. An explicit "0" still sets display decimals.
 # PLAN-QUESTION: R1a forbids a select-only invoice side. Keep its context masks
 # empty, and check the dropped schedule fields through the mask gate.
 """R1b-AC12 checks for Payment Calendar v2 context and formats."""
@@ -154,7 +152,8 @@ class TestContext(V2ApiCase, TestCase):
 							else ("#,###.##", ".", ",", [3], 2)
 						)
 						expected = self._expected_block(currency, *display, show=currency != "USD")
-						if precision:
+						# C-3: On v15, "0" uses the selected format's precision.
+						if precision and (precision != "0" or current_major() != "15"):
 							expected["decimals"] = int(precision)
 						self.assertEqual(formats.currency_block(currency), expected)
 

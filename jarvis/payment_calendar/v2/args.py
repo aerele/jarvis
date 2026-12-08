@@ -128,11 +128,13 @@ def _validate_dates(ym, day):
 		if ym is not None:
 			if not isinstance(ym, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", ym):
 				raise InvalidRequest
-			date.fromisoformat(f"{ym}-01")
+			if not 1900 <= date.fromisoformat(f"{ym}-01").year <= 9998:
+				raise InvalidRequest
 		if day is not None:
 			if not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
 				raise InvalidRequest
-			date.fromisoformat(day)
+			if not 1900 <= date.fromisoformat(day).year <= 9998:
+				raise InvalidRequest
 	except ValueError:
 		raise InvalidRequest from None
 

@@ -294,6 +294,8 @@ class TestExportRequest(V2ApiCase, TestCase):
 		self.assertEqual(result["data"]["mode"], "background")
 		self.assertEqual(result["data"]["rows"], 0)
 		self.can_export.assert_not_called()
+		self.hidden.assert_not_called()
+		self.bound.assert_not_called()
 		self.select.assert_not_called()
 		self._assert_no_csv()
 
@@ -403,6 +405,17 @@ class TestExportRequest(V2ApiCase, TestCase):
 		self.enqueue.assert_called_once()
 		self.execute.assert_not_called()
 
+	def test_examined_bound_timeout_goes_background(self):
+		self.bound.side_effect = frappe.QueryTimeoutError(OperationalError(1969, "Statement timed out"))
+		result = self._export()
+		self.assertTrue(result["ok"])
+		self.assertEqual(result["data"]["mode"], "background")
+		self.assertEqual(result["data"]["rows"], 0)
+		self.select.assert_not_called()
+		self.execute.assert_not_called()
+		self.enqueue.assert_called_once()
+		self._assert_no_csv()
+
 	def test_distinct_statement_timeout_queues_background_export(self):
 		select = self.select.side_effect
 
@@ -494,6 +507,35 @@ class TestExportRequest(V2ApiCase, TestCase):
 			self.assertEqual(self._export()["code"], "temporarily_unavailable")
 		self.assertFalse(self._cache.exists(keys.export_status_key(EXPORT_IDS[1])))
 		self.assertEqual(self._export()["data"]["export_id"], EXPORT_IDS[2])
+
+	def test_background_failure_releases_user_key(self):
+		self.bound.return_value = constants.SYNC_ROWS_MAX + 1
+		admit = export_job.admit
+		evaluate = export_job._eval
+		cleanup_failed = False
+
+		def admission_response_lost(user, export_id):
+			admit(user, export_id)
+			raise RedisConnectionError
+
+		def cleanup_interrupted(script, *args):
+			nonlocal cleanup_failed
+			if script == export_job._CANCEL_ADMISSION and not cleanup_failed:
+				cleanup_failed = True
+				raise RedisConnectionError
+			return evaluate(script, *args)
+
+		with (
+			patch.object(export_job, "admit", side_effect=admission_response_lost),
+			patch.object(export_job, "_eval", side_effect=cleanup_interrupted),
+		):
+			self.assertEqual(self._export()["code"], "temporarily_unavailable")
+		self.assertTrue(cleanup_failed)
+		self.assertFalse(self._cache.exists(keys.export_status_key(EXPORT_IDS[0])))
+		self.assertFalse(self._cache.exists(keys.export_user_key(USERS[0])))
+		self.assertFalse(self._cache.exists(keys.export_site_slot_keys()[0]))
+		self.enqueue.assert_not_called()
+		self.assertEqual(self._export()["data"]["export_id"], EXPORT_IDS[1])
 
 	def test_create_response_lost_releases_request_for_retry(self):
 		self.bound.return_value = constants.SYNC_ROWS_MAX + 1

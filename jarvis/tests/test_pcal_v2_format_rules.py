@@ -5,8 +5,13 @@
 # compact values and a precision override can display fractions without changing their meaning.
 
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
-from jarvis.payment_calendar.v2 import format_rules
+import frappe
+
+from jarvis.payment_calendar.open_index import voucher_build
+from jarvis.payment_calendar.v2 import format_rules, formats
+from jarvis.tests.pcal_v2_majors import major_only
 
 
 class NumberFormatRulesCase(TestCase):
@@ -63,6 +68,29 @@ class NumberFormatRulesCase(TestCase):
 				block = format_rules.number_format_block("KWD", "#,###.###", currency_precision=precision)
 				self.assertEqual(block["decimals"], 0)
 		self.assertEqual(format_rules.number_format_block("USD")["number_format"], "#,###.##")
+
+	@major_only("15", pair="test_v16_currency_precision_zero_consistent")
+	def test_v15_currency_precision_zero_consistent(self):
+		self._assert_currency_precision_zero(3)
+
+	@major_only("16", pair="test_v15_currency_precision_zero_consistent")
+	def test_v16_currency_precision_zero_consistent(self):
+		self._assert_currency_precision_zero(0)
+
+	def _assert_currency_precision_zero(self, expected):
+		db = Mock()
+		db.get_default.return_value = "0"
+		db.get_value.return_value = {"number_format": "#,###.###"}
+		with (
+			patch.object(frappe, "db", db),
+			patch.object(frappe, "get_system_settings", return_value=1),
+			patch.object(frappe.defaults, "get_global_default", return_value=None),
+			patch.object(
+				voucher_build, "_configured_precision", wraps=voucher_build._configured_precision
+			) as configured,
+		):
+			self.assertEqual(formats.currency_block("KWD")["decimals"], expected)
+		configured.assert_called_once_with()
 
 	def test_indian_compact_only(self):
 		for currency in ("USD", "INR"):

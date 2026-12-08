@@ -150,6 +150,7 @@
     "ok": true,
     "data": {
       "formats": {
+        "precision": 2,
         "currency": {
           "EUR": {
             "currency": "EUR",

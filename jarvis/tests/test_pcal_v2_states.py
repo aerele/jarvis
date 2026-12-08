@@ -1,29 +1,57 @@
 # PLAN-QUESTION: B9 leaves some helper arguments open. Use the resolved snapshot for side state,
 # the site-local clock for timestamps, and a month/basis pair for the refresh timer.
 # PLAN-QUESTION: With no saved or computed timestamp, return a null stamp.
+# PLAN-QUESTION: B2 excludes calendar.py. Read the Book Month generation in
+# refresh_overdue on the calendar request's database connection.
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import frappe
+from pymysql.err import InterfaceError, InternalError, OperationalError, ProgrammingError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rq.job import JobStatus
 
 from jarvis.payment_calendar import v2
 from jarvis.payment_calendar.open_index import jobs as index_jobs
+from jarvis.payment_calendar.open_index import keys as index_keys
 from jarvis.payment_calendar.open_index import metrics, state
 from jarvis.payment_calendar.open_index.constants import RECONCILE_INTERVAL
 from jarvis.payment_calendar.v2 import constants, keys, states, switches
 from jarvis.payment_calendar.v2.errors import TemporarilyUnavailable
 from jarvis.payment_calendar.v2.open_reads import OpenSnapshot
 from jarvis.payment_calendar.v2.updating import TooLarge, UpdatingSet
+from jarvis.tests.payment_calendar_fixtures import require_calendar_test_site
 
 _NOW = datetime(2026, 12, 6, 12)
 _MONTH = date(2026, 12, 1)
 _COMPANY = "_JPC2_b9000001"
 _EMPTY_UPDATING = UpdatingSet(frozenset(), frozenset(), None, False)
 _COMPUTE = (_COMPANY, "due", "2026-12", "due")
+
+
+class TestRefreshTimerRedis(TestCase):
+	def test_old_ready_poll_cannot_clear_new_refresh_timer(self):
+		require_calendar_test_site()
+		company = f"_JPC2_{uuid4().hex}"
+		key = ("2026-12", "due")
+		redis_key = index_keys.key(company, "refresh-since", *key)
+		self.addCleanup(frappe.cache.delete, redis_key)
+
+		def read_old_generation(*_args):
+			# The new poll sets its timer while the ready poll still sees generation 4.
+			with patch.object(frappe.db, "sql", return_value=[(5,)]):
+				self.assertFalse(states.refresh_overdue(company, key, True, now=_NOW))
+			return [(4,)]
+
+		with patch.object(frappe.db, "sql", side_effect=read_old_generation):
+			self.assertFalse(states.refresh_overdue(company, key, False, now=_NOW))
+		self.assertEqual(frappe.cache.get(redis_key), f"5|{_NOW.isoformat()}".encode())
+		with patch.object(frappe.db, "sql", return_value=[(5,)]):
+			self.assertFalse(states.refresh_overdue(company, key, False, now=_NOW))
+		self.assertIsNone(frappe.cache.get(redis_key))
 
 
 class TestPcalV2States(TestCase):
@@ -202,15 +230,24 @@ class TestPcalV2States(TestCase):
 		self.assertIsNotNone(answer.job)
 
 	def test_old_refresh_timer_is_restarted(self):
-		self.cache.get.return_value = (_NOW - timedelta(days=2)).isoformat().encode()
-		self.assertFalse(states.refresh_overdue(_COMPANY, ("2026-12", "due"), True, now=_NOW))
+		old = (_NOW - timedelta(days=2)).isoformat()
+		with patch.object(frappe.db, "sql", return_value=[]):
+			for value in (old, f"0|{old}"):
+				with self.subTest(value=value):
+					self.cache.get.return_value = value.encode()
+					self.cache.eval.reset_mock()
+					self.assertFalse(states.refresh_overdue(_COMPANY, ("2026-12", "due"), True, now=_NOW))
+					self.cache.eval.assert_called_once()
 		self.alert.assert_not_called()
 
 	def test_refresh_overdue_server_flag(self):
 		key = ("2026-12", "due")
-		self.cache.get.return_value = _NOW.isoformat().encode()
+		self.cache.get.return_value = f"0|{_NOW.isoformat()}".encode()
 		for minutes, seconds, expected in ((0, 0, False), (15, 0, False), (15, 1, True)):
-			with self.subTest(minutes=minutes, seconds=seconds):
+			with (
+				self.subTest(minutes=minutes, seconds=seconds),
+				patch.object(frappe.db, "sql", return_value=[]),
+			):
 				self.assertEqual(
 					states.refresh_overdue(
 						_COMPANY, key, True, now=_NOW + timedelta(minutes=minutes, seconds=seconds)
@@ -224,8 +261,65 @@ class TestPcalV2States(TestCase):
 			{"nx": True, "ex": 3600},
 		)
 		self.alert.assert_called_once_with("refresh_overdue", _COMPANY, "month_refresh_overdue")
-		self.assertFalse(states.refresh_overdue(_COMPANY, key, False, now=_NOW))
-		self.cache.delete.assert_called_once_with(redis_key)
+		with patch.object(frappe.db, "sql", return_value=[]):
+			self.assertFalse(states.refresh_overdue(_COMPANY, key, False, now=_NOW))
+		self.cache.eval.assert_called_once()
+		self.assertEqual(self.cache.eval.call_args.args[1:], (1, redis_key, 0))
+		self.cache.delete.assert_not_called()
+
+	def test_refresh_overdue_generation_read_error_is_unknown(self):
+		key = ("2026-12", "due")
+		db = SimpleNamespace(
+			OperationalError=OperationalError,
+			SQLError=ProgrammingError,
+			InternalError=InternalError,
+			is_interface_error=lambda exc: isinstance(exc, InterfaceError),
+			sql=Mock(),
+		)
+		with patch.object(frappe, "db", db):
+			for error in (
+				frappe.QueryTimeoutError(),
+				frappe.QueryDeadlockError(),
+				OperationalError(2013),
+				ProgrammingError(1146),
+				InterfaceError(0),
+			):
+				for refreshing in (True, False):
+					with self.subTest(error=type(error), refreshing=refreshing):
+						db.sql.side_effect = error
+						self.assertFalse(states.refresh_overdue(_COMPANY, key, refreshing, now=_NOW))
+		self.cache.set.assert_not_called()
+		self.cache.eval.assert_not_called()
+		self.cache.delete.assert_not_called()
+		self.alert.assert_not_called()
+
+	def test_refresh_overdue_not_false_after_generation_change(self):
+		key = ("2026-12", "due")
+		cache = {}
+
+		def set_value(key, value, *, nx=False, ex):
+			if not nx or key not in cache:
+				cache[key] = value.encode()
+
+		def reset(_script, _count, key, previous, value, ttl):
+			if cache.get(key) == previous:
+				set_value(key, value, ex=ttl)
+
+		self.cache.set.side_effect = set_value
+		self.cache.get.side_effect = cache.get
+		self.cache.eval.side_effect = reset
+		with patch.object(frappe.db, "sql", return_value=[(4,)]) as sql:
+			self.assertFalse(states.refresh_overdue(_COMPANY, key, True, now=_NOW))
+			later = _NOW + constants.REFRESH_OVERDUE + timedelta(seconds=1)
+			sql.return_value = [(5,)]
+			self.assertFalse(states.refresh_overdue(_COMPANY, key, True, now=later))
+			sql.return_value = [(4,)]
+			self.assertFalse(states.refresh_overdue(_COMPANY, key, True, now=later + timedelta(seconds=1)))
+			self.alert.assert_not_called()
+			sql.return_value = [(5,)]
+			later += constants.REFRESH_OVERDUE + timedelta(seconds=1)
+			self.assertTrue(states.refresh_overdue(_COMPANY, key, True, now=later))
+		self.alert.assert_called_once_with("refresh_overdue", _COMPANY, "month_refresh_overdue")
 
 	def test_as_of_not_today(self):
 		self.assertEqual(states.as_of(None, _NOW), {"at": None, "is_today": False})

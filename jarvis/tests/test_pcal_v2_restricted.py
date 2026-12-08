@@ -302,6 +302,35 @@ class TestRestrictedRedis(TestCase):
 			self.assertEqual(self.poll()["state"], "refreshing")
 		self.enqueue.assert_called_once()
 
+	def test_restricted_backoff_serves_older_as_refreshing(self):
+		stored = {"state": "ready", "job": None, "total": "118.00"}
+		self.read.return_value = {"data": stored}, None
+		self.poll()
+		self.run_job()
+		failure = restricted._failure_key(self.company, self.key)
+		self.addCleanup(frappe.cache.delete, failure)
+		frappe.cache.set(failure, "1", ex=60)
+		self.stamp.return_value = [BUILD, 0, (CLOCK + timedelta(minutes=1)).isoformat(), "", ""]
+		self.enqueue.reset_mock()
+		self.assertEqual(self.poll(), {**stored, "state": "refreshing"})
+		self.enqueue.assert_not_called()
+
+	def test_restricted_backoff_keeps_calculating_job_hint(self):
+		args = replace(self.args, ym="2026-12", view="due")
+		job = {"progress": 25, "queued": False, "retry_after_ms": 2000}
+		stored = {"state": "calculating", "job": job, "month": None, "days": None, "is_empty": None}
+		self.read.return_value = {"data": stored}, None
+		self.poll(args, "get_calendar")
+		self.run_job()
+		key = restricted._result_key(self.gate, "get_calendar", args, TODAY)
+		failure = restricted._failure_key(self.company, key)
+		self.addCleanup(frappe.cache.delete, failure)
+		frappe.cache.set(failure, "1", ex=60)
+		self.stamp.return_value = [BUILD, 0, (CLOCK + timedelta(minutes=1)).isoformat(), "", ""]
+		self.enqueue.reset_mock()
+		self.assertEqual(self.poll(args, "get_calendar"), stored)
+		self.enqueue.assert_not_called()
+
 	def test_slot_expired_in_queue_reclaimed_by_job(self):
 		self.poll()
 		frappe.cache.delete(*self.slots)

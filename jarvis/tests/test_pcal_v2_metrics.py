@@ -168,6 +168,8 @@ class MetricsCase(TestCase):
 				"duck_lock_error",
 				"duck_read_error",
 				"slot_wait",
+				"duck_parity_retry_expired",
+				"duck_publish_retry_expired",
 			),
 		)
 

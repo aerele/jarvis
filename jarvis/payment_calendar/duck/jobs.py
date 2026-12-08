@@ -13,9 +13,9 @@ from jarvis.payment_calendar import redis_slots
 from jarvis.payment_calendar.duck import gate
 from jarvis.payment_calendar.duck.constants import (
 	ACTIVE_FOR,
+	BUILD_DISPATCH_GRACE_S,
 	BUILD_FAIL_BACKOFF,
 	BUILD_PENDING_TTL_S,
-	BUILD_STALE,
 	ENQUEUE_MEMO_S,
 	HOST_SPLIT_TTL_S,
 )
@@ -35,7 +35,6 @@ METHODS = {
 }
 _LONG_TIMEOUT_S = 1500
 _DEFAULT_TIMEOUT_S = 300
-_BUILD_RETRY_KEY = "duck_build_retry"
 WRITER_RETRY_DELAY_S = 15
 PARITY_RETRY_DELAY_S = 15
 
@@ -56,29 +55,27 @@ def enqueue_parity(
 	attempt=0,
 	recovery=0,
 	delay_s=0,
-	writer_retry=False,
+	retry_until=None,
 	identity_changed=False,
 ):
-	queued = _enqueue(
+	return _enqueue(
 		"parity",
 		company,
 		(target, name, nonce, build_id, attempt, recovery),
-		continuation=writer_retry,
+		continuation=retry_until is not None,
 		target=target,
 		name=name,
 		nonce=nonce,
 		build_id=build_id,
 		attempt=attempt,
 		**({"delay_s": delay_s} if delay_s else {}),
+		**({"retry_until": retry_until} if retry_until is not None else {}),
 		**({"identity_changed": True} if identity_changed else {}),
 	)
-	if queued and writer_retry and build_id:
-		keep_build_retry_alive(company, build_id, delay_s)
-	return queued
 
 
-def enqueue_publish(company, build_id, checked_nonce, *, delay_s=0):
-	queued = _enqueue(
+def enqueue_publish(company, build_id, checked_nonce, *, delay_s=0, retry_until=None):
+	return _enqueue(
 		"publish",
 		company,
 		(build_id, checked_nonce),
@@ -86,25 +83,17 @@ def enqueue_publish(company, build_id, checked_nonce, *, delay_s=0):
 		build_id=build_id,
 		checked_nonce=checked_nonce,
 		**({"delay_s": delay_s} if delay_s else {}),
+		**({"retry_until": retry_until} if retry_until is not None else {}),
 	)
-	if queued and delay_s:
-		keep_build_retry_alive(company, build_id, delay_s)
-	return queued
-
-
-def keep_build_retry_alive(company, build_id, delay_s=0):
-	# A writer-lock wait cannot refresh the database heartbeat.
-	key = keys.key(company, _BUILD_RETRY_KEY, build_id)
-	redis_slots.remember(key, int(BUILD_STALE.total_seconds()) + delay_s)
-
-
-def build_retry_pending(company, build_id):
-	return frappe.cache.execute_command("EXISTS", keys.key(company, _BUILD_RETRY_KEY, build_id))
 
 
 def pending_build_job_id(company, build_id):
 	value = frappe.cache.execute_command("GET", keys.key(company, "duck_pending", build_id))
 	return value.decode() if isinstance(value, bytes) else value
+
+
+def pending_build_job_in_grace(company, job_id):
+	return bool(frappe.cache.execute_command("GET", _dispatch_key(company, job_id)))
 
 
 def enqueue_turn(company, *, turn_id=None):
@@ -177,7 +166,7 @@ def scheduled_turns():
 				trace = "".join(format_list(extract_tb(exc.__traceback__)))
 				try:
 					frappe.log_error(
-						title="pcal2 duck scheduled_turns",
+						title=metrics.error_title("duck_scheduled_turns"),
 						message=f"{trace}{type(exc).__name__}",
 						defer_insert=True,
 					)
@@ -191,7 +180,18 @@ def scheduled_turns():
 					frappe.db.rollback()
 
 
-def run_parity(company, target, *, name, nonce, build_id=None, attempt=0, delay_s=0, identity_changed=False):
+def run_parity(
+	company,
+	target,
+	*,
+	name,
+	nonce,
+	build_id=None,
+	attempt=0,
+	delay_s=0,
+	retry_until=None,
+	identity_changed=False,
+):
 	from jarvis.payment_calendar.duck import parity
 
 	# Frappe workers run without the RQ scheduler. Wait before taking any lock.
@@ -204,6 +204,7 @@ def run_parity(company, target, *, name, nonce, build_id=None, attempt=0, delay_
 		nonce=nonce,
 		build_id=build_id,
 		attempt=attempt,
+		retry_until=retry_until,
 		identity_changed=identity_changed,
 	)
 
@@ -219,6 +220,8 @@ def _enqueue(kind, company, variant, *, continuation=False, queue="long", timeou
 		job_id = f"pcal2:{op}:{digest}:{suffix}"
 		index_jobs.check_backlog(job_id, company)
 	if track_build:
+		if kwargs.get("retry_until") is not None:
+			redis_slots.remember(_dispatch_key(company, job_id), BUILD_DISPATCH_GRACE_S)
 		# Publish the id before dispatch so a fast worker cannot overwrite its successor's id.
 		redis_slots.remember(keys.key(company, "duck_pending", build_id), BUILD_PENDING_TTL_S, job_id)
 	queued = index_jobs._dispatch(
@@ -233,6 +236,11 @@ def _enqueue(kind, company, variant, *, continuation=False, queue="long", timeou
 	if queued and track_build:
 		bench_slots.renew(company, "duck")
 	return queued
+
+
+def _dispatch_key(company, job_id):
+	digest = sha256(job_id.encode()).hexdigest()
+	return keys.key(company, "duck_dispatching", digest)
 
 
 def _enqueue_read_recovery(kind, company, variant, **kwargs):
@@ -308,13 +316,18 @@ def _record_host_split(company, reader_host):
 	return "host_split"
 
 
-def _active_companies(now):
-	rows = frappe.db.sql(
+def _active_companies(now, *, parity_due=None):
+	filters = {"unfilled": 0, "cutoff": now - ACTIVE_FOR}
+	query = (
 		f"SELECT company FROM `{STATE_TABLE}` WHERE build_version != %(unfilled)s "
-		"AND last_opened >= %(cutoff)s ORDER BY company",
-		{"unfilled": 0, "cutoff": now - ACTIVE_FOR},
+		"AND last_opened >= %(cutoff)s"
 	)
-	return [company for (company,) in rows]
+	if parity_due is not None:
+		filters["due"] = parity_due
+		query += " AND (duck_parity_at IS NULL OR duck_parity_at <= %(due)s) ORDER BY duck_parity_at, company"
+	else:
+		query += " ORDER BY company"
+	return [company for (company,) in frappe.db.sql(query, filters)]
 
 
 def _schedule_company(company, build):

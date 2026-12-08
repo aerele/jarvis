@@ -281,12 +281,54 @@ class TestApiBase(V2ApiCase, TestCase):
 		self.db.savepoint.assert_called_once()
 		self.db.rollback.assert_called_once_with(save_point=self.db.savepoint.call_args.args[0])
 
-	def test_v1_get_preferences_none_for_v2_shape(self):
-		self.db.get_value.return_value = (
-			'{"company":"_JPC2_company","basis":"posting","amountBasis":"net","currency":"party"}'
-		)
-		with patch.object(preferences, "refresh_actor_access", return_value=frappe.session.user):
-			self.assertIsNone(preferences.get_preferences())
+	def test_v2_save_keeps_v1_accounts(self):
+		values = METHODS["set_preferences"]
+		legacy = {"company": values["company"]}
+		accounts = [f"Account {number}" for number in range(50)]
+		for stored, expected in (
+			(json.dumps({**legacy, "accounts": accounts}), accounts),
+			(json.dumps({**legacy, "accounts": accounts + ["Extra"]}), []),
+			(json.dumps({**legacy, "accounts": ["Account", 1]}), []),
+			(json.dumps({**legacy, "accounts": '["Account"]'}), []),
+			(json.dumps(legacy), []),
+			("{", []),
+		):
+			with (
+				self.subTest(stored=stored),
+				patch.object(prefs.permissions, "require_company"),
+				patch("jarvis.chat.usage.get_or_create_user_settings") as settings,
+			):
+				doc = settings.return_value
+				doc.get.return_value = stored
+				self.assertEqual(api_v2.set_preferences(**values), {"ok": True, "data": values})
+				field, raw = doc.set.call_args.args
+				self.assertEqual(field, preferences.FIELD)
+				self.assertEqual(
+					json.loads(raw),
+					{
+						**legacy,
+						"basis": "posting",
+						"amountBasis": "net",
+						"currency": "party",
+						"accounts": expected,
+					},
+				)
+				doc.save.assert_called_once_with()
+
+	def test_v1_reads_v2_shape_returns_company_and_accounts(self):
+		company = METHODS["set_preferences"]["company"]
+		stored = {"company": company, "basis": "posting", "amountBasis": "net", "currency": "party"}
+		for raw, accounts in ((stored, []), ({**stored, "accounts": ["A"]}, ["A"])):
+			with (
+				self.subTest(raw=raw),
+				patch.object(preferences, "refresh_actor_access", return_value=frappe.session.user),
+				patch.object(
+					preferences, "normalize_scope", return_value={"company": company, "accounts": accounts}
+				) as scope,
+			):
+				self.db.get_value.return_value = json.dumps(raw)
+				self.assertEqual(preferences.get_preferences(), {"company": company, "accounts": accounts})
+				scope.assert_called_once_with(company, accounts)
 
 	def test_post_only_each_method(self):
 		built = []
@@ -354,6 +396,28 @@ class TestApiArguments(TestCase):
 		self.assertEqual(first.digest(paging=False), second.digest(paging=False))
 		self.assertNotEqual(first.digest(), second.digest())
 
+	def test_year_0001_is_invalid_request(self):
+		self._assert_invalid_year("0001", "1900")
+
+	def test_year_1899_is_invalid_request(self):
+		self._assert_invalid_year("1899", "1900")
+
+	def test_year_9999_is_invalid_request(self):
+		self._assert_invalid_year("9999", "9998")
+
+	def _assert_invalid_year(self, invalid, valid):
+		with self.assertRaises(errors.InvalidRequest):
+			args.validate("get_calendar", **(METHODS["get_calendar"] | {"ym": f"{invalid}-12"}))
+		self.assertEqual(
+			args.validate("get_calendar", **(METHODS["get_calendar"] | {"ym": f"{valid}-12"})).ym,
+			f"{valid}-12",
+		)
+		for method in ("get_list", "export_list"):
+			values = METHODS[method] | {"kind": "day", "view": "due"}
+			with self.subTest(method=method), self.assertRaises(errors.InvalidRequest):
+				args.validate(method, **values, date=f"{invalid}-12-31")
+			self.assertEqual(args.validate(method, **values, date=f"{valid}-12-31").date, f"{valid}-12-31")
+
 	def test_prefs_forms(self):
 		legacy = {"company": "_JPC2_company", "basis": "posting"}
 		canonical = {**legacy, "amountBasis": "grand", "currency": "company"}
@@ -369,14 +433,26 @@ class TestApiArguments(TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			prefs.normalize({**canonical, "amount": "100.00"})
 
-	def test_v1_normalize_unchanged(self):
-		with patch.object(preferences, "normalize_scope", return_value={"company": "C", "accounts": ["A"]}):
+	def test_v1_rejects_unknown_extra_key(self):
+		stored = {"company": "C", "accounts": ["A"], "basis": "due"}
+		selection = {"company": "C", "accounts": ["A"]}
+		with patch.object(preferences, "normalize_scope", return_value=selection) as scope:
+			with self.assertRaises(frappe.ValidationError):
+				preferences.normalize_preferences({**stored, "balance": "100.00"})
+			scope.assert_not_called()
+			self.assertEqual(preferences.normalize_preferences(stored), selection)
 			self.assertEqual(
 				preferences.normalize_preferences('{"company":"C","accounts":["A","A"]}'),
-				{"company": "C", "accounts": ["A"]},
+				selection,
 			)
-		with self.assertRaises(frappe.ValidationError):
-			preferences.normalize_preferences({"company": "C", "basis": "due"})
+
+	def test_v1_rejects_missing_accounts_and_basis(self):
+		cases = ({"company": "C"}, {"company": "C", "amountBasis": "net"})
+		with patch.object(preferences, "normalize_scope") as scope:
+			for value in cases:
+				with self.subTest(value=value), self.assertRaises(frappe.ValidationError):
+					preferences.normalize_preferences(value)
+			scope.assert_not_called()
 
 	def test_cursor_tamper_stale(self):
 		binding = {"user": "a", "company": "_JPC2_company"}
@@ -528,7 +604,13 @@ class TestApiDatabase(V2ApiCase, TestCase):
 			doc = frappe.get_doc("Jarvis User Settings", {"user": user})
 			self.assertEqual(
 				json.loads(doc.get(preferences.FIELD)),
-				{"company": values["company"], "basis": "posting", "amountBasis": "net", "currency": "party"},
+				{
+					"company": values["company"],
+					"basis": "posting",
+					"amountBasis": "net",
+					"currency": "party",
+					"accounts": [],
+				},
 			)
 			frappe.set_user("Administrator")
 			doc.set(preferences.FIELD, json.dumps({"company": values["company"], "basis": "due"}))

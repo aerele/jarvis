@@ -463,7 +463,8 @@ def _list_totals(fid, rows):
 
 
 def _formats(source):
-	result = {
+	return {
+		"precision": 2,
 		"currency": _currency_blocks(source["currency"]),
 		"date": {
 			key: source["date"][key] for key in ("date_format", "time_format", "time_zone", "first_weekday")
@@ -473,9 +474,6 @@ def _formats(source):
 			"intl_chain": intl_chain(source["language"]["code"]),
 		},
 	}
-	if "precision" in source:
-		result["precision"] = 2
-	return result
 
 
 def _currency_blocks(source):
